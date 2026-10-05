@@ -1304,7 +1304,7 @@ const run =
                     routingKey,
                     options.headers['x-retry-count'],
                 ]).toEqual([
-                    'workflow.exchange.delayed',
+                    'kodus.retry',
                     envelope.fields.routingKey,
                     1,
                 ]);
