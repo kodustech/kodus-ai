@@ -19,7 +19,10 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import { AzureReposService } from '@libs/platform/infrastructure/adapters/services/azureRepos/azureRepos.service';
 
-import { ChatWithKodyFromGitUseCase } from './chatWithKodyFromGit.use-case';
+import {
+    ChatWithKodyFromGitUseCase,
+    KODY_CONVERSATION_MARKER,
+} from './chatWithKodyFromGit.use-case';
 
 const skippedWith = (reason: string, message: string) => ({
     outcome: { kind: 'skipped', reason, message },
@@ -1323,7 +1326,7 @@ describe('ChatWithKodyFromGitUseCase', () => {
             ).toHaveBeenCalledWith(
                 expect.objectContaining({
                     prNumber: 132,
-                    body: expect.stringContaining('an answer'),
+                    body: `an answer\n\n${KODY_CONVERSATION_MARKER}`,
                 }),
             );
         });
