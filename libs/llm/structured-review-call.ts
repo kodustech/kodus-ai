@@ -81,6 +81,8 @@ import {
 } from '@libs/llm/error-classifier';
 import {
     RATE_LIMIT_RETRY_DELAY_MS,
+    RATE_LIMIT_WINDOW_REISSUES,
+    RATE_LIMIT_WINDOW_SPREAD_MS,
     RETRYABLE_CATEGORY,
     jitteredBackoffMs,
     sleep,
@@ -710,8 +712,12 @@ async function runReviewCall<T>(
     // A 429 gets one re-issue after a longer wait, never an instant re-fire.
     // A second 429 means the limit is not a passing burst (a spent plan window
     // answers 429 for hours), so it is marked exhausted and the model failover
-    // moves the call to the org's fallback. A slot in cooldown is never
-    // re-issued into; its 429 is marked at once, the fallback is its own slot.
+    // moves the call to the org's fallback, unless it names a per-minute
+    // window again: calls sharing one limit wait the same window and re-send
+    // together, and the ones it turns away are told when a slot frees (#2130
+    // QA of #2792). Those wait again, up to the agent loop's three retries. A
+    // slot in cooldown is never re-issued into; its 429 is marked at once, the
+    // fallback is its own slot.
     const slotInCooldown = () =>
         !!getLimiterForSlot({
             slot: mainSlot,
@@ -721,23 +727,35 @@ async function runReviewCall<T>(
         err: unknown,
         reissue: () => Promise<T>,
     ): Promise<T> => {
-        if (slotInCooldown()) throw markRetriesExhausted(err);
-        // The provider's own per-minute window when it named one (#2130):
-        // a fixed 2-4 s landed inside it and gave up on the second 429.
-        await sleep(
-            providerRetryDelayMs(err) ??
-                jitteredBackoffMs(1, RATE_LIMIT_RETRY_DELAY_MS),
-        );
-        try {
-            return await reissue();
-        } catch (retryErr) {
-            if (
-                classifyLLMError(retryErr).category ===
-                LlmErrorCategory.RATE_LIMIT
-            ) {
-                throw markRetriesExhausted(retryErr);
+        let last = err;
+        for (let reissues = 0; ; reissues++) {
+            const window = providerRetryDelayMs(last);
+            const again =
+                reissues === 0 ||
+                (window !== undefined && reissues < RATE_LIMIT_WINDOW_REISSUES);
+            if (!again || slotInCooldown()) throw markRetriesExhausted(last);
+            // The provider's own window when it named one (#2130): a fixed
+            // 2-4 s landed inside it. A spread on top keeps the calls it held
+            // back from all re-sending in the same millisecond.
+            await sleep(
+                window === undefined
+                    ? jitteredBackoffMs(1, RATE_LIMIT_RETRY_DELAY_MS)
+                    : window +
+                          Math.round(
+                              Math.random() * RATE_LIMIT_WINDOW_SPREAD_MS,
+                          ),
+            );
+            try {
+                return await reissue();
+            } catch (retryErr) {
+                if (
+                    classifyLLMError(retryErr).category !==
+                    LlmErrorCategory.RATE_LIMIT
+                ) {
+                    throw retryErr;
+                }
+                last = retryErr;
             }
-            throw retryErr;
         }
     };
 

@@ -28,7 +28,10 @@ import { classifyLLMError, LlmErrorCategory } from './error-classifier';
 export const RETRYABLE_CATEGORY = LlmErrorCategory.TRANSIENT;
 
 /** True when a one-shot call should re-issue once for this error. */
-export function isRetryableForReissue(err: unknown, provider?: string): boolean {
+export function isRetryableForReissue(
+    err: unknown,
+    provider?: string,
+): boolean {
     return classifyLLMError(err, provider).category === RETRYABLE_CATEGORY;
 }
 
@@ -38,6 +41,14 @@ export const RETRY_MAX_DELAY_MS = 10_000;
 /** Wait before the one same-model re-issue of a 429: long enough for a
  *  per-minute window to move, short enough not to stall the review. */
 export const RATE_LIMIT_RETRY_DELAY_MS = 4_000;
+
+/** Re-issues a one-shot call makes while each 429 names a per-minute window:
+ *  the agent loop's three step retries (#2130 QA of #2792). */
+export const RATE_LIMIT_WINDOW_REISSUES = 3;
+
+/** Added at random to a named window, so the calls one limit held back do not
+ *  all re-send in the same millisecond. */
+export const RATE_LIMIT_WINDOW_SPREAD_MS = 1_000;
 
 /**
  * Exponential backoff with FULL jitter, capped. `attempt` is 1-based. The delay
