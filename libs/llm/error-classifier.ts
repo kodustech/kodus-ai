@@ -741,8 +741,11 @@ function looksLikePerMinuteLimit(text: string): boolean {
 const PER_MINUTE_RETRY_MAX_SECONDS = 60;
 
 /** "retry in 17.32s", "retry in 0m30s", "retry in 1m30s", "retry in 2
- *  minutes": the delay, in seconds (#2130 read only the "Ns" form). */
+ *  minutes", "retry in 594.65ms": the delay, in seconds (#2130 read only the
+ *  "Ns" form; the sub-second "ms" form named no delay, #2803 review). */
 function retryDelaySecondsIn(text: string): number | undefined {
+    const millis = /retry in (\d+(?:\.\d+)?)\s*ms\b/i.exec(text);
+    if (millis) return Number(millis[1]) / 1000;
     const m =
         /retry in (?:(\d+(?:\.\d+)?)\s*m(?:in(?:ute)?s?)?(?![a-z])\s*)?(?:(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?\b)?/i.exec(
             text,
@@ -782,22 +785,32 @@ export function providerRetryDelayMs(
     category: LlmErrorCategory = classifyLLMError(err).category,
 ): number | undefined {
     if (category !== LlmErrorCategory.RATE_LIMIT) return undefined;
+    // The longest delay named anywhere: Google rounds RetryInfo down to whole
+    // seconds ("17s" for "retry in 17.32s"), so a wait on it re-sent while
+    // the window was still closed (#2803 review). A zero gives way to any
+    // other delay named; named alone ("retry in 0.00s", a slot freeing within
+    // milliseconds), the window is open now, not unnamed.
     let seconds: number | undefined;
+    const take = (n: number | undefined) => {
+        if (
+            n !== undefined &&
+            n >= 0 &&
+            (seconds === undefined || n > seconds)
+        ) {
+            seconds = n;
+        }
+    };
     for (const e of errorTree(err, 0, [], { attempts: false })) {
         const { responseBody, message } = e as {
             responseBody?: unknown;
             message?: unknown;
         };
-        // A zero is no delay named: the text may still name one.
-        const positive = (n: number | undefined) =>
-            n && n > 0 ? n : undefined;
         if (typeof responseBody === 'string') {
-            seconds ??=
-                positive(googleRetryInfoSeconds(responseBody)) ??
-                positive(retryDelaySecondsIn(responseBody));
+            take(googleRetryInfoSeconds(responseBody));
+            take(retryDelaySecondsIn(responseBody));
         }
         if (typeof message === 'string') {
-            seconds ??= positive(retryDelaySecondsIn(message));
+            take(retryDelaySecondsIn(message));
         }
     }
     if (seconds === undefined || seconds > PER_MINUTE_RETRY_MAX_SECONDS) {

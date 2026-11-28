@@ -1238,80 +1238,114 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
     });
 
     // The QA's own setup: one key answers 429 for 20 s, then lets N requests
-    // through per rolling 20 s and tells the rest when a slot frees.
+    // through per rolling 20 s and tells the rest when a slot frees. Each row
+    // runs under ten spreads: one random draw passed 6 on 2 and another
+    // failed it, 7 of 25 runs (#2803 review). 7 and 8 on 2 are two reviews
+    // of one org running Kody Rules shards at once.
+    const seeded = (seed: number) => () => {
+        seed = (seed + 0x6d2b79f5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    const answeredOnOneLimit = async (
+        callers: number,
+        perWindow: number,
+        seed: number,
+    ): Promise<number> => {
+        jest.useFakeTimers({ now: 0 });
+        const random = jest
+            .spyOn(Math, 'random')
+            .mockImplementation(seeded(seed));
+        try {
+            mockGetLimiter.mockReturnValue(null);
+            (sleep as jest.Mock).mockImplementation(
+                (ms: number) => new Promise((done) => setTimeout(done, ms)),
+            );
+            const granted: number[] = [];
+            const limited = (ms: number) =>
+                Object.assign(
+                    new Error(
+                        `Resource exhausted. Please retry in ${(ms / 1000).toFixed(2)}s.`,
+                    ),
+                    { status: 429 },
+                );
+            mockGenerate.mockImplementation(() => {
+                const now = Date.now();
+                if (now < 20_000) return Promise.reject(limited(20_000 - now));
+                const open = granted.filter((t) => t > now - 20_000);
+                if (open.length >= perWindow) {
+                    return Promise.reject(limited(open[0] + 20_000 - now));
+                }
+                granted.push(now);
+                return Promise.resolve(ok({ violations: ['answered'] }));
+            });
+
+            const all = Promise.allSettled(
+                Array.from({ length: callers }, () =>
+                    runStructuredReviewCall({ ...base }),
+                ),
+            );
+            await jest.advanceTimersByTimeAsync(400_000);
+            const results = await all;
+            return results.filter((r) => r.status === 'fulfilled').length;
+        } finally {
+            random.mockRestore();
+            jest.useRealTimers();
+            (sleep as jest.Mock).mockImplementation(() => Promise.resolve());
+            mockGenerate.mockReset();
+        }
+    };
+
     it.each([
         [4, 2],
         [6, 2],
+        [7, 2],
+        [8, 2],
+        [10, 2],
         [4, 3],
     ])(
-        '%i one-shot calls on one limit of %i per 20 s all answer, with no fallback',
+        '%i one-shot calls on one limit of %i per 20 s all answer, with no fallback, whatever the spread',
         async (callers, perWindow) => {
-            jest.useFakeTimers({ now: 0 });
-            try {
-                mockGetLimiter.mockReturnValue(null);
-                (sleep as jest.Mock).mockImplementation(
-                    (ms: number) => new Promise((done) => setTimeout(done, ms)),
+            for (let seed = 1; seed <= 10; seed++) {
+                expect(await answeredOnOneLimit(callers, perWindow, seed)).toBe(
+                    callers,
                 );
-                const granted: number[] = [];
-                const limited = (ms: number) =>
-                    Object.assign(
-                        new Error(
-                            `Resource exhausted. Please retry in ${(ms / 1000).toFixed(2)}s.`,
-                        ),
-                        { status: 429 },
-                    );
-                mockGenerate.mockImplementation(() => {
-                    const now = Date.now();
-                    if (now < 20_000)
-                        return Promise.reject(limited(20_000 - now));
-                    const open = granted.filter((t) => t > now - 20_000);
-                    if (open.length >= perWindow) {
-                        return Promise.reject(limited(open[0] + 20_000 - now));
-                    }
-                    granted.push(now);
-                    return Promise.resolve(ok({ violations: ['answered'] }));
-                });
-
-                const all = Promise.allSettled(
-                    Array.from({ length: callers }, () =>
-                        runStructuredReviewCall({ ...base }),
-                    ),
-                );
-                await jest.advanceTimersByTimeAsync(200_000);
-                const results = await all;
-
-                expect(
-                    results.filter((r) => r.status === 'fulfilled'),
-                ).toHaveLength(callers);
-            } finally {
-                jest.useRealTimers();
-                (sleep as jest.Mock).mockImplementation(() =>
-                    Promise.resolve(),
-                );
-                mockGenerate.mockReset();
             }
         },
     );
 
-    it('RATE_LIMIT (429) naming its window four times → the fourth goes to the fallback', async () => {
-        mockGetLimiter.mockReturnValue(null);
-        const windowed = () =>
-            Object.assign(new Error('Please retry in 20s.'), { status: 429 });
-        const last = windowed();
-        mockGenerate
-            .mockRejectedValueOnce(windowed())
-            .mockRejectedValueOnce(windowed())
-            .mockRejectedValueOnce(windowed())
-            .mockRejectedValueOnce(last);
+    // The re-issues stop at 180 s of named windows (at most eight), so a
+    // limit that never frees reaches the fallback in about three minutes.
+    it.each([
+        ['20s', 9],
+        ['60s', 4],
+    ])(
+        'RATE_LIMIT (429) naming %s every time → the fallback after 180 s of windows',
+        async (window, calls) => {
+            mockGetLimiter.mockReturnValue(null);
+            (sleep as jest.Mock).mockClear();
+            const windowed = () =>
+                Object.assign(new Error(`Please retry in ${window}.`), {
+                    status: 429,
+                });
+            const errors = Array.from({ length: calls }, windowed);
+            errors.forEach((e) => mockGenerate.mockRejectedValueOnce(e));
 
-        const thrown = await runStructuredReviewCall({ ...base }).catch(
-            (e) => e,
-        );
+            const thrown = await runStructuredReviewCall({ ...base }).catch(
+                (e) => e,
+            );
 
-        expect(thrown).toBe(last);
-        expect(retriesWereExhausted(thrown)).toBe(true);
-        expect(mockGenerate).toHaveBeenCalledTimes(4);
-    });
+            expect(thrown).toBe(errors.at(-1));
+            expect(retriesWereExhausted(thrown)).toBe(true);
+            expect(mockGenerate).toHaveBeenCalledTimes(calls);
+            const waited = (sleep as jest.Mock).mock.calls.reduce(
+                (sum, c) => sum + c[0],
+                0,
+            );
+            expect(waited).toBeLessThanOrEqual(180_000 + (calls - 1) * 1_000);
+        },
+    );
 
     it('a window, then a 429 naming none → that 429 goes to the fallback', async () => {
         mockGetLimiter.mockReturnValue(null);

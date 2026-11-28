@@ -81,7 +81,8 @@ import {
 } from '@libs/llm/error-classifier';
 import {
     RATE_LIMIT_RETRY_DELAY_MS,
-    RATE_LIMIT_WINDOW_REISSUES,
+    RATE_LIMIT_WINDOW_BUDGET_MS,
+    RATE_LIMIT_WINDOW_MAX_REISSUES,
     RATE_LIMIT_WINDOW_SPREAD_MS,
     RETRYABLE_CATEGORY,
     jitteredBackoffMs,
@@ -715,9 +716,10 @@ async function runReviewCall<T>(
     // moves the call to the org's fallback, unless it names a per-minute
     // window again: calls sharing one limit wait the same window and re-send
     // together, and the ones it turns away are told when a slot frees (#2130
-    // QA of #2792). Those wait again, up to the agent loop's three retries. A
-    // slot in cooldown is never re-issued into; its 429 is marked at once, the
-    // fallback is its own slot.
+    // QA of #2792). Those wait again while the named windows add up to at
+    // most 180 s (eight re-issues at most): a count alone ran out early when
+    // many calls shared one limit (#2803 review). A slot in cooldown is never
+    // re-issued into; its 429 is marked at once, the fallback is its own slot.
     const slotInCooldown = () =>
         !!getLimiterForSlot({
             slot: mainSlot,
@@ -728,12 +730,16 @@ async function runReviewCall<T>(
         reissue: () => Promise<T>,
     ): Promise<T> => {
         let last = err;
+        let windowsWaited = 0;
         for (let reissues = 0; ; reissues++) {
             const window = providerRetryDelayMs(last);
             const again =
                 reissues === 0 ||
-                (window !== undefined && reissues < RATE_LIMIT_WINDOW_REISSUES);
+                (window !== undefined &&
+                    reissues < RATE_LIMIT_WINDOW_MAX_REISSUES &&
+                    windowsWaited + window <= RATE_LIMIT_WINDOW_BUDGET_MS);
             if (!again || slotInCooldown()) throw markRetriesExhausted(last);
+            windowsWaited += window ?? 0;
             // The provider's own window when it named one (#2130): a fixed
             // 2-4 s landed inside it. A spread on top keeps the calls it held
             // back from all re-sending in the same millisecond.

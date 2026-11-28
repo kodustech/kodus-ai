@@ -432,7 +432,8 @@ function withProviderRetryDelay(
     const headers = call.responseHeaders ?? {};
     if (headers['retry-after-ms'] || headers['retry-after']) return;
     const ms = providerRetryDelayMs(err, category);
-    if (ms === undefined) return;
+    // A window open now (0) keeps the SDK's own short backoff.
+    if (!ms) return;
     try {
         call.responseHeaders = {
             ...headers,
