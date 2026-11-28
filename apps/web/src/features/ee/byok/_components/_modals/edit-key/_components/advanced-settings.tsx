@@ -265,8 +265,14 @@ export const ByokAdvancedSettings = ({
                                             // is the only way back to the
                                             // model's default (#2795 review);
                                             // elsewhere Off is the way back.
+                                            // Custom stays: unpicked, its JSON
+                                            // box would go and the next save
+                                            // would delete the override.
                                             if (!value) {
-                                                if (alwaysOn) {
+                                                if (
+                                                    alwaysOn &&
+                                                    field.value !== "custom"
+                                                ) {
                                                     field.onChange(null);
                                                 }
                                                 return;

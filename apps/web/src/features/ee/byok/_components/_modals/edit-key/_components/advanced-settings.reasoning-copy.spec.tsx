@@ -155,6 +155,16 @@ describe("ByokAdvancedSettings — reasoning copy per production capability kind
                 expect(toggle(level)).toHaveAttribute("data-state", "off");
             }
         });
+
+        // #2795 review: clicking Custom again unpicked it too, so its JSON
+        // box went away and the next save deleted the override.
+        it("keeps Custom and its override box when Custom is clicked again", () => {
+            renderKind(kind, "custom");
+            expect(screen.getByRole("textbox")).toBeInTheDocument();
+            fireEvent.click(toggle("Custom"));
+            expect(toggle("Custom")).toHaveAttribute("data-state", "on");
+            expect(screen.getByRole("textbox")).toBeInTheDocument();
+        });
     });
 
     describe("no reasoning (openai gpt-4o-mini)", () => {
