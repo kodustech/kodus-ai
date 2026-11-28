@@ -911,6 +911,51 @@ describe('CellHub', () => {
         expect(c.sock.sent.filter((m) => m.type === 'claim.release').map((m) => m.claimId)).toEqual([claimId]);
     });
 
+    // The Run's PR side builds its images cold when the environment's build cache is gone: a wait that ran out while the cell's
+    // own progress said a build step was running is not the same as one that ran out with the build finished (S1-01: the hub
+    // reads the cell's phases, never the PR's output).
+    describe('a boot that outlives the wait says whether the cell was still building', () => {
+        const run = async (phases: Array<{ name: string; ms: number; running?: true }> | undefined) => {
+            const { hub, connect } = setup({ readyTimeoutMs: 150 });
+            const c = await connect('cell-a');
+            const p = hub.acquire('cell-a', {
+                organizationId: 'org-a',
+                environmentId: 'shop',
+                runId: 'run-1',
+                imageId: 'img-1',
+                ref: { side: 'pr', sha: SHA },
+                consumer: 'runtime',
+                idempotencyKey: 'run-1:pr:1',
+                expose: [],
+                repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
+                repoToken: 'tok',
+            });
+            await tick();
+            await tick();
+            const req = c.sock.last('claim.acquire');
+            await c.onMessage(frame('cell-a', 'ack', {}, { re: req.id }));
+            if (phases) await c.onMessage(frame('cell-a', 'claim.progress', { phase: 'compose', state: 'started', at: new Date().toISOString(), lines: ['#8 RUN yarn install'], phases }, { claimId: req.claimId }));
+            return (await p) as Blocked;
+        };
+
+        it('a build step running when the wait ran out: building at the timeout', async () => {
+            const r = await run([{ name: 'yarn install', ms: 900_000, running: true }, { name: 'pull image', ms: 20_000 }]);
+            expect(r.blockers[0].signature).toBe('boot_timeout');
+            expect(r.buildingAtTimeout).toBe(true);
+        });
+
+        it.each([
+            ['compose up running: the images were built', [{ name: 'compose up', ms: 60_000, running: true }, { name: 'yarn install', ms: 900_000 }]],
+            ['the first healthy answer awaited', [{ name: 'first healthy', ms: 60_000, running: true }, { name: 'yarn install', ms: 900_000 }]],
+            ['every step done', [{ name: 'yarn install', ms: 900_000 }]],
+            ['no phases sent at all', undefined],
+        ])('not building at the timeout: %s', async (_label, phases) => {
+            const r = await run(phases as any);
+            expect(r.blockers[0].signature).toBe('boot_timeout');
+            expect(r.buildingAtTimeout).toBeUndefined();
+        });
+    });
+
     describe('build states a cell evicted (heartbeat evictedBuildStates)', () => {
         const evicted = { orgId: 'org-a', environmentId: 'shop', evictedAt: '2026-11-13T07:31:31.000Z' };
         const beat = (body: Record<string, unknown> = {}) => frame('cell-a', 'heartbeat', { freeSlots: 4, claims: [], ...body });

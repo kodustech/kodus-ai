@@ -45,3 +45,20 @@ export class ClaimProgressBook {
         return { phases: e.phases.map((p) => ({ ...p })), lines: [...e.lines], updatedAt: e.updatedAt, ...(e.bootPhases ? { bootPhases: e.bootPhases.map((p) => ({ ...p })) } : {}) };
     }
 }
+
+/**
+ * The boot phases the cell names for what is not an image build: the compose project coming up and answering, the
+ * data around it, the checkout. A running phase named otherwise is a build step (a Dockerfile line or an export
+ * sub-step), which is what the PR's images were doing.
+ */
+const NOT_A_BUILD_PHASE: ReadonlySet<string> = new Set(['compose up', 'first healthy', 'compose down', 'restore data', 'snapshot data', 'fetch code']);
+
+/**
+ * Whether the cell's last progress had an image build step running and compose not yet up: the boot was still
+ * building. Reads the cell's own phase record only; the step's name is never kept or shown (it is repository text).
+ */
+export function stillBuilding(phases: BootPhases | undefined): boolean {
+    if (!phases?.length) return false;
+    if (phases.some((p) => p.name === 'compose up' || p.name === 'first healthy')) return false;
+    return phases.some((p) => p.running === true && !NOT_A_BUILD_PHASE.has(p.name));
+}

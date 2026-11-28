@@ -1,7 +1,7 @@
 import { type ClaimState, isClaimStateIn, isFinalClaimState, LIVE_CLAIM_STATES, MACHINE_HOLDING_CLAIM_STATES, OPEN_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { type AcquireRequest, type Blocked, type Claim, claimCeilingSeconds, isolationUnavailable, machineMinutesExhausted, prImageUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
-import { type ClaimRepo, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
+import { type BootPhases, type ClaimRepo, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
 import { bootOutputOf } from '@libs/runtime/run/boot-failure';
 import { memberAliasOfReason } from '@libs/runtime/run/run-workspace';
@@ -18,6 +18,7 @@ import type { CellConnection, CellConnectionRegistry } from '../gateway/cell-con
 import type { CellSession, ClaimCause, ClaimMetering, ClaimRow, EvictedBuildStateRow, HubStore } from '../hub-store';
 import { CellUnavailableError, ClaimRef, ClaimScopeError, HubLog, HubMetrics, ReadyOutcome } from '../hub-types';
 import { ClaimEgressService, receivesApprovedHosts } from './claim-egress.service';
+import { stillBuilding } from './claim-progress';
 import { type ClaimDeadlines, freshDeadlines, readyWaitMs, retryDeadlines } from './claim-deadlines';
 import { CellMemoryBook, type MemoryAdmission, siblingKeysOf } from './cell-memory';
 import type { PhysicalAdmissionTicket } from '../../shared/admission/admission-contract';
@@ -235,7 +236,7 @@ export class ClaimService {
         private readonly metrics: RuntimeMetrics,
         private readonly hubMetrics: HubMetrics,
         private readonly log: HubLog,
-        private readonly opts: { readyTimeoutMs?: number; now: () => Date; machineMinutes?: MachineMinuteBudget; secrets?: OrgSecretRefs; sandboxMemoryMb?: number; imageStore?: ImageStoreService },
+        private readonly opts: { readyTimeoutMs?: number; now: () => Date; machineMinutes?: MachineMinuteBudget; secrets?: OrgSecretRefs; sandboxMemoryMb?: number; imageStore?: ImageStoreService; bootPhasesOf?: (claimId: string, orgId: string) => BootPhases | undefined },
     ) {
         this.egress = new ClaimEgressService(store, connections, log, () => this.opts.now());
         this.layers = new ToolLayerService(store, this.egress, connections, log, () => this.opts.now(), (cellId, req) => this.acquireBuilder(cellId, req), (ref) => this.release(ref));
@@ -876,11 +877,14 @@ export class ClaimService {
                 // The boot outlived the ceiling: stop it now instead of at the next heartbeat's reconcile (which sends it again if this one is lost).
                 void this.connections.request(cellId, 'claim.release', {}, claimId).catch(() => undefined);
                 const evicted = await this.buildStateEvictedAt(cellId, req);
+                // Where the cell's own progress was when the wait ran out: an image build still running, or not.
+                const building = stillBuilding(this.opts.bootPhasesOf?.(claimId, ids.orgId));
                 return {
                     status: 'blocked',
                     blockers: [{ kind: 'resources', signature: 'boot_timeout', message: bootTimeoutMessage(waitedMs, req.consumer, evicted) }],
                     cellId,
                     ...(evicted ? { buildStateEvictedAt: evicted } : {}),
+                    ...(building ? { buildingAtTimeout: true as const } : {}),
                 };
             }
             if (outcome.why === 'disconnected') {

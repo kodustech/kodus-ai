@@ -202,6 +202,12 @@ export interface Blocked {
     /** As Claim.buildStateEvictedAt: the boot that failed or timed out built with no state, because the cell had evicted it. */
     buildStateEvictedAt?: string;
     /**
+     * The boot timed out while the cell's own progress said an image build was still running (a build step, not
+     * compose up or the first healthy answer). A fact the hub reads from the cell's claim.progress, never from
+     * anything the PR printed; it tells a wait that ran out building from one that ran out never becoming healthy.
+     */
+    buildingAtTimeout?: true;
+    /**
      * Nothing was started because no cell had room for the claim now
      * (ADR-070): the worker waits and asks again (isCapacityWait). The
      * numbers are the cell's memory, when it was memory and not a slot.

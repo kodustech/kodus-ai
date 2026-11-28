@@ -272,6 +272,7 @@ const BLOCKER_LABEL: Record<
 const BOOT_CAUSE_LABEL: Record<BootBlockerCause, string> = {
     boot_timeout: 'the boot did not finish within its wait',
     build_state_evicted: 'the boot did not finish within its wait: it built with no cache, because the build cache of this environment was removed to free disk',
+    pr_build_cold_timeout: "this is Kody's infrastructure, not the PR: the PR's images were still building from scratch when the wait ran out, and the base started from prepared images",
 };
 
 /** The words for a boot blocker's paths: its cause when the report names one, else its kind. */

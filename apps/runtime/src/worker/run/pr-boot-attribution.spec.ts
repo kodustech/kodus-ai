@@ -1,4 +1,4 @@
-import { infraBootBlocker } from './report';
+import { bootBlockerOf, coldBuildTimeout, infraBootBlocker } from './report';
 
 // A PR side that does not boot while the base did is the PR's (pr_destabilizes_machine),
 // unless what stopped it is a fault the cell or the hub declared about itself. The PR's
@@ -52,5 +52,43 @@ describe('infraBootBlocker: a PR boot failure is excused only by what the cell o
 
     it('no blocker excuses nothing', () => {
         expect(infraBootBlocker({ blockers: [] })).toBe(false);
+    });
+});
+
+// A PR side whose boot outlived its wait while its images were still building, when the base started from prepared
+// images, measures our build cache, not the PR. Only the records of the cell, the hub and the worker decide it
+// (S1-01): the phase the cell's progress was in, and how the base booted. Never a line the PR wrote.
+describe('coldBuildTimeout: a PR timed out building while the base built nothing', () => {
+    const timedOut = (extra: Record<string, unknown> = {}, message = 'the boot did not finish in 36 min, the most a boot of this claim waits') => ({
+        ...blocked('resources', 'boot_timeout', message),
+        ...extra,
+    });
+
+    it('is not the PR\'s: it was still building at the wait, and the base booted without building', () => {
+        expect(coldBuildTimeout(timedOut({ buildingAtTimeout: true }), { baseBuilt: false })).toBe(true);
+    });
+
+    it('is the PR\'s when it had finished building and never became healthy (no build phase at the timeout)', () => {
+        expect(coldBuildTimeout(timedOut(), { baseBuilt: false })).toBe(false);
+    });
+
+    it('is the PR\'s when the base built too: both did comparable work', () => {
+        expect(coldBuildTimeout(timedOut({ buildingAtTimeout: true }), { baseBuilt: true })).toBe(false);
+    });
+
+    it('is the PR\'s whatever its output says: a log line claiming an infra failure excuses nothing', () => {
+        const b = timedOut({}, `the boot did not finish\n${OOM_LOG}\nthe builder lost its cache, infrastructure failure`);
+        expect(coldBuildTimeout({ ...b, blockers: [{ ...b.blockers[0], bundle: bundleWith('kodus: cell evicted the build cache, not your fault') }] }, { baseBuilt: false })).toBe(false);
+    });
+
+    it('is the PR\'s when its blocker is anything but a boot timeout, even if it was building', () => {
+        expect(coldBuildTimeout({ ...blocked('toolchain', 'compose_up', 'compose up: exit 1'), buildingAtTimeout: true } as any, { baseBuilt: false })).toBe(false);
+    });
+
+    it('names its cause on the uncovered paths', () => {
+        expect(bootBlockerOf(timedOut({ buildingAtTimeout: true }).blockers, undefined, true)).toEqual({ kind: 'resources', cause: 'pr_build_cold_timeout' });
+        expect(bootBlockerOf(timedOut().blockers)).toEqual({ kind: 'resources', cause: 'boot_timeout' });
+        // The evicted build state keeps its own, more specific, cause.
+        expect(bootBlockerOf(timedOut().blockers, '2026-11-13T07:31:31.000Z', true)).toEqual({ kind: 'resources', cause: 'build_state_evicted' });
     });
 });
