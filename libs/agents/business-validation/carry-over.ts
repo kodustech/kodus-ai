@@ -368,8 +368,11 @@ function signs(text: string): string {
  * has no label word and no separator after it, and stays; so does one of
  * three digits or more ("AC 220 volts"), which no criterion list reaches.
  */
+// Each run of spaces sits after something it can't be (a bracket, a
+// separator): two optional runs side by side made a long run of spaces
+// take seconds to reject (CodeQL on #2804).
 const LABEL =
-    /^[\s*•-]*[[(]?\s*(?:(?:(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio|requirement|requisito|req|ac)\s*[-#]?\s*|r)\d{1,2}(?:\.\d{1,2})*\s*[)\]]?\s*[:.)\-–—]?|\d{1,2}(?:\.\d{1,2})*\s*(?:[)\]]\s*[:.\-–—]?|[:.]))\s+/iu;
+    /^[\s*•-]*(?:[[(]\s*)?(?:(?:(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio|requirement|requisito|req|ac)\s*(?:[-#]\s*)?|r)\d{1,2}(?:\.\d{1,2})*(?:\s*[)\]])?(?:\s*[:.)\-–—])?|\d{1,2}(?:\.\d{1,2})*\s*(?:[)\]](?:\s*[:.\-–—])?|[:.]))\s+/iu;
 
 export function withoutLabel(text: string): string {
     return text.replace(LABEL, '');
@@ -405,10 +408,27 @@ function overlap(a: Set<string>, b: Set<string>): number {
  * not inherit the other's acceptance.
  */
 export function requirementKey(text: string): string {
-    return withoutLabel(text)
-        .toLowerCase()
-        .replace(/\s+/g, ' ')
-        .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    return trimToWords(withoutLabel(text).toLowerCase().replace(/\s+/g, ' '));
+}
+
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+/**
+ * The text from its first letter or digit to its last. A scan, not
+ * `/[^\p{L}\p{N}]+$/`: that regex retries from every position, so a long
+ * run of punctuation inside the text took seconds.
+ */
+function trimToWords(text: string): string {
+    const chars = Array.from(text);
+    const first = chars.findIndex((c) => WORD_CHAR.test(c));
+    if (first < 0) {
+        return '';
+    }
+    let last = chars.length - 1;
+    while (!WORD_CHAR.test(chars[last])) {
+        last -= 1;
+    }
+    return chars.slice(first, last + 1).join('');
 }
 
 /** What the judge read of a task, hashed: its title, text and fields. */

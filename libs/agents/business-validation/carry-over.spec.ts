@@ -584,6 +584,29 @@ describe('carryOver when the task changed', () => {
 // from matching "X", so every requirement read as changed, and a "was met"
 // note was lost.
 describe('a criterion label the judge adds or drops', () => {
+    // CodeQL on #2804: two runs of spaces side by side made a long run take
+    // seconds to reject (200k characters: minutes); the text is the task's.
+    it('reads a long run of spaces or punctuation in linear time', () => {
+        const n = 200_000;
+        const started = Date.now();
+        expect(withoutLabel('\t'.repeat(n) + 'x')).toBe('\t'.repeat(n) + 'x');
+        expect(withoutLabel('ac' + ' '.repeat(n) + 'x')).toBe(
+            'ac' + ' '.repeat(n) + 'x',
+        );
+        expect(withoutLabel('AC1' + ' '.repeat(n) + 'x')).toBe('x');
+        expect(requirementKey('a' + '!'.repeat(n) + 'b')).toBe(
+            'a' + '!'.repeat(n) + 'b',
+        );
+        expect(Date.now() - started).toBeLessThan(2_000);
+    });
+
+    it('trims the punctuation around a key, whatever the script', () => {
+        expect(requirementKey('  «Reload!»  ')).toBe('reload');
+        expect(requirementKey('(𝐀 reload 𝟐)!')).toBe('𝐀 reload 𝟐');
+        expect(requirementKey('?!…')).toBe('');
+        expect(requirementKey('')).toBe('');
+    });
+
     it.each([
         'AC1: Users can reload',
         'AC-2 – Users can reload',
