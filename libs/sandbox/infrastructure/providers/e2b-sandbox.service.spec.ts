@@ -879,6 +879,12 @@ describe('buildE2BRemoteCommands', () => {
             ['TOKEN=${X:-${Y:-${Z:-a abc123 }}} seq', ''],
             ['TOKEN=${X:-a abc123 seq', ''],
             ['TOKEN=$[a abc123 ] seq', ''],
+            // #2805 review: a quoted string inside `"$(…)"`, `` "`…`" `` or
+            // `${…}`, and a `$'…'` with an escaped quote, are one word too.
+            ['TOKEN="$(echo "a abc123 b")" seq', 'seq'],
+            ['TOKEN="`echo "a abc123 b"`" seq', 'seq'],
+            ['TOKEN=${X:-"a } abc123 b"} seq', 'seq'],
+            ["TOKEN=$'x\\' abc123 ' seq", 'seq'],
             ['/usr/bin/git log', '/usr/bin/git'],
             ['./scripts/run.sh --fast', './scripts/run.sh'],
         ])('logs no value of %j (program %j)', async (command, program) => {

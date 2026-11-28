@@ -179,12 +179,15 @@ function headOf(text: string, max: number): string {
 /**
  * A leading inline assignment and its value: `NAME=v`, `NAME+=v` or
  * `ARR[0]=v`, the value plain, quoted, escaped, `$(…)`, `${…}` or `` `…` ``
- * (#2744). A space inside `${…}` is part of the value, so a bare `{` or `[`
+ * (#2744), or `$'…'`. A quoted string inside `"$(…)"`, `` "`…`" ``, `$(…)`
+ * or `${…}` is read whole: bash keeps its spaces in the value (#2805
+ * review). A space inside `${…}` is part of the value, so a bare `{` or `[`
  * (an unclosed `${`, a `$[…]`) ends it: what follows starts with one and is
- * logged as no program.
+ * logged as no program. `\$(?!\()` keeps an unclosed quote followed by many
+ * `$(a)` linear.
  */
 const INLINE_ASSIGNMENT =
-    /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s]*\])?\+?=(?:"(?:[^"\\]|\\.)*"|'[^']*'|`(?:[^`\\]|\\.)*`|\$\((?:[^()]|\([^()]*\))*\)|\$\{(?:[^{}]|\{[^{}]*\})*\}|\\.|[^\s;|&<>()'"`\\{[])*\s*/;
+    /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s]*\])?\+?=(?:\$'(?:[^'\\]|\\.)*'|"(?:[^"\\$`]|\\.|\$\((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^()"']|\([^()]*\))*\)|`(?:[^`\\]|\\.)*`|\$(?!\())*"|'[^']*'|`(?:[^`\\]|\\.)*`|\$\((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^()"']|\([^()]*\))*\)|\$\{(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^{}"']|\{[^{}]*\})*\}|\\.|[^\s;|&<>()'"`\\{[])*\s*/;
 /** `env` and its flags, when a command follows; `-u` and `-C` take a word. */
 const ENV_PREFIX = /^env(?:\s+(?:-[uC]\s*[^\s-]\S*|-[A-Za-z-]+))*\s+/;
 /** What a program's name looks like: a word or a path, nothing a value
