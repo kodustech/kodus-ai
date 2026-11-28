@@ -448,6 +448,26 @@ describe('sameResult (#2423)', () => {
             expect(sameResult(on([cache, rename]), on([rename]))).toBe(false);
             expect(sameResult(on([rename]), on([cache, rename]))).toBe(false);
         });
+
+        // #2804 review: the split parts and a change on all three files would
+        // otherwise account for both earlier changes, one bullet more.
+        it('is a change when a split comes with a change on the whole and more', () => {
+            const audit = { change: 'Adds an audit log', evidence: at('c.ts') };
+            const all = {
+                change: 'Reworks the students module',
+                evidence: at(
+                    'fixtures/students.min.json',
+                    'src/enrollment/students-fixture.ts',
+                    'c.ts',
+                ),
+            };
+            expect(sameResult(on([whole, audit]), on([...split, all]))).toBe(
+                false,
+            );
+            expect(sameResult(on([...split, all]), on([whole, audit]))).toBe(
+                false,
+            );
+        });
     });
 
     it('reads a skip about another task as a change', () => {

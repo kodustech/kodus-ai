@@ -818,6 +818,22 @@ describe('matchRegrouped', () => {
             ).toEqual([undefined, undefined]);
         });
 
+        // #2804 review: the whole split here would also be a part of the
+        // third change, which then read as the same earlier changes.
+        it('never merges an earlier change it already split', () => {
+            expect(
+                matchRegrouped(
+                    [
+                        change('A', 'a.ts'),
+                        change('B', 'b.ts'),
+                        change('Reworks all', 'a.ts', 'b.ts', 'c.ts'),
+                    ],
+                    [change('Whole', 'a.ts', 'b.ts'), change('C', 'c.ts')],
+                    [undefined, undefined, undefined],
+                ),
+            ).toEqual([[0], [0], undefined]);
+        });
+
         it('never takes a part citing a file outside the whole', () => {
             expect(
                 matchRegrouped(

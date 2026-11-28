@@ -252,6 +252,7 @@ export function matchRegrouped(
         .map((_, j) => j)
         .filter((j) => !taken.has(j) && changeFiles(before[j]).length);
     const result: Array<number[] | undefined> = now.map(() => undefined);
+    const splitBefore = new Set<number>();
     // Split: several of this run's changes are one earlier change.
     for (const j of openBefore) {
         const whole = changeFiles(before[j]);
@@ -270,15 +271,19 @@ export function matchRegrouped(
             )
         ) {
             parts.forEach((i) => (result[i] = [j]));
+            splitBefore.add(j);
         }
     }
-    // Merge: one of this run's changes is several earlier ones.
+    // Merge: one of this run's changes is several earlier ones. An earlier
+    // change already split is accounted for: as a part here too it would
+    // let a change on its files and more read as the same (#2804 review).
     for (const i of openNow) {
         if (result[i]) continue;
         const whole = changeFiles(now[i]);
         const parts = openBefore.filter((j) => {
             const files = changeFiles(before[j]);
             return (
+                !splitBefore.has(j) &&
                 within(files, whole) &&
                 openNow.filter((k) => within(files, changeFiles(now[k])))
                     .length === 1
