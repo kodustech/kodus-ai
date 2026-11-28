@@ -29,6 +29,7 @@ export const RUNTIME_PRODUCT_ORGANIZATION_TABLES: readonly string[] = [
     'runtime_push_setups',
     'runtime_kept_checks',
     'runtime_run_targets',
+    'runtime_pr_author_descriptions',
 ];
 
 /**
