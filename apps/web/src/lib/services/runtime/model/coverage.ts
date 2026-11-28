@@ -42,6 +42,34 @@ const UNCOVERED_REASON: Record<RunUncovered["reason"], string> = {
     blocker: "Something the app needs was missing.",
 };
 
+/** Why the planner left an entry point with no probe (the report's noProbeCause), for a developer. */
+const NO_PROBE_CAUSE_REASON: Record<
+    NonNullable<RunUncovered["noProbeCause"]>,
+    string
+> = {
+    plan_failed: "No test for this file: Kody could not make a test plan for this Run.",
+    planner_declined: "No test for this file: Kody judged that no request can reach it.",
+    explored_no_probe:
+        "No test for this file: Kody explored the app but found no request that reaches it.",
+    no_probe_submitted: "No test for this file: the test plan had no test for it.",
+};
+
+/** The first try after a reset that hit a cold app, said on the side it happened. */
+export const coldStartNote = (
+    coldStart: RunPath["coldStart"],
+    baseLabel: string,
+): string | undefined => {
+    const sides = new Set((coldStart ?? []).map((c) => c.side));
+    if (!sides.size) return undefined;
+    const where =
+        sides.size === 2
+            ? `on ${baseLabel} and on this PR`
+            : sides.has("base")
+              ? `on ${baseLabel}`
+              : "on this PR";
+    return `The first try after the reset hit a cold app ${where} and was ignored.`;
+};
+
 /** Why a probe that ran could not decide, by its verdict. */
 const UNDECIDED_REASON: Partial<Record<ProbeVerdict["verdict"], string>> = {
     inconclusive: UNCOVERED_REASON.inconclusive,
@@ -66,6 +94,8 @@ export const untestedReason = (
 ): Pick<CoverageRow, "detail" | "action"> => {
     if (!uncovered) return { detail: [UNCOVERED_REASON.no_probe] };
     const blocker = uncovered.blocker;
+    if (uncovered.reason === "no_probe" && uncovered.noProbeCause)
+        return { detail: [NO_PROBE_CAUSE_REASON[uncovered.noProbeCause]] };
     if (uncovered.reason !== "blocker" || !blocker)
         return { detail: [reasonLabel(uncovered.reason, baseLabel)] };
     if (blocker.kind === "missing_env" && blocker.name)
@@ -136,7 +166,7 @@ export const coverageRows = (
             p.verdict,
         ]),
     );
-    const rows: CoverageRow[] = runPaths.paths.map((path) => {
+    const pathRows: CoverageRow[] = runPaths.paths.map((path): CoverageRow => {
         const baseLabel = path.baseLabel ?? recordedBaseLabel;
         const meta = RUN_PATH_OUTCOME_META[path.outcome];
         const base = {
@@ -208,6 +238,10 @@ export const coverageRows = (
                     detail: [answersLine(path, baseLabel)],
                 };
         }
+    });
+    const rows: CoverageRow[] = pathRows.map((row) => {
+        const cold = coldStartNote(row.path?.coldStart, row.path?.baseLabel ?? recordedBaseLabel);
+        return cold ? { ...row, detail: [...row.detail, ` · ${cold}`] } : row;
     });
     for (const u of runPaths.untested) {
         const meta = RUN_PATH_OUTCOME_META.could_not_test;

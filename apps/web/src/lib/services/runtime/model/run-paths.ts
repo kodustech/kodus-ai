@@ -48,6 +48,8 @@ export type RunPath = {
     answers?: { main: string; pr: string };
     reason: string;
     differingFields: string[];
+    /** The first rounds after a reset the gate set aside because the app was cold; the verdict rests on the warm rounds. */
+    coldStart?: Array<{ side: "base" | "pr"; round: number }>;
     steps: RunPathStep[];
     /** Main and this PR on one clock for one round each (absent on older Runs). */
     lanes?: ReplayLanes;
@@ -196,6 +198,7 @@ export function buildRunPaths(
                     : undefined,
             reason: p.reason,
             differingFields: p.differingFields ?? [],
+            ...(p.coldStart?.length ? { coldStart: p.coldStart } : {}),
             steps,
             ...(p.lanes ? { lanes: p.lanes } : {}),
         };

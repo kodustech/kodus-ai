@@ -139,6 +139,8 @@ export interface ProbeVerdict {
     intent?: FindingIntent;
     reason: string;
     differingFields?: string[];
+    /** The first rounds after a reset the gate set aside because the app was cold (gate.ts setAsideColdRound). Shown only. */
+    coldStart?: Array<{ side: 'base' | 'pr'; round: number }>;
     /**
      * The field extraction the verdict compared with (gate/stability.ts NORMALIZER_VERSION)
      * and the stability policy it started from, history included, as one snapshot (ADR-050).

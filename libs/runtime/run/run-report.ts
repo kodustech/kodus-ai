@@ -165,6 +165,11 @@ export const ReportPathSchema = z.strictObject({
     base: ObservedSchema.optional(),
     pr: ObservedSchema.optional(),
     differingFields: z.array(z.string().min(1).max(128)).max(5).optional(),
+    /** The first round after a reset that the gate set aside on a side because the app was cold: the verdict rests on the warm rounds. */
+    coldStart: z
+        .array(z.strictObject({ side: z.enum(['base', 'pr']), round: z.number().int().min(1).max(100) }))
+        .max(2)
+        .optional(),
     /** A finding on an object or array field: the leaves that differ, split by what the description reads. */
     leafChanges: ReportLeafChangesSchema.optional(),
     /** A browser probe: the first step where main and the PR part, when the gate's difference rests on a step. */

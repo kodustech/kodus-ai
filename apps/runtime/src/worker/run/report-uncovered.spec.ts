@@ -157,3 +157,16 @@ describe('why the planner left an entry point with no probe', () => {
         expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
     });
 });
+
+describe('buildReport cold start', () => {
+    const req = { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' as const };
+
+    it('carries the cold first rounds the gate set aside on a probe into its report path, and into the comment', () => {
+        const probes = [{ ...probe('GET /a', 'not_reproduced'), coldStart: [{ side: 'pr', round: 1 }] }, probe('GET /b', 'not_reproduced')];
+        const report = buildReport({ req, state: 'no_regressions' as any, verdictState: 'no_regressions', probes, steps: [], uncovered: [] });
+        expect(report.paths[0].coldStart).toEqual([{ side: 'pr', round: 1 }]);
+        expect(report.paths[1].coldStart).toBeUndefined();
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        expect(renderReportComment(report, {})).toContain('hit a cold app on this PR and was ignored');
+    });
+});

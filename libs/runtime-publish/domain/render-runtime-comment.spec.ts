@@ -425,6 +425,32 @@ describe('renderReportComment (screen 7)', () => {
         expect(body).toContain('- `DELETE /orders/:id`: no probe reached it');
     });
 
+    it('says in words why the planner left an entry point without a probe', () => {
+        const body = renderReportComment(
+            report({
+                uncovered: [
+                    { entryPoint: 'GET /a', reason: 'no_probe', noProbeCause: 'explored_no_probe' },
+                    { entryPoint: 'GET /b', reason: 'no_probe', noProbeCause: 'planner_declined' },
+                    { entryPoint: 'GET /c', reason: 'no_probe', noProbeCause: 'plan_failed' },
+                    { entryPoint: 'GET /d', reason: 'no_probe', noProbeCause: 'no_probe_submitted' },
+                ],
+            }),
+            links,
+        );
+        expect(body).toContain('- `GET /a`: Kody explored the app but found no request that reaches it');
+        expect(body).toContain('- `GET /b`: Kody judged that no request can reach it');
+        expect(body).toContain('- `GET /c`: Kody could not make a test plan for this Run');
+        expect(body).toContain('- `GET /d`: the test plan had no test for it');
+    });
+
+    it('says a first try set aside as cold was ignored, on the side it happened', () => {
+        const paths = [{ ...report().paths[1], coldStart: [{ side: 'base' as const, round: 1 }] }];
+        const body = renderReportComment(report({ state: 'no_regressions', verdictState: 'no_regressions', paths, uncovered: [] }), links);
+        expect(body).toContain('the first try after the reset hit a cold app on main and was ignored');
+        const none = renderReportComment(report({ state: 'no_regressions', verdictState: 'no_regressions', paths: [report().paths[1]], uncovered: [] }), links);
+        expect(none).not.toContain('cold app');
+    });
+
     it('a security event is said in the comment, which is never removed', () => {
         const body = renderReportComment(report({ state: 'halted', securityEvent: true }), links);
         expect(body.split('\n')[0]).toBe('### Kody Runtime · 1 regression · security event');
