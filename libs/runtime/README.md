@@ -63,7 +63,7 @@ The hub↔cell WebSocket protocol.
 2. **Image.** A healthy step on an image other than the pinned one: `inconclusive`.
 3. **Both sides needed.** No observer step on one side: `inconclusive`. Internal (vm) steps never decide.
 4. **Health.**
-   - The PR lost the machine (OOM, crash, unreachable, timeout) in every round, in at least 2 rounds, while the base stayed healthy: `finding` / `pr_destabilizes_machine`.
+   - The PR lost the machine (OOM, crash, unreachable, timeout) in every round (a boot wait that ran out while the PR's images were still building and the base booted from prepared images is not this: partly tested, cause `pr_build_cold_timeout`), in at least 2 rounds, while the base stayed healthy: `finding` / `pr_destabilizes_machine`.
    - A lost link to the observer is not the PR's doing: more rounds, then `inconclusive`.
    - Any other health failure: `inconclusive`.
 5. **Two base rounds** are required before comparing.

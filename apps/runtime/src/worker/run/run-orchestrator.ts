@@ -83,7 +83,7 @@ import { stableStepId } from './step-id';
 import { claimIdFor } from '../../shared/claim-id';
 import { externalVerificationPlan } from './external-verification';
 import { keptOutcomesOf, type PlayedKeptCheck, playKeptChecks } from './kept-checks';
-import { bootBlockerOf, entryPointsWithRoutes, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, uncoveredByMemberNotBooted, uncoveredOf, buildReport, observedOf } from './report';
+import { bootBlockerOf, coldBuildTimeout, entryPointsWithRoutes, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, uncoveredByMemberNotBooted, uncoveredOf, buildReport, observedOf } from './report';
 import { buildStepsOf, phasesOf } from './build-steps';
 import { type PhaseEstimates, phaseEstimates } from './run-estimates';
 import type { RunEvidence } from './run-evidence';
@@ -143,6 +143,12 @@ class RunAbort extends Error {
 }
 
 const unresolvedImage = (c: Claim): boolean => !c.manifest.imageId?.trim() || c.manifest.imageId === LATEST_IMAGE;
+
+/**
+ * The side ran an image build of its own: it names no prepared image (the cell built it from the recipe), or its boot's
+ * build steps say some ran with no cache. A side that booted from the environment's template did neither.
+ */
+const builtItsImages = (c: Claim): boolean => unresolvedImage(c) || (c.timing?.buildSteps ? c.timing.buildSteps.done > c.timing.buildSteps.cached : false);
 
 /**
  * Both sides came up, and neither names a prepared image, on two cells: no
@@ -1098,6 +1104,19 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
             prOnlyDeniedHosts([...(await deps.claims.deniedEgressOfRun(req.organizationId, req.runId)), ...bundleDeniedOf(pr)]),
         );
         if (denied.length) return { finished: await prBootDenied(run, b, pr, denied) };
+        // The base booted from prepared images and the PR was still building its own when the wait ran out: the time
+        // measures our cache, not the PR (report.ts coldBuildTimeout). Facts of the cell, the hub and the worker only.
+        if (coldBuildTimeout(pr, { baseBuilt: builtItsImages(base) })) {
+            return {
+                finished: await prBootNotAttributed(
+                    run,
+                    b,
+                    pr,
+                    "the PR's images were still building from scratch when the wait ran out; the base started from prepared images; not attributed to the PR",
+                    true,
+                ),
+            };
+        }
         // A base that booted from the bake never ran the build the PR failed: the comparison is fair only once a base built
         // cold from the recipe has booted too. The PR's output decides nothing (infraBootBlocker); the cold base's boot does.
         if (!unresolvedImage(base) && (await confirmedByColdBase(run)) === 'fails') {
@@ -1133,9 +1152,9 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
  * A PR side that stopped the boot and is not attributed to the PR: partly tested, every behavior entry point untested
  * with the PR's boot blocker as the cause, and the reason says why it is not the PR's.
  */
-async function prBootNotAttributed(run: RunScope, b: BootedSides, pr: Blocked, reason: string): Promise<RunResult> {
+async function prBootNotAttributed(run: RunScope, b: BootedSides, pr: Blocked, reason: string, coldBuildTimedOut = false): Promise<RunResult> {
     const { deps, req } = run;
-    const blocker = bootBlockerOf(pr.blockers, pr.buildStateEvictedAt);
+    const blocker = bootBlockerOf(pr.blockers, pr.buildStateEvictedAt, coldBuildTimedOut);
     const analysis = await diffAnalysisOf(run);
     const ids = await deps.step('uncovered:pr-boot', async () => {
         const ids = behaviorEntryPointIds(analysis);

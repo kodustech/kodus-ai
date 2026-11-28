@@ -319,7 +319,7 @@ function validBlocker(b: (ProbeVerdict['blocker'] & { cause?: string }) | undefi
  * for missing_env, the variable it names. The catalog's own kinds that the
  * report does not know (not_ready) read as unknown.
  */
-export function bootBlockerOf(blockers: BlockerInput[], buildStateEvictedAt?: string): { kind: BlockerKind; name?: string; cause?: BootBlockerCause } | undefined {
+export function bootBlockerOf(blockers: BlockerInput[], buildStateEvictedAt?: string, coldBuildTimedOut?: boolean): { kind: BlockerKind; name?: string; cause?: BootBlockerCause } | undefined {
     const first = blockers[0];
     if (!first) return undefined;
     const c = classifyBlocker({ kind: first.kind, signature: first.signature, message: first.message, ...(first.bundle ? { bundle: first.bundle } : {}) });
@@ -328,7 +328,7 @@ export function bootBlockerOf(blockers: BlockerInput[], buildStateEvictedAt?: st
     // A boot that outlived its wait is no machine out of resources (demo-calcom#2 said so); one whose build
     // ran cold because the cell had evicted the environment's build state says that instead.
     const timedOut = first.signature === 'boot_timeout';
-    const cause: BootBlockerCause | undefined = timedOut ? (buildStateEvictedAt ? 'build_state_evicted' : 'boot_timeout') : undefined;
+    const cause: BootBlockerCause | undefined = timedOut ? (buildStateEvictedAt ? 'build_state_evicted' : coldBuildTimedOut ? 'pr_build_cold_timeout' : 'boot_timeout') : undefined;
     return { kind, ...(name && ENV_NAME.test(name) ? { name } : {}), ...(cause ? { cause } : {}) };
 }
 
@@ -400,6 +400,27 @@ const isCellFault = (b: BlockerInput, buildStateEvictedAt: string | undefined) =
  */
 export function infraBootBlocker(side: { blockers: BlockerInput[]; buildStateEvictedAt?: string }): boolean {
     return side.blockers.length > 0 && side.blockers.every((b) => isCellFault(b, side.buildStateEvictedAt));
+}
+
+/**
+ * A PR side whose boot outlived its wait while its images were still building,
+ * when the base started from prepared images (the environment's template, no
+ * build): the sides did not do comparable work, so the elapsed time measures
+ * Kody's build cache, not the pull request. Decided only by records the cell,
+ * the hub and the worker keep: the blocker is a boot_timeout (every blocker of
+ * the side), the cell's claim.progress said a build step was running when the
+ * wait ran out (`buildingAtTimeout`), and the base ran no build (`baseBuilt`
+ * false). A PR that finished building and then hung, or never became healthy,
+ * or whose base built as well, stays the PR's; and no text the PR wrote (a log
+ * line, an exit message) enters: only a signature and two flags (S1-01).
+ */
+export function coldBuildTimeout(side: { blockers: BlockerInput[]; buildingAtTimeout?: boolean }, opts: { baseBuilt: boolean }): boolean {
+    return (
+        !opts.baseBuilt &&
+        side.buildingAtTimeout === true &&
+        side.blockers.length > 0 &&
+        side.blockers.every((b) => b.signature === 'boot_timeout')
+    );
 }
 
 /** could_not_boot is written only when the base's boot is blocked (run-orchestrator.ts): its cause is the uncovered paths' blocker. */

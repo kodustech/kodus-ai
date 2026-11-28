@@ -181,4 +181,46 @@ describe('the boot timing of a Run', () => {
         expect((await projection.get(req.runId))!.coldBuild).toEqual({ side: 'pr', cause: 'build_state_evicted', evictedAt });
         expect(published.filter((p) => p.report).at(-1)!.report!.coldBuild).toEqual({ side: 'pr', cause: 'build_state_evicted', evictedAt });
     });
+
+    // Run a74ad853: the base booted from the environment's template (no build) while the PR built every image cold
+    // and was still building when the wait ran out; the elapsed time measured our cache, not the PR.
+    describe('a PR boot_timeout while the base booted without building', () => {
+        const timeout = { kind: 'resources' as const, signature: 'boot_timeout', message: 'the boot did not finish in 36 min, the most a boot of this claim waits' };
+        const run = async (prBlocked: Record<string, unknown>, baseTiming?: Record<string, unknown>) => {
+            const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
+            const acquire = env.acquire.bind(env);
+            env.acquire = async (r) => {
+                if (r.ref.side === 'pr') return { status: 'blocked', blockers: [timeout], ...prBlocked } as any;
+                const c = await acquire(r);
+                return isBlocked(c) || !baseTiming ? c : { ...c, timing: baseTiming as any };
+            };
+            const { deps, projection, published } = inMemoryRunDeps({ env });
+            const req = shopRunRequest();
+            await seed(projection, req);
+            const result = await runRuntimeRun(req, deps);
+            return { result, projection: await projection.get(req.runId), report: published.filter((p) => p.report).at(-1)?.report };
+        };
+
+        it('still building at the wait: partly tested with its cause, never a finding', async () => {
+            const { result, projection, report } = await run({ buildingAtTimeout: true });
+            expect(result).toMatchObject({ state: 'partly_tested' });
+            expect(projection!.findings ?? []).toEqual([]);
+            expect(report!.uncovered.length).toBeGreaterThan(0);
+            expect(report!.uncovered.every((u) => u.blocker?.kind === 'resources' && u.blocker.cause === 'pr_build_cold_timeout')).toBe(true);
+        });
+
+        it('built, then never became healthy within the wait: a regression as before', async () => {
+            expect(await run({})).toMatchObject({ result: { state: 'regression' } });
+        });
+
+        it('the base built too: a regression as before', async () => {
+            const baseTiming = { prepareMs: 4_000, buildMs: 600_000, buildSteps: { steps: 20, done: 20, cached: 0, errored: 0, slowest: [] } };
+            expect(await run({ buildingAtTimeout: true }, baseTiming)).toMatchObject({ result: { state: 'regression' } });
+        });
+
+        it('an evicted build state keeps its own cause', async () => {
+            const { report } = await run({ buildingAtTimeout: true, buildStateEvictedAt: '2026-11-13T07:31:31.000Z' });
+            expect(report!.uncovered.every((u) => u.blocker?.cause === 'build_state_evicted')).toBe(true);
+        });
+    });
 });

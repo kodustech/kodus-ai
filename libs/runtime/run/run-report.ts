@@ -183,9 +183,11 @@ export type ReportPath = z.infer<typeof ReportPathSchema>;
  * Why a boot blocker's paths were not tested, past its kind: the boot
  * outlived its wait (boot_timeout, kind resources, which is not a machine out
  * of resources), or it did because its builds ran with no cache, the cell
- * having evicted the environment's build state (build_state_evicted).
+ * having evicted the environment's build state (build_state_evicted), or the
+ * PR's images were still building from scratch when the wait ran out while the
+ * base started from prepared images (pr_build_cold_timeout).
  */
-export const BOOT_BLOCKER_CAUSES = ['boot_timeout', 'build_state_evicted'] as const;
+export const BOOT_BLOCKER_CAUSES = ['boot_timeout', 'build_state_evicted', 'pr_build_cold_timeout'] as const;
 export type BootBlockerCause = (typeof BOOT_BLOCKER_CAUSES)[number];
 
 /**
