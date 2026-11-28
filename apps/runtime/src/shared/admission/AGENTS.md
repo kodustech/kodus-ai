@@ -6,7 +6,7 @@ Admission of Runs and setups before they take a cell: the durable admission requ
 - The contract: `admission-contract.ts` `AdmissionStore` (accept, approve, take, defer, reserve, ticket, dispatch, start, finish, cleanup, due), `PhysicalAdmissionClient` (the worker's reservation port), the closed `AdmissionState` and `AdmissionReason` sets, `ADMISSION_WAIT_MS`, `ADMISSION_APPROVAL_MS`, `ADMISSION_BYTE_LIMITS`.
 - The transitions, once for both stores: `admission-store.ts` `AdmissionStoreBase` (payload schema, dedupe by `canonicalAdmissionPayloadHash`, waiting and backlog bounds, fenced leases, shared Run/setup execution limits, a setup at most one per org). `PgAdmissionStore` (`pg-admission-store.ts`) supplies its transaction and reads on `runtime_admission_requests`.
 - PR fences: `pr-admission-store.ts` `PgPrAdmissionStore` (`register`, `current`, `cancel`, `canCancel` over `runtime_pr_fences`, `runtime_pr_run_generations`, `runtime_pr_cancel_generations`), token `PR_ADMISSION_STORE`.
-- Physical reservation: `physical-admission-directory.ts` `PgPhysicalAdmissionDirectory` (`reserve` a pair's slots on one cell under the org's advisory lock, `matches`, `pin`, `release`, `retarget`), on `runtime_cell_reservations` and `runtime_cell_sessions.free_slots`.
+- Physical reservation: `physical-admission-directory.ts` `PgPhysicalAdmissionDirectory` (`reserve` a pair's slots on one cell under the org's advisory lock, or one side's on its own host when the pair does not fit one host (`splitsSides`; a request of one member), `matches`, `pin`, `release`, `retarget`), on `runtime_cell_reservations` and `runtime_cell_sessions.free_slots`.
 
 ## Does not own
 - The admission workflows and their maintenance: `apps/runtime/src/worker/dbos/admission-coordinator.ts`, `run-engine.service.ts`.
@@ -21,6 +21,7 @@ Admission of Runs and setups before they take a cell: the durable admission requ
 - A permit is freed only after cleanup is confirmed (`finishExecution`, `acknowledgeTicketCleanup`); expiry or cancellation alone keeps it.
 - A cancel before accept is a tombstone: a later accept answers `cancelled`.
 - A request's `isolation` minimum is never placed lower: `reserve` takes only cells whose hello isolation satisfies it and refuses `isolation_unavailable` (not retryable) when cells are there and none does; the hub's ticket service checks the cell again. Every Run and setup claim of the worker asks the deployment's `RUNTIME_ISOLATION_MINIMUM` when it names none (`HubEnvironmentClient`; `kernel` in the production image).
+- A pair that does not fit one host of the first perRun pool holds one ticket per side (`ticketsOf`: the base's with the PR's as `sibling`), each on the host bound to `run:<org>/<run>/<side>`; the hub and `PgPhysicalAdmissionDirectory` only ever see one ticket, and a side's ticket carries the whole host's grant as `size`.
 - Cleanup failures cross into logs only as `AdmissionCleanupFailureReason`, never remote text.
 
 ## Where new code goes

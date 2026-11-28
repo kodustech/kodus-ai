@@ -67,7 +67,7 @@ flowchart LR
 | --- | --- | --- |
 | Cell choice for the worker | `apps/runtime/src/shared/persistence/cell-directory.ts:234` `reserveCellFor` | Eligible = connected, heartbeat in 30 s, `owner = 'kodus' OR org_id = $1` (`:100`); ordered by the environment's pool cell, own cells, spread, free slots (`:146`); refusals `no_capacity` with `hosts` and `nextFreeAt`, `org_capacity`, `size_unavailable`, `isolation_unavailable`, `backend_unavailable` (`:46-62`) |
 | Same backend for both sides | `cell-directory.ts:106` `sameBackend`, `:112` `SIBLING_BACKEND_SQL` | The other side's driver and isolation fix this side's |
-| Physical admission (both sides on one cell) | `apps/runtime/src/shared/admission/physical-admission-directory.ts:40` | Opt-in (`RUNTIME_DURABLE_ADMISSION`); reasons in `admission-contract.ts:41` |
+| Physical admission (both sides on one cell, or one host per side when the pair does not fit) | `apps/runtime/src/shared/admission/physical-admission-directory.ts:40` | Opt-in (`RUNTIME_DURABLE_ADMISSION`); reasons in `admission-contract.ts:41` |
 | Memory admission on the hub | `apps/runtime/src/hub/claims/cell-memory.ts:9` (ADR-070) | The replica holding a cell admits by committed MB |
 | Capacity wait shown to users | `libs/runtime/run/run-projection.ts:122`, `apps/runtime/src/worker/env/hub-environment-runtime.ts:279` | `hosts`, `cap`, `nextFreeAt` |
 | Cell sessions and cells | `apps/runtime/src/shared/persistence/runtime-schema.ts:15` (`runtime_cell_sessions`), `:71` (`runtime_cells`), `:89` (`runtime_cell_tokens`) | No pool, no host, no cordon column |
@@ -195,7 +195,15 @@ Changes:
 - A refusal names the pool it was about: `no_capacity` gains `pool` and, when the controller has a host on its way,
   `hostReadyAt` (the controller's estimate) next to `nextFreeAt`.
 - The physical admission path (`physical-admission-directory.ts:40`) takes the same pool list and cordon filter, so the
-  two paths never disagree (the gap `isolation-architecture.md` already notes for isolation).
+  two paths never disagree (the gap `isolation-architecture.md` already notes for isolation). A pair that does not fit
+  one host splits there too: the worker's client asks the directory (`splitsSides`), then reserves one side at a time
+  (a request of one member, `run:<org>/<run>/<side>`), each on the host bound to it, and holds one ticket per side (the
+  base's, with the PR's as `sibling`; the hub and the directory only ever see one). Both sides are always asked, so both
+  hosts are demanded at once; while one has no host the Run waits (`no_capacity`, retryable) and the side that has its
+  host gives it back, so a side never ends `pair_too_large` while its host starts. Both sides stay in the first perRun
+  pool (the only candidate), hence on one backend. On a side's host the hub reserves one claim, not a pair (nothing is
+  set aside for the other side), and the ticket's `size` is the whole host's grant, which the side's acquire must ask
+  (`sizeOnOwnHost`, as on the legacy path).
 
 ## 5. Declarative pools
 
@@ -992,7 +1000,8 @@ Open, each built with the safe default:
 8. **Breaker.** 3 failed hosts in a row make the pool not scalable for 5 minutes.
 9. **Paid starts above the plan.** Off; a full start window makes the pool not scalable and placement moves on.
 10. **Physical admission with `perRun` pools.** The durable admission path filters by pool, cordon and bound key and
-    records demand the same way; it stays opt-in (`RUNTIME_DURABLE_ADMISSION`).
+    records demand the same way, and splits a pair that does not fit one host into one ticket and one host per side
+    like the legacy path; it stays opt-in (`RUNTIME_DURABLE_ADMISSION`).
 11. **Where Kodus Cloud's pools are edited.** Files in the infra repository applied by `runtime-fleet apply`; no screen
     edits until the admin screen is approved.
 12. **The process name.** `runtime-fleet`, beside `runtime-hub` and `runtime-worker`.

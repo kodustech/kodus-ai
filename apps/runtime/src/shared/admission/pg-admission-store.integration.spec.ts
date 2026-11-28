@@ -346,6 +346,18 @@ const ticket = (row: AdmissionRecord): PhysicalAdmissionTicket => ({
             expect(await b.get(ref(foreign))).toBeNull();
         });
 
+        // Behavior: the ticket of a pair split across hosts (one per side) comes back from Postgres whole, sibling included.
+        it('keeps the sibling ticket of a pair split across hosts through a round trip', async () => {
+            const input = run();
+            const lease = await take(input);
+            await a.reserveExecution(lease, limits);
+            const current = (await a.get(ref(input)))!;
+            const base = ticket(current);
+            const paired = { ...base, sibling: { ...ticket(current), cellId: 'cell-admission-it-pr', size: { memoryMb: 12_288, cpus: 6 } } };
+            await a.attachTicket(lease, paired);
+            expect((await b.get(ref(input)))!.ticket).toEqual(paired);
+        });
+
         it('leaves attached dispatch intents repairable without exposing payloads in due scans', async () => {
             const input = run();
             const lease = await take(input);

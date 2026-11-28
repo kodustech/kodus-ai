@@ -82,6 +82,29 @@ export interface PhysicalAdmissionTicket extends AdmissionIdentity {
         idempotencyKey: string;
         claimId: string;
     }>;
+    /**
+     * What each claim of this ticket asks: set on a host bound to one side of a Run whose pair does not fit one host
+     * (the host is paid whole and nothing else runs there, so the side asks everything the cell grants).
+     * Absent: the request's own size.
+     */
+    size?: MachineSize;
+    /**
+     * A Run whose pair does not fit one host (docs/runtime/host-providers.md §4.4): the other side's ticket, on that
+     * side's own host. Only the worker holds the pair; the hub and the directory only ever see one ticket (`ticketsOf`).
+     */
+    sibling?: PhysicalAdmissionTicket;
+}
+
+/** The tickets a reservation holds, each alone (never nested): one, or one per side when the pair was split across hosts. */
+export function ticketsOf(ticket: PhysicalAdmissionTicket): PhysicalAdmissionTicket[] {
+    const { sibling, ...own } = ticket;
+    return sibling ? [own, ...ticketsOf(sibling)] : [own];
+}
+
+/** The ticket that holds a side's claim: its own host's, whichever of the pair's tickets names the side. */
+export function ticketOfSide(ticket: PhysicalAdmissionTicket, side: string): PhysicalAdmissionTicket {
+    const all = ticketsOf(ticket);
+    return all.find((t) => t.members.some((m) => m.side === side)) ?? all[0];
 }
 export type PhysicalAdmissionResult =
     | { status: 'reserved'; ticket: PhysicalAdmissionTicket }

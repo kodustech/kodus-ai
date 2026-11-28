@@ -1,4 +1,5 @@
 import { CellUnavailableError, HubRefused, MemberCleanupPendingError } from '../../shared/errors';
+import { ticketsOf } from '../../shared/admission/admission-contract';
 import type { AdmissionCleanupResult, AdmissionFinishResult, AdmissionIdentity, AdmissionLease, AdmissionLimits, AdmissionReason, AdmissionRecord, AdmissionRef, AdmissionStore, AdmissionTransition, PhysicalAdmissionClient, PhysicalAdmissionRequest, PhysicalAdmissionResult, PhysicalAdmissionTicket } from '../../shared/admission/admission-contract';
 import type { StepRunner } from '../run/ports';
 import { isCancellation } from '../workflow-cancellation';
@@ -55,7 +56,7 @@ export class AdmissionCoordinator {
         if (record.state === 'rejected' || record.state === 'expired') return refused(record.lastReason ?? 'deadline');
         if (!record.deadlineAt || Date.parse(record.deadlineAt) <= this.now().getTime()) return refused('deadline');
         if (!(record.state === 'dispatched' || record.state === 'running') || !record.permitHeld || !record.ticket) return refused('unavailable');
-        if (Date.parse(record.ticket.expiresAt) <= this.now().getTime()) return refused('ticket_expired');
+        if (ticketsOf(record.ticket).some((t) => Date.parse(t.expiresAt) <= this.now().getTime())) return refused('ticket_expired');
         let redeemed: boolean;
         try {
             redeemed = await this.physical.redeem(record.ticket);

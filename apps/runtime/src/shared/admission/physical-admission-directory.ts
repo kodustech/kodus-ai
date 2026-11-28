@@ -21,6 +21,8 @@ import { candidatePools, templateSetupKey } from '@libs/runtime/placement/candid
 import { isolationsSatisfying } from '@libs/runtime/contracts/isolation';
 
 export interface PhysicalAdmissionDirectory {
+    /** Whether the Run's pair does not fit one host of the first perRun pool, so each side is reserved alone (one request per side). */
+    splitsSides(request: PhysicalAdmissionRequest): Promise<boolean>;
     reserve(
         request: PhysicalAdmissionRequest,
         excludeCells?: string[],
@@ -53,6 +55,25 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
         },
     ) {}
 
+    /** The placement of a request, as the legacy path asks it: the Run's pair, or (one member) one side of it. */
+    private async placementOf(req: PhysicalAdmissionRequest) {
+        if (!this.opts.pools) return null;
+        const side = req.kind === 'run' && req.members.length === 1 && (req.members[0].side === 'base' || req.members[0].side === 'pr') ? req.members[0].side : undefined;
+        return candidatePools(await this.opts.pools.list(), {
+            organizationId: req.organizationId,
+            consumer: req.kind === 'run' ? 'runtime' : 'setup',
+            runId: req.kind === 'run' ? req.key : undefined,
+            ...(req.kind === 'setup' && req.setupKey ? { setupKey: req.setupKey } : {}),
+            ...(req.isolation ? { isolation: req.isolation } : {}),
+            // A pair that does not fit one host of the first perRun pool gets one host per side (candidatePools).
+            ...(req.kind === 'run' && req.size ? { sideSize: { memoryMb: req.size.memoryMb, cpus: req.size.cpus }, ...(side ? { side } : {}) } : {}),
+        });
+    }
+
+    async splitsSides(req: PhysicalAdmissionRequest): Promise<boolean> {
+        return req.kind === 'run' && req.members.length === 2 && !!(await this.placementOf(req))?.splitSides;
+    }
+
     async reserve(
         req: PhysicalAdmissionRequest,
         excludeCells: string[] = [],
@@ -62,15 +83,10 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
         );
         // The same placement as the legacy path (docs/runtime/host-providers.md §4.4): a Run's pair on its
         // first pool; on a perRun pool only the Run's (or the environment setup's) bound cell, with the demand that makes the fleet start it.
-        const placement = this.opts.pools
-            ? candidatePools(await this.opts.pools.list(), {
-                  organizationId: req.organizationId,
-                  consumer: req.kind === 'run' ? 'runtime' : 'setup',
-                  runId: req.kind === 'run' ? req.key : undefined,
-                  ...(req.kind === 'setup' && req.setupKey ? { setupKey: req.setupKey } : {}),
-                  ...(req.isolation ? { isolation: req.isolation } : {}),
-              })
-            : null;
+        const placement = await this.placementOf(req);
+        // A side is reserved alone only on its own host, and a pair only on one: a request that no longer matches what
+        // placement says now (the pool's host class changed) is asked again whole, never placed on the wrong host.
+        if (req.kind === 'run' && (placement ? !!placement.splitSides === (req.members.length === 2) : req.members.length === 1)) return { status: 'refused', reason: 'unavailable', retryable: true };
         // A claim that asks an isolation minimum goes only to a cell whose hello isolation satisfies it (never lower).
         const isolations = req.isolation && req.isolation !== 'any' ? [...isolationsSatisfying(req.isolation)] : null;
         // A template setup goes only to the cell bound to its key, whatever pool it is in; no other claim reaches that cell.

@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
+import { boundKeyOfRunSide } from '@libs/runtime/placement/candidate-pools';
 
 import { type ClaimWorkspace, claimShaOf, runClaimWorkspace, setupClaimWorkspace } from '@libs/runtime/run/run-workspace';
 
@@ -21,7 +22,7 @@ import { CellMemoryBook } from './cell-memory';
 export interface TicketServiceOptions {
     replicaId: string;
     ownership: Pick<AdmissionStore, 'get' | 'owns'>;
-    directory: PhysicalAdmissionDirectory;
+    directory: Omit<PhysicalAdmissionDirectory, 'splitsSides' | 'reserve'>;
     now?: () => number;
     ttlMs?: number;
     releaseClaim: (ref: ClaimRef) => Promise<void>;
@@ -99,9 +100,9 @@ export class TicketService {
             row.deadlineAt !== request.deadlineAt
         )
             return refused();
-        const expected =
+        const pair =
             payload.kind === 'run'
-                ? ['base', 'pr'].map((side) => ({
+                ? (['base', 'pr'] as const).map((side) => ({
                       side,
                       idempotencyKey: `${payload.request.runId}:${side}:${payload.request.attempt}`,
                   }))
@@ -111,6 +112,12 @@ export class TicketService {
                           idempotencyKey: `setup:${payload.request.key}`,
                       },
                   ];
+        // A pair that does not fit one host is reserved one side at a time, each only on the host bound to that side
+        // (docs/runtime/host-providers.md §4.4): the request names the one side, and this cell must be its host.
+        const alone = payload.kind === 'run' && request.members.length === 1 ? request.members[0].side : undefined;
+        const expected = alone ? pair.filter((m) => m.side === alone) : pair;
+        if (alone && !(payload.kind === 'run' && (alone === 'base' || alone === 'pr') && !!session.boundKey && session.boundKey === boundKeyOfRunSide(request.organizationId, payload.request.runId, alone)))
+            return refused();
         const size =
             payload.kind === 'run'
                 ? payload.request.environment.size
@@ -144,6 +151,12 @@ export class TicketService {
             this.connections.get(cellId) !== conn
         )
             return refused();
+        // On a host of its own the side is paid the whole host: it asks everything the cell grants (never less than it
+        // asked), as a claim on its own side's host does (HubEnvironmentRuntime sizeOnOwnHost).
+        const granted =
+            alone && session.maxClaimSize
+                ? { memoryMb: Math.max(size?.memoryMb ?? 0, session.maxClaimSize.memoryMb), cpus: Math.max(size?.cpus ?? 0, session.maxClaimSize.cpus) }
+                : undefined;
         const existing = this.book.findTicket(cellId, request);
         if (
             row.ticket &&
@@ -169,10 +182,11 @@ export class TicketService {
                 ...m,
                 claimId: claimIdFor(request.organizationId, m.idempotencyKey),
             })),
+            ...(granted ? { size: granted } : {}),
         };
         return this.book.reserveTicket(
             ticket,
-            size?.memoryMb,
+            granted?.memoryMb ?? size?.memoryMb,
             this.now(),
             session.driver === 'aws-ec2' && session.isolation === 'vm',
         );
@@ -242,10 +256,12 @@ export class TicketService {
             if (!sameRepos(input.repos, runClaimWorkspace(expected), input.ref.side)) return false;
         } else if (input.consumer !== 'setup' || input.environmentId !== payload.request.environmentId || input.runId !== undefined) return false;
         else if (!sameRepos(input.repos, setupClaimWorkspace(payload.request), input.ref.side)) return false;
+        // A side on a host of its own asks the whole host's grant, which this hub fixed when it reserved the ticket.
         const expectedSize =
-            row?.payload?.kind === 'run'
+            held?.ref.size ??
+            (row?.payload?.kind === 'run'
                 ? row.payload.request.environment.size
-                : row?.payload?.request.machineSize;
+                : row?.payload?.request.machineSize);
         if (
             !held ||
             !sameSize(input.size, expectedSize) ||
