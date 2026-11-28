@@ -9,7 +9,7 @@ import { isCancellation } from '../workflow-cancellation';
 import { blockerMessage } from './blocker-message';
 import { acquireForSetup, readyCheck } from './boot-once';
 import type { LearnBootOutcome, LearnLoopContext } from './learn-loop';
-import { envFor, SETUP_IMAGE, type SetupExpose, setupLogger, type SetupRun } from './setup-scope';
+import { envFor, SETUP_IMAGE, templateHostOf, type SetupExpose, setupLogger, type SetupRun } from './setup-scope';
 import { freshRefs, learnTokens } from './setup-tokens';
 
 /**
@@ -115,7 +115,7 @@ async function bootAttempt(run: SetupRun, env: EnvironmentRuntime, path: string,
                 recipe: { path, content: text, digest: recipeDigest(text) },
                 ...(cmd.machineSize ? { size: cmd.machineSize } : {}),
                 // A template's setup: its bound cell; the environment's own: the perRun host of this setup, as its first boot.
-                ...(cmd.boundKey ? { boundKey: cmd.boundKey } : { setupKey: cmd.key }),
+                ...(cmd.boundKey ? { boundKey: cmd.boundKey, ...templateHostOf(cmd) } : { setupKey: cmd.key }),
             }, cancellationSignal?.(), noCapacityWait),
         );
         if (noCapacityWait && isCapacityWait(claim)) throw new AdmissionCapacityLostError();

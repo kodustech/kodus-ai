@@ -315,7 +315,10 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
             return {
                 kind: 'capacity',
                 signature: 'host_unavailable',
-                message: `the host of pool ${r.pool} for this Run could not be started (${r.reason}); run it again`,
+                message:
+                    r.reason === 'template_host_replaced'
+                        ? 'a later template build holds this environment\'s setup host; this build\'s setup ends without a host'
+                        : `the host of pool ${r.pool} for this Run could not be started (${r.reason}); run it again`,
             };
         case 'isolation_unavailable':
             return isolationUnavailable(r.isolation).blockers[0];
@@ -337,8 +340,8 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
 }
 
 /** The acquire as the hub takes it: placement-only fields (boundKey) stay on the worker. */
-function wireOf(req: AcquireRequest): Omit<AcquireRequest, 'boundKey' | 'suiteRunId' | 'shard' | 'setupKey'> {
-    const { boundKey: _placementOnly, suiteRunId: _suitePlacement, shard: _shardPlacement, setupKey: _setupPlacement, ...wire } = req;
+function wireOf(req: AcquireRequest): Omit<AcquireRequest, 'boundKey' | 'suiteRunId' | 'shard' | 'setupKey' | 'templateHostId'> {
+    const { boundKey: _placementOnly, suiteRunId: _suitePlacement, shard: _shardPlacement, setupKey: _setupPlacement, templateHostId: _templateHost, ...wire } = req;
     return wire;
 }
 
@@ -506,7 +509,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             ...(req.consumer === 'runtime' && req.runId && (req.ref.side === 'base' || req.ref.side === 'pr') ? { side: req.ref.side } : {}),
             ...(req.environmentId ? { environmentId: req.environmentId } : {}),
             // A template's setup: only the cell bound to its key (the directory checks it is this org's).
-            ...(req.consumer === 'setup' && req.boundKey ? { boundKey: req.boundKey } : {}),
+            ...(req.consumer === 'setup' && req.boundKey ? { boundKey: req.boundKey, ...(req.templateHostId ? { templateHostId: req.templateHostId } : {}) } : {}),
             // An environment's own setup: its own perRun host, bound to `setup:<org>/<hash of the setup key>`.
             ...(req.consumer === 'setup' && !req.boundKey && req.setupKey ? { setupKey: req.setupKey } : {}),
             // A suite shard: its own perRun host, bound to `suite:<org>/<suiteRun>/<shard>`.

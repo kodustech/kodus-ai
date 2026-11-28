@@ -69,13 +69,13 @@ const BOAT = 'boat-eu-perrun';
         );
 
     /** A connected cell; a row first when it has a pool, host or binding of its own (what registration writes). */
-    const connect = async (db: PoolClient, s: PgHubStore, row: { owner?: 'kodus' | 'customer'; orgId?: string; poolId?: string; boundKey?: string; slots?: number; epoch?: boolean; maxClaimSize?: { memoryMb: number; cpus: number } } = {}) => {
+    const connect = async (db: PoolClient, s: PgHubStore, row: { owner?: 'kodus' | 'customer'; orgId?: string; poolId?: string; boundKey?: string; hostId?: string; slots?: number; epoch?: boolean; maxClaimSize?: { memoryMb: number; cpus: number } } = {}) => {
         const cellId = `it-cell-${randomUUID()}`;
         const owner = row.owner ?? 'kodus';
         if (row.poolId || row.boundKey) {
             await db.query(
                 `INSERT INTO runtime.runtime_cells (cell_id, organization_id, owner, topology, certificate_serial, pool_id, bound_key, host_id) VALUES ($1, $2, $3, 'fleet', 'ff', $4, $5, $6)`,
-                [cellId, row.orgId ?? null, owner, row.poolId ?? null, row.boundKey ?? null, row.boundKey ? `host-${randomUUID()}` : null],
+                [cellId, row.orgId ?? null, owner, row.poolId ?? null, row.boundKey ?? null, row.boundKey ? (row.hostId ?? `host-${randomUUID()}`) : null],
             );
         }
         await s.upsertSession({ cellId, replicaId: 'r', replicaUrl: `u-${cellId}`, owner, ...(row.orgId ? { orgId: row.orgId } : {}), driver: 'fake', ...(row.epoch ? { sessionEpoch: randomUUID() } : {}), ...(row.maxClaimSize ? { maxClaimSize: row.maxClaimSize } : {}) });
@@ -345,6 +345,24 @@ const BOAT = 'boat-eu-perrun';
 
                 expect(cellOf(await cells.reserveCell(org, setup(org, `template:other-org/env-1`)))).toBe(shared);
                 expect(await freeSlots(db, foreign)).toBe(4);
+            }));
+
+        it('a setup made for another host is refused once a later build holds the key, and still goes to its own host', () =>
+            isolated(async (db, s) => {
+                const org = `org-${randomUUID()}`;
+                const key = `template:${org}/env-1`;
+                const later = await connect(db, s, { boundKey: key, hostId: 'tpl-later' });
+                const cells = directory(db);
+                const stale = { ...setup(org, key), templateHostId: 'tpl-earlier' };
+
+                // dev 2026-11-28: the earlier build's setup took this host and held its memory until the later build timed out.
+                expect(await cells.reserveCell(org, stale)).toEqual(expect.objectContaining({ refused: 'host_unavailable', reason: 'template_host_replaced' }));
+                expect(await freeSlots(db, later)).toBe(4);
+                expect(cellOf(await cells.reserveCell(org, { ...setup(org, key), templateHostId: 'tpl-later' }))).toBe(later);
+
+                // While its own host is still up beside the later one, the earlier setup keeps it.
+                const earlier = await connect(db, s, { boundKey: key, hostId: 'tpl-earlier' });
+                expect(cellOf(await cells.reserveCell(org, { ...stale, claimId: claimIdFor(org, 'setup:s-0:boot') }))).toBe(earlier);
             }));
 
         it('a cell bound to a template takes no other claim: not a Run, not an ordinary setup, not a setup of another template', () =>

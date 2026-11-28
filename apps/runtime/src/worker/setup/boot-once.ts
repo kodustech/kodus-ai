@@ -17,7 +17,7 @@ import { blockerMessage } from './blocker-message';
 import { setupBootPhases } from './boot-phases';
 import { suiteStepId } from '../suite/suite-environment';
 import { checkSuite, SUITE_CHECK_TIMEOUT_MS } from './suite-check';
-import { envFor, SETUP_IMAGE, type SetupDeps, type SetupExpose, setupLogger, type SetupRun, type SetupStepRunner } from './setup-scope';
+import { envFor, SETUP_IMAGE, templateHostOf, type SetupDeps, type SetupExpose, setupLogger, type SetupRun, type SetupStepRunner } from './setup-scope';
 import { askTokens, useTokens } from './setup-tokens';
 
 /**
@@ -167,7 +167,7 @@ async function acquireBoot(run: SetupRun, b: BootAttempt, again: boolean): Promi
             ...(cmd.diagnosticHold ? { diagnosticHold: true } : {}),
             // A template's setup goes only to the cell bound to its key (host-providers.md §8.2); the environment's own
             // setup, on a perRun pool, to the host bound to this setup, which its repair boots reuse.
-            ...(cmd.boundKey ? { boundKey: cmd.boundKey } : { setupKey: cmd.key }),
+            ...(cmd.boundKey ? { boundKey: cmd.boundKey, ...templateHostOf(cmd) } : { setupKey: cmd.key }),
             // The environment's machine size; the cell refuses one above what it grants.
             ...(cmd.machineSize ? { size: cmd.machineSize } : {}),
             // Only the default branch's builds may leave the environment their cache (S-52), as only they bake.

@@ -1,4 +1,4 @@
-import { pairFitsHost, boundKeyOfRunSide, templateSetupKey, boundKeyOfRun, boundKeyOfSetup, boundKeyOfSuite, boundKeyOfTemplate, candidatePools, suiteKeyOf, type PoolView } from './candidate-pools';
+import { pairFitsHost, boundKeyOfRunSide, templateSetupKey, templateSetupHostOf, boundKeyOfRun, boundKeyOfSetup, boundKeyOfSuite, boundKeyOfTemplate, candidatePools, suiteKeyOf, type PoolView } from './candidate-pools';
 
 const pool = (over: Partial<PoolView> & Pick<PoolView, 'poolId'>): PoolView => ({
     scope: 'kodus',
@@ -173,5 +173,16 @@ describe('a Run whose two sides do not fit one host', () => {
     // Behavior: a pool with no recorded host class never splits, as before.
     it('a pool without a host class keeps the single key even for a large size', () => {
         expect(candidatePools([sized(undefined)], ask('pr', 8192))?.boundKey).toBe('run:kodus/r-1');
+    });
+});
+
+describe('templateSetupHostOf', () => {
+    it('names the setup host of a template build setup key of the org, and nothing for any other key', () => {
+        expect(templateSetupHostOf('a', 'template:a/env-1:tpl-host-1')).toBe('tpl-host-1');
+        expect(templateSetupHostOf('a', 'template:a/env-1')).toBeNull();
+        expect(templateSetupHostOf('a', 'template:b/env-1:tpl-1')).toBeNull();
+        expect(templateSetupHostOf('a', 'setup:a/env-1:tpl-1')).toBeNull();
+        expect(templateSetupHostOf('a', 'template:a/env-1:tpl 1')).toBeNull();
+        expect(templateSetupHostOf('a', undefined)).toBeNull();
     });
 });

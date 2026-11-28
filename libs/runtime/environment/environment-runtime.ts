@@ -45,6 +45,11 @@ export interface AcquireRequest {
      */
     boundKey?: string;
     /**
+     * A template's setup: the setup host it was made for (`templateSetupHostOf`). Placement refuses it, never waits,
+     * when the cell bound to `boundKey` is another host (a later build's). Never sent to the cell or the hub.
+     */
+    templateHostId?: string;
+    /**
      * A suite shard's claim (consumer `suite`): the suite run and the shard, which name the perRun host bound to it
      * (`suite:<org>/<suiteRun>/<shard>`). Placement alone reads them; the worker never sends them to the cell or the hub.
      */

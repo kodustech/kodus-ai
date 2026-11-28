@@ -7,6 +7,7 @@ import type { RuntimeEnvironmentSetupRequested } from '@libs/runtime/api/domain/
 import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { EnvironmentRuntime } from '@libs/runtime/environment';
 import { type ClaimWorkspace, type EnvironmentSetupRecord, lastActiveOf, setupClaimWorkspace } from '@libs/runtime/run';
+import { templateSetupHostOf } from '@libs/runtime/placement/candidate-pools';
 
 import type { RecipeAuthorClient } from '../agent/http-recipe-author';
 import type { SetupRepoTokensClient } from '../agent/http-setup-repo-tokens';
@@ -214,6 +215,12 @@ export function atCommit(setup: SetupScope, sha: string): SetupRun {
 }
 
 /** One per boot: each boot exposes what its own recipe says, and downloads with its own tokens. */
+/** A template build's setup: the setup host it was made for, so placement never gives it a later build's host. */
+export const templateHostOf = (cmd: { organizationId: string; key: string }): { templateHostId?: string } => {
+    const hostId = templateSetupHostOf(cmd.organizationId, cmd.key);
+    return hostId ? { templateHostId: hostId } : {};
+};
+
 export function envFor(run: SetupRun, repoToken = run.tokens.sealedRepoToken, refs = run.tokens.workspaceRefs): EnvironmentRuntime {
     const { cmd, execution } = run;
     const workspace = setupClaimWorkspace({ workspace: refs, ...(repoToken ? { repoToken } : {}) });

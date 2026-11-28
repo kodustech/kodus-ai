@@ -110,6 +110,11 @@ export interface CellWant {
      * in whatever pool, and no other claim reaches that cell. A key that is not this org's template key is ignored.
      */
     boundKey?: string;
+    /**
+     * A template's setup: the setup host it was made for. When a cell bound to `boundKey` is up and none of them is
+     * this host, a later build owns the key: refused `host_unavailable` (`template_host_replaced`), never a wait.
+     */
+    templateHostId?: string;
 }
 
 export const isCellRefusal = (r: CellLocation | CellRefusal | null): r is CellRefusal => !!r && 'refused' in r;
@@ -195,6 +200,15 @@ const ORDER = `array_position($11::text[], s.pool_id) ASC NULLS LAST, COALESCE(s
  * (null: any). $9, $10: the other side's backend. $11, $12: the pools and the
  * bound key (eligible). No row: nothing was reserved.
  */
+/**
+ * The live cells bound to the template key ($1): the one on host $2 (`own_cell`), else the pool of one on another
+ * host (`other_pool`, a later build's).
+ */
+export const TEMPLATE_HOST_SQL = `SELECT (SELECT s.cell_id FROM runtime.runtime_cell_sessions s JOIN runtime.runtime_cells c ON c.cell_id = s.cell_id
+           WHERE s.bound_key = $1 AND s.disconnected_at IS NULL AND c.host_id = $2 LIMIT 1) AS own_cell,
+       (SELECT COALESCE(s.pool_id, '') FROM runtime.runtime_cell_sessions s JOIN runtime.runtime_cells c ON c.cell_id = s.cell_id
+           WHERE s.bound_key = $1 AND s.disconnected_at IS NULL AND c.host_id IS DISTINCT FROM $2 LIMIT 1) AS other_pool`;
+
 export const RESERVE_CELL_SQL = `WITH mine AS (${MINE})
 UPDATE runtime.runtime_cell_sessions SET free_slots = free_slots - 1
   WHERE cell_id = (
@@ -309,6 +323,14 @@ export async function reserveCellFor(
     const backend = [sibling?.driver ?? null, sibling?.isolation ?? null];
     // A template's setup: its bound cell in any pool, no pool's demand (the fleet made the host already).
     const templateKey = opts.consumer === 'setup' ? templateSetupKey(orgId, opts.boundKey) : null;
+    // A setup that outlived its build (dev 2026-11-28: its host destroyed when the pool changed cell base) took the next
+    // build's host, bound to the same environment key, and held its memory until that build timed out.
+    // With its own host up beside a later one, it goes first to its own.
+    if (templateKey && opts.templateHostId) {
+        const h = (await pool.query(TEMPLATE_HOST_SQL, [templateKey, opts.templateHostId])).rows[0];
+        if (!h?.own_cell && h?.other_pool != null) return { refused: 'host_unavailable', pool: h.other_pool, reason: 'template_host_replaced' };
+        if (h?.own_cell) opts = { ...opts, prefer: h.own_cell };
+    }
     const placement = templateKey ? undefined : opts.placement;
     // Base and PR never span pools: once a side is placed, its pool is the only candidate.
     let pools: string[] | null = placement ? (sibling?.pool_id ? [sibling.pool_id] : placement.pools) : null;

@@ -165,3 +165,20 @@ export function templateSetupKey(organizationId: string, key: string | undefined
     const prefix = `template:${organizationId}/`;
     return key.startsWith(prefix) && key.length > prefix.length && !key.slice(prefix.length).includes('/') ? key : null;
 }
+
+/**
+ * The setup host a template build's setup was made for: its command key is `template:<org>/<env>:<hostId>`
+ * (the fleet's `templateSetupCommandKey`). Null for any other key. A template setup runs only on that host: the
+ * host's token is bound to the environment, so a later build's host carries the same bound key, and a setup that
+ * outlived its own build (its host destroyed, its template failed) would otherwise take the new build's host.
+ */
+export function templateSetupHostOf(organizationId: string, setupKey: string | undefined): string | null {
+    if (!setupKey) return null;
+    const prefix = `template:${organizationId}/`;
+    if (!setupKey.startsWith(prefix)) return null;
+    const rest = setupKey.slice(prefix.length);
+    const at = rest.indexOf(':');
+    if (at <= 0 || rest.slice(0, at).includes('/')) return null;
+    const hostId = rest.slice(at + 1);
+    return /^[A-Za-z0-9_-]{1,128}$/.test(hostId) ? hostId : null;
+}
