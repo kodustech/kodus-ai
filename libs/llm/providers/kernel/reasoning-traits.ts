@@ -95,7 +95,9 @@ export interface ModelReasoningTraits {
      *  Source required, per model: platform.kimi.ai states it for k2.6
      *  ("temperature is not modifiable, so no need to set it") and k2.7-code
      *  ("temperature is not modifiable and thinking is always on; neither needs
-     *  to be set"). Absent ⇒ no claim. */
+     *  to be set"); platform.minimax.io states it for MiniMax-M3 and
+     *  M3.1-Flash ("Not supported yet; any value passed has no effect ...
+     *  always use 1"). Absent ⇒ no claim. */
     temperatureNotModifiable?: boolean;
     /** The endpoint does not SUPPORT sampling params (temperature, top_p,
      *  presence/frequency_penalty) while thinking is active, so they must be
@@ -348,6 +350,12 @@ export function resolveCompatibleReasoningTraits(
             canDisableThinking: false,
             supportsForcedToolChoice: true,
             forcedToolChoiceRejectsThinking: true,
+            // platform.minimax.io (Anthropic API): temperature is "Not
+            // supported yet; any value passed has no effect. MiniMax-M3.1-Flash
+            // and MiniMax-M3 always use 1." The form showed a value the model
+            // never read, and the SDK dropped it once thinking was sent
+            // (#2795 review).
+            temperatureNotModifiable: true,
             // M3.1 takes its level as adaptive thinking + effort on the
             // Anthropic protocol (platform.minimax.io, Anthropic SDK: "if
             // `type` is sent it must be `adaptive`"; effort low..max). M3 has

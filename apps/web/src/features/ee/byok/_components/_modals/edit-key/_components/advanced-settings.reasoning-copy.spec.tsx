@@ -145,6 +145,16 @@ describe("ByokAdvancedSettings — reasoning copy per production capability kind
             renderKind(kind, "none");
             expect(toggle("Off")).toHaveAttribute("data-state", "off");
         });
+
+        // #2795 review: Off is locked, so clicking the picked level again was
+        // the only way back to the model's default, and it did nothing.
+        it("goes back to no level when the picked one is clicked again", () => {
+            renderKind(kind, "low");
+            fireEvent.click(toggle("Low"));
+            for (const level of ["Off", "Low", "Medium", "High"]) {
+                expect(toggle(level)).toHaveAttribute("data-state", "off");
+            }
+        });
     });
 
     describe("no reasoning (openai gpt-4o-mini)", () => {
@@ -182,6 +192,14 @@ describe("ByokAdvancedSettings — reasoning copy per production capability kind
             for (const level of ["Off", "Medium", "High", "Custom"]) {
                 expect(toggle(level)).toBeEnabled();
             }
+        });
+
+        // Off is how this model returns to no reasoning, so a picked level
+        // stays picked when clicked again.
+        it("keeps the picked level when it is clicked again", () => {
+            renderKind(kind, "high");
+            fireEvent.click(toggle("High"));
+            expect(toggle("High")).toHaveAttribute("data-state", "on");
         });
     });
 

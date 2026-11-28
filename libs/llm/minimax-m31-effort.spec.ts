@@ -50,4 +50,25 @@ describe('MiniMax M3.1 reasoning level on the Anthropic endpoint', () => {
         expect(wire.body?.output_config?.effort).toBeUndefined();
         expect(wire.body?.thinking?.type).not.toBe('disabled');
     });
+
+    // #2795 review: with a level saved, the SDK dropped a saved temperature
+    // while the form still showed it. MiniMax documents temperature as having
+    // no effect on M3 and M3.1-Flash ("always use 1"), so none is sent, with or
+    // without a level, and the form says it cannot be set.
+    it.each([
+        ['MiniMax-M3.1-Flash', undefined],
+        ['MiniMax-M3.1-Flash', 'high'],
+        ['MiniMax-M3', undefined],
+    ])(
+        'sends no temperature to %s (level %p): the model ignores it',
+        async (model, effort) => {
+            const wire = await captureByokWire({
+                ...slot(effort),
+                model,
+                temperature: 0.2,
+            });
+            expect(wire.body).toBeDefined();
+            expect(wire.body?.temperature).toBeUndefined();
+        },
+    );
 });

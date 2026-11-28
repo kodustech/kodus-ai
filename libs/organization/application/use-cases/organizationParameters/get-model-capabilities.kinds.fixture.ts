@@ -26,7 +26,7 @@ export const CAPABILITY_KINDS = {
         provider: 'openai_compatible',
         model: 'MiniMax-M3.1-Flash',
         caps: {
-            temperature: { kind: 'adjustable' },
+            temperature: { kind: 'unsupported' },
             supportsReasoning: false,
             reasoningAlwaysOn: true,
             reasoningOptions: [],
@@ -38,7 +38,7 @@ export const CAPABILITY_KINDS = {
         provider: 'anthropic_compatible',
         model: 'MiniMax-M3.1-Flash',
         caps: {
-            temperature: { kind: 'adjustable' },
+            temperature: { kind: 'unsupported' },
             supportsReasoning: true,
             reasoningAlwaysOn: true,
             reasoningOptions: ['low', 'medium', 'high'],

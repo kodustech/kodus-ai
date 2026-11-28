@@ -260,7 +260,17 @@ export const ByokAdvancedSettings = ({
                                                   : "none")
                                         }
                                         onValueChange={(value) => {
-                                            if (!value) return;
+                                            // Clicking the picked level again
+                                            // unpicks it. With Off locked, that
+                                            // is the only way back to the
+                                            // model's default (#2795 review);
+                                            // elsewhere Off is the way back.
+                                            if (!value) {
+                                                if (alwaysOn) {
+                                                    field.onChange(null);
+                                                }
+                                                return;
+                                            }
                                             // "Off" MUST persist as the explicit
                                             // 'none' effort — mapping it to null made
                                             // it indistinguishable from "unset", which

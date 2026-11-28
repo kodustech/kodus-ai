@@ -396,16 +396,20 @@ export const anthropicModule: ProviderModule = {
     normalizeReasoningOverride: (_ns, options) =>
         effortFromOutputConfig(options),
     // Native Anthropic accepts the adaptive thinking shape (the form every Claude
-    // 4.6+ takes); an anthropic_compatible upstream isn't the brand, so it falls
-    // back to the generic enabled-thinking example (undefined here).
-    reasoningOverrideExample: (id) =>
-        id === 'anthropic_compatible'
+    // 4.6+ takes); an anthropic_compatible upstream isn't the brand, so it gets
+    // the enabled-thinking example, unless the model is adaptive-only.
+    reasoningOverrideExample: (id, model) =>
+        id === 'anthropic_compatible' &&
+        !resolveCompatibleReasoningTraits(model).adaptiveEffort
             ? // Kimi/Z.ai/DeepSeek over the Anthropic protocol implement the
               // LEGACY thinking shape (type:enabled + a token budget), never the
               // native adaptive+effort — so the example must carry budgetTokens or
               // it 400s ("thinking.budget_tokens: required"). See `reasoning()`.
               '{\n  "thinking": { "type": "enabled", "budgetTokens": 20000 }\n}'
-            : '{\n  "thinking": { "type": "adaptive" },\n  "effort": "high"\n}',
+            : // Native Anthropic, and a compatible model MiniMax documents as
+              // adaptive-only (M3.1: "if `type` is sent it must be
+              // `adaptive`"), where the budget shape is undocumented.
+              '{\n  "thinking": { "type": "adaptive" },\n  "effort": "high"\n}',
     modelListing: anthropicModelListing,
     selfHostedEnv: (id) => {
         if (id === 'anthropic') {
