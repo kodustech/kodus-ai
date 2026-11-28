@@ -5,7 +5,12 @@ import type {
 } from '../business-validation.types';
 import { deriveStatus } from '../judge/validation-verdict';
 import type { CheckedCommit } from '../render';
-import { matchOutOfScope, matchPrevious, taskTextHash } from '../carry-over';
+import {
+    matchOutOfScope,
+    matchPrevious,
+    matchRegrouped,
+    taskTextHash,
+} from '../carry-over';
 import type { Acceptance } from '../judge/validation.types';
 import type { RunAuthor, RunTask } from './validation-run.model';
 import type {
@@ -201,16 +206,26 @@ function sameTaskVerdict(
     const matchedChanges = matchOutOfScope(isChanges, wasChanges, {
         sameCommit,
     });
+    // On one commit the judge may also split a change into one per file, or
+    // merge two (QA of #2788): each side's changes must all be accounted for.
+    const regrouped = sameCommit
+        ? matchRegrouped(isChanges, wasChanges, matchedChanges)
+        : [];
+    const accountedFor = new Set<number>();
     const sameChanges =
-        wasChanges.length === isChanges.length &&
         isChanges.every((c, i) => {
             const at = matchedChanges[i];
+            const earlier = at !== undefined ? [at] : (regrouped[i] ?? []);
+            earlier.forEach((j) => accountedFor.add(j));
             return (
-                at !== undefined &&
-                acceptanceKey(wasChanges[at].accepted) ===
-                    acceptanceKey(c.accepted)
+                earlier.length > 0 &&
+                earlier.every(
+                    (j) =>
+                        acceptanceKey(wasChanges[j].accepted) ===
+                        acceptanceKey(c.accepted),
+                )
             );
-        });
+        }) && accountedFor.size === wasChanges.length;
     return sameRequirements && sameChanges;
 }
 

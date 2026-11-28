@@ -3,7 +3,10 @@ import {
     carryOver,
     matchOutOfScope,
     matchPrevious,
+    matchRegrouped,
+    requirementKey,
     taskTextHash,
+    withoutLabel,
 } from './carry-over';
 import type { RunTask } from './runs/validation-run.model';
 
@@ -573,5 +576,359 @@ describe('carryOver when the task changed', () => {
         expect(
             result.checks[0].verdict.requirements![0].accepted,
         ).toBeUndefined();
+    });
+});
+
+// QA of #2788: the judge added or dropped "AC1:" before the same criteria on
+// an unchanged re-check. Counted as a number, the label's digit kept "AC2: X"
+// from matching "X", so every requirement read as changed, and a "was met"
+// note was lost.
+describe('a criterion label the judge adds or drops', () => {
+    it.each([
+        'AC1: Users can reload',
+        'AC-2 – Users can reload',
+        'AC #3 Users can reload',
+        '[AC1] Users can reload',
+        '(1) Users can reload',
+        '1. Users can reload',
+        '2) Users can reload',
+        'R2 Users can reload',
+        'Requirement 4. Users can reload',
+        '- AC1: Users can reload',
+    ])('is not part of the requirement: %s', (text) => {
+        expect(withoutLabel(text)).toBe('Users can reload');
+        expect(requirementKey(text)).toBe(requirementKey('Users can reload'));
+    });
+
+    it.each([
+        '10 items per page',
+        '1.5 s timeout',
+        '2 users can share a note',
+        'AC 220 volts input',
+        '100. Users',
+        'R 2 users online',
+        'Rate limit is 10/min',
+    ])('leaves a number the requirement asks for: %s', (text) => {
+        expect(withoutLabel(text)).toBe(text);
+    });
+
+    it('matches the same criteria with and without labels, in either direction', () => {
+        const plain = [
+            'The order persists after a page reload',
+            'Refunds notify the buyer',
+            'Totals round to two decimals',
+        ];
+        const labelled = plain.map((t, i) => `AC${i + 1}: ${t}`);
+        expect(matchPrevious(labelled, plain, { similar: false })).toEqual([
+            0, 1, 2,
+        ]);
+        expect(matchPrevious(plain, labelled, { similar: false })).toEqual([
+            0, 1, 2,
+        ]);
+        // A re-quote that also cuts words still matches when the task is unchanged.
+        expect(
+            matchPrevious(['AC1: The order persists after reload'], [plain[0]]),
+        ).toEqual([0]);
+    });
+
+    it('still keeps apart requirements whose own numbers differ', () => {
+        expect(
+            matchPrevious(
+                ['AC1: Lists at most 10 items'],
+                ['Lists at most 20 items'],
+            ),
+        ).toEqual([undefined]);
+        expect(
+            matchPrevious(['AC 220 volts input'], ['AC 110 volts input']),
+        ).toEqual([undefined]);
+    });
+
+    it('says what a labelled requirement was at the last commit', () => {
+        const result = carryOver(
+            now([
+                {
+                    requirement: 'AC3: Totals round to two decimals',
+                    state: 'partial',
+                    evidence: [],
+                    confidence: 'high',
+                },
+            ]),
+            [
+                {
+                    ...before[0],
+                    requirements: [
+                        {
+                            requirement: 'Totals round to two decimals',
+                            state: 'met',
+                            evidence: [],
+                            confidence: 'high',
+                        },
+                    ],
+                },
+            ],
+        );
+        if (result.kind !== 'validated') throw new Error('expected validated');
+        expect(result.checks[0].verdict.requirements?.[0].previousState).toBe(
+            'met',
+        );
+    });
+});
+
+// QA of #2788: on the same commit the judge split one out-of-scope change into
+// one per file, 3 changes became 4, and the reply said "the result changed".
+describe('matchRegrouped', () => {
+    const change = (text: string, ...files: string[]) => ({
+        change: text,
+        evidence: files.map((file) => ({ file })),
+    });
+    const regrouped = (
+        nowChanges: ReturnType<typeof change>[],
+        beforeChanges: ReturnType<typeof change>[],
+    ) =>
+        matchRegrouped(
+            nowChanges,
+            beforeChanges,
+            matchOutOfScope(nowChanges, beforeChanges, { sameCommit: true }),
+        );
+
+    it('finds a change split into one per file', () => {
+        expect(
+            regrouped(
+                [
+                    change(
+                        'Adds a minified students fixture',
+                        'fixtures/students.min.json',
+                    ),
+                    change(
+                        'Adds a fixture loader',
+                        'src/enrollment/students-fixture.ts',
+                    ),
+                ],
+                [
+                    change(
+                        'Adds a students fixture and its loader',
+                        'fixtures/students.min.json',
+                        'src/enrollment/students-fixture.ts',
+                    ),
+                ],
+            ),
+        ).toEqual([[0], [0]]);
+    });
+
+    it('finds two changes merged into one', () => {
+        expect(
+            regrouped(
+                [change('Adds a fixture and its loader', 'a.json', 'b.ts')],
+                [
+                    change('Adds a fixture', 'a.json'),
+                    change('Adds a loader', 'b.ts'),
+                ],
+            ),
+        ).toEqual([[0, 1]]);
+    });
+
+    it('never calls it a split when a file is missing, repeated or shared', () => {
+        // A file of the whole is cited by no part.
+        expect(
+            regrouped(
+                [change('A', 'a.ts'), change('B', 'b.ts')],
+                [change('Whole', 'a.ts', 'b.ts', 'c.ts')],
+            ),
+        ).toEqual([undefined, undefined]);
+        // Two parts on the same file: a second change, not a split.
+        expect(
+            regrouped(
+                [
+                    change('Caches refunds', 'a.ts'),
+                    change('Logs refunds', 'a.ts'),
+                ],
+                [change('Adds a refund cache', 'a.ts')],
+            ),
+        ).toEqual([undefined, undefined]);
+        // A part that two earlier changes could hold.
+        expect(
+            regrouped(
+                [change('A', 'a.ts'), change('B', 'b.ts')],
+                [change('X', 'a.ts', 'b.ts'), change('Y', 'a.ts', 'c.ts')],
+            ),
+        ).toEqual([undefined, undefined]);
+    });
+
+    // Called on hand-made matches, so each condition is checked on its own.
+    describe('on the changes matchOutOfScope left', () => {
+        it('never takes a change it already matched as a part', () => {
+            expect(
+                matchRegrouped(
+                    [change('A', 'a.ts'), change('B', 'b.ts')],
+                    [change('Whole', 'a.ts', 'b.ts'), change('A', 'a.ts')],
+                    [1, undefined],
+                ),
+            ).toEqual([undefined, undefined]);
+        });
+
+        it('never counts a change citing no file as a part', () => {
+            expect(
+                matchRegrouped(
+                    [change('A', 'a.ts'), change('B', 'b.ts'), change('C')],
+                    [change('Whole', 'a.ts', 'b.ts')],
+                    [undefined, undefined, undefined],
+                ),
+            ).toEqual([[0], [0], undefined]);
+            expect(
+                matchRegrouped(
+                    [change('Whole', 'a.ts', 'b.ts')],
+                    [change('A', 'a.ts'), change('B', 'b.ts'), change('C')],
+                    [undefined],
+                ),
+            ).toEqual([[0, 1]]);
+        });
+
+        it('finds a split or a merge beside an unrelated change', () => {
+            expect(
+                matchRegrouped(
+                    [
+                        change('A', 'a.ts'),
+                        change('B', 'b.ts'),
+                        change('Q', 'q.ts'),
+                    ],
+                    [change('Whole', 'a.ts', 'b.ts'), change('Z', 'z.ts')],
+                    [undefined, undefined, undefined],
+                ),
+            ).toEqual([[0], [0], undefined]);
+            expect(
+                matchRegrouped(
+                    [change('Whole', 'a.ts', 'b.ts'), change('Q', 'q.ts')],
+                    [
+                        change('A', 'a.ts'),
+                        change('B', 'b.ts'),
+                        change('Z', 'z.ts'),
+                    ],
+                    [undefined, undefined],
+                ),
+            ).toEqual([[0, 1], undefined]);
+        });
+
+        it('never merges parts another change of this run could hold', () => {
+            expect(
+                matchRegrouped(
+                    [change('X', 'a.ts', 'b.ts'), change('Y', 'a.ts', 'c.ts')],
+                    [change('A', 'a.ts'), change('B', 'b.ts')],
+                    [undefined, undefined],
+                ),
+            ).toEqual([undefined, undefined]);
+        });
+
+        it('never takes a part citing a file outside the whole', () => {
+            expect(
+                matchRegrouped(
+                    [change('A', 'a.ts', 'd.ts'), change('B', 'b.ts')],
+                    [change('Whole', 'a.ts', 'b.ts', 'c.ts')],
+                    [undefined, undefined],
+                ),
+            ).toEqual([undefined, undefined]);
+        });
+    });
+
+    it('never regroups a change already matched, or one citing no file', () => {
+        expect(
+            regrouped(
+                [
+                    change('Kept', 'a.ts', 'b.ts'),
+                    change('A', 'a.ts'),
+                    change('B', 'b.ts'),
+                ],
+                [change('Kept', 'a.ts', 'b.ts')],
+            ),
+        ).toEqual([undefined, undefined, undefined]);
+        expect(
+            regrouped([change('A'), change('B')], [change('Whole')]),
+        ).toEqual([undefined, undefined]);
+    });
+});
+
+describe('carryOver of a regrouped out-of-scope change', () => {
+    const accepted = {
+        by: 'nina',
+        reason: 'fixture',
+        at: '2026-10-05T11:00:00.000Z',
+    };
+    const run = (outOfScope: RunTask['outOfScope']): RunTask[] => [
+        { ...before[0], requirements: [], outOfScope },
+    ];
+    const check = (
+        outOfScope: Validated['checks'][number]['verdict']['outOfScope'],
+    ): Validated => {
+        const outcome = now([]);
+        outcome.checks[0].verdict.outOfScope = outOfScope;
+        return outcome;
+    };
+    const acceptedOf = (result: BusinessValidationOutcome) => {
+        if (result.kind !== 'validated') throw new Error('expected validated');
+        return (result.checks[0].verdict.outOfScope ?? []).map(
+            (c) => c.accepted?.by,
+        );
+    };
+    const parts = [
+        { change: 'Adds a fixture', evidence: [{ file: 'a.json' }] },
+        { change: 'Adds a loader', evidence: [{ file: 'b.ts' }] },
+    ];
+    const whole = {
+        change: 'Adds a fixture and its loader',
+        evidence: [{ file: 'a.json' }, { file: 'b.ts' }],
+    };
+
+    it('keeps an acceptance on every part of a split, on the same commit', () => {
+        expect(
+            acceptedOf(
+                carryOver(check(parts), run([{ ...whole, accepted }]), {
+                    sameCommit: true,
+                }),
+            ),
+        ).toEqual(['nina', 'nina']);
+    });
+
+    it('never after a push', () => {
+        expect(
+            acceptedOf(carryOver(check(parts), run([{ ...whole, accepted }]))),
+        ).toEqual([undefined, undefined]);
+    });
+
+    it('keeps it on a merge only when every part had the same one', () => {
+        expect(
+            acceptedOf(
+                carryOver(
+                    check([whole]),
+                    run(parts.map((p) => ({ ...p, accepted }))),
+                    { sameCommit: true },
+                ),
+            ),
+        ).toEqual(['nina']);
+        expect(
+            acceptedOf(
+                carryOver(
+                    check([whole]),
+                    run([{ ...parts[0], accepted }, parts[1]]),
+                    { sameCommit: true },
+                ),
+            ),
+        ).toEqual([undefined]);
+        for (const other of [
+            { ...accepted, by: 'ivo' },
+            { ...accepted, reason: 'another reason' },
+            { ...accepted, movedTo: 'SAA-200' },
+        ]) {
+            expect(
+                acceptedOf(
+                    carryOver(
+                        check([whole]),
+                        run([
+                            { ...parts[0], accepted },
+                            { ...parts[1], accepted: other },
+                        ]),
+                        { sameCommit: true },
+                    ),
+                ),
+            ).toEqual([undefined]);
+        }
     });
 });
