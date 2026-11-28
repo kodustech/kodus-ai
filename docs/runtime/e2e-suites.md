@@ -734,7 +734,7 @@ reason, like `MachineMinutesChanged`.
 6. **`bakeFingerprintOf` rebuild is periodic** (`REBUILD_WINDOW_MS` 24 h, a pass, `template-rebuild.ts:11-13`), not
    instantaneous per commit; a baseline can lag the commit by a pass plus the setup time (20 to 35 min on a big
    monorepo, `incremental-pr-side.md`). Section 2.1 step 5 and 8.2 cover the lag; whether the pass is frequent
-   enough is D6. Who requests the default-branch setup after a push was not read to the end (unverified).
+   enough is D6. The default-branch setup after a push is requested by `RuntimeDefaultBranchPushSetup` (fork-from-checkpoint.md R6): coalesced per environment, the newest commit runs once after a running setup.
 7. **A Run is a pair of sides** (`acquireRequest` side `base`|`pr`); the suite wants one side at a time, many hosts.
    It is a new claim consumer, not a mode of the Run's two claims.
 

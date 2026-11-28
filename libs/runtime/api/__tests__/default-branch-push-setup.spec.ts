@@ -158,6 +158,18 @@ describe('a push to an environment default branch sets it up again', () => {
         expect(await t.svc.drain(10)).toEqual({ pending: 0, requested: 0, skipped: 0 });
     });
 
+    it('a setup that ends blocked or failed still gets its follow-up for the newest commit', async () => {
+        for (const state of ['blocked', 'failed'] as const) {
+            const t = setup({ record: record({ state: 'setting_up', sha: SHA, requestedAt: NOW.toISOString(), updatedAt: NOW.toISOString() }), env: env({ state: 'setup_requested', setupRequestedAt: NOW.toISOString() }) });
+            t.setHead(NEW_SHA);
+            expect(await outcomes(t.svc, push({ headSha: NEW_SHA }))).toEqual(['coalesced']);
+            t.setRecord(record({ state: state as never, sha: SHA, requestedAt: NOW.toISOString(), updatedAt: NOW.toISOString() }));
+            t.finishSetup();
+            expect(await t.svc.drain(10)).toEqual({ pending: 1, requested: 1, skipped: 0 });
+            expect(t.requested).toHaveLength(1);
+        }
+    });
+
     it('a running setup that already is at the pushed commit is enough', async () => {
         const t = setup({ record: record({ state: 'setting_up', sha: SHA, updatedAt: NOW.toISOString() }), env: env({ state: 'setup_requested', setupRequestedAt: NOW.toISOString() }) });
         expect(await outcomes(t.svc)).toEqual(['already_at_sha']);

@@ -2,7 +2,7 @@ import type { RunState, RuntimeRun, RunUncovered } from "../contracts";
 import { isFailingOutcome } from "../labels";
 import { baseVersionLabel } from "./base-version";
 import { bootFailureDetailOf, isKodusSideBootFailure, timedOutForCapacity } from "./boot-failure";
-import { capacityWaitSentence } from "./capacity-wait";
+import { capacityWaitSentence, stillWaitingForCapacity } from "./capacity-wait";
 import { ENVIRONMENT_SECTION, environmentHref } from "./environment";
 import type { Finding } from "./findings";
 import { firstRegressionOfFinding, regressionSentence } from "./pull-request-runs";
@@ -266,7 +266,7 @@ const summaryFor = (
     facts: RunFacts,
 ): RunSummary => {
     const baseLabel = baseVersionLabel(run);
-    if (run.state === "booting" && run.phase === "capacity")
+    if (stillWaitingForCapacity(run))
         return {
             headline: "Waiting for a host",
             explanation: [

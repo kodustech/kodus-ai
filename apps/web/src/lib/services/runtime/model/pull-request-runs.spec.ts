@@ -709,4 +709,10 @@ describe("Run on this PR, as the API decides it", () => {
         expect(livePhaseLabel({ state: "booting", phase: "capacity" })).toBe("waiting for a host");
         expect(livePhaseLabel({ state: "booting", phase: "booting" })).toBe("booting");
     });
+
+    // The projection keeps the last phase it wrote: a Run that moved on must not read "waiting for a host".
+    it("does not keep saying waiting for a host once the Run moved past booting", () => {
+        expect(livePhaseLabel({ state: "testing", phase: "capacity" })).toBe("testing");
+        expect(livePhaseLabel({ state: "queued", phase: "capacity" })).toBe("queued");
+    });
 });

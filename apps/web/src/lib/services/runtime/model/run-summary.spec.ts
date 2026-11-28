@@ -760,6 +760,10 @@ describe("the verdict's one action", () => {
                 "All 2 hosts that can run this environment are busy; the first frees in 4 min at the latest. Kody starts as soon as one has room; nothing has run yet.",
             );
         });
+        it("stops saying it waits once the wait was cleared, though the phase still reads capacity", () => {
+            const s = summaryOf(partlyTestedRun({ state: "booting", phase: "capacity", capacityWait: null }));
+            expect(s.headline).not.toBe("Waiting for a host");
+        });
         it("says the wait ended the Run when it timed out waiting, with the same numbers", () => {
             const s = summaryOf(
                 partlyTestedRun({

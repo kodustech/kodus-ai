@@ -12,7 +12,7 @@ import { cellOwnerLabel } from "@services/runtime/labels";
 import {
     activeSetupMs,
     currentSetup,
-    currentSetupCommit,
+    runsBootFromWords,
     environmentNextStep,
 } from "@services/runtime/model/environment";
 import { ArrowRightIcon } from "lucide-react";
@@ -20,20 +20,13 @@ import { ArrowRightIcon } from "lucide-react";
 /** What Runs boot from today, in one line; only the facts that exist. */
 const CurrentSetupLine = ({ env }: { env: RuntimeEnvironment }) => {
     const current = currentSetup(env);
-    const commit = currentSetupCommit(env);
+    const bootFrom = runsBootFromWords(env);
     const took = activeSetupMs(env);
     return (
         <p className="text-text-tertiary text-xs">
-            {current ? (
+            {current && bootFrom ? (
                 <>
-                    {`Runs boot from ${current.branch ?? "the default branch"}`}
-                    {commit && (
-                        <>
-                            {" at "}
-                            <code className="font-mono">{commit}</code>
-                        </>
-                    )}
-                    , set up <RelativeTime at={current.finishedAt} />
+                    {bootFrom}, set up <RelativeTime at={current.finishedAt} />
                     {took !== undefined && ` in ${formatDurationMs(took)}`}{" "}
                     ·{" "}
                 </>

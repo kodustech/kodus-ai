@@ -353,21 +353,46 @@ export const setupActionLabel = (env: EnvironmentLike | undefined) =>
 export const currentSetup = (env: EnvironmentLike | undefined) =>
     env?.setup?.state === "active" ? env.setup : undefined;
 
+/** The short form of a commit id; undefined for anything that is not one (blank, "undefined", a ref name). */
+const shortCommit = (sha: string | undefined): string | undefined => {
+    const v = sha?.trim();
+    return v && /^[0-9a-f]{7,64}$/i.test(v) ? v.slice(0, 7) : undefined;
+};
+
 /**
  * The short commit Runs boot from: the active setup's, else the one it built
- * the primary repository at (the API's `lastSetupSha`); undefined when
- * neither is recorded, so the screen leaves the commit out.
+ * the primary repository at (the API's `lastSetupSha`), else the main commit
+ * of the environment's ready template; undefined when none is recorded, so
+ * the screen leaves the commit out.
  */
 export const currentSetupCommit = (
-    env: Pick<RuntimeEnvironment, "setup" | "repositories"> | undefined,
+    env:
+        | (Pick<RuntimeEnvironment, "setup"> &
+              Partial<Pick<RuntimeEnvironment, "repositories" | "template">>)
+        | undefined,
 ): string | undefined => {
     if (env?.setup?.state !== "active") return undefined;
-    const sha =
-        env.setup.sha?.trim() ||
-        env.repositories
-            ?.find((r) => r.role === "primary")
-            ?.lastSetupSha?.trim();
-    return sha ? sha.slice(0, 7) : undefined;
+    return (
+        shortCommit(env.setup.sha) ??
+        shortCommit(
+            env.repositories?.find((r) => r.role === "primary")?.lastSetupSha,
+        ) ??
+        shortCommit(env.template?.mainSha)
+    );
+};
+
+/**
+ * What Runs boot from, in one phrase: "Runs boot from main at a1b2c3d", the
+ * commit only when one is known (never a dangling "at"). Undefined before a
+ * setup finished ready.
+ */
+export const runsBootFromWords = (
+    env: Parameters<typeof currentSetupCommit>[0],
+): string | undefined => {
+    const current = env?.setup?.state === "active" ? env.setup : undefined;
+    if (!current) return undefined;
+    const commit = currentSetupCommit(env);
+    return `Runs boot from ${current.branch?.trim() || "the default branch"}${commit ? ` at ${commit}` : ""}`;
 };
 
 const stepMs = (s: {

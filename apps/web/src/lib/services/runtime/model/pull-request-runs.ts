@@ -2,6 +2,7 @@ import type { ResponseDiff, RunState, VerdictState } from "../contracts";
 import { shortSha } from "../format";
 import { isTerminalRunState, runStateLabel, type Tone } from "../labels";
 import { baseVersionLabel } from "./base-version";
+import { stillWaitingForCapacity } from "./capacity-wait";
 
 // Kody Runtime on the pull requests screens: what POST
 // /runtime/pull-request-runs answers for a page of PRs
@@ -128,7 +129,10 @@ export const livePhaseLabel = (run: Pick<PrRunView, "state" | "phase">) => {
     if (run.state === "awaiting_approval") return "waiting for a maintainer";
     const phase = run.phase?.trim();
     // A side waits for room on a host (ADR-070): the projection's phase is `capacity`.
-    if (phase === "capacity") return "waiting for a host";
+    if (phase === "capacity" && stillWaitingForCapacity({ state: run.state, phase }))
+        return "waiting for a host";
+    // A stale capacity phase of a Run that moved on is no phase at all: the state says where it is.
+    if (phase === "capacity") return runStateLabel(run.state).replace(/[_-]+/g, " ").toLowerCase();
     return (phase ? phase : runStateLabel(run.state))
         .replace(/[_-]+/g, " ")
         .toLowerCase();

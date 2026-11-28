@@ -3,6 +3,7 @@ import {
     activeSetupMs,
     currentSetup,
     currentSetupCommit,
+    runsBootFromWords,
     environmentBootMs,
     environmentSetupMs,
     environmentHref,
@@ -225,6 +226,47 @@ describe("environmentStatus (screens 2 to 4)", () => {
         expect(currentSetupCommit({ setup: setup() })).toBeUndefined();
         expect(
             currentSetupCommit({ setup: setup({ sha, state: "blocked" }) }),
+        ).toBeUndefined();
+    });
+});
+
+describe("what Runs boot from, in words", () => {
+    const sha = "a1b2c3d4e5f6".padEnd(40, "0");
+
+    // The line never prints a dangling "at ,": the commit joins the line only when one is known.
+    it("names the branch and the short commit the setup recorded", () => {
+        expect(
+            runsBootFromWords({ setup: setup({ sha, branch: "main" }) }),
+        ).toBe("Runs boot from main at a1b2c3d");
+    });
+
+    it("falls back to the template's main commit when the setup records none", () => {
+        expect(
+            runsBootFromWords({
+                setup: setup({ branch: "main" }),
+                template: { mainSha: sha, builtAt: at, commitsBehind: 0 },
+            }),
+        ).toBe("Runs boot from main at a1b2c3d");
+    });
+
+    it("leaves the commit out when no source records one, or one is not a commit id", () => {
+        expect(runsBootFromWords({ setup: setup({ branch: "main" }) })).toBe(
+            "Runs boot from main",
+        );
+        expect(
+            runsBootFromWords({
+                setup: setup({ branch: "main", sha: "undefined" }),
+                template: { builtAt: at, commitsBehind: 0 },
+            }),
+        ).toBe("Runs boot from main");
+        expect(runsBootFromWords({ setup: setup({ sha: "  " }) })).toBe(
+            "Runs boot from the default branch",
+        );
+    });
+
+    it("says nothing before a setup finished ready", () => {
+        expect(
+            runsBootFromWords({ setup: setup({ state: "blocked", sha }) }),
         ).toBeUndefined();
     });
 });

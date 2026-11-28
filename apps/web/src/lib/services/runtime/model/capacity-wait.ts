@@ -1,4 +1,4 @@
-import type { RunCapacityWait } from "../contracts";
+import type { RunCapacityWait, RunState } from "../contracts";
 
 // Why a Run waits for a host, in one sentence from the numbers the hub
 // gave (the projection's capacityWait). `nextFreeAt` is an upper bound (the
@@ -41,4 +41,19 @@ export const capacityWaitSentence = (
     if (w.hosts === 1)
         return `The one host that can run this environment is busy${freesIn(w)}.`;
     return `Every host that can run this environment is busy${freesIn(w)}.`;
+};
+
+/**
+ * Whether a Run still waits for room on a host. The projection keeps the last phase it wrote, so `capacity` alone
+ * proves nothing once the Run moved on: it counts only while the Run is booting, its wait was not cleared
+ * (`capacityWait: null`; undefined is an older Run with no numbers) and, when the stream's phase list is known,
+ * no later phase came after it.
+ */
+export const stillWaitingForCapacity = (
+    run: { state: RunState | string; phase?: string; capacityWait?: RunCapacityWait | null },
+    phases?: readonly { phase: string }[],
+): boolean => {
+    if (run.state !== "booting" || run.phase?.trim() !== "capacity" || run.capacityWait === null) return false;
+    const last = phases?.at(-1);
+    return !last || last.phase === "capacity";
 };

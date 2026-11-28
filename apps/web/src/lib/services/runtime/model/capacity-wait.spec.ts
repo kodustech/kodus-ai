@@ -1,4 +1,4 @@
-import { capacityWaitSentence } from "./capacity-wait";
+import { capacityWaitSentence, stillWaitingForCapacity } from "./capacity-wait";
 
 describe("capacityWaitSentence", () => {
     const at = "2026-11-17T12:00:00.000Z";
@@ -26,5 +26,40 @@ describe("capacityWaitSentence", () => {
         );
         expect(capacityWaitSentence(undefined)).toBeUndefined();
         expect(capacityWaitSentence(null)).toBeUndefined();
+    });
+});
+
+describe("stillWaitingForCapacity", () => {
+    const at = "2026-11-17T12:00:00.000Z";
+    const wait = { signature: "no_capacity", at };
+
+    it("is true while a booting Run's phase is capacity", () => {
+        expect(stillWaitingForCapacity({ state: "booting", phase: "capacity", capacityWait: wait })).toBe(true);
+        // An older Run carries no wait numbers at all: it still waits.
+        expect(stillWaitingForCapacity({ state: "booting", phase: "capacity" })).toBe(true);
+    });
+
+    it("closes the phase when the Run moved to a later state or a final one", () => {
+        for (const state of ["testing", "no_regressions", "regression", "could_not_boot", "cancelled", "halted"] as const) {
+            expect(stillWaitingForCapacity({ state, phase: "capacity", capacityWait: wait })).toBe(false);
+        }
+    });
+
+    it("closes the phase when the wait was cleared though the phase was not", () => {
+        expect(stillWaitingForCapacity({ state: "booting", phase: "capacity", capacityWait: null })).toBe(false);
+    });
+
+    it("closes the phase when the phase list has a later phase after capacity", () => {
+        const phases = [
+            { phase: "capacity", at },
+            { phase: "booting", at: "2026-11-17T12:02:00.000Z" },
+        ];
+        expect(stillWaitingForCapacity({ state: "booting", phase: "capacity", capacityWait: wait }, phases)).toBe(false);
+        expect(stillWaitingForCapacity({ state: "booting", phase: "capacity", capacityWait: wait }, phases.slice(0, 1))).toBe(true);
+    });
+
+    it("is false for any other phase", () => {
+        expect(stillWaitingForCapacity({ state: "booting", phase: "booting" })).toBe(false);
+        expect(stillWaitingForCapacity({ state: "booting" })).toBe(false);
     });
 });
