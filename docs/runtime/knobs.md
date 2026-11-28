@@ -584,10 +584,10 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `SUITE_STAGE_MARGIN_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:125` | 5 min | time a Run keeps for exercised read, verdict and publish after the suite stage |
 | `BASE_FIRST_MAX_MS / BASE_FIRST_POLL_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:346` | 20 s / 1 s | how long the PR side waits for the base side to start first |
 | `WARMUP_MAX_TRIES / WARMUP_INTERVAL_MS` | `apps/runtime/src/worker/run/replay.ts:61` | 3 / 1 s | unrecorded HTTP warm-up sends before round 1 until the app answers < 500 |
-| `HARD_EXPIRY_MINUTES` | `libs/runtime/environment/environment-runtime.ts:458` | runtime 60, setup 45, mcp 240, custom_agent 45, sandbox 45, preview 120, suite 105 min | the cell destroys a claim machines at this ceiling |
-| `READY_TIMEOUT_MINUTES` | `libs/runtime/environment/environment-runtime.ts:466` | runtime 15, setup 44, mcp 15, custom_agent 15, sandbox 2, preview 30, suite 45 min | hub wait from claim.acquire to claim.ready (the boot/build timeout) |
-| `PR_BUILD_READY_TIMEOUT_MINUTES` | `libs/runtime/environment/environment-runtime.ts:485` | 30 min | PR side boot (build of the PR commit) wait |
-| `RUN_BOOT_MEASURED_MARGIN` | `libs/runtime/environment/environment-runtime.ts:491` | 1.5 | a Run's ready wait grows to the environment setup's measured boot (`setupBootMs`) times this, capped at `READY_TIMEOUT_MINUTES.setup` (44): why a Run's boot timeout reads 36 min and not 15 or 30 |
+| `HARD_EXPIRY_MINUTES` | `libs/runtime/environment/environment-runtime.ts:464` | runtime 60, setup 75, mcp 240, custom_agent 45, sandbox 45, preview 120, suite 105 min | the cell destroys a claim machines at this ceiling |
+| `READY_TIMEOUT_MINUTES` | `libs/runtime/environment/environment-runtime.ts:472` | runtime 15, setup 74, mcp 15, custom_agent 15, sandbox 2, preview 30, suite 45 min | hub wait from claim.acquire to claim.ready (the boot/build timeout) |
+| `PR_BUILD_READY_TIMEOUT_MINUTES` | `libs/runtime/environment/environment-runtime.ts:491` | 30 min | PR side boot (build of the PR commit) wait |
+| `RUN_BOOT_MEASURED_MARGIN` | `libs/runtime/environment/environment-runtime.ts:497` | 1.5 | a Run's ready wait grows to the environment setup's measured boot (`setupBootMs`) times this, capped at `READY_TIMEOUT_MINUTES.setup` (74) and at the Run's own ceiling: why a Run's boot timeout reads 36 min and not 15 or 30 |
 | `DEFAULT_HEALTH_TIMEOUT_SECONDS / HEALTH_RETRY_INTERVAL_SECONDS` | `apps/runtime/src/worker/env/ready-check.ts:12` | 120 s / 5 s | ready check when the recipe sets none |
 | `STABLE_ERROR_TRIES` | `apps/runtime/src/worker/env/ready-check.ts:22` | 6 | identical errors in a row before a health check gives up early |
 | `DEFAULT_RESET_TIMEOUT_MS` | `apps/runtime/src/worker/env/ready-check.ts:36` | 120 s | round reset timeout |

@@ -455,7 +455,13 @@ export type ClaimProgress = {
 // A suite shard's lease is a Run's; its ceiling is the PR build's 45 min plus the suite run's 60 min total (docs/runtime/e2e-suites.md 12.1), inside a boat host's 120.
 export const LEASE_TTL_MINUTES: Record<Consumer, number> = { runtime: 45, setup: 45, mcp: 120, custom_agent: 30, sandbox: 30, preview: 15, suite: 45 };
 /** When a claim's machines are destroyed whatever the lease says, by consumer. */
-export const HARD_EXPIRY_MINUTES: Record<Consumer, number> = { runtime: 60, setup: 45, mcp: 240, custom_agent: 45, sandbox: 45, preview: 120, suite: 105 };
+/**
+ * A setup's ceiling holds a cold seed of a heavy repository: the first template of an environment (or the first on a
+ * new cell base) builds from no cache, seeds the build state and exports images and cache. Dev, 2026-11-28: a
+ * 7-service monorepo built in 39.5 min (12 of them exporting layers) and its compose and seeds came on top, so the 44
+ * min wait ended every attempt. It stays inside a boat host's 120 min life.
+ */
+export const HARD_EXPIRY_MINUTES: Record<Consumer, number> = { runtime: 60, setup: 75, mcp: 240, custom_agent: 45, sandbox: 45, preview: 120, suite: 105 };
 /**
  * How long the hub waits from claim.acquire to claim.ready, by consumer. A
  * Run boots on a baked image; a setup builds from zero, so it waits until a

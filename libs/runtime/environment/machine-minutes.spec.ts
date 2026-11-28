@@ -25,7 +25,7 @@ describe('org machine-minute budget', () => {
 
     it("reserves a claim's whole ceiling by its consumer", () => {
         expect(claimCeilingSeconds('runtime')).toBe(60 * 60);
-        expect(claimCeilingSeconds('setup')).toBe(45 * 60);
+        expect(claimCeilingSeconds('setup')).toBe(75 * 60);
         expect(claimCeilingSeconds('mcp')).toBe(240 * 60);
     });
 

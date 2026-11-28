@@ -7,7 +7,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 describe('claim deadlines', () => {
     it('a first round gets its consumer lease and ceiling', () => {
         expect(freshDeadlines('runtime', T0)).toEqual({ leaseExpiresAt: iso(T0 + 45 * MIN), hardExpiresAt: iso(T0 + 60 * MIN) });
-        expect(freshDeadlines('setup', T0)).toEqual({ leaseExpiresAt: iso(T0 + 45 * MIN), hardExpiresAt: iso(T0 + 45 * MIN) });
+        expect(freshDeadlines('setup', T0)).toEqual({ leaseExpiresAt: iso(T0 + 45 * MIN), hardExpiresAt: iso(T0 + 75 * MIN) });
     });
 
     describe('a retried round', () => {
@@ -40,11 +40,11 @@ describe('claim deadlines', () => {
         // The PR side builds the pull request's commit: it waits for that build, and the base side does not.
         expect(readyWaitMs('runtime', freshDeadlines('runtime', T0), T0, 'pr')).toBe(30 * MIN);
         expect(readyWaitMs('runtime', freshDeadlines('runtime', T0), T0, 'base')).toBe(15 * MIN);
-        expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0, 'pr')).toBe(44 * MIN);
-        expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0)).toBe(44 * MIN);
-        // A retry 40 minutes into a setup's 45: four minutes left to boot, not 44.
-        expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0 + 40 * MIN)).toBe(4 * MIN);
-        expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0 + 44.5 * MIN)).toBe(0);
+        expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0, 'pr')).toBe(74 * MIN);
+        expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0)).toBe(74 * MIN);
+        // A retry 70 minutes into a setup's 75: four minutes left to boot, not 74.
+        expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0 + 70 * MIN)).toBe(4 * MIN);
+        expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0 + 74.5 * MIN)).toBe(0);
     });
 
     it('a Run of an environment whose setup booted in 14 min 38 s waits past 15 min on both sides', () => {
@@ -63,13 +63,16 @@ describe('claim deadlines', () => {
 
     it("the measured boot never stretches the wait past a setup's, nor a Run's own ceiling", () => {
         const d = freshDeadlines('runtime', T0);
-        expect(readyWaitMs('runtime', d, T0, 'base', 40 * MIN)).toBe(44 * MIN);
+        // 40 min measured asks 60; a Run's own 60 min ceiling leaves 59.
+        expect(readyWaitMs('runtime', d, T0, 'base', 40 * MIN)).toBe(59 * MIN);
+        // 30 min measured asks 45, inside both.
+        expect(readyWaitMs('runtime', d, T0, 'base', 30 * MIN)).toBe(45 * MIN);
         // A retried round with 10 minutes left of the 60 waits 9, whatever the setup measured.
         expect(readyWaitMs('runtime', d, T0 + 50 * MIN, 'base', 40 * MIN)).toBe(9 * MIN);
     });
 
     it('a setup and the other consumers ignore the measured boot', () => {
-        expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0, undefined, 40 * MIN)).toBe(44 * MIN);
+        expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0, undefined, 40 * MIN)).toBe(74 * MIN);
         expect(readyWaitMs('mcp', freshDeadlines('mcp', T0), T0, undefined, 40 * MIN)).toBe(15 * MIN);
     });
 });

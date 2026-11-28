@@ -19,6 +19,12 @@ describe('claim ceilings', () => {
         expect(READY_TIMEOUT_MINUTES.setup).toBe(HARD_EXPIRY_MINUTES.setup - 1);
     });
 
+    // dev 2026-11-28: a cold template seed built for 39.5 min, then compose up and seeds; a 44 min wait ended it every time.
+    it('a setup waits long enough for a cold seed of a heavy repository, and its machines live inside a boat host', () => {
+        expect(READY_TIMEOUT_MINUTES.setup).toBeGreaterThanOrEqual(60);
+        expect(HARD_EXPIRY_MINUTES.setup).toBeLessThan(120);
+    });
+
     // docs/runtime/e2e-suites.md 12.1: the PR build keeps its 45 min boot budget and the suite's timers start after it:
     // 60 min for the whole suite run, so the machines live 45 + 60 min, inside a boat host's 120 min.
     it('a suite claim waits for the PR build as long as a setup does, and lives for that build plus the suite run total', () => {
