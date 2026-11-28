@@ -233,3 +233,50 @@ func TestTheGoProxyHostsAreOutOfASandboxUnlessAsked(t *testing.T) {
 		t.Fatal("an asked host stays")
 	}
 }
+
+func storeClaim(scope protocol.ClaimAcquireBodyImageStoreGrantReposItemScope, pull bool) ClaimInfo {
+	c := recommendedClaim(protocol.SidePr)
+	c.Acquire.ImageStore = &protocol.ClaimAcquireBodyImageStore{Grant: protocol.ClaimAcquireBodyImageStoreGrant{
+		Endpoint: "https://store.example.test", Prefix: "o-1",
+		Repos: []protocol.ClaimAcquireBodyImageStoreGrantReposItem{{Scope: scope, Name: "o-1/e-1/cache", Pull: pull}},
+	}}
+	return c
+}
+
+// The builder imports the environment's BuildKit cache from the image store
+// by name: with the store's host out of the policy the resolver answers "no
+// such host", the import is skipped and every build runs cold (a 35 minute PR
+// build). A grant that lets the claim read the cache puts the store's host on
+// the allowlist and on the builder's uninspected hosts, and no other claim
+// gets it.
+func TestAClaimThatMayReadTheCacheReachesTheStoreFromItsBuilder(t *testing.T) {
+	p := EgressRules{}
+	pol, _, err := p.ClaimPolicy(storeClaim(protocol.ClaimAcquireBodyImageStoreGrantReposItemScopeCache, true), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pol.Allows("store.example.test") {
+		t.Fatalf("the store host is not allowed: %v", pol.Allow)
+	}
+	if why := pol.BuildRefuses("10.213.0.250", "store.example.test", true); why != "" {
+		t.Fatalf("the build is refused the store (%s)", why)
+	}
+	for name, c := range map[string]ClaimInfo{
+		"no grant":       recommendedClaim(protocol.SidePr),
+		"no pull right":  storeClaim(protocol.ClaimAcquireBodyImageStoreGrantReposItemScopeCache, false),
+		"no cache scope": storeClaim(protocol.ClaimAcquireBodyImageStoreGrantReposItemScopePr, true),
+	} {
+		pol, _, err := p.ClaimPolicy(c, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pol.Allows("store.example.test") {
+			t.Errorf("%s: the store host is allowed", name)
+		}
+	}
+	sealed := storeClaim(protocol.ClaimAcquireBodyImageStoreGrantReposItemScopeCache, true)
+	sealed.Sealed = true
+	if pol, _, err := p.ClaimPolicy(sealed, time.Now()); err != nil || pol.Allows("store.example.test") {
+		t.Fatalf("a sealed claim reaches the store: %v %v", pol.Allow, err)
+	}
+}

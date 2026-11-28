@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -56,7 +57,32 @@ func (r EgressRules) ClaimPolicy(c ClaimInfo, now time.Time) (pol policy.ClaimPo
 		spec.Base = SandboxBase(spec.Base, spec.Inspect, c.ExtraAllow)
 	}
 	spec.BuildPassthrough = append(spec.BuildPassthrough, r.Build...)
+	if h := cacheStoreHost(c); h != "" {
+		// The builder's own import of the environment's cache from the store (cache_grant.go).
+		spec.Extra = append(slices.Clone(spec.Extra), h)
+		spec.BuildPassthrough = append(spec.BuildPassthrough, h)
+	}
 	return policy.Build(spec, r.Deny.Denies)
+}
+
+// cacheStoreHost is the host of the claim's image store when its grant lets it read the BuildKit cache: the
+// builder resolves it by name for --import-cache type=registry, and a name off the policy is "no such host", so
+// the import is skipped and the build runs cold. "" for a claim without that right.
+func cacheStoreHost(c ClaimInfo) string {
+	if c.Acquire.ImageStore == nil {
+		return ""
+	}
+	g := c.Acquire.ImageStore.Grant
+	for _, r := range g.Repos {
+		if r.Scope == protocol.ClaimAcquireBodyImageStoreGrantReposItemScopeCache && r.Pull {
+			u, err := url.Parse(g.Endpoint)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+				return ""
+			}
+			return strings.ToLower(u.Hostname())
+		}
+	}
+	return ""
 }
 
 // goProxyHosts are the Go module proxy and checksum database: an inspected
