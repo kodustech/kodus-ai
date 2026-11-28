@@ -127,3 +127,29 @@ describe("coverageRows", () => {
         });
     });
 });
+
+describe("report facts in plain words", () => {
+    it("says why the planner left an entry point without a probe", () => {
+        const reason = untestedReason(
+            { entryPoint: "pkg/main.go", reason: "no_probe", noProbeCause: "explored_no_probe" },
+            "env-1",
+        );
+        expect(plainText(reason.detail)).toBe(
+            "No test for this file: Kody explored the app but found no request that reaches it.",
+        );
+    });
+
+    it("keeps the generic line for a no_probe with no recorded cause", () => {
+        const reason = untestedReason({ entryPoint: "pkg/main.go", reason: "no_probe" }, "env-1");
+        expect(plainText(reason.detail)).toBe("No check reached it.");
+    });
+
+    it("says a first try set aside as cold was ignored, on the side it happened", () => {
+        const run = regressionRun();
+        run.probes = run.probes?.map((p, i) => (i === 0 ? { ...p, coldStart: [{ side: "pr" as const, round: 1 }] } : p));
+        const rows = rowsOf(run);
+        const cold = rows.filter((r) => plainText(r.detail).includes("hit a cold app"));
+        expect(cold).toHaveLength(1);
+        expect(plainText(cold[0].detail)).toContain("The first try after the reset hit a cold app on this PR and was ignored.");
+    });
+});

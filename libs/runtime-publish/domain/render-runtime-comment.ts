@@ -318,6 +318,25 @@ const UNCOVERED_LABEL: Record<RuntimeRunReport['uncovered'][number]['reason'], s
     not_reached: 'the Run stopped before it',
 };
 
+/** Why the planner left an entry point with no probe, in words (NO_PROBE_CAUSES); never the planner's text. */
+const NO_PROBE_CAUSE_LABEL: Record<NonNullable<RuntimeRunReport['uncovered'][number]['noProbeCause']>, string> = {
+    plan_failed: 'Kody could not make a test plan for this Run',
+    planner_declined: 'Kody judged that no request can reach it',
+    explored_no_probe: 'Kody explored the app but found no request that reaches it',
+    no_probe_submitted: 'the test plan had no test for it',
+};
+
+const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
+    u.reason === 'no_probe' && u.noProbeCause ? NO_PROBE_CAUSE_LABEL[u.noProbeCause] : UNCOVERED_LABEL[u.reason];
+
+/** "main" and "this PR" for the side whose first round was set aside as cold. */
+function coldStartLine(p: RuntimeRunReport['paths'][number], cell: (s: string) => string): string | undefined {
+    const sides = [...new Set((p.coldStart ?? []).map((c) => c.side))];
+    if (!sides.length) return undefined;
+    const where = sides.length === 2 ? 'on main and on this PR' : sides[0] === 'base' ? 'on main' : 'on this PR';
+    return `- ${shownPath(p, cell)}: the first try after the reset hit a cold app ${where} and was ignored; the result rests on the later tries.`;
+}
+
 /**
  * S-19: a PR that changes the recipe (the files whose PR copy the Run never
  * boots: the workspace files, the setup's authored files) still runs with the
@@ -1019,6 +1038,10 @@ export function renderReportComment(
                 (p) =>
                     `| ${shownPath(p, cell)}${sharesRoute(p, report.paths) ? ` · ${cell(p.probeId)}` : ''} | ${formatObserved(p.base)} | ${formatObserved(p.pr)} | ${resultLabel(p)} |`,
             ),
+            ...(() => {
+                const cold = report.paths.map((p) => coldStartLine(p, cell)).filter((l): l is string => !!l);
+                return cold.length ? ['', ...cold] : [];
+            })(),
             '',
             '</details>',
         );
@@ -1030,7 +1053,7 @@ export function renderReportComment(
             `<details><summary>Not tested (${notTested.length})</summary>`,
             '',
             ...notTested.map(
-                (u) => `- ${entryPointLabel(u.entryPoint)}: ${UNCOVERED_LABEL[u.reason]}`,
+                (u) => `- ${entryPointLabel(u.entryPoint)}: ${uncoveredLabelOf(u)}`,
             ),
             '',
             '</details>',

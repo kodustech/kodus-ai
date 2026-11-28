@@ -167,6 +167,7 @@ export function buildReport(args: {
         ...withSide('base', observedOf(args.steps, p.baseStepIds)),
         ...withSide('pr', observedOf(args.steps, p.prStepIds)),
         ...(p.differingFields?.length ? { differingFields: p.differingFields.slice(0, 5).map((f) => clip(f, 128)) } : {}),
+        ...(p.coldStart?.length ? { coldStart: p.coldStart.slice(0, 2).map((c) => ({ side: c.side, round: c.round })) } : {}),
         ...leafChangesReportOf(p),
         ...browserFindingOf(p),
         ...(p.suggestionId && SUGGESTION_ID.test(p.suggestionId) ? { suggestionId: p.suggestionId } : {}),
