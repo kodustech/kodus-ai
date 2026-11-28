@@ -1871,6 +1871,27 @@ describe('providerRetryDelayMs (#2130 QA)', () => {
             google429('Please retry in 0.3s.', '0s'),
             300,
         ],
+        // #2803 review: Google rounds RetryInfo down to whole seconds, so a
+        // wait on "17s" landed before a "17.32s" window opened.
+        [
+            'the longer of RetryInfo and the text',
+            google429('Please retry in 17.32s.', '17s'),
+            17_320,
+        ],
+        [
+            'RetryInfo when it is the longer one',
+            google429('Please retry in 4s.', '17s'),
+            17_000,
+        ],
+        // A slot freeing within milliseconds: the window is open now, not
+        // unnamed (an unnamed one sent the call to the fallback).
+        ['a zero named alone', google429('Please retry in 0.00s.'), 0],
+        [
+            'a zero RetryInfo alone',
+            google429('Quota exceeded per minute.', '0s'),
+            0,
+        ],
+        ['the sub-second form', google429('Please retry in 594.65ms.'), 595],
         [
             'the message when only it reached us',
             Object.assign(

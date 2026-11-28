@@ -28,7 +28,10 @@ import { classifyLLMError, LlmErrorCategory } from './error-classifier';
 export const RETRYABLE_CATEGORY = LlmErrorCategory.TRANSIENT;
 
 /** True when a one-shot call should re-issue once for this error. */
-export function isRetryableForReissue(err: unknown, provider?: string): boolean {
+export function isRetryableForReissue(
+    err: unknown,
+    provider?: string,
+): boolean {
     return classifyLLMError(err, provider).category === RETRYABLE_CATEGORY;
 }
 
@@ -38,6 +41,21 @@ export const RETRY_MAX_DELAY_MS = 10_000;
 /** Wait before the one same-model re-issue of a 429: long enough for a
  *  per-minute window to move, short enough not to stall the review. */
 export const RATE_LIMIT_RETRY_DELAY_MS = 4_000;
+
+/** How long a one-shot call keeps re-issuing while each 429 names a
+ *  per-minute window, in named windows (#2130 QA of #2792). A count of
+ *  re-issues ran out early when many calls shared one limit, each waiting a
+ *  short window (#2803 review); time bounds the wait instead, and a limit
+ *  that never frees still reaches the fallback in about three minutes. */
+export const RATE_LIMIT_WINDOW_BUDGET_MS = 180_000;
+
+/** The most re-issues within that budget, for short windows: eight let ten
+ *  calls on a limit of two per 20 s all answer (#2803 review). */
+export const RATE_LIMIT_WINDOW_MAX_REISSUES = 8;
+
+/** Added at random to a named window, so the calls one limit held back do not
+ *  all re-send in the same millisecond. */
+export const RATE_LIMIT_WINDOW_SPREAD_MS = 1_000;
 
 /**
  * Exponential backoff with FULL jitter, capped. `attempt` is 1-based. The delay
