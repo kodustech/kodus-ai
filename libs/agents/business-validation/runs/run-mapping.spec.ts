@@ -322,6 +322,154 @@ describe('sameResult (#2423)', () => {
         ).toBe(false);
     });
 
+    // QA of #2788 (live, GitLab !27): two re-checks on an untouched head, the
+    // same states, and only an "AC1:" label added or dropped by the judge.
+    it('reads the same criteria with or without labels as the same result', () => {
+        const req = (requirement: string, state: string) => ({
+            requirement,
+            state,
+            evidence: [],
+            confidence: 'high',
+        });
+        const states = ['met', 'met', 'partial'];
+        const texts = [
+            'Shows the enrollment fee',
+            'Applies the sibling discount',
+            'Rounds the total to two decimals',
+        ];
+        const withLabels = run(
+            { headSha: '7a95c01' },
+            {
+                requirements: texts.map((t, i) =>
+                    req(`AC${i + 1}: ${t}`, states[i]),
+                ),
+            },
+        );
+        const without = run(
+            { headSha: '7a95c01' },
+            { requirements: texts.map((t, i) => req(t, states[i])) },
+        );
+        expect(sameResult(without, withLabels)).toBe(true);
+        expect(sameResult(withLabels, without)).toBe(true);
+        const broke = run(
+            { headSha: '7a95c01' },
+            {
+                requirements: texts.map((t, i) =>
+                    req(`AC${i + 1}: ${t}`, i === 0 ? 'missing' : states[i]),
+                ),
+            },
+        );
+        expect(sameResult(without, broke)).toBe(false);
+    });
+
+    // QA of #2788 (stored #36 runs): on one head, the judge split one change
+    // into one per file, 3 changes became 4, and the comment listed the same files.
+    describe('an out-of-scope change split or merged by file', () => {
+        const at = (...files: string[]) => files.map((file) => ({ file }));
+        const others = [
+            { change: 'Adds a Redis cache', evidence: at('src/cache.ts') },
+            {
+                change: 'Renames the audit helper',
+                evidence: at('src/audit.ts'),
+            },
+        ];
+        const whole = {
+            change: 'Adds a minified students fixture and a loader for it',
+            evidence: at(
+                'fixtures/students.min.json',
+                'src/enrollment/students-fixture.ts',
+            ),
+        };
+        const split = [
+            {
+                change: 'Adds a minified students fixture',
+                evidence: at('fixtures/students.min.json'),
+            },
+            {
+                change: 'Adds a students fixture loader',
+                evidence: at('src/enrollment/students-fixture.ts'),
+            },
+        ];
+        const on = (outOfScope: unknown[], headSha = '3f1c2aa') =>
+            run({ headSha }, { outOfScope });
+
+        it('is the same result on the same commit, either way', () => {
+            expect(
+                sameResult(on([...others, whole]), on([...others, ...split])),
+            ).toBe(true);
+            expect(
+                sameResult(on([...others, ...split]), on([...others, whole])),
+            ).toBe(true);
+        });
+
+        it('is a change after a push', () => {
+            expect(
+                sameResult(
+                    on([...others, whole]),
+                    on([...others, ...split], 'c0ffee1'),
+                ),
+            ).toBe(false);
+        });
+
+        it('is a change when a part lost or gained an acceptance', () => {
+            const accepted = { by: 'nina', at: '2026-10-05' };
+            expect(
+                sameResult(
+                    on([{ ...whole, accepted }]),
+                    on([{ ...split[0], accepted }, split[1]]),
+                ),
+            ).toBe(false);
+            expect(
+                sameResult(
+                    on([{ ...whole, accepted }]),
+                    on(split.map((p) => ({ ...p, accepted }))),
+                ),
+            ).toBe(true);
+        });
+
+        it('is a change when merged parts had different acceptances', () => {
+            const accepted = { by: 'nina', at: '2026-10-05' };
+            expect(
+                sameResult(
+                    on([{ ...split[0], accepted }, split[1]]),
+                    on([whole]),
+                ),
+            ).toBe(false);
+        });
+
+        // Not a regrouping: the judge dropped a change whose file another
+        // change also cites, so the comment lists one change fewer.
+        it('is a change when a change is dropped on a file another one cites', () => {
+            const cache = { change: 'Adds a cache', evidence: at('a.ts') };
+            const rename = {
+                change: 'Renames the helper',
+                evidence: at('a.ts', 'b.ts'),
+            };
+            expect(sameResult(on([cache, rename]), on([rename]))).toBe(false);
+            expect(sameResult(on([rename]), on([cache, rename]))).toBe(false);
+        });
+
+        // #2804 review: the split parts and a change on all three files would
+        // otherwise account for both earlier changes, one bullet more.
+        it('is a change when a split comes with a change on the whole and more', () => {
+            const audit = { change: 'Adds an audit log', evidence: at('c.ts') };
+            const all = {
+                change: 'Reworks the students module',
+                evidence: at(
+                    'fixtures/students.min.json',
+                    'src/enrollment/students-fixture.ts',
+                    'c.ts',
+                ),
+            };
+            expect(sameResult(on([whole, audit]), on([...split, all]))).toBe(
+                false,
+            );
+            expect(sameResult(on([...split, all]), on([whole, audit]))).toBe(
+                false,
+            );
+        });
+    });
+
     it('reads a skip about another task as a change', () => {
         const missing = (id: string) =>
             ({
