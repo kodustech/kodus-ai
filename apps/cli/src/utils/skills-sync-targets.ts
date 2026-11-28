@@ -213,6 +213,13 @@ const SKILL_SYNC_TARGET_DEFINITIONS: SkillSyncTargetDefinition[] = [
         activationSegments: ['.kiro'],
         baseSegments: ['.kiro', 'skills'],
     },
+    {
+        label: 'Muse user skills',
+        scope: 'user',
+        type: 'skill',
+        activationSegments: ['.config', 'muse'],
+        baseSegments: ['.config', 'muse', 'skills'],
+    },
 ];
 
 export function buildSkillSyncTargets(
