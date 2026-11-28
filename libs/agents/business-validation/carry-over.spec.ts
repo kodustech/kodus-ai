@@ -618,6 +618,24 @@ describe('a criterion label the judge adds or drops', () => {
         'R2 Users can reload',
         'Requirement 4. Users can reload',
         '- AC1: Users can reload',
+        // #2804 review: emphasis, checkboxes, quotes, pt-BR and Gherkin.
+        '**AC1:** Users can reload',
+        '*AC1*: Users can reload',
+        '`AC1`: Users can reload',
+        '__AC1__: Users can reload',
+        '- [ ] AC1: Users can reload',
+        '- [x] **AC2:** Users can reload',
+        '> AC1: Users can reload',
+        'CA1: Users can reload',
+        'CA-2 – Users can reload',
+        'RF01: Users can reload',
+        'RN01: Users can reload',
+        'RNF02: Users can reload',
+        'Critério de aceite 1: Users can reload',
+        'Critério de aceitação 2 - Users can reload',
+        'Scenario 1: Users can reload',
+        'Cenário 2: Users can reload',
+        'Cenario 3: Users can reload',
     ])('is not part of the requirement: %s', (text) => {
         expect(withoutLabel(text)).toBe('Users can reload');
         expect(requirementKey(text)).toBe(requirementKey('Users can reload'));
@@ -631,6 +649,12 @@ describe('a criterion label the judge adds or drops', () => {
         '100. Users',
         'R 2 users online',
         'Rate limit is 10/min',
+        'CA 220 volts input',
+        'RF 220 MHz band',
+        'Card 2 is shown',
+        'Cancel 2 orders',
+        'Scenarios 2 and 3 run in parallel',
+        '> 10 items per page',
     ])('leaves a number the requirement asks for: %s', (text) => {
         expect(withoutLabel(text)).toBe(text);
     });
@@ -648,6 +672,14 @@ describe('a criterion label the judge adds or drops', () => {
         expect(matchPrevious(plain, labelled, { similar: false })).toEqual([
             0, 1, 2,
         ]);
+        // #2804 review: a pt-BR label in bold the judge drops on the re-check.
+        expect(
+            matchPrevious(
+                ['a multa é aplicada uma vez por fatura'],
+                ['**CA2:** a multa é aplicada uma vez por fatura'],
+                { similar: false },
+            ),
+        ).toEqual([0]);
         // A re-quote that also cuts words still matches when the task is unchanged.
         expect(
             matchPrevious(['AC1: The order persists after reload'], [plain[0]]),

@@ -367,15 +367,23 @@ function signs(text: string): string {
  * requirement itself starts with ("10 items per page", "1.5 s timeout")
  * has no label word and no separator after it, and stays; so does one of
  * three digits or more ("AC 220 volts"), which no criterion list reaches.
+ * It may sit behind a bullet, a checkbox or a quote ("- [ ] AC1:", "> AC1:")
+ * and be in pt-BR ("CA1:", "RF01:", "Critério de aceite 1:") or Gherkin
+ * ("Scenario 1:", "Cenário 2:") (#2804 review).
  */
 // Each run of spaces sits after something it can't be (a bracket, a
 // separator): two optional runs side by side made a long run of spaces
 // take seconds to reject (CodeQL on #2804).
 const LABEL =
-    /^[\s*•-]*(?:[[(]\s*)?(?:(?:(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio|requirement|requisito|req|ac)\s*(?:[-#]\s*)?|r)\d{1,2}(?:\.\d{1,2})*(?:\s*[)\]])?(?:\s*[:.)\-–—])?|\d{1,2}(?:\.\d{1,2})*\s*(?:[)\]](?:\s*[:.\-–—])?|[:.]))\s+/iu;
+    /^[\s•>-]*(?:\[[ xX]\]\s*)?(?:[[(]\s*)?(?:(?:(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio(?:\s+de\s+(?:aceita[çc][ãa]o|aceite))?|cen[aá]rio|scenario|requirement|requisito|req|ac|ca|rf|rnf|rn)\s*(?:[-#]\s*)?|r)\d{1,2}(?:\.\d{1,2})*(?:\s*[)\]])?(?:\s*[:.)\-–—])?|\d{1,2}(?:\.\d{1,2})*\s*(?:[)\]](?:\s*[:.\-–—])?|[:.]))\s+/iu;
 
+/**
+ * The requirement without its label, for matching only (never shown).
+ * Emphasis markers go first ("**AC1:**", "`AC1`:"): matched inside the
+ * pattern they would bring back the slow shape CodeQL flagged.
+ */
 export function withoutLabel(text: string): string {
-    return text.replace(LABEL, '');
+    return text.replace(/[*_`]/g, '').replace(LABEL, '');
 }
 
 const NEGATION =
