@@ -22,7 +22,7 @@ import { type CellDirectory, type CellLocation, type CellRefusal, type CellWant,
 import { claimIdFor, isSetupChildSuffix } from '../../shared/claim-id';
 import { CellUnavailableError, HubRefused, HubUnreachableError, MemberCleanupPendingError, NoCellConnectedError } from '../../shared/errors';
 export { HubRefused } from '../../shared/errors';
-import type { PhysicalAdmissionTicket } from '../../shared/admission/admission-contract';
+import { type PhysicalAdmissionTicket, ticketOfSide } from '../../shared/admission/admission-contract';
 import type { CellDataPurger, ClaimReleaser, RunEventSink } from '../run/ports';
 import { evidenceReadUrl, type EvidenceUploads } from '../run/run-evidence';
 import { canonicalEvidenceKey } from '../../shared/evidence/file-evidence-store';
@@ -445,7 +445,8 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
     }
 
     private async sendAcquire(req: AcquireRequest, timeoutMs: number): Promise<Claim | Blocked> {
-        const ticket = this.run.admissionTicket;
+        // A pair split across hosts holds one ticket per side: the side's own host's.
+        const ticket = this.run.admissionTicket && ticketOfSide(this.run.admissionTicket, req.ref?.side ?? '');
         // A physical admission names the claims of its Run: a base built cold is none of them, so none is asked.
         if (ticket && req.skipBake) return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'skip_bake_unsupported', message: 'a physically admitted Run takes no claim outside its admission' }] };
         if (ticket) {
@@ -478,7 +479,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             const fetch = this.fetchOf(req);
             if ('status' in fetch) return fetch;
             try {
-                const outcome = await this.hub.post<Claim | Blocked>(url, `/internal/cells/${encodeURIComponent(ticket.cellId)}/acquire`, { ...wireOf(req), admission: ticket, expose: this.run.expose, ...fetch }, this.run.correlationId, timeoutMs);
+                const outcome = await this.hub.post<Claim | Blocked>(url, `/internal/cells/${encodeURIComponent(ticket.cellId)}/acquire`, { ...wireOf(req), ...(ticket.size ? { size: ticket.size } : {}), admission: ticket, expose: this.run.expose, ...fetch }, this.run.correlationId, timeoutMs);
                 if ('status' in outcome && outcome.status === 'blocked' && outcome.blockers.some((b) => b.signature === 'admission_ticket_invalid' || b.signature === 'admission_ticket_required')) return capacityBlocked({ refused: 'no_capacity' });
                 return outcome;
             } catch (error) {

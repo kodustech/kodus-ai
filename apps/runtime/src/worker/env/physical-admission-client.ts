@@ -5,9 +5,10 @@ import type {
     PhysicalAdmissionResult,
     PhysicalAdmissionTicket,
 } from '../../shared/admission/admission-contract';
+import { ticketsOf } from '../../shared/admission/admission-contract';
 import type { PhysicalAdmissionDirectory } from '../../shared/admission/physical-admission-directory';
 import { claimIdFor } from '../../shared/claim-id';
-import { CellUnavailableError } from '../../shared/errors';
+import { CellUnavailableError, MemberCleanupPendingError } from '../../shared/errors';
 import type { HubClient } from './hub-environment-runtime';
 
 const CancelledResponse = z.strictObject({ ok: z.literal(true) });
@@ -28,6 +29,29 @@ export class HubPhysicalAdmissionClient implements PhysicalAdmissionClient {
     ) {}
 
     async reserve(
+        request: PhysicalAdmissionRequest,
+    ): Promise<PhysicalAdmissionResult> {
+        if (request.kind === 'run' && request.members.length === 2 && (await this.directory.splitsSides(request))) return this.reserveSides(request);
+        return this.reserveOne(request);
+    }
+
+    /**
+     * A Run whose pair does not fit one host (docs/runtime/host-providers.md §4.4): each side is reserved alone, on the
+     * host bound to it, and holds its own ticket (the pair's ticket is the base's with the PR's as `sibling`). Both
+     * sides are always asked, so both hosts are demanded at once; when one has no host yet, the one that has is
+     * given back and the whole attempt waits (a retry finds both, as a held reservation is found again).
+     */
+    private async reserveSides(request: PhysicalAdmissionRequest): Promise<PhysicalAdmissionResult> {
+        const results: PhysicalAdmissionResult[] = [];
+        for (const member of request.members) results.push(await this.reserveOne({ ...request, members: [member] }));
+        const reserved = results.filter((r): r is Extract<PhysicalAdmissionResult, { status: 'reserved' }> => r.status === 'reserved');
+        if (reserved.length === results.length) return { status: 'reserved', ticket: { ...reserved[0].ticket, sibling: reserved[1].ticket } };
+        for (const r of reserved) await this.cancel(r.ticket).catch(() => undefined);
+        const refusals = results.filter((r): r is Extract<PhysicalAdmissionResult, { status: 'refused' }> => r.status === 'refused');
+        return refusals.find((r) => !r.retryable) ?? refusals[0];
+    }
+
+    private async reserveOne(
         request: PhysicalAdmissionRequest,
     ): Promise<PhysicalAdmissionResult> {
         const excluded: string[] = [];
@@ -96,6 +120,11 @@ export class HubPhysicalAdmissionClient implements PhysicalAdmissionClient {
     }
 
     async redeem(ticket: PhysicalAdmissionTicket): Promise<boolean> {
+        for (const t of ticketsOf(ticket)) if (!(await this.redeemOne(t))) return false;
+        return true;
+    }
+
+    private async redeemOne(ticket: PhysicalAdmissionTicket): Promise<boolean> {
         const url = await this.hub.replicaForCell(ticket.cellId);
         if (!url) return false;
         try {
@@ -114,7 +143,22 @@ export class HubPhysicalAdmissionClient implements PhysicalAdmissionClient {
         }
     }
 
+    /** Every side's ticket is cancelled even when one fails; the first failure is thrown after, so the permit stays until all are clean. */
     async cancel(ticket: PhysicalAdmissionTicket): Promise<void> {
+        let failure: unknown;
+        let pending: unknown;
+        for (const t of ticketsOf(ticket)) {
+            try {
+                await this.cancelOne(t);
+            } catch (e) {
+                if (e instanceof MemberCleanupPendingError) pending ??= e;
+                else failure ??= e;
+            }
+        }
+        if (failure ?? pending) throw failure ?? pending;
+    }
+
+    private async cancelOne(ticket: PhysicalAdmissionTicket): Promise<void> {
         const url = await this.hub.replicaForCell(ticket.cellId);
         if (url) {
             const response = await this.hub.post<unknown>(

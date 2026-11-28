@@ -331,4 +331,54 @@ describe('TicketService', () => {
             f.releaseClaim.mock.calls.map(([r]: any[]) => r.claimId),
         ).toEqual([ticket.members[0].claimId, child]);
     });
+
+    describe('a side on a host of its own (a pair that does not fit one host)', () => {
+        const base = { ...request, members: [request.members[0]], size: { memoryMb: 8192, cpus: 4 } };
+        const sideHost = (f: ReturnType<typeof fixture>, side: 'base' | 'pr' = 'base') => {
+            f.row.payload.request.environment.size = { memoryMb: 8192, cpus: 4 };
+            f.session.boundKey = `run:org/run/${side}`;
+            f.session.maxClaimSize = { memoryMb: 12_288, cpus: 6 };
+            // A 16 GB host: allocatable 14 GB, so two 8 GB sides never fit it together.
+            f.book.report('cell', { allocatableMb: 14_336, committedMb: 0, bootMb: 4_096, readyMb: 2_048 }, [], 1_000, 4, 'epoch');
+        };
+
+        // Behavior: the pair as one ticket is refused for good on the 14 GB host; one side alone is reserved at the whole host's grant.
+        it('reserves one side at the whole host grant where the pair itself is refused', async () => {
+            const f = fixture();
+            sideHost(f);
+            expect(await f.service.reserve('cell', { ...base, members: request.members })).toMatchObject({ status: 'refused', reason: 'pair_too_large', retryable: false });
+            const reserved = await f.service.reserve('cell', base);
+            expect(reserved).toMatchObject({ status: 'reserved', ticket: { size: { memoryMb: 12_288, cpus: 6 }, members: [{ side: 'base' }] } });
+            expect(f.book.ticketOf((reserved as any).ticket)?.bootMb).toBe(12_288);
+        });
+
+        // Behavior: nothing is set aside for the other side: the host holds its one claim's grant and no more.
+        it('sets nothing aside for the other side', async () => {
+            const f = fixture();
+            sideHost(f);
+            await f.service.reserve('cell', base);
+            expect(f.book.view('cell')?.pendingMb).toBe(12_288);
+        });
+
+        // Behavior: the side's claim asks the whole host's grant, and nothing else.
+        it('authorizes the acquire only at the whole host grant', async () => {
+            const f = fixture();
+            sideHost(f);
+            const ticket = (await f.service.reserve('cell', base)) as any;
+            await f.service.redeem(ticket.ticket);
+            expect(await f.service.authorizeAcquire(ticket.ticket, { ...input(ticket.ticket), size: { memoryMb: 12_288, cpus: 6 } })).toBe(true);
+            expect(await f.service.authorizeAcquire(ticket.ticket, { ...input(ticket.ticket), size: { memoryMb: 8192, cpus: 4 } })).toBe(false);
+            // A ticket whose size was edited on the wire is not the one this hub holds.
+            expect(await f.service.authorizeAcquire({ ...ticket.ticket, size: { memoryMb: 8192, cpus: 4 } }, { ...input(ticket.ticket), size: { memoryMb: 8192, cpus: 4 } })).toBe(false);
+        });
+
+        // Behavior: a side is only ever reserved on the host bound to that side.
+        it('refuses a side on a host that is not bound to it', async () => {
+            const f = fixture();
+            sideHost(f, 'pr');
+            expect(await f.service.reserve('cell', base)).toMatchObject({ status: 'refused', reason: 'owner_changed' });
+            f.session.boundKey = undefined;
+            expect(await f.service.reserve('cell', base)).toMatchObject({ status: 'refused', reason: 'owner_changed' });
+        });
+    });
 });

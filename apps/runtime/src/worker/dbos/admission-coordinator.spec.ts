@@ -47,6 +47,7 @@ class FakeCell implements PhysicalAdmissionClient {
     /** Runs while the cell grants a ticket (a slow hub). */
     whileReserving?: () => void;
 
+    sibling = false;
     constructor(private readonly now: () => number) {}
 
     async reserve(request: PhysicalAdmissionRequest): Promise<PhysicalAdmissionResult> {
@@ -65,6 +66,8 @@ class FakeCell implements PhysicalAdmissionClient {
             expiresAt: new Date(this.now() + 2 * 60_000).toISOString(),
             members: request.members.map((m) => ({ ...m, claimId: `claim-${m.idempotencyKey}` })),
         };
+        // A pair split across hosts: the PR's ticket, on its own host, expires sooner.
+        if (this.sibling) ticket.sibling = { ...ticket, ticketId: `${ticket.ticketId}-pr`, cellId: 'cell-2', expiresAt: new Date(this.now() + 30_000).toISOString() };
         this.held.set(ticket.ticketId, { ticket, request });
         return { status: 'reserved', ticket };
     }
@@ -291,6 +294,19 @@ describe('admission execution start', () => {
         expect(await h.coordinator.begin(h.refOf(run), run.executionId!)).toMatchObject({ status: 'refused', reason: 'ticket_expired' });
         expect(h.cell.redeemed.size).toBe(0);
         expect((await h.record(run)).state).toBe('dispatched');
+    });
+});
+
+describe('admission of a Run whose pair is split across hosts', () => {
+    // Behavior: the pair is only as valid as its shortest-lived ticket: one side's expired ticket refuses the whole execution.
+    it('refuses the execution when either side ticket expired', async () => {
+        const h = harness();
+        h.cell.sibling = true;
+        const run = await h.dispatchedRun();
+        h.advance(31_000);
+
+        expect(await h.coordinator.begin(h.refOf(run), run.executionId!)).toMatchObject({ status: 'refused', reason: 'ticket_expired' });
+        expect(h.cell.redeemed.size).toBe(0);
     });
 });
 

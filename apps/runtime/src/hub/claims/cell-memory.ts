@@ -348,7 +348,7 @@ export class CellMemoryBook {
         const need = bootMb * ref.members.length;
         if (s.report && need > s.report.allocatableMb)
             return refused(
-                ref.kind === 'run' ? 'pair_too_large' : 'size_unavailable',
+                ref.kind === 'run' && ref.members.length > 1 ? 'pair_too_large' : 'size_unavailable',
                 false,
             );
         const ids = ref.members.map((m) => m.claimId);
@@ -424,6 +424,8 @@ export class CellMemoryBook {
             a.generation === b.generation &&
             a.ticketOwnerToken === b.ticketOwnerToken &&
             a.expiresAt === b.expiresAt &&
+            a.size?.memoryMb === b.size?.memoryMb &&
+            a.size?.cpus === b.size?.cpus &&
             JSON.stringify(a.members) === JSON.stringify(b.members)
         );
     }

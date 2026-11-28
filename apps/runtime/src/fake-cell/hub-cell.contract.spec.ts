@@ -57,7 +57,7 @@ const viaHub = (hub: CellHub, req: ReturnType<typeof shopRunRequest>, admission?
 describe('hub ↔ fake cell contract', () => {
     it('redeems a pair, executes the real Run protocol and retains its permit until release is reconciled', async () => {
         const ownership = new InMemoryAdmissionStore();
-        const directory = { reserve: jest.fn(), matches: async () => true, pin: async () => true, release: jest.fn(async () => undefined), retarget: async () => true };
+        const directory = { reserve: jest.fn(), splitsSides: async () => false, matches: async () => true, pin: async () => true, release: jest.fn(async () => undefined), retarget: async () => true };
         const { hub, handlers, cell, streams } = wire([], { ownership, directory });
         await new Promise((r) => setTimeout(r, 10));
         const heartbeat = () => handlers.onMessage(JSON.stringify({ v: PROTOCOL_VERSION, id: randomUUID(), cellId: 'fake-cell', type: 'heartbeat', body: {

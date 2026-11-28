@@ -110,4 +110,29 @@ describe('reserved ticket pins the environment client', () => {
         expect(h.post).not.toHaveBeenCalled();
         expect(h.directory.reserveCell).not.toHaveBeenCalled();
     });
+
+    // Behavior: a pair split across hosts holds one ticket per side; each side's claim goes to its own host, at that host's whole grant.
+    it('sends each side to the cell of its own ticket, at the whole host grant, with the ticket alone (never the pair)', async () => {
+        const prKey = 'run-ticket:pr:1';
+        const prTicket: PhysicalAdmissionTicket = {
+            ...ticket, ticketId: '44444444-4444-4444-8444-444444444444', cellId: 'cell-pr', size: { memoryMb: 12_288, cpus: 6 },
+            members: [{ side: 'pr', idempotencyKey: prKey, claimId: claimIdFor('org-ticket', prKey) }],
+        };
+        const pair: PhysicalAdmissionTicket = { ...ticket, size: { memoryMb: 12_288, cpus: 6 }, sibling: prTicket };
+        const h = fixture();
+        h.directory.replicaForCell.mockImplementation((async (cellId: string) => `http://${cellId}`) as any);
+        const env = new HubEnvironmentClient(new HubClient({ cellDirectory: h.directory, hubBaseUrl: 'http://hub', postImpl: h.post }), { open: h.open }, {
+            organizationId: 'org-ticket', runId: 'run-ticket', correlationId: 'trace', repo: { provider: 'github', fullName: 'synthetic/shop', apiBase: 'https://api.github.com' },
+            sealedRepoToken: 'sealed:v1:synthetic', tokenBinding: 'run-ticket', imageId: 'image', expose: [], admissionTicket: pair,
+        } as any);
+        const size = { memoryMb: 8192, cpus: 4 };
+        await env.acquire({ ...h.request, size });
+        await env.acquire({ ...h.request, ref: { side: 'pr', sha: 'b'.repeat(40) }, idempotencyKey: prKey, size });
+        const sent = h.post.mock.calls.map((c) => ({ url: c[0], body: JSON.parse(c[2]) }));
+        expect(sent.map((c) => c.url)).toEqual(['http://cell-ticket/internal/cells/cell-ticket/acquire', 'http://cell-pr/internal/cells/cell-pr/acquire']);
+        expect(sent.map((c) => c.body.size)).toEqual([{ memoryMb: 12_288, cpus: 6 }, { memoryMb: 12_288, cpus: 6 }]);
+        expect(sent.map((c) => c.body.admission.ticketId)).toEqual([ticket.ticketId, prTicket.ticketId]);
+        expect(sent.every((c) => !('sibling' in c.body.admission))).toBe(true);
+        expect(h.directory.reserveCell).not.toHaveBeenCalled();
+    });
 });

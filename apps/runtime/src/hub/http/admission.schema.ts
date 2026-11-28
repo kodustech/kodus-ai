@@ -30,4 +30,6 @@ export const PhysicalAdmissionTicketSchema = z.strictObject({
         .array(z.strictObject({ ...member, claimId: Id }))
         .min(1)
         .max(2),
+    // The whole host's grant a side asks on a host of its own; the hub compares it with the one it reserved.
+    size: MachineSizeSchema.optional(),
 });
