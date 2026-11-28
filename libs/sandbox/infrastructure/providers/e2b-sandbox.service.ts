@@ -176,13 +176,15 @@ function headOf(text: string, max: number): string {
     return lastLine > 0 ? head.slice(0, lastLine) : head;
 }
 
-/** `NAME=value` before a command, the value quoted, escaped (`a\ b`) or bare. */
 /**
  * A leading inline assignment and its value: `NAME=v`, `NAME+=v` or
- * `ARR[0]=v`, the value plain, quoted, escaped, `$(…)` or `` `…` `` (#2744).
+ * `ARR[0]=v`, the value plain, quoted, escaped, `$(…)`, `${…}` or `` `…` ``
+ * (#2744). A space inside `${…}` is part of the value, so a bare `{` or `[`
+ * (an unclosed `${`, a `$[…]`) ends it: what follows starts with one and is
+ * logged as no program.
  */
 const INLINE_ASSIGNMENT =
-    /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s]*\])?\+?=(?:"(?:[^"\\]|\\.)*"|'[^']*'|`(?:[^`\\]|\\.)*`|\$\((?:[^()]|\([^()]*\))*\)|\\.|[^\s;|&<>()'"`\\])*\s*/;
+    /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s]*\])?\+?=(?:"(?:[^"\\]|\\.)*"|'[^']*'|`(?:[^`\\]|\\.)*`|\$\((?:[^()]|\([^()]*\))*\)|\$\{(?:[^{}]|\{[^{}]*\})*\}|\\.|[^\s;|&<>()'"`\\{[])*\s*/;
 /** `env` and its flags, when a command follows; `-u` and `-C` take a word. */
 const ENV_PREFIX = /^env(?:\s+(?:-[uC]\s*[^\s-]\S*|-[A-Za-z-]+))*\s+/;
 /** What a program's name looks like: a word or a path, nothing a value

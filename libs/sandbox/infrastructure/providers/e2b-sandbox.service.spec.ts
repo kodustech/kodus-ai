@@ -872,6 +872,13 @@ describe('buildE2BRemoteCommands', () => {
             ['TOKEN=`echo abc123 seq', ''],
             ['TOKEN=$(echo abc123 seq', ''],
             ['TOKEN=${X:-abc123} seq', 'seq'],
+            // A space inside `${…}` or `$[…]` is part of the value: bash
+            // keeps `${X:-a abc123 }` as one word.
+            ['TOKEN=${X:-a abc123 } seq 1 3', 'seq'],
+            ['TOKEN=${X:-${Y:-a abc123 }} seq', 'seq'],
+            ['TOKEN=${X:-${Y:-${Z:-a abc123 }}} seq', ''],
+            ['TOKEN=${X:-a abc123 seq', ''],
+            ['TOKEN=$[a abc123 ] seq', ''],
             ['/usr/bin/git log', '/usr/bin/git'],
             ['./scripts/run.sh --fast', './scripts/run.sh'],
         ])('logs no value of %j (program %j)', async (command, program) => {
