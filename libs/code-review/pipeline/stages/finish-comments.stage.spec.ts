@@ -651,6 +651,29 @@ describe('UpdateCommentsAndGenerateSummaryStage - frozen-context error recording
             );
         });
 
+        // #2802 review: an unknown category's message is "Unexpected error
+        // while running the code review", which says the review failed when
+        // only the summary did (a placeholder answer, an unparseable one).
+        it('names no cause the classifier does not know', async () => {
+            const { stage, commentManagerService } = makeStage();
+            commentManagerService.generateSummaryPR.mockRejectedValue(
+                modelFailure(new Error('No result returned')),
+            );
+
+            const result = await (stage as any).executeStage(
+                summaryFailContext(),
+            );
+
+            expect(result.lastReviewError?.category).toBe('UNKNOWN');
+            expect(
+                extraLineOf(
+                    commentManagerService.updateOverallComment.mock.calls,
+                ),
+            ).toBe(
+                '> PR summary: not generated, so the description was left as it was.',
+            );
+        });
+
         it('says only that it was not generated when the failure names no cause', async () => {
             const { stage, commentManagerService } = makeStage();
 

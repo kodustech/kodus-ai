@@ -21,6 +21,7 @@ import {
 import {
     extractHttpStatus,
     getClassification,
+    LlmErrorCategory,
     llmErrorLogLevel,
 } from '@libs/llm/error-classifier';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
@@ -494,13 +495,16 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                 // platform's own message.
                 const classification = getClassification(summaryError);
                 // Only a failed model call carries a classification, so only
-                // there does the line name a cause.
+                // there does the line name a cause, and only a known one: an
+                // unknown category reads "Unexpected error while running the
+                // code review", as if the review had failed (#2802 review).
                 const missing = SUMMARY_MISSING_LINE[summaryStep];
+                const cause =
+                    classification?.category === LlmErrorCategory.UNKNOWN
+                        ? undefined
+                        : classification?.friendlyMessage;
                 summaryMissingLine =
-                    missing &&
-                    [missing, classification?.friendlyMessage]
-                        .filter(Boolean)
-                        .join(' ');
+                    missing && [missing, cause].filter(Boolean).join(' ');
 
                 // The pipeline context is Immer-frozen once an earlier stage
                 // (e.g. agent-review) ran updateContext, so a direct
