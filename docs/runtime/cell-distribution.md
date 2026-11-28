@@ -1,5 +1,7 @@
 # Cell image distribution
 
+> Status (checked against code 2026-11-28): partial. The runtime-cell-release workflow (ECR and GHCR, cosign, signed PROTOCOL) is built; the control-plane images, the cell-host installer, chart values and upgrade/uninstall it lists as missing are outside this tree or not built.
+
 How a Kody Runtime cell release reaches a cell: AWS ECR for cells Kodus runs, GHCR for cells a self-hosted customer runs. Line references are to this tree as of 2026-11-12. "Not verified" means the text was read but not run.
 
 ```mermaid

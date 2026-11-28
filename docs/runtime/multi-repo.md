@@ -1,5 +1,7 @@
 # Environments of several repositories
 
+> Status (checked against code 2026-11-28): implemented. Membership, per-repo heads and tokens, cell `ws/<alias>`, recipe author, report and screens are built; open: legacy `verify_finding` records and `env_exec` step rows.
+
 What is built, as of 2026-11-11. An environment is the system a pull request runs in: one
 `primary` repository that holds the recipe, and up to nine `member` repositories booted beside it. An environment
 of one repository behaves and reads as before: every new message field is optional and sent only when there is

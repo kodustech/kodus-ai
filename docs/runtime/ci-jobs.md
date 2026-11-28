@@ -1,6 +1,8 @@
 # CI jobs: Kody Runtime runs any job a repository needs (2026-11-28)
 
-Status: design, no code. Written from the code of branch `kody-runtime/pr` (HEAD `70bb06db19`). A line marked "unverified" was not
+> Status (checked against code 2026-11-28): proposal. No `.kodus/ci.yaml`, job model, importer or CI-job engine exists in the code; only the e2e suite engine it generalizes is built (e2e-suites.md).
+
+Written from the code of branch `kody-runtime/pr` (HEAD `70bb06db19`). A line marked "unverified" was not
 run or not read to the end. Terms are in [glossary.md](glossary.md). Related: [e2e-suites.md](e2e-suites.md) (the engine this
 generalizes), [host-providers.md](host-providers.md) (perRun hosts, templates), [shared-image-store.md](shared-image-store.md),
 [build-cache.md](build-cache.md), [kept-checks.md](kept-checks.md), [monorepo-speed-and-targeting.md](monorepo-speed-and-targeting.md).

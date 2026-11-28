@@ -14,6 +14,7 @@ AI-powered code review platform. Monorepo with 4 NestJS/Next.js apps and 20 shar
     - `apps/runtime-cell/` - the cell, in Go: agent, drivers (local-docker dev only, docker-gvisor, microvm), egress proxy, resolver, credential injector, observer
     - `libs/runtime/` - contracts, cell protocol (zod; the Go types are generated from it), gate, probes, entry points, run state, and the product-side module (`libs/runtime/api`: PR trigger, LLM gateway, settings)
     - `libs/runtime-publish/` - publishes a Run's result to the PR (one comment per PR, check run)
+    - Start any Runtime task with the `kody-runtime` skill (`.claude/skills/kody-runtime/`): the docs index with each doc's status (`docs/runtime/README.md`), a Run step by step with the proof of each step (`docs/runtime/run-path.md`), every knob and its default (`docs/runtime/knobs.md`), and `scripts/runtime/run-trace.sh` to see where a Run stopped
 - `libs/llm/` - In-repo LLM/BYOK layer (replaced the old `@kodus/kodus-common/llm` package). One format: a stored `BYOKConfig` routes to one resolved slot (`NormalizedModel`), and every call goes through the single `LLM.run` door. Providers: OpenAI, Anthropic, Gemini, Vertex AI, OpenAI-compatible. Full model in `libs/llm/README.md`
 
 ## Stack

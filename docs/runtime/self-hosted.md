@@ -1,7 +1,9 @@
 # Self-hosted cells: registration and trust roots
 
+> Status (checked against code 2026-11-28): implemented. Registration tokens (`kcr_`), cell identity, trust roots, preflight and the signed `cell update` are built; the installer scripts it cites live in another repository.
+
 Design for two security-sensitive parts of a self-hosted Kody Runtime: how a customer cell gets its identity
-(the registration token), and which certificate authority vouches for what on a cell host. Status: built; the design
+(the registration token), and which certificate authority vouches for what on a cell host. The design
 (registration token, the three trust roots, the defaults of a fresh cell) **accepted 2026-11-13**. Line references are to the code as of 2026-11-13.
 
 ## What exists

@@ -1,6 +1,8 @@
 # Kept checks: a proven regression stays guarded
 
-Status: designed 2026-11-17, backend built (section 12 lists what is built). No screen yet: the
+> Status (checked against code 2026-11-28): partial. Backend is built (contracts, gate outcome, worker phase, schema, use cases, routes); no screen yet, and the gaps in section 12 (stale wording, cap race, no Postgres run) remain.
+
+Designed 2026-11-17, backend built (section 12 lists what is built). No screen yet: the
 product owner picks one of the options in section 11 first.
 
 ## 1. Problem

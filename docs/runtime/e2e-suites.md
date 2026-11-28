@@ -1,6 +1,8 @@
 # E2E suites: run the repository's own end-to-end tests (2026-11-23)
 
-Status: design, no code. Written from the code of this branch (base `f403b520a`). A line marked "unverified" was not
+> Status (checked against code 2026-11-28): implemented. The suite engine, queue, lazy baseline, selection, re-push, classifier, publisher, routes and screens are built (apps/runtime/src/worker/suite, libs/runtime/suite); not built: a page for a CI-mode suite run, live validation on a customer-shaped repository; the old "design, no code" header was stale.
+
+Written from the code of this branch (base `f403b520a`). A line marked "unverified" was not
 run or not read to the end. Terms are in [glossary.md](glossary.md). Related: [host-providers.md](host-providers.md)
 (perRun hosts, templates), [incremental-pr-side.md](incremental-pr-side.md) (on hold), [kept-checks.md](kept-checks.md),
 [monorepo-speed-and-targeting.md](monorepo-speed-and-targeting.md), [usage-report.md](usage-report.md).

@@ -1,6 +1,8 @@
 # Monorepo speed and targeting
 
-Status: design, no code. Written 2026-11-22 from a customer test on a large monorepo (a Nuxt app, Firebase functions and
+> Status (checked against code 2026-11-28): partial. Only section 3 (the leaf diff of the described change) is built (`libs/runtime/run/leaf-changes.ts`, `gate/stated-intent.ts`); the faster PR side (1) and the per-app environments with prebuild (2, `appPath`, `prebuildOnPush`) are not; the old "design, no code" header was stale.
+
+Written 2026-11-22 from a customer test on a large monorepo (a Nuxt app, Firebase functions and
 a dashboard). Three product problems, one design each:
 
 1. A Run took 23 minutes; the review took 1 min 10 s. The PR side is slow.

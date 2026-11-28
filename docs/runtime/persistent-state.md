@@ -1,6 +1,8 @@
 # Persistent preview state and the custom agent tool layer
 
-Status: design of 2026-11-22; A and B are not built, section 11 (the data-only reset) is. Terms are in [glossary.md](glossary.md). Two features that share one
+> Status (checked against code 2026-11-28): partial. Feature B (the tool layer, `-gvisor-toollayer`, `toollayer.built`) and section 11 (data-only reset) are built; feature A (a preview that hibernates and keeps state) is not; the old header said B was not built.
+
+Design of 2026-11-22. Terms are in [glossary.md](glossary.md). Two features that share one
 idea (disk state that outlives a machine, kept on the cell, never in memory) and one rule (state is per org, and
 what an untrusted run writes is never read back by anything that trusts it):
 

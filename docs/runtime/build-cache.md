@@ -1,6 +1,8 @@
 # Build cache off the cell
 
-Status: built, not deployed. What it fixes: the dev cell's disk floor evicted every
+> Status (checked against code 2026-11-28): implemented. Eviction ledger, hub table, environment view and the OCI remote cache (`-gvisor-build-cache-remote`) are built; flag-gated, not deployed, export time and cache size not measured.
+
+What it fixes: the dev cell's disk floor evicted every
 environment's build state on 2026-11-13, their pull requests built cold, calcom's past the 30 min boot wait, and the
 environments still read "active".
 

@@ -1,5 +1,7 @@
 # Planner and recipe author eval
 
+> Status (checked against code 2026-11-28): implemented. The planner, recipe author and the runnable eval in `evals/runtime-planner-quality` exist as described; the numbers are a dated measurement.
+
 The quality eval of Kody Runtime's test planner and recipe author: the method, the failure modes it was built from,
 the baseline it measured, and what the fixes it led to moved. The runnable eval is
 [`evals/runtime-planner-quality`](../../evals/runtime-planner-quality/README.md).

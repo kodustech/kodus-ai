@@ -1,5 +1,7 @@
 # Kody Runtime cost metering
 
+> Status (checked against code 2026-11-28): partial. Only Phase 1 is built (EC2 list prices and default instance types, M4/M8); the usage ledger, price book, allocation and reconciliation (P2-P6) are not, and the header line "nothing built" is stale.
+
 Design for knowing what the Kody Runtime costs, exactly and provably: per Run, per org and day, per month, for Kodus
 and for the customer. Nothing here is built yet; it is for review before any code changes. Terms are in
 [glossary.md](glossary.md); today's report is [usage-report.md](usage-report.md); event names follow

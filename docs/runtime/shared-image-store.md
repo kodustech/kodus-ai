@@ -1,6 +1,8 @@
 # Shared image store: build once, share (2026-11-27)
 
-Status: design, first pass built on `kr/image-store` (section 12 says what, and what is left). Written from the code of the Runtime branch at `31d0ba55a`. A line marked "unverified" was not
+> Status (checked against code 2026-11-28): partial. First pass is built (hub grants, `oci-registry` provider, cell PR push/pull, cache grant); left: template reuse, GC and quota, fork policy, CI-mode build claim, org purge of the registry.
+
+Design, first pass built on `kr/image-store` (section 12 says what, and what is left). Written from the code of the Runtime branch at `31d0ba55a`. A line marked "unverified" was not
 measured or not read to the end. Terms: [glossary.md](glossary.md). Related: [e2e-suites.md](e2e-suites.md),
 [host-providers.md](host-providers.md), [build-cache.md](build-cache.md), [shared-baked-environments.md](shared-baked-environments.md),
 [incremental-pr-side.md](incremental-pr-side.md), [persistent-state.md](persistent-state.md).

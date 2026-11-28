@@ -1,6 +1,8 @@
 # Exercised lines: proving the change ran
 
-Status: decided 2026-11-17. Node is built end to end (section 9 lists what is built and what
+> Status (checked against code 2026-11-28): partial. Node on docker-gvisor is built end to end (protocol, cell flush, verdict, setting, report); Python, Go, microvm and k8s instrumentation are not.
+
+Decided 2026-11-17. Node is built end to end (section 9 lists what is built and what
 is left). Every claim about a tool cites its own documentation (Sources, at the end).
 
 ## 1. Problem

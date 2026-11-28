@@ -1,5 +1,7 @@
 # Kody Runtime glossary
 
+> Status (checked against code 2026-11-28): implemented. Reference vocabulary; the terms match the code and the other docs.
+
 Terms used in [environment-setup.md](environment-setup.md), [multi-repo.md](multi-repo.md)
 and the Runtime screens, as Kodus uses them.
 

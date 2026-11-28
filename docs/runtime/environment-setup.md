@@ -1,5 +1,7 @@
 # Environment setup
 
+> Status (checked against code 2026-11-28): implemented. Request, queue, recipe, boot, ready check, bake, repair loop and blockers match the code of 2026-11-11; some `file:line` references have drifted.
+
 How a Kody Runtime environment comes up, as the code does it on 2026-11-11. Terms are in
 [glossary.md](glossary.md); several repositories in [multi-repo.md](multi-repo.md).
 

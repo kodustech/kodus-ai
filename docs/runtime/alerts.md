@@ -1,5 +1,7 @@
 # Kody Runtime alerts and runbook
 
+> Status (checked against code 2026-11-28): implemented. The 15 rules, their promtool tests, the settings recording rules and the Grafana dashboards exist under apps/runtime/observability; the runbook matches them.
+
 The alert rules are code: [runtime-alerts.rules.yml](../../apps/runtime/observability/prometheus/runtime-alerts.rules.yml),
 with one promtool test per rule ([tests](../../apps/runtime/observability/prometheus/tests/runtime-alerts.test.yml),
 `scripts/runtime/test-alert-rules.sh`). The prices and the daily cost threshold are recording rules of

@@ -1,5 +1,7 @@
 # Intent oracle
 
+> Status (checked against code 2026-11-28): implemented. Intent author, closed assertion set, `decideStatedIntent`, described-change rules and the PR section are built (apps/runtime/src/worker/intent, libs/runtime/gate); the org setting field and its storage are not (only the Run request `intentChecks`).
+
 The gate compares the PR with its base. That finds regressions, but it cannot tell whether a change does what the PR says it does: a route the PR adds has no base to compare with, and a behaviour the PR changes on purpose differs from the base whether it is right or wrong.
 
 Measured on kr-shop, 2026-11-18, four features, each as a PR with a planted bug and as a correct PR with the same description:

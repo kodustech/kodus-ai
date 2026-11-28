@@ -1,5 +1,7 @@
 # Code sandbox on the cell
 
+> Status (checked against code 2026-11-28): partial. Steps 1-3 (runtime-sandbox provider, blank-sandbox pool, OpenBao placeholder secrets) are built; step 4 (checkpoint/restore in the pool) is covered by isolation-p3-snapshots.md for microVMs only, step 5 (installer) lives in another repository.
+
 > The isolation backends (gVisor and Firecracker), the contracts, the topologies and the test plan that this sandbox
 > grows into are in [isolation-architecture.md](isolation-architecture.md). The steps below are its phase P0.
 

@@ -1,5 +1,7 @@
 # Lost-webhook reconciler
 
+> Status (checked against code 2026-11-28): implemented. The service, cron, ledger store and config named in the doc exist in libs/runtime/api; off by default.
+
 A pull request event that never reaches the product never becomes a Run. The reconciler is a periodic pass in the product worker that
 hands the PR trigger an open PR whose head a webhook should have started a Run on and did not. It decides nothing
 itself: the trigger reads the PR from the Git API and applies the same rules as for a webhook. Off by default.

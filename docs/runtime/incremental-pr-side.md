@@ -1,6 +1,8 @@
 # Incremental PR side: apply the diff to main's prepared state (2026-11-23)
 
-Status: design, no code. Written from a measurement on a customer monorepo (a Nuxt app, Firebase functions and a
+> Status (checked against code 2026-11-28): proposal. Design on hold: no incremental PR-side path exists in the cell or the worker.
+
+Written from a measurement on a customer monorepo (a Nuxt app, Firebase functions and a
 dashboard) and from the code of this branch (`b79342337`). A line marked "unverified" was not run or not read to the
 end.
 

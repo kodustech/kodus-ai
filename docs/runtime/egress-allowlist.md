@@ -1,6 +1,8 @@
 # Egress allowlist: design for review
 
-Status: decided and mostly built (2026-11-13); §16 says what was built, what was left and how
+> Status (checked against code 2026-11-28): partial. Sections 1-15 are the 2026-11-13 design; section 16 lists what is built (deny list, inspected tier, mirror, approvals, screens); left: apt/apk mirror, GHCR/Quay mirror, sandbox git-host wiring (S-57), upload-budget enforcement.
+
+Decided 2026-11-13; §16 says what was built, what was left and how
 it deploys. Sections 1-15 are the design as reviewed on 2026-11-13: their `path:line`
 references are to the code of that day. Every claim about another product cites its own documentation (Sources, at the end).
 

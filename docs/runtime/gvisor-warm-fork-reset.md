@@ -1,5 +1,7 @@
 # Warm fork reset on docker-gvisor (2026-11-17)
 
+> Status (checked against code 2026-11-28): implemented. The warm spare is built behind `-gvisor-warm-fork-reset` (default off, `dockergvisor/spare.go`); measured on local Docker only, never on kodus-ai.
+
 **Problem.** A reset on `docker-gvisor` takes 97–122 s on kodus-ai. Restoring the data takes 1.3–2.6 s; the rest
 (`seedMs` 88–111 s) is the services starting again (measured on the dev cell,
 2026-11-15). gVisor's checkpoint/restore would remove it, but Docker 28 and 29 break it

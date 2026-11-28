@@ -1,5 +1,7 @@
 # Isolation architecture: machines, sandboxes and where they run
 
+> Status (checked against code 2026-11-28): partial. P0-P2 (sandbox, backend split, Firecracker microVM backend) are built; P3 is in isolation-p3-snapshots.md, microVM environments stay off (`RunsEnvironments = false`), P4 Kubernetes (driver removed from this tree) and P5 cloud fleet are not.
+
 Plan of 2026-11-12. It extends [sandbox.md](sandbox.md) and the cell design to three goals at once: performance,
 security and freedom inside the machine. It covers Kodus Cloud, self-hosted on Docker and self-hosted on
 Kubernetes with one design. Terms are in [glossary.md](glossary.md).

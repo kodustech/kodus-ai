@@ -1,5 +1,7 @@
 # Preview URLs: open the running system of a Run in a browser
 
+> Status (checked against code 2026-11-28): partial. Phases 1 and 2 are built (edge, tunnel, settings, Run page card, PR line, caps, audit); phases 3-4 (installer variables, Helm, share links, per-org kill switches, abuse inbox, RFC 8441) are not.
+
 Design of 2026-11-12. Phases 1 and 2 are built (§14 and §15 say what, how each differs from
 this design, and the deploy delta); §13's recommendations were accepted as the defaults. Terms are in [glossary.md](glossary.md); the
 machine model is in [isolation-architecture.md](isolation-architecture.md) and [sandbox.md](sandbox.md).

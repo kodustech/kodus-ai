@@ -1,6 +1,8 @@
 # Shared baked environments
 
-Status: built on docker-gvisor, off by default (`-gvisor-bake-share`); not yet run against a customer registry.
+> Status (checked against code 2026-11-28): partial. Registry push/pull of bakes is built on docker-gvisor behind `-gvisor-bake-share` (default off); not built: signing, Kubernetes, forgetSharedImages caller, a run against a customer registry.
+
+Built on docker-gvisor, off by default (`-gvisor-bake-share`); not yet run against a customer registry.
 Kubernetes is out of scope (section 11, decision 6). What is built and what is not: section 10.
 
 ## 1. Problem and what exists

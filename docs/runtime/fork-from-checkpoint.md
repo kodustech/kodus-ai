@@ -1,5 +1,7 @@
 # Fork from a checkpoint, and cache-aware placement (2026-11-23)
 
+> Status (checked against code 2026-11-28): partial. Firecracker template/fork/round snapshots, the gVisor warm spare and the default-branch push setup are built; cell holdings, cache-aware placement, boot-path telemetry and the round ceiling (steps 1-8) are not, and the gVisor checkpoint idea is dropped.
+
 **Question.** A Run boots the repository's app twice, once for the base and once for the PR, each on its own machine
 ("two VMs from the same image", D3). kodus-ai boots in about 4 min per side; a reset from a volume snapshot takes about
 1 min (97–122 s on the dev cell, [gvisor-checkpoint-reset.md](gvisor-checkpoint-reset.md)). Two ideas from a competitor

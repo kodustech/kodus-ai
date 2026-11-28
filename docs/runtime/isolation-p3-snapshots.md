@@ -1,5 +1,7 @@
 # Isolation P3: microVM snapshots and restore, done safely
 
+> Status (checked against code 2026-11-28): partial. The Firecracker snapshot backend, round snapshots and the signed cell update (S-17) are built and proven on a KVM host; left: the installer side of S-17, auto selection of microVMs for environments, P5 object-store snapshots.
+
 Design and proof of 2026-11-13 for phase P3 of [isolation-architecture.md](isolation-architecture.md): Firecracker
 memory snapshots of sandboxes and environments, restored as many machines (templates) or as one (sessions), with
 nothing a restored machine shares with another that it must not.

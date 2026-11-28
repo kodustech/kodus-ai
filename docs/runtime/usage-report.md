@@ -1,5 +1,7 @@
 # Runtime usage report
 
+> Status (checked against code 2026-11-28): implemented. API routes, owner-only role check, reader, formulas and the Settings Usage screen exist as described.
+
 What one org's Kody Runtime used in one UTC month, to price it: Runs, setups and sandbox sessions, machine time,
 LLM tokens and their cost. Owner only. Terms are in [glossary.md](glossary.md).
 

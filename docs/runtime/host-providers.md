@@ -1,5 +1,7 @@
 # Host providers: where Runs execute
 
+> Status (checked against code 2026-11-28): partial. The HostProvider port, pools schema, placement, kcf tokens, runtime-fleet with perRun hosts, `apply` and the boat adapter are built; the boat live template, the `pooled` loop, AWS and bare-metal adapters and the fleet screens are not.
+
 Design of 2026-11-17, revised the same day for the boat profile (section 13 says what is built). It answers one requirement: the owner chooses where Runs execute and mixes places freely (boat.dev
 now; AWS without boat, bare metal or another cloud later, each as an adapter), and a self-hosted customer keeps
 running our cell on their own hosts, air-gapped, with no third party. Line references are to the code of

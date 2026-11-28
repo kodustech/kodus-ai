@@ -1,5 +1,7 @@
 # Run the Runtime dev stack on a VM with boat hosts
 
+> Status (checked against code 2026-11-28): implemented. `scripts/runtime/dev-boat-up.sh` and its templates exist with the flags described (`--public-host`, `--org`, `--boat-key-op`, `--image-store`, `--dry-run`, `--skip-llm-check`).
+
 One command starts the whole dev stack on your own VM (Docker, Linux) and points its Runs at boat hosts. It replaces the hand-made `~/fleet` files.
 
 ## You need

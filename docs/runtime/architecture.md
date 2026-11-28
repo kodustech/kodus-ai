@@ -1,5 +1,7 @@
 # Kody Runtime: the system map
 
+> Status (checked against code 2026-11-28): implemented. Processes, stores, retention, org purge and the placement table match apps/runtime, apps/runtime-cell, libs/runtime and libs/runtime-publish.
+
 One page for finding your way: which process does what, how a Run and a setup cross them, who writes each store, which pattern each package follows, and where new code goes. Each module's own `AGENTS.md` ([module-docs.md](module-docs.md)) says where it sits on this map; the package docs go deeper:
 
 | Package | Read first |
@@ -8,6 +10,7 @@ One page for finding your way: which process does what, how a Run and a setup cr
 | Publisher (`libs/runtime-publish`, in the product worker) | [`libs/runtime-publish/README.md`](../../libs/runtime-publish/README.md) |
 | Control plane (`apps/runtime`: runtime-hub, runtime-worker, preview edge) | [`apps/runtime/README.md`](../../apps/runtime/README.md), [`AGENTS.md`](../../apps/runtime/AGENTS.md) |
 | Data plane (`apps/runtime-cell`, Go: the cell and what runs inside machines) | [`apps/runtime-cell/README.md`](../../apps/runtime-cell/README.md), [`AGENTS.md`](../../apps/runtime-cell/AGENTS.md) |
+| The path of one Run, step by step, with proofs and failure causes | [`run-path.md`](run-path.md) |
 
 ## Processes and their boundaries
 

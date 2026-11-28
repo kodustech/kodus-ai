@@ -1,5 +1,7 @@
 # Kody Runtime observability
 
+> Status (checked against code 2026-11-28): implemented. Taxonomy, trace path, hang detector, alerts, dashboards and the Health screen are in code; part 9 lists what is missing (product-side meters and traces) and nothing has run in production.
+
 What every part of the Kody Runtime records, under one vocabulary, and how an operator and an org owner read it:
 the inventory (part 1), the taxonomy (part 2), the trace path (part 3), the hang detector (part 4), the alerts (part 5),
 the dashboards (part 6), the Health screen (part 7), what a deploy needs (part 8) and what is still missing (part 9).

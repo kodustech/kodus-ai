@@ -1,5 +1,7 @@
 # Kody Runtime module docs
 
+> Status (checked against code 2026-11-28): implemented. `scripts/runtime/module-docs.mjs` and the per-module AGENTS.md files it governs exist.
+
 Every module of the Runtime has an `AGENTS.md` next to its code. It is written for whoever changes that module next, a person or a coding agent, and answers six questions before they read the code: what the module is for, what it owns, what it must not do, what calls it and what it calls, where new code goes, and how it is tested.
 
 A module is a directory with at least one source file that is not a test, under `apps/runtime/src`, `libs/runtime`, `libs/runtime-publish`, `apps/runtime-cell/internal` or `apps/runtime-cell/cmd`. `node scripts/runtime/module-docs.mjs --list` prints them.

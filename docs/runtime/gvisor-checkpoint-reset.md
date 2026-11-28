@@ -1,5 +1,7 @@
 # gVisor checkpoint/restore as the docker-gvisor reset (2026-11-17)
 
+> Status (checked against code 2026-11-28): obsolete. Research record: nothing was built (the gVisor driver returns ErrUnsupported for snapshots); superseded by gvisor-warm-fork-reset.md, which its section 4 recommended and which is built.
+
 **Question.** A reset on the `docker-gvisor` driver takes 97 to 122 s on kodus-ai. Almost all of it is the processes
 starting again: `seedMs` 88–111 s against `restoreMs` 1.3–2.6 s (measured on the dev cell,
 2026-11-15). Firecracker resets from a memory
