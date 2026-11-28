@@ -177,15 +177,25 @@ function headOf(text: string, max: number): string {
 }
 
 /** `NAME=value` before a command, the value quoted, escaped (`a\ b`) or bare. */
+/**
+ * A leading inline assignment and its value: `NAME=v`, `NAME+=v` or
+ * `ARR[0]=v`, the value plain, quoted, escaped, `$(…)` or `` `…` `` (#2744).
+ */
 const INLINE_ASSIGNMENT =
-    /^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;|&<>()'"\\])*\s*/;
-/** `env` and its flags, when a command follows. */
-const ENV_PREFIX = /^env(?:\s+-[A-Za-z-]+)*\s+/;
+    /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s]*\])?\+?=(?:"(?:[^"\\]|\\.)*"|'[^']*'|`(?:[^`\\]|\\.)*`|\$\((?:[^()]|\([^()]*\))*\)|\\.|[^\s;|&<>()'"`\\])*\s*/;
+/** `env` and its flags, when a command follows; `-u` and `-C` take a word. */
+const ENV_PREFIX = /^env(?:\s+(?:-[uC]\s*[^\s-]\S*|-[A-Za-z-]+))*\s+/;
+/** What a program's name looks like: a word or a path, nothing a value
+ *  could carry (`=`, a quote, a backtick, `$`, a backslash). */
+const PLAIN_PROGRAM = /^[A-Za-z0-9_./][A-Za-z0-9_./+-]*$/;
 
 /**
  * The program a shell command runs, without its arguments. Inline
  * assignments (`API_TOKEN=… seq`, `env -i TOKEN=… cat`) come first and carry
- * their values, so they are skipped, never returned (#2744).
+ * their values, so they are skipped, never returned (#2744). Whatever is left
+ * is logged only when it reads as a program's name: an assignment form this
+ * does not parse, or a value the shell would have split, logs no program
+ * rather than a piece of it (QA of #2787: `+=`, `ARR[0]=`, a backtick).
  */
 function programOf(command: string): string {
     let rest = command.trim();
@@ -195,9 +205,7 @@ function programOf(command: string): string {
         rest = rest.slice(prefix[0].length);
     }
     const program = rest.split(/[\s;|&<>()]+/)[0] ?? '';
-    // A quote or an escape left here is part of a value the shell never
-    // parsed (`TOKEN="abc seq`): log no program rather than a piece of it.
-    return /['"\\]/.test(program) ? '' : program.slice(0, 40);
+    return PLAIN_PROGRAM.test(program) ? program.slice(0, 40) : '';
 }
 
 export interface BuildE2BRemoteCommandsOptions {
