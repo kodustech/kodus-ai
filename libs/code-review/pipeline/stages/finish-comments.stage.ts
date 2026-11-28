@@ -21,6 +21,7 @@ import {
 import {
     extractHttpStatus,
     getClassification,
+    LlmErrorCategory,
     llmErrorLogLevel,
 } from '@libs/llm/error-classifier';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
@@ -65,6 +66,21 @@ const SUMMARY_STEP_FAILURE: Record<SummaryStep, string> = {
     generate: 'Failed to generate summary',
     publish: 'Failed to publish summary to the pull request',
     confirm: 'Could not confirm the published summary',
+};
+
+/**
+ * What the final comment says when the summary is missing (#1844 QA): the
+ * review itself completed, so without this line a clean run read "No issues
+ * were found" while the PR description stayed without its summary. A failed
+ * confirmation says nothing: the summary was written.
+ */
+const SUMMARY_MISSING_LINE: Partial<Record<SummaryStep, string>> = {
+    collect:
+        '> PR summary: not generated, since the pull request could not be read.',
+    generate:
+        '> PR summary: not generated, so the description was left as it was.',
+    publish:
+        '> PR summary: generated, but it could not be written to the pull request description.',
 };
 
 class SummaryPrUnavailableError extends Error {
@@ -266,6 +282,7 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
             return context;
         }
 
+        let summaryMissingLine: string | undefined;
         if (shouldGenerateOrUpdateSummary) {
             // Which step of the summary failed. Only the model call may be
             // read as an LLM failure: the steps around it talk to the git
@@ -477,6 +494,17 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                 // platform's, the slot stays empty and the run reports the
                 // platform's own message.
                 const classification = getClassification(summaryError);
+                // Only a failed model call carries a classification, so only
+                // there does the line name a cause, and only a known one: an
+                // unknown category reads "Unexpected error while running the
+                // code review", as if the review had failed (#2802 review).
+                const missing = SUMMARY_MISSING_LINE[summaryStep];
+                const cause =
+                    classification?.category === LlmErrorCategory.UNKNOWN
+                        ? undefined
+                        : classification?.friendlyMessage;
+                summaryMissingLine =
+                    missing && [missing, cause].filter(Boolean).join(' ');
 
                 // The pipeline context is Immer-frozen once an earlier stage
                 // (e.g. agent-review) ran updateContext, so a direct
@@ -510,6 +538,10 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
         }
 
         await this.postTraceComment(context);
+
+        const extraLine =
+            [ultraInfoLine, summaryMissingLine].filter(Boolean).join('\n\n') ||
+            undefined;
 
         const { reviewFailed, reviewHasPartialErrors } =
             classifyErrors(context);
@@ -548,7 +580,7 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                 context.reviewWarnings,
                 !!context.onlyCustomAgent,
                 undefined,
-                ultraInfoLine,
+                extraLine,
                 context.prLevelCommentResults ?? [],
                 failedPrimaryReviewers(
                     context.lastReviewError?.agentName,
@@ -627,7 +659,7 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                 context.reviewWarnings,
                 !!context.onlyCustomAgent,
                 undefined,
-                ultraInfoLine,
+                extraLine,
                 context.prLevelCommentResults ?? [],
                 failedPrimaryReviewers(
                     context.lastReviewError?.agentName,
@@ -676,7 +708,7 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                     context.lastReviewError?.agentName,
                     context.errors,
                 ),
-                ultraInfoLine,
+                extraLine,
             );
         }
 
