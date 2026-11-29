@@ -11,6 +11,13 @@ import type { AgentPlan } from '../agent/runtime-agent';
 // asking the model again. Only an accepted plan is reused (no refused item,
 // no plan-less answer), so a plan that went wrong is never locked in by
 // reuse; anything that changes the plan's input changes the key.
+//
+// Nor a plan its Run never replayed (unusedPlan: the PR side did not boot, and
+// the Run still reached a verdict from the boot), nor one that left an entry
+// point the PR changed without a probe (uncovered no_probe): on dev
+// (2026-11-29) a plan made while the PR timed out, one probe of an invalid
+// request, was taken by the next Run, which reported the route untested, and
+// would have been taken by every Run of that head after it.
 
 /** Earlier Runs of the same PR read for a plan, newest first. */
 export const PLAN_REUSE_RUNS = 3;
@@ -67,6 +74,7 @@ export class StepPastPlans implements PastPlans {
         const runs: RuntimeRunProjection[] = await this.projection.list({ organizationId: q.organizationId, repositoryId: q.repositoryId, prNumber: q.prNumber, limit: 50 });
         const same = runs
             .filter((r) => r.runId !== q.runId && r.headSha === q.headSha && r.baseSha === q.baseSha && r.environmentId === q.environmentId && DECIDED.has(r.verdictState ?? ''))
+            .filter((r) => !r.unusedPlan && !(r.uncovered ?? []).some((u) => u.reason === 'no_probe'))
             .sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt))
             .slice(0, PLAN_REUSE_RUNS);
         for (const r of same) {

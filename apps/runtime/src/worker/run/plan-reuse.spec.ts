@@ -41,4 +41,21 @@ describe('StepPastPlans', () => {
         );
         expect(await past.find(q)).toBeUndefined();
     });
+
+    // dev, 2026-11-29: a Run whose PR timed out reached a verdict from the boot with its early plan unused (one probe of
+    // an invalid request); the next Run took that plan and reported the changed route untested, and the Run after it
+    // would have taken it again from that one.
+    it('never a plan its Run did not replay, nor one that left a changed entry point without a probe', async () => {
+        const steps: Record<string, Array<{ name: string; output: unknown }>> = {
+            unused: [{ name: 'agent:plan:early', output: { json: { kind: 'planned', plan: accepted() } } }],
+            gap: [{ name: 'agent:plan', output: accepted() }],
+            covered: [{ name: 'agent:plan', output: accepted({ cannotProve: ['x: y'] }) }],
+        };
+        const list = async () => [
+            run('unused', { verdictState: 'regression', unusedPlan: { inputTokens: 1, outputTokens: 1, probes: 1 }, requestedAt: '2026-11-13T03:00:00Z' }),
+            run('gap', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'POST /a', reason: 'no_probe' }], requestedAt: '2026-11-13T02:00:00Z' }),
+            run('covered', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'POST /a', reason: 'inconclusive' }] }),
+        ];
+        expect(await new StepPastPlans({ list }, async (id) => steps[id]).find(q)).toEqual({ runId: 'covered', plan: accepted({ cannotProve: ['x: y'] }) });
+    });
 });
