@@ -247,16 +247,27 @@ describe('Kody Rule evidence deadline', () => {
     // lined candidate could not rest on the title, so it was never posted.
     // The metadata verdict now says the line is not what it is about.
     it.each([
-        ['cites no line', undefined, 'verified'],
-        ['cites a line', 12, 'verified_pr_metadata'],
+        ['cites no line', undefined, true, 'verified'],
+        ['cites a line', 12, true, 'verified_pr_metadata'],
+        // Nothing read: no code to tell the line apart from the title.
+        ['cites a line, with nothing read', 12, false, 'no_excerpts'],
     ])(
         'accepts the PR title as evidence on a file shard for a candidate that %s',
-        async (_name, relevantLinesStart, expected) => {
-            jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockResolvedValue({
-                status: 'completed',
-                steps: [],
-                artifacts: [],
-            } as never);
+        async (_name, relevantLinesStart, readFile, expected) => {
+            jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockImplementation(
+                async (_spec: any, _input: any, ctx: any) => {
+                    if (readFile)
+                        ctx.services.readEvidence.push({
+                            path: 'src/CheckinReport.cs',
+                            content: '12: using System;',
+                        });
+                    return {
+                        status: 'completed',
+                        steps: [],
+                        artifacts: [],
+                    } as never;
+                },
+            );
             jest.spyOn(LLM, 'run').mockResolvedValue({
                 ...violation,
                 rationale: 'The title is "update".',
@@ -295,11 +306,19 @@ describe('Kody Rule evidence deadline', () => {
     ])(
         'still withholds a lined file-shard candidate whose verdict %s',
         async (_name, citation, over) => {
-            jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockResolvedValue({
-                status: 'completed',
-                steps: [],
-                artifacts: [],
-            } as never);
+            jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockImplementation(
+                async (_spec: any, _input: any, ctx: any) => {
+                    ctx.services.readEvidence.push({
+                        path: 'src/CheckinReport.cs',
+                        content: '3: using System;',
+                    });
+                    return {
+                        status: 'completed',
+                        steps: [],
+                        artifacts: [],
+                    } as never;
+                },
+            );
             jest.spyOn(LLM, 'run').mockResolvedValue({
                 ...violation,
                 ...citation,
@@ -318,11 +337,7 @@ describe('Kody Rule evidence deadline', () => {
                     { ...shard, filename: 'src/CheckinReport.cs' },
                     Date.now() + 60_000,
                 ),
-            ).resolves.toBe(
-                'needsRepositoryEvidence' in over
-                    ? 'no_excerpts'
-                    : 'unsupported_citation',
-            );
+            ).resolves.toBe('unsupported_citation');
         },
     );
 

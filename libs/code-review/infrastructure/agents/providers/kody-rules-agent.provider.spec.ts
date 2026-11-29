@@ -603,17 +603,26 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
     it.each([
         ['PR title', 0, { relevantFile: 'qa2420/CheckinReport.cs' }, 1],
         // A lined claim the judge places in code it never read stays out.
-        ['qa2420/CheckinReport.cs', 1, undefined, 0],
+        ['qa2420/CheckinReport.cs', 5, undefined, 0],
     ])(
-        'a lined title finding the judge places in the %s posts on its file without a line',
+        'a lined title finding judged at %s:%i',
         async (path, line, expected, count) => {
+            // The source collection read the file, as on live Azure PR 236.
             const runner = jest
                 .spyOn(AiSdkAgentRunner.prototype, 'run')
-                .mockResolvedValue({
-                    status: 'completed',
-                    steps: [],
-                    artifacts: [],
-                } as never);
+                .mockImplementation(
+                    async (_spec: any, _input: any, ctx: any) => {
+                        ctx.services.readEvidence.push({
+                            path: 'qa2420/CheckinReport.cs',
+                            content: '1: using System;',
+                        });
+                        return {
+                            status: 'completed',
+                            steps: [],
+                            artifacts: [],
+                        } as never;
+                    },
+                );
             try {
                 const { provider } = makeProvider([
                     {
@@ -673,8 +682,11 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
                 expect(out.suggestions).toHaveLength(count);
                 if (expected) {
                     expect(out.suggestions[0]).toMatchObject(expected);
-                    expect(out.suggestions[0].relevantLinesStart).toBeFalsy();
-                    expect(out.suggestions[0].existingCode).toBeFalsy();
+                    expect(
+                        out.suggestions[0].relevantLinesStart,
+                    ).toBeUndefined();
+                    expect(out.suggestions[0].relevantLinesEnd).toBeUndefined();
+                    expect(out.suggestions[0].existingCode).toBeUndefined();
                 }
             } finally {
                 runner.mockRestore();

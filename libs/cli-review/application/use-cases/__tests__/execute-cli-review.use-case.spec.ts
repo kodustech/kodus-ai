@@ -1275,8 +1275,9 @@ describe('ExecuteCliReviewUseCase', () => {
             });
 
             expect(prompts).toHaveLength(1);
-            expect(prompts[0]).not.toContain('<PR title=');
-            expect(prompts[0]).not.toContain('CLI Review');
+            // No PR element of any shape, and no placeholder text anywhere.
+            expect(prompts[0]).not.toMatch(/<\/?PR\b/);
+            expect(prompts[0]).not.toMatch(/CLI Review|Description:/);
         });
 
         it('forwards config.focus to context.reviewDirective (CLI @kody review focus), sanitized', async () => {

@@ -265,7 +265,11 @@ export function kodyRuleEvidenceVerifier(
             remaining -= read.content.length;
             excerpts.push(read);
         }
-        if (!excerpts.length && !metadataAllowed) return 'no_excerpts' as const;
+        // A lined candidate moves to the metadata only when the judge had the
+        // code it cites to compare with; with nothing read it stays out,
+        // without a verdict call.
+        if (!excerpts.length && (!metadataAllowed || lined))
+            return 'no_excerpts' as const;
         const relatedPatches = [
             ...new Set([shard.filename, ...excerpts.map(({ path }) => path)]),
         ]
