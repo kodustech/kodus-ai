@@ -362,6 +362,31 @@ describe('sameResult (#2423)', () => {
         expect(sameResult(without, broke)).toBe(false);
     });
 
+    // QA of #2804: the same, with zero-padded labels ("RF001:", "REQ-001:").
+    it.each(['RF001:', 'REQ-001:', 'AC-001:', 'RNF003 -'])(
+        'reads the same criteria with or without %s labels as the same result',
+        (label) => {
+            const req = (requirement: string) => ({
+                requirement,
+                state: 'partial',
+                evidence: [],
+                confidence: 'high',
+            });
+            const text =
+                'the guardian receives an email that names the late fee and the new invoice total';
+            const labelled = run(
+                { headSha: '7a95c01' },
+                { requirements: [req(`${label} ${text}`)] },
+            );
+            const plain = run(
+                { headSha: '7a95c01' },
+                { requirements: [req(text)] },
+            );
+            expect(sameResult(labelled, plain)).toBe(true);
+            expect(sameResult(plain, labelled)).toBe(true);
+        },
+    );
+
     // QA of #2788 (stored #36 runs): on one head, the judge split one change
     // into one per file, 3 changes became 4, and the comment listed the same files.
     describe('an out-of-scope change split or merged by file', () => {
@@ -409,6 +434,49 @@ describe('sameResult (#2423)', () => {
                     on([...others, ...split], 'c0ffee1'),
                 ),
             ).toBe(false);
+        });
+
+        // QA of #2804 (harness A2): one part keeps the whole's exact text.
+        // Matched by that text, the whole was taken and the other part was
+        // left over, so a clean split or merge read as a change.
+        describe('when a part keeps the exact text of the whole', () => {
+            const kept = { ...split[0], change: whole.change };
+            const loader = split[1];
+
+            it('is the same result on the same commit, either way', () => {
+                expect(sameResult(on([whole]), on([kept, loader]))).toBe(true);
+                expect(sameResult(on([kept, loader]), on([whole]))).toBe(true);
+            });
+
+            it('is a change after a push', () => {
+                expect(
+                    sameResult(on([whole]), on([kept, loader], 'c0ffee1')),
+                ).toBe(false);
+            });
+
+            it('is still the same when the judge cites one more file of the same change', () => {
+                expect(sameResult(on([kept]), on([whole]))).toBe(true);
+            });
+
+            it('is a change when another change also needs the whole', () => {
+                // The same text on a new file, besides a clean split: the
+                // whole is accounted for by the split, so the text match
+                // can't count it twice.
+                const elsewhere = {
+                    change: whole.change,
+                    evidence: at('fixtures/students.min.json', 'src/new.ts'),
+                };
+                expect(
+                    sameResult(
+                        on([whole]),
+                        on([
+                            elsewhere,
+                            { ...split[0], change: 'Adds a JSON fixture' },
+                            loader,
+                        ]),
+                    ),
+                ).toBe(false);
+            });
         });
 
         it('is a change when a part lost or gained an acceptance', () => {
