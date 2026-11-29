@@ -221,6 +221,7 @@ export class KodyRuleDetectorCompilerService implements IKodyRuleDetectorCompile
                 if (context.persisted) {
                     await this.saveCompileAttempt(orgId, ruleUuid, rule, {
                         outcome: 'compiled',
+                        ...(cosmeticSource && { cosmeticSource }),
                         model,
                     });
                 }

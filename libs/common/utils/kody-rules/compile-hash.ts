@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import type { IKodyRuleCompileAttempt } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { DETECTOR_COMPILER_VERSION } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-detector.compiler-version';
-import { isCosmeticRule } from './is-cosmetic-rule';
+import { isCosmeticRule, mentionsFormatting } from './is-cosmetic-rule';
 
 type CompileInput = { rule?: string; examples?: unknown[] };
 type AttemptedRule = CompileInput & {
@@ -96,7 +96,19 @@ export function compileAttemptIsCurrent(rule: AttemptedRule): boolean {
     return (
         attemptMatchesInput(rule) &&
         !(rule.detector && isCosmeticRule(rule)) &&
-        !needsCosmeticRecheck(rule)
+        !needsCosmeticRecheck(rule) &&
+        !armedWithoutCosmeticVerdict(rule)
+    );
+}
+
+function armedWithoutCosmeticVerdict(rule: AttemptedRule): boolean {
+    // Detectors compiled before the explicit verdict was required. One
+    // recompile asks the model; its answer is stored either way. Only the
+    // body counts here, so a rename never costs a call.
+    return (
+        !!rule.detector &&
+        mentionsFormatting({ rule: rule.rule }) &&
+        rule.compileAttempt?.cosmeticSource !== 'model'
     );
 }
 

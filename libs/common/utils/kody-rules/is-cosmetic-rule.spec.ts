@@ -27,6 +27,7 @@ describe('isCosmeticRule', () => {
         ],
         ['Validate queries', 'Reject semicolons in untrusted input.'],
         ['Header parsing', 'Avoid semicolons in HTTP headers.'],
+        ['Statement stacking', 'Avoid semicolons in SQL.'],
         [
             'Logger',
             'Do not call console.log; it breaks the indentation of the log viewer.',
@@ -67,6 +68,7 @@ describe('isCosmeticRule', () => {
         'Keep lines under 120 characters.',
         'Opening braces go on the same line as the declaration.',
         'Avoid semicolons in queries.',
+        'Avoid semicolons in SQL.',
         'Do not call console.log; it breaks the indentation of the log viewer.',
     ])(
         'flags formatting vocabulary the gate leaves to the model: %s',
@@ -87,5 +89,12 @@ describe('isCosmeticRule', () => {
                 rule: 'Use the injected logger instead of console.log.',
             }),
         ).toBe(false);
+    });
+
+    it('strips a language qualifier in linear time', () => {
+        const rule = `Avoid semicolons${' '.repeat(50_000)}x`;
+        const started = Date.now();
+        expect(isCosmeticRule({ rule })).toBe(false);
+        expect(Date.now() - started).toBeLessThan(200);
     });
 });

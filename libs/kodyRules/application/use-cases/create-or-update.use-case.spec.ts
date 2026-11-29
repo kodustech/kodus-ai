@@ -227,10 +227,10 @@ describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
     });
     it('keeps rule content and provider details out of save failure diagnostics', async () => {
         const canary = 'SYNTHETIC_SAVE_CONTENT_CANARY';
-        const failure = Object.assign(new Error(canary), {
-            name: 'MongoServerError',
-            code: 11000,
-        });
+        class MongoServerError extends Error {
+            code = 11000;
+        }
+        const failure = new MongoServerError(canary);
         const useCase = makeUseCase();
         (useCase as any).kodyRulesService.createOrUpdate = jest
             .fn()
@@ -270,7 +270,8 @@ describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
         }
     });
 
-    it('logs only identifiers and the error type if the compiler rejects with free-form content', async () => {
+    it('logs only identifiers and the error class if the compiler rejects with free-form content', async () => {
+        const canary = 'SYNTHETIC_COMPILER_ERROR_CANARY';
         const useCase = makeUseCase();
         const stored = { uuid: 'r', repositoryId: 'repo', rule: 'Rule' };
         (useCase as any).kodyRulesService.findById = jest
@@ -278,7 +279,12 @@ describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
             .mockResolvedValue(stored);
         (useCase as any).detectorCompiler.compileAndSave = jest
             .fn()
-            .mockRejectedValue(new Error('SYNTHETIC_COMPILER_ERROR_CANARY'));
+            .mockRejectedValue(
+                Object.assign(new Error(canary), {
+                    name: canary,
+                    code: canary,
+                }),
+            );
         const log = jest
             .spyOn((useCase as any).logger, 'error')
             .mockImplementation(() => undefined);

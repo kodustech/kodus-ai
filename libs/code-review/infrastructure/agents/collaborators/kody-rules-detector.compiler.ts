@@ -170,7 +170,9 @@ export function buildCompilerUserPrompt(rule: Partial<IKodyRule>): string {
  * The system prompt's mechanical template has no `cosmetic` key, so an
  * omitted verdict cannot clear a rule the local gate only half recognizes.
  */
-function needsExplicitCosmeticVerdict(rule: Partial<IKodyRule>): boolean {
+export function needsExplicitCosmeticVerdict(
+    rule: Partial<IKodyRule>,
+): boolean {
     return wasDeclinedByLegacyCosmeticGate(rule) || mentionsFormatting(rule);
 }
 
@@ -439,6 +441,10 @@ export async function compileRuleDetector(
             reason: out.reason,
             extensions: normalizeDetectorExtensions(out.extensions),
         },
+        // Reaching here past the verdict check means the model said false.
+        ...(needsExplicitCosmeticVerdict(rule) && {
+            cosmeticSource: 'model' as const,
+        }),
     };
 }
 

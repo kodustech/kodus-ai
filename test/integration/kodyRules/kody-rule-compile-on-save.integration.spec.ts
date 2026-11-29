@@ -773,10 +773,13 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
                     organizationId,
                 );
                 expect(saved.detector ?? null).toBeNull();
-                expect(saved.compileAttempt).toMatchObject({
+                expect(saved.compileAttempt).toStrictEqual({
                     outcome: 'declined',
                     declineReason: 'cosmetic',
                     cosmeticSource: 'gate',
+                    sourceHash: ruleCompileHash({ rule, examples }),
+                    model: 'system',
+                    attemptedAt: expect.any(Date),
                 });
                 // The one call classifies context and file scope for semantic review.
                 expect(runModel).toHaveBeenCalledTimes(1);
@@ -827,20 +830,96 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
             const saved = await Promise.all(
                 ids.map((id) => repository.findById(id, organizationId)),
             );
-            for (const r of saved.slice(0, -1)) {
-                expect(r.detector ?? null).toBeNull();
-                expect(r.compileAttempt).toMatchObject({
-                    outcome: 'declined',
-                    declineReason: 'cosmetic',
+            for (const r of saved) {
+                expect(r.compileAttempt).toStrictEqual({
+                    outcome: r.rule === substantive ? 'compiled' : 'declined',
+                    declineReason: r.rule === substantive ? null : 'cosmetic',
                     cosmeticSource: 'model',
+                    sourceHash: ruleCompileHash({ rule: r.rule, examples }),
+                    model: 'system',
+                    attemptedAt: expect.any(Date),
                 });
             }
-            expect(saved.at(-1).detector?.pattern).toBe('console\\.log');
+            expect(saved.map((r) => r.detector?.pattern ?? null)).toStrictEqual(
+                [null, null, null, 'console\\.log'],
+            );
 
             runModel.mockClear();
             for (const [i, rule] of [...formatting, substantive].entries()) {
                 await patch(ids[i], { rule, examples });
             }
+            expect(runModel).not.toHaveBeenCalled();
+        });
+
+        it('rechecks a detector armed without a cosmetic verdict once in the nightly sweep', async () => {
+            const formatting =
+                'Code must be indented with two spaces, never tabs.';
+            const substantive =
+                'Do not call console.log; it breaks the indentation of the log viewer.';
+            const examples = [
+                { snippet: 'console.log(x);', isCorrect: false },
+                { snippet: 'logger.info(x)', isCorrect: true },
+            ];
+            const detector = {
+                type: 'regex' as const,
+                pattern: 'console\\.log',
+            };
+            await model.create({
+                organizationId,
+                rules: [formatting, substantive].map((rule) => ({
+                    uuid: randomUUID(),
+                    repositoryId,
+                    title: 'Team style rule',
+                    rule,
+                    examples,
+                    status: KodyRulesStatus.ACTIVE,
+                    detector,
+                    compileAttempt: {
+                        outcome: 'compiled' as const,
+                        sourceHash: ruleCompileHash({ rule, examples }),
+                    },
+                    contextNeed: {
+                        source: 'author' as const,
+                        need: 'diff-only' as const,
+                    },
+                })),
+            });
+            runModel.mockImplementation(async ({ user }) => ({
+                mechanical: true,
+                pattern: 'console\\.log',
+                ...(user.includes(substantive) && { cosmetic: false }),
+            }));
+            const sweep = new BackfillRuleDetectorsUseCase(rules, compiler);
+
+            await sweep.execute({ organizationId });
+            expect(runModel).toHaveBeenCalledTimes(2);
+            const saved = (
+                await repository.findByOrganizationId(organizationId)
+            ).rules;
+            expect(
+                saved.map(({ rule, detector, compileAttempt }) => ({
+                    rule,
+                    pattern: detector?.pattern ?? null,
+                    outcome: compileAttempt.outcome,
+                    cosmeticSource: compileAttempt.cosmeticSource,
+                })),
+            ).toStrictEqual([
+                {
+                    rule: formatting,
+                    pattern: null,
+                    outcome: 'declined',
+                    cosmeticSource: 'model',
+                },
+                {
+                    rule: substantive,
+                    pattern: 'console\\.log',
+                    outcome: 'compiled',
+                    cosmeticSource: 'model',
+                },
+            ]);
+
+            runModel.mockClear();
+            expect((await sweep.execute({ organizationId })).processed).toBe(0);
             expect(runModel).not.toHaveBeenCalled();
         });
 
@@ -1046,7 +1125,7 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
                     pattern: 'rawValue',
                 },
                 outcome: 'compiled',
-                source: undefined,
+                source: 'model',
             },
         ])(
             'retries the legacy context write for $title before marking it current',
@@ -1086,7 +1165,7 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
                     contextNeed: 'full-file',
                 });
                 const contextWrite = jest.spyOn(rules, 'updateRuleContextNeed');
-                if (source === 'model') {
+                if (title === 'Translation catalog') {
                     contextWrite.mockResolvedValueOnce(null);
                 } else {
                     contextWrite.mockRejectedValueOnce(

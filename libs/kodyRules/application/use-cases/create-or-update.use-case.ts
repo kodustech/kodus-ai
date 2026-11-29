@@ -830,18 +830,21 @@ export class CreateOrUpdateKodyRulesUseCase {
         });
     }
 
-    // An error message can quote the rule. Its type and code cannot.
+    // Message, name and a string code are runtime data that can quote the
+    // rule. The class name comes from code; numeric and Node system codes
+    // (ECONNRESET) have no room for content.
     private errorSummary(error: unknown): {
         errorType?: string;
         errorCode?: string | number;
     } {
         if (!(error instanceof Error)) return {};
         const code = (error as { code?: unknown }).code;
+        const safeCode =
+            (typeof code === 'number' && Number.isFinite(code)) ||
+            (typeof code === 'string' && /^E[A-Z0-9]{1,20}$/.test(code));
         return {
-            errorType: error.name,
-            ...((typeof code === 'string' || typeof code === 'number') && {
-                errorCode: code,
-            }),
+            errorType: error.constructor.name,
+            ...(safeCode && { errorCode: code as string | number }),
         };
     }
 
