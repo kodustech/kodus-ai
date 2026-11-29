@@ -65,6 +65,8 @@ export interface ImageStoreBook {
     /** The builder ended without a result: its pending rows are failed. */
     failPendingOf(builderClaim: string, reason: string): Promise<number>;
     prImage(orgId: string, environmentId: string, prSha: string): Promise<PrImageRow | null>;
+    /** How many claims were granted a push to this sha's PR repository since `since` (the audit's rows, no extra state). */
+    prPushAttempts(orgId: string, environmentId: string, prSha: string, since: string): Promise<number>;
 }
 
 /** The pool's `imageStore` block, as the fleet stored it with the pool's spec. */
@@ -106,6 +108,8 @@ export type StoreAsk = {
 
 /** How long a failed `builder_ended` row is given to be taken up again by a new builder before a waiting shard believes it. */
 export const PR_IMAGE_STALE_GRACE_MS = 90_000;
+/** How many builders may be granted a push for one sha in a day: a failed image is restarted by a new builder only this often. */
+export const PR_IMAGE_MAX_ATTEMPTS_PER_DAY = 3;
 /** The longest a claim's first credential lives (bootGrantTtlSeconds). */
 export const MAX_BOOT_GRANT_TTL_SECONDS = 90 * 60;
 
@@ -181,6 +185,15 @@ export class ImageStoreService {
             this.deps.metrics.imageStoreGrant(writes ? 'minted_write' : 'minted_read');
             log('info', 'image_store.grant', { kind, repos: repos.map((r) => `${r.scope}:${r.push ? 'rw' : 'r'}`), expiresAt: grant.expiresAt });
             if (writes && repos.some((r) => r.scope === 'pr' && r.push)) {
+                // A failed row is the new builder's to restart, a bounded number of times a day (this grant is one of the attempts).
+                const row = await this.deps.book.prImage(req.organizationId, req.environmentId, req.ref.sha);
+                if (row?.state === 'failed') {
+                    const attempts = await this.deps.book.prPushAttempts(req.organizationId, req.environmentId, req.ref.sha, new Date(now.getTime() - 24 * 3_600_000).toISOString());
+                    if (attempts > PR_IMAGE_MAX_ATTEMPTS_PER_DAY) {
+                        log('warn', 'image_store.pr_image_retry_exhausted', { attempts, lastReason: row.reason ?? null, lastBuilderClaim: row.builderClaim });
+                        return { grant, ...(prImages?.length ? { prImages: prImages.map((i) => ({ fingerprint: i.fingerprint, digest: i.digest })) } : {}) };
+                    }
+                }
                 await this.deps.book.startPrImage({ orgId: req.organizationId, environmentId: req.environmentId, prSha: req.ref.sha, builderClaim: ids.claimId, expiresAt: new Date(now.getTime() + PR_IMAGE_HARD_TTL_MS).toISOString() });
             }
             return { grant, ...(prImages?.length ? { prImages: prImages.map((i) => ({ fingerprint: i.fingerprint, digest: i.digest })) } : {}) };
@@ -206,11 +219,13 @@ export class ImageStoreService {
         const strict = req.awaitPrImage === true && req.ref.side === 'pr';
         const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
         const started = this.deps.now().getTime();
-        const refuse = (cause: string): PrImageUnavailable => {
-            log('warn', 'image_store.pr_image_unavailable', { cause, waitedMs: this.deps.now().getTime() - started });
+        const refuse = (cause: string, row?: PrImageRow | null): PrImageUnavailable => {
+            log('warn', 'image_store.pr_image_unavailable', { cause, reason: row?.reason ?? null, rowState: row?.state ?? null, builderClaim: row?.builderClaim ?? null, waitedMs: this.deps.now().getTime() - started });
             return { unavailable: cause };
         };
         let waited = false;
+        // True once this shard saw the row pending: a failure it watched happen is this attempt's, believed at once.
+        let sawPending = false;
         for (;;) {
             const elapsed = this.deps.now().getTime() - started;
             const row = await this.deps.book.prImage(req.organizationId, req.environmentId, req.ref.sha);
@@ -227,13 +242,15 @@ export class ImageStoreService {
                     this.deps.metrics.imageStorePrImage(waited ? 'waited_failed' : 'failed');
                     return undefined;
                 }
-                // A row an earlier attempt of this PR left failed is the new builder's to restart: believed only after a grace.
-                if (row.reason !== 'builder_ended' || elapsed >= PR_IMAGE_STALE_GRACE_MS) {
+                // A row an earlier attempt of this PR left failed (never seen pending here) or a builder that ended silently is the
+                // new builder's to restart: believed only after a grace. A push failure this shard watched is believed at once.
+                if ((row.reason !== 'builder_ended' && sawPending) || elapsed >= PR_IMAGE_STALE_GRACE_MS) {
                     this.deps.metrics.imageStorePrImage(waited ? 'waited_failed' : 'failed');
-                    return refuse(row.reason ?? 'failed');
+                    return refuse(row.reason ?? 'failed', row);
                 }
                 capCause = row.reason;
             } else {
+                sawPending = true;
                 // Pending: the builder may have ended through a path that never told this service (a revocation, a lease sweep).
                 const builder = await this.deps.claimState(row.builderClaim);
                 if (builder === null || !LIVE_CLAIM_STATES.includes(builder)) {
@@ -245,7 +262,7 @@ export class ImageStoreService {
             if (elapsed >= this.deps.waitMs) {
                 this.deps.metrics.imageStorePrImage('waited_timeout');
                 log('warn', 'image_store.pr_image_wait_timeout', { builderClaim: row?.builderClaim, waitedMs: elapsed });
-                return strict ? refuse(capCause) : undefined;
+                return strict ? refuse(capCause, row) : undefined;
             }
             waited = true;
             await sleep(this.deps.pollMs ?? 2_000);
@@ -324,6 +341,7 @@ export class ImageStoreService {
         const state = body.status === 'ok' && body.images.length > 0 ? 'ready' : 'failed';
         const settled = await this.deps.book.finishPrImage({ orgId: claim.orgId, environmentId: claim.environmentId, prSha: rec.sha, builderClaim: claim.claimId, state, images: body.images, ...(body.reason ? { reason: body.reason } : {}) });
         if (!settled) return 'ignored';
+        if (state === 'failed') this.deps.log('warn', 'image_store.pr_image_failed', { claimId: claim.claimId, orgId: claim.orgId, environmentId: claim.environmentId, sha: rec.sha, reason: body.reason ?? null, status: body.status, images: body.images.length });
         this.deps.metrics.imageStorePrImage(state);
         return 'recorded';
     }

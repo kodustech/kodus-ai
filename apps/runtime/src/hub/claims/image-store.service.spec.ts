@@ -13,11 +13,12 @@ const session: CellSession = { cellId: 'cell-s', replicaId: 'r', replicaUrl: 'ht
 const ask = { organizationId: 'org', environmentId: 'env', consumer: 'suite', ref: { side: 'pr' as const, sha: SHA } };
 const image = { fingerprint: 'f'.repeat(64), digest: `sha256:${'d'.repeat(64)}`, bytes: 1, pushMs: 1 };
 
-function setup(over: { waitMs?: number } = {}) {
+function setup(over: { waitMs?: number; start?: string } = {}) {
     const book = new InMemoryImageStoreBook();
     const claims = new Map<string, ClaimState>([['builder', 'bound']]);
     const outcomes: string[] = [];
-    let now = Date.parse('2026-11-27T12:00:00.000Z');
+    const logs: { level: string; msg: string; extra: Record<string, unknown> }[] = [];
+    let now = Date.parse(over.start ?? '2026-11-27T12:00:00.000Z');
     // Each poll lets a minute pass, and runs `onPoll`, which is where the builder does its work.
     let onPoll = (_n: number) => {};
     let polls = 0;
@@ -27,7 +28,7 @@ function setup(over: { waitMs?: number } = {}) {
         providerFor: () => new FakeImageStoreProvider(),
         claimState: async (id) => claims.get(id) ?? null,
         metrics: { imageStoreGrant: () => undefined, imageStorePrImage: (o) => void outcomes.push(o) },
-        log: () => undefined,
+        log: (level, msg, extra) => void logs.push({ level, msg, extra: extra ?? {} }),
         now: () => new Date(now),
         waitMs: over.waitMs ?? 10 * 60_000,
         sleep: async () => {
@@ -36,7 +37,7 @@ function setup(over: { waitMs?: number } = {}) {
         },
     });
     const pending = () => book.startPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', expiresAt: '2099-01-01T00:00:00.000Z' });
-    return { service, book, claims, outcomes, pending, onPoll: (f: (n: number) => void) => void (onPoll = f), polls: () => polls };
+    return { service, book, claims, outcomes, logs, pending, onPoll: (f: (n: number) => void) => void (onPoll = f), polls: () => polls };
 }
 
 describe('a suite shard waiting for its PR image', () => {
@@ -124,13 +125,50 @@ describe('a Run-mode shard that must wait for the PR image', () => {
         expect(ctx.polls()).toBe(15);
     });
 
-    it('refuses with the cause when the push failed, mints no credential and does not build', async () => {
+    it('refuses with the cause the moment the push it was waiting on fails, mints no credential and does not build', async () => {
+        const ctx = setup();
+        await ctx.pending();
+        ctx.onPoll((n) => {
+            if (n === 1) void ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'failed', images: [], reason: 'push_failed' });
+        });
+        const prepared = await ctx.service.prepare(session, run, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(prepared).toEqual({ unavailable: 'push_failed' });
+        expect(ctx.polls()).toBe(1);
+        expect(await ctx.book.grantOf('shard-0')).toBeNull();
+    });
+
+    it('logs image_store.pr_image_unavailable with the reason the cell sent and the builder that failed', async () => {
+        const ctx = setup();
+        await ctx.pending();
+        ctx.onPoll((n) => {
+            if (n === 1) void ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'failed', images: [], reason: 'push_failed' });
+        });
+        await ctx.service.prepare(session, run, { claimId: 'shard-0', cellId: 'cell-s' });
+        const line = ctx.logs.find((l) => l.msg === 'image_store.pr_image_unavailable');
+        expect(line?.extra).toMatchObject({ cause: 'push_failed', reason: 'push_failed', builderClaim: 'builder' });
+    });
+
+    it('does not believe a push_failed row an earlier attempt of this sha left behind: a new builder restarts it and the shard takes its image', async () => {
         const ctx = setup();
         await ctx.pending();
         await ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'failed', images: [], reason: 'push_failed' });
+        ctx.onPoll((n) => {
+            if (n === 1) {
+                void ctx.book.startPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder2', expiresAt: '2099-01-01T00:00:00.000Z' });
+                ctx.claims.set('builder2', 'bound');
+            }
+            if (n === 2) void ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder2', state: 'ready', images: [image] });
+        });
         const prepared = await ctx.service.prepare(session, run, { claimId: 'shard-0', cellId: 'cell-s' });
-        expect(prepared).toEqual({ unavailable: 'push_failed' });
-        expect(await ctx.book.grantOf('shard-0')).toBeNull();
+        expect(prepared).toMatchObject({ prImages: [{ digest: image.digest }] });
+    });
+
+    it('believes a push_failed row nobody restarts after the grace, not at the cap', async () => {
+        const ctx = setup({ waitMs: 20 * 60_000 });
+        await ctx.pending();
+        await ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'failed', images: [], reason: 'push_failed' });
+        expect(await ctx.service.prepare(session, run, { claimId: 'shard-0', cellId: 'cell-s' })).toEqual({ unavailable: 'push_failed' });
+        expect(ctx.polls()).toBeLessThanOrEqual(2);
     });
 
     it('refuses when the builder ended without an image', async () => {
@@ -173,6 +211,48 @@ describe('a Run-mode shard that must wait for the PR image', () => {
         await ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'failed', images: [], reason: 'nothing_built' });
         const prepared = await ctx.service.prepare(session, run, { claimId: 'shard-0', cellId: 'cell-s' });
         expect(prepared).toMatchObject({ grant: expect.anything() });
+    });
+});
+
+// A failed row is the next builder's to restart, but only a few times per sha per day: a push that keeps failing is not retried forever.
+const FAR = '2099-01-01T00:00:00.000Z';
+describe('a PR side that asks to push a sha whose image failed', () => {
+    const writer = { ...ask, consumer: 'runtime', ref: { side: 'pr' as const, sha: SHA } };
+    const bk = { ...session, boundKey: 'run:org/run-1' };
+    const failRow = async (ctx: ReturnType<typeof setup>) => {
+        await ctx.pending();
+        await ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'failed', images: [], reason: 'push_failed' });
+    };
+
+    it('restarts the row (failed to pending again) for the new builder claim', async () => {
+        const ctx = setup({ start: FAR });
+        await failRow(ctx);
+        await ctx.service.prepare(bk, writer, { claimId: 'pr-claim', cellId: 'cell-s' });
+        expect(await ctx.book.prImage('org', 'env', SHA)).toMatchObject({ state: 'pending', builderClaim: 'pr-claim' });
+    });
+
+    it('stops restarting it after 3 attempts in a day, and says so', async () => {
+        const ctx = setup({ start: FAR });
+        await failRow(ctx);
+        for (const id of ['a1', 'a2', 'a3']) {
+            await ctx.service.prepare(bk, writer, { claimId: id, cellId: 'cell-s' });
+            await ctx.book.failPendingOf(id, 'push_failed');
+        }
+        await ctx.service.prepare(bk, writer, { claimId: 'a4', cellId: 'cell-s' });
+        expect(await ctx.book.prImage('org', 'env', SHA)).toMatchObject({ state: 'failed', builderClaim: 'a3' });
+        expect(ctx.logs.some((l) => l.msg === 'image_store.pr_image_retry_exhausted')).toBe(true);
+    });
+});
+
+describe('the push result the cell reports', () => {
+    it('logs the reason the cell sent when the push failed', async () => {
+        const ctx = setup({ start: FAR });
+        const writer = { ...ask, consumer: 'runtime', ref: { side: 'pr' as const, sha: SHA } };
+        await ctx.service.prepare({ ...session, boundKey: 'run:org/run-1' }, writer, { claimId: 'pr-claim', cellId: 'cell-s' });
+        const claim = { claimId: 'pr-claim', orgId: 'org', environmentId: 'env' } as never;
+        expect(await ctx.service.onPushed(claim, { status: 'failed', images: [], reason: 'push_failed' })).toBe('recorded');
+        const line = ctx.logs.find((l) => l.msg === 'image_store.pr_image_failed');
+        expect(line?.extra).toMatchObject({ reason: 'push_failed', claimId: 'pr-claim' });
     });
 });
 

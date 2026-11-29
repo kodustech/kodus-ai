@@ -71,6 +71,17 @@ function cases(make: () => ImageStoreBook) {
         expect(await b.prImage(key.orgId, key.environmentId, key.prSha)).toMatchObject({ state: 'pending', builderClaim: 'b2' });
     });
 
+    it('counts the pr-push grants of a sha since a time, and no other grants', async () => {
+        const b = make();
+        await b.recordGrant(grant({ claimId: 'g1', issuedAt: '2026-11-27T12:00:00.000Z' }));
+        await b.recordGrant(grant({ claimId: 'g2', issuedAt: '2026-11-27T13:00:00.000Z' }));
+        await b.recordGrant(grant({ claimId: 'g3', issuedAt: '2026-11-27T14:00:00.000Z', repos: [{ scope: 'pr', name: 'p/o-a/e-b/pr-c', pull: true, push: false }] }));
+        await b.recordGrant(grant({ claimId: 'g4', issuedAt: '2026-11-27T14:00:00.000Z', sha: 'b'.repeat(40) }));
+        expect(await b.prPushAttempts(key.orgId, key.environmentId, key.prSha, '2026-11-27T00:00:00.000Z')).toBe(2);
+        expect(await b.prPushAttempts(key.orgId, key.environmentId, key.prSha, '2026-11-27T12:30:00.000Z')).toBe(1);
+        expect(await b.prPushAttempts('other', key.environmentId, key.prSha, '2026-11-27T00:00:00.000Z')).toBe(0);
+    });
+
     it('an image past its hard expiry is not found', async () => {
         const b = make();
         await b.startPrImage({ ...key, builderClaim: 'b1', expiresAt: '2000-01-01T00:00:00.000Z' });

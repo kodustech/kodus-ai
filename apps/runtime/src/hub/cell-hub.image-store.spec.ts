@@ -37,7 +37,8 @@ const manifest = { services: [{ name: 'web', health: 'ok' }], expose: [{ service
 
 function setup(opts: { provider?: FakeImageStoreProvider; poolHasStore?: boolean } = {}) {
     const store = new InMemoryHubStore();
-    const book = new InMemoryImageStoreBook();
+    // The book reads row expiry on the spec's fixed clock, as the service writes it: never the wall clock.
+    const book = new InMemoryImageStoreBook(() => Date.parse('2026-11-27T12:00:00.000Z'));
     const provider = opts.provider ?? new FakeImageStoreProvider();
     const config = ImageStoreConfigSchema.parse({ provider: 'fake' });
     const hub = new CellHub(store, new InMemoryRunStreamStore(), new RuntimeMetrics(), {

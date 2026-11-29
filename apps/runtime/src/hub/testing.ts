@@ -303,6 +303,9 @@ export class InMemoryImageStoreBook implements ImageStoreBook {
     readonly prImages = new Map<string, PrImageRow & { expiresAt: string }>();
     private key = (o: string, e: string, s: string) => `${o}/${e}/${s}`;
 
+    /** The clock a row's expiry is read against: the service's own in a spec with a fixed clock. */
+    constructor(private readonly now: () => number = Date.now) {}
+
     async recordGrant(g: GrantRecord) {
         const prev = this.grants.get(g.claimId);
         if (prev && prev.orgId !== g.orgId) return;
@@ -339,8 +342,11 @@ export class InMemoryImageStoreBook implements ImageStoreBook {
         for (const row of this.prImages.values()) if (row.builderClaim === builderClaim && row.state === 'pending') (Object.assign(row, { state: 'failed', reason }), n++);
         return n;
     }
+    async prPushAttempts(orgId: string, environmentId: string, prSha: string, since: string) {
+        return [...this.grants.values()].filter((g) => g.orgId === orgId && g.environmentId === environmentId && g.sha === prSha && g.issuedAt >= since && g.repos.some((r) => r.scope === 'pr' && r.push)).length;
+    }
     async prImage(orgId: string, environmentId: string, prSha: string) {
         const row = this.prImages.get(this.key(orgId, environmentId, prSha));
-        return row && Date.parse(row.expiresAt) > Date.now() ? { ...row } : null;
+        return row && Date.parse(row.expiresAt) > this.now() ? { ...row } : null;
     }
 }
