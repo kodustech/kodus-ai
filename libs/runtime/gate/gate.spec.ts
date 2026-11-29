@@ -1,4 +1,4 @@
-import { checkClaims, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
+import { checkClaims, HANDLER_NOT_REACHED, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
 import { normalizeFields } from './probe-fields';
 
 const IMAGE = 'ami-0abc';
@@ -69,6 +69,42 @@ describe('decideProbe (ADR-050)', () => {
     it('same result on both sides: not_reproduced', () => {
         const d = decide([step('base', 1, { status: '200' }), step('base', 2, { status: '200' }), step('pr', 1, { status: '200' })]);
         expect(d).toMatchObject({ verdict: 'not_reproduced' });
+    });
+
+    describe('a refusal on both sides did not reach the handler', () => {
+        const same = (status: string, over: Partial<GateStep> = {}) => [
+            step('base', 1, { status }, over),
+            step('base', 2, { status }, over),
+            step('pr', 1, { status }, over),
+            step('pr', 2, { status }, over),
+        ];
+
+        it.each(['401', '403', '404', '405'])('the same %s on base and PR is inconclusive, never not_reproduced', (status) => {
+            const d = decide(same(status));
+            expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
+            expect((d as { reason: string }).reason).toContain(HANDLER_NOT_REACHED);
+            expect((d as { reason: string }).reason).toContain(`(status ${status})`);
+        });
+
+        it('says what the probe needs: a credential for 401/403, the served path for 404/405', () => {
+            expect((decide(same('401')) as { reason: string }).reason).toContain('credential');
+            expect((decide(same('404')) as { reason: string }).reason).toContain('served path');
+        });
+
+        it('is not swallowed by pre_existing when the expected behavior fails on both sides', () => {
+            expect(decide(same('403', { expectedHolds: false }))).toMatchObject({ verdict: 'inconclusive' });
+        });
+
+        it('401 on base and 200 or 500 on the PR is still a finding', () => {
+            for (const prStatus of ['200', '500']) {
+                const d = decide([step('base', 1, { status: '401' }), step('base', 2, { status: '401' }), step('pr', 1, { status: prStatus }), step('pr', 2, { status: prStatus })]);
+                expect(d).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+            }
+        });
+
+        it('200 on both sides still settles as not_reproduced', () => {
+            expect(decide(same('200'))).toMatchObject({ verdict: 'not_reproduced' });
+        });
     });
 
     it('expected fails the same way on both sides: pre_existing', () => {

@@ -32,6 +32,24 @@ describe('entry-point coverage from the observer log (S-32)', () => {
         expect(requestMatchesEntryPoint('POST /info', { method: 'GET', route: '/server/info' })).toBe(false);
     });
 
+    it('strips a Firebase emulator prefix (/<project>/<region>/<function>) only when segment 2 is a cloud region', () => {
+        const post = (route: string) => requestMatchesEntryPoint('POST /stock-checks', { method: 'POST', route });
+        expect(post('/demo-project/us-central1/orders-api/stock-checks')).toBe(true);
+        expect(post('/demo-project/southamerica-east1/orders-api/stock-checks')).toBe(true);
+        expect(post('/demo-project/europe-west1/orders-api/stock-checks')).toBe(true);
+        // A router mounted under a prefix inside the function keeps the existing mount tolerance on the remainder.
+        expect(post('/demo-project/us-central1/orders-api/v1/stock-checks')).toBe(true);
+        expect(post('/demo-project/us-central1/orders-api/a/b/c/stock-checks')).toBe(false);
+        expect(post('/demo-project/us-central1/orders-api/stock-checks/extra')).toBe(false);
+        expect(requestMatchesEntryPoint('GET /orders/:id', { method: 'GET', route: '/demo-project/us-central1/orders-api/orders/:id' })).toBe(true);
+        // Segment 2 is not a region: no prefix is stripped, so the 3-segment prefix stays an unseen mount.
+        expect(post('/demo-project/notaregion/orders-api/stock-checks')).toBe(false);
+        expect(requestMatchesEntryPoint('GET /info', { method: 'GET', route: '/a/b/c/info' })).toBe(false);
+        // Segment 1 is not a project id.
+        expect(post('/x/us-central1/orders-api/stock-checks')).toBe(false);
+        expect(post('/Demo_Project/us-central1/orders-api/stock-checks')).toBe(false);
+    });
+
     const ids = ['POST /orders', 'GET /orders/:id'];
     const sent = (method: string, route: string) => [{ method, route }];
 
@@ -47,5 +65,15 @@ describe('entry-point coverage from the observer log (S-32)', () => {
     it('needs the request on both sides', () => {
         expect(coveredEntryPoint('POST /orders', ids, { base: sent('POST', '/orders'), pr: [] })).toBe('unmapped');
         expect(coveredEntryPoint('POST /orders', ids, { base: [], pr: sent('POST', '/orders') })).toBe('unmapped');
+    });
+
+    it('covers a diff route only when both sides logged the emulator path; unmapped when only one side did', () => {
+        const emu = sent('POST', '/demo-project/us-central1/orders-api/stock-checks');
+        const eids = ['POST /stock-checks'];
+        expect(coveredEntryPoint('POST /stock-checks', eids, { base: emu, pr: emu })).toBe('POST /stock-checks');
+        expect(coveredEntryPoint('POST /stock-checks', eids, { base: emu, pr: [] })).toBe('unmapped');
+        expect(coveredEntryPoint('POST /stock-checks', eids, { base: [], pr: emu })).toBe('unmapped');
+        const odd = sent('POST', '/demo-project/notaregion/orders-api/stock-checks');
+        expect(coveredEntryPoint('POST /stock-checks', eids, { base: emu, pr: odd })).toBe('unmapped');
     });
 });

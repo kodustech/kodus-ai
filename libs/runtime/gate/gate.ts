@@ -128,6 +128,10 @@ export const isDecisiveField = (field: string) => !field.includes('.');
 /** The start of the reason of a probe whose given requests failed on main (report.ts reads it for the uncovered reason). */
 export const GIVEN_FAILED_ON_MAIN = 'the given requests failed on main, so the probe was never sent there';
 
+/** The start of the reason of a probe both sides refused before its handler ran (report.ts reads it for the uncovered reason). */
+export const HANDLER_NOT_REACHED = 'the request was refused before the handler on both sides';
+const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
+
 export const isMeasureField = (field: string) => field.startsWith('pixels.');
 
 const verdict = (
@@ -328,6 +332,12 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
 
     const diff = differs(pr[0]);
     if (diff.length === 0) {
+        // The same refusal on every round of both sides never reached the handler: nothing was compared, so nothing is settled.
+        const refused = compared.includes('status') ? base[0].fields.status : undefined;
+        if (refused !== undefined && REFUSED_BEFORE_HANDLER.has(refused) && rounds.every((s) => s.fields.status === refused)) {
+            const needs = refused === '401' || refused === '403' ? 'the probe needs a credential' : 'the probe needs the served path';
+            return verdict('inconclusive', `${HANDLER_NOT_REACHED} (status ${refused}): ${needs}`, { maskedFields: masked });
+        }
         if (rounds.some((s) => typeof s.expectedHolds !== 'boolean')) {
             return verdict('inconclusive', 'the expected behavior could not be evaluated on every round', { maskedFields: masked });
         }

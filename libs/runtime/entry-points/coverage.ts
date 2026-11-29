@@ -37,6 +37,23 @@ const segments = (route: string) => route.replace(/\/+$/, '').split('/').filter(
  */
 const MAX_MOUNT_SEGMENTS = 2;
 
+/**
+ * Firebase Functions under the emulator serve a function `<fn>` at `/<project>/<region>/<fn>/<route>`; the diff
+ * declares only `<route>`. The 3-segment prefix is stripped only when segment 2 is region-shaped (`us-central1`,
+ * `southamerica-east1`) and segment 1 is project-id-shaped, so `/a/b/c/info` is never read as a prefixed `/info`.
+ * (The function name is not threaded to coverage; the region shape is the guard.)
+ */
+const EMULATOR_REGION = /^[a-z]+-[a-z]+\d+$/;
+const EMULATOR_PROJECT = /^[a-z][a-z0-9-]{4,29}$/;
+const EMULATOR_PREFIX_SEGMENTS = 3;
+
+function withoutEmulatorPrefix(got: string[]): string[] | undefined {
+    // got[0] is the empty segment before the leading slash.
+    if (got.length < 1 + EMULATOR_PREFIX_SEGMENTS) return undefined;
+    if (!EMULATOR_PROJECT.test(got[1]) || !EMULATOR_REGION.test(got[2])) return undefined;
+    return [got[0], ...got.slice(1 + EMULATOR_PREFIX_SEGMENTS)];
+}
+
 /** want against got from got's `offset`: segment by segment, a param takes any one, a last catch-all one or more. */
 function matchesFrom(want: string[], got: string[], offset: number): boolean {
     for (let i = 1; i < want.length; i++) {
@@ -61,10 +78,16 @@ export function requestMatchesEntryPoint(entryPointId: string, req: ObservedRequ
     if (method !== ANY_METHOD && method !== req.method.toUpperCase()) return false;
     const want = segments(route);
     const got = segments(req.route);
-    if (matchesFrom(want, got, 0)) return true;
-    if (!want.slice(1).some((w) => w !== '' && !isParam(w) && !isCatchAll(w))) return false;
-    for (let offset = 1; offset <= MAX_MOUNT_SEGMENTS; offset++) if (matchesFrom(want, got, offset)) return true;
-    return false;
+    const hasLiteral = want.slice(1).some((w) => w !== '' && !isParam(w) && !isCatchAll(w));
+    const viaMount = (g: string[]) => {
+        if (matchesFrom(want, g, 0)) return true;
+        if (!hasLiteral) return false;
+        for (let offset = 1; offset <= MAX_MOUNT_SEGMENTS; offset++) if (matchesFrom(want, g, offset)) return true;
+        return false;
+    };
+    if (viaMount(got)) return true;
+    const inner = withoutEmulatorPrefix(got);
+    return inner !== undefined && viaMount(inner);
 }
 
 /**
