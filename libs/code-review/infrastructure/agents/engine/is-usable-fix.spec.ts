@@ -113,6 +113,29 @@ describe('checkFix', () => {
             ).toBeNull();
         });
 
+        it.each(['javascript', 'typescript'])(
+            'accepts a %s regex literal returned by an arrow function',
+            (language) => {
+                expect(
+                    checkFix(
+                        'const f = p => /src/.test(p);',
+                        'const f = p => /src\\/*/.test(p);',
+                        language,
+                    ),
+                ).toBeNull();
+            },
+        );
+
+        it('flags a block comment left open after an arrow', () => {
+            expect(
+                checkFix(
+                    'const f = () => run();',
+                    'const f = () => /* retry a/b',
+                    'typescript',
+                ),
+            ).toBe('truncated');
+        });
+
         it.each([
             ['dockerfile', 'COPY app/main /app/', 'COPY app/* /app/'],
             ['makefile', 'SRC = src/main.c', 'SRC = src/*.c'],
