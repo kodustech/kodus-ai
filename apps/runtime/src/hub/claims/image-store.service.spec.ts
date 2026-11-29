@@ -4,7 +4,7 @@ import { FakeImageStoreProvider } from '@libs/runtime/fleet/testing';
 
 import type { CellSession } from '../hub-store';
 import { InMemoryImageStoreBook } from '../testing';
-import { ImageStoreService, type PreparedImageStore } from './image-store.service';
+import { bootGrantTtlSeconds, ImageStoreService, MAX_BOOT_GRANT_TTL_SECONDS, type PreparedImageStore } from './image-store.service';
 
 // The shard's wait for the PR image its builder pushes (docs/runtime/shared-image-store.md sections 5 and 6).
 
@@ -199,3 +199,25 @@ describe('the credential of a claim that is still booting', () => {
         expect((await ctx.book.grantOf('pr-claim'))?.renewals).toBe(whileBooting);
     });
 });
+
+// dev 2026-11-28: BuildKit reads the token once; a 10 min token minted at the start of a 39 min template build was
+// expired by its cache export (401), so no cache was ever stored and every PR built cold.
+describe('the first credential of a claim that builds', () => {
+    const at = Date.parse('2026-11-27T12:00:00.000Z');
+    const ttlOf = (p: PreparedImageStore | undefined) => (Date.parse(p!.grant.expiresAt) - at) / 1000;
+
+    it("outlives a template setup's whole boot and the export after it", async () => {
+        const ctx = setup();
+        const template: CellSession = { ...session, boundKey: 'template:org/env' };
+        const prepared = (await ctx.service.prepare(template, { organizationId: 'org', environmentId: 'env', consumer: 'setup', ref: { side: 'setup', sha: SHA } }, { claimId: 'tpl', cellId: 'cell-s' })) as PreparedImageStore | undefined;
+        expect(ttlOf(prepared)).toBeGreaterThanOrEqual(74 * 60);
+        expect(ttlOf(prepared)).toBeLessThanOrEqual(MAX_BOOT_GRANT_TTL_SECONDS);
+    });
+
+    it("lasts a Run PR side's build wait, and never less than the pool's token life", () => {
+        expect(bootGrantTtlSeconds(600, { consumer: 'runtime', ref: { side: 'pr', sha: SHA } })).toBe((30 + 10) * 60);
+        expect(bootGrantTtlSeconds(600, { consumer: 'suite', ref: { side: 'pr', sha: SHA } })).toBe((45 + 10) * 60);
+        expect(bootGrantTtlSeconds(900, { consumer: 'runtime', ref: { side: 'base', sha: SHA } })).toBe((15 + 10) * 60);
+    });
+});
+

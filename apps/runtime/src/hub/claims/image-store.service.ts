@@ -1,5 +1,6 @@
 import type { ClaimState } from '@libs/runtime/contracts/enums';
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
+import { type Consumer, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { boundKeyKind, type GrantRepo, type ImageStoreConfig, type ImageStoreProvider, planGrant, type StoreGrant } from '@libs/runtime/fleet/image-store';
 import type { ImageStoreGrant, MessageBody, SharedImage } from '@libs/runtime/protocol';
 
@@ -93,6 +94,8 @@ export type StoreAsk = {
     environmentId: string;
     consumer: string;
     ref: { side: 'base' | 'pr' | 'setup'; sha: string };
+    /** A Run's claim: the setup's measured boot, which stretches its ready wait (readyTimeoutMinutes). */
+    setupBootMs?: number;
     /**
      * A Run-mode suite shard (its PR side builds the image on its own machine): it waits for that image, bounded by the cap, and is
      * refused with the cause when there is none, never building the PR a second time in parallel.
@@ -102,6 +105,21 @@ export type StoreAsk = {
 
 /** How long a failed `builder_ended` row is given to be taken up again by a new builder before a waiting shard believes it. */
 export const PR_IMAGE_STALE_GRACE_MS = 90_000;
+/** The longest a claim's first credential lives (bootGrantTtlSeconds). */
+export const MAX_BOOT_GRANT_TTL_SECONDS = 90 * 60;
+
+/**
+ * How long a claim's first credential lives: the whole boot (its ready wait) and ten minutes for the export after it,
+ * never less than the pool's token life nor more than MAX_BOOT_GRANT_TTL_SECONDS. BuildKit's client reads the registry
+ * token once, when the build starts, so the renewals the cell writes during the build never reach it: on dev
+ * (2026-11-28) a template build's cache export at minute 39 got 401 with the token minted at its start, and no cache was
+ * ever stored. Renewals after that keep the pool's short life; the token is scoped to the claim's own repositories.
+ */
+export function bootGrantTtlSeconds(tokenTtlSeconds: number, req: Pick<StoreAsk, 'consumer' | 'ref' | 'setupBootMs'>): number {
+    const boot = readyTimeoutMinutes(req.consumer as Consumer, req.ref.side, req.setupBootMs) * 60 + 10 * 60;
+    return Math.max(tokenTtlSeconds, Math.min(boot, MAX_BOOT_GRANT_TTL_SECONDS));
+}
+
 /** How often the hub renews the credential of a claim that is still booting. */
 export const BOOTING_GRANT_REFRESH_MS = 120_000;
 
@@ -157,7 +175,7 @@ export class ImageStoreService {
             }
             const writes = repos.some((r) => r.push);
             const now = this.deps.now();
-            const grant = await provider.grant(config, { claimId: ids.claimId, organizationId: req.organizationId, repos, ttlSeconds: config.tokenTtlSeconds }, now);
+            const grant = await provider.grant(config, { claimId: ids.claimId, organizationId: req.organizationId, repos, ttlSeconds: bootGrantTtlSeconds(config.tokenTtlSeconds, req) }, now);
             await this.deps.book.recordGrant({ claimId: ids.claimId, orgId: req.organizationId, environmentId: req.environmentId, poolId: session.poolId, provider: provider.kind, sha: req.ref.sha, repos, issuedAt: now.toISOString(), expiresAt: grant.expiresAt, renewals: 0 });
             this.deps.metrics.imageStoreGrant(writes ? 'minted_write' : 'minted_read');
             log('info', 'image_store.grant', { kind, repos: repos.map((r) => `${r.scope}:${r.push ? 'rw' : 'r'}`), expiresAt: grant.expiresAt });
