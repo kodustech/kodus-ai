@@ -618,6 +618,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `PUSH_SETUP_STALE_MS` | `libs/runtime/api/domain/push-setup.ts:14` | 2 h | a setup untouched this long no longer holds a push back |
 | `BREAKER_COOLDOWN_MS` | `apps/runtime/src/fleet/reconcile.ts:14` | 5 min | fleet circuit breaker cooldown |
 | `BUILD_BOOT_GRACE_MS / BUILD_CEILING_MS` | `apps/runtime/src/fleet/template/template-watchdog.ts:9` | 15 min / 150 min | template build boot grace; template build ceiling |
+| `ENVIRONMENT_KEY_MARGIN_MS` | `apps/runtime/src/fleet/template/template-trigger.ts` | 5 min | margin past `HARD_EXPIRY_MINUTES.setup` (read from `libs/runtime/environment`, 75 min today) after which the trigger's in-process environment key of a build that never settles is released (`template.key_expired`) |
 | `REBUILD_WINDOW_MS / REBUILD_FAILURE_BACKOFF_MS` | `apps/runtime/src/fleet/template/template-rebuild.ts:18` | 24 h / 30 min | template rebuild window; backoff after a failure |
 | `TEARDOWN_BOUND_MS / TEARDOWN_FIRST_WAIT_MS / TEARDOWN_MAX_WAIT_MS` | `apps/runtime/src/fleet/per-run-host.ts:79` | 24 h / 60 s / 15 min | per-run host teardown retries |
 | `RUNTIME_LIMITS` | `libs/runtime/health/stuck.ts:18` | mirror of the bounds above | copy used by the stuck detector; keep equal (stuck-bounds.spec.ts) |

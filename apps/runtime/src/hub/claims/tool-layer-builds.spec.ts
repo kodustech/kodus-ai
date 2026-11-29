@@ -199,3 +199,54 @@ describe('ToolLayerBuilds', () => {
         expect(t.builds.pending()).toBe(0);
     });
 });
+
+// Every exit path of a build gives back its builder slot and its single-flight mark: nothing is left active or held.
+describe('ToolLayerBuilds leaks', () => {
+    type T = ReturnType<typeof setup>;
+    const paths: Array<[string, () => T, (t: T) => Promise<void>]> = [
+        ['toollayer.built', () => setup(), async (t) => void t.built('cell-1', t.opened[0].claimId, layer('a'))],
+        ['toollayer.failed', () => setup(), async (t) => void t.failed('cell-1', t.opened[0].claimId, layer('a'))],
+        ['the acquire throws', () => setup(() => { throw new Error('cell gone'); }), async () => undefined],
+        ['a block that is not capacity', () => setup(() => ({ status: 'blocked', blockers: [{ kind: 'platform', signature: 'layer_build_refused', message: 'cell_busy' }] })), async () => undefined],
+        [
+            'no_capacity after every retry',
+            () => setup(() => noCapacity),
+            async (t) => {
+                for (let i = 0; i <= BUILD_CAPACITY_RETRIES; i++) {
+                    t.advance(BUILD_CAPACITY_RETRY_MS);
+                    await t.settle();
+                }
+            },
+        ],
+        [
+            'the builder never reports (BUILD_REPORT_CEILING_MS)',
+            () => setup(),
+            async (t) => {
+                t.advance(BUILD_REPORT_CEILING_MS + 1_000);
+                await t.settle();
+            },
+        ],
+    ];
+    for (const [name, make, exit] of paths)
+        it(`holds nothing after ${name}`, async () => {
+            const t = make();
+            expect(t.builds.request('org-a', 'cell-1', layer('a'))).toBe('queued');
+            expect(t.builds.held()).toBe(1);
+            await t.settle();
+            await exit(t);
+            await t.settle();
+            expect(t.builds.held()).toBe(0);
+            expect(t.builds.pending()).toBe(0);
+        });
+
+    it('stop() leaves no timer behind', async () => {
+        const t = setup();
+        t.builds.request('org-a', 'cell-1', layer('a'));
+        t.builds.request('org-a', 'cell-1', layer('b', 'other-cli'));
+        await t.settle();
+        expect(jest.getTimerCount()).toBeGreaterThan(0);
+        t.builds.stop();
+        expect(jest.getTimerCount()).toBe(0);
+    });
+});
+

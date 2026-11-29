@@ -2,7 +2,12 @@ import { parseHostPool } from '@libs/runtime/fleet/pool';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import { InMemoryTemplateStore } from '../testing';
-import { RequestingSetupHost, TemplateBuildTrigger, TriggeringTemplateResolver } from './template-trigger';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
+
+import { ENVIRONMENT_KEY_MARGIN_MS, environmentKeyBoundMs, RequestingSetupHost, TemplateBuildTrigger, TriggeringTemplateResolver } from './template-trigger';
 
 const FP = 'c'.repeat(64);
 const pool = parseHostPool({ kind: 'HostPool', name: 'boat-perrun', scope: 'kodus', provider: 'boat', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'boat', boat: { type: 'large' } } });
@@ -232,3 +237,240 @@ describe('a main commit whose template is kept', () => {
     });
 });
 
+
+// The environment key: taken in the tick of the decision, released on every outcome, bounded for a build that never settles.
+describe('the environment key of a build', () => {
+    const ROW = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint: FP };
+    const flush = async () => {
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+    };
+    const slow = <T>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 1_000));
+    type Build = (req: any) => Promise<any>;
+    function keyWorld(build: Build, over: { get?: () => Promise<EnvironmentSetupRecord | null>; rec?: EnvironmentSetupRecord } = {}) {
+        const store = new InMemoryTemplateStore();
+        const logs: string[] = [];
+        const builds: any[] = [];
+        const trigger = new TemplateBuildTrigger({
+            store,
+            environmentSetups: { get: over.get ?? (async () => over.rec ?? record()) },
+            poolOf: async (poolId) => ({ poolId, pool }),
+            boatPoolsOf: async () => [{ poolId: 'p', pool }],
+            build: (req) => (builds.push(req), build(req)),
+            log: (m) => void logs.push(m),
+        });
+        return { store, trigger, logs, builds };
+    }
+    beforeEach(() => jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] }));
+    afterEach(() => jest.useRealTimers());
+
+    it('starts exactly one build for two concurrent demands even when the reads are slow, and a second environment of the org builds on its own', async () => {
+        const builds: any[] = [];
+        const store = new InMemoryTemplateStore();
+        const find = store.find.bind(store);
+        store.find = async (...a: Parameters<typeof find>) => slow(await find(...a));
+        const trigger = new TemplateBuildTrigger({
+            store,
+            environmentSetups: { get: (id) => slow(record({ environmentId: id })) },
+            poolOf: async (poolId) => ({ poolId, pool }),
+            boatPoolsOf: async () => [{ poolId: 'p', pool }],
+            build: (req) => (builds.push(req), new Promise(() => undefined)),
+        });
+        const all = Promise.all([trigger.onDemand(demand), trigger.onDemand(demand), trigger.onDemand({ ...demand, environmentId: 'env-2' })]);
+        await jest.advanceTimersByTimeAsync(5_000);
+        await all;
+        expect(builds.map((b) => b.environmentId).sort()).toEqual(['env-1', 'env-2']);
+        expect(trigger.heldKeys()).toBe(2);
+    });
+
+    const outcomes: Array<[string, Build, Partial<Parameters<typeof keyWorld>[1]>?]> = [
+        ['build ok', async () => ({ ok: true, name: 'n', reused: false })],
+        ['build ok:false', async () => ({ ok: false, reason: 'bake_failed' })],
+        ['build throws synchronously', (() => { throw new Error('boom'); }) as Build],
+        ['build rejects', async () => Promise.reject(new Error('boom'))],
+        ['build returns superseded', async () => ({ ok: false, reason: 'superseded' })],
+        ['nothing to build after the reads', async () => ({ ok: true, name: 'n', reused: false }), { rec: record({ state: 'blocked' }) }],
+        ['the setup lookup rejects', async () => ({ ok: true, name: 'n', reused: false }), { get: async () => Promise.reject(new Error('db down')) }],
+    ];
+    for (const [name, build, over] of outcomes)
+    it(`holds no key after ${name}, and a fresh demand starts a new build`, async () => {
+        const w = keyWorld(build, over as any);
+        await w.trigger.onDemand(demand);
+        await flush();
+        expect(w.trigger.heldKeys()).toBe(0);
+        const before = w.builds.length;
+        await w.trigger.onDemand(demand);
+        await flush();
+        if (!over) expect(w.builds.length).toBe(before + 1);
+        expect(w.trigger.heldKeys()).toBe(0);
+    });
+    it('holds no key after an onSetupFinished refresh settles', async () => {
+        const w = keyWorld(async () => ({ ok: true, name: 'n', reused: false }));
+        await w.trigger.onSetupFinished(record(), { refresh: 'max_age' });
+        await flush();
+        expect(w.builds).toHaveLength(1);
+        expect(w.trigger.heldKeys()).toBe(0);
+    });
+    it('does not block a later setup-finished event after a build that returned ok:false', async () => {
+        const w = keyWorld(async () => ({ ok: false, reason: 'bake_failed' }));
+        await w.trigger.onDemand(demand);
+        await flush();
+        await w.trigger.onSetupFinished(record());
+        await flush();
+        expect(w.builds).toHaveLength(2);
+    });
+
+    describe('a build that never settles', () => {
+        function hung() {
+            const resolvers: Array<(r: any) => void> = [];
+            const w = keyWorld(() => new Promise((r) => resolvers.push(r)));
+            return { ...w, resolvers };
+        }
+        it('frees the key after HARD_EXPIRY_MINUTES.setup plus the margin, says so, and lets a new demand build', async () => {
+            const w = hung();
+            await w.trigger.onDemand(demand);
+            await flush();
+            expect(w.trigger.heldKeys()).toBe(1);
+            await jest.advanceTimersByTimeAsync(HARD_EXPIRY_MINUTES.setup * 60_000 + ENVIRONMENT_KEY_MARGIN_MS - 1_000);
+            expect(w.trigger.heldKeys()).toBe(1);
+            await w.trigger.onDemand(demand);
+            expect(w.builds).toHaveLength(1);
+            await jest.advanceTimersByTimeAsync(2_000);
+            expect(w.trigger.heldKeys()).toBe(0);
+            expect(w.logs).toContain('template.key_expired');
+            await w.trigger.onDemand(demand);
+            await flush();
+            expect(w.builds).toHaveLength(2);
+        });
+        it('does not let the hung build free its successor key when it finally settles', async () => {
+            const w = hung();
+            await w.trigger.onDemand(demand);
+            await flush();
+            await jest.advanceTimersByTimeAsync(environmentKeyBoundMs() + 1);
+            await w.trigger.onDemand(demand);
+            await flush();
+            expect(w.trigger.heldKeys()).toBe(1);
+            w.resolvers[0]({ ok: false, reason: 'superseded' });
+            await flush();
+            expect(w.trigger.heldKeys()).toBe(1);
+            w.resolvers[1]({ ok: false, reason: 'superseded' });
+            await flush();
+            expect(w.trigger.heldKeys()).toBe(0);
+        });
+        it('arms an unref-ed timer that a settled build clears', async () => {
+            const w = keyWorld(async () => ({ ok: true, name: 'n', reused: false }));
+            await w.trigger.onDemand(demand);
+            await flush();
+            expect(jest.getTimerCount()).toBe(0);
+        });
+    });
+
+    // The row's own guards, with the in-process key already released: what a takeover relies on.
+    describe('the template row guards', () => {
+        /** A build as buildEnvironmentTemplate does it: begin the row naming its host, wait, then write only when the row is still its own. */
+        function rowBuild(store: InMemoryTemplateStore, hostId: string, gate: Promise<void>, wrote: string[]): Build {
+            return async (req) => {
+                const key = { organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint };
+                if (!(await store.begin({ ...key, name: `n-${hostId}`, cellBase: '', setupHostId: hostId }))) return { ok: false, reason: 'already_building' };
+                await gate;
+                if (!(await store.stillBuilding(key, hostId))) return { ok: false, reason: 'superseded' };
+                await store.promote(key);
+                wrote.push(hostId);
+                return { ok: true, name: `n-${hostId}`, reused: false };
+            };
+        }
+        it('markBuilding still blocks a duplicate build of the same fingerprint when the key was released', async () => {
+            const store = new InMemoryTemplateStore();
+            const wrote: string[] = [];
+            const results: any[] = [];
+            let open!: () => void;
+            const gate = new Promise<void>((r) => (open = r));
+            let n = 0;
+            const trigger = new TemplateBuildTrigger({
+                store,
+                environmentSetups: { get: async () => record() },
+                poolOf: async (poolId) => ({ poolId, pool }),
+                boatPoolsOf: async () => [{ poolId: 'p', pool }],
+                build: async (req) => {
+                    const r = await rowBuild(store, `h${n++}`, gate, wrote)(req);
+                    results.push(r);
+                    return r;
+                },
+            });
+            await trigger.onDemand(demand);
+            await flush();
+            await jest.advanceTimersByTimeAsync(environmentKeyBoundMs() + 1);
+            expect(trigger.heldKeys()).toBe(0);
+            await trigger.onDemand(demand);
+            await flush();
+            expect(results).toEqual([{ ok: false, reason: 'already_building' }]);
+            open();
+            await flush();
+            expect(wrote).toEqual(['h0']);
+        });
+        it('2026-11-28: a build whose row the watchdog ended stops, writes nothing, and frees the key at once', async () => {
+            const store = new InMemoryTemplateStore();
+            const wrote: string[] = [];
+            let open!: () => void;
+            const gate = new Promise<void>((r) => (open = r));
+            const trigger = new TemplateBuildTrigger({
+                store,
+                environmentSetups: { get: async () => record() },
+                poolOf: async (poolId) => ({ poolId, pool }),
+                boatPoolsOf: async () => [{ poolId: 'p', pool }],
+                build: rowBuild(store, 'old', gate, wrote),
+            });
+            await trigger.onDemand(demand);
+            await flush();
+            expect(await store.failStale(ROW, 'old', 'idle')).toBe(true);
+            open();
+            await flush();
+            expect(wrote).toEqual([]);
+            expect(trigger.heldKeys()).toBe(0);
+            // The next demand is not blocked for 25 minutes: a fresh build takes the failed row.
+            const second: string[] = [];
+            const t2 = new TemplateBuildTrigger({
+                store,
+                environmentSetups: { get: async () => record() },
+                poolOf: async (poolId) => ({ poolId, pool }),
+                boatPoolsOf: async () => [{ poolId: 'p', pool }],
+                build: rowBuild(store, 'new', Promise.resolve(), second),
+            });
+            await t2.onDemand(demand);
+            await flush();
+            expect(second).toEqual(['new']);
+        });
+        it('a hung build that settles after a takeover does not overwrite the new build row', async () => {
+            const store = new InMemoryTemplateStore();
+            const wrote: string[] = [];
+            let openOld!: () => void;
+            const gateOld = new Promise<void>((r) => (openOld = r));
+            let n = 0;
+            const gates = [gateOld, Promise.resolve()];
+            const trigger = new TemplateBuildTrigger({
+                store,
+                environmentSetups: { get: async () => record() },
+                poolOf: async (poolId) => ({ poolId, pool }),
+                boatPoolsOf: async () => [{ poolId: 'p', pool }],
+                build: (req) => rowBuild(store, n === 0 ? 'old' : 'new', gates[n++], wrote)(req),
+            });
+            await trigger.onDemand(demand);
+            await flush();
+            await jest.advanceTimersByTimeAsync(environmentKeyBoundMs() + 1);
+            await store.failStale(ROW, 'old', 'idle'); // the watchdog fails the row; the new build takes it
+            await trigger.onDemand(demand);
+            await flush();
+            expect(wrote).toEqual(['new']);
+            openOld();
+            await flush();
+            expect(wrote).toEqual(['new']);
+            expect(store.rows[0]).toMatchObject({ state: 'ready', name: 'n-new' });
+        });
+    });
+
+    it('declares no numeric ceiling of its own: the bound reads HARD_EXPIRY_MINUTES.setup', () => {
+        const src = readFileSync(join(__dirname, 'template-trigger.ts'), 'utf8').replace(/\/\/.*$/gm, '');
+        expect(src).toMatch(/HARD_EXPIRY_MINUTES\.setup/);
+        expect(src).not.toMatch(/\b(75|45|60|105)\b/);
+        expect(environmentKeyBoundMs()).toBe(HARD_EXPIRY_MINUTES.setup * 60_000 + ENVIRONMENT_KEY_MARGIN_MS);
+    });
+});

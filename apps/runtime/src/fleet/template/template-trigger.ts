@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto';
 
 import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
+import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import type { TemplateResolver } from '../per-run-host';
@@ -51,8 +52,50 @@ function wantsBaseline(rec: EnvironmentSetupRecord): boolean {
     return parsed.ok && !!parsed.recipe.suite && parsed.recipe.suite.baseline !== false;
 }
 
+/**
+ * How long past a setup's own ceiling (HARD_EXPIRY_MINUTES.setup, the single source) an environment's in-process key is held
+ * before it is given up on. The build is not killed; the template row's own guards (markBuilding, stillBuilding) keep a late
+ * completion from overwriting a takeover.
+ */
+export const ENVIRONMENT_KEY_MARGIN_MS = 5 * 60_000;
+export const environmentKeyBoundMs = (): number => HARD_EXPIRY_MINUTES.setup * 60_000 + ENVIRONMENT_KEY_MARGIN_MS;
+
+/** The in-process mark of an environment whose build is being decided or run: `true` until the build starts, then its promise. */
+interface Hold {
+    state: Promise<void> | true;
+    timer: NodeJS.Timeout;
+}
+
 export class TemplateBuildTrigger {
-    private readonly inflight = new Set<string>();
+    /** One key per environment, per process: cross-replica dedupe is the template row's `begin` (per fingerprint), see fleet/AGENTS.md. */
+    private readonly inflight = new Map<string, Hold>();
+
+    /** Environments whose build this process is deciding or running (for an invariant test or a gauge). */
+    heldKeys(): number {
+        return this.inflight.size;
+    }
+
+    /** Takes the environment's key in this tick (no await between the check and the set), bounded; undefined when it is held. */
+    private take(key: string, environmentId: string): Hold | undefined {
+        if (this.inflight.has(key)) return undefined;
+        const hold: Hold = {
+            state: true,
+            timer: setTimeout(() => {
+                if (this.inflight.get(key) !== hold) return;
+                this.inflight.delete(key);
+                this.d.log?.('template.key_expired', { environmentId, boundMs: environmentKeyBoundMs() });
+            }, environmentKeyBoundMs()),
+        };
+        hold.timer.unref?.();
+        this.inflight.set(key, hold);
+        return hold;
+    }
+
+    /** Frees the key if it is still this hold's (an expired hold's late release never frees its successor's). */
+    private release(key: string, hold: Hold): void {
+        clearTimeout(hold.timer);
+        if (this.inflight.get(key) === hold) this.inflight.delete(key);
+    }
 
     constructor(private readonly d: TemplateTriggerDeps) {}
 
@@ -112,31 +155,42 @@ export class TemplateBuildTrigger {
 
     private async start(organizationId: string, environmentId: string, poolId: string, pool: HostPool, refresh?: string): Promise<void> {
         const key = `${organizationId}/${environmentId}`;
-        if (this.inflight.has(key)) return;
-        const rec = await this.d.environmentSetups.get(environmentId);
-        // Only what the environment's active default-branch setup baked can be templated.
-        if (!rec || rec.organizationId !== organizationId || rec.state !== 'active' || rec.refSource !== 'default_branch') return;
-        const inputKey = bakeFingerprintOf(rec);
-        if (!inputKey) {
-            // Said, not silent: an environment with no bake to template builds every Run host from the cell base.
-            this.d.log?.('template.skipped', { environmentId, poolId, reason: 'no_bake_fingerprint' });
-            return;
+        // Decided and taken before the first await: two concurrent starts cannot both pass.
+        const hold = this.take(key, environmentId);
+        if (!hold) return;
+        let building = false;
+        try {
+            const rec = await this.d.environmentSetups.get(environmentId);
+            // Only what the environment's active default-branch setup baked can be templated.
+            if (!rec || rec.organizationId !== organizationId || rec.state !== 'active' || rec.refSource !== 'default_branch') return;
+            const inputKey = bakeFingerprintOf(rec);
+            if (!inputKey) {
+                // Said, not silent: an environment with no bake to template builds every Run host from the cell base.
+                this.d.log?.('template.skipped', { environmentId, poolId, reason: 'no_bake_fingerprint' });
+                return;
+            }
+            // A freshness rebuild of an unchanged key is a row of its own, so the ready template keeps serving while it builds.
+            const fingerprint = refresh ? refreshFingerprintOf(inputKey, randomBytes(8).toString('hex')) : inputKey;
+            const found = await this.d.store.find(organizationId, environmentId, poolId, fingerprint);
+            // Ready on the pool's base now: nothing to build. Ready on another base holds the old cell, and is built again.
+            if (found?.state === 'ready' && found.cellBase === (cellBaseOf(pool.hostClass) ?? '')) return;
+            building = true;
+            // An async body: a build that throws synchronously is a rejection like any other. Every outcome ends in the finally.
+            hold.state = (async () => {
+                try {
+                    const r = await this.d.build({ organizationId, environmentId, poolId, pool, fingerprint, ...(refresh ? { inputKey } : {}) });
+                    this.d.log?.('template.built', { environmentId, poolId, ok: r.ok, ...(refresh ? { refresh } : {}), ...(r.source ? { source: r.source } : {}), ...(r.ok === false ? { reason: r.reason, ...(r.cause ? { cause: r.cause } : {}) } : {}) });
+                    // A template that turned ready now (not one that was already there) holds a main commit nobody ran the suite on.
+                    if (r.ok && !r.reused && rec.sha && wantsBaseline(rec)) await this.requestBaseline({ organizationId, environmentId, repositoryId: rec.repositoryId, mainSha: rec.sha, fingerprint: inputKey });
+                } catch (e) {
+                    this.d.log?.('template.build_error', { environmentId, poolId, error: (e as Error).message });
+                } finally {
+                    this.release(key, hold);
+                }
+            })();
+        } finally {
+            if (!building) this.release(key, hold);
         }
-        // A freshness rebuild of an unchanged key is a row of its own, so the ready template keeps serving while it builds.
-        const fingerprint = refresh ? refreshFingerprintOf(inputKey, randomBytes(8).toString('hex')) : inputKey;
-        const found = await this.d.store.find(organizationId, environmentId, poolId, fingerprint);
-        // Ready on the pool's base now: nothing to build. Ready on another base holds the old cell, and is built again.
-        if (found?.state === 'ready' && found.cellBase === (cellBaseOf(pool.hostClass) ?? '')) return;
-        this.inflight.add(key);
-        void this.d
-            .build({ organizationId, environmentId, poolId, pool, fingerprint, ...(refresh ? { inputKey } : {}) })
-            .then(async (r) => {
-                this.d.log?.('template.built', { environmentId, poolId, ok: r.ok, ...(refresh ? { refresh } : {}), ...(r.source ? { source: r.source } : {}), ...(r.ok === false ? { reason: r.reason, ...(r.cause ? { cause: r.cause } : {}) } : {}) });
-                // A template that turned ready now (not one that was already there) holds a main commit nobody ran the suite on.
-                if (r.ok && !r.reused && rec.sha && wantsBaseline(rec)) await this.requestBaseline({ organizationId, environmentId, repositoryId: rec.repositoryId, mainSha: rec.sha, fingerprint: inputKey });
-            })
-            .catch((e) => this.d.log?.('template.build_error', { environmentId, poolId, error: (e as Error).message }))
-            .finally(() => this.inflight.delete(key));
     }
 }
 
