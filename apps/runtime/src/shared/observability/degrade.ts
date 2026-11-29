@@ -34,6 +34,29 @@ let sinks: { log: DegradeLog; metrics: DegradeMetrics } | undefined;
 /** Wire the log and the metrics. Called by the worker and the hub at bootstrap; specs inject doubles. */
 export function configureDegrade(next: { log: DegradeLog; metrics: DegradeMetrics } | undefined): void {
     sinks = next;
+    if (next) replayUnconfigured(next);
+    else unconfigured.clear();
+}
+
+// Degrades that happened before any sink was wired are tallied per feature (bounded by the
+// DegradeFeature enum) and replayed when configureDegrade runs, so none is lost.
+const unconfigured = new Map<string, number>();
+
+/** Degrades seen while nothing was configured and not yet replayed. */
+export const unconfiguredDegrades = (): number => [...unconfigured.values()].reduce((a, b) => a + b, 0);
+
+function replayUnconfigured(s: { log: DegradeLog; metrics: DegradeMetrics }): void {
+    if (!unconfigured.size) return;
+    const pending = [...unconfigured];
+    unconfigured.clear();
+    for (const [feature, count] of pending) {
+        try {
+            for (let i = 0; i < count; i += 1) s.metrics.recordDegraded(feature);
+            s.log.write('warn', 'runtime.degraded.before_configure', { feature, count });
+        } catch {
+            lostReports += 1;
+        }
+    }
 }
 
 /**
@@ -41,7 +64,7 @@ export function configureDegrade(next: { log: DegradeLog; metrics: DegradeMetric
  * unconfigured default is a silent no-op for unit tests only.
  */
 export function assertDegradeConfigured(): void {
-    if (!sinks) throw new Error('degrade is not configured: call configureDegrade({ log, metrics }) at bootstrap');
+    if (!sinks) throw new Error(`degrade is not configured: call configureDegrade({ log, metrics }) at bootstrap (${unconfiguredDegrades()} degrades already seen)`);
 }
 
 const MAX_REASON = 200;
@@ -71,7 +94,10 @@ export function degradeReason(error: unknown): string {
 export function degrade(feature: DegradeFeature, error: unknown, scope?: DegradeScope): void {
     let sinkFailed = false;
     const s = sinks;
-    if (!s) return;
+    if (!s) {
+        unconfigured.set(feature, (unconfigured.get(feature) ?? 0) + 1);
+        return;
+    }
     try {
         s.metrics.recordDegraded(feature);
     } catch {

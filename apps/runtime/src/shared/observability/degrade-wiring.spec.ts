@@ -20,6 +20,11 @@ describe('degrade wiring', () => {
     ])('the %s bootstrap fails at startup when degrade was not configured', (_name, file) => {
         const text = src(file);
         expect(text).toContain('assertDegradeConfigured()');
-        expect(text.indexOf('assertDegradeConfigured()')).toBeGreaterThan(text.indexOf('NestFactory') >= 0 ? text.indexOf('app.init()') : text.indexOf('createRuntimeHubApp'));
+        expect(text.indexOf('assertDegradeConfigured()')).toBeGreaterThan(text.indexOf('createRuntimeHubApp') >= 0 ? text.indexOf('createRuntimeHubApp') : text.indexOf('NestFactory.createApplicationContext'));
+    });
+
+    it('the worker asserts before app.init() starts consuming workflows', () => {
+        const text = src('worker/main.ts');
+        expect(text.indexOf('assertDegradeConfigured()')).toBeLessThan(text.indexOf('await app.init()'));
     });
 });

@@ -17,9 +17,10 @@ async function bootstrap() {
     const shutdownOtel = await setupRuntimeOtel({ serviceName: 'runtime-worker', serviceVersion: config.releaseVersion }, config.metricsPort);
     const app = await NestFactory.createApplicationContext(RuntimeWorkerModule.forConfig(config), { ...NEST_APP_OPTIONS, logger });
     app.enableShutdownHooks();
-    await app.init();
-    // The module factories wired degrade; production does not run without it.
+    // The module factories wired degrade while the context was created; assert it before init
+    // starts consuming workflows, so no degrade in the consuming window is lost.
     assertDegradeConfigured();
+    await app.init();
     logger.write('info', 'runtime-worker consuming workflow.jobs.runtime_run.queue');
     process.once('SIGTERM', () => void shutdownOtel());
 }

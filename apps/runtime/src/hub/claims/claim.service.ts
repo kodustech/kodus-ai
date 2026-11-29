@@ -779,7 +779,7 @@ export class ClaimService {
         if (reply.type === 'blocked' || reply.type === 'nack') return this.refusedAcquire(ids, req, reply);
         // The store credential outlives a boot only if renewed meanwhile: the owner's claim.renew reaches a bound claim alone.
         const stopRefresh = store && this.opts.imageStore && !req.consumer.startsWith('sandbox')
-            ? this.opts.imageStore.keepFresh(claimId, session, (grant) => settled(this.connections.request(cellId, 'claim.renew', { leaseExpiresAt, imageStoreGrant: grant }, claimId), 'image_store_renew', { claimId }))
+            ? this.opts.imageStore.keepFresh(claimId, session, (grant) => settledCleanup(this.connections.request(cellId, 'claim.renew', { leaseExpiresAt, imageStoreGrant: grant }, claimId), 'image_store_renew', { claimId }))
             : undefined;
         let outcome: ReadyOutcome;
         try {

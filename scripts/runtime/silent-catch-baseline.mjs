@@ -122,11 +122,26 @@ function arg(argv, name) {
     return i >= 0 ? argv[i + 1] : undefined;
 }
 
+/**
+ * Reads a JSON file at a git ref. A ref that cannot be resolved is an error (a failed fetch must
+ * not turn the ratchet into a pass); a file absent from a resolvable ref is `absent` (first landing).
+ */
 function fromGit(root, ref, rel) {
+    const git = (args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     try {
-        return JSON.parse(execFileSync('git', ['-C', root, 'show', `${ref}:${rel}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+        git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
     } catch {
-        return undefined;
+        return { error: `base ref ${ref} cannot be resolved (fetch it, or pass --base-file)` };
+    }
+    try {
+        git(['cat-file', '-e', `${ref}:${rel}`]);
+    } catch {
+        return { absent: true };
+    }
+    try {
+        return { json: JSON.parse(git(['show', `${ref}:${rel}`])) };
+    } catch (e) {
+        return { error: `base ${rel} at ${ref} is unreadable: ${e.message}` };
     }
 }
 
@@ -179,9 +194,17 @@ export function main(argv, log = console.log) {
         const baseFile = arg(argv, '--base-file');
         const baseWatchFile = arg(argv, '--base-watch-file');
         const ref = arg(argv, '--base-ref') ?? 'origin/main';
-        const base = baseFile ? readJson(baseFile) : fromGit(root, ref, 'scripts/runtime/silent-catch-baseline.json');
-        const baseWatch = baseWatchFile ? readJson(baseWatchFile) : baseFile ? undefined : fromGit(root, ref, 'scripts/runtime/silent-catch-watch.json');
-        if (!base) log(`ratchet: no baseline at ${ref}; first landing, nothing to compare`);
+        const gitBase = baseFile ? undefined : fromGit(root, ref, 'scripts/runtime/silent-catch-baseline.json');
+        if (gitBase?.error) return fail([`ratchet: ${gitBase.error}`]);
+        const base = baseFile ? readJson(baseFile) : gitBase.json;
+        let baseWatch;
+        if (baseWatchFile) baseWatch = readJson(baseWatchFile);
+        else if (!baseFile && base) {
+            const w = fromGit(root, ref, 'scripts/runtime/silent-catch-watch.json');
+            if (w.error) return fail([`ratchet: ${w.error}`]);
+            baseWatch = w.json;
+        }
+        if (!base) log(`ratchet: ${ref} resolves but has no baseline file; first landing, nothing to compare`);
         else {
             const problems = ratchet(baseline, base, existsSync(watchFile) ? readJson(watchFile) : now, baseWatch);
             if (problems.length) code = fail(problems);

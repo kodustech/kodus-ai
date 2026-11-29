@@ -32,11 +32,19 @@ Sites that existed when the rule landed are in `scripts/runtime/silent-catch-bas
 | `--check-watch` | fails when the watch count is above `silent-catch-watch.json` |
 | `--ratchet` | fails when the baseline or the watch count grew against `origin/main` (`--base-ref`, or `--base-file`/`--base-watch-file`) |
 
-CI (`runtime-validation.yml`) runs `--check --check-watch --ratchet` and the lint.
+CI (`runtime-validation.yml`) runs `--check --check-watch --ratchet` and the lint. The fetch of `origin/main` is not allowed to fail, and `--ratchet` fails when the base ref cannot be resolved. It passes as a first landing only when the ref resolves and holds no baseline file; once main carries the baseline that case cannot recur.
 
 ### What this does not cover
 
+Rule R2 only sees an inline arrow or function with a no-op body. It misses `.catch(noop)`, `.then(undefined, () => {})` and `.catch(() => { void 0; })`. A legitimate rename of a baselined site is re-keyed by `--write`, but `--ratchet` then reports the re-keyed entry as "added since the base"; land the rename with the base updated, or convert the site.
+
 A catch whose only statement is `return` or `continue` (the *watch list*: 87 and 5 today) is **not** reported. It is only counted, and CI fails if the count grows. Return-only catches in `image-store.service.ts` and `claim.service.ts` were converted by hand. Treat the lint as a ratchet against new silent catches of the two banned shapes, not as proof that nothing is swallowed.
+
+## Control-flow note
+
+`settled()` rethrows a cancellation where the old `.catch(() => undefined)` swallowed it, on main-path awaits (hard expiry, progress polling, phase estimates, cell preference). That is deliberate: a cancelled workflow must stop. Background and cleanup awaits (claim release, image-store renew loop) use `settledCleanup`, which keeps swallowing everything.
+
+Degrades that happen before `configureDegrade` runs are tallied and replayed once it does; the worker asserts the wiring before `app.init()`.
 
 ## Converted in this change
 

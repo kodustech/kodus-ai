@@ -102,8 +102,17 @@ describe('silent-catch baseline tool', () => {
         expect(run('--ratchet', '--base-file', base).status).toBe(0);
     });
 
-    it('--ratchet passes when the base has no baseline yet (first landing)', () => {
+    it('--ratchet FAILS when the base ref cannot be resolved (a failed fetch must not disable the gate)', () => {
         const r = run('--ratchet', '--base-ref', 'definitely-not-a-ref');
+        expect(r.status).toBe(1);
+        expect(r.stdout).toMatch(/cannot be resolved/);
+    });
+
+    it('--ratchet passes as a first landing only when the ref resolves and holds no baseline file', () => {
+        const git = (...a: string[]) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+        git('init', '-q');
+        git('commit', '-q', '--allow-empty', '-m', 'base');
+        const r = run('--ratchet', '--base-ref', 'HEAD');
         expect(r.status).toBe(0);
         expect(r.stdout).toMatch(/first landing/);
     });

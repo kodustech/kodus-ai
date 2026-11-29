@@ -11,6 +11,7 @@ import {
     observed,
     settled,
     settledCleanup,
+    unconfiguredDegrades,
 } from './degrade';
 
 class DBOSWorkflowCancelledError extends Error {}
@@ -92,6 +93,19 @@ describe('degrade', () => {
         expect(() => assertDegradeConfigured()).toThrow(/not configured/);
         doubles();
         expect(() => assertDegradeConfigured()).not.toThrow();
+    });
+});
+
+describe('degrade before configure', () => {
+    it('tallies degrades seen before configuration and replays them when sinks are wired', () => {
+        degrade('claim_release', new Error('early'));
+        degrade('claim_release', new Error('early'));
+        expect(unconfiguredDegrades()).toBe(2);
+        expect(() => assertDegradeConfigured()).toThrow(/2 degrades already seen/);
+        const d = doubles();
+        expect(unconfiguredDegrades()).toBe(0);
+        expect(d.counted).toEqual(['claim_release', 'claim_release']);
+        expect(d.lines).toEqual([{ level: 'warn', msg: 'runtime.degraded.before_configure', fields: { feature: 'claim_release', count: 2 } }]);
     });
 });
 
