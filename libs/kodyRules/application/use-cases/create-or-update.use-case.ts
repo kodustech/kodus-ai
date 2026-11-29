@@ -233,10 +233,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                         result.uuid,
                         result,
                     )
-                    .catch(() =>
+                    .catch((error) =>
                         this.logDetectorCompileFailure(
                             organizationId,
                             result.uuid,
+                            error,
                         ),
                     );
             }
@@ -247,7 +248,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                 message: 'Could not create or update Kody rules',
                 context: CreateOrUpdateKodyRulesUseCase.name,
                 serviceName: 'CreateOrUpdateKodyRulesUseCase',
-                metadata: { organizationId, ruleId: kodyRule?.uuid },
+                metadata: {
+                    organizationId,
+                    ruleId: kodyRule?.uuid,
+                    ...this.errorSummary(error),
+                },
             });
             throw error;
         }
@@ -272,19 +277,20 @@ export class CreateOrUpdateKodyRulesUseCase {
                 ruleId,
                 saved,
             );
-        } catch {
-            this.logDetectorCompileFailure(organizationId, ruleId);
+        } catch (error) {
+            this.logDetectorCompileFailure(organizationId, ruleId, error);
         }
     }
 
     private logDetectorCompileFailure(
         organizationId: string,
         ruleId: string,
+        error: unknown,
     ): void {
         this.logger.error({
             message: 'Background detector compile failed',
             context: CreateOrUpdateKodyRulesUseCase.name,
-            metadata: { organizationId, ruleId },
+            metadata: { organizationId, ruleId, ...this.errorSummary(error) },
         });
     }
 
@@ -822,6 +828,21 @@ export class CreateOrUpdateKodyRulesUseCase {
                 resolve();
             });
         });
+    }
+
+    // An error message can quote the rule. Its type and code cannot.
+    private errorSummary(error: unknown): {
+        errorType?: string;
+        errorCode?: string | number;
+    } {
+        if (!(error instanceof Error)) return {};
+        const code = (error as { code?: unknown }).code;
+        return {
+            errorType: error.name,
+            ...((typeof code === 'string' || typeof code === 'number') && {
+                errorCode: code,
+            }),
+        };
     }
 
     private normalizeError(error: unknown): Error {

@@ -198,8 +198,16 @@ export class KodyRuleDetectorCompilerService implements IKodyRuleDetectorCompile
                     detector,
                     rule,
                 );
-                if (saved === null)
+                if (saved === null) {
+                    // The model call happened, but its attempt belongs to the
+                    // old input and is not stored. Log it so call counts match.
+                    this.logger.log({
+                        message: `Discarded T0 detector for rule ${ruleUuid}: the rule changed during the compile`,
+                        context: KodyRuleDetectorCompilerService.name,
+                        metadata: { ruleUuid, model },
+                    });
                     return { compiled: false, declineReason: 'rule-changed' };
+                }
                 this.logger.log({
                     message: `Compiled T0 detector for rule ${ruleUuid}`,
                     context: KodyRuleDetectorCompilerService.name,

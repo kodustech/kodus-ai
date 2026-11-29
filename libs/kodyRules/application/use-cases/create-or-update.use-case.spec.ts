@@ -227,7 +227,10 @@ describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
     });
     it('keeps rule content and provider details out of save failure diagnostics', async () => {
         const canary = 'SYNTHETIC_SAVE_CONTENT_CANARY';
-        const failure = new Error(canary);
+        const failure = Object.assign(new Error(canary), {
+            name: 'MongoServerError',
+            code: 11000,
+        });
         const useCase = makeUseCase();
         (useCase as any).kodyRulesService.createOrUpdate = jest
             .fn()
@@ -253,7 +256,12 @@ describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
                         message: 'Could not create or update Kody rules',
                         context: CreateOrUpdateKodyRulesUseCase.name,
                         serviceName: 'CreateOrUpdateKodyRulesUseCase',
-                        metadata: { organizationId: 'org', ruleId: 'r' },
+                        metadata: {
+                            organizationId: 'org',
+                            ruleId: 'r',
+                            errorType: 'MongoServerError',
+                            errorCode: 11000,
+                        },
                     },
                 ],
             ]);
@@ -262,7 +270,7 @@ describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
         }
     });
 
-    it('logs only identifiers if the compiler rejects with free-form content', async () => {
+    it('logs only identifiers and the error type if the compiler rejects with free-form content', async () => {
         const useCase = makeUseCase();
         const stored = { uuid: 'r', repositoryId: 'repo', rule: 'Rule' };
         (useCase as any).kodyRulesService.findById = jest
@@ -281,7 +289,11 @@ describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
                     {
                         message: 'Background detector compile failed',
                         context: CreateOrUpdateKodyRulesUseCase.name,
-                        metadata: { organizationId: 'org', ruleId: 'r' },
+                        metadata: {
+                            organizationId: 'org',
+                            ruleId: 'r',
+                            errorType: 'Error',
+                        },
                     },
                 ],
             ]);

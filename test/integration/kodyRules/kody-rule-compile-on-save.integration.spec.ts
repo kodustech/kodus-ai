@@ -42,6 +42,7 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
         let compiler: KodyRuleDetectorCompilerService;
         let cli: CliKodyRulesController;
         let mcp: KodyRulesTools;
+        let save: CreateOrUpdateKodyRulesUseCase;
         let schedule: jest.SpiedFunction<
             CreateOrUpdateKodyRulesUseCase['scheduleDetectorCompile']
         >;
@@ -75,7 +76,7 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
                 rules,
             );
             compile = jest.spyOn(compiler, 'compileAndSave');
-            const save = new CreateOrUpdateKodyRulesUseCase(
+            save = new CreateOrUpdateKodyRulesUseCase(
                 rules,
                 undefined,
                 undefined,
@@ -316,7 +317,9 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
             const saved = (
                 await repository.findByOrganizationId(organizationId)
             ).rules;
-            expect(runModel).toHaveBeenCalledTimes(fixtures.length);
+            // The gate recognizes "No semicolons in Ruby", so the sweep keeps its legacy decline.
+            const gated = 'No semicolons in Ruby';
+            expect(runModel).toHaveBeenCalledTimes(fixtures.length - 1);
             for (const [{ user }] of runModel.mock.calls) {
                 expect(user.split('\n').at(-1)).toBe(
                     'This rule was previously declined as formatting. Include "cosmetic": true for formatting or "cosmetic": false for a substantive rule.',
@@ -329,7 +332,9 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
             expect(armed).toStrictEqual([substantive]);
             for (const r of saved.filter((r) => r.rule !== substantive)) {
                 expect(r.compileAttempt.declineReason).toBe('cosmetic');
-                expect(r.compileAttempt.cosmeticSource).toBe('model');
+                expect(r.compileAttempt.cosmeticSource).toBe(
+                    r.rule === gated ? undefined : 'model',
+                );
             }
         });
 
@@ -705,6 +710,138 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
             const saved = await repository.findById(uuid, organizationId);
             expect(saved.contextNeed).toEqual(contextNeed);
             expect(saved.fileScope).toEqual(fileScope);
+        });
+
+        // QA retest of #2308: a web create with the bot's body and its scripted
+        // template answer (mechanical, no `cosmetic` key) armed these detectors.
+        it.each([
+            {
+                rule: 'Do not use semicolons at the end of lines in Ruby.',
+                examples: [
+                    { snippet: 'puts "hello";', isCorrect: false },
+                    { snippet: 'puts "hello"', isCorrect: true },
+                ],
+                out: { pattern: ';\\s*$', extensions: ['.rb'] },
+            },
+            {
+                rule: 'Prefer double quotes in JSX attribute values',
+                examples: [
+                    { snippet: "<a href='x'>", isCorrect: false },
+                    { snippet: '<a href="x">', isCorrect: true },
+                ],
+                out: { pattern: "=\\s*'", extensions: ['.tsx'] },
+            },
+            {
+                rule: 'Leave exactly one blank line between methods.',
+                examples: [
+                    { snippet: '\n\n', isCorrect: false },
+                    { snippet: 'end\ndef b', isCorrect: true },
+                ],
+                out: { pattern: '^\\s*$', extensions: ['.rb'] },
+            },
+        ])(
+            'declines a formatting rule under a neutral title on create: $rule',
+            async ({ rule, examples, out }) => {
+                runModel.mockResolvedValue({
+                    mechanical: true,
+                    ...out,
+                    contextNeed: 'diff-only',
+                    reason: 'formatting',
+                });
+                compile.mockClear();
+                const created = (await save.execute(
+                    {
+                        title: 'qa2308 L4 ruby style',
+                        rule,
+                        path: 'qa2308/**',
+                        severity: KodyRuleSeverity.MEDIUM,
+                        examples,
+                        origin: 'manual',
+                        status: KodyRulesStatus.ACTIVE,
+                        type: KodyRulesType.STANDARD,
+                        scope: 'file',
+                        repositoryId: 'global',
+                    } as any,
+                    organizationId,
+                )) as IKodyRule;
+                await Promise.all(
+                    compile.mock.results.map(({ value }) => value),
+                );
+
+                const saved = await repository.findById(
+                    created.uuid,
+                    organizationId,
+                );
+                expect(saved.detector ?? null).toBeNull();
+                expect(saved.compileAttempt).toMatchObject({
+                    outcome: 'declined',
+                    declineReason: 'cosmetic',
+                    cosmeticSource: 'gate',
+                });
+                // The one call classifies context and file scope for semantic review.
+                expect(runModel).toHaveBeenCalledTimes(1);
+                expect(saved.fileScope?.extensions).toEqual(out.extensions);
+            },
+        );
+
+        it('arms a rule mentioning formatting only on an explicit non-cosmetic verdict', async () => {
+            const formatting = [
+                'Code must be indented with two spaces, never tabs.',
+                'Always use trailing commas in multiline object literals.',
+                'Statements in our Ruby services must not end with semicolons.',
+            ];
+            const substantive =
+                'Do not call console.log; it breaks the indentation of the log viewer.';
+            const examples = [
+                { snippet: 'console.log(x);', isCorrect: false },
+                { snippet: 'logger.info(x)', isCorrect: true },
+            ];
+            const ids = [...formatting, substantive].map(() => randomUUID());
+            await model.create({
+                organizationId,
+                rules: [...formatting, substantive].map((rule, i) => ({
+                    uuid: ids[i],
+                    repositoryId,
+                    title: 'Team style rule',
+                    rule,
+                    examples,
+                })),
+            });
+            // The template answer: mechanical, no `cosmetic` key, unless asked.
+            runModel.mockImplementation(async ({ user }) => ({
+                mechanical: true,
+                pattern: 'console\\.log',
+                ...(user.includes(substantive) && { cosmetic: false }),
+            }));
+
+            for (const [i, rule] of [...formatting, substantive].entries()) {
+                await patch(ids[i], { rule, examples });
+            }
+
+            expect(runModel).toHaveBeenCalledTimes(4);
+            for (const { user } of runModel.mock.calls.map(([args]) => args)) {
+                expect(user.split('\n').at(-1)).toBe(
+                    'This rule mentions formatting. Include "cosmetic": true for formatting or "cosmetic": false for a substantive rule.',
+                );
+            }
+            const saved = await Promise.all(
+                ids.map((id) => repository.findById(id, organizationId)),
+            );
+            for (const r of saved.slice(0, -1)) {
+                expect(r.detector ?? null).toBeNull();
+                expect(r.compileAttempt).toMatchObject({
+                    outcome: 'declined',
+                    declineReason: 'cosmetic',
+                    cosmeticSource: 'model',
+                });
+            }
+            expect(saved.at(-1).detector?.pattern).toBe('console\\.log');
+
+            runModel.mockClear();
+            for (const [i, rule] of [...formatting, substantive].entries()) {
+                await patch(ids[i], { rule, examples });
+            }
+            expect(runModel).not.toHaveBeenCalled();
         });
 
         it('disarms a detector on a cosmetic title edit and keeps ordinary renames free', async () => {

@@ -33,7 +33,10 @@ import {
 import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { ruleAppliesToFile } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-sharded.judge';
 import { extensionScopeAppliesToFile } from '@libs/common/utils/kody-rules/file-patterns';
-import { isCosmeticRule } from '@libs/common/utils/kody-rules/is-cosmetic-rule';
+import {
+    isCosmeticRule,
+    mentionsFormatting,
+} from '@libs/common/utils/kody-rules/is-cosmetic-rule';
 import { wasDeclinedByLegacyCosmeticGate } from '@libs/common/utils/kody-rules/compile-hash';
 import { reviewUnitKey } from '@libs/common/utils/kody-rules/review-unit';
 import { createLogger } from '@libs/core/log/logger';
@@ -155,8 +158,20 @@ export function buildCompilerUserPrompt(rule: Partial<IKodyRule>): string {
         parts.push(
             'This rule was previously declined as formatting. Include "cosmetic": true for formatting or "cosmetic": false for a substantive rule.',
         );
+    } else if (mentionsFormatting(rule)) {
+        parts.push(
+            'This rule mentions formatting. Include "cosmetic": true for formatting or "cosmetic": false for a substantive rule.',
+        );
     }
     return parts.join('\n');
+}
+
+/**
+ * The system prompt's mechanical template has no `cosmetic` key, so an
+ * omitted verdict cannot clear a rule the local gate only half recognizes.
+ */
+function needsExplicitCosmeticVerdict(rule: Partial<IKodyRule>): boolean {
+    return wasDeclinedByLegacyCosmeticGate(rule) || mentionsFormatting(rule);
 }
 
 /**
@@ -337,11 +352,11 @@ export async function compileRuleDetector(
     }
 
     const out = await runCompiler(rule);
-    // A weak model can omit cosmetic on mechanical answers. An unchanged
-    // legacy decline needs an explicit non-cosmetic verdict before arming.
+    // A model can omit cosmetic on mechanical answers. A legacy decline or a
+    // rule mentioning formatting needs an explicit non-cosmetic verdict.
     if (
         out?.cosmetic === true ||
-        (out?.cosmetic !== false && wasDeclinedByLegacyCosmeticGate(rule))
+        (out?.cosmetic !== false && needsExplicitCosmeticVerdict(rule))
     ) {
         return {
             detector: null,
