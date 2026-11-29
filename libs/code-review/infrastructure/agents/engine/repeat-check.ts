@@ -58,7 +58,8 @@ export interface RepeatCheckFinding {
 export interface RepeatOf<T> {
     finding: T;
     earlier: PrDecisionRecord;
-    /** `code`: same rule, same file, same code. `model`: the model's call. */
+    /** `code`: same rule, same file, same code, or an answered point raised
+     *  again near its lines. `model`: the model's call. */
     by: 'code' | 'model';
 }
 
@@ -75,6 +76,9 @@ export interface RepeatCheckResult<T> {
     /** Kept findings the model identified as caused by an earlier suggestion. */
     revisions: Array<{ finding: T; earlier: PrDecisionRecord }>;
     model: 'not-needed' | 'ok' | 'failed' | 'no-model';
+    /** Wall time of the model calls, and of the slowest one; 0 without a call. */
+    durationMs: number;
+    slowestCallMs: number;
 }
 
 export interface RepeatCheckOptions {
@@ -89,8 +93,9 @@ export interface RepeatCheckOptions {
 
 /** Earlier comments shown per finding, most recent first. */
 const MAX_CANDIDATES = 12;
-/** Findings per model call; batches run in parallel and fail independently. */
-const BATCH_SIZE = 10;
+/** Findings per model call; batches run in parallel and fail independently.
+ *  A batch of ten took up to 110 s at `low` effort in QA (#2676). */
+const BATCH_SIZE = 5;
 const MAX_TEXT = 600;
 const MAX_CODE = 400;
 /** A shorter code text matches too much to identify one occurrence. */
@@ -101,7 +106,7 @@ const MIN_CODE_MATCH = 8;
  *  stayed under 0.08. */
 const MIN_TEXT_SIMILARITY = 0.15;
 const MAX_SIMILAR_CANDIDATES = 4;
-const REPEAT_CHECK_TIMEOUT_MS = 120_000;
+const REPEAT_CHECK_TIMEOUT_MS = 150_000;
 const RETRY_BATCH_SIZE = 3;
 /** At `low` effort a batch of ten answered within 36 s on the production
  *  prompts that timed out (#2676); a retry of three gets the same room. */
@@ -589,6 +594,45 @@ function answeredPointAgain(
     );
 }
 
+/** An answered point raised again near its lines, in other words, is held
+ *  by code whatever the model says: in #2676 the re-raise sat 18 lines above
+ *  the answered comment, scored 0.20 against it, and the model called it a
+ *  new place. A finding the finder linked to that comment is left to the
+ *  model: it may be a failure the applied change caused. */
+const ANSWERED_NEARBY_LINES = 20;
+const ANSWERED_NEARBY_SIMILARITY = 0.15;
+
+function answeredNearby(
+    finding: RepeatCheckFinding,
+    earlier: PrDecisionRecord,
+): boolean {
+    if (!earlier.answered || linkedByFinder(finding, earlier)) return false;
+    const file = normalizePath(finding.relevantFile);
+    if (!file || file !== normalizePath(earlier.relevantFile)) return false;
+    const gap = linesGap(finding, earlier);
+    return (
+        gap != null &&
+        gap <= ANSWERED_NEARBY_LINES &&
+        contentSimilarity(finding, {
+            ...earlier,
+            suggestionContent: postedPoint(earlier.suggestionContent),
+        }) >= ANSWERED_NEARBY_SIMILARITY
+    );
+}
+
+/** Lines between two ranges, 0 when they overlap. */
+function linesGap(
+    finding: RepeatCheckFinding,
+    earlier: PrDecisionRecord,
+): number | undefined {
+    const start = finding.relevantLinesStart ?? finding.relevantLinesEnd;
+    const oldStart = earlier.relevantLinesStart ?? earlier.relevantLinesEnd;
+    if (start == null || oldStart == null) return undefined;
+    const end = finding.relevantLinesEnd ?? start;
+    const oldEnd = earlier.relevantLinesEnd ?? oldStart;
+    return Math.max(0, Math.max(start, oldStart) - Math.min(end, oldEnd));
+}
+
 /** The "Also found in" list dedup appends is paths, not the point made. */
 function withoutOtherLocations(text?: string): string | undefined {
     if (!text) return text;
@@ -708,6 +752,8 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
         withheld: [],
         revisions: [],
         model: 'not-needed',
+        durationMs: 0,
+        slowestCallMs: 0,
     };
     if (!history?.length || !findings.length) {
         result.kept = [...findings];
@@ -735,8 +781,11 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                   .map((key) => byOccurrence.get(key))
                   .find(Boolean)
             : undefined;
-        if (byCode) {
-            matchOf.set(finding, { finding, earlier: byCode, by: 'code' });
+        const sameByCode =
+            byCode ??
+            history.find((earlier) => answeredNearby(finding, earlier));
+        if (sameByCode) {
+            matchOf.set(finding, { finding, earlier: sameByCode, by: 'code' });
         } else if (candidates.length) {
             toJudge.push({ finding, candidates });
         }
@@ -764,6 +813,12 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                 batch: typeof toJudge,
                 timeoutMs: number,
             ) => {
+                const startedAt = Date.now();
+                const elapsed = () => {
+                    const ms = Date.now() - startedAt;
+                    result.slowestCallMs = Math.max(result.slowestCallMs, ms);
+                    return ms;
+                };
                 try {
                     const output = await LLM.run({
                         byokConfig: slot,
@@ -785,6 +840,7 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                                 : {}),
                         },
                     });
+                    elapsed();
                     const verdicts = parseVerdicts(output, batch);
                     for (const [n, earlier] of verdicts.repeats) {
                         const { finding } = batch[n];
@@ -804,6 +860,7 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                     for (const n of verdicts.decided)
                         unresolved.delete(batch[n]);
                 } catch (error) {
+                    const durationMs = elapsed();
                     const { category } = classifyLLMError(error);
                     if (
                         !isAbortOrHardTimeout(error) &&
@@ -822,6 +879,7 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                             teamId: options.teamId,
                             batchSize: batch.length,
                             timeoutMs,
+                            durationMs,
                         },
                     });
                 }
@@ -840,6 +898,7 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                 }
                 await Promise.all(jobs);
             };
+            const startedAt = Date.now();
             await judge(toJudge, BATCH_SIZE, REPEAT_CHECK_TIMEOUT_MS);
             const retry = [...unresolved].filter((entry) =>
                 retryable.has(entry),
@@ -860,6 +919,7 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                     },
                 });
             }
+            result.durationMs = Date.now() - startedAt;
             result.model = unresolved.size ? 'failed' : 'ok';
         }
     }
