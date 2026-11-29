@@ -15,7 +15,7 @@ import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-no
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
-import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS } from './test-planner.agent';
+import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, entriesForPrompt } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -829,5 +829,20 @@ describe('the planner budget fits a large monorepo inside a Run', () => {
         expect(prompts[1]).toContain('a browser probe looks at the page');
         expect(r).toMatchObject({ status: 'planned', rejected: [] });
         expect(r.usage.inputTokens + r.usage.outputTokens).toBeLessThanOrEqual(500);
+    });
+});
+
+describe('entriesForPrompt ranks what it shows', () => {
+    const cand = (route: string, calls: 'yes' | 'no' | 'unknown') => ({ declared: route, route, file: 'src/routes.ts', hops: 3, chain: ['src/a.ts', 'src/routes.ts'], calls });
+    it('shows the yes candidates first, even when the list given to it has them last', () => {
+        const list = [...Array.from({ length: 6 }, (_, k) => cand(`GET /r${k}`, 'no')), cand('POST /orders', 'yes')];
+        const shown = entriesForPrompt({ 'src/a.ts': list }, ['src/a.ts'])['src/a.ts'] as { route: string; handlerCallsChangedFunction: string }[];
+        expect(shown[0]).toMatchObject({ route: 'POST /orders', handlerCallsChangedFunction: 'yes' });
+        expect(shown).toHaveLength(5);
+    });
+    it('never shows only no candidates when a yes exists', () => {
+        const list = [...Array.from({ length: 9 }, (_, k) => cand(`DELETE /r${k}`, 'no')), cand('POST /orders', 'yes')];
+        const shown = entriesForPrompt({ 'src/a.ts': list }, ['src/a.ts'])['src/a.ts'] as { route: string }[];
+        expect(shown.map((e) => e.route)).toContain('POST /orders');
     });
 });

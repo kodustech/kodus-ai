@@ -35,7 +35,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-11-29.3';
+export const TEST_PLANNER_VERSION = 'planner-2026-11-29.4';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -260,15 +260,17 @@ export type EntriesBy = Record<string, EntryCandidate[]>;
 
 /** Characters of entry candidates one prompt carries. */
 export const ENTRIES_PROMPT_CHARS = 3_000;
-const ENTRIES_PER_FILE = 3;
+const ENTRIES_PER_FILE = 5;
 const CHAIN_FILES = 6;
+/** The prompt shows the candidates that call the changed function first (a stable sort keeps the finder's order inside a class). */
+const CALLS_ORDER = { yes: 0, unknown: 1, no: 2 } as const;
 
 /** The candidates the prompt carries per unmapped file: the top few, a long chain cut in the middle, inside ENTRIES_PROMPT_CHARS. */
 export function entriesForPrompt(entries: EntriesBy | undefined, unmappedFiles: string[]): Record<string, unknown[]> {
     const out: Record<string, unknown[]> = {};
     let size = 0;
     for (const f of unmappedFiles) {
-        const list = (entries?.[f] ?? []).slice(0, ENTRIES_PER_FILE).map((e) => ({
+        const list = [...(entries?.[f] ?? [])].sort((a, b) => CALLS_ORDER[a.calls] - CALLS_ORDER[b.calls]).slice(0, ENTRIES_PER_FILE).map((e) => ({
             route: e.route,
             ...(e.urlPath ? { emulatorPath: e.urlPath } : {}),
             handlerCallsChangedFunction: e.calls,

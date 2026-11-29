@@ -26,12 +26,18 @@ export const ENTRY_FINDER_LIMITS = {
     importersPerLevel: 12,
     /** Levels of re-exports followed from a function file to its codebase's index. */
     exportLevels: 4,
+    /** Importer paths from a route file down to the changed file that are followed; past it the route answers unknown, never no. */
+    pathsPerRoute: 32,
+    /** Steps of the search for those paths. */
+    pathSteps: 4_000,
     /** Candidates kept per changed file. */
     candidates: 8,
     /** Names a change may seed the walk with. */
     seedNames: 20,
     /** Time one call spends, on top of the reads. */
     millis: 5_000,
+    /** Bytes `read` keeps of a file when the caller does not say (`readLimit`). */
+    readBytes: 384 * 1024,
 } as const;
 
 export interface FinderNode {
@@ -99,6 +105,8 @@ export interface Facts {
     containers: Map<string, Container>;
     /** CommonJS exports: names are not followed, so a "no" about this file is not certain. */
     opaque: boolean;
+    /** The text was cut at the reader's byte limit: its exports and the members of its objects (usually at the end) may be missing, so a "no" about this file is not certain. */
+    truncated?: true;
 }
 
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all']);
@@ -397,11 +405,11 @@ export function followNames(chain: readonly string[], facts: ReadonlyMap<string,
     if (!first) return undefined;
     let names = closure(first, new Set(seed));
     let exported = exportsOf(first, names);
-    let opaque = first.opaque;
+    let opaque = first.opaque || first.truncated === true;
     for (let i = 1; i < chain.length; i++) {
         const f = facts.get(chain[i]);
         if (!f) return undefined;
-        opaque ||= f.opaque;
+        opaque ||= f.opaque || f.truncated === true;
         const from = chain[i - 1];
         const seeds = new Set<string>();
         for (const imp of f.imports) {
@@ -468,6 +476,43 @@ const chainTo = (file: string, seen: ReadonlyMap<string, Visit>): string[] => {
     return out.reverse();
 };
 
+/**
+ * Every importer path from `route` down to `start` inside the walked graph
+ * (simple paths, at most `depth` hops, never through another file that declares
+ * routes), shortest first, each as a chain `start ... route`. `capped` when
+ * there are more than `limit` paths or the search ran out of steps.
+ */
+function pathsDown(route: string, start: string, seen: ReadonlyMap<string, Visit>, rev: ReadonlyMap<string, string[]>, opts: { depth: number; limit: number; steps: number; declares: (f: string) => boolean }): { paths: string[][]; capped: boolean } {
+    const down = new Map<string, string[]>();
+    for (const f of seen.keys()) {
+        for (const importer of rev.get(f) ?? []) if (seen.has(importer)) down.set(importer, [...(down.get(importer) ?? []), f]);
+    }
+    const hopsOf = (f: string) => seen.get(f)!.hops;
+    const paths: string[][] = [];
+    let capped = false;
+    let steps = 0;
+    const walk = (path: string[]) => {
+        if (capped) return;
+        const at = path[path.length - 1];
+        if (at === start) {
+            if (paths.length >= opts.limit) capped = true;
+            else paths.push([...path].reverse());
+            return;
+        }
+        const next = [...(down.get(at) ?? [])].sort((a, b) => hopsOf(a) - hopsOf(b) || (a < b ? -1 : 1));
+        for (const c of next) {
+            if (path.includes(c) || (c !== start && opts.declares(c)) || path.length + hopsOf(c) > opts.depth) continue;
+            if (++steps > opts.steps) return void (capped = true);
+            path.push(c);
+            walk(path);
+            path.pop();
+            if (capped) return;
+        }
+    };
+    walk([route]);
+    return { paths, capped };
+}
+
 export interface FindEntriesInput {
     target: string;
     /** The target at the head and the new-side lines the change touches; absent: no name is followed. */
@@ -479,6 +524,8 @@ export interface FindEntriesInput {
     depth: number;
     nodesLimit: number;
     read: (paths: string[]) => Promise<Map<string, string | null>>;
+    /** The most bytes of a file `read` returns (default ENTRY_FINDER_LIMITS.readBytes): a text that long was cut, and what it exports may be past the cut. */
+    readLimit?: number;
     resolve: Resolve;
     /** The Firebase project id (`.firebaserc`), when known. */
     project?: string;
@@ -521,10 +568,17 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
 
     const texts = new Map<string, string | null>();
     if (input.head) texts.set(target, input.head.text);
+    const readLimit = input.readLimit ?? L.readBytes;
+    // A file read up to the limit was cut (a multi-byte cut can fall a few bytes short of it).
+    const cut = new Set<string>();
+    const wasCut = (t: string | null) => t != null && Buffer.byteLength(t) >= readLimit - 4;
     const load = async (paths: Iterable<string>) => {
         const missing = [...new Set(paths)].filter((p) => !texts.has(p)).slice(0, Math.max(0, L.texts - texts.size));
         if (!missing.length || outOfTime()) return;
-        for (const [p, t] of await input.read(missing)) texts.set(p, t);
+        for (const [p, t] of await input.read(missing)) {
+            texts.set(p, t);
+            if (p !== target && wasCut(t)) cut.add(p);
+        }
     };
     const factsMemo = new Map<string, Facts>();
     const factsOf = (f: string) => {
@@ -533,24 +587,41 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
         const t = texts.get(f);
         if (t == null) return undefined;
         const parsed = parseFacts(f, t);
+        if (cut.has(f)) parsed.truncated = true;
         factsMemo.set(f, parsed);
         return parsed;
     };
 
-    const chains = new Map(routeFiles.map((r) => [r, chainTo(r, up)]));
-    await load([...chains.values()].flat());
+    const found = new Map(routeFiles.map((r) => [r, pathsDown(r, target, up, rev, { depth: input.depth, limit: L.pathsPerRoute, steps: L.pathSteps, declares })]));
+    // The shortest path always counts, even when the search of the others gave nothing.
+    const chains = new Map(routeFiles.map((r) => [r, found.get(r)!.paths.length ? found.get(r)!.paths : [chainTo(r, up)]]));
+    await load([...chains.values()].flat(2));
     const seed = input.head ? changedNamesOf(target, input.head.text, input.head.lines) : undefined;
     const out: EntryCandidate[] = [];
     for (const r of routeFiles) {
         if (outOfTime()) break;
-        const chain = chains.get(r)!;
+        const paths = chains.get(r)!;
+        const capped = found.get(r)!.capped;
         const routes = nodes.get(r)?.routes ?? [];
-        const followed = seed ? followNames(chain, new Map(chain.flatMap((f) => (factsOf(f) ? [[f, factsOf(f)!] as const] : []))), seed, input.resolve) : undefined;
+        const followed = seed ? paths.map((chain) => ({ chain, got: followNames(chain, new Map(chain.flatMap((f) => (factsOf(f) ? [[f, factsOf(f)!] as const] : []))), seed, input.resolve) })) : undefined;
         const rf = factsOf(r);
         const serving = await servingOf(r, input, load, factsOf, outOfTime);
         for (const declared of routes) {
             const refs = rf?.routes.get(declared);
-            const calls: CallsChanged = !followed || !refs ? 'unknown' : [...refs].some((n) => followed.names.has(n)) ? 'yes' : followed.opaque ? 'unknown' : 'no';
+            // yes: any path carries a changed name to the handler. no: every path is dead or misses it and none is opaque. Else unknown.
+            let live: string[] | undefined;
+            let sure = true;
+            if (followed && refs) {
+                for (const { chain, got } of followed) {
+                    if (!got) sure = false;
+                    else if ([...refs].some((n) => got.names.has(n))) {
+                        live = chain;
+                        break;
+                    } else if (got.opaque) sure = false;
+                }
+            }
+            const calls: CallsChanged = !followed || !refs ? 'unknown' : live ? 'yes' : sure && !capped ? 'no' : 'unknown';
+            const chain = live ?? paths[0];
             const mount = serving?.mounts ?? '';
             const [method, path] = [declared.slice(0, declared.indexOf(' ')), declared.slice(declared.indexOf(' ') + 1)];
             const served = serving ? joinRoute(mount, path) : path;
@@ -558,7 +629,7 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
                 declared,
                 route: `${method} ${served}`,
                 file: r,
-                hops: up.get(r)!.hops,
+                hops: live ? live.length - 1 : up.get(r)!.hops,
                 chain: serving ? [...chain, ...serving.chain.slice(1)] : chain,
                 calls,
                 ...(serving?.fn ? { function: serving.fn, urlPath: `/${input.project ?? '<project>'}/${serving.fn.region}/${serving.fn.exportName}${served === '/' ? '' : served}` } : {}),

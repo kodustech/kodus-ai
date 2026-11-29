@@ -242,4 +242,101 @@ describe('entries reaching a changed function', () => {
             expect((await run(barrel, imp, call))['GET /b']).toBe('no');
         });
     });
+
+    describe('a helper with two importers, one that never calls the changed member (every importer path counts)', () => {
+        const bag = (price: string) =>
+            [
+                'const BagUtils = {',
+                '    changed(item) {',
+                `        return { price: ${price} };`,
+                '    },',
+                '    other() {',
+                '        return 1;',
+                '    },',
+                '    orderItems(items) {',
+                '        return items.map((i) => BagUtils.changed(i));',
+                '    },',
+                '};',
+                'export default BagUtils;',
+            ].join('\n');
+        const router = (imports: string, lines: string[]) => ["import { Router } from 'express';", imports, 'const router = Router();', ...lines, 'export default router;'].join('\n');
+        const getRoutes = Array.from({ length: 12 }, (_, k) => `router.get('/orders/${String(k).padStart(2, '0')}', summarizeOrder);`);
+        const shop = (price: string) => ({
+            'src/utils/bag.ts': bag(price),
+            // sorts first among the importers and only uses another member
+            'src/services/order.ts': ["import BagUtils from '../utils/bag';", 'export const summarize = () => BagUtils.other();'].join('\n'),
+            'src/utils/order.ts': ["import BagUtils from './bag';", 'export const createItems = (items) => BagUtils.orderItems(items);'].join('\n'),
+            'src/controllers/order.ts': [
+                "import { summarize } from '../services/order';",
+                "import * as OrderUtils from '../utils/order';",
+                'export const summarizeOrder = (req, res) => res.json(summarize());',
+                'export const createOrder = (req, res) => res.json(OrderUtils.createItems(req.body.items));',
+            ].join('\n'),
+            'src/routes/order.ts': router("import { summarizeOrder, createOrder } from '../controllers/order';", [...getRoutes, "router.post('/orders', createOrder);"]),
+            'src/routes/legacy.ts': router("import { summarize } from '../services/order';", ["router.get('/legacy', (q, s) => s.json(summarize()));"]),
+        });
+        const target = 'src/utils/bag.ts';
+        const run = () => {
+            const head = shop('item.price * 2');
+            return entriesReaching({ base: treeOf(shop('item.price')), head: treeOf(head) }, [target], [target], () => lines(head[target], 'price * 2'));
+        };
+
+        it('answers yes for the route that reaches the change through the second importer, and lists it first', async () => {
+            const { entries } = await run();
+            expect(entries[target][0]).toMatchObject({ route: 'POST /orders', calls: 'yes' });
+            expect(entries[target][0].chain).toEqual([target, 'src/utils/order.ts', 'src/controllers/order.ts', 'src/routes/order.ts']);
+        });
+
+        it('answers no for routes reached only through the importer that does not call the changed member', async () => {
+            const { entries } = await run();
+            const rest = entries[target].slice(1);
+            expect(rest.length).toBeGreaterThan(0);
+            expect(rest.every((e) => e.calls === 'no')).toBe(true);
+        });
+
+        it('answers unknown, never no, when there are too many importer paths to check', async () => {
+            const LAYERS = 4;
+            const WIDTH = 3;
+            const files: Record<string, string> = { 'src/utils/bag.ts': bag('item.price') };
+            const name = (l: number, w: number) => `src/l${l}/f${w}.ts`;
+            for (let l = 1; l <= LAYERS; l++) {
+                for (let w = 0; w < WIDTH; w++) {
+                    const below = l === 1 ? [['src/utils/bag.ts', 'BagUtils']] : Array.from({ length: WIDTH }, (_, k) => [name(l - 1, k), `d${k}`]);
+                    const spec = (f: string) => f.replace('src/', '../').replace(/\.ts$/, '');
+                    files[name(l, w)] = [...below.map(([f, id]) => `import ${id} from '${l === 1 ? '../utils/bag' : `../l${l - 1}/${f.split('/').pop()!.replace('.ts', '')}`}';`), `export default { v: 1, n: [${below.map(([, id]) => (l === 1 ? `${id}.other` : id)).join(', ')}] };`].join('\n');
+                    void spec;
+                }
+            }
+            files['src/routes/top.ts'] = router(Array.from({ length: WIDTH }, (_, k) => `import t${k} from '../l${LAYERS}/f${k}';`).join('\n'), ['router.get("/top", (q, s) => s.json([t0, t1, t2]));']);
+            const head = { ...files, 'src/utils/bag.ts': bag('item.price * 2') };
+            const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf(head) }, [target], [target], () => lines(head[target], 'price * 2'));
+            expect(entries[target].map((e) => [e.route, e.calls])).toEqual([['GET /top', 'unknown']]);
+        });
+    });
+
+    describe('a file the reader cut at its byte limit (its exports sit past the cut)', () => {
+        const target = 'src/utils/bag.ts';
+        const bag = (price: string) => ['const BagUtils = {', '    changed(item) {', `        return { price: ${price} };`, '    },', '};', 'export default BagUtils;'].join('\n');
+        // a 500 KB module (past the 384 KB read limit): the helper that calls the changed member is declared first, the object that exports it last
+        const bigUtils = [
+            "import BagUtils from './bag';",
+            'const buildItems = (items) => items.map((i) => BagUtils.changed(i));',
+            `const filler = '${'x'.repeat(500 * 1024)}';`,
+            'const OrderUtils = { createItems: (items) => buildItems(items), other: () => filler };',
+            'export default OrderUtils;',
+        ].join('\n');
+        const shop = (price: string) => ({
+            [target]: bag(price),
+            'src/utils/order.ts': bigUtils,
+            'src/controllers/order.ts': ["import OrderUtils from '../utils/order';", 'export const createOrder = (req, res) => res.json(OrderUtils.createItems(req.body.items));'].join('\n'),
+            'src/routes/order.ts': ["import { Router } from 'express';", "import { createOrder } from '../controllers/order';", 'const router = Router();', "router.post('/orders', createOrder);", 'export default router;'].join('\n'),
+        });
+        const cutAt = (files: Record<string, string>): RepoReader => ({ ...treeOf(files), read: async (path, max) => (path in files ? files[path].slice(0, max) : null) });
+
+        it('answers unknown, never no, for a route that goes through it', async () => {
+            const head = shop('item.price * 2');
+            const { entries } = await entriesReaching({ base: cutAt(shop('item.price')), head: cutAt(head) }, [target], [target], () => lines(head[target], 'price * 2'));
+            expect(entries[target].map((e) => [e.route, e.calls])).toEqual([['POST /orders', 'unknown']]);
+        });
+    });
 });

@@ -36,8 +36,12 @@ export const IMPORT_GRAPH_LIMITS = {
     maxReads: 5_000,
     /** tsconfig/jsconfig/package.json files read to resolve aliases and workspace packages. */
     configReads: 60,
-    /** Bytes of one file. */
-    fileBytes: 128 * 1024,
+    /**
+     * Bytes of one file. A service or helper module of a large app often passes 128 KB and puts its export at the end
+     * (an object of all its functions): cut there, nothing it exports is seen and every route through it reads as not
+     * calling the change. 384 KB keeps those whole; a longer file is still cut, and the finder reads a cut file as unknown.
+     */
+    fileBytes: 384 * 1024,
     parallel: 8,
     /** Import hops from a changed file to a file with routes. */
     depth: 6,
