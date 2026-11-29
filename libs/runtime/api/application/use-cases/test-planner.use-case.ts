@@ -186,7 +186,7 @@ export class RuntimeTestPlannerUseCase {
                 }),
             );
 
-        const { runStatus, providerStatus, ...answer } = result;
+        const { runStatus, providerStatus, finder, ...answer } = result;
         // The model failed before Kody submitted anything: no plan of Kody's, the Run errors as on any LLM failure,
         // except a provider overload, which is retryable. (Our own budget refusal never gets here: it is the 429 above.)
         if (answer.status === 'no_plan' && runStatus === 'error') {
@@ -206,6 +206,7 @@ export class RuntimeTestPlannerUseCase {
                 steps: answer.steps,
                 ...(answer.status === 'planned' ? { probes: answer.plan.probes.length, rejected: answer.rejected.length } : {}),
                 ...(answer.status === 'explore' ? { commands: answer.commands.length } : {}),
+                finder,
                 ...usage,
             },
         });

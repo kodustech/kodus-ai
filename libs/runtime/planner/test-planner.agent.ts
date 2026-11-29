@@ -658,7 +658,22 @@ const usageFrom = (u: TokenUsage) => ({ inputTokens: Math.max(0, Math.floor(u.in
  * and submits probes. It never runs a probe and never decides a verdict: the
  * worker replays the probes on both sides and the gate decides.
  */
-export async function planTests(deps: { runner: AgentRunner; base: RepoReader; head: RepoReader }, input: TestPlannerInput): Promise<RunPlanResponse & { runStatus: string; providerStatus?: number }> {
+/**
+ * What the import graph and the entry finder gave this round, for the round's log line: the unmapped files the
+ * request named, the files with a route, the candidates per file and the time spent. An empty prompt then reads as
+ * "nothing unmapped", "no route found" or "routes but no candidate", never as silence.
+ */
+export interface FinderOutcome {
+    unmapped: number;
+    filesWithRoutes: number;
+    candidates: number;
+    ms: number;
+}
+
+export async function planTests(
+    deps: { runner: AgentRunner; base: RepoReader; head: RepoReader },
+    input: TestPlannerInput,
+): Promise<RunPlanResponse & { runStatus: string; providerStatus?: number; finder: FinderOutcome }> {
     const state = plannerState();
     const tools = testPlannerTools(deps, input.request, state).map((t) => counted(t, state));
     const maxTokens = Math.min(plannerRoundTokens(input.request.round), input.maxTokens ?? Infinity);
@@ -678,6 +693,7 @@ export async function planTests(deps: { runner: AgentRunner; base: RepoReader; h
     // Routes of the files that import an unmapped JS/TS file; {} (the prompt unchanged) when none is found.
     const unmapped = unmappedFilesOf(input.request.entryPoints);
     const lines = changedLinesByFile(input.request.diff);
+    const finderStarted = Date.now();
     const { routes: reachedBy, entries } = unmapped.length
         ? await entriesReaching(
               { base: deps.base, head: deps.head, cacheKey: `${input.repositoryName}@${input.baseSha}`, ...(input.signal ? { signal: input.signal } : {}), ...(input.importGraph ? { budget: input.importGraph } : {}) },
@@ -686,6 +702,12 @@ export async function planTests(deps: { runner: AgentRunner; base: RepoReader; h
               (path) => lines.get(path)?.head ?? [],
           )
         : { routes: {}, entries: {} };
+    const finder: FinderOutcome = {
+        unmapped: unmapped.length,
+        filesWithRoutes: Object.keys(reachedBy).length,
+        candidates: Object.values(entries).reduce((n, list) => n + list.length, 0),
+        ms: Date.now() - finderStarted,
+    };
     const environmentNotes = await readEnvironmentNotes(deps.base);
     state.routesFound = Object.keys(reachedBy).length > 0 || Object.keys(entries).length > 0;
     state.firstCandidate = firstCandidateOf(entries, unmapped);
@@ -695,7 +717,7 @@ export async function planTests(deps: { runner: AgentRunner; base: RepoReader; h
     // The HTTP status the provider answered, when the runner recorded it on its error event (detail.status): the caller tells an overload from a refusal.
     const failure = run.status === 'error' ? run.trace.find((e) => e.kind === 'error') : undefined;
     const providerStatus = typeof failure?.detail?.status === 'number' ? failure.detail.status : undefined;
-    const base = { usage: usageFrom(run.usage), steps: run.steps.length, runStatus: run.status, ...(providerStatus !== undefined ? { providerStatus } : {}) };
+    const base = { usage: usageFrom(run.usage), steps: run.steps.length, runStatus: run.status, finder, ...(providerStatus !== undefined ? { providerStatus } : {}) };
     const candidates = state.candidates && Object.keys(state.candidates).length ? { candidates: state.candidates } : {};
     if (state.accepted) return { status: 'planned', plan: shown(state.accepted), ...candidates, rejected: [], ...base };
     // Commands asked for after a refused submission: the next round plans again with their output.

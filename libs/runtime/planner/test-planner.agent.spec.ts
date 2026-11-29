@@ -571,6 +571,18 @@ describe('routes the import graph found for unmapped files (docs §9.8)', () => 
         expect(prompts[0]).toContain('GET /orders/:id');
     });
 
+    it('says what the import graph and the entry finder gave the round, so an empty prompt is never silent', async () => {
+        scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['src/orders/orders.service.ts: none'] } }]);
+        const req = nestRequest();
+        const found = await planTests({ runner: new AiSdkAgentRunner(undefined), base: readerOf(NEST), head: readerOf(NEST) }, { runId: req.runId, repositoryName: 'shop', baseSha: 'f'.repeat(40), request: req });
+        expect(found.finder).toMatchObject({ unmapped: 1, filesWithRoutes: 1 });
+        expect(found.finder.candidates).toBeGreaterThan(0);
+
+        scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['pkg/api/health.go: none'] } }]);
+        const none = await run();
+        expect(none.finder).toMatchObject({ filesWithRoutes: 0, candidates: 0 });
+    });
+
     it('tells the model nothing more for a diff with no JavaScript or TypeScript file', async () => {
         const prompts = scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['pkg/api/health.go: none'] } }]);
         await run();
