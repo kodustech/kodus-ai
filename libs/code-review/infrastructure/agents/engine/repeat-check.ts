@@ -601,6 +601,44 @@ function withoutOtherLocations(text?: string): string | undefined {
     return [text.slice(0, at), ...rest].join('\n').trim();
 }
 
+/** The rule link the stage appends to a Kody Rule comment after this check
+ *  (`agent-review.stage.ts`, "Kody rule violation: ..."): it is not part of
+ *  what the finding said, and on a short finding it outweighs it. */
+const RULE_LINK = /\n\nKody rule violation: \[[^\n]*$/;
+
+/** A posted comment's text as the finding was written, before the stage
+ *  added the other locations and the rule link. */
+const postedPoint = (text?: string) =>
+    withoutOtherLocations(text?.replace(RULE_LINK, ''));
+
+/** The claims a line-less rule comment stood for, each with its file (none
+ *  for a PR-scope rule). A comment saved before #2751 kept neither apart, so
+ *  they are read back from its text: `file` — claim, then the files under
+ *  "Also found in", which made the same claim as far as the text shows. */
+function lineLessClaims(
+    earlier: PrDecisionRecord,
+): Array<{ file?: string; claim: string }> {
+    if (earlier.claims?.length) return [...earlier.claims];
+    if (earlier.claim)
+        return [{ file: earlier.relevantFile, claim: earlier.claim }];
+    const text = earlier.suggestionContent?.replace(RULE_LINK, '') ?? '';
+    const at = text.indexOf(OTHER_LOCATIONS_HEADING);
+    const others =
+        at < 0
+            ? []
+            : [
+                  ...text
+                      .slice(at + OTHER_LOCATIONS_HEADING.length)
+                      .matchAll(/^- `([^`\n]+)`/gm),
+              ].map(([, path]) => path);
+    const body = (at < 0 ? text : text.slice(0, at)).trim();
+    const cited = /^`([^`\n]+)` — ([\s\S]+)$/.exec(body);
+    const claim = (cited ? cited[2] : body).trim();
+    if (!claim) return [];
+    const file = cited?.[1] ?? earlier.relevantFile;
+    return [file, ...others].map((path) => ({ file: path, claim }));
+}
+
 function linesOverlap(
     finding: RepeatCheckFinding,
     earlier: PrDecisionRecord,
@@ -621,53 +659,35 @@ function plausibleRepeat(
 ): boolean {
     if (isRule(finding) !== isRule(earlier)) return false;
     const file = normalizePath(finding.relevantFile);
-    // One PR-level comment can stand for a rule's line-less findings on
-    // several files (#2420); it names one file, the record keeps them all.
     if (
-        file &&
-        !finding.relevantLinesStart &&
         isRule(finding) &&
-        sharesRule(finding, earlier) &&
-        earlier.claims?.some(
-            (c) =>
-                normalizePath(c.file) === file &&
-                c.claim.trim() === finding.suggestionContent?.trim(),
-        )
+        !finding.relevantLinesStart &&
+        (!earlier.relevantFile || !earlier.relevantLinesStart)
     ) {
-        return true;
-    }
-    if (file !== normalizePath(earlier.relevantFile)) return false;
-    if (!file) {
-        // PR-level history has no source anchor. A paraphrase needs a model
-        // verdict: changing a single target can turn it into a new finding.
+        // A line-less rule finding is posted PR-level, with or without a
+        // file, and so was this record (#2420). File and rule do not pin the
+        // occurrence (a prefix and a suffix violation share both), so only
+        // the same claim is held without a verdict. The posted text is
+        // rewritten, cited and linked after this check, so the record keeps
+        // each claim as this check saw it. The same claim of the same rule on
+        // another file is held too: the reader already has that text, and a
+        // file-scoped title rule flags every file the push adds. The cost: a
+        // file rule whose claim does not name its file ("no license header")
+        // is held on a new file when the model fails.
         const claim = finding.suggestionContent?.trim();
         return (
-            isRule(finding) &&
             sharesRule(finding, earlier) &&
             !!claim &&
-            claim === earlier.suggestionContent?.trim()
+            lineLessClaims(earlier).some((c) => c.claim.trim() === claim)
         );
     }
-    const start = finding.relevantLinesStart;
-    const oldStart = earlier.relevantLinesStart;
-    if (!start && !oldStart) {
-        // A rule finding that names the file and no line is posted PR-level
-        // and stored that way, without lines (#2420). File and rule do not
-        // pin the occurrence (a prefix and a suffix violation share both), so
-        // as for PR-level history only the same claim is held without a verdict.
-        // The posted text is rewritten by the formatter, cited and linked, so
-        // the record keeps the claim as this check saw it.
-        const claim = finding.suggestionContent?.trim();
-        return (
-            isRule(finding) &&
-            sharesRule(finding, earlier) &&
-            !!claim &&
-            claim === earlier.claim?.trim()
-        );
-    }
+    if (!file || file !== normalizePath(earlier.relevantFile)) return false;
     return (
         linesOverlap(finding, earlier) &&
-        contentSimilarity(finding, earlier) >= 0.4
+        contentSimilarity(finding, {
+            ...earlier,
+            suggestionContent: postedPoint(earlier.suggestionContent),
+        }) >= 0.4
     );
 }
 
