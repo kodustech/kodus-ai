@@ -27,6 +27,9 @@ const (
 	maxUpFailureBytes = 48 << 10
 	// upFailureTimeout bounds reading the services after the up ended.
 	upFailureTimeout = 30 * time.Second
+	// upStartSkew is how far before the up a container may have started and
+	// still count as this up's.
+	upStartSkew = 2 * time.Second
 )
 
 // upWatchEvery is how often a compose up that is waiting looks at its
@@ -73,6 +76,9 @@ func (b *projectBoot) composeUp() error {
 	upCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
+	// A container this up did not start (one an earlier try left exited, before compose recreates it) is
+	// never this up's failure; the margin covers the daemon's clock against ours.
+	since := time.Now().Add(-upStartSkew)
 	go func() { done <- d.d.ComposeUp(upCtx, b.project) }()
 	tick := time.NewTicker(upWatchEvery)
 	defer tick.Stop()
@@ -84,7 +90,7 @@ wait:
 		case err = <-done:
 			break wait
 		case <-tick.C:
-			if s := d.failedService(upCtx, b.name); s != nil {
+			if s := d.failedService(upCtx, b.name, since); s != nil {
 				sentinel = driver.ErrServiceExited
 				if s.State.OOMKilled {
 					sentinel = driver.ErrServiceOOM
@@ -122,17 +128,23 @@ func projectContainers(ctx context.Context, d *Driver, project string) []dockerc
 	return cs
 }
 
-// failedService is a container of the project that has exited with a
-// failure or been OOM killed, nil when none has. A restarting container, a
-// finished one (exit 0) and a healthy one are not.
-func (d *Driver) failedService(ctx context.Context, project string) *dockercli.Container {
+// failedService is a container of the project that this up started and that
+// has stopped with a failure or for memory, nil when none has. A restarting
+// container, a finished one (exit 0), a running one (an OOM flag Docker kept
+// from before a restart included) and one last started before `since` (an
+// earlier try's, which compose is about to recreate) are not.
+func (d *Driver) failedService(ctx context.Context, project string, since time.Time) *dockercli.Container {
 	cs := projectContainers(ctx, d, project)
 	for i := range cs {
 		s := cs[i].State
 		if s.Restarting || s.Status == "restarting" {
 			continue
 		}
-		if s.OOMKilled || ((s.Status == "exited" || s.Status == "dead") && s.ExitCode != 0) {
+		if started := cs[i].StartedAt; !started.IsZero() && started.Before(since) {
+			continue
+		}
+		stopped := s.Status == "exited" || s.Status == "dead"
+		if stopped && (s.OOMKilled || s.ExitCode != 0) {
 			return &cs[i]
 		}
 	}

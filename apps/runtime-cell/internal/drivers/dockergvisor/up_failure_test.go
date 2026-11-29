@@ -204,3 +204,21 @@ func TestComposeUpKeepsWaitingForRestartingAndFinishedServices(t *testing.T) {
 		t.Fatalf("err=%v took=%s", err, took)
 	}
 }
+
+// Neither a container an earlier try left exited (compose recreates it) nor a running one that still carries
+// the OOM flag of a run before its restart stops the wait: only a container this up started that stopped.
+func TestComposeUpIgnoresAnEarlierTrysContainerAndARunningOneWithAnOldOOMFlag(t *testing.T) {
+	old := svc("seed", "exited", func(s *dockercli.ContainerState) { s.ExitCode = 1 })
+	old.StartedAt = time.Now().Add(-10 * time.Minute)
+	f := &failingUpDocker{planted: []dockercli.Container{
+		old,
+		svc("app", "running", func(s *dockercli.ContainerState) { s.OOMKilled = true }),
+	}}
+	err, took := bootFailing(t, f, 300*time.Millisecond)
+	if errors.Is(err, driver.ErrServiceExited) || errors.Is(err, driver.ErrServiceOOM) {
+		t.Fatalf("stopped the wait: %v", err)
+	}
+	if err == nil || took < 250*time.Millisecond {
+		t.Fatalf("err=%v took=%s", err, took)
+	}
+}

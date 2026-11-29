@@ -188,3 +188,24 @@ func TestEnvNamesCoverTheMinimalEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// A failed up reads each service's state as Docker writes it: status, exit code, the OOM flag, restarts
+// and the health check's status and outputs (dockergvisor/up_failure.go).
+func TestInspectReadsAServicesStateAndHealth(t *testing.T) {
+	out := `[{"Id":"a","Name":"/p-app-1","RestartCount":2,"State":{"Status":"exited","ExitCode":137,"OOMKilled":true,"Restarting":false,` +
+		`"StartedAt":"2026-11-29T16:20:13Z","Health":{"Status":"unhealthy","Log":[{"Output":"curl: (7) refused"},{"Output":"curl: (28) timeout"}]}}},` +
+		`{"Id":"b","Name":"/p-db-1","State":{"Status":"running","Restarting":true}}]`
+	c := CLI{Run: func(context.Context, []byte, string, ...string) ([]byte, error) { return []byte(out), nil }}
+	cs, err := c.Inspect(context.Background(), "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := cs[0].State, cs[1].State
+	if a.Status != "exited" || a.ExitCode != 137 || !a.OOMKilled || a.RestartCount != 2 || a.Health != "unhealthy" ||
+		len(a.HealthLog) != 2 || a.HealthLog[1] != "curl: (28) timeout" {
+		t.Fatalf("state %+v", a)
+	}
+	if b.Status != "running" || !b.Restarting || b.Health != "" || b.HealthLog != nil {
+		t.Fatalf("state %+v", b)
+	}
+}
