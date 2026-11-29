@@ -48,7 +48,7 @@ The body of a Run: the DBOS workflow code that boots base and PR, plans probes, 
 
 ## Module map
 
-Files (25, tests apart): `build-steps.ts`, `comment.ts`, `early-plan.ts`, `external-verification.ts`, `given.ts`, `kept-checks.ts`, `lease-keeper.ts`, `pg-kept-check-results.ts`, `pg-stability-history.ts`, `plan-report.ts`, `plan-reuse.ts`, `ports.ts`, `probe-fields.ts`, `probe-proof.ts`, `recipe-change.ts`, `replay.ts`, `report.ts`, `run-estimates.ts`, `run-evidence.ts`, `run-identity.ts`, `run-log.ts`, `run-orchestrator.ts`, `security-violation.ts`, `step-id.ts`, `testing.ts`
+Files (27, tests apart): `build-steps.ts`, `comment.ts`, `early-plan.ts`, `external-verification.ts`, `given.ts`, `kept-checks.ts`, `lease-keeper.ts`, `pg-kept-check-results.ts`, `pg-stability-history.ts`, `plan-report.ts`, `plan-reuse.ts`, `ports.ts`, `probe-fields.ts`, `probe-proof.ts`, `recipe-change.ts`, `replay-probes.ts`, `replay.ts`, `report.ts`, `run-estimates.ts`, `run-evidence.ts`, `run-helpers.ts`, `run-identity.ts`, `run-log.ts`, `run-orchestrator.ts`, `security-violation.ts`, `step-id.ts`, `testing.ts`
 
 Imports these Runtime modules:
 
