@@ -86,6 +86,20 @@ jobs:
             - name: go vet
               run: go vet ./...
 
+            # The cell's claim ceilings and protocol constants are generated from
+            # the TypeScript (HARD_EXPIRY_MINUTES and the rest): a stale or
+            # hand-edited constants_gen.go or schema fails here, in the job that
+            # tests the cell with them. Fix with the command in the error.
+            - name: Generated protocol files are current (dump-json-schema.ts --check)
+              working-directory: .
+              env:
+                  HUSKY: '0'
+              run: |
+                  corepack enable
+                  corepack prepare pnpm@11.9.0 --activate
+                  pnpm install --frozen-lockfile --ignore-scripts
+                  node -r ts-node/register/transpile-only -r tsconfig-paths/register libs/runtime/protocol/scripts/dump-json-schema.ts --check
+
             - name: go test -race
               run: go test -race -count=1 ./...
 

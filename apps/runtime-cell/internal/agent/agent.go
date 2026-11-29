@@ -57,6 +57,8 @@ type Agent struct {
 	outbox    *outbox.Outbox
 	m         agentMetrics
 	wg        sync.WaitGroup
+	// ceilingFallbackLogged holds the consumers whose ceiling fell back to the generated default, logged once each.
+	ceilingFallbackLogged sync.Map
 
 	// mu guards the hub session only: conn, version, accepts and runCtx.
 	// Every other part keeps its own state behind its own lock.

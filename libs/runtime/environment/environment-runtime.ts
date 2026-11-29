@@ -4,7 +4,7 @@ import type { BlockerKind, CellOwner, ClaimConsumer, ClaimSide, Expose as Shared
 import type { EvidenceRef, Probe, ProbeResult } from '@libs/runtime/probe';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
-import type { BootPhases, BuildSteps, ClaimCanary, ExitedService, ClaimRunIdentity, EvidenceRequest, ExercisedRequest, ExercisedResult, FailureBundle } from '@libs/runtime/protocol';
+import type { BootPhases, BuildSteps, CellFeature, ClaimCanary, ExitedService, ClaimRunIdentity, EvidenceRequest, ExercisedRequest, ExercisedResult, FailureBundle } from '@libs/runtime/protocol';
 
 // The one door every consumer uses to get "this app up at this SHA"
 // (docs §5, ADR-002). The control plane never talks to a cloud or a machine:
@@ -462,6 +462,25 @@ export const LEASE_TTL_MINUTES: Record<Consumer, number> = { runtime: 45, setup:
  * min wait ended every attempt. It stays inside a boat host's 120 min life.
  */
 export const HARD_EXPIRY_MINUTES: Record<Consumer, number> = { runtime: 60, setup: 75, mcp: 240, custom_agent: 45, sandbox: 45, preview: 120, suite: 105 };
+/**
+ * The ceiling a cell that does not know a raised ceiling still enforces, and the one the Go cell falls back to for a
+ * consumer its table does not name (generated into constants_gen.go, never written there by hand).
+ */
+export const CLAIM_CEILING_FALLBACK_MINUTES = 45;
+/**
+ * A consumer whose HARD_EXPIRY_MINUTES was raised past what a released cell enforces: the hub gives it the long ceiling
+ * only on a cell that names `feature` in its hello, and `olderCellMinutes` to any other (a cell before it nacks
+ * ceiling_exceeded). Raising any ceiling needs an entry here and a new hello feature (docs/runtime/knobs.md).
+ */
+export const CLAIM_CEILING_FEATURE_GATES: Partial<Record<Consumer, { feature: CellFeature; olderCellMinutes: number }>> = {
+    setup: { feature: 'longSetup', olderCellMinutes: CLAIM_CEILING_FALLBACK_MINUTES },
+};
+/**
+ * What the last RELEASED cell enforces per consumer: a checked-in snapshot, edited on purpose when a cell release
+ * carries a raised ceiling (setup is 45 because the released cell predates longSetup). The snapshot test fails a
+ * HARD_EXPIRY_MINUTES raised past it without a gate.
+ */
+export const RELEASED_CELL_CEILINGS: Record<Consumer, number> = { runtime: 60, setup: 45, mcp: 240, custom_agent: 45, sandbox: 45, preview: 120, suite: 105 };
 /**
  * How long the hub waits from claim.acquire to claim.ready, by consumer. A
  * Run boots on a baked image; a setup builds from zero, so it waits until a

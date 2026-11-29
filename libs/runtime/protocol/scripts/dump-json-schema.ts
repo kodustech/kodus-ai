@@ -6,7 +6,7 @@
 // With --check it writes nothing and exits 1 when a checked-in file is stale.
 // Usage, from the repository root:
 //   node -r ts-node/register/transpile-only -r tsconfig-paths/register \
-//     libs/runtime/protocol/scripts/dump-json-schema.ts [--check]
+//     libs/runtime/protocol/scripts/dump-json-schema.ts [--check] [--root <dir>]
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
@@ -57,7 +57,9 @@ export function staleGeneratedFiles(root: string): string[] {
 }
 
 if (require.main === module) {
-    const root = resolve(__dirname, '../../../..');
+    // --root <dir> reads or writes another tree (the tests check a hand-edited copy); the default is this repository.
+    const rootArg = process.argv.indexOf('--root');
+    const root = rootArg >= 0 ? resolve(process.argv[rootArg + 1]) : resolve(__dirname, '../../../..');
     if (process.argv.includes('--check')) {
         const stale = staleGeneratedFiles(root);
         for (const path of stale) console.error(`stale: ${path} (run libs/runtime/protocol/scripts/dump-json-schema.ts)`);

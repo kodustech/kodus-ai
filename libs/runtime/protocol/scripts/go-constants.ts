@@ -52,6 +52,7 @@ import {
     SANDBOX_PATH_MAX,
 } from '../sandbox';
 import { RUN_IDENTITY_ENV } from '../messages';
+import { CLAIM_CEILING_FALLBACK_MINUTES, CLAIM_CEILING_FEATURE_GATES, HARD_EXPIRY_MINUTES } from '@libs/runtime/environment/environment-runtime';
 import { CLAIM_SCOPED_TYPES, HELLO_VERSION_REFUSALS, REPLY_TYPES } from '../envelope';
 import { RESERVED_JSON_KEYS } from '../strict-json';
 
@@ -66,6 +67,11 @@ export function featureGoName(feature: string): string {
     const initialisms = new Set(['db', 'sql', 'id', 'url', 'json', 'http', 'cpu', 'mb']);
     const words = feature.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+/g) ?? [];
     return 'Feature' + words.map((w) => (initialisms.has(w.toLowerCase()) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1))).join('');
+}
+
+/** The Go name of a consumer: Consumer + its snake_case words capitalised (custom_agent: ConsumerCustomAgent). */
+export function consumerGoName(consumer: string): string {
+    return 'Consumer' + consumer.split('_').map((w) => w[0].toUpperCase() + w.slice(1)).join('');
 }
 
 /**
@@ -155,6 +161,24 @@ export function goConstants(): GoConstant[] {
     ];
 }
 
+/** The entries of a Go map literal, values aligned as gofmt does. */
+function goMapEntries(entries: Array<[string, string]>): string {
+    const width = Math.max(...entries.map(([k]) => k.length + 1));
+    return entries.map(([k, v]) => `\t${(k + ':').padEnd(width)} ${v},\n`).join('');
+}
+
+/** The claim ceilings: the per-consumer table, its fallback and the gates, rendered after the constants. */
+function claimCeilingDeclarations(): string[] {
+    const from = 'libs/runtime/environment/environment-runtime.ts';
+    const consumers = Object.keys(HARD_EXPIRY_MINUTES) as Array<keyof typeof HARD_EXPIRY_MINUTES>;
+    const gates = Object.entries(CLAIM_CEILING_FEATURE_GATES);
+    return [
+        `// ClaimHardCeilingMinutes is HARD_EXPIRY_MINUTES (${from}): the most a claim of each consumer may live, in minutes.\nvar ClaimHardCeilingMinutes = map[Consumer]int{\n${goMapEntries(consumers.map((c) => [consumerGoName(c), String(HARD_EXPIRY_MINUTES[c])]))}}\n`,
+        `// ClaimHardCeilingFallbackMinutes is CLAIM_CEILING_FALLBACK_MINUTES (${from}): the ceiling of a consumer the table above does not name, and of a cell before a gated ceiling.\nconst ClaimHardCeilingFallbackMinutes = ${CLAIM_CEILING_FALLBACK_MINUTES}\n`,
+        `// ClaimCeilingFeatureGates is CLAIM_CEILING_FEATURE_GATES (${from}): the hello feature that lets the hub give a consumer its long ceiling.\nvar ClaimCeilingFeatureGates = map[Consumer]string{\n${goMapEntries(gates.map(([c, g]) => [consumerGoName(c), featureGoName(g!.feature)]))}}\n`,
+    ];
+}
+
 /** A Go string literal: raw when it can be, so a pattern reads as written. */
 function goString(s: string): string {
     return !s.includes('`') && !/[\r\n]/.test(s) ? '`' + s + '`' : JSON.stringify(s);
@@ -180,6 +204,7 @@ export function renderGoConstants(): string {
         `// CellFeatures is CELL_FEATURES (${MESSAGES}), in order.\nvar CellFeatures = []string{\n${CELL_FEATURES.map((f) => `\t${names.get(f)},\n`).join('')}}\n`,
         `// HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (${MESSAGES}):\n// the fields a cell sends only to a hub whose hello ack accepts them.\nvar HubAcceptedFeatures = []string{\n${HUB_ACCEPTED_FEATURES.map((f) => `\t${names.get(f)},\n`).join('')}}\n`,
         ...goConstants().map(declaration),
+        ...claimCeilingDeclarations(),
         '// SecretShape is one telemetry redaction rule: the id it is reported as and\n// its pattern.\ntype SecretShape struct {\n\tID      string\n\tPattern string\n}\n',
         `// TelemetrySecretShapes is TELEMETRY_SECRET_SHAPES\n// (libs/runtime/telemetry/telemetry-guard.ts): values secret by shape, which\n// no log line or span carries.\nvar TelemetrySecretShapes = []SecretShape{\n${TELEMETRY_SECRET_SHAPES.map((s) => `\t{ID: ${JSON.stringify(s.id)}, Pattern: ${goString(goPattern(s.pattern))}},\n`).join('')}}\n`,
     ];

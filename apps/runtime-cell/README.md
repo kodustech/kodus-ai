@@ -194,7 +194,7 @@ Not implemented yet:
 3. **`claim.acquire`.** The claim is refused unless:
    - the claim id is a plain path segment;
    - the cell is accepting;
-   - `hardExpiresAt` is within the consumer's ceiling: `runtime` 60 min, `mcp` 4 h, others 45 min;
+   - `hardExpiresAt` is within the consumer's ceiling, the generated `protocol.ClaimHardCeilingMinutes` (HARD_EXPIRY_MINUTES in TypeScript; a consumer the table does not name gets the 45 min fallback, logged once), plus a minute of clock slack;
    - a diagnostic hold is on a setup claim.
 
    The ack comes at once; the preparation runs in the background, under a context that ends at the ceiling or at release.
@@ -305,6 +305,7 @@ ts-node -r tsconfig-paths/register --transpile-only libs/runtime/protocol/script
 cd apps/runtime-cell && go generate ./internal/protocol
 ```
 
+- Claim ceilings are never written in Go: `internal/protocol/constants_gen.go` carries `ClaimHardCeilingMinutes`, `ClaimHardCeilingFallbackMinutes` and `ClaimCeilingFeatureGates` from `HARD_EXPIRY_MINUTES`. CI runs `dump-json-schema.ts --check` in this job; raising a ceiling needs a gate and a hello feature (docs/runtime/knobs.md, "Claim ceilings").
 - `TestGeneratedTypesAreCurrent` fails when `types_gen.go` is stale.
 - The same script writes `internal/protocol/constants_gen.go`: the hello features, bounds, patterns and name lists of the TS protocol. `libs/runtime/protocol/generated-go.spec.ts` fails when it is stale.
 - Rules zod expresses as refinements (read-only SQL, step result consistency, diagnostic hold only on setup claims, required `claimId`/`re`, reserved keys) are mirrored by hand in `internal/protocol/codec.go` and `strictjson.go`.

@@ -15,28 +15,29 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 )
 
-// hardCeiling is the absolute lifetime per consumer (S-08).
-func hardCeiling(c protocol.Consumer) time.Duration {
-	switch c {
-	case protocol.ConsumerRuntime:
-		return 60 * time.Minute
-	case protocol.ConsumerMcp:
-		return 4 * time.Hour
-	case protocol.ConsumerPreview:
-		// One start of a preview (HARD_EXPIRY_MINUTES.preview, docs/runtime/preview-urls.md §5.2).
-		return 120 * time.Minute
-	case protocol.ConsumerSuite:
-		// The PR build (45 min) plus the suite run's total (60 min): HARD_EXPIRY_MINUTES.suite, docs/runtime/e2e-suites.md 12.1.
-		return 105 * time.Minute
-	case protocol.ConsumerSetup:
-		// HARD_EXPIRY_MINUTES.setup: a cold template seed of a heavy repository outlives 45 min (dev, 2026-11-28: 39.5 min
-		// of build before compose and seeds). The cell names longSetup, so the hub sends it this ceiling, and 45 to an
-		// older cell.
-		return 75 * time.Minute
-	case protocol.ConsumerCustomAgent, protocol.ConsumerSandbox:
-		// the default ceiling below
+// ceilingClockSlack is how far past a consumer's ceiling a claim's hardExpiresAt may sit before it is nacked: the hub and
+// the cell read their clocks a moment apart.
+const ceilingClockSlack = time.Minute
+
+// hardCeiling is the absolute lifetime per consumer (S-08): the generated protocol.ClaimHardCeilingMinutes, which is
+// HARD_EXPIRY_MINUTES in TypeScript. known is false for a consumer the table does not name (one newer than this cell),
+// which gets the generated fallback.
+func hardCeiling(c protocol.Consumer) (ceiling time.Duration, known bool) {
+	if m, ok := protocol.ClaimHardCeilingMinutes[c]; ok {
+		return time.Duration(m) * time.Minute, true
 	}
-	return 45 * time.Minute // custom_agent, sandbox, and anything newer
+	return protocol.ClaimHardCeilingFallbackMinutes * time.Minute, false
+}
+
+// ceilingOf is hardCeiling that says so, once per consumer value, when it falls back.
+func (a *Agent) ceilingOf(c protocol.Consumer) time.Duration {
+	ceiling, known := hardCeiling(c)
+	if !known {
+		if _, seen := a.ceilingFallbackLogged.LoadOrStore(c, struct{}{}); !seen {
+			a.log.Warn("claim.ceiling_fallback", "consumer", string(c), "minutes", protocol.ClaimHardCeilingFallbackMinutes)
+		}
+	}
+	return ceiling
 }
 
 func (a *Agent) acquire(tctx context.Context, claimID string, acq protocol.ClaimAcquireBody) error {
@@ -60,7 +61,7 @@ func (a *Agent) acquireWith(tctx context.Context, claimID string, acq protocol.C
 	if !hard.After(now) {
 		return nack("ceiling_passed", "hardExpiresAt is in the past")
 	}
-	if hard.After(now.Add(hardCeiling(acq.Consumer) + time.Minute)) {
+	if hard.After(now.Add(a.ceilingOf(acq.Consumer) + ceilingClockSlack)) {
 		return nack("ceiling_exceeded", "hardExpiresAt past the %s ceiling", acq.Consumer)
 	}
 	if acq.DiagnosticHold != nil && *acq.DiagnosticHold && (acq.Consumer != protocol.ConsumerSetup || acq.Side == protocol.SidePr) {
