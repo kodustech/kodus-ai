@@ -44,14 +44,18 @@ type prUse struct {
 	pushed  func(driver.PRPush)
 	secrets []string
 
-	mu    sync.Mutex
-	built []builtImage // images this machine built (not reused), pushed once the builds end
+	mu      sync.Mutex
+	built   []builtImage // images this machine built (not reused), pushed once the builds end
+	started bool         // the push began (or nothing_built was told): a machine tells PRPushed once
 }
 
 // bindPRStore ties the request's store credential and digests to the machine for its builds.
-// A request with neither, or a machine that is a spare's, uses none.
+// A request with neither, or a machine that is a spare's, uses none. A machine that has one keeps
+// it: a reset brings the same checkout up again, reuses the machine's own images and builds
+// nothing, and a fresh binding would forget what the first up built and tell the hub
+// "nothing_built" while that build's push still runs.
 func (d *Driver) bindPRStore(ref driver.MachineRef, req driver.UpRequest) {
-	if req.ImageStore == nil {
+	if req.ImageStore == nil || d.prUseOf(ref.MachineID) != nil {
 		return
 	}
 	u := &prUse{creds: req.ImageStore, pull: map[string]string{}, pushed: req.PRPushed}
@@ -158,6 +162,11 @@ func (d *Driver) startPRPush(ref driver.MachineRef) {
 		return
 	}
 	pr.mu.Lock()
+	if pr.started {
+		pr.mu.Unlock()
+		return
+	}
+	pr.started = true
 	built := slices.Clone(pr.built)
 	pr.mu.Unlock()
 	if len(built) == 0 {

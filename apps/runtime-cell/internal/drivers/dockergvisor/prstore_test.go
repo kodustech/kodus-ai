@@ -312,3 +312,34 @@ func TestAGrantFormatsWithoutItsToken(t *testing.T) {
 		t.Fatal("creds")
 	}
 }
+
+// A reset brings the PR side up again on the same machine: it binds and builds once more (the build is the
+// machine's own image, nothing new), and must neither forget what the first up built nor tell the hub a second
+// time. A second "nothing_built" raced the first up's push and the hub recorded it as the PR image's failure.
+func TestAResetOfThePRSideTellsThePushOnceAndKeepsWhatItBuilt(t *testing.T) {
+	f := newPRFixture(t)
+	d, docker := cell(t, "cell-pr", nil, nil)
+	creds := f.creds(true, time.Now().Add(time.Hour))
+	dir := project(t)
+	told := make(chan driver.PRPush, 4)
+	ref := cellMachine("cell-pr", bakeOrg, "claim-pr-side")
+	up := func() {
+		d.bindPRStore(ref, driver.UpRequest{Ref: ref, ImageStore: creds, PRPushed: func(p driver.PRPush) { told <- p }})
+		if _, _, err := d.build(context.Background(), ref, []sandbox.Build{{Service: "api", Context: dir, Dockerfile: "Dockerfile"}}, "net", "resolv", bakeSubnet, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		d.startPRPush(ref)
+	}
+	up()
+	up() // the reset
+	d.WaitRemotePushes()
+	if len(docker.builds) != 1 {
+		t.Fatalf("%d builds, want 1: the reset reuses the machine's image", len(docker.builds))
+	}
+	if n := len(told); n != 1 {
+		t.Fatalf("the hub was told %d times, want once", n)
+	}
+	if got := <-told; !got.OK || len(got.Images) != 1 {
+		t.Fatalf("push %+v, want the first up's image", got)
+	}
+}
