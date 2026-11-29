@@ -11,6 +11,7 @@ import * as path from 'path';
 import { buildRepoLookup } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import { LocalSandboxService } from '@libs/sandbox/infrastructure/providers/local-sandbox.service';
 import { runStructuredReviewCall } from '@libs/llm/structured-review-call';
+import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 import {
     judgeKodyRulesSharded,
     shardViolationsWireSchema,
@@ -596,6 +597,91 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         expect(out.suggestions[0].relevantFile).toBe('src/a.ts');
     });
 
+    // QA on #2420 (Failed 5): a file-scoped PR-title rule the shard model
+    // anchors to a line (the issue's own case) was withheld as
+    // unsupported_citation, so the PR got no comment for it.
+    it.each([
+        ['PR title', 0, { relevantFile: 'qa2420/CheckinReport.cs' }, 1],
+        // A lined claim the judge places in code it never read stays out.
+        ['qa2420/CheckinReport.cs', 1, undefined, 0],
+    ])(
+        'a lined title finding the judge places in the %s posts on its file without a line',
+        async (path, line, expected, count) => {
+            const runner = jest
+                .spyOn(AiSdkAgentRunner.prototype, 'run')
+                .mockResolvedValue({
+                    status: 'completed',
+                    steps: [],
+                    artifacts: [],
+                } as never);
+            try {
+                const { provider } = makeProvider([
+                    {
+                        violations: [
+                            {
+                                ruleId: 1,
+                                relevantLinesStart: 1,
+                                relevantLinesEnd: 1,
+                                existingCode: 'using System;',
+                                suggestionContent:
+                                    'The PR title "update" does not start with the required [qa2420-file] prefix.',
+                            },
+                        ],
+                    },
+                    {
+                        rationale: 'The title is "update".',
+                        regressionCoverageClaim: false,
+                        existingRegressionPath: '',
+                        existingRegressionLine: 0,
+                        verdict: 'violated',
+                        path,
+                        line,
+                    },
+                ]);
+                const out = await provider.execute(
+                    input({
+                        prTitle: 'update',
+                        changedFiles: [
+                            {
+                                filename: 'qa2420/CheckinReport.cs',
+                                patch: '1 +using System;',
+                                patchWithLinesStr: '1 +using System;',
+                            },
+                        ],
+                        remoteCommands: { read: async () => '' },
+                        repoLookup: {
+                            available: true,
+                            unavailableReason: '',
+                            grep: async () => '',
+                            read: async () => '',
+                            exists: async () => true,
+                            probe: async () => {},
+                        },
+                        kodyRules: [
+                            {
+                                uuid: 'qa2420-E',
+                                title: 'QA2420 PR title (file scope)',
+                                rule: 'The PR title must start with [qa2420-file].',
+                                scope: KodyRulesScope.FILE,
+                                status: 'active',
+                                severity: 'high',
+                                path: 'qa2420/**',
+                            },
+                        ],
+                    }) as any,
+                );
+                expect(out.suggestions).toHaveLength(count);
+                if (expected) {
+                    expect(out.suggestions[0]).toMatchObject(expected);
+                    expect(out.suggestions[0].relevantLinesStart).toBeFalsy();
+                    expect(out.suggestions[0].existingCode).toBeFalsy();
+                }
+            } finally {
+                runner.mockRestore();
+            }
+        },
+    );
+
     // Issue #1313 Fase 1b: this execute() override bypasses super.execute
     // (see class docstring), so the base provider's loopParams-forwarding
     // pattern for previousDecisions never applies here — this is the ONLY
@@ -1112,7 +1198,8 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
                 url: 'https://provider.example/v1/chat',
                 requestBodyValues: {},
                 statusCode: 401,
-                responseBody: '{"error":{"message":"Incorrect API key provided"}}',
+                responseBody:
+                    '{"error":{"message":"Incorrect API key provided"}}',
                 isRetryable: false,
             }),
         );

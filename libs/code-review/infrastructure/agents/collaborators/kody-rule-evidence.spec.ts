@@ -216,6 +216,9 @@ describe('Kody Rule evidence deadline', () => {
                 steps: [],
                 artifacts: [],
             } as never);
+        jest.spyOn(LLM, 'run').mockResolvedValue({
+            verdict: 'satisfied',
+        } as never);
         await kodyRuleEvidenceVerifier(
             {
                 changedFiles: [],
@@ -240,12 +243,14 @@ describe('Kody Rule evidence deadline', () => {
     // QA X2 on #2420: a PR-title rule scoped to files is judged per file,
     // where a "PR title" citation was never accepted, so the issue's own case
     // was withheld as unsupported_citation and never reached the PR.
+    // QA Failed 5 on #2420: the shard model gave the title claim a line, and a
+    // lined candidate could not rest on the title, so it was never posted.
+    // The metadata verdict now says the line is not what it is about.
     it.each([
         ['cites no line', undefined, 'verified'],
-        // No line of code was read, so nothing supports a lined claim.
-        ['cites a line', 12, 'no_excerpts'],
+        ['cites a line', 12, 'verified_pr_metadata'],
     ])(
-        'accepts the PR title as evidence on a file shard only for a candidate that %s',
+        'accepts the PR title as evidence on a file shard for a candidate that %s',
         async (_name, relevantLinesStart, expected) => {
             jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockResolvedValue({
                 status: 'completed',
@@ -273,6 +278,51 @@ describe('Kody Rule evidence deadline', () => {
                     Date.now() + 60_000,
                 ),
             ).resolves.toBe(expected);
+        },
+    );
+
+    it.each([
+        [
+            'cites code it never read',
+            { path: 'src/CheckinReport.cs', line: 12 },
+            {},
+        ],
+        [
+            'needs repository evidence',
+            { path: 'PR title', line: 0 },
+            { needsRepositoryEvidence: true },
+        ],
+    ])(
+        'still withholds a lined file-shard candidate whose verdict %s',
+        async (_name, citation, over) => {
+            jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockResolvedValue({
+                status: 'completed',
+                steps: [],
+                artifacts: [],
+            } as never);
+            jest.spyOn(LLM, 'run').mockResolvedValue({
+                ...violation,
+                ...citation,
+            } as never);
+
+            await expect(
+                kodyRuleEvidenceVerifier(
+                    {
+                        changedFiles: [],
+                        prTitle: 'update',
+                    } as unknown as ReviewAgentInput,
+                    undefined,
+                    true,
+                )(
+                    { ...candidate, relevantLinesStart: 12, ...over },
+                    { ...shard, filename: 'src/CheckinReport.cs' },
+                    Date.now() + 60_000,
+                ),
+            ).resolves.toBe(
+                'needsRepositoryEvidence' in over
+                    ? 'no_excerpts'
+                    : 'unsupported_citation',
+            );
         },
     );
 
