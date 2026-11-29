@@ -653,12 +653,6 @@ function counted(tool: AgentTool, state: PlannerState): AgentTool {
 const usageFrom = (u: TokenUsage) => ({ inputTokens: Math.max(0, Math.floor(u.inputTokens ?? 0)), outputTokens: Math.max(0, Math.floor(u.outputTokens ?? 0)) });
 
 /**
- * One round of Kody's test planner (ADR-069): an agent on the product's
- * harness, with the org's BYOK (LLM_TASK.runtime), that reads the base commit
- * and submits probes. It never runs a probe and never decides a verdict: the
- * worker replays the probes on both sides and the gate decides.
- */
-/**
  * What the import graph and the entry finder gave this round, for the round's log line: the unmapped files the
  * request named, the files with a route, the candidates per file and the time spent. An empty prompt then reads as
  * "nothing unmapped", "no route found" or "routes but no candidate", never as silence.
@@ -670,6 +664,12 @@ export interface FinderOutcome {
     ms: number;
 }
 
+/**
+ * One round of Kody's test planner (ADR-069): an agent on the product's
+ * harness, with the org's BYOK (LLM_TASK.runtime), that reads the base commit
+ * and submits probes. It never runs a probe and never decides a verdict: the
+ * worker replays the probes on both sides and the gate decides.
+ */
 export async function planTests(
     deps: { runner: AgentRunner; base: RepoReader; head: RepoReader },
     input: TestPlannerInput,

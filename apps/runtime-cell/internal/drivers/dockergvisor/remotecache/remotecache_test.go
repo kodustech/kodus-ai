@@ -486,3 +486,69 @@ func TestABlobLargerThanAChunkGoesUpInPiecesUnderAProxysLimit(t *testing.T) {
 		t.Fatalf("a blob sent whole past the proxy's limit: %v, want a 413", err)
 	}
 }
+
+// chunkedPush pushes a cache with the given layers through a registry behind a proxy limit of 2,000 bytes,
+// in chunks of `chunk` bytes, and returns the registry and the push's error.
+func chunkedPush(t *testing.T, chunk int64, edit func(src string), layers ...string) (*fakeRegistry, error) {
+	t.Helper()
+	reg := newFakeRegistry()
+	reg.maxBody = 2_000
+	srv := httptest.NewServer(reg)
+	t.Cleanup(srv.Close)
+	st, err := New(Config{URL: srv.URL + "/kodus-build-cache", ChunkBytes: chunk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "gen")
+	writeCache(t, src, layers...)
+	if edit != nil {
+		edit(src)
+	}
+	_, err = st.Push(context.Background(), keyA, src)
+	return reg, err
+}
+
+// A blob exactly one chunk long is one PUT; one exactly two chunks long is two PATCHes and no empty third.
+func TestAChunkedUploadSplitsOnlyPastTheChunkAndNeverSendsAnEmptyPiece(t *testing.T) {
+	reg, err := chunkedPush(t, 1_500, nil, strings.Repeat("a", 1_500))
+	if err != nil || reg.patches != 0 {
+		t.Fatalf("a blob of exactly one chunk: %d PATCHes, err %v; want one PUT", reg.patches, err)
+	}
+	reg, err = chunkedPush(t, 1_500, nil, strings.Repeat("b", 3_000))
+	if err != nil || reg.patches != 2 {
+		t.Fatalf("a blob of exactly two chunks: %d PATCHes, err %v; want 2", reg.patches, err)
+	}
+	if want := sum([]byte(strings.Repeat("b", 3_000))); len(reg.blobs) == 0 || func() bool {
+		for k := range reg.blobs {
+			if strings.HasSuffix(k, "@"+want) {
+				return false
+			}
+		}
+		return true
+	}() {
+		t.Fatal("the two-chunk blob is not stored under its digest")
+	}
+}
+
+// A layer whose bytes are not its digest fails the chunked upload at its last piece: the registry closes no
+// upload for it and no manifest names it.
+func TestAChunkedBlobThatIsNotItsDigestNeverReachesTheRegistry(t *testing.T) {
+	layer := strings.Repeat("honest ", 600) // 4,200 bytes: three pieces of 1,500
+	reg, err := chunkedPush(t, 1_500, func(src string) {
+		p := filepath.Join(src, "blobs", "sha256", strings.TrimPrefix(sum([]byte(layer)), "sha256:"))
+		if err := os.WriteFile(p, []byte(strings.Repeat("forged ", 600)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}, layer)
+	if err == nil {
+		t.Fatal("a forged layer was pushed")
+	}
+	for k := range reg.blobs {
+		if strings.HasSuffix(k, "@"+sum([]byte(layer))) {
+			t.Fatal("the forged layer is stored under the honest digest")
+		}
+	}
+	if len(reg.manifests) != 0 {
+		t.Fatalf("%d manifests name a cache with a forged layer", len(reg.manifests))
+	}
+}
