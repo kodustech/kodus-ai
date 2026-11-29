@@ -391,6 +391,16 @@ describe('fixed Runtime model-turn gateway', () => {
         expect(e.getStatus()).toBe(429);
         expect(h.provider.complete).not.toHaveBeenCalled();
     });
+    it('a budget refusal before the provider carries a message and its scope, spent and limit, so the exceptions filter keeps its code', async () => {
+        const h = await setup();
+        h.input.body.call.prompt[0].content[0].text = 'x'.repeat(70_000);
+        const e = await h.uc.execute(h.input).catch((err: unknown) => err);
+        expect(e.getResponse()).toMatchObject({
+            code: 'llm_budget_exceeded',
+            message: expect.stringContaining('LLM budget'),
+            details: { scope: expect.any(String), spent: expect.any(Number), limit: expect.any(Number) },
+        });
+    });
     it('denies a later raw attempt before it starts when an unknown earlier attempt consumed the scope budget', async () => {
         const h = await setup(1800);
         const rawCalls: string[] = [];
@@ -409,6 +419,7 @@ describe('fixed Runtime model-turn gateway', () => {
         });
         await expect(h.uc.execute(h.input)).rejects.toMatchObject({
             status: 429,
+            response: { message: expect.stringContaining('LLM budget'), details: { scope: expect.any(String), limit: expect.any(Number) } },
         });
         expect(rawCalls).toEqual(['first']);
         expect(await h.usage.totalForRun(h.r.runId)).toBeGreaterThan(1000);
@@ -446,7 +457,11 @@ it('retains a raw repair budget refusal even when an SDK repair helper catches i
     });
     await expect(h.uc.execute(h.input)).rejects.toMatchObject({
         status: 429,
-        response: expect.objectContaining({ code: 'llm_budget_exceeded' }),
+        response: expect.objectContaining({
+            code: 'llm_budget_exceeded',
+            message: expect.stringContaining('LLM budget'),
+            details: { scope: expect.any(String), spent: expect.any(Number), limit: expect.any(Number) },
+        }),
     });
     expect(repairDispatched).toBe(false);
     expect(await h.usage.totalForRun(h.r.runId)).toBe(35);

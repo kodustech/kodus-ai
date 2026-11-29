@@ -42,6 +42,12 @@ describe('HttpRecipeAuthorClient', () => {
         const client = (status: number, body: unknown) => new HttpRecipeAuthorClient('http://api.test', { secrets, fetch: fakeFetch(status, body).fn });
         expect(await client(429, { code: 'llm_budget_exceeded', scope: 'run' }).author(req)).toEqual({ status: 'unavailable', code: 'llm_budget_exceeded', message: "the setup's LLM budget is spent" });
         expect(await client(429, { code: 'llm_budget_exceeded', scope: 'org_day' }).author(req)).toMatchObject({ message: "the organization's LLM budget for today is spent" });
+        // As the exceptions filter shapes it: the scope and what was spent under details.
+        expect(await client(429, { message: 'x', code: 'llm_budget_exceeded', details: { scope: 'org_day', spent: 9, limit: 8 } }).author(req)).toEqual({
+            status: 'unavailable',
+            code: 'llm_budget_exceeded',
+            message: "the organization's LLM budget for today is spent (scope org_day: 9 of 8 tokens)",
+        });
         // The product ran Kody and the model failed: unavailable, saying so (not a no_recipe verdict).
         expect(await client(502, { code: 'llm_unavailable', message: "Kody's model call failed" }).author(req)).toEqual({ status: 'unavailable', code: 'llm_unavailable', message: 'the model call failed' });
         for (const [status, body] of [

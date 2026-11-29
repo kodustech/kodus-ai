@@ -44,6 +44,14 @@ describe('HttpLlmGateway', () => {
         await expect(new HttpLlmGateway('http://api.test', { secrets, fetch: f.fn }).complete(req)).rejects.toBeInstanceOf(LlmBudgetExceededError);
     });
 
+    it('reads the scope, spent and limit of a budget refusal as the exceptions filter shapes it, so the Run ends with the budget as its reason', async () => {
+        const f = fakeFetch(429, { statusCode: 429, message: 'LLM budget spent', code: 'llm_budget_exceeded', details: { scope: 'org_day', spent: 9, limit: 8 } });
+        const err = await new HttpLlmGateway('http://api.test', { secrets, fetch: f.fn }).complete(req).catch((e) => e);
+        expect(err).toBeInstanceOf(LlmBudgetExceededError);
+        expect(err).toMatchObject({ scope: 'org_day', spent: 9, limit: 8 });
+        expect(err.reason).toBe('the LLM budget of this organization for the day is spent (scope org_day: 9 of 8 tokens); it resets at 00:00 UTC');
+    });
+
     it.each([400, 401, 403, 429, 502, 503])('maps %s to LlmUnavailableError without the token', async (status) => {
         const f = fakeFetch(status, { message: 'nope' });
         const err = await new HttpLlmGateway('http://api.test', { secrets, fetch: f.fn }).complete(req).catch((e) => e);

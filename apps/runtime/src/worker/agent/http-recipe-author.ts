@@ -26,8 +26,14 @@ export const RECIPE_AUTHOR_CONNECT_RETRY_MS = PRODUCT_CONNECT_RETRY_MS;
 /** The pause before asking again about an attempt the product is still writing (409 author_in_progress). */
 export const RECIPE_AUTHOR_IN_PROGRESS_POLL_MS = 15_000;
 
-/** The budget a 429 names, in the setup's words; a setup counts no pull request, so any other scope reads as its own. */
-const spentBudget = (scope: unknown) => (scope === 'org_day' ? "the organization's LLM budget for today is spent" : "the setup's LLM budget is spent");
+/** The budget a 429 names, in the setup's words; a setup counts no pull request, so any other scope reads as its own. The filter puts scope, spent and limit under `details`. */
+const spentBudget = (body: any) => {
+    const from = body?.details && typeof body.details === 'object' ? body.details : body;
+    const scope = typeof from?.scope === 'string' ? from.scope : body?.scope;
+    const words = scope === 'org_day' ? "the organization's LLM budget for today is spent" : "the setup's LLM budget is spent";
+    const counts = Number.isFinite(from?.spent) && Number.isFinite(from?.limit) ? ` (scope ${scope}: ${from.spent} of ${from.limit} tokens)` : '';
+    return words + counts;
+};
 
 export interface RecipeAuthorRequestInput {
     organizationId: string;
@@ -153,7 +159,7 @@ export class HttpRecipeAuthorClient implements RecipeAuthorClient {
         }
         if (inProgress(answer)) return unavailable('Kody was still writing this recipe when the wait ran out');
         const { res, body } = answer;
-        if (res.status === 429 && body?.code === 'llm_budget_exceeded') return unavailable(spentBudget(body?.scope), 'llm_budget_exceeded');
+        if (res.status === 429 && body?.code === 'llm_budget_exceeded') return unavailable(spentBudget(body), 'llm_budget_exceeded');
         // The product ran Kody and the model (or the run) failed: no verdict on the repository.
         if (res.status === 502 && body?.code === 'llm_unavailable') return unavailable('the model call failed');
         if (!res.ok) return unavailable(`the product answered ${res.status}`);

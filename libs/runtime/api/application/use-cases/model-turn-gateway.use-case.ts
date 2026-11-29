@@ -52,8 +52,10 @@ import {
 import type { RunTokenClaims } from '../../domain/run-token';
 import type { ModelCallBudget } from '@libs/llm/agent-loop-call';
 import {
+    type BudgetRefusal,
     type LlmCallScope,
     type LlmReservation,
+    llmBudgetExceeded,
     orgLlmBudget,
     reservationFor,
     withReservation,
@@ -77,6 +79,12 @@ interface ModelTurn {
     receiptKey: string;
     fingerprint: string;
 }
+
+/** What a plan that refused names; a refusal that left no plan (a reserve that failed first) counts as the Run's own, with nothing counted. */
+const refusalOf = (plan: CallPlan | undefined): BudgetRefusal =>
+    plan && plan.allowed === false
+        ? { exhausted: plan.exhausted, spent: plan.spent, limit: plan.limit }
+        : { exhausted: 'run', spent: 0, limit: 0 };
 
 /** Fixed planner model turns only. No tool callback or model credential crosses this boundary. */
 @Injectable()
@@ -211,15 +219,10 @@ export class RuntimeModelTurnGatewayUseCase {
             { onFailure: 'leave' },
         );
         if (!turn.reserved)
-            throw new HttpException(
-                {
-                    code: 'llm_budget_exceeded',
-                    scope:
-                        plan && plan.allowed === false ? plan.exhausted : 'run',
-                    message: 'Runtime LLM budget exhausted',
-                },
-                429,
-            );
+            throw llmBudgetExceeded(refusalOf(plan), {
+                runId: run.runId,
+                organizationId: run.organizationId,
+            });
         return turn.value;
     }
 
@@ -233,7 +236,7 @@ export class RuntimeModelTurnGatewayUseCase {
         let attempts = 0,
             additionalUsageUnknown = false,
             canaryFound = false,
-            budgetRefused = false,
+            budgetRefused: BudgetRefusal | undefined,
             remainingTokens = allowed.remaining;
         const measuredInput: Record<string, number> = {},
             measuredOutput: Record<string, number> = {};
@@ -293,14 +296,11 @@ export class RuntimeModelTurnGatewayUseCase {
                     }),
                 );
                 if (!held || !attemptPlan || !attemptPlan.allowed) {
-                    budgetRefused = true;
-                    throw new HttpException(
-                        {
-                            code: 'llm_budget_exceeded',
-                            message: 'Runtime LLM budget exhausted',
-                        },
-                        429,
-                    );
+                    budgetRefused = refusalOf(attemptPlan);
+                    throw llmBudgetExceeded(budgetRefused, {
+                        runId: run.runId,
+                        organizationId: run.organizationId,
+                    });
                 }
                 const granted = attemptPlan;
                 attempts++;
@@ -388,13 +388,10 @@ export class RuntimeModelTurnGatewayUseCase {
                 modelCallBudget,
             });
             if (budgetRefused)
-                throw new HttpException(
-                    {
-                        code: 'llm_budget_exceeded',
-                        message: 'Runtime LLM budget exhausted',
-                    },
-                    429,
-                );
+                throw llmBudgetExceeded(budgetRefused, {
+                    runId: run.runId,
+                    organizationId: run.organizationId,
+                });
             if (!attempts) {
                 bypassed = true;
                 throw Error('provider bypassed model attempt budget');
@@ -479,13 +476,10 @@ export class RuntimeModelTurnGatewayUseCase {
                     message: 'Runtime security event',
                 });
             if (budgetRefused)
-                throw new HttpException(
-                    {
-                        code: 'llm_budget_exceeded',
-                        message: 'Runtime LLM budget exhausted',
-                    },
-                    429,
-                );
+                throw llmBudgetExceeded(budgetRefused, {
+                    runId: run.runId,
+                    organizationId: run.organizationId,
+                });
             if (e instanceof HttpException && e.getStatus() === 429) throw e;
             const failed = new BadGatewayException({
                 code: 'llm_unavailable',

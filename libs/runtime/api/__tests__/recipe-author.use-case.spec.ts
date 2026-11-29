@@ -503,6 +503,7 @@ describe('POST /internal/runtime/recipe-author', () => {
         expect(err).toBeInstanceOf(HttpException);
         expect(err.getStatus()).toBe(429);
         expect(err.getResponse()).toMatchObject({ code: 'llm_budget_exceeded', scope: 'run' });
+        expect(err.getResponse()).toMatchObject({ message: expect.stringContaining('LLM budget'), details: { scope: 'run', spent: expect.any(Number), limit: expect.any(Number) } });
         expect(t.calls).toEqual([]);
     });
 

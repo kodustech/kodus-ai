@@ -60,6 +60,7 @@ import {
 } from '../../domain/ports';
 import type { SetupTokenClaims } from '../../domain/run-token';
 import { RUNTIME_RECIPE_AUTHOR_RECEIPTS, type RecipeAuthorOutcome, type RecipeAuthorReceipts, type RecipeAuthorReservation } from '../../domain/setup-calls';
+import { llmBudgetExceeded } from '../llm-run-budget';
 import { openSetupToken } from '../setup-token';
 import { type AuthoredFile, checkAuthoredSubmission } from '../recipe-author/authored-files-policy';
 import { GitRepoReader } from '../recipe-author/git-repo-reader';
@@ -495,13 +496,10 @@ export class RuntimeRecipeAuthorUseCase {
         if (!reservation) {
             const r = refused ?? { exhausted: 'run', spent: 0, limit: 0 };
             // The scope, spent and limit ride in the 429's body; the API's exception filter logs it with the ids.
-            throw withFailureContext(
-                new HttpException(
-                    { statusCode: HttpStatus.TOO_MANY_REQUESTS, code: 'llm_budget_exceeded', scope: r.exhausted, spent: r.spent, limit: r.limit },
-                    HttpStatus.TOO_MANY_REQUESTS,
-                ),
-                { organizationId: claims.organizationId, environmentId: claims.environmentId },
-            );
+            throw withFailureContext(llmBudgetExceeded(r, { organizationId: claims.organizationId }), {
+                organizationId: claims.organizationId,
+                environmentId: claims.environmentId,
+            });
         }
 
         if (ledger && !ledger.reservation) {

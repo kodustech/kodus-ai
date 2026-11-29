@@ -1,7 +1,8 @@
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import type { SecretOpener } from '../secrets/sealed-tokens';
-import { LlmBudgetExceededError, LlmGateway, LlmRequest, LlmResponse, LlmUnavailableError } from './llm-gateway';
+import { PlanBudgetExceededError } from './http-run-plan';
+import { LlmGateway, LlmRequest, LlmResponse, LlmUnavailableError } from './llm-gateway';
 import { failureName, postToProduct, unwrapProductBody } from './product-call';
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{
@@ -69,7 +70,10 @@ export class HttpLlmGateway implements LlmGateway {
         const { res, body } = answer;
         if (res.status === 429 && body?.code === 'llm_budget_exceeded') {
             this.opts.metrics?.recordLlmBudget(1, { orgId: req.organizationId, state: 'exhausted' });
-            throw new LlmBudgetExceededError(`run ${req.runId} exhausted the ${body?.scope ?? 'run'} LLM budget`);
+            // The exceptions filter puts scope, spent and limit under `details`; a body written straight has them at the top.
+            const from = body?.details && typeof body.details === 'object' ? body.details : body;
+            const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+            throw new PlanBudgetExceededError(typeof from?.scope === 'string' ? from.scope : typeof body?.scope === 'string' ? body.scope : 'run', num(from?.spent), num(from?.limit));
         }
         if (!res.ok) throw new LlmUnavailableError(`LLM gateway answered ${res.status}`);
         const out = unwrapProductBody(body) as any;
