@@ -52,6 +52,11 @@ export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, ent
     // A route the PR adds is absent on base by design; anything else answering 404 or 405 is a path or a method the app does not serve.
     const added = entryPoints.some((e) => e.id === p.entryPoint && e.added);
     if ((a.status === 404 || a.status === 405) && !added) doubts.push(`base answered ${a.status}: the app may serve this route under another path (a mount prefix) or method`);
+    // Refused before the handler: the replay would compare two refusals and learn nothing about the change.
+    if (a.status === 401 || a.status === 403)
+        doubts.push(
+            `base answered ${a.status}: the request was refused before the handler, so it reaches none of the changed code; send the credential the app expects (the probe's "role", or the header the route's middleware reads, with the value the environment holds) and expect the status the handler answers`,
+        );
     const html = !!a.contentType && HTML.test(a.contentType);
     const json = !!a.contentType && JSON_TYPE.test(a.contentType);
     if (html) doubts.push('base answered an HTML page: if this is an API route, the request reached the web app instead (a missing mount prefix); if it is a page, it is compared by its visible text and the shape of its markup');

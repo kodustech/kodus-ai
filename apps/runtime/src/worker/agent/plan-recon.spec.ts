@@ -24,6 +24,14 @@ describe('reconDoubts', () => {
         expect(reconDoubts(planned('/x'), answer({ status: 404, contentType: 'text/plain' }), [{ id: 'GET /x', added: true }])).toEqual([]);
     });
 
+    // Behavior: a request refused before the handler reaches none of the changed code, so the planner gets a round to authenticate it.
+    it('a 401 or 403 on base is a doubt that asks for the credential the app expects', () => {
+        for (const status of [401, 403]) {
+            expect(reconDoubts(planned('/orders'), answer({ status, contentType: 'application/json', bodyStart: '{}' }), [])).toEqual([expect.stringContaining('refused before the handler')]);
+        }
+        expect(reconDoubts(planned('/orders'), answer({ status: 200, contentType: 'application/json', bodyStart: '{}' }), [])).toEqual([]);
+    });
+
     it('a body that varies between two requests, and a bodyIncludes base does not show, are doubts (demo-nextjs#2)', () => {
         const p = planned('/', { assertions: { kind: 'http', status: 200, bodyIncludes: 'Production configuration, ready to deploy' } });
         const doubts = reconDoubts(p, answer({ status: 200, contentType: 'text/plain', bodyStart: 'x', varies: true, bodyIncludesOnBase: false }), []);
