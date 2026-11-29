@@ -539,9 +539,9 @@ describe('RuntimeEnvToolsService (/mcp/env)', () => {
         it('warns, with how to mark it, of a test literal under a secret-looking name, and refuses a real-looking credential there', async () => {
             const h = harness({ repoFiles: { 'package.json': '{}', 'src/index.js': '' } });
             const withToken = (v: string) => RECIPE.replace('    public: app\n', `    public: app\n    env: { E2E_ADMIN_TOKEN: ${v} }\n`);
-            const fixture = await h.service.checkRecipe(KEY, { environmentId: 'env-a', recipe: withToken('e2e-admin-token-only'), files: [dockerfile, compose('.')] });
+            const fixture = await h.service.checkRecipe(KEY, { environmentId: 'env-a', recipe: withToken('e2e-only-ci-token'), files: [dockerfile, compose('.')] });
             expect(fixture.ok).toBe(true);
-            expect(fixture.warnings.join('\n')).toMatch(/E2E_ADMIN_TOKEN holds "e2e-admin-token-only".*use kodus-test-value/);
+            expect(fixture.warnings.join('\n')).toMatch(/E2E_ADMIN_TOKEN holds "e2e-only-ci-token".*use kodus-test-value/);
             const real = await h.service.checkRecipe(KEY, { environmentId: 'env-a', recipe: withToken('ghp_abcdefghijklmnopqrstuvwxyz0123'), files: [dockerfile, compose('.')] });
             expect(real.ok).toBe(false);
             expect(real.errors.join('\n')).toMatch(/looks like a secret/);

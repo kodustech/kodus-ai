@@ -263,7 +263,7 @@ func TestARecipeLinkedOutOfTheCheckoutIsRefused(t *testing.T) {
 // secret-looking name, boots; a real-looking credential never does, whatever
 // words surround it. The same cases sit in libs/runtime/protocol/recipe.spec.ts.
 func TestIsTestLiteral(t *testing.T) {
-	for _, v := range []string{"e2e-admin-token-only", "test_admin_token", "fake.token.local", "dummy-password"} {
+	for _, v := range []string{"e2e-only-ci-token", "test_admin_token", "fake.token.local", "dummy-password"} {
 		if !isTestLiteral(v) {
 			t.Errorf("%q: a fixture was not read as one", v)
 		}

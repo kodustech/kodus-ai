@@ -192,7 +192,7 @@ var (
 )
 
 // isTestLiteral says whether a value under a secret-looking name is an
-// obviously-test literal ("e2e-admin-token-only"): short words joined by - _
+// obviously-test literal ("e2e-only-ci-token"): short words joined by - _
 // or ., one of them a test marker, no long mixed letter and digit run, and
 // nothing a known secret pattern matches. A real credential is random and has
 // none of that shape. Held to isTestLiteral in libs/runtime/protocol/recipe.ts.

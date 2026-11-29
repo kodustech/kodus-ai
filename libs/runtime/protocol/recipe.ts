@@ -362,7 +362,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const HEALTH_PATH = /^\/[A-Za-z0-9._~/?=&%-]*$/;
 const SECRET_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL)/i;
 const SECRET_VALUE = /(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|sk-[A-Za-z0-9_-]{16,}|sk_live_|AKIA[0-9A-Z]{16}|xox[abpr]-|-----BEGIN)/;
-// Words that make a hyphenated literal read as a fixture ("e2e-admin-token-only"). Held to the same list as isTestLiteral in
+// Words that make a hyphenated literal read as a fixture ("e2e-only-ci-token"). Held to the same list as isTestLiteral in
 // apps/runtime-cell/internal/recipe/validate.go.
 const TEST_LITERAL_MARKERS = new Set(['test', 'tests', 'e2e', 'fake', 'dummy', 'mock', 'fixture', 'fixtures', 'example', 'sample']);
 

@@ -93,7 +93,7 @@ const withEnv = (v: string) => `version: 1\nservices:\n  compose:\n    env: { AD
 
 describe('a test literal under a secret-looking name', () => {
     it('is accepted when its words say it is a fixture, as the repository\'s e2e specs write it', () => {
-        for (const v of ['e2e-admin-token-only', 'test_admin_token', 'fake.token.local', 'dummy-password']) {
+        for (const v of ['e2e-only-ci-token', 'test_admin_token', 'fake.token.local', 'dummy-password']) {
             expect([v, parseRecipe(withEnv(v)).ok]).toEqual([v, true]);
         }
     });
@@ -105,7 +105,7 @@ describe('a test literal under a secret-looking name', () => {
     });
 
     it('is told apart by isTestLiteral on the same cases', () => {
-        expect(isTestLiteral('e2e-admin-token-only')).toBe(true);
+        expect(isTestLiteral('e2e-only-ci-token')).toBe(true);
         expect(isTestLiteral('prod-admin-token')).toBe(false);
         expect(isTestLiteral('test-9f8a7b6c5d4e3f2a1b0c')).toBe(false);
     });
