@@ -222,7 +222,7 @@ export const BLOCKER_SIGNATURE_CLASSES = [
     'setup_setting_up', 'setup_blocked',
     'admission_ticket_invalid', 'admission_ticket_required', 'authored_checks', 'authored_files_unsupported', 'authored_files',
     'backend_unavailable', 'boot_timeout', 'build_state_evicted', 'builder_failed', 'cell_disk_full', 'cell_lost', 'cell_unavailable', 'claim_keys', 'claim_network', 'claim_not_ready',
-    'claim_ready_refused', 'claim_released', 'host_unavailable', 'compose_load', 'compose_refused', 'compose_up', 'create_observer',
+    'claim_ready_refused', 'claim_released', 'host_unavailable', 'compose_load', 'compose_refused', 'compose_up', 'compose_up_oom', 'compose_up_exited', 'create_observer',
     'create_workload', 'disk_capacity', 'disk_top_writer', 'egress_policy', 'environment_not_prepared', 'fake_image_pin_required', 'guest_agent', 'image_load',
     'image_too_large', 'isolation_unavailable', 'machine_minutes_exhausted', 'memory_unavailable', 'no_capacity', 'no_setup',
     'org_capacity', 'org_key', 'out_of_memory', 'recipe_capability_unsupported', 'recipe_invalid', 'recipe_needs_member',
