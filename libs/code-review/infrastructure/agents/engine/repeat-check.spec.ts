@@ -909,20 +909,58 @@ describe('checkRepeats', () => {
             ...over,
         });
 
-        it('is dropped by code, without asking the model, even reworded and 18 lines away', async () => {
+        const answer = (verdict: string, earlierId: string | null) =>
+            runSpy.mockImplementation(async ({ user }) => ({
+                verdicts: [...user.matchAll(/<Finding n="(\d+)">/g)].map(
+                    ([, n]) => ({ finding: Number(n), verdict, earlierId }),
+                ),
+            }));
+
+        it("turns the model's new_place into a repeat, even reworded and 18 lines away", async () => {
             const finding = reraise();
+            answer('new_place', 'answered');
             const result = await checkRepeats([finding], [answered], {
                 organizationId: 'org-1',
                 byokConfig: slot,
             });
+            expect(runSpy).toHaveBeenCalledTimes(1);
             expect(result.repeats).toEqual([
                 { finding, earlier: answered, by: 'code' },
             ]);
             expect(result.kept).toEqual([]);
-            expect(runSpy).not.toHaveBeenCalled();
         });
 
-        it('goes to the model when the thread was not answered, more than 20 lines away, about something else, or linked by the finder', async () => {
+        it('keeps a different problem, and a failure the answered change caused with its link', async () => {
+            const finding = reraise();
+            answer('different_problem', null);
+            const different = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            answer('caused_by_earlier', 'answered');
+            const caused = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(different.kept).toEqual([finding]);
+            expect(caused.kept).toEqual([finding]);
+            expect(caused.revisions).toEqual([{ finding, earlier: answered }]);
+        });
+
+        it('withholds it when the model fails', async () => {
+            const finding = reraise();
+            runSpy.mockRejectedValue(
+                Object.assign(new Error('aborted'), { name: 'AbortError' }),
+            );
+            const result = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(result.model).toBe('failed');
+            expect(result.withheld).toEqual([finding]);
+        });
+
+        it('keeps a new_place when the thread was not answered, more than 20 lines away, about something else, linked by the finder, or another rule', async () => {
             const notAnswered = { ...answered, answered: false };
             const far = reraise({ relevantLinesEnd: 3200 });
             const other = reraise({
@@ -930,15 +968,16 @@ describe('checkRepeats', () => {
                     'The SQL built here interpolates userId; use a parameter.',
             });
             const linked = reraise({ revisesSuggestionId: 'answered' });
-            runSpy.mockImplementation(async ({ user }) => ({
-                verdicts: [...user.matchAll(/<Finding n="(\d+)">/g)].map(
-                    ([, n]) => ({
-                        finding: Number(n),
-                        verdict: 'different_problem',
-                        earlierId: null,
-                    }),
-                ),
-            }));
+            const ruleAnswered = {
+                ...answered,
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-no-console'],
+            };
+            const otherRule = reraise({
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-no-pii-in-logs'],
+            });
+            answer('new_place', 'answered');
 
             const unanswered = await checkRepeats([reraise()], [notAnswered], {
                 organizationId: 'org-1',
@@ -948,11 +987,14 @@ describe('checkRepeats', () => {
                 organizationId: 'org-1',
                 byokConfig: slot,
             });
+            const rule = await checkRepeats([otherRule], [ruleAnswered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
 
             expect(unanswered.kept).toHaveLength(1);
             expect(rest.kept).toEqual([far, other, linked]);
-            expect(unanswered.model).toBe('ok');
-            expect(rest.model).toBe('ok');
+            expect(rule.kept).toEqual([otherRule]);
         });
     });
 

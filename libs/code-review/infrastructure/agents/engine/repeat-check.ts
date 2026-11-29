@@ -58,8 +58,9 @@ export interface RepeatCheckFinding {
 export interface RepeatOf<T> {
     finding: T;
     earlier: PrDecisionRecord;
-    /** `code`: same rule, same file, same code, or an answered point raised
-     *  again near its lines. `model`: the model's call. */
+    /** `code`: same rule, same file, same code, or a `new_place` verdict on
+     *  an answered point raised again near its lines. `model`: the model's
+     *  call. */
     by: 'code' | 'model';
 }
 
@@ -493,11 +494,13 @@ function parseVerdicts(
     repeats: Map<number, PrDecisionRecord>;
     reversals: Map<number, PrDecisionRecord>;
     revisions: Map<number, PrDecisionRecord>;
+    newPlace: Set<number>;
     decided: Set<number>;
 } {
     const repeats = new Map<number, PrDecisionRecord>();
     const reversals = new Map<number, PrDecisionRecord>();
     const revisions = new Map<number, PrDecisionRecord>();
+    const newPlace = new Set<number>();
     const decided = new Set<number>();
     // A non-strict model may wrap, stringify or bare-array the answer (#1786).
     const verdicts = (
@@ -506,7 +509,7 @@ function parseVerdicts(
         }) as { verdicts?: unknown }
     )?.verdicts;
     if (!Array.isArray(verdicts))
-        return { repeats, reversals, revisions, decided };
+        return { repeats, reversals, revisions, newPlace, decided };
     for (const entry of verdicts) {
         const e = entry as {
             finding?: unknown;
@@ -522,6 +525,7 @@ function parseVerdicts(
         if (!Number.isInteger(n) || n < 0 || n >= batch.length) continue;
         if (e.verdict === 'different_problem' || e.verdict === 'new_place') {
             decided.add(n);
+            if (e.verdict === 'new_place') newPlace.add(n);
             continue;
         }
         // Only an id offered for THAT finding counts.
@@ -543,7 +547,7 @@ function parseVerdicts(
                 revisions.set(n, earlier);
         }
     }
-    return { repeats, reversals, revisions, decided };
+    return { repeats, reversals, revisions, newPlace, decided };
 }
 
 /** Without a verdict, hold a finding the finder linked to an earlier comment
@@ -564,6 +568,7 @@ function heldWithoutVerdict(
     )
         return true;
     if (earlier.answered && answeredPointAgain(finding, earlier)) return true;
+    if (answeredNearby(finding, earlier)) return true;
     return plausibleRepeat(finding, earlier);
 }
 
@@ -594,11 +599,13 @@ function answeredPointAgain(
     );
 }
 
-/** An answered point raised again near its lines, in other words, is held
- *  by code whatever the model says: in #2676 the re-raise sat 18 lines above
- *  the answered comment, scored 0.20 against it, and the model called it a
- *  new place. A finding the finder linked to that comment is left to the
- *  model: it may be a failure the applied change caused. */
+/** The model still judges an answered point raised again near its lines;
+ *  only its `new_place` becomes a repeat. In #2676 the re-raise sat 18 lines
+ *  above the answered comment, scored 0.20 against it, and the model called
+ *  it a new place. The threshold is too low to drop on its own: different
+ *  bugs within 20 lines of each other often share that much text. A finding
+ *  the finder linked to that comment may be a failure the applied change
+ *  caused, and another rule's finding is another point. */
 const ANSWERED_NEARBY_LINES = 20;
 const ANSWERED_NEARBY_SIMILARITY = 0.15;
 
@@ -606,7 +613,12 @@ function answeredNearby(
     finding: RepeatCheckFinding,
     earlier: PrDecisionRecord,
 ): boolean {
-    if (!earlier.answered || linkedByFinder(finding, earlier)) return false;
+    if (
+        !earlier.answered ||
+        linkedByFinder(finding, earlier) ||
+        otherRule(finding, earlier)
+    )
+        return false;
     const file = normalizePath(finding.relevantFile);
     if (!file || file !== normalizePath(earlier.relevantFile)) return false;
     const gap = linesGap(finding, earlier);
@@ -781,11 +793,8 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                   .map((key) => byOccurrence.get(key))
                   .find(Boolean)
             : undefined;
-        const sameByCode =
-            byCode ??
-            history.find((earlier) => answeredNearby(finding, earlier));
-        if (sameByCode) {
-            matchOf.set(finding, { finding, earlier: sameByCode, by: 'code' });
+        if (byCode) {
+            matchOf.set(finding, { finding, earlier: byCode, by: 'code' });
         } else if (candidates.length) {
             toJudge.push({ finding, candidates });
         }
@@ -856,6 +865,24 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                     }
                     for (const [n, earlier] of verdicts.revisions) {
                         revisionOf.set(batch[n].finding, earlier);
+                    }
+                    for (const n of verdicts.newPlace) {
+                        if (
+                            verdicts.repeats.has(n) ||
+                            verdicts.reversals.has(n) ||
+                            verdicts.revisions.has(n)
+                        )
+                            continue;
+                        const { finding, candidates } = batch[n];
+                        const earlier = candidates.find((c) =>
+                            answeredNearby(finding, c),
+                        );
+                        if (earlier)
+                            matchOf.set(finding, {
+                                finding,
+                                earlier,
+                                by: 'code',
+                            });
                     }
                     for (const n of verdicts.decided)
                         unresolved.delete(batch[n]);
