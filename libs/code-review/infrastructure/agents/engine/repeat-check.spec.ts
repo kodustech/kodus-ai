@@ -1022,7 +1022,10 @@ describe('checkRepeats', () => {
             expect(result.withheld).toEqual([a, b]);
         });
 
-        it('keeps another violation, another claim, or a file the comment did not fold', async () => {
+        // QA retest on #2420 (Failed 4): the same claim on a file the comment
+        // did not fold was posted as a second comment with the same text. It
+        // is held now; another claim on a new file still posts.
+        it('keeps another violation or another claim, also on a file the comment did not fold', async () => {
             const suffix = finding(
                 'src/A.cs',
                 'A.cs lacks the _report suffix.',
@@ -1030,10 +1033,14 @@ describe('checkRepeats', () => {
             const otherClaim = finding('src/B.cs', 'B.cs is not PascalCase.');
             const newFile = finding(
                 'src/E.cs',
+                'E.cs lacks the qa2420_ prefix.',
+            );
+            const sameClaimNewFile = finding(
+                'src/E.cs',
                 'B.cs lacks the qa2420_ prefix.',
             );
             const result = await check(
-                [suffix, otherClaim, newFile],
+                [suffix, otherClaim, newFile, sameClaimNewFile],
                 [
                     record([
                         {
@@ -1049,16 +1056,159 @@ describe('checkRepeats', () => {
             );
 
             expect(result.kept).toEqual([suffix, otherClaim, newFile]);
-            expect(result.withheld).toEqual([]);
+            expect(result.withheld).toEqual([sameClaimNewFile]);
         });
 
-        it('treats a record with only its own claim as before', async () => {
+        it('holds the claim of a record with only its own claim on any file', async () => {
             const a = finding('src/A.cs', title);
             const b = finding('src/B.cs', title);
-            const result = await check([a, b], [record(undefined)]);
+            const other = finding('src/B.cs', 'The title names no ticket.');
+            const result = await check([a, b, other], [record(undefined)]);
 
-            expect(result.withheld).toEqual([a]);
-            expect(result.kept).toEqual([b]);
+            expect(result.withheld).toEqual([a, b]);
+            expect(result.kept).toEqual([other]);
+        });
+
+        // The bot's shape: round 1 folded the title rule across two files, the
+        // push adds qa2420/MembershipBilling.cs with the same claim.
+        it('holds the same title claim on a file the push added', async () => {
+            const claim =
+                'The PR title "update" does not start with the required [qa2420-file] prefix.';
+            const known = ['qa2420/CheckinReport.cs', 'qa2420/AverageDues.cs'];
+            const again = [...known, 'qa2420/MembershipBilling.cs'].map((f) =>
+                finding(f, claim),
+            );
+            const result = await check(again, [
+                record(known.map((file) => ({ file, claim }))),
+            ]);
+
+            expect(result.withheld).toEqual(again);
+            expect(result.kept).toEqual([]);
+        });
+    });
+
+    // QA retest on #2420 (Failed 3 and the first observation): the texts are
+    // the bot's round 1 on qa2420/*. The comments were stored with the rule
+    // link the stage appends after this check, and a PR-level comment saved
+    // before #2751 kept no file and no claim apart from its text. With the
+    // model failing, the push reposted all of them.
+    describe('comments stored with their rule link, or before the claim was kept', () => {
+        const link = (rule: string, title: string) =>
+            `\n\nKody rule violation: [${title}](/settings/code-review/global/kody-rules/${rule}?teamId=11111111-1111-4111-8111-aaaaaaaaaaaa)`;
+        const prLevel = (
+            rule: string,
+            suggestionContent: string,
+            over: Partial<PrDecisionRecord> = {},
+        ) =>
+            earlier({
+                suggestionId: `pr-comment-${rule}`,
+                relevantFile: undefined,
+                relevantLinesStart: undefined,
+                relevantLinesEnd: undefined,
+                label: 'kody_rules',
+                brokenKodyRulesIds: [rule],
+                suggestionContent,
+                ...over,
+            });
+        const finding = (
+            rule: string,
+            suggestionContent: string,
+            over: Partial<RepeatCheckFinding> = {},
+        ) => ({
+            label: 'kody_rules',
+            brokenKodyRulesIds: [rule],
+            suggestionContent,
+            ...over,
+        });
+        const title = 'The PR title must start with [qa2420]; it is "update".';
+        const prefix =
+            'Every file added under qa2420/ must have a file name starting with qa2420_. CheckinReport.cs lacks the prefix; rename it to qa2420_CheckinReport.cs.';
+        const fileTitle =
+            'The PR title "update" does not start with the required [qa2420-file] prefix.';
+        const check = (
+            findings: RepeatCheckFinding[],
+            history: PrDecisionRecord[],
+        ) => {
+            runSpy.mockRejectedValue(new Error('provider 500'));
+            return checkRepeats(findings, history, {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+        };
+
+        it('holds the same PR-scope claim under its rule link', async () => {
+            const again = finding('qa2420-T', title);
+            const result = await check(
+                [again],
+                [
+                    prLevel(
+                        'qa2420-T',
+                        title + link('qa2420-T', 'QA2420 PR title prefix'),
+                    ),
+                ],
+            );
+            expect(result.withheld).toEqual([again]);
+        });
+
+        it('holds a line-less claim on the files a comment saved before #2751 cited', async () => {
+            const history = [
+                prLevel(
+                    'qa2420-D',
+                    `\`qa2420/CheckinReport.cs\` — ${prefix}` +
+                        link('qa2420-D', 'QA2420 file name prefix'),
+                ),
+                prLevel(
+                    'qa2420-E',
+                    `\`qa2420/CheckinReport.cs\` — ${fileTitle}\n\n**Also found in:**\n- \`qa2420/AverageDues.cs\`` +
+                        link('qa2420-E', 'QA2420 PR title \\(file scope\\)'),
+                ),
+            ];
+            const again = [
+                finding('qa2420-D', prefix, {
+                    relevantFile: 'qa2420/CheckinReport.cs',
+                }),
+                finding('qa2420-E', fileTitle, {
+                    relevantFile: 'qa2420/CheckinReport.cs',
+                }),
+                finding('qa2420-E', fileTitle, {
+                    relevantFile: 'qa2420/AverageDues.cs',
+                }),
+            ];
+            // Another violation of the same rule on a cited file still posts.
+            const suffix = finding(
+                'qa2420-D',
+                'CheckinReport.cs does not end with the _report suffix.',
+                { relevantFile: 'qa2420/CheckinReport.cs' },
+            );
+            const result = await check([...again, suffix], history);
+
+            expect(result.withheld).toEqual(again);
+            expect(result.kept).toEqual([suffix]);
+        });
+
+        it('holds a short lined finding the same on its lines under its rule link', async () => {
+            const old = earlier({
+                suggestionId: 'inline-d',
+                relevantFile: 'qa2420/AverageDues.cs',
+                relevantLinesStart: 1,
+                relevantLinesEnd: 1,
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['qa2420-D'],
+                suggestionContent:
+                    'AverageDues.cs lacks the qa2420_ prefix.' +
+                    link('qa2420-D', 'QA2420 file name prefix'),
+            });
+            const again = finding(
+                'qa2420-D',
+                'AverageDues.cs lacks the qa2420_ prefix.',
+                {
+                    relevantFile: 'qa2420/AverageDues.cs',
+                    relevantLinesStart: 1,
+                    relevantLinesEnd: 1,
+                },
+            );
+            const result = await check([again], [old]);
+            expect(result.withheld).toEqual([again]);
         });
     });
 

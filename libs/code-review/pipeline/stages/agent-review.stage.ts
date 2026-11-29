@@ -1798,10 +1798,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 telemetryMeta,
             );
             let severityNormalized = repeatCheck.kept;
+            // A line-less rule finding is posted PR-level, with or without a
+            // file, and its text is cited and linked below: the record keeps
+            // the claim as the next round's repeat check will compare it.
             for (const s of severityNormalized) {
                 if (
                     s.label === 'kody_rules' &&
-                    s.relevantFile &&
                     !s.relevantLinesStart &&
                     s.suggestionContent
                 ) {

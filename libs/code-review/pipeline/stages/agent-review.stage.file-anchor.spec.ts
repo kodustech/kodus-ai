@@ -408,6 +408,26 @@ describe('a kody_rules finding with a line but no file goes PR-level, not discar
         );
     });
 
+    // QA retest on #2420: a PR-scope rule finding (no file) was stored with
+    // only its linked text, so with the repeat model failing the next push
+    // could not tell it was the same claim and posted it again.
+    it('keeps the claim of a PR-scope rule finding that names no file', async () => {
+        const result = await run([
+            ruleFinding({
+                relevantFile: undefined,
+                relevantLinesStart: undefined,
+                relevantLinesEnd: undefined,
+                brokenKodyRulesIds: ['rule-about-the-pr'],
+                suggestionContent: 'The PR title must start with [qa2420].',
+            }),
+        ]);
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(result.validSuggestionsByPR[0].repeatClaim).toBe(
+            'The PR title must start with [qa2420].',
+        );
+    });
+
     // The input that made the first revision's `!isFileAnchored` exemption
     // wrong: a rule that declared it needs enclosing scope, citing no line at
     // all, on a file with a real patch. Snapping filled in the first hunk, so
@@ -698,10 +718,9 @@ describe('a reversed line range on a file with hunks', () => {
 
     it('is snapped to the hunk instead of being dropped', () => {
         expect(
-            snapLinesToDiff(
-                { relevantLinesStart: 30, relevantLinesEnd: 19 },
-                [[19, 30]],
-            ),
+            snapLinesToDiff({ relevantLinesStart: 30, relevantLinesEnd: 19 }, [
+                [19, 30],
+            ]),
         ).toMatchObject({ relevantLinesStart: 19, relevantLinesEnd: 30 });
     });
 

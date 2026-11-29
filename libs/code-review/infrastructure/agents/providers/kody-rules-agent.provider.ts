@@ -396,6 +396,19 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                                                 ...candidate,
                                                 evidenceVerified: true,
                                             };
+                                        // Shown in the PR title or description,
+                                        // not in the line the shard cited: it
+                                        // goes PR-level on its file (#2420),
+                                        // with no code to anchor it inline.
+                                        if (reason === 'verified_pr_metadata')
+                                            return {
+                                                ...candidate,
+                                                relevantLinesStart: null,
+                                                relevantLinesEnd: null,
+                                                existingCode: null,
+                                                improvedCode: null,
+                                                evidenceVerified: true,
+                                            };
                                         if (reason === 'sandbox_unavailable')
                                             evidenceFailures++;
                                     } catch (error) {

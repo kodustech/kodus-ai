@@ -17,6 +17,8 @@ jest.mock('@libs/core/log/langfuse', () => ({
 import { withLangfuseObservation } from '@libs/core/log/langfuse';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
+import { AzureReposService } from '@libs/platform/infrastructure/adapters/services/azureRepos/azureRepos.service';
+
 import { ChatWithKodyFromGitUseCase } from './chatWithKodyFromGit.use-case';
 
 const skippedWith = (reason: string, message: string) => ({
@@ -1447,6 +1449,184 @@ describe('ChatWithKodyFromGitUseCase', () => {
             expect.objectContaining({
                 prepareContext: expect.objectContaining({
                     userQuestion: '@kody what does this pull request change?',
+                }),
+            }),
+        );
+    });
+});
+
+// QA retest on #2420 (Failed 2): Azure numbers comments within a thread, so
+// a thread's first comment is 1 on every thread, and a finding stores the
+// thread id. Thread 1474 is the bot's live PR-level thread on Azure PR 236;
+// 1475 is the other PR-level comment that review posted.
+describe('ChatWithKodyFromGitUseCase — Azure finding behind a thread', () => {
+    const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
+    const KODY_BODY =
+        '![kody code-review](https://img.shields.io/badge/kody-code--review-312B4B?labelColor=C9BBF2) ![Kody Rules](https://img.shields.io/badge/Kody_Rules-4527A0) ![high](https://img.shields.io/badge/severity_level-high-6B6B92)\n\n**PR title is not scoped with the [qa2420-file] prefix and module**\n\n`/qa2420/MembershipBilling.cs` \u2014 "update" does not identify the module or the change. Retitle it to start with the required prefix and module, e.g. `[qa2420-file] billing: add monthly fee, check-in summary and average dues`.\n\n**Also found in:**\n- `/qa2420/AverageDues.cs`\n\nKody rule violation: [QA2420 clear scoped PR title \\(file scope\\)](https://qa.web.kodus.io/settings/code-review/2007810a-9897-407b-accc-6d8498dc36bb/kody-rules/87393f42-23e6-4000-a27b-2453162b96cc?teamId=1da33d1a-4549-4f9b-9460-f1e6aa2538d0)\n\n<details>\n<summary>Prompt for LLM</summary>\n\n````text\nPR title is not scoped with the [qa2420-file] prefix and module\n\n`/qa2420/MembershipBilling.cs` \u2014 The PR title is "update", which does not identify the module or the change. Retitle it to start with the required prefix followed by the module, e.g. `[qa2420-file] billing: add monthly fee, check-in summary and average dues`.\n\n**Also found in:**\n- `/qa2420/AverageDues.cs`\n\nKody rule violation: [QA2420 clear scoped PR title \\(file scope\\)](https://qa.web.kodus.io/settings/code-review/2007810a-9897-407b-accc-6d8498dc36bb/kody-rules/87393f42-23e6-4000-a27b-2453162b96cc?teamId=1da33d1a-4549-4f9b-9460-f1e6aa2538d0)\n````\n\n</details>\n\n<!-- kody-codereview -->\n&#8203;';
+    const QUESTION =
+        '@kody which Kody Rule is this comment about, and what is its rule id?';
+
+    // The comments as the real AzureReposService groups the threads the
+    // Azure API returns: the root comment carries the thread, the rest are
+    // its replies.
+    async function reviewComments() {
+        const azure = Object.create(AzureReposService.prototype);
+        azure.getAuthDetails = async () => ({ orgName: 'org', token: 't' });
+        azure.getProjectIdFromRepository = async () => 'project-1';
+        const author = (name: string) => ({
+            id: name,
+            uniqueName: name,
+            displayName: name,
+        });
+        azure.azureReposRequestHelper = {
+            getPullRequestComments: async () => [
+                {
+                    id: 1474,
+                    status: 'active',
+                    comments: [
+                        {
+                            id: 1,
+                            parentCommentId: 0,
+                            content: KODY_BODY,
+                            commentType: 'text',
+                            publishedDate: '2026-11-28T23:30:00.000Z',
+                            author: author('gabriel'),
+                        },
+                        {
+                            id: 2,
+                            parentCommentId: 1,
+                            content: QUESTION,
+                            commentType: 'text',
+                            publishedDate: '2026-11-28T23:34:00.000Z',
+                            author: author('junior'),
+                        },
+                    ],
+                },
+                {
+                    id: 1475,
+                    status: 'active',
+                    comments: [
+                        {
+                            id: 1,
+                            parentCommentId: 0,
+                            content: KODY_BODY.replace('PR title', 'File name'),
+                            commentType: 'text',
+                            publishedDate: '2026-11-28T23:30:01.000Z',
+                            author: author('gabriel'),
+                        },
+                    ],
+                },
+            ],
+        };
+        return azure.getPullRequestReviewComment({
+            organizationAndTeamData: { organizationId: ORGANIZATION_ID },
+            filters: { repository: { id: 'repo-1' }, pullRequestNumber: 236 },
+        });
+    }
+
+    it('resolves the PR-level finding a reply in its thread is about', async () => {
+        const comments = await reviewComments();
+        const conversationAgentUseCase = {
+            execute: jest.fn().mockResolvedValue('an answer'),
+        };
+        const useCase = new ChatWithKodyFromGitUseCase(
+            {
+                findTeamAndOrganizationIdByConfigKey: jest
+                    .fn()
+                    .mockResolvedValue({
+                        integration: {
+                            organization: { uuid: ORGANIZATION_ID },
+                        },
+                        team: { uuid: 'team-1' },
+                    }),
+                getPullRequestReviewComment: jest
+                    .fn()
+                    .mockResolvedValue(comments),
+                createResponseToComment: jest
+                    .fn()
+                    .mockResolvedValue({ id: 3, threadId: 1474 }),
+                updateResponseToComment: jest.fn().mockResolvedValue({}),
+                getCloneParams: jest.fn().mockResolvedValue(undefined),
+            } as any,
+            conversationAgentUseCase as any,
+            { execute: jest.fn() } as any,
+            {
+                validateExecutionPermissions: jest
+                    .fn()
+                    .mockResolvedValue({ allowed: true }),
+            } as any,
+            {
+                acquire: jest.fn().mockResolvedValue({
+                    sandbox: { type: 'null' },
+                    leaseId: 'lease',
+                    wasCreated: true,
+                    sandboxId: 'sb',
+                }),
+                release: jest.fn().mockResolvedValue(undefined),
+            } as any,
+            {
+                findByNumberAndRepositoryId: jest.fn().mockResolvedValue({
+                    files: [],
+                    prLevelSuggestions: [
+                        {
+                            id: 'sug-title',
+                            label: 'kody_rules',
+                            brokenKodyRulesIds: [
+                                '87393f42-23e6-4000-a27b-2453162b96cc',
+                            ],
+                            comment: { id: 1474 },
+                        },
+                        {
+                            id: 'sug-file-name',
+                            label: 'kody_rules',
+                            brokenKodyRulesIds: ['file-name-rule'],
+                            comment: { id: 1475 },
+                        },
+                    ],
+                }),
+            } as any,
+        );
+
+        await useCase.execute({
+            event: 'ms.vss-code.git-pullrequest-comment-event',
+            platformType: PlatformType.AZURE_REPOS,
+            payload: {
+                resource: {
+                    comment: {
+                        id: 2,
+                        content: QUESTION,
+                        parentCommentId: 1,
+                        author: { displayName: 'junior', id: 'junior' },
+                        _links: {
+                            threads: {
+                                href: 'https://dev.azure.com/org/proj/_apis/git/repositories/repo-1/pullRequests/236/threads/1474',
+                            },
+                        },
+                    },
+                    pullRequest: {
+                        pullRequestId: 236,
+                        repository: { id: 'repo-1', name: 'claude-ares' },
+                        sourceRefName: 'refs/heads/qa2420',
+                        targetRefName: 'refs/heads/main',
+                        description: 'update',
+                    },
+                    repository: { project: { name: 'claude-ares' } },
+                },
+                resourceContainers: { project: { id: 'project-1' } },
+            },
+        } as any);
+
+        expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+            expect.objectContaining({
+                prepareContext: expect.objectContaining({
+                    codeManagementContext: expect.objectContaining({
+                        originalComment: expect.objectContaining({
+                            suggestionId: 'sug-title',
+                            brokenKodyRulesIds: [
+                                '87393f42-23e6-4000-a27b-2453162b96cc',
+                            ],
+                        }),
+                    }),
                 }),
             }),
         );

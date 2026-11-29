@@ -1402,7 +1402,13 @@ export class ChatWithKodyFromGitUseCase {
             organizationAndTeamData,
             repositoryId: repository.id,
             pullRequestNumber,
-            originalKodyCommentId: originalKodyComment?.id,
+            // Azure numbers comments within a thread, so a thread's first
+            // comment is 1 on every thread; a finding stores the thread id,
+            // inline (the created thread) and PR-level (#2420) alike.
+            originalKodyCommentId:
+                params.platformType === PlatformType.AZURE_REPOS
+                    ? (originalKodyComment?.threadId ?? originalKodyComment?.id)
+                    : originalKodyComment?.id,
         });
 
         const prepareContext = this.prepareContext({
