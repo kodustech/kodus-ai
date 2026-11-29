@@ -248,6 +248,22 @@ type Container struct {
 	// Mounts are its mounts as Docker made them: an anonymous volume shows
 	// here under the name Docker gave it.
 	Mounts []Mount
+	// State is what the daemon says the container is doing.
+	State ContainerState
+}
+
+// ContainerState is a container's State as inspect reports it.
+type ContainerState struct {
+	// Status is created, running, restarting, paused, exited or dead.
+	Status       string
+	ExitCode     int
+	OOMKilled    bool
+	Restarting   bool
+	RestartCount int
+	// Health is starting, healthy or unhealthy ("" without a healthcheck);
+	// HealthLog holds the outputs of its last checks, oldest first.
+	Health    string
+	HealthLog []string
 }
 
 // Mount is one mount of a container.
@@ -596,9 +612,20 @@ func (c CLI) Inspect(ctx context.Context, ids ...string) ([]Container, error) {
 				IPAddress string `json:"IPAddress"`
 			} `json:"Networks"`
 		} `json:"NetworkSettings"`
-		State struct {
-			StartedAt string `json:"StartedAt"`
-			PID       int    `json:"Pid"`
+		RestartCount int `json:"RestartCount"`
+		State        struct {
+			Status     string `json:"Status"`
+			ExitCode   int    `json:"ExitCode"`
+			OOMKilled  bool   `json:"OOMKilled"`
+			Restarting bool   `json:"Restarting"`
+			StartedAt  string `json:"StartedAt"`
+			PID        int    `json:"Pid"`
+			Health     *struct {
+				Status string `json:"Status"`
+				Log    []struct {
+					Output string `json:"Output"`
+				} `json:"Log"`
+			} `json:"Health"`
 		} `json:"State"`
 		HostConfig struct {
 			CgroupParent string `json:"CgroupParent"`
@@ -632,7 +659,14 @@ func (c CLI) Inspect(ctx context.Context, ids ...string) ([]Container, error) {
 		for _, m := range r.Mounts {
 			mounts = append(mounts, Mount{Type: m.Type, Name: m.Name, Destination: m.Destination})
 		}
-		cs = append(cs, Container{ID: r.ID, Name: strings.TrimPrefix(r.Name, "/"), Image: r.Config.Image, Labels: labels, Networks: nets, WorkingDir: r.Config.WorkingDir, StartedAt: started, CgroupParent: r.HostConfig.CgroupParent, PID: r.State.PID, Mounts: mounts})
+		st := ContainerState{Status: r.State.Status, ExitCode: r.State.ExitCode, OOMKilled: r.State.OOMKilled, Restarting: r.State.Restarting, RestartCount: r.RestartCount}
+		if h := r.State.Health; h != nil {
+			st.Health = h.Status
+			for _, l := range h.Log {
+				st.HealthLog = append(st.HealthLog, l.Output)
+			}
+		}
+		cs = append(cs, Container{ID: r.ID, Name: strings.TrimPrefix(r.Name, "/"), Image: r.Config.Image, Labels: labels, Networks: nets, WorkingDir: r.Config.WorkingDir, StartedAt: started, CgroupParent: r.HostConfig.CgroupParent, PID: r.State.PID, Mounts: mounts, State: st})
 	}
 	return cs, nil
 }

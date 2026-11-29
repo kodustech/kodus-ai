@@ -544,7 +544,7 @@ func (b *projectBoot) announce() error {
 func (b *projectBoot) up() error {
 	d, ctx := b.d, b.ctx
 	b.upAt = d.clock.Now()
-	if err := d.d.ComposeUp(ctx, b.project); err != nil {
+	if err := b.composeUp(); err != nil {
 		return err
 	}
 	b.upped = d.clock.Now()

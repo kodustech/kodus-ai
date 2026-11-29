@@ -1,0 +1,228 @@
+package dockergvisor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
+)
+
+const (
+	// upFailureLogLines is how much of an unhealthy service's log a failed
+	// up keeps; upFailureHealth its last health checks.
+	upFailureLogLines = 80
+	upFailureHealth   = 3
+	// upFailureLine cuts each health output, log line and progress line.
+	upFailureLine = 200
+	// upFailureProgress is how many of compose's own progress lines close
+	// the failure.
+	upFailureProgress = 10
+	// maxUpFailureBytes bounds the services' part of the failure; the agent
+	// bounds the whole bundle again.
+	maxUpFailureBytes = 48 << 10
+	// upFailureTimeout bounds reading the services after the up ended.
+	upFailureTimeout = 30 * time.Second
+)
+
+// upWatchEvery is how often a compose up that is waiting looks at its
+// containers for one that has already failed (a variable for tests).
+var upWatchEvery = 3 * time.Second
+
+// upFailure is a failed compose up with what its services say: the state,
+// last health checks and log tail of each that is not ready, then compose's
+// own progress lines. It unwraps to the sentinel (exited, oom) when the
+// wait was cut for a failed container, and to the compose error.
+type upFailure struct {
+	detail   string
+	progress string
+	cause    error
+	sentinel error
+}
+
+func (e *upFailure) Error() string {
+	var b strings.Builder
+	if e.sentinel != nil {
+		b.WriteString(e.sentinel.Error())
+		b.WriteString("\n")
+	}
+	if e.detail != "" {
+		b.WriteString(e.detail)
+		b.WriteString("\n")
+	}
+	b.WriteString(e.progress)
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (e *upFailure) Unwrap() []error {
+	if e.sentinel != nil {
+		return []error{e.sentinel, e.cause}
+	}
+	return []error{e.cause}
+}
+
+// composeUp runs compose up --wait and, while it waits, stops it when a
+// container has exited with a failure or been OOM killed. Any failure is
+// returned with what the project's services say.
+func (b *projectBoot) composeUp() error {
+	d, ctx := b.d, b.ctx
+	upCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- d.d.ComposeUp(upCtx, b.project) }()
+	tick := time.NewTicker(upWatchEvery)
+	defer tick.Stop()
+	var sentinel error
+	var err error
+wait:
+	for {
+		select {
+		case err = <-done:
+			break wait
+		case <-tick.C:
+			if s := d.failedService(upCtx, b.name); s != nil {
+				sentinel = driver.ErrServiceExited
+				if s.State.OOMKilled {
+					sentinel = driver.ErrServiceOOM
+				}
+				cancel()
+				err = <-done
+				if err == nil {
+					err = errors.New("compose up stopped: " + serviceLabel(s))
+				}
+				break wait
+			}
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), upFailureTimeout)
+	defer stop()
+	return &upFailure{detail: d.serviceFailures(rctx, b.name), progress: progressTail(err), cause: err, sentinel: sentinel}
+}
+
+func serviceLabel(c *dockercli.Container) string {
+	return c.Labels["com.docker.compose.service"]
+}
+
+func projectContainers(ctx context.Context, d *Driver, project string) []dockercli.Container {
+	ids, err := d.d.IDs(ctx, dockercli.Filters{"label": {"com.docker.compose.project=" + project}})
+	if err != nil || len(ids) == 0 {
+		return nil
+	}
+	cs, err := d.d.Inspect(ctx, ids...)
+	if err != nil {
+		return nil
+	}
+	return cs
+}
+
+// failedService is a container of the project that has exited with a
+// failure or been OOM killed, nil when none has. A restarting container, a
+// finished one (exit 0) and a healthy one are not.
+func (d *Driver) failedService(ctx context.Context, project string) *dockercli.Container {
+	cs := projectContainers(ctx, d, project)
+	for i := range cs {
+		s := cs[i].State
+		if s.Restarting || s.Status == "restarting" {
+			continue
+		}
+		if s.OOMKilled || ((s.Status == "exited" || s.Status == "dead") && s.ExitCode != 0) {
+			return &cs[i]
+		}
+	}
+	return nil
+}
+
+// serviceFailures is, for each service that is not ready, its state, its last
+// health checks and the tail of its log, redacted and within
+// maxUpFailureBytes.
+func (d *Driver) serviceFailures(ctx context.Context, project string) string {
+	var bad []dockercli.Container
+	for _, c := range projectContainers(ctx, d, project) {
+		s := c.State
+		notReady := s.OOMKilled || s.Restarting || s.RestartCount > 0 && s.Status != "running" ||
+			s.Status == "restarting" || s.Status == "dead" || s.Status == "exited" && s.ExitCode != 0 ||
+			s.Health == "unhealthy" || s.Health == "starting"
+		if notReady && serviceLabel(&c) != "" {
+			bad = append(bad, c)
+		}
+	}
+	if len(bad) == 0 {
+		return ""
+	}
+	budget := maxUpFailureBytes / len(bad)
+	var out []string
+	for i := range bad {
+		c := &bad[i]
+		s := c.State
+		name := serviceLabel(c)
+		out = append(out, redactLine(fmt.Sprintf("service %s: state=%s health=%s exit=%d oom=%t restarts=%d", name, s.Status, orNone(s.Health), s.ExitCode, s.OOMKilled, s.RestartCount)))
+		hl := s.HealthLog
+		if len(hl) > upFailureHealth {
+			hl = hl[len(hl)-upFailureHealth:]
+		}
+		used := 0
+		for _, h := range hl {
+			line := "  health check: " + redactLine(strings.TrimSpace(h))
+			used += len(line) + 1
+			out = append(out, line)
+		}
+		raw, err := d.d.ComposeLogs(ctx, project, name, upFailureLogLines)
+		if err != nil {
+			out = append(out, "  logs unavailable: "+redactLine(err.Error()))
+			continue
+		}
+		text := strings.TrimRight(string(raw), "\n")
+		if text == "" {
+			continue
+		}
+		lines := strings.Split(text, "\n")
+		if len(lines) > upFailureLogLines {
+			lines = lines[len(lines)-upFailureLogLines:]
+		}
+		var logs []string
+		for j := len(lines) - 1; j >= 0; j-- {
+			line := "  log: " + redactLine(lines[j])
+			if used += len(line) + 1; used > budget {
+				break
+			}
+			logs = append(logs, line)
+		}
+		for j := len(logs) - 1; j >= 0; j-- {
+			out = append(out, logs[j])
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
+}
+
+// redactLine is a line redacted with the cell's patterns, then cut.
+func redactLine(s string) string {
+	s, _ = redact.Patterns(s)
+	s, _ = redact.Clip(s, upFailureLine)
+	return s
+}
+
+// progressTail is the end of compose's own output in err, each line cut.
+func progressTail(err error) string {
+	lines := strings.Split(strings.TrimRight(err.Error(), "\n"), "\n")
+	if len(lines) > upFailureProgress {
+		lines = lines[len(lines)-upFailureProgress:]
+	}
+	for i := range lines {
+		lines[i] = redactLine(lines[i])
+	}
+	return strings.Join(lines, "\n")
+}

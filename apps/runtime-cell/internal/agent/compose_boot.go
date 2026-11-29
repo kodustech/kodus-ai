@@ -153,6 +153,10 @@ func upBlocker(err error) error {
 	switch {
 	case errors.Is(err, driver.ErrOutOfMemory):
 		return blockerErr(protocol.BlockerKindResources, "out_of_memory", err)
+	case errors.Is(err, driver.ErrServiceOOM):
+		return blockerErr(protocol.BlockerKindToolchain, "compose_up_oom", err)
+	case errors.Is(err, driver.ErrServiceExited):
+		return blockerErr(protocol.BlockerKindToolchain, "compose_up_exited", err)
 	case errors.Is(err, driver.ErrDiskCapacity):
 		return blockerErr(protocol.BlockerKindResources, "disk_capacity", err)
 	case errors.As(err, &step):

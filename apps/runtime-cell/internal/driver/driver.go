@@ -580,6 +580,16 @@ var ErrWorkloadBoot = errors.New("driver: the workload's own project did not com
 // machine size to raise or a build to trim, never a retry.
 var ErrOutOfMemory = errors.New("driver: the workload ran out of memory")
 
+// ErrServiceExited and ErrServiceOOM mark a compose up that stopped waiting
+// because a service's container had exited with a failure (not one that is
+// restarting) or been killed for its memory limit: the repository's
+// toolchain/compose_up_exited and compose_up_oom, found at once instead of
+// at the health timeout. The error text carries the service's state and log.
+var (
+	ErrServiceExited = errors.New("driver: a service exited while the project came up")
+	ErrServiceOOM    = errors.New("driver: a service was killed for its memory while the project came up")
+)
+
 // ErrBuilderFailed marks an image build whose builder ended without BuildKit
 // saying a step of the build failed: docker could not run the builder (exit
 // 125 to 127), or the builder died while steps were still running. The

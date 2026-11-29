@@ -26,6 +26,8 @@ func TestUpBlockerTellsThePlatformFromTheProject(t *testing.T) {
 		{&sandbox.RefusedError{Violations: []sandbox.Violation{{Path: "services.a.privileged", Reason: "privileged containers reach the host"}}}, protocol.BlockerKindToolchain, "compose_refused"},
 		{fmt.Errorf("%w: build api passed 4g", driver.ErrOutOfMemory), protocol.BlockerKindResources, "out_of_memory"},
 		{&driver.RecipeStepError{Step: "seed", Err: errors.New("exit 1")}, protocol.BlockerKindSeedData, "recipe_seed"},
+		{fmt.Errorf("dockergvisor: %w: app exit=3", driver.ErrServiceExited), protocol.BlockerKindToolchain, "compose_up_exited"},
+		{fmt.Errorf("dockergvisor: %w: app oom=true", driver.ErrServiceOOM), protocol.BlockerKindToolchain, "compose_up_oom"},
 		{errors.New("dockergvisor: build api: step [deps 3/5] RUN npm ci failed:\n  npm ERR! code ENOTFOUND"), protocol.BlockerKindToolchain, "compose_up"},
 	} {
 		var be *blockerError
