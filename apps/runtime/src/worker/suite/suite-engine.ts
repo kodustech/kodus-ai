@@ -52,6 +52,7 @@ import type { SuiteShardHost } from '../../shared/persistence/suite-demand';
 import type { RunClaims } from '../run/ports';
 import { acquireWaitingForRoom } from '../env/capacity-wait';
 import { CellUnavailableError } from '../../shared/errors';
+import { degrade, observed, settled, settledCleanup } from '../../shared/observability/degrade';
 
 export type { SuiteShardHost };
 
@@ -374,7 +375,7 @@ export class SuiteEngine {
             return await this.drive(ctx);
         } catch (e) {
             // However the run threw, its row is closed: a person never sees it running for good.
-            await runs.finish(req.organizationId, req.suiteRunId, 'errored', new Date(clock.now()), ctx ? this.machineOf(ctx) : {}).catch(() => undefined);
+            await settledCleanup(runs.finish(req.organizationId, req.suiteRunId, 'errored', new Date(clock.now()), ctx ? this.machineOf(ctx) : {}), 'suite_run_finish');
             throw e;
         } finally {
             await this.cleanup(req, ctx);
@@ -504,8 +505,8 @@ export class SuiteEngine {
         const claimId = shard.claimId;
         const turn = ctx.artifactChain.then(async () => {
             const remaining = (ctx.inputs.artifactBudgetBytes ?? SUITE_ARTIFACT_BUDGET_BYTES) - ctx.artifactBytes;
-            const kept = await keeper
-                .keep({
+            const kept = await settled(
+                keeper.keep({
                     organizationId: ctx.req.organizationId,
                     suiteRunId: ctx.req.suiteRunId,
                     side: ctx.side,
@@ -517,19 +518,22 @@ export class SuiteEngine {
                     failed,
                     remainingBytes: Math.max(0, remaining),
                     ...(ctx.inputs.canaries?.length ? { canaries: ctx.inputs.canaries } : {}),
-                })
-                .catch(() => undefined);
+                }),
+                'suite_artifacts',
+                { claimId },
+            );
             if (!kept) return;
             ctx.artifactBytes += kept.keptBytes;
             const bySpec = new Map<string, Array<{ name: string; key: string; contentType: string; bytes: number }>>();
             for (const a of kept.artifacts) bySpec.set(a.spec, [...(bySpec.get(a.spec) ?? []), { name: a.name, key: a.key, contentType: a.contentType, bytes: a.bytes }]);
-            if (bySpec.size > 0) await this.d.runs.recordArtifacts(ctx.req.organizationId, ctx.req.suiteRunId, { phase: 'shard', shard: shard.shard }, [...bySpec].map(([spec, artifacts]) => ({ spec, artifacts }))).catch(() => undefined);
+            if (bySpec.size > 0) await settled(this.d.runs.recordArtifacts(ctx.req.organizationId, ctx.req.suiteRunId, { phase: 'shard', shard: shard.shard }, [...bySpec].map(([spec, artifacts]) => ({ spec, artifacts }))), 'suite_artifacts', { claimId });
             if (kept.leaked) {
                 ctx.leaked = true;
                 ctx.stop.abort();
             }
         });
-        ctx.artifactChain = turn.catch(() => undefined);
+        // The chain only orders the turns; a turn's failure reaches the shard that awaits `turn`.
+        ctx.artifactChain = observed(turn).then(() => undefined);
         return turn;
     }
 
@@ -628,7 +632,7 @@ export class SuiteEngine {
         const claim = await Promise.race([acquiring, drained]);
         if (claim === 'drained') {
             // It still comes up some day: released the moment it does.
-            void acquiring.then((c) => this.adopt(ctx, c, false)).catch(() => undefined);
+            void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');
             return;
         }
         if (isBlocked(claim)) {
@@ -654,7 +658,7 @@ export class SuiteEngine {
             }
         } finally {
             // A shard that ends with claims it did not finish (an error, a lost host) gives them back at once instead of after the lease.
-            if (queued) await this.d.queue!.release(req.organizationId, req.suiteRunId, shard.shard, new Date(this.d.clock.now())).catch(() => undefined);
+            if (queued) await settledCleanup(this.d.queue!.release(req.organizationId, req.suiteRunId, shard.shard, new Date(this.d.clock.now())), 'suite_queue');
             await this.markShard(ctx, shard.shard, 'finished');
         }
     }
@@ -663,7 +667,7 @@ export class SuiteEngine {
     private adopt(ctx: RunCtx, claim: Claim | Blocked, wanted: boolean): void {
         if (isBlocked(claim)) return;
         if (wanted && !ctx.cleaned) ctx.claims.push(claim.claimId);
-        else void this.d.env.release(claim.claimId).catch(() => undefined);
+        else void settledCleanup(this.d.env.release(claim.claimId), 'suite_cleanup', { claimId: claim.claimId });
     }
 
     // ---- the dynamic queue (section 6)
@@ -730,7 +734,7 @@ export class SuiteEngine {
         const org = req.organizationId;
         const clock = this.d.clock;
         const durations = estimateDurations(inputs.specs, ctx.stats);
-        const beat = () => q.renew(org, req.suiteRunId, shard.shard, new Date(clock.now())).catch(() => undefined);
+        const beat = () => settled(q.renew(org, req.suiteRunId, shard.shard, new Date(clock.now())), 'suite_queue', { claimId });
         for (let batchNo = 0; ; ) {
             if (ctx.stop.signal.aborted || this.cancelled(ctx) || ctx.leaked) return;
             const left = Math.min(inputs.config.shardTimeoutMs - (clock.now() - (shard.startedAt ?? clock.now())), (inputs.deadlineAt ?? Infinity) - clock.now());
@@ -809,7 +813,8 @@ export class SuiteEngine {
 
     /** When a shard's claim was ready and when its specs ended: best effort, a failed write never fails the run. */
     private async markShard(ctx: RunCtx, shard: number, moment: 'running' | 'finished'): Promise<void> {
-        await this.d.runs.markShard?.(ctx.req.organizationId, ctx.req.suiteRunId, shard, moment, new Date(this.d.clock.now())).catch(() => undefined);
+        const marked = this.d.runs.markShard?.(ctx.req.organizationId, ctx.req.suiteRunId, shard, moment, new Date(this.d.clock.now()));
+        if (marked) await settled(marked, 'suite_shard_mark');
     }
 
     private async runShard(ctx: RunCtx, shard: ShardRun, claimId: string, runnable: readonly string[]): Promise<void> {
@@ -947,7 +952,9 @@ export class SuiteEngine {
             let parsed: SpecResult[];
             try {
                 parsed = f.endsWith('.json') ? parseMochawesome(r.stdout) : parseJUnit(r.stdout);
-            } catch {
+            } catch (e) {
+                // Tried again at the next poll; counted so a result file that never parses is seen.
+                degrade('suite_artifacts', e, { claimId: col.claimId });
                 continue;
             }
             col.seen.add(f);
@@ -1097,7 +1104,8 @@ export class SuiteEngine {
             ...(baseline ? { baseline } : {}),
             notRunSpecs,
         });
-        if (classification.requestTemplateBuild) await this.d.templates?.requestBuild?.(req.organizationId, req.environmentId).catch(() => undefined);
+        const requested = classification.requestTemplateBuild ? this.d.templates?.requestBuild?.(req.organizationId, req.environmentId) : undefined;
+        if (requested) await settled(requested, 'template_build_request');
         return classification;
     }
 
@@ -1191,7 +1199,7 @@ export class SuiteEngine {
         const store = this.d.mainResults;
         if (!store || specs.length === 0) return out;
         const shas = [...new Set([ctx.req.mergeBase, ctx.req.mainSha].filter((x): x is string => !!x))];
-        const found = await store.at(ctx.req.organizationId, ctx.req.environmentId, this.digestOf(ctx), shas, specs).catch(() => undefined);
+        const found = await settled(store.at(ctx.req.organizationId, ctx.req.environmentId, this.digestOf(ctx), shas, specs), 'suite_baseline');
         for (const [spec, f] of found ?? []) {
             const outcome = mainOutcomeAt(f.observations);
             if (outcome !== 'passed' && outcome !== 'failed') continue;
@@ -1212,12 +1220,13 @@ export class SuiteEngine {
         const store = this.d.mainResults;
         const rows = results.filter((r) => r.status === 'passed' || r.status === 'failed').map((r) => ({ spec: r.spec, status: r.status as 'passed' | 'failed', ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests.map((t) => ({ title: t.title, status: t.status, ...(t.status === 'failed' ? { errorSignature: signatureOf(t) } : {}) })) }));
         if (!store || rows.length === 0) return;
-        await store.record({ organizationId: ctx.req.organizationId, environmentId: ctx.req.environmentId, suiteRunId: ctx.req.suiteRunId, mainSha, suiteDigest: this.digestOf(ctx), source, observedAt: new Date(this.d.clock.now()), rows }).catch(() => undefined);
+        await settled(store.record({ organizationId: ctx.req.organizationId, environmentId: ctx.req.environmentId, suiteRunId: ctx.req.suiteRunId, mainSha, suiteDigest: this.digestOf(ctx), source, observedAt: new Date(this.d.clock.now()), rows }), 'suite_baseline');
     }
 
     /** Main's history of the failing specs, for the classifier (flaky = different outcomes on one commit). */
     private async mainHistoryOf(ctx: RunCtx, specs: readonly string[]): Promise<Record<string, { flaky: boolean; failureSignatures: string[] }> | undefined> {
-        const found = await this.d.mainResults?.history(ctx.req.organizationId, ctx.req.environmentId, specs).catch(() => undefined);
+        const asked = this.d.mainResults?.history(ctx.req.organizationId, ctx.req.environmentId, specs);
+        const found = asked ? await settled(asked, 'suite_main_history') : undefined;
         if (!found) return undefined;
         return Object.fromEntries([...found].map(([spec, obs]) => {
             const h = mainSpecHistory(obs);
@@ -1344,10 +1353,12 @@ export class SuiteEngine {
      */
     private async cleanup(req: RuntimeSuiteRequested, ctx: RunCtx | undefined): Promise<void> {
         if (ctx) ctx.cleaned = true;
-        const held = await this.d.claims?.forRun(req.organizationId, req.suiteRunId).then((rows) => rows.map((r) => r.claimId), () => [] as string[]);
-        for (const claimId of new Set([...(ctx?.claims ?? []), ...(held ?? [])])) await this.d.env.release(claimId).catch(() => undefined);
-        await this.d.demand.end().catch(() => undefined);
-        await this.d.runs.closeShards?.(req.organizationId, req.suiteRunId, new Date(this.d.clock.now())).catch(() => undefined);
+        const heldRows = this.d.claims?.forRun(req.organizationId, req.suiteRunId);
+        const held = heldRows ? (await settledCleanup(heldRows, 'suite_cleanup', undefined, []))?.map((r) => r.claimId) : undefined;
+        for (const claimId of new Set([...(ctx?.claims ?? []), ...(held ?? [])])) await settledCleanup(this.d.env.release(claimId), 'suite_cleanup', { claimId });
+        await settledCleanup(this.d.demand.end(), 'suite_cleanup');
+        const closing = this.d.runs.closeShards?.(req.organizationId, req.suiteRunId, new Date(this.d.clock.now()));
+        if (closing) await settledCleanup(closing, 'suite_cleanup');
     }
 }
 
