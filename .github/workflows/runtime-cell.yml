@@ -13,6 +13,7 @@ on:
             - "apps/runtime-cell/**"
             - "libs/runtime/protocol/**"
             - "libs/runtime/redaction/**"
+            - "libs/runtime/environment/**"
             - "docker-bake.hcl"
             - ".github/workflows/runtime-cell.yml"
             - ".github/workflows/runtime-cell-release.yml"
@@ -23,6 +24,7 @@ on:
             - "apps/runtime-cell/**"
             - "libs/runtime/protocol/**"
             - "libs/runtime/redaction/**"
+            - "libs/runtime/environment/**"
             - "docker-bake.hcl"
             - ".github/workflows/runtime-cell.yml"
             - ".github/workflows/runtime-cell-release.yml"
@@ -96,7 +98,6 @@ jobs:
                   HUSKY: '0'
               run: |
                   corepack enable
-                  corepack prepare pnpm@11.9.0 --activate
                   pnpm install --frozen-lockfile --ignore-scripts
                   node -r ts-node/register/transpile-only -r tsconfig-paths/register libs/runtime/protocol/scripts/dump-json-schema.ts --check
 
