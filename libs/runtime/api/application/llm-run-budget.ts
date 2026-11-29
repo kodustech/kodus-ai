@@ -1,5 +1,6 @@
 import { ConflictException, ForbiddenException, HttpException, HttpStatus, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 
+import { createLogger } from '@libs/core/log/logger';
 import { isTerminal } from '@libs/runtime/run';
 
 import { startOfUtcDay, withOrgBudget, type RuntimeLlmBudgetLimits } from '../domain/budget';
@@ -136,9 +137,30 @@ export interface BudgetRefusal {
     limit: number;
 }
 
-/** The 429 a refused call answers, with the scope that refused it. */
-export const llmBudgetExceeded = (refused: BudgetRefusal) =>
-    new HttpException(
-        { statusCode: HttpStatus.TOO_MANY_REQUESTS, code: 'llm_budget_exceeded', scope: refused.exhausted, spent: refused.spent, limit: refused.limit },
+const logger = createLogger('RuntimeLlmBudget');
+
+/**
+ * The 429 a refused call answers, with the scope that refused it. It carries a `message` and `details` because the
+ * API's exception filter copies `code` and `details` into its answer only from a response that has a `message`;
+ * without them the worker saw a bare 429 and took it for an overloaded provider. The refusal is logged here, with
+ * the scope, what was spent, the limit and (when the caller gives them) the run and org ids.
+ */
+export const llmBudgetExceeded = (refused: BudgetRefusal, context: { runId?: string; organizationId?: string } = {}) => {
+    logger.warn({
+        message: `LLM budget refused a call: scope ${refused.exhausted}, ${refused.spent} of ${refused.limit} tokens`,
+        context: 'RuntimeLlmBudget',
+        metadata: { ...context, scope: refused.exhausted, spent: refused.spent, limit: refused.limit },
+    });
+    return new HttpException(
+        {
+            statusCode: HttpStatus.TOO_MANY_REQUESTS,
+            code: 'llm_budget_exceeded',
+            message: `The LLM budget is spent (scope ${refused.exhausted}: ${refused.spent} of ${refused.limit} tokens)`,
+            scope: refused.exhausted,
+            spent: refused.spent,
+            limit: refused.limit,
+            details: { scope: refused.exhausted, spent: refused.spent, limit: refused.limit },
+        },
         HttpStatus.TOO_MANY_REQUESTS,
     );
+};

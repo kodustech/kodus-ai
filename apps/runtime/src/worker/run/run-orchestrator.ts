@@ -2328,6 +2328,8 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
             if (isCancellation(e)) throw e;
             await dropEarlyPlan(run);
             if (e instanceof RunAbort) return finishRun(run, e.state, undefined, e.reason, e.patch);
+            // A spent budget is named as such (the planner's refusal carries its scope), not as an unreachable LLM.
+            if (e instanceof LlmBudgetExceededError && typeof (e as { reason?: unknown }).reason === 'string') return finishRun(run, 'errored', undefined, (e as unknown as { reason: string }).reason);
             if (e instanceof LlmBudgetExceededError || e instanceof LlmUnavailableError) return finishRun(run, 'errored', undefined, `LLM unavailable: ${e.message}`);
             return finishRun(run, 'errored', undefined, (e as Error)?.message ?? 'unknown error');
         } finally {

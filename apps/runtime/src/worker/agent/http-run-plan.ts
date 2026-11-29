@@ -28,6 +28,37 @@ export const PLAN_OVERLOAD_RETRY_MS: readonly number[] = [10_000, 30_000];
 export const PLAN_OVERLOAD_MAX_PAUSE_MS = 45_000;
 export const PLAN_OVERLOAD_MAX_TOTAL_MS = 90_000;
 
+const SCOPE_SUBJECT: Record<string, [subject: string, resets: string]> = {
+    run: ['this Run', 'a new Run starts with a fresh budget'],
+    pull_request: ['this pull request', 'it does not reset by itself: raise the limit to test this pull request again'],
+    org_day: ['this organization for the day', 'it resets at 00:00 UTC'],
+};
+
+/** The product's budget refusal, with the scope that refused and what the Run ends with as its reason. */
+export class PlanBudgetExceededError extends LlmBudgetExceededError {
+    constructor(
+        readonly scope: string,
+        readonly spent?: number,
+        readonly limit?: number,
+    ) {
+        const [subject] = SCOPE_SUBJECT[scope] ?? [`scope ${scope}`, ''];
+        const counts = typeof spent === 'number' && typeof limit === 'number' ? `scope ${scope}: ${spent} of ${limit} tokens` : `scope ${scope}`;
+        super(`the LLM budget of ${subject} is spent (${counts})`);
+    }
+
+    get reason(): string {
+        const resets = SCOPE_SUBJECT[this.scope]?.[1];
+        return resets ? `${this.message}; ${resets}` : this.message;
+    }
+}
+
+/** The refusal's scope, spent and limit: the filter puts them under `details`; a body written straight has them at the top. */
+const budgetRefusal = (body: any): PlanBudgetExceededError => {
+    const from = body?.details && typeof body.details === 'object' ? body.details : body;
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+    return new PlanBudgetExceededError(typeof from?.scope === 'string' ? from.scope : typeof body?.scope === 'string' ? body.scope : 'run', num(from?.spent), num(from?.limit));
+};
+
 /** 429, 503 or 529 that is not the product's own budget refusal (llm_budget_exceeded). */
 const overloaded = (status: number, body: any): boolean => {
     if (status === 429) return body?.code !== 'llm_budget_exceeded';
@@ -102,7 +133,7 @@ export class HttpRunPlanClient implements RunPlanClient {
                 throw new LlmUnavailableError(`the test planner did not answer (${failureName(e)})`);
             }
             const { res, body } = answer;
-            if (res.status === 429 && body?.code === 'llm_budget_exceeded') throw new LlmBudgetExceededError(`run ${call.runId} exhausted the ${body?.scope ?? 'run'} LLM budget`);
+            if (res.status === 429 && body?.code === 'llm_budget_exceeded') throw budgetRefusal(body);
             if (!res.ok && overloaded(res.status, body) && retry < delays.length && !call.signal?.aborted) {
                 const waitMs = Math.min(retryAfterMs(res.headers?.get('retry-after'), Date.now()) ?? delays[retry], PLAN_OVERLOAD_MAX_PAUSE_MS);
                 if (waited + waitMs <= PLAN_OVERLOAD_MAX_TOTAL_MS) {

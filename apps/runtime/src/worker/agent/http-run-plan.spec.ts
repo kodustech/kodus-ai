@@ -2,7 +2,7 @@ import { devSealKey } from '../../testing/dev-seal-key';
 import { SealedSecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
 import { HttpRunPlanClient } from './http-run-plan';
-import { LlmUnavailableError } from './llm-gateway';
+import { LlmBudgetExceededError, LlmUnavailableError } from './llm-gateway';
 
 const TOKEN = 'krt1.fake-run-token.sig';
 const secrets = new SealedSecretOpener(devSealKey());
@@ -62,6 +62,32 @@ describe('HttpRunPlanClient', () => {
             expect(err.message).toBe('the test planner answered 429');
             expect(calls).toBe(3);
             expect(slept).toEqual([1_000, 2_000]);
+        });
+
+        it('names the budget that refused, as the filter shapes it (code and details under a message)', async () => {
+            const f: FetchLike = async () => refused(429, undefined, { statusCode: 429, message: 'LLM budget spent', code: 'llm_budget_exceeded', details: { scope: 'pull_request', spent: 612_000, limit: 600_000 } });
+            const err = await client(f, []).plan(call).catch((e) => e);
+            expect(err).toBeInstanceOf(LlmBudgetExceededError);
+            expect(err.scope).toBe('pull_request');
+            expect(err.spent).toBe(612_000);
+            expect(err.limit).toBe(600_000);
+            expect(err.message).toBe('the LLM budget of this pull request is spent (scope pull_request: 612000 of 600000 tokens)');
+            expect(err.reason).toBe('the LLM budget of this pull request is spent (scope pull_request: 612000 of 600000 tokens); it does not reset by itself: raise the limit to test this pull request again');
+        });
+
+        it('says when each scope resets', async () => {
+            const reason = async (scope: string) => {
+                const f: FetchLike = async () => refused(429, undefined, { code: 'llm_budget_exceeded', message: 'x', details: { scope, spent: 5, limit: 4 } });
+                return (await client(f, []).plan(call).catch((e) => e)).reason;
+            };
+            expect(await reason('org_day')).toBe("the LLM budget of this organization for the day is spent (scope org_day: 5 of 4 tokens); it resets at 00:00 UTC");
+            expect(await reason('run')).toBe('the LLM budget of this Run is spent (scope run: 5 of 4 tokens); a new Run starts with a fresh budget');
+        });
+
+        it('still reads a body that carries the scope at the top level', async () => {
+            const f: FetchLike = async () => refused(429, undefined, { code: 'llm_budget_exceeded', scope: 'run', spent: 1, limit: 2 });
+            const err = await client(f, []).plan(call).catch((e) => e);
+            expect([err.scope, err.spent, err.limit]).toEqual(['run', 1, 2]);
         });
 
         it('never sends again a 4xx other than 429, nor the budget refusal', async () => {
