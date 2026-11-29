@@ -28,6 +28,7 @@ import {
     shardTargetMs,
     spreadOnto,
     suiteDigestOf,
+    suiteVerdictOf,
     type SpecResult,
     type SpecStats,
     type SuiteFailure,
@@ -201,7 +202,7 @@ export async function acquireSuiteClaim(
 const SHARD_CELL_RETRY_MS = 10_000;
 const HOST_POLL_MS = 5_000;
 /** The longest a Run's shard waits for the PR image when the suite has no deadline of its own. */
-const PR_IMAGE_WAIT_MS = 30 * 60_000;
+export const PR_IMAGE_WAIT_MS = 30 * 60_000;
 /** The demand row lives 120 s unless asked again; the engine asks again at this pace while the run lives. */
 const DEMAND_REFRESH_MS = 45_000;
 const READ_TIMEOUT_MS = 60_000;
@@ -1334,16 +1335,19 @@ export class SuiteEngine {
     }
 
     /**
-     * D4: a regression fails the run; flaky, pre-existing and recovered infra never do; anything unconfirmed or
-     * unclassified with no regression is neutral, and fails with the strict gate. A baseline has no classification:
-     * a red spec is a result of main, and a spec that never ran leaves it neutral.
+     * The state a run ends in: `suiteVerdictOf` (libs/runtime/suite/verdict.ts) when it was classified. A baseline has no
+     * classification: a red spec is a result of main, and a spec that never ran leaves it neutral (a baseline publishes nothing).
      */
     private stateOf(ctx: RunCtx, firstPass: FirstPassSpec[], classification: Classification | undefined): SuiteRunState {
         if (!classification) return firstPass.some((s) => s.status === 'failed') ? 'failed' : firstPass.some((s) => s.status === 'not_run' || s.status === 'infra') ? 'neutral' : 'passed';
-        if (classification.tests.some((t) => t.class === 'regression')) return 'failed';
-        const unknown = classification.tests.some((t) => t.class === 'unclassified' || t.class === 'failed_unconfirmed' || t.class === 'regression_unconfirmed' || t.class === 'regression_probable');
-        if (!unknown) return 'passed';
-        return ctx.inputs.config.gate === 'strict' ? 'failed' : 'neutral';
+        return suiteVerdictOf({
+            classification,
+            firstPass: firstPass.map((s) => ({ spec: s.spec, status: s.status, ...(s.result?.errorSignature ? { errorSignature: s.result.errorSignature } : {}) })),
+            ...(ctx.inputs.config.gate ? { gate: ctx.inputs.config.gate } : {}),
+            specsPlanned: ctx.inputs.specs.length,
+            ...(ctx.inputs.selection ? { selectionMode: ctx.inputs.selection.mode } : {}),
+            ranCount: firstPass.filter((s) => s.status === 'passed' || s.status === 'failed' || s.status === 'skipped').length,
+        }).state;
     }
 
     /**

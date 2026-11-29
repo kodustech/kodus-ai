@@ -559,10 +559,20 @@ the suite run starts, updated at each phase (first pass, re-run), closed with th
   failing line from the error stack when it is in the spec, message = the error, cut at 400 chars and redacted. GitHub
   accepts at most 50 annotations per request (Checks API docs, not fetched here); more go in follow-up updates of the
   same check run. `flaky` and `pre_existing` are in the table, not annotations.
-- **Conclusion**: `failure` if there is at least one `regression`; `success` if none (flaky and pre_existing never
-  fail); `neutral` if anything is `unclassified` or `failed_unconfirmed` and there is no regression; `timed_out` and
-  `cancelled` as today. CI mode may be set to `strict` (any unclassified failure fails) with the recipe `suite.gate:
-  strict` (D4).
+- **Conclusion**: `failure` if there is at least one `regression`, or an infrastructure red no fresh host recovered
+  (whatever the gate), or nothing ran while specs were planned, or the run `errored`; `success` if none (flaky and
+  pre_existing never fail); `neutral` if anything is unproven (`unclassified`, `failed_unconfirmed`,
+  `regression_unconfirmed`, `regression_probable`, `pre_existing_changed`) and there is no regression, under the
+  lenient gate; `timed_out` and `cancelled` as today. CI mode may be set to `strict` (any unproven failure fails) with
+  the recipe `suite.gate: strict` (D4). **`neutral` never means pass for infra or errored**: GitHub counts a neutral
+  check as passing, so the check is `neutral` only for `no_specs_reached` (the selection chose nothing and nothing is
+  red), the lenient gate, and `not_ready` (a run that could not start for a configuration or first-run state:
+  `template_missing`, `no_repository`, `no_specs`; so a required check is not blocked in a repo whose suite is not ready;
+  `no_host` and `list_failed` are infra faults and fail). Nothing ran while specs were planned fails (`nothing_ran`),
+  except when every spec was not run, timed out or over budget, which keeps the gate-dependent handling; any other `neutral` state concludes `failure`. The report builder recomputes that reason
+  from the stored classification, gate and selection mode; a stored or redriven message keeps the conclusion it was
+  built with. An infra failure titles `Failed: N infrastructure errors`, lists the first 5 specs and the error
+  signature, and tells the author to use GitHub's Re-run on the check.
 - Links: the Run page (`apps/web .../runtime/runs/[runId]`) for Run mode, a new suite page for CI mode (section 13).
 
 ### 10.2 The Run verdict (Run mode)
@@ -688,7 +698,7 @@ reason, like `MachineMinutesChanged`.
 | Template missing | The shard host boots from the cell base and builds the **PR side** cold (the same as a Run today); the suite run takes longer (build 20+ min on the cell, section 15.1); a template build is requested; the check says "started without the template" |
 | boat host unavailable (`host_unavailable`) | The shard is retried on a new host once; two failures: its specs are `not_run`, re-queued onto the other shards' hosts when they finish, else `unclassified/not_run` |
 | Shard crash (runner dies, host lost mid-shard) | Specs with a result stay; the rest re-run **once** on a new host (same plan slice); a second crash: `infra`, not a regression |
-| Services unhealthy in the PR side | The Run's existing boot verdict (`could_not_boot`) applies in Run mode; in CI mode the suite is `infra`, check `neutral` with the boot error |
+| Services unhealthy in the PR side | The Run's existing boot verdict (`could_not_boot`) applies in Run mode; in CI mode the suite is `infra`, check `failure` (`infra`, never `neutral`) with the boot error |
 | Re-run main host cannot start | 9.5 |
 | Output flood | exec output capped per call; logs uploaded with the 256 KiB `logs` limit, truncated with a marker |
 | Hub or worker restart | The DBOS workflow resumes; shards have stable step ids; a shard already finished is not re-run (its results are stored per spec as they arrive) |

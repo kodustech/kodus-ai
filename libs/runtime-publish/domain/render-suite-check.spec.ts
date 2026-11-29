@@ -1,6 +1,6 @@
 import type { SuiteReport } from '@libs/runtime/suite';
 
-import { KODY_RUNTIME_E2E_CHECK_NAME, renderSuiteCheckOutput, suiteCheckNameOf } from './render-suite-check';
+import { KODY_RUNTIME_E2E_CHECK_NAME, renderSuiteCheckOutput, SUITE_INFRA_RERUN_INSTRUCTION, suiteCheckNameOf } from './render-suite-check';
 
 const base: SuiteReport = {
     state: 'passed',
@@ -45,9 +45,9 @@ describe('the suite check output', () => {
     });
 
     it('unclassified failures are neutral and say they are not proven to be the PR', () => {
-        const out = renderSuiteCheckOutput(report({ state: 'neutral', classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 3, infra: 0 } }), {});
+        const out = renderSuiteCheckOutput(report({ state: 'neutral', neutralReason: 'lenient_gate', classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 3, infra: 0 } }), {});
         expect(out.conclusion).toBe('neutral');
-        expect(out.title).toBe('3 failures not classified');
+        expect(out.title).toBe('Not verified: 3 failures not classified');
         expect(out.summary).toContain('| Unclassified | 3 |');
     });
 
@@ -77,11 +77,41 @@ describe('the suite check output', () => {
         expect(renderSuiteCheckOutput(report({ selection: { mode: 'none', total: 40 } }), {}).summary).toContain('No spec is reached by this change: none ran.');
     });
 
-    it('a run that could not start says why, never a green', () => {
-        const out = renderSuiteCheckOutput(report({ state: 'neutral', unavailable: 'template_missing', totals: { passed: 0, failed: 0, skipped: 0, notRun: 0 } }), {});
-        expect(out.conclusion).toBe('neutral');
+    it('an infrastructure failure titles the count, lists the first five specs and the signature, and says how to re-run', () => {
+        const specs = ['a', 'b', 'c', 'd', 'e'].map((n) => `${n}.cy.ts`);
+        const out = renderSuiteCheckOutput(
+            report({ state: 'failed', totals: { passed: 3, failed: 0, skipped: 0, notRun: 7 }, classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 7, infra: 0 }, infraFailures: { count: 7, specs, errorSignature: 'host <n> lost' } }),
+            {},
+        );
+        expect(out.conclusion).toBe('failure');
+        expect(out.title).toBe('Failed: 7 infrastructure errors');
+        for (const s of specs) expect(out.summary).toContain(`- \`${s}\``);
+        expect(out.summary).toContain('host <n> lost');
+        expect(out.summary).toContain(SUITE_INFRA_RERUN_INSTRUCTION);
+        expect(SUITE_INFRA_RERUN_INSTRUCTION).toContain('Re-run');
+        expect(renderSuiteCheckOutput(report({ state: 'failed', classes: { ...base.classes, unclassified: 1 }, infraFailures: { count: 1, specs: ['a.cy.ts'] } }), {}).title).toBe('Failed: 1 infrastructure error');
+    });
+
+    it('an empty selection stays neutral and a neutral with no allowed reason fails', () => {
+        expect(renderSuiteCheckOutput(report({ state: 'neutral', neutralReason: 'no_specs_reached', selection: { mode: 'none', total: 12 } }), {}).conclusion).toBe('neutral');
+        expect(renderSuiteCheckOutput(report({ state: 'neutral' }), {}).conclusion).toBe('failure');
+    });
+
+    it('a run that could not start for a configuration state stays neutral', () => {
+        expect(renderSuiteCheckOutput(report({ state: 'neutral', unavailable: 'no_specs', neutralReason: 'not_ready', totals: { passed: 0, failed: 0, skipped: 0, notRun: 0 } }), {}).conclusion).toBe('neutral');
+    });
+
+    it('a failed run where no spec reported says so', () => {
+        const out = renderSuiteCheckOutput(report({ state: 'failed', totals: { passed: 0, failed: 0, skipped: 0, notRun: 0 }, classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 0, infra: 0 } }), {});
+        expect(out.title).toBe('Failed: no spec ran');
+        expect(out.summary).toContain('No spec reported a result');
+    });
+
+    it('a run that could not start for an infra fault says why, never a green', () => {
+        const out = renderSuiteCheckOutput(report({ state: 'neutral', unavailable: 'no_host', totals: { passed: 0, failed: 0, skipped: 0, notRun: 0 } }), {});
+        expect(out.conclusion).toBe('failure');
         expect(out.title).toBe('Could not run');
-        expect(out.summary).toContain('There is no ready environment template yet');
+        expect(out.summary).toContain('No host could be started');
     });
 
     it('timed out and cancelled map to their own conclusions', () => {

@@ -156,7 +156,7 @@ export class SuiteService {
         // Publish steps retry (run-engine.service.ts `isPublishStep`): a broker that restarts never ends the suite without its check.
         // A shadow (the whole suite in the background, D14) never publishes: the PR's check is the selected run's alone.
         const publisher = cmd.mode === 'shadow' ? undefined : this.d.publisher;
-        const suite = { ...(started.suite.config.cwd ? { cwd: started.suite.config.cwd } : {}) };
+        const suite = { ...(started.suite.config.cwd ? { cwd: started.suite.config.cwd } : {}), ...(started.suite.config.gate ? { gate: started.suite.config.gate } : {}) };
         let closed = false;
         try {
             if (publisher) await step('publish:suite-started', () => publisher.started(cmd));
@@ -475,7 +475,7 @@ export class SuiteService {
         };
     }
 
-    /** The run row that says why nothing ran: neutral, never a failure of the PR. */
+    /** The run row that says why nothing ran. Stored neutral; the check is neutral only for a configuration or first-run reason (`not_ready`), and fails for no_host and list_failed (an infra fault), see neutralReasonOfUnavailable. */
     private async unavailable(cmd: RuntimeSuiteRequested, reason: Extract<SuiteServiceResult, { status: 'unavailable' }>['reason'], blocker?: string): Promise<SuiteServiceResult> {
         await this.d.runs.create(this.runRecord(cmd));
         await this.d.runs.finish(cmd.organizationId, cmd.suiteRunId, 'neutral', new Date(this.d.clock.now()));

@@ -70,7 +70,10 @@ describe('re-running what failed in the first pass', () => {
         const w = world({ specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }], main: [{ fail: 'the page is blank' }] } } });
         const out = await w.run();
         expect(classOf(out)).toEqual({ 'old.cy.ts': 'pre_existing_changed' });
-        expect(out.state).toBe('passed');
+        // Not proven to be the same failure as main: it used to end `passed`, now it is an unproven red (neutral, failed with the strict gate).
+        expect(out.state).toBe('neutral');
+        const strict = world({ specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }], main: [{ fail: 'the page is blank' }] } } }, { cfg: { gate: 'strict' } });
+        expect((await strict.run()).state).toBe('failed');
     });
 
     it('passes on the PR re-run: flaky, whatever main said, and it does not block', async () => {
@@ -113,11 +116,12 @@ describe('re-running what failed in the first pass', () => {
         expect(w.cell.acquires.filter((a) => a.shard === 62)).toHaveLength(1);
     });
 
-    it('infra again on the fresh host is unclassified, never a regression, and the run is neutral', async () => {
+    it('infra again on the fresh host is unclassified, never a regression, and the run fails whatever the gate', async () => {
         const w = world({ specs: { 'a.cy.ts': { pr: ['crash'] }, 'b.cy.ts': {} } });
         const out = await w.run();
         expect(out.classification?.tests).toEqual([expect.objectContaining({ spec: 'a.cy.ts', class: 'unclassified', reason: 'infra', blocks: false }), expect.objectContaining({ spec: 'b.cy.ts', class: 'unclassified', reason: 'infra', blocks: false })]);
-        expect(out.state).toBe('neutral');
+        expect(out.state).toBe('failed');
+        expect((await world({ specs: { 'a.cy.ts': { pr: ['crash'] }, 'b.cy.ts': {} } }, { cfg: { gate: 'strict' } }).run()).state).toBe('failed');
     });
 
     it('specs a shard timeout left unrun are queued once on a fresh host; still unfinished they are unclassified not_run', async () => {
@@ -166,9 +170,10 @@ describe('re-running what failed in the first pass', () => {
         expect(classOf(await reached.run())).toEqual({ 'reg.cy.ts': 'regression' });
     });
 
-    it('with the strict gate an unclassified failure fails the run; by default it is neutral', async () => {
-        const w = world({ specs: { 'a.cy.ts': { pr: ['crash'] }, 'b.cy.ts': {} } }, { cfg: { gate: 'strict' } });
-        expect((await w.run()).state).toBe('failed');
+    it('with the strict gate an unproven failure fails the run; by default it is neutral', async () => {
+        const unproven = { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }], main: [{ fail: 'the page is blank' }] } };
+        expect((await world({ specs: unproven }).run()).state).toBe('neutral');
+        expect((await world({ specs: unproven }, { cfg: { gate: 'strict' } }).run()).state).toBe('failed');
     });
 
     it('a baseline run is the first pass alone: a red spec on main is a result, never re-run or classified', async () => {

@@ -1,6 +1,8 @@
 import type { Classification, ClassifiedTest } from './classifier';
 import type { FullReason } from './select';
+import { errorSignature } from './error-signature';
 import type { TestResult } from './types';
+import { isInfraRed, neutralReasonOf, neutralReasonOfUnavailable, type SuiteNeutralReason } from './verdict';
 
 // What the suite's check says (docs/runtime/e2e-suites.md section 10.1), as structured fields: the product renders them,
 // the Runtime never writes the sentence. Pure: the run's stored state, its first-pass results and the classification in.
@@ -21,18 +23,27 @@ export const ANNOTATION_PAGE = 50;
 export const ANNOTATIONS_MAX = 200;
 export const ANNOTATION_MESSAGE_MAX = 400;
 export const ANNOTATION_TITLE_MAX = 255;
+/** The infra failure's spec list the check names. */
+export const INFRA_SPECS_SHOWN = 5;
 
-/** D4: a regression fails the run, flaky and pre-existing never do, unclassified is neutral (failed with the strict gate, which the run's state already holds). */
-export function suiteConclusionOf(state: SuiteReportState): SuiteCheckConclusion {
+/**
+ * D4, with `neutral` never meaning pass (GitHub counts it as passing): a regression and an infra red fail, flaky and
+ * pre-existing never do, `errored` fails. `neutral` stays neutral only for the two reasons the report builder recomputes
+ * (`neutralReason`: no spec reached, or the lenient gate over unproven reds); any other neutral fails.
+ */
+export function suiteConclusionOf(state: SuiteReportState, neutralReason?: SuiteNeutralReason): SuiteCheckConclusion {
     switch (state) {
         case 'passed':
             return 'success';
         case 'failed':
+        case 'errored':
             return 'failure';
         case 'timed_out':
             return 'timed_out';
         case 'cancelled':
             return 'cancelled';
+        case 'neutral':
+            return neutralReason ? 'neutral' : 'failure';
         default:
             return 'neutral';
     }
@@ -83,6 +94,10 @@ export interface SuiteReport {
     annotations: SuiteAnnotation[];
     annotationsOmitted: number;
     unavailable?: SuiteUnavailableReason;
+    /** Why a `neutral` run is allowed to stay neutral; absent on any other state, and on a message built before this field existed. */
+    neutralReason?: SuiteNeutralReason;
+    /** Infrastructure reds no fresh host recovered: how many tests, the first specs, and the runner's error signature when it had one. */
+    infraFailures?: { count: number; specs: string[]; errorSignature?: string };
     /** The suite block came from the recipe the environment booted, not one committed in the repository: the check says so. */
     source?: 'environment';
     requestedAt: string;
@@ -99,6 +114,8 @@ export interface SuiteReportInput {
     baseline?: { sha: string };
     baseDrift?: number;
     unavailable?: SuiteUnavailableReason;
+    /** `suite.gate` of the run's recipe; absent is the lenient default. */
+    gate?: 'default' | 'strict';
 }
 
 const CONFIRMED_NOT: ReadonlySet<ClassifiedTest['class']> = new Set(['unclassified', 'failed_unconfirmed', 'regression_unconfirmed', 'regression_probable']);
@@ -138,6 +155,10 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
             message: (error ?? '').slice(0, ANNOTATION_MESSAGE_MAX),
         };
     });
+    const infraTests = tests.filter(isInfraRed);
+    const infraSpecs = [...new Set(infraTests.map((t) => t.spec))];
+    const infraSignature = infraSpecs.map((spec) => infraTests.filter((t) => t.spec === spec).map((t) => errorSignature(lastError(first.get(spec)?.tests ?? [], t.title))).find((x) => !!x)).find((x) => !!x);
+    const neutralReason = i.unavailable ? neutralReasonOfUnavailable(i.run.state, i.unavailable) : neutralReasonOf({ state: i.run.state, ...(i.classification ? { classification: i.classification } : {}), ...(i.gate ? { gate: i.gate } : {}), selectionMode: i.selection.mode });
     const finished = i.run.finishedAt ? Date.parse(i.run.finishedAt) - Date.parse(i.run.requestedAt) : undefined;
     return {
         state: i.run.state,
@@ -153,6 +174,8 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
         annotations: all.slice(0, ANNOTATIONS_MAX),
         annotationsOmitted: Math.max(0, all.length - ANNOTATIONS_MAX),
         ...(i.unavailable ? { unavailable: i.unavailable } : {}),
+        ...(neutralReason ? { neutralReason } : {}),
+        ...(infraTests.length > 0 ? { infraFailures: { count: infraTests.length, specs: infraSpecs.slice(0, INFRA_SPECS_SHOWN), ...(infraSignature ? { errorSignature: infraSignature } : {}) } } : {}),
         requestedAt: i.run.requestedAt,
     };
 }
