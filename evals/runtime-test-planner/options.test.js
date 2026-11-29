@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { selectRun, floorFor, versionsFor } = require('./options');
+const { selectRun, floorFor, versionsFor, datasetFor, gatedOf, notGatedOf } = require('./options');
+const path = require('node:path');
 const all = require('./cases.json');
 const targets = require('./targets.json');
 const model = 'deepseek-v4-flash@fireworks';
@@ -20,11 +21,40 @@ test('diagnostic subsets cannot inherit the historical full-set floor', () => {
     }
 });
 
-test('the product full-set floor stays available; the worker requires its own calibration', () => {
+test('the product full-set floor needs a calibration matching host, side and the gated dataset; the worker and a missing target get none', () => {
     const full = selectRun({ 'planner-host': 'product', set: 'full' }, all);
-    assert.equal(floorFor(full, all, targets.models[model]).floor, 0.93);
-    assert.equal(floorFor(selectRun({}, all), all, targets.models[model]).floor, null);
+    const calibration = {
+        plannerHost: 'product', side: 'planner', caseIds: gatedOf(all).map((c) => c.id),
+        datasetSha256: datasetFor(path.resolve(__dirname, '../..'), gatedOf(all)).datasetSha256,
+    };
+    const target = { floor: 0.93, calibration };
+    assert.equal(floorFor(full, all, target).floor, 0.93);
+    assert.equal(floorFor(selectRun({}, all), all, target).floor, null);
     assert.equal(floorFor(full, all, undefined).floor, null);
+    assert.equal(floorFor(full, all, { ...target, calibration: { ...calibration, datasetSha256: 'stale' } }).floor, null);
+});
+
+test('a case marked "calibrated": false still runs in the full set but never moves the floor or its dataset hash', () => {
+    const extra = { ...all[0], id: 'zz-uncalibrated', calibrated: false };
+    const withExtra = [...all, extra];
+    const root = path.resolve(__dirname, '../..');
+    const calibration = {
+        plannerHost: 'product', side: 'planner', caseIds: gatedOf(all).map((c) => c.id),
+        datasetSha256: datasetFor(root, gatedOf(all)).datasetSha256,
+    };
+    const target = { floor: 0.93, calibration };
+    const full = selectRun({ 'planner-host': 'product', set: 'full' }, withExtra);
+    assert.ok(full.cases.some((c) => c.id === extra.id), 'the full set keeps running every case');
+    assert.deepEqual(notGatedOf(full.cases).map((c) => c.id).includes(extra.id), true);
+    assert.equal(floorFor(full, withExtra, target).floor, 0.93);
+    const changed = withExtra.map((c) => c.id === all[1].id ? { ...c, checks: `${c.checks} changed` } : c);
+    assert.equal(floorFor(selectRun({ 'planner-host': 'product', set: 'full' }, changed), changed, target).floor, null);
+    const onlyExtra = selectRun({ 'planner-host': 'product', cases: extra.id }, withExtra);
+    assert.equal(floorFor(onlyExtra, withExtra, target).floor, null);
+});
+
+test('the case added after the calibration is marked not gated', () => {
+    assert.deepEqual(notGatedOf(all).map((c) => c.id), ['express-product-no-description']);
 });
 
 test('refuses unknown filters and repeated selections instead of silently scoring a smaller set', () => {

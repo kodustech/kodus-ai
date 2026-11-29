@@ -19,12 +19,17 @@ function selectRun(args, all) {
     return { plannerHost, sides, cases, set };
 }
 
+/** A case with "calibrated": false still runs, but no floor or dataset hash covers it until two full runs include it. */
+const isGated = (c) => c.calibrated !== false;
+const gatedOf = (cases) => cases.filter(isGated);
+const notGatedOf = (cases) => cases.filter((c) => !isGated(c));
+
 function floorFor(selected, all, target) {
     const calibration = target?.calibration;
-    const selectedIds = selected.cases.map((c) => c.id).sort();
+    const selectedIds = gatedOf(selected.cases).map((c) => c.id).sort();
     if (!calibration || selected.plannerHost !== calibration.plannerHost || selected.sides[0] !== calibration.side ||
         JSON.stringify(selectedIds) !== JSON.stringify([...calibration.caseIds].sort()) ||
-        datasetFor(path.resolve(__dirname, '../..'), all).datasetSha256 !== calibration.datasetSha256) {
+        datasetFor(path.resolve(__dirname, '../..'), gatedOf(all)).datasetSha256 !== calibration.datasetSha256) {
         return { floor: null, reason: 'no matching host, side and full-dataset calibration' };
     }
     return { floor: target.floor ?? null, reason: target.floor === undefined ? 'no calibrated floor' : undefined };
@@ -64,4 +69,4 @@ function versionsFor({ root, selected, all, files }) {
     };
 }
 
-module.exports = { selectRun, floorFor, versionsFor, datasetFor };
+module.exports = { selectRun, floorFor, versionsFor, datasetFor, gatedOf, notGatedOf };

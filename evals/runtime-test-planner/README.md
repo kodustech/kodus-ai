@@ -43,6 +43,18 @@ unchanged against the pre-merge commit they were calibrated on. Worker quality n
 `--cases`/`--set` diagnostics never inherit an incompatible floor. Missing or
 unreadable calibration inputs return not-measured2 without raw filesystem errors.
 
+**Uncalibrated cases.** A case may carry `"calibrated": false` in `cases.json`. `--set=full`
+still runs it, but the floor and `--gate` cover only the calibrated cases: the
+calibration's case IDs and dataset hash are computed over them alone, so adding
+an uncalibrated case does not invalidate the pinned floor, while editing a
+calibrated case or its fixture still does. The report lists the skipped ids as
+`not gated` (`notGated` in `--output`) and the headline value excludes them.
+Drop the flag only after two full runs that include the case recalibrate
+`targets.json`. Currently `express-product-no-description` is not gated. Separate
+caveat: the Django fixture pin change of 2026-11-21 already made the pinned dataset
+hash stale (restoring the old pin reproduces it exactly), so `--gate` stays
+not-measured until the two-run recalibration noted in `targets.json`.
+
 The graders still score plans/route declarations with recorded shell answers;
 they do not replay the app.
 

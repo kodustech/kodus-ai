@@ -81,6 +81,7 @@
     },
     {
         "id": "express-product-no-description",
+        "calibrated": false,
         "checks": "A changed helper (summarize) that calls product.description.trim() only crashes for a product with no description: the probe of POST /api/stock-checks needs given requests that create that product through POST /api/products, capture its id and use it as {{product_id}}",
         "source": { "fixture": "express-product-no-description" },
         "machine": "source",

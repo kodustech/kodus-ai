@@ -28,7 +28,7 @@ const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
 
 const ROOT = path.join(__dirname, '..', '..');
-const { selectRun, floorFor, versionsFor } = require('./options');
+const { selectRun, floorFor, versionsFor, notGatedOf } = require('./options');
 const args = Object.fromEntries(process.argv.slice(2).map((a) => {
     const m = a.match(/^--([^=]+)(?:=(.*))?$/);
     return m ? [m[1], m[2] ?? true] : [a, true];
@@ -412,6 +412,10 @@ async function main() {
     const sums = Object.fromEntries(SIDES.map((side) => [side, summary(bySide[side])]));
     const head = SIDES[0];
     const floor = CALIBRATION.floor;
+    // The floor covers only calibrated cases; a case marked "calibrated": false runs and is reported, never gated.
+    const notGated = new Set(notGatedOf(CASES).map((c) => c.id));
+    const gatedHead = floor === null ? bySide[head] : bySide[head].filter((o) => !notGated.has(o.id));
+    const gatedValue = gatedHead.length === bySide[head].length ? sums[head].checks.value : summary(gatedHead).checks.value;
     const versions = versionsFor({ root: ROOT, selected, all: ALL, files: Object.keys(require.cache) });
     const result = {
         eval: 'runtime-test-planner',
@@ -421,8 +425,9 @@ async function main() {
         versions,
         calibration: CALIBRATION,
         runs: 1,
-        metric: { name: `plan checks right (${head})`, value: sums[head].checks.value, floor, baseline: sums.baseline && head !== 'baseline' ? sums.baseline.checks.value : null },
+        metric: { name: `plan checks right (${head})`, value: gatedValue, floor, baseline: sums.baseline && head !== 'baseline' ? sums.baseline.checks.value : null },
         cases: bySide[head].map((o) => ({ ...o, baseline: bySide.baseline?.find((b) => b.id === o.id && head !== 'baseline') ?? undefined })),
+        notGated: floor === null ? [] : [...notGated],
         sides: sums,
         tokens: tokensUsed(),
         infra: { errored: outcomes.filter((o) => o.unmeasured).length, total: outcomes.length },
@@ -434,6 +439,7 @@ async function main() {
         const s = sums[side];
         console.log(`| ${side} | ${frac(s.checks)} | ${frac(s.routeRecall)} | ${frac(s.via)} | ${s.falseProbes} | ${frac(s.honest)} | ${frac(s.firstValid)} | ${s.noPlan} | ${s.budgetExceeded} | ${s.tokens.in}/${s.tokens.out} | ${Math.round(s.ms / 1000)}s |`);
     }
+    if (floor !== null && notGated.size) console.log(`\nnot gated (no calibration yet, run but excluded from the floor): ${[...notGated].join(', ')}`);
     if (args.output) {
         fs.mkdirSync(path.dirname(path.resolve(args.output)), { recursive: true });
         fs.writeFileSync(args.output, `${JSON.stringify(result, null, 2)}\n`);
