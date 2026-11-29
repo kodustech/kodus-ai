@@ -102,3 +102,84 @@ describe('browser exploration selectors promoted to replay', () => {
         expect(check(browser('e12')).probes).toHaveLength(1);
     });
 });
+
+describe('plan check against the entry finder candidates (reach)', () => {
+    const file = 'src/lib/price.ts';
+    const reach = {
+        [file]: [
+            { route: 'GET /report', calls: 'no' as const },
+            { route: 'POST /order', calls: 'yes' as const, urlPath: '/demo-proj/us-central1/api/order' },
+            { route: 'GET /quote/:id', calls: 'unknown' as const },
+        ],
+    };
+    const scoped = { mapped: [], unmappedFiles: [file], reach };
+    const http = (method: string, path: string, id = 'p1') => ({
+        id,
+        purpose: 'price is applied',
+        expected: '200',
+        compare: ['status'],
+        spec: { kind: 'http', target: { service: 'app', port: 3000 }, method, path, timeoutMs: 1_000, ...(method === 'POST' ? { body: '{"a":1}', headers: { 'Content-Type': 'application/json' } } : {}) },
+    });
+    const plan = (p: unknown, over: Record<string, unknown> = {}, s: object = scoped) => checkPlanSubmission({ probes: [{ entryPoint: 'GET /report', via: file, probe: p, ...over }] }, s as any);
+
+    it('refuses a probe through a route that does not call the changed function and names the routes that do', () => {
+        const r = plan(http('GET', '/report'));
+        expect(r.probes).toEqual([]);
+        expect(r.rejected).toEqual([{ reason: `probe p1: GET /report does not call the changed function of ${file}; test it through a route that does: POST /order (/demo-proj/us-central1/api/order)` }]);
+    });
+
+    it('accepts a request that matches a yes route, by its route, its urlPath or behind a mount', () => {
+        for (const [m, path] of [['POST', '/order'], ['POST', '/demo-proj/us-central1/api/order'], ['POST', '/api/v1/order?x=1']] as const) {
+            expect(plan(http(m, path), { entryPoint: 'POST /order' }).rejected).toEqual([]);
+        }
+    });
+
+    it('reads an unknown <project> in the urlPath as any one segment', () => {
+        const unknown = { ...scoped, reach: { [file]: [{ route: 'POST /order', urlPath: '/<project>/us-central1/api/order', calls: 'yes' as const }] } };
+        expect(plan(http('POST', '/demo/us-central1/api/order'), {}, unknown).rejected).toEqual([]);
+    });
+
+    it('accepts the functions emulator prefix on a route the finder gave no urlPath for, with any project id', () => {
+        expect(plan(http('POST', '/demo/us-central1/orders/order'), { entryPoint: 'POST /order' }).rejected).toEqual([]);
+        expect(plan(http('POST', '/demo/us-central1/orders/other')).rejected).toEqual([{ reason: expect.stringContaining('does not call') }]);
+    });
+
+    it('accepts a request that matches an unknown candidate, with its :param', () => {
+        expect(plan(http('GET', '/quote/42')).rejected).toEqual([]);
+    });
+
+    it('refuses the right path with the wrong method', () => {
+        expect(plan(http('GET', '/order')).rejected).toEqual([{ reason: expect.stringContaining('does not call the changed function') }]);
+    });
+
+    it('refuses nothing when the finder knew nothing or found no yes', () => {
+        expect(plan(http('GET', '/report'), {}, { mapped: [], unmappedFiles: [file] }).rejected).toEqual([]);
+        expect(plan(http('GET', '/report'), {}, { ...scoped, reach: { [file]: [{ route: 'GET /report', calls: 'no' }] } }).rejected).toEqual([]);
+        expect(plan(http('GET', '/report'), {}, { ...scoped, reach: { 'other.ts': reach[file] } }).rejected).toEqual([]);
+    });
+});
+
+describe('plan check of 401 and 403 expectations', () => {
+    const base = { mapped: ['GET /orders'], unmappedFiles: [] as string[] };
+    const p = { id: 'p1', purpose: 'x', expected: '401', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/orders', timeoutMs: 1_000 } };
+    const run = (status: number, scope: object) => checkPlanSubmission({ probes: [{ entryPoint: 'GET /orders', probe: p, assertions: { kind: 'http', status } }] }, scope as any);
+
+    it('refuses a refusal expectation when the diff does not touch authentication', () => {
+        for (const status of [401, 403]) {
+            const r = run(status, { ...base, changedPaths: ['src/orders.ts'], diff: '@@ -1,2 +1,2 @@ function total()\n-const a = 1\n+const a = 2' });
+            expect(r.probes).toEqual([]);
+            expect(r.rejected).toEqual([{ reason: `probe p1: expects ${status}, a refusal before the handler; send the credential the route expects (see the environment notes) and expect the handler's answer` }]);
+        }
+    });
+
+    it('lets it stand when a changed file or a changed function looks like authentication', () => {
+        expect(run(401, { ...base, changedPaths: ['src/middleware/guard.ts'], diff: '' }).rejected).toEqual([]);
+        expect(run(403, { ...base, changedPaths: ['src/orders.ts'], diff: '@@ -1 +1 @@ function checkPermission()\n-a\n+b' }).rejected).toEqual([]);
+        expect(run(401, { ...base, changedPaths: ['src/orders.ts'], diff: '-const token = 1\n+const token = 2' }).rejected).toEqual([]);
+    });
+
+    it('never refuses other statuses, nor when the scope has no diff', () => {
+        expect(run(200, { ...base, changedPaths: ['src/orders.ts'], diff: '' }).rejected).toEqual([]);
+        expect(run(401, base).rejected).toEqual([]);
+    });
+});

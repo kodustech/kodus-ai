@@ -55,6 +55,8 @@ export interface AgentPlan {
     /** The planner version (TEST_PLANNER_VERSION) and the key a later Run of the same head reuses this plan by (run/plan-reuse.ts). */
     plannerVersion?: string;
     reuseKey?: string;
+    /** The entry candidates the planner was shown per unmapped file (route and calls); the plan block keeps them. */
+    candidates?: Record<string, Array<{ route: string; calls: 'yes' | 'no' | 'unknown' }>>;
     /** Planner rounds asked of the harness (the plan block of the Run reports it). */
     rounds?: number;
     /** The Run whose accepted plan this one reuses: no model call, no exploration. */
@@ -251,6 +253,7 @@ export class RuntimeAgent {
                     ...(browserSummaries.length ? { browserExploration: browserSummaries } : {}),
                     exploration,
                     usage,
+                    ...(res.candidates && Object.keys(res.candidates).length ? { candidates: res.candidates } : {}),
                 };
                 if (first) return { ...plan, recon: { ...reconCount!, revised: true } };
                 // Each http probe to base once before the replay; a doubt gets one revision round, while a round is left.

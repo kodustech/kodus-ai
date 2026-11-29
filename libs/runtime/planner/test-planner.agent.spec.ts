@@ -15,7 +15,7 @@ import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-no
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
-import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, entriesForPrompt } from './test-planner.agent';
+import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, entriesForPrompt, reachOf, candidatesShown } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -844,5 +844,28 @@ describe('entriesForPrompt ranks what it shows', () => {
         const list = [...Array.from({ length: 9 }, (_, k) => cand(`DELETE /r${k}`, 'no')), cand('POST /orders', 'yes')];
         const shown = entriesForPrompt({ 'src/a.ts': list }, ['src/a.ts'])['src/a.ts'] as { route: string }[];
         expect(shown.map((e) => e.route)).toContain('POST /orders');
+    });
+});
+
+describe('reachOf and candidatesShown carry the finder candidates', () => {
+    const cand = (route: string, calls: 'yes' | 'no' | 'unknown', urlPath?: string) => ({ declared: route, route, file: 'src/routes.ts', hops: 2, chain: ['src/a.ts', 'src/routes.ts'], calls, ...(urlPath ? { urlPath } : {}) });
+    it('reachOf keeps every candidate with its route, urlPath and calls', () => {
+        const entries = { 'src/a.ts': [cand('GET /r', 'no'), cand('POST /order', 'yes', '/p/us/api/order')] };
+        expect(reachOf(entries, ['src/a.ts', 'src/none.ts'])).toEqual({ 'src/a.ts': [{ route: 'GET /r', calls: 'no' }, { route: 'POST /order', urlPath: '/p/us/api/order', calls: 'yes' }] });
+    });
+    it('candidatesShown puts yes first and keeps at most 8 per file', () => {
+        const entries = { 'src/a.ts': [...Array.from({ length: 10 }, (_, k) => cand(`GET /r${k}`, 'no')), cand('POST /order', 'yes')] };
+        const shownList = candidatesShown(entries, ['src/a.ts'])['src/a.ts'];
+        expect(shownList).toHaveLength(8);
+        expect(shownList[0]).toEqual({ route: 'POST /order', calls: 'yes' });
+    });
+    it('the submit tool sends a refusal back when the probe goes through a route that does not call the changed function', async () => {
+        const state = plannerState();
+        state.reach = { 'pkg/api/health.go': [{ route: 'GET /api/health', calls: 'yes' }] };
+        const tools = testPlannerTools({ base: readerOf(BASE), head: readerOf(HEAD) }, request(), state);
+        const wrong = { ...healthProbe, spec: { ...healthProbe.spec, path: '/api/other' } };
+        const out: any = await tools.find((t) => t.name === SUBMIT_PLAN_TOOL)!.execute({ probes: [{ entryPoint: 'GET /api/other', via: 'pkg/api/health.go', probe: wrong }] } as any, {} as any);
+        expect(JSON.stringify(out)).toContain('does not call the changed function of pkg/api/health.go');
+        expect(JSON.stringify(out)).toContain('GET /api/health');
     });
 });

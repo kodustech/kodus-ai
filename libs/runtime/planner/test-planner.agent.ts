@@ -14,6 +14,7 @@ import {
     checkPlanSubmission,
     planProblems,
     type PlanObservation,
+    type ReachCandidate,
     RUN_PLAN_LIMITS,
     type RunPlanRequest,
     type RunPlanResponse,
@@ -35,7 +36,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-11-29.4';
+export const TEST_PLANNER_VERSION = 'planner-2026-11-29.5';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -159,6 +160,10 @@ interface PlannerState {
     routesFound?: boolean;
     /** The first entry candidate's request, as the nudge to explore quotes it. */
     firstCandidate?: string;
+    /** The finder's candidates per unmapped file, as the plan check reads them (run-plan.ts PlanScope.reach). */
+    reach?: Record<string, ReachCandidate[]>;
+    /** What the prompt shows of them, kept in the planned response (route and calls only). */
+    candidates?: Record<string, Array<{ route: string; calls: 'yes' | 'no' | 'unknown' }>>;
     /** The first round was already sent back to explore once; it is never refused twice for it. */
     exploreNudged?: boolean;
     reads: number;
@@ -282,6 +287,26 @@ export function entriesForPrompt(entries: EntriesBy | undefined, unmappedFiles: 
         if (size + entry > ENTRIES_PROMPT_CHARS) break;
         size += entry;
         out[f] = list;
+    }
+    return out;
+}
+
+/** The finder's candidates per unmapped file, for the plan check: all of them, the route, its urlPath and whether it calls the changed function. */
+export function reachOf(entries: EntriesBy | undefined, unmappedFiles: string[]): Record<string, ReachCandidate[]> {
+    const out: Record<string, ReachCandidate[]> = {};
+    for (const f of unmappedFiles) {
+        const list = entries?.[f] ?? [];
+        if (list.length) out[f] = list.map((e) => ({ route: e.route, ...(e.urlPath ? { urlPath: e.urlPath } : {}), calls: e.calls }));
+    }
+    return out;
+}
+
+/** The candidates the response and the Run's report keep: the order the prompt shows (calls the function first), at most RUN_PLAN_LIMITS.shownCandidates per file. */
+export function candidatesShown(entries: EntriesBy | undefined, unmappedFiles: string[]): Record<string, Array<{ route: string; calls: 'yes' | 'no' | 'unknown' }>> {
+    const out: Record<string, Array<{ route: string; calls: 'yes' | 'no' | 'unknown' }>> = {};
+    for (const f of unmappedFiles) {
+        const list = [...(entries?.[f] ?? [])].sort((a, b) => CALLS_ORDER[a.calls] - CALLS_ORDER[b.calls]).slice(0, RUN_PLAN_LIMITS.shownCandidates);
+        if (list.length) out[f] = list.map((e) => ({ route: e.route.slice(0, 300), calls: e.calls }));
     }
     return out;
 }
@@ -530,7 +555,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader }, r
                 // With no entry point every test would be refused (it must belong to one); none is kept, and the
                 // round does not pay a refusal for a field the plan cannot use.
                 const submitted = !scope.mapped.length && input && typeof input === 'object' && 'tests' in input ? { ...input, tests: [] } : input;
-                const checked = checkPlanSubmission(submitted, scope);
+                const checked = checkPlanSubmission(submitted, { ...scope, ...(state.reach ? { reach: state.reach } : {}), changedPaths: request.changedPaths, diff: request.diff });
                 const problems = planProblems(checked);
                 state.last = checked;
                 state.lastProblems = problems;
@@ -664,19 +689,22 @@ export async function planTests(deps: { runner: AgentRunner; base: RepoReader; h
     const environmentNotes = await readEnvironmentNotes(deps.base);
     state.routesFound = Object.keys(reachedBy).length > 0 || Object.keys(entries).length > 0;
     state.firstCandidate = firstCandidateOf(entries, unmapped);
+    state.reach = reachOf(entries, unmapped);
+    state.candidates = candidatesShown(entries, unmapped);
     const run = await deps.runner.run(spec, { prompt: testPlannerPrompt({ ...input, reachedBy, entries, ...(environmentNotes ? { environmentNotes } : {}) }) }, { runId: input.runId, ...(input.signal ? { signal: input.signal } : {}) });
     // The HTTP status the provider answered, when the runner recorded it on its error event (detail.status): the caller tells an overload from a refusal.
     const failure = run.status === 'error' ? run.trace.find((e) => e.kind === 'error') : undefined;
     const providerStatus = typeof failure?.detail?.status === 'number' ? failure.detail.status : undefined;
     const base = { usage: usageFrom(run.usage), steps: run.steps.length, runStatus: run.status, ...(providerStatus !== undefined ? { providerStatus } : {}) };
-    if (state.accepted) return { status: 'planned', plan: shown(state.accepted), rejected: [], ...base };
+    const candidates = state.candidates && Object.keys(state.candidates).length ? { candidates: state.candidates } : {};
+    if (state.accepted) return { status: 'planned', plan: shown(state.accepted), ...candidates, rejected: [], ...base };
     // Commands asked for after a refused submission: the next round plans again with their output.
     if (state.browserExplore) return { status: 'explore_browser', ...state.browserExplore, ...base };
     if (state.explore) return { status: 'explore', commands: state.explore.commands, ...(state.explore.notes ? { notes: state.explore.notes } : {}), ...base };
     if (state.last) {
         // The checks refused every submission: the last one stands, with what they refused (never silently).
         const rejected = [...(state.refusals ? [`plan: the checks refused ${state.refusals} submission(s); the last one stands`] : []), ...state.lastProblems].map(cut).slice(0, 50);
-        return { status: 'planned', plan: shown(state.last), rejected, ...base };
+        return { status: 'planned', plan: shown(state.last), ...candidates, rejected, ...base };
     }
     const reason =
         run.status === 'error'

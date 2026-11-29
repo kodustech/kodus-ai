@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, BrowserExploreResultSchema, browserSelectorProblem } from './browser-exploration';
 
+import { ANY_METHOD, requestMatchesEntryPoint } from '@libs/runtime/entry-points/coverage';
 import type { EntryPoint } from '@libs/runtime/entry-points/extract';
 import type { AgentClaim } from '@libs/runtime/gate/gate';
 import { CompareFieldSchema, decidesVerdict, type Probe, ProbeSchema } from '@libs/runtime/probe/probe.schema';
@@ -32,6 +33,8 @@ export const RUN_PLAN_LIMITS = {
     maxProbes: 30,
     /** Of each base answer the reconnaissance round shows, the start of the body. */
     reconBodyChars: 600,
+    /** Entry candidates per unmapped file the planned response and the report keep. */
+    shownCandidates: 8,
 } as const;
 
 const UNMAPPED_PREFIX = 'unmapped:';
@@ -182,6 +185,41 @@ export interface PlanScope {
     mapped: string[];
     /** Changed files with no route of their own. */
     unmappedFiles: string[];
+    /**
+     * The entry finder's candidates per unmapped file: the route that serves it ("POST /order"), the path it is
+     * reached at when it differs from the route (the Firebase emulator path), and whether its handler calls the
+     * changed function. Absent for a file: the finder knew nothing, and nothing is refused for it.
+     */
+    reach?: Record<string, ReachCandidate[]>;
+    /** The changed files and the diff text: what the 401/403 check reads to tell a change to authentication itself. Absent: that check is off. */
+    changedPaths?: string[];
+    diff?: string;
+}
+
+export interface ReachCandidate {
+    route: string;
+    urlPath?: string;
+    calls: 'yes' | 'no' | 'unknown';
+}
+
+const AUTH_WORDS = /auth|middleware|guard|permission|session|token|login/i;
+
+/** Whether the diff changes authentication: a changed file named like it, or a changed line or hunk header that names it. */
+export function diffTouchesAuthentication(changedPaths: readonly string[], diff: string): boolean {
+    if (changedPaths.some((p) => AUTH_WORDS.test(p))) return true;
+    return diff.split('\n').some((l) => (/^[+-](?![+-]{2})/.test(l) || l.startsWith('@@')) && AUTH_WORDS.test(l));
+}
+
+/** Whether a request (method and path, query cut) is one a candidate serves: its route (mounts allowed) or its urlPath (an unknown `<project>` takes any one segment). */
+function requestReaches(c: ReachCandidate, method: string, path: string): boolean {
+    const m = c.route.split(' ')[0];
+    if (m !== ANY_METHOD && m !== method) return false;
+    const route = path.split('?')[0].split('#')[0] || '/';
+    const req = { method, route };
+    // The functions emulator serves a route at /<project>/<region>/<function>/<route>, whatever the project id.
+    const emulated = /^\/[^/]+\/[a-z]+-[a-z]+\d+\/[^/]+(\/.*)?$/.exec(route);
+    if (emulated && requestMatchesEntryPoint(c.route, { method, route: emulated[1] ?? '/' })) return true;
+    return requestMatchesEntryPoint(c.route, req) || (c.urlPath !== undefined && requestMatchesEntryPoint(`${m} ${c.urlPath.replace(/<project>/g, ':project')}`, req));
 }
 
 export interface CheckedPlan {
@@ -269,6 +307,22 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
                 continue;
             }
             given = g.data;
+        }
+        if (spec.kind === 'http') {
+            const candidates = typeof item.via === 'string' && scope.unmappedFiles.includes(item.via) ? scope.reach?.[item.via] : undefined;
+            if (candidates?.some((c) => c.calls === 'yes') && !candidates.some((c) => c.calls !== 'no' && requestReaches(c, spec.method, spec.path))) {
+                const yes = candidates
+                    .filter((c) => c.calls === 'yes')
+                    .slice(0, 5)
+                    .map((c) => (c.urlPath ? `${c.route} (${c.urlPath})` : c.route));
+                rejected.push({ reason: `probe ${parsed.data.id}: ${spec.method} ${spec.path} does not call the changed function of ${item.via}; test it through a route that does: ${yes.join(', ')}` });
+                continue;
+            }
+            const status = asserted.data?.status;
+            if ((status === 401 || status === 403) && scope.changedPaths && !diffTouchesAuthentication(scope.changedPaths, scope.diff ?? '')) {
+                rejected.push({ reason: `probe ${parsed.data.id}: expects ${status}, a refusal before the handler; send the credential the route expects (see the environment notes) and expect the handler's answer` });
+                continue;
+            }
         }
         ids.add(parsed.data.id);
         const checkedProbe = { probe: parsed.data, ...(asserted.data ? { assertions: asserted.data } : {}), ...(given ? { given } : {}) };
@@ -413,6 +467,8 @@ export const RunPlanResponseSchema = z.discriminatedUnion('status', [
     z.object({
         status: z.literal('planned'),
         plan: ShownPlan,
+        /** The entry candidates the planner was shown per unmapped file (route and whether it calls the changed function), at most RUN_PLAN_LIMITS.shownCandidates each. */
+        candidates: z.record(z.string().max(1_024), z.array(z.strictObject({ route: z.string().max(300), calls: z.enum(['yes', 'no', 'unknown']) })).max(RUN_PLAN_LIMITS.shownCandidates)).optional(),
         rejected: z.array(z.string().max(500)).max(50),
         usage: Usage,
         steps: z.number().int().min(0),

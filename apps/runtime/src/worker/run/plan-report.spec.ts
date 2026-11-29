@@ -89,4 +89,16 @@ describe('planReportOf', () => {
         expect(r.probesOmitted).toBeUndefined();
         expect(r.cannotProve.length).toBeLessThan(10);
     });
+
+    it('keeps the candidates the planner was shown, cut to 8 per file, and drops them before any probe when over budget', () => {
+        const list = Array.from({ length: 12 }, (_, k) => ({ route: `GET /r${k}`, calls: 'no' as const }));
+        const r = planReportOf(plan({ probes: [httpProbe('a') as any], candidates: { 'src/a.ts': [{ route: 'POST /order', calls: 'yes' }, ...list] } }));
+        expect(r.candidates?.['src/a.ts']).toHaveLength(8);
+        expect(r.candidates?.['src/a.ts'][0]).toEqual({ route: 'POST /order', calls: 'yes' });
+        const big = Object.fromEntries(Array.from({ length: 10 }, (_, f) => [`src/${f}.ts`, Array.from({ length: 8 }, (_, k) => ({ route: `GET /${'x'.repeat(150)}${k}`, calls: 'no' as const }))]));
+        const fat = planReportOf(plan({ probes: [httpProbe('a') as any, httpProbe('b') as any], candidates: big }));
+        expect(Buffer.byteLength(JSON.stringify(fat))).toBeLessThanOrEqual(PLAN_REPORT_MAX_BYTES);
+        expect(fat.candidates).toBeUndefined();
+        expect(fat.probes).toHaveLength(2);
+    });
 });

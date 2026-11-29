@@ -262,6 +262,8 @@ export interface RunPlanReport {
     rejected: string[];
     /** The reconnaissance pass: probes sent to base once, how many had a doubt, whether a round revised the plan. */
     recon?: { probes: number; doubts: number; revised: boolean };
+    /** The entry candidates the planner was shown per unmapped file (route and whether its handler calls the changed function); cut before probes when the block is over budget. */
+    candidates?: Record<string, Array<{ route: string; calls: 'yes' | 'no' | 'unknown' }>>;
     exploration: Array<{ index: number; command: string; exitCode?: number; error?: string; stepId: string }>;
 }
 

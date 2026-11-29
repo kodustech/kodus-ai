@@ -15,6 +15,8 @@ const LINES_MAX = 10;
 const LINE_CHARS = 200;
 const ID_CHARS = 128;
 const ROUTE_CHARS = 200;
+const CANDIDATES_PER_FILE = 8;
+const CANDIDATE_FILES_MAX = 10;
 
 const bytes = (r: RunPlanReport) => Buffer.byteLength(JSON.stringify(r), 'utf8');
 
@@ -44,6 +46,15 @@ export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanR
         cannotProve: lines(plan.cannotProve),
         rejected: lines(plan.rejected.map((r) => r.reason)),
         ...(plan.recon ? { recon: { probes: plan.recon.probes, doubts: plan.recon.doubts, revised: plan.recon.revised } } : {}),
+        ...(plan.candidates && Object.keys(plan.candidates).length
+            ? {
+                  candidates: Object.fromEntries(
+                      Object.entries(plan.candidates)
+                          .slice(0, CANDIDATE_FILES_MAX)
+                          .map(([file, list]) => [clean(file, ROUTE_CHARS), list.slice(0, CANDIDATES_PER_FILE).map((c) => ({ route: clean(c.route, ROUTE_CHARS), calls: c.calls }))]),
+                  ),
+              }
+            : {}),
         exploration: (plan.exploration ?? []).slice(0, 10).map((c) => ({
             index: c.index,
             command: clean(c.command, 120),
@@ -56,7 +67,7 @@ export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanR
     return fitBudget(report);
 }
 
-/** Shrinks the block until it fits: the cannotProve and rejected lines first (shorter, then fewer), then the given texts, then probes last (counted). */
+/** Shrinks the block until it fits: the cannotProve and rejected lines first (shorter, then fewer), then the candidates, then the given texts, then probes last (counted). */
 function fitBudget(r: RunPlanReport): RunPlanReport {
     const fits = () => bytes(r) <= PLAN_REPORT_MAX_BYTES;
     if (fits()) return r;
@@ -64,6 +75,9 @@ function fitBudget(r: RunPlanReport): RunPlanReport {
         if (r.cannotProve.length >= r.rejected.length) r.cannotProve = r.cannotProve.slice(0, -1);
         else r.rejected = r.rejected.slice(0, -1);
     }
+    if (fits()) return r;
+    // The candidates are context, the probes are the plan: they go before probes.
+    delete r.candidates;
     if (fits()) return r;
     r.probes = r.probes.map(({ given: _g, ...p }) => p);
     let omitted = r.probesOmitted ?? 0;
