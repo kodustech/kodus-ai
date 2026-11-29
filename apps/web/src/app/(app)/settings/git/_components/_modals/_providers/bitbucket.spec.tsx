@@ -1,5 +1,11 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+    act,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+} from "@testing-library/react";
 import { AxiosError } from "axios";
 import { AuthMode } from "src/core/types";
 
@@ -161,7 +167,7 @@ it("clears the Data Center error once a field is edited", async () => {
 it.each([
     {
         change: "a field is edited",
-        act: () =>
+        interrupt: () =>
             fireEvent.change(
                 screen.getByPlaceholderText(
                     "https://bitbucket.your-company.com",
@@ -171,7 +177,7 @@ it.each([
     },
     {
         change: "the mode is switched and back",
-        act: () => {
+        interrupt: () => {
             const dataCenter = screen.getByRole("button", {
                 name: /Bitbucket Data Center/,
             });
@@ -181,7 +187,7 @@ it.each([
     },
 ])(
     "drops a refusal that arrives after $change while it was pending",
-    async ({ act }) => {
+    async ({ interrupt }) => {
         let rejectSave: (error: unknown) => void = () => {};
         const onSaveAction = jest.fn(
             () =>
@@ -208,8 +214,11 @@ it.each([
         );
         await waitFor(() => expect(onSaveAction).toHaveBeenCalledTimes(1));
 
-        act();
-        rejectSave(refusal(400, "Error authenticating."));
+        interrupt();
+        // Settle the rejection and its state updates before asserting.
+        await act(async () => {
+            rejectSave(refusal(400, "Error authenticating."));
+        });
 
         const save = screen.getByRole<HTMLButtonElement>("button", {
             name: "Validate and save",
