@@ -66,6 +66,11 @@ type Recipe struct {
 	// section 3). The worker runs it; the cell validates it (suite.go) and
 	// does nothing else with it, so it is not in Unapplied.
 	Suite yaml.Node `yaml:"suite"`
+	// Roles are the probe roles (docs/runtime/probe-roles.md): the header, the
+	// service and the variable name of a credential a route needs. The worker
+	// resolves them and sends the cell a probe with the header already set, so
+	// the cell reads them and ignores them, like Suite; it is not in Unapplied.
+	Roles yaml.Node `yaml:"roles"`
 	// Expose is Runo's: how a developer's VM is reached from outside
 	// (mode, domain, hostname). Nothing in a cell is reachable from
 	// outside, so the cell reads it and does nothing with it; the ports the

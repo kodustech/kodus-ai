@@ -725,6 +725,45 @@
       ],
       "additionalProperties": false
     },
+    "roles": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "header": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9-]{1,64}$",
+            "description": "The HTTP header the route reads its credential from, e.g. X-Admin-Token or Authorization."
+          },
+          "scheme": {
+            "description": "A word put before the value with one space, e.g. Bearer. Omit when the header carries the bare value.",
+            "type": "string",
+            "pattern": "^[A-Za-z]{1,16}$"
+          },
+          "service": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The compose service whose environment holds the credential, as the app reads it."
+          },
+          "env": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+            "description": "The name of that service's environment variable that holds the value. Only the name goes here, never the value."
+          }
+        },
+        "required": [
+          "header",
+          "service",
+          "env"
+        ],
+        "additionalProperties": false
+      },
+      "description": "The credentials the routes under test need, by role name (e.g. admin). A route that answers 401 without an admin header compared with an environment variable of a service is a role: the header, the service and the variable name. The value is never written in the recipe; the worker reads it from the running service when a probe asks for the role. At most 8."
+    },
     "expose": {
       "description": "Runo's: how its VM is reached from outside; a cell ignores it."
     }

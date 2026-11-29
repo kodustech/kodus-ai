@@ -176,6 +176,38 @@ export function suiteShardCeiling(declared: number | undefined, committedByCusto
 }
 /** Where a runner writes its result files when the recipe names no `results.junit`. */
 export const DEFAULT_SUITE_RESULTS_GLOB = 'results/*.xml';
+/** The probe roles (docs/runtime/probe-roles.md): the credential a route needs, which the worker reads from the environment at run time. */
+export const ROLE_LIMITS = { roles: 8 } as const;
+export const ROLE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+export const RecipeRoleSchema = z.strictObject({
+    header: z
+        .string()
+        .regex(/^[A-Za-z0-9-]{1,64}$/, { error: 'role.header: an HTTP header name (letters, digits, "-"), at most 64' })
+        .describe('The HTTP header the route reads its credential from, e.g. X-Admin-Token or Authorization.'),
+    scheme: z
+        .string()
+        .regex(/^[A-Za-z]{1,16}$/, { error: 'role.scheme: one word of letters, e.g. Bearer' })
+        .optional()
+        .describe('A word put before the value with one space, e.g. Bearer. Omit when the header carries the bare value.'),
+    service: z.string().min(1).describe('The compose service whose environment holds the credential, as the app reads it.'),
+    env: z
+        .string()
+        .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, { error: 'role.env: an environment variable name' })
+        .describe('The name of that service\'s environment variable that holds the value. Only the name goes here, never the value.'),
+});
+const RecipeRolesSchema = z
+    .record(z.string().regex(ROLE_NAME_PATTERN, { error: 'role name: lower case, digits, "-" and "_", starting with a letter, at most 32' }), RecipeRoleSchema)
+    .describe(
+        'The credentials the routes under test need, by role name (e.g. admin). A route that answers 401 without an admin header compared with an environment variable of a service is a role: the header, the service and the variable name. The value is never written in the recipe; the worker reads it from the running service when a probe asks for the role. At most 8.',
+    )
+    .refine((r) => Object.keys(r).length <= ROLE_LIMITS.roles, { error: `roles: at most ${ROLE_LIMITS.roles}` });
+export interface RecipeRole {
+    header: string;
+    scheme?: string;
+    service: string;
+    env: string;
+}
+
 const RecipeSuiteSchema = z.strictObject({
     runner: z.enum(SUITE_RUNNERS).describe('The runner the repository uses for its e2e tests.'),
     command: z.string().describe('The command a shard runs; {specs} is the comma list of spec files the engine fills. Never --record or --parallel: those need Cypress Cloud.'),
@@ -268,6 +300,7 @@ export const RecipeSchema = z.strictObject({
     egress: recipeEgress.optional(),
     ui: z.unknown().optional(),
     suite: RecipeSuiteSchema.optional(),
+    roles: RecipeRolesSchema.optional(),
     expose: z.unknown().optional().describe("Runo's: how its VM is reached from outside; a cell ignores it."),
 });
 export type RecipeDoc = z.infer<typeof RecipeSchema>;
@@ -298,6 +331,8 @@ export interface Recipe {
     fakes?: RecipeFake[];
     /** The e2e suite the worker runs (the cell ignores it); absent when the recipe declares none. */
     suite?: RecipeSuite;
+    /** The probe roles the worker resolves (the cell ignores them); absent when the recipe declares none. */
+    roles?: Record<string, RecipeRole>;
     /** A cell capability requirement only; the public Expose shape stays unchanged. */
     seededSQL?: true;
     /** services.needs with every alias resolved; absent when the recipe needs no other repository. */
@@ -762,6 +797,9 @@ export function parseRecipe(text: string): RecipeParseResult {
         ...((d.services?.expose ?? []).some((e) => e.readonly_user_from_seed === true) ? { seededSQL: true as const } : {}),
         ...(needs.length ? { needs } : {}),
         ...(suite ? { suite } : {}),
+        ...(d.roles && Object.keys(d.roles).length
+            ? { roles: Object.fromEntries(Object.entries(d.roles).map(([n, r]) => [n, { header: r.header, ...(r.scheme !== undefined ? { scheme: r.scheme } : {}), service: r.service, env: r.env }])) }
+            : {}),
     };
     const unapplied: string[] = RECIPE_UNAPPLIED_KEYS.filter((k) => d[k] !== undefined);
     if (d.limits)
