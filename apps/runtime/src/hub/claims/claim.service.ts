@@ -19,7 +19,7 @@ import type { CellSession, ClaimCause, ClaimMetering, ClaimRow, EvictedBuildStat
 import { CellUnavailableError, ClaimRef, ClaimScopeError, HubLog, HubMetrics, ReadyOutcome } from '../hub-types';
 import { ClaimEgressService, receivesApprovedHosts } from './claim-egress.service';
 import { stillBuilding } from './claim-progress';
-import { type ClaimDeadlines, freshDeadlines, readyWaitMs, retryDeadlines } from './claim-deadlines';
+import { type ClaimDeadlines, freshDeadlines, readyWaitMs, retryDeadlines, ceilingMinutesOf } from './claim-deadlines';
 import { CellMemoryBook, type MemoryAdmission, siblingKeysOf } from './cell-memory';
 import type { PhysicalAdmissionTicket } from '../../shared/admission/admission-contract';
 import type { TicketService } from './ticket.service';
@@ -454,7 +454,7 @@ export class ClaimService {
         }
         let deadlines: ClaimDeadlines | Blocked;
         try {
-            deadlines = await this.recordRound(cellId, claimId, req, at, ids, admitted.metering);
+            deadlines = await this.recordRound(cellId, claimId, req, at, ids, admitted.metering, ceilingMinutesOf(req.consumer, session));
         } catch (e) {
             this.memory.forget(cellId, claimId);
             await giveBack();
@@ -999,8 +999,8 @@ export class ClaimService {
      * only when this round asked for it, otherwise the claim fails and the
      * heartbeat reconcile releases the machines the cell kept.
      */
-    private async recordRound(cellId: string, claimId: string, req: AcquireInput, at: number, ids: ClaimIds, metering: ClaimMetering): Promise<ClaimDeadlines | Blocked> {
-        const fresh = freshDeadlines(req.consumer, at);
+    private async recordRound(cellId: string, claimId: string, req: AcquireInput, at: number, ids: ClaimIds, metering: ClaimMetering, ceilingMinutes?: number): Promise<ClaimDeadlines | Blocked> {
+        const fresh = freshDeadlines(req.consumer, at, ceilingMinutes);
         const inserted = await this.store.insertClaim({
             claimId,
             cellId,

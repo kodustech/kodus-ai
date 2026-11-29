@@ -28,10 +28,15 @@ func hardCeiling(c protocol.Consumer) time.Duration {
 	case protocol.ConsumerSuite:
 		// The PR build (45 min) plus the suite run's total (60 min): HARD_EXPIRY_MINUTES.suite, docs/runtime/e2e-suites.md 12.1.
 		return 105 * time.Minute
-	case protocol.ConsumerSetup, protocol.ConsumerCustomAgent, protocol.ConsumerSandbox:
+	case protocol.ConsumerSetup:
+		// HARD_EXPIRY_MINUTES.setup: a cold template seed of a heavy repository outlives 45 min (dev, 2026-11-28: 39.5 min
+		// of build before compose and seeds). The cell names longSetup, so the hub sends it this ceiling, and 45 to an
+		// older cell.
+		return 75 * time.Minute
+	case protocol.ConsumerCustomAgent, protocol.ConsumerSandbox:
 		// the default ceiling below
 	}
-	return 45 * time.Minute // setup, custom_agent, sandbox, and anything newer
+	return 45 * time.Minute // custom_agent, sandbox, and anything newer
 }
 
 func (a *Agent) acquire(tctx context.Context, claimID string, acq protocol.ClaimAcquireBody) error {

@@ -414,6 +414,11 @@ export const CELL_FEATURES = [
     // image it pushed). The hub sends the fields only to a cell that names it and the cell sends image.pushed only to
     // a hub that accepts it. At the end, like the features before it.
     'imageStore',
+    // A setup claim's ceiling of HARD_EXPIRY_MINUTES.setup (75 min) instead of the 45 a cell before it enforces
+    // (apps/runtime-cell acquire.go hardCeiling): a cold template seed of a heavy repository outlives 45. The hub gives a
+    // setup the longer ceiling only on a cell that names this, and the older 45 elsewhere, so hub and cells upgrade in
+    // any order. At the end, like the features before it.
+    'longSetup',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 

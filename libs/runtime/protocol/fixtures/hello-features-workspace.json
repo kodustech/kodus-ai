@@ -58,7 +58,8 @@
         "skipBake",
         "serviceStates",
         "authoredFilesFill",
-        "imageStore"
+        "imageStore",
+        "longSetup"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

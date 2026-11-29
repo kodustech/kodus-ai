@@ -48,6 +48,7 @@ const (
 	FeatureServiceStates         = "serviceStates"
 	FeatureAuthoredFilesFill     = "authoredFilesFill"
 	FeatureImageStore            = "imageStore"
+	FeatureLongSetup             = "longSetup"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -95,6 +96,7 @@ var CellFeatures = []string{
 	FeatureServiceStates,
 	FeatureAuthoredFilesFill,
 	FeatureImageStore,
+	FeatureLongSetup,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):

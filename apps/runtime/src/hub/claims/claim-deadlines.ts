@@ -10,11 +10,19 @@ export interface ClaimDeadlines {
 
 const MINUTE = 60_000;
 
-/** A claim's first round: its consumer's lease and ceiling from `at`. */
-export function freshDeadlines(consumer: Consumer, at: number): ClaimDeadlines {
+/** A setup's ceiling on a cell that does not name `longSetup`: what that cell's own ceiling allows (acquire.go hardCeiling). */
+export const LEGACY_SETUP_CEILING_MINUTES = 45;
+
+/** The ceiling the hub may give a claim on this cell: a setup's longer one only where the cell names `longSetup`. */
+export function ceilingMinutesOf(consumer: Consumer, cell: { features?: readonly string[] }): number {
+    return consumer === 'setup' && !cell.features?.includes('longSetup') ? LEGACY_SETUP_CEILING_MINUTES : HARD_EXPIRY_MINUTES[consumer];
+}
+
+/** A claim's first round: its consumer's lease and ceiling from `at` (the ceiling `ceilingMinutesOf` the cell, when given). */
+export function freshDeadlines(consumer: Consumer, at: number, ceilingMinutes = HARD_EXPIRY_MINUTES[consumer]): ClaimDeadlines {
     return {
-        leaseExpiresAt: new Date(at + LEASE_TTL_MINUTES[consumer] * MINUTE).toISOString(),
-        hardExpiresAt: new Date(at + HARD_EXPIRY_MINUTES[consumer] * MINUTE).toISOString(),
+        leaseExpiresAt: new Date(at + Math.min(LEASE_TTL_MINUTES[consumer], ceilingMinutes) * MINUTE).toISOString(),
+        hardExpiresAt: new Date(at + ceilingMinutes * MINUTE).toISOString(),
     };
 }
 

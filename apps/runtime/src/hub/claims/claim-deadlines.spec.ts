@@ -1,4 +1,4 @@
-import { freshDeadlines, readyWaitMs, retryDeadlines } from './claim-deadlines';
+import { ceilingMinutesOf, freshDeadlines, LEGACY_SETUP_CEILING_MINUTES, readyWaitMs, retryDeadlines } from './claim-deadlines';
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-11-06T10:00:00.000Z');
@@ -75,4 +75,21 @@ describe('claim deadlines', () => {
         expect(readyWaitMs('setup', freshDeadlines('setup', T0), T0, undefined, 40 * MIN)).toBe(74 * MIN);
         expect(readyWaitMs('mcp', freshDeadlines('mcp', T0), T0, undefined, 40 * MIN)).toBe(15 * MIN);
     });
+
+    // A cell before longSetup refuses a setup ceiling past its own 45 min (ceiling_exceeded): hub and cells upgrade in any order.
+    describe("a setup's ceiling by what the cell names", () => {
+        it('is the long one on a cell that names longSetup, and the 45 an older cell enforces elsewhere', () => {
+            expect(ceilingMinutesOf('setup', { features: ['imageStore', 'longSetup'] })).toBe(75);
+            expect(ceilingMinutesOf('setup', { features: ['imageStore'] })).toBe(LEGACY_SETUP_CEILING_MINUTES);
+            expect(ceilingMinutesOf('setup', {})).toBe(45);
+            expect(ceilingMinutesOf('runtime', { features: [] })).toBe(60);
+        });
+
+        it("on an older cell waits for the boot until a minute before that cell's ceiling", () => {
+            const d = freshDeadlines('setup', T0, ceilingMinutesOf('setup', { features: [] }));
+            expect(d).toEqual({ leaseExpiresAt: iso(T0 + 45 * MIN), hardExpiresAt: iso(T0 + 45 * MIN) });
+            expect(readyWaitMs('setup', d, T0)).toBe(44 * MIN);
+        });
+    });
 });
+
