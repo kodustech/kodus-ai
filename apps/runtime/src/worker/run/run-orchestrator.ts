@@ -1119,8 +1119,13 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
         }
         // A base that booted from the bake never ran the build the PR failed: the comparison is fair only once a base built
         // cold from the recipe has booted too. The PR's output decides nothing (infraBootBlocker); the cold base's boot does.
-        if (!unresolvedImage(base) && (await confirmedByColdBase(run)) === 'fails') {
-            return { finished: await prBootNotAttributed(run, b, pr, 'the base fails to build here too; not attributed to the PR') };
+        if (!unresolvedImage(base)) {
+            const cold = await confirmedByColdBase(run);
+            if (cold === 'fails') return { finished: await prBootNotAttributed(run, b, pr, 'the base fails to build here too; not attributed to the PR') };
+            // A side that only ran out of time says how long our build took, not what the PR broke: without a base built
+            // the same way that booted in time there is no comparison (dev 2026-11-28: published as "1 regression").
+            if (cold === 'unknown' && timedOutOnly(pr))
+                return { finished: await prBootNotAttributed(run, b, pr, "the PR's boot ran out of time and no base built the same way could be tried; not attributed to the PR") };
         }
         const boot: ProbeVerdict = {
             probeId: 'boot',
@@ -1175,6 +1180,9 @@ const INCONCLUSIVE_COLD_SIGNATURES = new Set(['skip_bake_unsupported', 'cell_una
  * `boots`: the PR's failure stands; `unknown`: nothing was learned (a cell that cannot, no room, a lost cell), so the
  * verdict is the one it was.
  */
+/** Every blocker of the side is the hub's boot timeout: a fact about time only (no exit, no error of the build). */
+const timedOutOnly = (side: Blocked): boolean => side.blockers.length > 0 && side.blockers.every((x) => x.signature === 'boot_timeout');
+
 async function confirmedByColdBase(run: RunScope): Promise<'fails' | 'boots' | 'unknown'> {
     const { deps, req } = run;
     return deps.step('confirm:base-cold', async () => {

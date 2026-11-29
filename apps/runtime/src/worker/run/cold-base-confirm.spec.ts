@@ -16,7 +16,7 @@ const seed = async (projection: any, req: ReturnType<typeof shopRunRequest>) =>
     projection.upsert(req.runId, { attempt: req.attempt, correlationId: req.correlationId, organizationId: req.organizationId, teamId: req.teamId, repositoryId: req.repository.id, repositoryName: req.repository.name, prNumber: req.pullRequest.number, headSha: req.pullRequest.headSha, baseSha: req.pullRequest.baseSha, environmentId: req.environment.environmentId, imageId: req.environment.imageId, state: 'queued', requestedAt: req.requestedAt });
 
 /** The PR side fails its build; the base boots (from the bake, a concrete image) and the cold base answers `cold`. */
-function fixture(cold: (r: AcquireRequest) => Blocked | undefined, opts: { baseImageId?: string } = {}) {
+function fixture(cold: (r: AcquireRequest) => Blocked | undefined, opts: { baseImageId?: string; pr?: Blocked } = {}) {
     const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
     const acquire = env.acquire.bind(env);
     const asked: AcquireRequest[] = [];
@@ -28,7 +28,7 @@ function fixture(cold: (r: AcquireRequest) => Blocked | undefined, opts: { baseI
             if (!('status' in out)) coldClaims.push(out.claimId);
             return out;
         }
-        if (r.ref.side === 'pr') return prBlocked;
+        if (r.ref.side === 'pr') return opts.pr ?? prBlocked;
         const claim = await acquire(r);
         return opts.baseImageId && 'manifest' in claim ? { ...claim, manifest: { ...claim.manifest, imageId: opts.baseImageId } } : claim;
     };
@@ -123,5 +123,34 @@ describe('a PR boot failure confirmed against a base built cold', () => {
         await seed(h.projection, req);
         expect((await runRuntimeRun(req, h.deps)).state).toBe('partly_tested');
         expect(asked.filter((r) => r.skipBake)).toHaveLength(0);
+    });
+
+    // dev 2026-11-28: a PR side that only ran out of time while it built was published as "1 regression". A timeout is a
+    // fact about time, not about the PR: it stands as a regression only once a base built the same way booted in time.
+    describe('when the PR side only ran out of time', () => {
+        const timedOut: Blocked = { status: 'blocked', blockers: [{ kind: 'resources', signature: 'boot_timeout', message: 'the boot did not finish in 36 min' }] };
+
+        it.each([
+            ['a cell lost while the cold base built', () => ({ status: 'blocked' as const, blockers: [{ kind: 'platform' as const, signature: 'cell_lost', message: 'x' }] })],
+            ['the cold acquire throws', () => {
+                throw new Error('hub unreachable');
+            }],
+        ])('is not the PR\'s when the cold base could not be tried: %s', async (_label, cold) => {
+            const h = fixture(cold, { pr: timedOut });
+            const req = shopRunRequest();
+            await seed(h.projection, req);
+            const result = await runRuntimeRun(req, h.deps);
+            expect(result.state).toBe('partly_tested');
+            const run = (await h.projection.get(req.runId))!;
+            expect(run.findings ?? []).toEqual([]);
+            expect(run.reason).toBe("the PR's boot ran out of time and no base built the same way could be tried; not attributed to the PR");
+        });
+
+        it('stands as a regression when the cold base booted in time', async () => {
+            const h = fixture(() => undefined, { pr: timedOut });
+            const req = shopRunRequest();
+            await seed(h.projection, req);
+            expect((await runRuntimeRun(req, h.deps)).state).toBe('regression');
+        });
     });
 });
