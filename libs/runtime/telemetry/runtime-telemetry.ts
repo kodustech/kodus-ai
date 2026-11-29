@@ -46,6 +46,8 @@ export const METRIC = {
     admissionQueueDepth: 'runtime.admission.queue_depth',
     admissionOldestWait: 'runtime.admission.oldest_wait',
     maintenancePass: 'runtime.maintenance.pass',
+    degraded: 'runtime.degraded',
+    degradeSinkFailed: 'runtime.degraded.sink_failed',
 } as const;
 
 import { TRACEPARENT } from '@libs/runtime/contracts/trace-context';
@@ -162,6 +164,8 @@ export class RuntimeMetrics {
     private readonly evidenceWriteFailed;
     private readonly stuckDetected;
     private readonly maintenancePass;
+    private readonly degraded;
+    private readonly degradeSinkFailed;
     private readonly meter: CatalogMeter;
 
     constructor(meter: Meter = metrics.getMeter('kody-runtime')) {
@@ -183,6 +187,8 @@ export class RuntimeMetrics {
         this.evidenceWriteFailed = m.counter(METRIC.evidenceWriteFailed);
         this.stuckDetected = m.counter(METRIC.stuckDetected);
         this.maintenancePass = m.counter(METRIC.maintenancePass);
+        this.degraded = m.counter(METRIC.degraded);
+        this.degradeSinkFailed = m.counter(METRIC.degradeSinkFailed);
     }
 
     /** The cell stays out of the label: its id is on the hub's log line. */
@@ -253,6 +259,14 @@ export class RuntimeMetrics {
     }
     recordMaintenancePass(outcome: 'ran' | 'skipped' | 'failed') {
         this.maintenancePass.add(1, { outcome });
+    }
+    /** A survived failure (feature: DEGRADE_FEATURES; a value outside it is recorded as "other"). */
+    recordDegraded(feature: string) {
+        this.degraded.add(1, { feature });
+    }
+    /** degrade()'s own sink threw: counted once, unlabelled. */
+    recordDegradeSinkFailed() {
+        this.degradeSinkFailed.add(1);
     }
     /** A gauge of the catalog read at collection time (the hang detector's last pass). */
     gauge(name: string, read: () => Array<{ value: number; labels: Record<string, unknown> }>) {

@@ -59,6 +59,7 @@ Imported by:
 - [`apps/runtime/src/hub/http`](../hub/http/AGENTS.md)
 - [`apps/runtime/src/shared/admission`](admission/AGENTS.md)
 - [`apps/runtime/src/shared/identity`](identity/AGENTS.md)
+- [`apps/runtime/src/shared/observability`](observability/AGENTS.md)
 - [`apps/runtime/src/worker`](../worker/AGENTS.md)
 - [`apps/runtime/src/worker/commands`](../worker/commands/AGENTS.md)
 - [`apps/runtime/src/worker/dbos`](../worker/dbos/AGENTS.md)

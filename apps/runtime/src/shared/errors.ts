@@ -32,3 +32,13 @@ export class HubRefused extends Error {
         super(`${body.code}: ${body.message}`);
     }
 }
+
+/**
+ * Workflow control errors (DBOS cancellation, a stale owner's conflict) must
+ * reach DBOS untouched. Lives in shared so hub code and the degrade helpers can
+ * ask the same question; worker/workflow-cancellation.ts re-exports it.
+ */
+export const isCancellation = (error: unknown): boolean => {
+    const names = [(error as Error)?.name, (error as { constructor?: { name?: string } })?.constructor?.name];
+    return names.some((name) => /Cancel/.test(name ?? '') || name === 'DBOSWorkflowConflictError');
+};

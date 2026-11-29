@@ -12,6 +12,8 @@ import { PgEnvironmentSetupStore } from '@libs/runtime/run/adapters/pg-environme
 import { PgRunProjectionStore } from '@libs/runtime/run/adapters/pg-run-projection.store';
 import { PgSql } from '@libs/runtime/run/adapters/pg-sql';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
+import { configureDegrade } from '../shared/observability/degrade';
+import { RuntimeLogger } from '../shared/observability/logger';
 
 import { PgCellDirectory, pgTransaction } from '../shared/persistence/cell-directory';
 import { PgHostPoolReader } from '../shared/persistence/host-pools';
@@ -123,7 +125,15 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                               : null,
                 },
                 RuntimeEvidenceService,
-                { provide: RuntimeMetrics, useFactory: () => new RuntimeMetrics() },
+                {
+                    provide: RuntimeMetrics,
+                    useFactory: () => {
+                        const metrics = new RuntimeMetrics();
+                        // Survived failures are counted and logged (degrade.ts); production refuses to start without this.
+                        configureDegrade({ log: new RuntimeLogger('runtime-worker').child('Degrade'), metrics });
+                        return metrics;
+                    },
+                },
                 { provide: SECRET_OPENER, useFactory: () => new SealedSecretOpener(config.secretSealKey) },
                 {
                     provide: RUNTIME_PG_POOL,

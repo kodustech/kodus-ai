@@ -1,4 +1,4 @@
-import { CLAIM_CONSUMERS, CLAIM_SIDES, CLAIM_STATES, CELL_OWNERS, BLOCKER_KINDS, RUN_TRIGGERS, VERDICTS } from '@libs/runtime/contracts/enums';
+import { DEGRADE_FEATURES, CLAIM_CONSUMERS, CLAIM_SIDES, CLAIM_STATES, CELL_OWNERS, BLOCKER_KINDS, RUN_TRIGGERS, VERDICTS } from '@libs/runtime/contracts/enums';
 import { CELL_ISOLATIONS } from '@libs/runtime/contracts/isolation';
 import { RUN_STATES } from '@libs/runtime/run/run-state';
 
@@ -174,6 +174,11 @@ export const DIMENSION_VALUES: Readonly<Partial<Record<AttrKey, readonly string[
 };
 
 export const OTHER = 'other';
+
+/** Metric-local labels whose values are a closed set: a value outside becomes "other". */
+export const CLOSED_LOCAL_LABELS: Readonly<Record<string, readonly string[]>> = {
+    feature: DEGRADE_FEATURES,
+};
 
 /** A dimension's value, or "other" when the code did not decide it (bounded cardinality). */
 export function dimension(key: AttrKey, value: unknown): string {

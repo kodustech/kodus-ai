@@ -65,6 +65,7 @@
   "metricLocalLabels": {
     "direction": "up (to the host) or down (to the machine).",
     "type": "The message type a cell nack answered.",
+    "feature": "The best-effort feature that degraded, from the closed DEGRADE_FEATURES tuple (libs/runtime/contracts/enums.ts).",
     "outcome": "How the operation the metric counts ended; its values are listed with the metric.",
     "result": "Whether an image build step was answered by a cache (cached) or ran (built).",
     "rung": "Which step of the disk relief ladder freed the bytes (fstrim, build_cache, reclaim).",
@@ -88,6 +89,8 @@
     "runtime.llm.budget_used": { "producer": "runtime-worker", "instrument": "histogram", "unit": "1", "labels": ["outcome"], "buckets": [0.1, 0.25, 0.5, 0.75, 0.8, 0.9, 1], "meaning": "Fraction of the Run token budget used after each LLM gateway call (outcome: ok, near_limit, exhausted)." },
     "runtime.llm.tokens": { "producer": "runtime-worker", "instrument": "counter", "unit": "{token}", "labels": ["kodus.llm.task", "gen_ai.token.type", "kodus.organization.id"], "meaning": "Tokens the product's LLM gateway reported for the worker's own calls (Run agent, intent, setup learning)." },
     "runtime.security.event": { "producer": "runtime-worker,runtime-hub", "instrument": "counter", "unit": "{event}", "labels": ["kind", "where", "kodus.organization.id"], "meaning": "Runs halted, or previews stopped (where=preview), because a canary or a credential crossed a boundary (kind: canary, exfiltration)." },
+    "runtime.degraded": { "producer": "runtime-worker,runtime-hub", "instrument": "counter", "unit": "{failure}", "labels": ["feature"], "meaning": "A failure the control plane survived on purpose and would otherwise have swallowed (feature: DEGRADE_FEATURES, else other). It changes no verdict; it makes the lost best-effort work visible. docs/runtime/degrade.md has the alert." },
+    "runtime.degraded.sink_failed": { "producer": "runtime-worker,runtime-hub", "instrument": "counter", "unit": "{failure}", "labels": [], "meaning": "A degrade() whose own log or metric sink threw; the failure of the reporter, counted once with no label." },
     "runtime.evidence.write_failed": { "producer": "runtime-worker", "instrument": "counter", "unit": "{write}", "labels": ["kind"], "meaning": "Run evidence the worker could not write (kind: probe, exploration, test)." },
     "runtime.claim.hard_expired": { "producer": "runtime-worker", "instrument": "counter", "unit": "{claim}", "labels": ["reason"], "meaning": "Claims the maintenance loop released past their hard expiry (reason: hard_expired)." },
     "runtime.stuck.items": { "producer": "runtime-worker", "instrument": "gauge", "unit": "{item}", "labels": ["kodus.runtime.stuck.subject", "kodus.runtime.stuck.state"], "meaning": "Items the hang detector saw past their bound at its last pass." },

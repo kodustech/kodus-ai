@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 
 import { loadRuntimeConfig } from '../shared/config';
+import { assertDegradeConfigured } from '../shared/observability/degrade';
 import { RuntimeLogger } from '../shared/observability/logger';
 import { setupRuntimeOtel } from '../shared/observability/otel';
 import { createRuntimeHubApp, listenRuntimeHub } from './hub-app';
@@ -11,6 +12,8 @@ async function bootstrap() {
     const shutdownOtel = await setupRuntimeOtel({ serviceName: 'runtime-hub', serviceInstanceId: config.replicaId }, config.metricsPort);
     const { app, mtls } = await createRuntimeHubApp(config, logger);
     app.enableShutdownHooks();
+    // The CellHub factory wired degrade; production does not run without it.
+    assertDegradeConfigured();
     const listeners = await listenRuntimeHub(app, config);
     logger.write('info', 'runtime-hub listening', {
         replicaId: config.replicaId,

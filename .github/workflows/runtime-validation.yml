@@ -65,6 +65,12 @@ jobs:
                   corepack prepare pnpm@11.9.0 --activate
                   pnpm install --frozen-lockfile --ignore-scripts
 
+            - name: Silent-catch baseline, watch list and ratchet against main
+              # docs/runtime/degrade.md: the baseline may only shrink, return-only catches may not grow.
+              run: |
+                  git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main || true
+                  node scripts/runtime/silent-catch-baseline.mjs --check --check-watch --ratchet
+
             - name: Test validation harness
               run: node --test scripts/runtime-validation/run.test.mjs
 
