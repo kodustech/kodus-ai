@@ -310,6 +310,11 @@ export class ToolLayerBuilds {
         return this.active.size + this.queue.length;
     }
 
+    /** Layers this replica holds a single-flight mark for: queued or running (for a test or a gauge). */
+    held(): number {
+        return this.flights.size;
+    }
+
     /** Forgets timers when the hub stops. */
     stop(): void {
         if (this.timer) clearTimeout(this.timer);
