@@ -568,7 +568,6 @@ function heldWithoutVerdict(
     )
         return true;
     if (earlier.answered && answeredPointAgain(finding, earlier)) return true;
-    if (answeredNearby(finding, earlier)) return true;
     return plausibleRepeat(finding, earlier);
 }
 
@@ -601,11 +600,12 @@ function answeredPointAgain(
 
 /** The model still judges an answered point raised again near its lines;
  *  only its `new_place` becomes a repeat. In #2676 the re-raise sat 18 lines
- *  above the answered comment, scored 0.20 against it, and the model called
- *  it a new place. The threshold is too low to drop on its own: different
- *  bugs within 20 lines of each other often share that much text. A finding
- *  the finder linked to that comment may be a failure the applied change
- *  caused, and another rule's finding is another point. */
+ *  above the answered (conceded, not applied) comment, scored 0.20 against
+ *  it, and the model called it a new place. The threshold is too low to drop
+ *  or hold on its own: different bugs within 20 lines of each other often
+ *  share that much text. Near an applied comment a `new_place` is a real new
+ *  occurrence; a finding the finder linked to that comment may be a failure
+ *  the change caused; another rule's finding is another point. */
 const ANSWERED_NEARBY_LINES = 20;
 const ANSWERED_NEARBY_SIMILARITY = 0.15;
 
@@ -615,6 +615,7 @@ function answeredNearby(
 ): boolean {
     if (
         !earlier.answered ||
+        applied(earlier) ||
         linkedByFinder(finding, earlier) ||
         otherRule(finding, earlier)
     )

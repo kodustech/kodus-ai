@@ -947,7 +947,7 @@ describe('checkRepeats', () => {
             expect(caused.revisions).toEqual([{ finding, earlier: answered }]);
         });
 
-        it('withholds it when the model fails', async () => {
+        it('posts it when the model fails, as without the rule', async () => {
             const finding = reraise();
             runSpy.mockRejectedValue(
                 Object.assign(new Error('aborted'), { name: 'AbortError' }),
@@ -957,11 +957,16 @@ describe('checkRepeats', () => {
                 byokConfig: slot,
             });
             expect(result.model).toBe('failed');
-            expect(result.withheld).toEqual([finding]);
+            expect(result.withheld).toEqual([]);
+            expect(result.kept).toEqual([finding]);
         });
 
-        it('keeps a new_place when the thread was not answered, more than 20 lines away, about something else, linked by the finder, or another rule', async () => {
+        it('keeps a new_place when the thread was not answered, its suggestion was applied, more than 20 lines away, about something else, linked by the finder, or another rule', async () => {
             const notAnswered = { ...answered, answered: false };
+            const appliedAnswered = {
+                ...answered,
+                outcome: 'implemented' as const,
+            };
             const far = reraise({ relevantLinesEnd: 3200 });
             const other = reraise({
                 suggestionContent:
@@ -992,7 +997,13 @@ describe('checkRepeats', () => {
                 byokConfig: slot,
             });
 
+            const applied = await checkRepeats([reraise()], [appliedAnswered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+
             expect(unanswered.kept).toHaveLength(1);
+            expect(applied.kept).toHaveLength(1);
             expect(rest.kept).toEqual([far, other, linked]);
             expect(rule.kept).toEqual([otherRule]);
         });
