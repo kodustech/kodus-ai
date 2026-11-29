@@ -23,11 +23,16 @@ const FORMATTING_DIRECTIVE =
 const LANGUAGE =
     '(?:ruby|python|javascript|typescript|jsx|tsx|java|kotlin|go|rust|php|c#|c\\+\\+|swift|scala|elixir|dart)';
 
+// The same languages by file extension, so ".sql" or ".sh" stays with the
+// model too. No ".h": C headers are shared with C, which is not listed.
+const EXTENSION =
+    '\\.(?:rb|py|[cm]?js|[cm]?ts|jsx|tsx|java|kts?|go|rs|php|cs|cpp|cc|cxx|hpp|swift|scala|exs?|dart)';
+
 // "in Ruby", "in JSX", "in TypeScript files", "in .rb files": where a
 // formatting rule applies, not what it is about. The lookbehind starts a
 // match only at the first space of a run, keeping the scan linear.
 const LANGUAGE_QUALIFIER = new RegExp(
-    `(?<!\\s)\\s+in (?:(?:all |source )?files?|(?:${LANGUAGE}|\\.[a-z0-9]+)(?: (?:code|files?))?)$`,
+    `(?<!\\s)\\s+in (?:(?:all |source )?files?|(?:${LANGUAGE}|${EXTENSION})(?: (?:code|files?))?)$`,
     'i',
 );
 

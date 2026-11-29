@@ -57,6 +57,11 @@ describe('isCosmeticRule', () => {
         'Leave exactly one blank line between methods.',
         'No semicolons in .rb files',
         'Use single quotes in TypeScript code',
+        'Avoid semicolons in .rb files',
+        'Use single quotes in .ts files',
+        'Prefer double quotes in .tsx files',
+        'No semicolons in .rb',
+        'Use single quotes in .JS files',
     ])('recognizes a formatting directive in either field: %s', (directive) => {
         expect(isCosmeticRule({ title: directive })).toBe(true);
         expect(isCosmeticRule({ rule: directive })).toBe(true);
@@ -100,6 +105,12 @@ describe('isCosmeticRule', () => {
         'Use single quotes in Bash strings',
         'Use single quotes in SQL files',
         'Avoid semicolons in shell files',
+        'Use single quotes in .sql files',
+        'Avoid semicolons in .sql files',
+        'Avoid semicolons in .sql',
+        'Use double quotes in .sh files',
+        'Use double quotes in .bash files',
+        'Avoid semicolons in .h files',
     ])(
         'leaves a quote or semicolon rule outside a language to the model: %s',
         (title) => {
