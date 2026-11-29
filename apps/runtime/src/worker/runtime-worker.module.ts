@@ -241,7 +241,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                                 ? new HttpLlmGateway(config.llmGatewayUrl, { secrets, metrics })
                                 : new RecordedLlmGateway(loadRecordedTurns(config.llmFixturePath), { maxTokensPerRun: config.maxTokensPerRun, metrics }),
                             // The test planner runs in the product on the agent harness (ADR-069), with the org's key.
-                            ...(config.llmGatewayUrl ? { planner: config.plannerHost === 'worker' ? new WorkerRunPlanClient(config.llmGatewayUrl, { secrets, canaries: new HmacCanaryVault(canaryKeyFrom(config.secretSealKey)) }) : new HttpRunPlanClient(config.llmGatewayUrl, { secrets }) } : {}),
+                            ...(config.llmGatewayUrl ? { planner: config.plannerHost === 'worker' ? new WorkerRunPlanClient(config.llmGatewayUrl, { secrets, canaries: new HmacCanaryVault(canaryKeyFrom(config.secretSealKey)) }) : new HttpRunPlanClient(config.llmGatewayUrl, { secrets, log: { warn: (fields) => logger.warn(fields) } }) } : {}),
                             metrics,
                             events: new HubRunEventSink(hub, (e, event) => logger.warn({ msg: 'stream.event_dropped', type: event.type, error: e.message })),
                             canaryKey: canaryKeyFrom(config.secretSealKey),

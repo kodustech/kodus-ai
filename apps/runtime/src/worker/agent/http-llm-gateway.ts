@@ -7,6 +7,7 @@ import { failureName, postToProduct, unwrapProductBody } from './product-call';
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{
     status: number;
     ok: boolean;
+    headers?: { get(name: string): string | null };
     json(): Promise<any>;
 }>;
 

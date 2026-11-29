@@ -22,6 +22,27 @@ export interface RunPlanClient {
     plan(call: RunPlanCall): Promise<RunPlanResponse>;
 }
 
+/** Pauses before each new try of a round the model's provider refused as overloaded: 3 tries in all. */
+export const PLAN_OVERLOAD_RETRY_MS: readonly number[] = [10_000, 30_000];
+/** No single pause, nor all of them together, passes these: a Retry-After beyond them is cut. */
+export const PLAN_OVERLOAD_MAX_PAUSE_MS = 45_000;
+export const PLAN_OVERLOAD_MAX_TOTAL_MS = 90_000;
+
+/** 429, 503 or 529 that is not the product's own budget refusal (llm_budget_exceeded). */
+const overloaded = (status: number, body: any): boolean => {
+    if (status === 429) return body?.code !== 'llm_budget_exceeded';
+    return status === 503 || status === 529;
+};
+
+/** Retry-After as seconds or an HTTP date, in ms; undefined when absent or unreadable. */
+const retryAfterMs = (value: string | null | undefined, now: number): number | undefined => {
+    if (!value) return undefined;
+    const secs = Number(value);
+    if (Number.isFinite(secs) && secs >= 0) return secs * 1_000;
+    const at = Date.parse(value);
+    return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+};
+
 /**
  * POST /internal/runtime/plan with the Run token (ADR-057, ADR-069): the
  * planner runs in the product with the org's key, which never reaches the
@@ -33,7 +54,7 @@ export class HttpRunPlanClient implements RunPlanClient {
 
     constructor(
         baseUrl: string,
-        private readonly opts: { secrets: SecretOpener; fetch?: FetchLike; timeoutMs?: number; connectRetryDelaysMs?: readonly number[]; sleep?: (ms: number) => Promise<void> },
+        private readonly opts: { secrets: SecretOpener; fetch?: FetchLike; timeoutMs?: number; connectRetryDelaysMs?: readonly number[]; sleep?: (ms: number) => Promise<void>; overloadRetryDelaysMs?: readonly number[]; log?: { warn(o: object): void } },
     ) {
         this.url = `${baseUrl.replace(/\/+$/, '')}/${RUN_PLAN_PATH}`;
     }
@@ -49,22 +70,39 @@ export class HttpRunPlanClient implements RunPlanClient {
         const doFetch = this.opts.fetch ?? (globalThis.fetch as unknown as FetchLike);
         // A round the product never received (it was restarting) is sent again after a pause; one that may
         // have reached it is not: the product does not deduplicate rounds, and may have run the planner's turn.
-        let answer: Awaited<ReturnType<typeof postToProduct>>;
-        try {
-            answer = await postToProduct(doFetch, this.url, token, call.body, {
-                timeoutMs: this.opts.timeoutMs ?? 300_000,
-                connectRetryDelaysMs: this.opts.connectRetryDelaysMs,
-                sleep: this.opts.sleep,
-            });
-        } catch (e) {
-            throw new LlmUnavailableError(`the test planner did not answer (${failureName(e)})`);
+        // A round the model's provider refused as overloaded (429, 503, 529) is sent again after a backoff:
+        // the refusal came before any answer, and the round holds no state here (the commands run and the
+        // observations gathered so far ride in its body), so asking again repeats nothing.
+        const delays = this.opts.overloadRetryDelaysMs ?? PLAN_OVERLOAD_RETRY_MS;
+        const sleep = this.opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+        let waited = 0;
+        for (let retry = 0; ; retry++) {
+            let answer: Awaited<ReturnType<typeof postToProduct>>;
+            try {
+                answer = await postToProduct(doFetch, this.url, token, call.body, {
+                    timeoutMs: this.opts.timeoutMs ?? 300_000,
+                    connectRetryDelaysMs: this.opts.connectRetryDelaysMs,
+                    sleep: this.opts.sleep,
+                });
+            } catch (e) {
+                throw new LlmUnavailableError(`the test planner did not answer (${failureName(e)})`);
+            }
+            const { res, body } = answer;
+            if (res.status === 429 && body?.code === 'llm_budget_exceeded') throw new LlmBudgetExceededError(`run ${call.runId} exhausted the ${body?.scope ?? 'run'} LLM budget`);
+            if (!res.ok && overloaded(res.status, body) && retry < delays.length && !call.signal?.aborted) {
+                const waitMs = Math.min(retryAfterMs(res.headers?.get('retry-after'), Date.now()) ?? delays[retry], PLAN_OVERLOAD_MAX_PAUSE_MS);
+                if (waited + waitMs <= PLAN_OVERLOAD_MAX_TOTAL_MS) {
+                    this.opts.log?.warn({ msg: 'run.plan.retried', runId: call.runId, round: call.body.round, status: res.status, waitMs, retry: retry + 1 });
+                    waited += waitMs;
+                    await sleep(waitMs);
+                    continue;
+                }
+            }
+            if (!res.ok) throw new LlmUnavailableError(`the test planner answered ${res.status}`);
+            const parsed = RunPlanResponseSchema.safeParse(unwrapProductBody(body));
+            if (!parsed.success) throw new LlmUnavailableError('the test planner answered something that is not a plan');
+            return parsed.data;
         }
-        const { res, body } = answer;
-        if (res.status === 429 && body?.code === 'llm_budget_exceeded') throw new LlmBudgetExceededError(`run ${call.runId} exhausted the ${body?.scope ?? 'run'} LLM budget`);
-        if (!res.ok) throw new LlmUnavailableError(`the test planner answered ${res.status}`);
-        const parsed = RunPlanResponseSchema.safeParse(unwrapProductBody(body));
-        if (!parsed.success) throw new LlmUnavailableError('the test planner answered something that is not a plan');
-        return parsed.data;
     }
 }
 

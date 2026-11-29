@@ -33,4 +33,53 @@ describe('HttpRunPlanClient', () => {
         expect(err.message).toBe('the test planner did not answer (TypeError: UND_ERR_HEADERS_TIMEOUT)');
         expect(sent).toBe(1);
     });
+
+    describe('a round refused as overloaded', () => {
+        const ok = { status: 200, ok: true, json: async () => ({ statusCode: 200, type: 'Object', data: PLANNED }) };
+        const refused = (status: number, retryAfter?: string, body: unknown = {}) => ({ status, ok: false, headers: { get: (n: string) => (n.toLowerCase() === 'retry-after' ? (retryAfter ?? null) : null) }, json: async () => body });
+        const client = (fetch: FetchLike, slept: number[], log: object[] = []) =>
+            new HttpRunPlanClient('http://api.test', { secrets, fetch, sleep: async (ms) => void slept.push(ms), overloadRetryDelaysMs: [1_000, 2_000], log: { warn: (o: object) => void log.push(o) } });
+
+        it('is sent again after a backoff that honours Retry-After (capped), then planned', async () => {
+            for (const status of [429, 503, 529]) {
+                const slept: number[] = [];
+                const log: any[] = [];
+                let calls = 0;
+                const f: FetchLike = async () => (++calls === 1 ? refused(status, '7') : calls === 2 ? refused(status, '9999') : ok);
+                await expect(client(f, slept, log).plan(call)).resolves.toMatchObject({ status: 'no_plan' });
+                expect(calls).toBe(3);
+                expect(slept).toEqual([7_000, 45_000]);
+                expect(log.map((l) => [l.msg, l.status, l.waitMs])).toEqual([['run.plan.retried', status, 7_000], ['run.plan.retried', status, 45_000]]);
+            }
+        });
+
+        it('uses its own backoff without Retry-After, and gives up as today when the tries are spent', async () => {
+            const slept: number[] = [];
+            let calls = 0;
+            const f: FetchLike = async () => (calls++, refused(429));
+            const err = await client(f, slept).plan(call).catch((e) => e);
+            expect(err).toBeInstanceOf(LlmUnavailableError);
+            expect(err.message).toBe('the test planner answered 429');
+            expect(calls).toBe(3);
+            expect(slept).toEqual([1_000, 2_000]);
+        });
+
+        it('never sends again a 4xx other than 429, nor the budget refusal', async () => {
+            for (const [status, body] of [[400, {}], [401, {}], [404, {}], [429, { code: 'llm_budget_exceeded', scope: 'run' }]] as const) {
+                const slept: number[] = [];
+                let calls = 0;
+                const f: FetchLike = async () => (calls++, refused(status, '1', body));
+                await expect(client(f, slept).plan(call)).rejects.toThrow();
+                expect(calls).toBe(1);
+                expect(slept).toEqual([]);
+            }
+        });
+
+        it('keeps the total wait bounded', async () => {
+            const slept: number[] = [];
+            const f: FetchLike = async () => refused(429, '60');
+            await client(f, slept).plan(call).catch(() => undefined);
+            expect(slept.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(90_000);
+        });
+    });
 });
