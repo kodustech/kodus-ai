@@ -67,7 +67,10 @@ export interface TemplateStore {
     refreshInFlight(t: KeyOf, failedAfter: Date): Promise<boolean>;
     /** The setup hosts of the templates building now (recently touched): the orphan pass spares them. */
     buildingSetupHosts(): Promise<string[]>;
-    fail(t: TemplateKey, reason: string): Promise<void>;
+    /** Ends the building row as failed; with `setupHostId`, only while the row still names that setup host. */
+    fail(t: TemplateKey, reason: string, setupHostId?: string): Promise<void>;
+    /** Whether the row is still building on this setup host: false once the watchdog ended it or another build took it over. */
+    stillBuilding(t: TemplateKey, setupHostId: string): Promise<boolean>;
     /** Every template building now, with how long since its row was touched: what the rebuild pass's watchdog judges. */
     building(): Promise<BuildingTemplate[]>;
     /**
@@ -131,8 +134,19 @@ export class PgTemplateStore implements TemplateStore {
         return r.rows.map((x: { setup_host_id: string }) => x.setup_host_id);
     }
 
-    async fail(t: TemplateKey, reason: string) {
-        await this.db.query(`UPDATE runtime.runtime_env_templates SET state = 'failed', failure = $5, updated_at = now() WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND fingerprint = $4 AND state = 'building'`, [t.organizationId, t.environmentId, t.poolId, t.fingerprint, reason]);
+    async fail(t: TemplateKey, reason: string, setupHostId?: string) {
+        await this.db.query(
+            `UPDATE runtime.runtime_env_templates SET state = 'failed', failure = $5, updated_at = now() WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND fingerprint = $4 AND state = 'building' AND ($6::text IS NULL OR setup_host_id = $6)`,
+            [t.organizationId, t.environmentId, t.poolId, t.fingerprint, reason, setupHostId ?? null],
+        );
+    }
+
+    async stillBuilding(t: TemplateKey, setupHostId: string) {
+        const r = await this.db.query(
+            `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND fingerprint = $4 AND state = 'building' AND setup_host_id = $5`,
+            [t.organizationId, t.environmentId, t.poolId, t.fingerprint, setupHostId],
+        );
+        return r.rows.length > 0;
     }
 
     async building() {

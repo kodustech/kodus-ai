@@ -186,6 +186,23 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect((await store.building()).filter((b) => b.organizationId === 'org-w')).toEqual([]);
     });
 
+    // dev 2026-11-28: a build the watchdog ended kept its row's slot; it now checks the row is still its own, and its failure
+    // never lands on the row a later build took over.
+    it('tells a build whether its row is still its own, and fails a row only for the setup host that holds it', async () => {
+        const store = new PgTemplateStore(pool);
+        const fp = 'f'.repeat(64);
+        const at = { organizationId: 'org-r', environmentId: 'env-r', poolId: 'p', fingerprint: fp };
+        await store.begin({ ...at, name: 'n', cellBase: 'v37', setupHostId: 'tpl-old' });
+        expect(await store.stillBuilding(at, 'tpl-old')).toBe(true);
+        await store.failStale(at, 'tpl-old', 'cell_base_changed');
+        expect(await store.stillBuilding(at, 'tpl-old')).toBe(false);
+        await store.begin({ ...at, name: 'n', cellBase: 'v38', setupHostId: 'tpl-new' });
+        await store.fail(at, 'bake_failed', 'tpl-old');
+        expect(await store.stillBuilding(at, 'tpl-new')).toBe(true);
+        await store.fail(at, 'bake_failed', 'tpl-new');
+        expect((await store.find('org-r', 'env-r', 'p', fp))?.state).toBe('failed');
+    });
+
     it('does not back off from a watchdog-ended build but does from an ordinary failed one, and a building row of another cell base holds nothing', async () => {
         const store = new PgTemplateStore(pool);
         const fp = 'e'.repeat(64);

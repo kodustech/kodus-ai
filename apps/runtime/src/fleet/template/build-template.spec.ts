@@ -343,5 +343,41 @@ describe('the environment template step, rebuilding an unchanged key for freshne
         expect(w.store.rows[0].mainSha).toBe('3'.repeat(40));
         expect(w.store.rows[0].inputKey).toBe(FP);
     });
+
+    // dev 2026-11-28: the watchdog ended a build when the pool moved to a new cell base, but the build kept waiting for its bake
+    // for 25 more minutes, holding the environment's one build slot, so the build on the new base waited for nothing.
+    describe('a build the watchdog ended while it waited for its bake', () => {
+        it('stops waiting at once, saves nothing, writes nothing on the row, and destroys its setup host', async () => {
+            const w = world();
+            w.hosts.waitForBake = () => new Promise<never>(() => undefined);
+            let checks = 0;
+            const deps = {
+                ...w.deps,
+                poll: {
+                    ...w.deps.poll,
+                    sleep: async () => {
+                        // The watchdog ends the row on the second check.
+                        if (++checks === 2) {
+                            const [row] = await w.store.building();
+                            await w.store.failStale(row, row.setupHostId, 'cell_base_changed');
+                        }
+                    },
+                },
+            };
+            const r = await buildEnvironmentTemplate(w.req, deps);
+            expect(r).toEqual({ ok: false, reason: 'superseded' });
+            expect(w.hosts.sealed).toEqual([]);
+            expect(w.provider.savedImages.size).toBe(0);
+            expect(w.hosts.destroyed).toEqual(w.hosts.booted);
+            expect(await w.store.lastFailure('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe('watchdog:cell_base_changed');
+        });
+
+        it("never fails a row another build took over: that row is the other build's", async () => {
+            const w = world();
+            await w.store.begin({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: FP, name: 'n', cellBase: BASE, setupHostId: 'tpl-new' });
+            await w.store.fail({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: FP }, 'bake_failed', 'tpl-old');
+            expect(await w.store.stillBuilding({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: FP }, 'tpl-new')).toBe(true);
+        });
+    });
 });
 

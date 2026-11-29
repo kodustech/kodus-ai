@@ -41,7 +41,7 @@ export interface BuildTemplateDeps {
     cellBase: string;
     /** Said, not silent: a previous snapshot that could not be deleted. */
     log?(msg: string, fields: Record<string, unknown>): void;
-    poll: { sleep(ms: number): Promise<void>; attempts: number; intervalMs?: number };
+    poll: { sleep(ms: number): Promise<void>; attempts: number; intervalMs?: number; /** How often a build waiting for its bake checks that its row is still its own (default 30 s). */ reapCheckMs?: number };
 }
 
 export interface BuildTemplateRequest {
@@ -58,7 +58,7 @@ export interface BuildTemplateRequest {
 /** `source`: what the setup host was created from; absent when no host was made (reused, refused, or the boot itself threw). */
 export type BuildTemplateResult =
     | { ok: true; name: string; reused: boolean; source?: TemplateSource }
-    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error'; cause?: string; source?: TemplateSource };
+    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'superseded'; cause?: string; source?: TemplateSource };
 
 /** Why a step threw, safe to log and store: a provider's code, or one of this module's own error words; never a free message. */
 function causeOf(e: unknown): string {
@@ -94,9 +94,26 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     if (!(await d.store.begin({ ...key, name, cellBase: d.cellBase, setupHostId: hostId, inputKey: req.inputKey ?? req.fingerprint }))) return { ok: false, reason: 'already_building' };
     let source: TemplateSource | undefined;
     const fail = async (reason: Exclude<BuildTemplateResult, { ok: true }>['reason'], cause?: string) => {
-        await d.store.fail(key, `${cause ? `${reason}:${cause}` : reason}${source === 'template' ? TEMPLATE_SOURCED_FAILURE : ''}`);
+        await d.store.fail(key, `${cause ? `${reason}:${cause}` : reason}${source === 'template' ? TEMPLATE_SOURCED_FAILURE : ''}`, hostId);
         return { ok: false as const, reason, ...(cause ? { cause } : {}), ...(source ? { source } : {}) };
     };
+    const REAPED = { reaped: true } as const;
+    const SUPERSEDED = { ok: false as const, reason: 'superseded' as const };
+    /** The bake's answer, or REAPED as soon as the row is no longer this build's (checked every reapCheckMs). */
+    async function untilReaped<T>(waiting: Promise<T>): Promise<T | typeof REAPED> {
+        let done = false;
+        const watch = (async () => {
+            for (;;) {
+                await d.poll.sleep(d.poll.reapCheckMs ?? 30_000);
+                if (done || !(await d.store.stillBuilding(key, hostId))) return REAPED;
+            }
+        })();
+        try {
+            return await Promise.race([waiting, watch]);
+        } finally {
+            done = true;
+        }
+    }
     // The snapshots this build replaced. They are deleted after the setup host is gone: the host was created from one of them.
     let retired: string[] = [];
     let result: BuildTemplateResult;
@@ -116,10 +133,14 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     return result;
 
     async function build(providerId: string): Promise<BuildTemplateResult> {
-        const bake = await d.setupHosts.waitForBake({ hostId, organizationId: req.organizationId, environmentId: req.environmentId });
+        const bake = await untilReaped(d.setupHosts.waitForBake({ hostId, organizationId: req.organizationId, environmentId: req.environmentId }));
+        // The watchdog ended this build (dev 2026-11-28: the pool moved to a new cell base) or another build took the row: stop
+        // waiting now, write nothing and save nothing (the row and the snapshot name are the next build's), and free the environment.
+        if ('reaped' in bake) return SUPERSEDED;
         if (bake.ok === false) return await fail('bake_failed');
         if (bake.ref !== 'default_branch') return await fail('not_default_branch');
         if (bake.fingerprint !== (req.inputKey ?? req.fingerprint)) return await fail('fingerprint_mismatch');
+        if (!(await d.store.stillBuilding(key, hostId))) return SUPERSEDED;
         await d.setupHosts.seal(hostId);
         let image = await images.save({ providerId, name });
         for (let i = 0; image.state === 'saving' && i < d.poll.attempts; i++) {
