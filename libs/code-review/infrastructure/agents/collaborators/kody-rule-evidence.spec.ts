@@ -252,7 +252,7 @@ describe('Kody Rule evidence deadline', () => {
         // Nothing read: no code to tell the line apart from the title.
         ['cites a line, with nothing read', 12, false, 'no_excerpts'],
     ])(
-        'accepts the PR title as evidence on a file shard for a candidate that %s',
+        'decides a file-shard candidate on the PR title when it %s',
         async (_name, relevantLinesStart, readFile, expected) => {
             jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockImplementation(
                 async (_spec: any, _input: any, ctx: any) => {
