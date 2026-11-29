@@ -5,7 +5,7 @@ import { EXERCISED_LINES_LIMITS, type ExercisedResult, ExercisedRequestSchema, E
 import { exercisedSummaryOf } from '@libs/runtime/run/exercised-lines';
 import { isKeptCheckNotRun } from '@libs/runtime/contracts/kept-check';
 import type { ReportExercised } from '@libs/runtime/run/run-report';
-import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
+import type { RunCapacityTimeline, RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 import { exercisedOf } from '@libs/runtime/probe/exercised';
 import { AcquireRequest, Blocked, Claim, isBlocked, isCapacityWait, readyDeadlineOf } from '@libs/runtime/environment';
 import {
@@ -89,6 +89,7 @@ import { stableStepId } from './step-id';
 import { claimIdFor } from '../../shared/claim-id';
 import { externalVerificationPlan } from './external-verification';
 import { keptOutcomesOf, type PlayedKeptCheck, playKeptChecks } from './kept-checks';
+import { planReportOf } from './plan-report';
 import { bootBlockerOf, coldBuildTimeout, entryPointsWithRoutes, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, uncoveredByMemberNotBooted, uncoveredOf, buildReport, observedOf } from './report';
 import { buildStepsOf, phasesOf } from './build-steps';
 import { observed, settled, settledCleanup } from '../../shared/observability/degrade';
@@ -261,7 +262,16 @@ export function acquireRequest(req: RuntimeRunRequested, side: 'base' | 'pr', re
  * the acquire's own step once the claim was ready (RunDeps.roundSnapshots); a
  * replay or test reset names it. Absent: resets go back to the compose volumes.
  */
-type Booted = { claim: Claim | Blocked; readyAt: string; waitedMs?: number; roundSnapshotId?: string };
+type Booted = {
+    claim: Claim | Blocked;
+    readyAt: string;
+    waitedMs?: number;
+    roundSnapshotId?: string;
+    /** When the side first asked for room, when the cell admitted it and how many rounds that took (the capacity timeline). */
+    waitedFrom?: string;
+    admittedAt?: string;
+    rounds?: number;
+};
 type AcquireTry = Booted | { error: string };
 
 /** Until when a side may wait for room on a cell (epoch ms), and where a wait is shown. */
@@ -292,7 +302,11 @@ async function tryAcquire(
         return await deps.step(`acquire:${side}:${attempt}`, async () => {
             await before?.();
             const env = await creditedEnv(deps, req, request);
-            if (!room || room.noCapacityWait) return withRound(deps, req, side, attempt, { claim: await env.acquire(request), readyAt: deps.now().toISOString() });
+            const waitedFrom = deps.now().toISOString();
+            if (!room || room.noCapacityWait) {
+                const claim = await env.acquire(request);
+                return withRound(deps, req, side, attempt, { claim, readyAt: deps.now().toISOString(), waitedFrom, ...(isCapacityWait(claim) ? {} : { admittedAt: waitedFrom }), rounds: 1 });
+            }
             const r = await acquireWaitingForRoom(env, request, {
                 until: room.until,
                 now: deps.now,
@@ -300,7 +314,8 @@ async function tryAcquire(
                 ...(deps.sleep ? { sleep: deps.sleep } : {}),
                 onWait: (w) => room.onWait(side, w),
             });
-            return withRound(deps, req, side, attempt, { claim: r.claim, readyAt: deps.now().toISOString(), ...(r.rounds > 1 ? { waitedMs: r.waitedMs } : {}) });
+            const admittedAt = isCapacityWait(r.claim) ? undefined : new Date(Date.parse(waitedFrom) + r.waitedMs).toISOString();
+            return withRound(deps, req, side, attempt, { claim: r.claim, readyAt: deps.now().toISOString(), ...(r.rounds > 1 ? { waitedMs: r.waitedMs } : {}), waitedFrom, ...(admittedAt ? { admittedAt } : {}), rounds: r.rounds });
         });
     } catch (e) {
         if (isCancellation(e)) throw e;
@@ -429,7 +444,7 @@ async function bootBoth(
     }
     for (const side of ['base', 'pr'] as const) {
         const r = out[side]!;
-        if (isCapacityWait(r.claim)) throw room.noCapacityWait ? new RunAbort('errored', 'reserved capacity is unavailable; Run again') : waitedPastBudget(deps, req, side, r.claim, r.waitedMs ?? 0);
+        if (isCapacityWait(r.claim)) throw room.noCapacityWait ? new RunAbort('errored', 'reserved capacity is unavailable; Run again') : waitedPastBudget(deps, req, side, r.claim, r.waitedMs ?? 0, capacityOf(out));
     }
     return { base: out.base!, pr: out.pr! };
 }
@@ -440,11 +455,40 @@ async function bootBoth(
  * boot card (no_capacity, org_capacity), with the projection's capacityWait
  * kept for the numbers. Written with the end state, no step of its own.
  */
-function waitedPastBudget(deps: RunDeps, req: RuntimeRunRequested, side: 'base' | 'pr', blocked: Blocked, waitedMs: number): RunAbort {
+function waitedPastBudget(deps: RunDeps, req: RuntimeRunRequested, side: 'base' | 'pr', blocked: Blocked, waitedMs: number, capacity?: RunCapacityTimeline): RunAbort {
     const first = blocked.blockers[0];
     const canaries = deps.canaries.forRun(req);
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, canaries);
-    return new RunAbort('timed_out', capacityWaitReason(side, blocked, waitedMs), first ? { bootFailure: bootFailureOf({ side, blocker: first, at: deps.now().toISOString(), clean }) } : undefined);
+    const patch: Partial<RuntimeRunProjection> = {
+        ...(first ? { bootFailure: bootFailureOf({ side, blocker: first, at: deps.now().toISOString(), clean }) } : {}),
+        ...(capacity ? { capacity } : {}),
+    };
+    return new RunAbort('timed_out', capacityWaitReason(side, blocked, waitedMs), Object.keys(patch).length ? patch : undefined);
+}
+
+/**
+ * How each side's wait for room was spent, from the worker's own clock: when it first asked, when the cell admitted
+ * it, the rounds it took and when its acquire answered. When the fleet was asked for a host and when it was ready
+ * (hostRequestedAt, hostReadyAt) are the hub's and the fleet's to know: the worker is told neither, so they stay unset.
+ */
+export function capacityOf(sides: Partial<Record<'base' | 'pr', Booted>>): RunCapacityTimeline | undefined {
+    const out: RunCapacityTimeline = {};
+    for (const side of ['base', 'pr'] as const) {
+        const b = sides[side];
+        if (!b?.waitedFrom) continue;
+        const claim = b.claim;
+        const cellId = isBlocked(claim) ? claim.capacity?.cellId : claim.cellId;
+        out[side] = {
+            waitedFrom: b.waitedFrom,
+            ...(b.admittedAt ? { admittedAt: b.admittedAt } : {}),
+            waitedMs: Math.max(0, Math.round(b.waitedMs ?? 0)),
+            ...(b.rounds ? { rounds: b.rounds } : {}),
+            readyAt: b.readyAt,
+            ...(cellId ? { cellId } : {}),
+            ...(isCapacityWait(claim) && claim.blockers[0] ? { lastRefusal: claim.blockers[0].signature } : {}),
+        };
+    }
+    return Object.keys(out).length ? out : undefined;
 }
 
 /**
@@ -985,7 +1029,9 @@ async function bootSides(run: RunScope, planEarly: boolean): Promise<BootedSides
     const applyMs = bootMs - baseMs;
     tally.bootMs = baseMs;
     if (!isBlocked(base)) tally.applyMs = applyMs;
+    const capacity = capacityOf(firstBoot);
     await deps.step('log:booted', async () => {
+        if (capacity) await deps.projection.upsert(req.runId, { capacity });
         deps.log?.info(phaseLine(req, 'booting', baseMs, { ready: !isBlocked(base) }));
         if (!isBlocked(base)) deps.log?.info(phaseLine(req, 'applying', applyMs, { ready: !isBlocked(pr) }));
     });
@@ -1307,12 +1353,16 @@ async function planProbes(
     if ('claimFailure' in planned) throwClaimLeaseFailure(planned.claimFailure);
     // The marker survives DBOS JSON checkpoint recovery; throw outside its step.
     if (planned.securityViolation) throw new SecurityViolationError(planned.securityViolation.side, planned.securityViolation.signature);
-    const exploration = planned.exploration ?? [];
+    const explored = planned.exploration ?? [];
+    // The output's head goes to the plan block only: `exploration` stays what ran and how it ended.
+    const exploration = explored;
     addTokens(tally, planned.usage);
     tally.probesPlanned = planned.probes.length;
     tally.explored = planned.explored;
     tally.exploreFailed = exploration.filter((c) => c.failed).length;
     if (exploration.length) await deps.step('agent:exploration', async () => deps.projection.upsert(req.runId, { exploration }));
+    const plan = planReportOf(planned, run.canaries);
+    await deps.step('agent:plan:report', async () => deps.projection.upsert(req.runId, { plan }));
     return planned;
 }
 

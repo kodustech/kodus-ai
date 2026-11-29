@@ -150,6 +150,10 @@ export interface RuntimeRunProjection {
     } | null;
     /** How long the Run waited for room before its machines booted, in ms (ADR-070). */
     capacityWaitMs?: number;
+    /** When each side waited and was admitted (`SideCapacityTimeline`); in `report`. */
+    capacity?: RunCapacityTimeline;
+    /** What the planner planned (`RunPlanReport`); in `report`. */
+    plan?: RunPlanReport;
     /**
      * From bootingAt until both sides were ready, in ms: the environment's
      * time to ready. Set only when both booted; a side that could not boot
@@ -224,6 +228,64 @@ export interface ExploredCommand {
     /** A non-zero exit, or an error: what the agent read is not what the app has. */
     failed: boolean;
 }
+
+/** One probe the planner planned and the checks accepted, as `plan` keeps it: shape only, never headers or bodies. */
+export interface PlanReportProbe {
+    id: string;
+    entryPoint: string;
+    via?: string;
+    kind: string;
+    /** "METHOD /path" of an http probe's own request; absent for the other kinds. */
+    request?: string;
+    givenCount: number;
+    /** Each given request as "METHOD /path". */
+    given?: string[];
+    /** The status the probe's assertions expect, when it has any. */
+    assertionStatus?: number;
+}
+
+/**
+ * What the planner planned on this Run, compact (under ~8 KB): the accepted probes, what it could not prove, what
+ * the checks refused, the reconnaissance's doubts and each exploration command with its exit and the head of its
+ * redacted output. In `report`; built by apps/runtime worker/run/plan-report.ts.
+ */
+export interface RunPlanReport {
+    plannerVersion?: string;
+    /** The Run whose accepted plan this one reuses: no round, no exploration. */
+    reusedFrom?: string;
+    /** Planner rounds asked (model calls through the harness); absent when the planner did not count them. */
+    rounds?: number;
+    explored: number;
+    probes: PlanReportProbe[];
+    probesOmitted?: number;
+    cannotProve: string[];
+    rejected: string[];
+    /** The reconnaissance pass: probes sent to base once, how many had a doubt, whether a round revised the plan. */
+    recon?: { probes: number; doubts: number; revised: boolean };
+    exploration: Array<{ index: number; command: string; exitCode?: number; error?: string; stepId: string }>;
+}
+
+/** One side's wait for room and admission, as the worker knows it (see `capacity`). */
+export interface SideCapacityTimeline {
+    /** When the side first asked for room. */
+    waitedFrom: string;
+    /** When the cell admitted the claim; absent when the wait ended without it. */
+    admittedAt?: string;
+    waitedMs: number;
+    /** Acquire rounds asked (1: admitted on the first). */
+    rounds?: number;
+    /** When the acquire answered ready (or blocked), the boot included. */
+    readyAt?: string;
+    cellId?: string;
+    /** The signature of the last refusal while it waited. */
+    lastRefusal?: string;
+    /** When the fleet was asked for a host, and when it was ready: not known to the worker today (hub and fleet keep them); never set. */
+    hostRequestedAt?: string;
+    hostReadyAt?: string;
+}
+
+/** How each side's wait for room was spent, from the worker's own clock. */
+export type RunCapacityTimeline = Partial<Record<'base' | 'pr', SideCapacityTimeline>>;
 
 export interface RunKey {
     organizationId: string;

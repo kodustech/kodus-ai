@@ -1,0 +1,76 @@
+import type { PlanReportProbe, RunPlanReport } from '@libs/runtime/run';
+
+import type { AgentPlan } from '../agent/runtime-agent';
+import type { Canary } from '../canary/canary';
+import { boundedText } from './run-evidence';
+
+// What the planner planned, as the Run's report keeps it (RuntimeRunProjection.plan, in `report`), so nobody digs logs
+// for it: the accepted probes by method and path (never a header or a body), what it could not prove, what the checks
+// refused, and each exploration command with its exit and the step whose evidence holds its output (never the output itself). Every text from the machine or the
+// model goes through the redaction the output evidence has (token patterns, then the Run's canaries) before it is cut.
+// The block stays under PLAN_REPORT_MAX_BYTES: the report is jsonb.
+
+export const PLAN_REPORT_MAX_BYTES = 8_000;
+const LINES_MAX = 10;
+const LINE_CHARS = 200;
+const ID_CHARS = 128;
+const ROUTE_CHARS = 200;
+
+const bytes = (r: RunPlanReport) => Buffer.byteLength(JSON.stringify(r), 'utf8');
+
+export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanReport {
+    const clean = (text: string, max: number) => boundedText(text, max, canaries).text.replace(/[\r\n]+/g, ' ');
+    const probes: PlanReportProbe[] = plan.probes.map((p) => {
+        const spec = p.probe.spec;
+        const given = (p.given ?? []).map((g) => clean(`${g.method} ${g.path}`, ROUTE_CHARS));
+        return {
+            id: clean(p.probe.id, ID_CHARS),
+            entryPoint: clean(p.entryPoint, ROUTE_CHARS),
+            ...(p.via ? { via: clean(p.via, ROUTE_CHARS) } : {}),
+            kind: spec.kind,
+            ...(spec.kind === 'http' ? { request: clean(`${spec.method} ${spec.path}`, ROUTE_CHARS) } : {}),
+            givenCount: given.length,
+            ...(given.length ? { given } : {}),
+            ...(p.assertions ? { assertionStatus: p.assertions.status } : {}),
+        };
+    });
+    const lines = (list: string[]) => [...new Set(list.map((l) => clean(l, LINE_CHARS)).filter(Boolean))].slice(0, LINES_MAX);
+    const report: RunPlanReport = {
+        ...(plan.plannerVersion ? { plannerVersion: clean(plan.plannerVersion, 64) } : {}),
+        ...(plan.reusedFrom ? { reusedFrom: clean(plan.reusedFrom, 64) } : {}),
+        ...(plan.rounds !== undefined ? { rounds: plan.rounds } : {}),
+        explored: plan.explored,
+        probes,
+        cannotProve: lines(plan.cannotProve),
+        rejected: lines(plan.rejected.map((r) => r.reason)),
+        ...(plan.recon ? { recon: { probes: plan.recon.probes, doubts: plan.recon.doubts, revised: plan.recon.revised } } : {}),
+        exploration: (plan.exploration ?? []).slice(0, 10).map((c) => ({
+            index: c.index,
+            command: clean(c.command, 120),
+            ...(c.exitCode !== undefined ? { exitCode: c.exitCode } : {}),
+            ...(c.error ? { error: clean(c.error, 64) } : {}),
+            // Its output stays in the step's evidence (run-evidence.ts), never in the projection: the step id finds it.
+            stepId: c.stepId,
+        })),
+    };
+    return fitBudget(report);
+}
+
+/** Shrinks the block until it fits: no given texts, then fewer probes (counted). */
+function fitBudget(r: RunPlanReport): RunPlanReport {
+    const fits = () => bytes(r) <= PLAN_REPORT_MAX_BYTES;
+    if (fits()) return r;
+    r.probes = r.probes.map(({ given: _g, ...p }) => p);
+    if (fits()) return r;
+    let omitted = r.probesOmitted ?? 0;
+    while (!fits() && r.probes.length) {
+        r.probes = r.probes.slice(0, -1);
+        omitted += 1;
+        r.probesOmitted = omitted;
+    }
+    while (!fits() && (r.cannotProve.length || r.rejected.length)) {
+        if (r.cannotProve.length >= r.rejected.length) r.cannotProve = r.cannotProve.slice(0, -1);
+        else r.rejected = r.rejected.slice(0, -1);
+    }
+    return r;
+}

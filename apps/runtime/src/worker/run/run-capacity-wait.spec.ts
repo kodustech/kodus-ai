@@ -323,3 +323,51 @@ describe('waiting for room on a cell', () => {
         ).rejects.toBeInstanceOf(CellUnavailableError);
     });
 });
+
+describe('the capacity timeline of a Run', () => {
+    it('records when each side waited and was admitted, and that the worker is not told the host times', async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
+        const real = env.acquire.bind(env);
+        const refusals: Record<string, number> = { base: 0, pr: 2 };
+        env.acquire = async (req: AcquireRequest) => (refusals[req.ref.side]-- > 0 ? noRoom() : real(req));
+        const { deps, projection } = inMemoryRunDeps({ env });
+        let clock = Date.parse('2026-11-29T10:00:00.000Z');
+        deps.now = () => new Date(clock);
+        deps.sleep = async (ms) => {
+            clock += ms;
+        };
+        const req = shopRunRequest();
+        await seed(projection, req);
+        await runRuntimeRun(req, deps);
+        const { capacity } = (await projection.get(req.runId))!;
+        expect(capacity!.base).toMatchObject({ rounds: 1, waitedMs: 0 });
+        expect(capacity!.base!.admittedAt).toBe(capacity!.base!.waitedFrom);
+        const pr = capacity!.pr!;
+        expect(pr.rounds).toBe(3);
+        expect(pr.waitedMs).toBeGreaterThan(0);
+        expect(Date.parse(pr.admittedAt!) - Date.parse(pr.waitedFrom)).toBe(pr.waitedMs);
+        expect(Date.parse(pr.readyAt!)).toBeGreaterThanOrEqual(Date.parse(pr.admittedAt!));
+        expect(pr).not.toHaveProperty('hostRequestedAt');
+        expect(pr).not.toHaveProperty('hostReadyAt');
+    });
+
+    it('records the side that waited out its budget as never admitted, with its last refusal', async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
+        env.acquire = async () => noRoom();
+        const { deps, projection } = inMemoryRunDeps({ env, });
+        deps.capacityWaitMaxMs = 30_000;
+        let clock = Date.parse('2026-11-29T10:00:00.000Z');
+        deps.now = () => new Date(clock);
+        deps.sleep = async (ms) => {
+            clock += ms;
+        };
+        const req = shopRunRequest();
+        await seed(projection, req);
+        const result = await runRuntimeRun(req, deps);
+        expect(result.state).toBe('timed_out');
+        const pr = (await projection.get(req.runId))!.capacity!.pr!;
+        expect(pr).toMatchObject({ lastRefusal: 'no_capacity' });
+        expect(pr).not.toHaveProperty('admittedAt');
+        expect(pr.waitedMs).toBeGreaterThan(0);
+    });
+});

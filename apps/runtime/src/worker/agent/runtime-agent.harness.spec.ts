@@ -373,3 +373,16 @@ describe('RuntimeAgent: the reconnaissance pass before the replay (planner-eval.
         expect(p.calls).toHaveLength(1);
     });
 });
+
+describe('RuntimeAgent plan report facts', () => {
+    it('counts the planner rounds it asked', async () => {
+        const p = planner([
+            { status: 'explore', commands: ['cat config'], usage, steps: 1 },
+            { status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 },
+        ]);
+        const plan = await new RuntimeAgent(noLlm, env('ok'), p.client).plan(input);
+        expect(plan.rounds).toBe(2);
+        expect(plan.exploration![0]).toMatchObject({ command: 'cat config', exitCode: 0 });
+        expect(plan.exploration![0]).not.toHaveProperty('outputHead');
+    });
+});

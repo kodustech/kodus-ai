@@ -55,6 +55,8 @@ export interface AgentPlan {
     /** The planner version (TEST_PLANNER_VERSION) and the key a later Run of the same head reuses this plan by (run/plan-reuse.ts). */
     plannerVersion?: string;
     reuseKey?: string;
+    /** Planner rounds asked of the harness (the plan block of the Run reports it). */
+    rounds?: number;
     /** The Run whose accepted plan this one reuses: no model call, no exploration. */
     reusedFrom?: string;
 }
@@ -174,7 +176,10 @@ export class RuntimeAgent {
     ) {}
 
     async plan(input: AgentInput): Promise<AgentPlan> {
-        return this.planner ? this.planOnHarness(input, this.planner) : this.planInTwoTurns(input);
+        if (!this.planner) return this.planInTwoTurns(input);
+        const asked = { rounds: 0 };
+        const plan = await this.planOnHarness(input, this.planner, asked);
+        return { ...plan, rounds: asked.rounds };
     }
 
     /**
@@ -184,7 +189,7 @@ export class RuntimeAgent {
      * (stable ids `agent:plan:explore:<n>`, evidence redacted) and go back in
      * the next round. The plan received is checked again here.
      */
-    private async planOnHarness(input: AgentInput, planner: RunPlanClient): Promise<AgentPlan> {
+    private async planOnHarness(input: AgentInput, planner: RunPlanClient, asked: { rounds: number }): Promise<AgentPlan> {
         const scope = { mapped: input.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(input.entryPoints) };
         const observations: Observation[] = [];
         const browserObservations: NonNullable<RunPlanRequest['browserObservations']> = [];
@@ -228,6 +233,7 @@ export class RuntimeAgent {
                 ...(recon ? { recon } : {}),
             };
             const res = await planner.plan({ runId: input.runId, attempt: input.attempt, signal: input.signal, organizationId: input.organizationId, runToken: input.runToken, body });
+            asked.rounds += 1;
             usage = addUsage(usage, res.usage);
             // A revision round that does not plan leaves the plan it was asked to fix.
             if (first && res.status !== 'planned') return { ...first, usage, recon: { ...reconCount!, revised: false } };
@@ -386,7 +392,7 @@ export class RuntimeAgent {
     private async explore(input: AgentInput, commands: string[], from: number): Promise<{ observations: Observation[]; exploration: ExploredCommand[] }> {
         const observations: Observation[] = [];
         const exploration: ExploredCommand[] = [];
-        const canaries = input.evidence?.canaries ?? [];
+        const canaries = input.canaries ?? input.evidence?.canaries ?? [];
         for (const [k, command] of commands.entries()) {
             const i = from + k;
             const stepId = stableStepId(input.runId, input.attempt, `agent:plan:explore:${i}`);
