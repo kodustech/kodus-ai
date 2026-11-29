@@ -17,6 +17,7 @@ The body of a Run: the DBOS workflow code that boots base and PR, plans probes, 
 - Leases while the Run works: `lease-keeper.ts` `ClaimLeaseKeeper`, outside the DBOS journal by design.
 - Recipe facts of the request: `recipe-change.ts` `recipeChangedInPr`, `changesOnlyTheRecipe`, `memberNotBootedOf`.
 - Step ids: `step-id.ts` `stableStepId`. The Run's log lines: `run-log.ts` (`run.phase`, `run.finished`). Evidence of each step: `run-evidence.ts`.
+- Given requests: `given.ts` `playGiven` plays a probe's given requests (contracts `probe-given.ts`) on each side after the reset and the ready wait, before the warm-up, as unrecorded http probes without evidence capture; never coverage, never evidence.
 
 ## Does not own
 - Registering the workflows, queues, retries of publish steps, the sweep: `worker/dbos`. Starting and superseding Runs: `worker/commands`.
@@ -47,7 +48,7 @@ The body of a Run: the DBOS workflow code that boots base and PR, plans probes, 
 
 ## Module map
 
-Files (23, tests apart): `build-steps.ts`, `comment.ts`, `early-plan.ts`, `external-verification.ts`, `kept-checks.ts`, `lease-keeper.ts`, `pg-kept-check-results.ts`, `pg-stability-history.ts`, `plan-reuse.ts`, `ports.ts`, `probe-fields.ts`, `probe-proof.ts`, `recipe-change.ts`, `replay.ts`, `report.ts`, `run-estimates.ts`, `run-evidence.ts`, `run-identity.ts`, `run-log.ts`, `run-orchestrator.ts`, `security-violation.ts`, `step-id.ts`, `testing.ts`
+Files (24, tests apart): `build-steps.ts`, `comment.ts`, `early-plan.ts`, `external-verification.ts`, `given.ts`, `kept-checks.ts`, `lease-keeper.ts`, `pg-kept-check-results.ts`, `pg-stability-history.ts`, `plan-reuse.ts`, `ports.ts`, `probe-fields.ts`, `probe-proof.ts`, `recipe-change.ts`, `replay.ts`, `report.ts`, `run-estimates.ts`, `run-evidence.ts`, `run-identity.ts`, `run-log.ts`, `run-orchestrator.ts`, `security-violation.ts`, `step-id.ts`, `testing.ts`
 
 Imports these Runtime modules:
 

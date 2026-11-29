@@ -41,6 +41,7 @@ Imported by:
 - [`apps/runtime/src/hub`](../../../apps/runtime/src/hub/AGENTS.md)
 - [`apps/runtime/src/hub/claims`](../../../apps/runtime/src/hub/claims/AGENTS.md)
 - [`apps/runtime/src/hub/http`](../../../apps/runtime/src/hub/http/AGENTS.md)
+- [`apps/runtime/src/worker/agent`](../../../apps/runtime/src/worker/agent/AGENTS.md)
 - [`apps/runtime/src/worker/env`](../../../apps/runtime/src/worker/env/AGENTS.md)
 - [`apps/runtime/src/worker/intent`](../../../apps/runtime/src/worker/intent/AGENTS.md)
 - [`apps/runtime/src/worker/run`](../../../apps/runtime/src/worker/run/AGENTS.md)

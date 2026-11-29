@@ -12,6 +12,7 @@ The shared vocabulary and the product↔Runtime contracts, defined once and impo
 - Derived ids and digests that never change once shipped: `derive-id.ts` (pinned by `apps/runtime/src/shared/derived-ids.golden.spec.ts`).
 - Cell registration tokens: `cell-token.ts`; refusal of public dev secrets in production: `production-secrets.ts` `assertProductionSecret`.
 - Response views of the product's /runtime routes: `views/` ([its AGENTS.md](views/AGENTS.md)).
+- Given requests (docs/runtime/run-path.md step 14): `probe-given.ts`, the data a probe's route needs before it runs (`Given`, `GIVEN_LIMITS`, captured values written as `{{name}}`). Control plane only: kept on the planned probe, never in the cell's wire `Probe`.
 
 ## Does not own
 - The cell protocol's bodies: `libs/runtime/protocol`. Probe schemas: `libs/runtime/probe`. Outbox messages of a Run: `libs/runtime/run/run-messages.ts`.
@@ -37,7 +38,7 @@ The shared vocabulary and the product↔Runtime contracts, defined once and impo
 
 ## Module map
 
-Files (33, tests apart): `authored-files.ts`, `boundary-values.ts`, `browser-exploration.ts`, `cell-token.ts`, `derive-id.ts`, `egress.ts`, `enums.ts`, `env-int.ts`, `env-session.ts`, `evidence-s3.ts`, `evidence.ts`, `external-findings.ts`, `fleet-token.ts`, `index.ts`, `isolation.ts`, `kept-check.ts`, `limits.ts`, `machine-size.ts`, `model-turn.ts`, `planner-source.ts`, `preview.ts`, `probe-assertions.ts`, `production-secrets.ts`, `recipe-author.ts`, `recipe-validation.ts`, `run-plan.ts`, `runtime-commands.ts`, `sandbox.ts`, `setup-repo-tokens.ts`, `sigv4.ts`, `testing.ts`, `trace-context.ts`, `workspace.ts`
+Files (34, tests apart): `authored-files.ts`, `boundary-values.ts`, `browser-exploration.ts`, `cell-token.ts`, `derive-id.ts`, `egress.ts`, `enums.ts`, `env-int.ts`, `env-session.ts`, `evidence-s3.ts`, `evidence.ts`, `external-findings.ts`, `fleet-token.ts`, `index.ts`, `isolation.ts`, `kept-check.ts`, `limits.ts`, `machine-size.ts`, `model-turn.ts`, `planner-source.ts`, `preview.ts`, `probe-assertions.ts`, `probe-given.ts`, `production-secrets.ts`, `recipe-author.ts`, `recipe-validation.ts`, `run-plan.ts`, `runtime-commands.ts`, `sandbox.ts`, `setup-repo-tokens.ts`, `sigv4.ts`, `testing.ts`, `trace-context.ts`, `workspace.ts`
 
 Imports these Runtime modules:
 

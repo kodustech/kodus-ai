@@ -12,6 +12,7 @@ The verdict of one probe: a pure function that compares the normalized fields of
 - `stability.ts`: the versioned stability history read as a policy (ADR-050): `NORMALIZER_VERSION` (bump when a compared field's name or normalization changes; older history is then ignored), `stabilityPolicyFor` (history → base rounds, known unstable fields, the `snapshot` every verdict records), `baseUnstableFields` (what a Run writes: base rounds only, never the PR's, S-36), `probeKeyOf` (the probe shape history is kept by). The store is `apps/runtime/src/worker/run/pg-stability-history.ts`.
 - `gate.ts` `markUnbackedClaims`: what the agent says it proved stays `unverified` unless a step backs it.
 - `kept-check.ts`: a kept check's outcome (docs/runtime/kept-checks.md §5): `keptCheckStaleness` (main's healthy rounds answer 404/405 where it answered otherwise when kept: `route_gone`; fail the kept expectation in every round: `baseline_changed`) and `keptCheckOutcomeOf` (the final verdict after intent as `failed`, `intended`, `passed` or `inconclusive`; stale wins).
+- `gate.ts` `GateStep.given`: a step whose given requests failed. Failing on main is `inconclusive`; failing on the PR in every round (passing on main) is a `finding` on the field `given`; on some rounds only is `inconclusive`. `stability.ts` `probeKeyOf` takes the given requests: the same route with other given requests is another check.
 
 ## Does not own
 - Running probes and resets: the runtime-worker (`apps/runtime/src/worker/run/`) and the cell's observer (`apps/runtime-cell/internal/observer`).
