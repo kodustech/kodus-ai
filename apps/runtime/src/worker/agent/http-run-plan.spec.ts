@@ -81,5 +81,37 @@ describe('HttpRunPlanClient', () => {
             await client(f, slept).plan(call).catch(() => undefined);
             expect(slept.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(90_000);
         });
+
+        it('never waits 0 ms: a Retry-After that is negative, zero, a past date or unreadable uses the backoff of that try', async () => {
+            for (const retryAfter of ['-5', '0', 'Wed, 21 Oct 2015 07:28:00 GMT', 'soon']) {
+                const slept: number[] = [];
+                let calls = 0;
+                const f: FetchLike = async () => (++calls <= 2 ? refused(429, retryAfter) : ok);
+                await client(f, slept).plan(call);
+                expect(slept).toEqual([1_000, 2_000]);
+            }
+        });
+
+        it('stops, as a cancelled call does, when the Run is cancelled during the pause: no further round is sent', async () => {
+            const ctl = new AbortController();
+            let calls = 0;
+            const f: FetchLike = async () => (calls++, refused(429, '30'));
+            // a sleep that only ends when the signal aborts
+            const c = new HttpRunPlanClient('http://api.test', { secrets, fetch: f, overloadRetryDelaysMs: [1_000, 2_000], sleep: (_ms, signal) => new Promise((_r, rej) => signal?.addEventListener('abort', () => rej(signal.reason))) });
+            const p = c.plan({ ...call, signal: ctl.signal }).catch((e) => e);
+            await new Promise((r) => setTimeout(r, 10));
+            ctl.abort(new Error('cancelled'));
+            expect(await p).toMatchObject({ message: 'cancelled' });
+            expect(calls).toBe(1);
+        });
+
+        it('does not send the next round when the signal aborts as the pause ends', async () => {
+            const ctl = new AbortController();
+            let calls = 0;
+            const f: FetchLike = async () => (calls++, refused(429, '1'));
+            const c = new HttpRunPlanClient('http://api.test', { secrets, fetch: f, overloadRetryDelaysMs: [1_000, 2_000], sleep: async () => ctl.abort(new Error('cancelled')) });
+            await expect(c.plan({ ...call, signal: ctl.signal })).rejects.toThrow('cancelled');
+            expect(calls).toBe(1);
+        });
     });
 });

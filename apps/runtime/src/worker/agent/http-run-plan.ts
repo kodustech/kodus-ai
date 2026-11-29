@@ -34,14 +34,28 @@ const overloaded = (status: number, body: any): boolean => {
     return status === 503 || status === 529;
 };
 
-/** Retry-After as seconds or an HTTP date, in ms; undefined when absent or unreadable. */
+/** Retry-After as seconds or an HTTP date, in ms; undefined when absent, unreadable, zero, negative or already past (the try's own backoff then applies, never a 0 ms wait). */
 const retryAfterMs = (value: string | null | undefined, now: number): number | undefined => {
     if (!value) return undefined;
-    const secs = Number(value);
-    if (Number.isFinite(secs) && secs >= 0) return secs * 1_000;
-    const at = Date.parse(value);
-    return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+    const trimmed = value.trim();
+    const ms = /^-?\d+(\.\d+)?$/.test(trimmed) ? Number(trimmed) * 1_000 : Date.parse(trimmed) - now;
+    return Number.isFinite(ms) && ms > 0 ? ms : undefined;
 };
+
+/** A pause that ends early, rejecting with the signal's reason, when the Run is cancelled. */
+const abortableSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason);
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal!.reason);
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
 
 /**
  * POST /internal/runtime/plan with the Run token (ADR-057, ADR-069): the
@@ -54,7 +68,7 @@ export class HttpRunPlanClient implements RunPlanClient {
 
     constructor(
         baseUrl: string,
-        private readonly opts: { secrets: SecretOpener; fetch?: FetchLike; timeoutMs?: number; connectRetryDelaysMs?: readonly number[]; sleep?: (ms: number) => Promise<void>; overloadRetryDelaysMs?: readonly number[]; log?: { warn(o: object): void } },
+        private readonly opts: { secrets: SecretOpener; fetch?: FetchLike; timeoutMs?: number; connectRetryDelaysMs?: readonly number[]; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; overloadRetryDelaysMs?: readonly number[]; log?: { warn(o: object): void } },
     ) {
         this.url = `${baseUrl.replace(/\/+$/, '')}/${RUN_PLAN_PATH}`;
     }
@@ -74,7 +88,7 @@ export class HttpRunPlanClient implements RunPlanClient {
         // the refusal came before any answer, and the round holds no state here (the commands run and the
         // observations gathered so far ride in its body), so asking again repeats nothing.
         const delays = this.opts.overloadRetryDelaysMs ?? PLAN_OVERLOAD_RETRY_MS;
-        const sleep = this.opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+        const sleep = this.opts.sleep ?? abortableSleep;
         let waited = 0;
         for (let retry = 0; ; retry++) {
             let answer: Awaited<ReturnType<typeof postToProduct>>;
@@ -94,7 +108,9 @@ export class HttpRunPlanClient implements RunPlanClient {
                 if (waited + waitMs <= PLAN_OVERLOAD_MAX_TOTAL_MS) {
                     this.opts.log?.warn({ msg: 'run.plan.retried', runId: call.runId, round: call.body.round, status: res.status, waitMs, retry: retry + 1 });
                     waited += waitMs;
-                    await sleep(waitMs);
+                    await sleep(waitMs, call.signal);
+                    // Cancelled during the pause: no further round, the same error a cancelled call throws.
+                    if (call.signal?.aborted) throw call.signal.reason;
                     continue;
                 }
             }
