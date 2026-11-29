@@ -28,10 +28,15 @@ type fakeRegistry struct {
 	// tamper changes the bytes a blob GET returns.
 	tamper func(digest string, b []byte) []byte
 	auth   []string
+	// partial holds the chunks a PATCH sent, by upload path; maxBody, when set, is the
+	// largest request body taken (a proxy's limit): past it the answer is 413.
+	partial map[string][]byte
+	maxBody int64
+	patches int
 }
 
 func newFakeRegistry() *fakeRegistry {
-	return &fakeRegistry{blobs: map[string][]byte{}, manifests: map[string][]byte{}}
+	return &fakeRegistry{blobs: map[string][]byte{}, manifests: map[string][]byte{}, partial: map[string][]byte{}}
 }
 
 func sum(b []byte) string {
@@ -45,8 +50,23 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if u, _, ok := r.BasicAuth(); ok {
 		f.auth = append(f.auth, u)
 	}
+	if f.maxBody > 0 && r.ContentLength > f.maxBody {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
 	p := strings.TrimPrefix(r.URL.Path, "/v2/")
 	switch {
+	case strings.Contains(p, "/blobs/uploads/") && r.Method == http.MethodPatch:
+		body, _ := io.ReadAll(r.Body)
+		have := f.partial[r.URL.Path]
+		if r.Header.Get("Content-Range") != fmt.Sprintf("%d-%d", len(have), len(have)+len(body)-1) {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		f.patches++
+		f.partial[r.URL.Path] = append(have, body...)
+		w.Header().Set("Location", r.URL.Path)
+		w.WriteHeader(http.StatusAccepted)
 	case strings.Contains(p, "/blobs/uploads/") && r.Method == http.MethodPost:
 		repo, _, _ := strings.Cut(p, "/blobs/uploads/")
 		f.uploads++
@@ -55,6 +75,8 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(p, "/blobs/uploads/") && r.Method == http.MethodPut:
 		repo, _, _ := strings.Cut(p, "/blobs/uploads/")
 		body, _ := io.ReadAll(r.Body)
+		body = append(f.partial[r.URL.Path], body...)
+		delete(f.partial, r.URL.Path)
 		d := r.URL.Query().Get("digest")
 		if sum(body) != d {
 			w.WriteHeader(http.StatusBadRequest)
@@ -422,5 +444,45 @@ func TestABlobChangedAfterTheListingIsCutShort(t *testing.T) {
 	got, err := io.ReadAll(f)
 	if !errors.Is(err, errBlobDigest) || len(got) >= len("honest layer") {
 		t.Fatalf("read %d bytes, err %v; want the last bytes held back and a digest error", len(got), err)
+	}
+}
+
+// A proxy in front of the registry refuses a request body past its limit with 413: a layer larger
+// than the upload chunk goes up in PATCH requests under that limit and comes back byte for byte,
+// and one sent whole is refused as the boat ingress refused a built app's layer.
+func TestABlobLargerThanAChunkGoesUpInPiecesUnderAProxysLimit(t *testing.T) {
+	big := strings.Repeat("layer bytes ", 400) // 4,800 bytes
+	push := func(chunk int64) (*fakeRegistry, *Registry, string, error) {
+		reg := newFakeRegistry()
+		reg.maxBody = 2_000
+		srv := httptest.NewServer(reg)
+		t.Cleanup(srv.Close)
+		st, err := New(Config{URL: srv.URL + "/kodus-build-cache", ChunkBytes: chunk})
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := filepath.Join(t.TempDir(), "gen")
+		writeCache(t, src, big, "small layer")
+		_, err = st.Push(context.Background(), keyA, src)
+		return reg, st, src, err
+	}
+
+	reg, st, _, err := push(1_500)
+	if err != nil {
+		t.Fatalf("chunked push: %v", err)
+	}
+	if reg.patches != 4 { // 4,800 bytes in chunks of 1,500: 1,500 1,500 1,500 300
+		t.Fatalf("%d PATCH requests, want 4", reg.patches)
+	}
+	if len(reg.partial) != 0 {
+		t.Fatalf("an upload was left open: %d", len(reg.partial))
+	}
+	dst := filepath.Join(t.TempDir(), "pulled")
+	if _, err := st.Pull(context.Background(), keyA, dst); err != nil {
+		t.Fatalf("the chunked blob did not come back whole: %v", err)
+	}
+
+	if _, _, _, err := push(1 << 20); err == nil || !strings.Contains(err.Error(), "413") {
+		t.Fatalf("a blob sent whole past the proxy's limit: %v, want a 413", err)
 	}
 }

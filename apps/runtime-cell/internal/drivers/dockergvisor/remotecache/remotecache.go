@@ -101,7 +101,15 @@ type Registry struct {
 	token    func() string
 	http     *http.Client
 	maxBytes int64
+	chunk    int64
 }
+
+// DefaultChunkBytes is the most one upload request carries. A proxy in front of a registry
+// refuses a body past its own limit with 413: a boat host's ingress did for a layer of a built
+// app's image, and the largest blob that registry ever took through it is 499.8 MiB (a 500 MiB
+// limit). A larger blob goes up as PATCH requests of this size and a closing PUT with no body,
+// as the distribution API allows.
+const DefaultChunkBytes int64 = 64 << 20
 
 // Config is the store's location: URL is http(s)://host[:port]/<prefix>.
 // Plain HTTP is taken only for a loopback host. Auth is "user:password"
@@ -113,6 +121,8 @@ type Config struct {
 	Token    func() string
 	MaxBytes int64
 	HTTP     *http.Client
+	// ChunkBytes is the most one upload request carries; 0 is DefaultChunkBytes.
+	ChunkBytes int64
 }
 
 var repoSegment = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
@@ -154,6 +164,10 @@ func New(c Config) (*Registry, error) {
 	r.http = &client
 	if r.maxBytes <= 0 {
 		r.maxBytes = DefaultMaxBytes
+	}
+	r.chunk = c.ChunkBytes
+	if r.chunk <= 0 {
+		r.chunk = DefaultChunkBytes
 	}
 	r.token = c.Token
 	if c.Auth != "" && c.Token == nil {
@@ -452,15 +466,23 @@ func (r *Registry) pushBlob(ctx context.Context, repo string, b descriptor, open
 	if !sameHost(loc, r.base) {
 		return false, fmt.Errorf("remotecache: the registry sent the upload to another host (%s)", loc.Host)
 	}
-	q := loc.Query()
-	q.Set("digest", b.Digest)
-	loc.RawQuery = q.Encode()
 	f, err := open()
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	resp, err = r.request(ctx, http.MethodPut, loc.String(), f, b.Size, map[string]string{"Content-Type": "application/octet-stream"})
+	var body io.Reader = f
+	size := b.Size
+	if b.Size > r.chunk {
+		if loc, err = r.patchChunks(ctx, loc, f, b); err != nil {
+			return false, err
+		}
+		body, size = nil, 0
+	}
+	q := loc.Query()
+	q.Set("digest", b.Digest)
+	loc.RawQuery = q.Encode()
+	resp, err = r.request(ctx, http.MethodPut, loc.String(), body, size, map[string]string{"Content-Type": "application/octet-stream"})
 	if err != nil {
 		return false, fmt.Errorf("remotecache: blob %s: %w", short(b.Digest), err)
 	}
@@ -469,6 +491,36 @@ func (r *Registry) pushBlob(ctx context.Context, repo string, b descriptor, open
 		return false, statusErr("blob "+short(b.Digest), resp)
 	}
 	return true, nil
+}
+
+// patchChunks sends the blob as PATCH requests of at most r.chunk bytes, each at the location the
+// last one answered, and returns where the closing PUT goes. The blob's reader checks its digest as
+// the last bytes are read, so a blob that is not its digest fails the last PATCH, never the registry.
+func (r *Registry) patchChunks(ctx context.Context, loc *url.URL, f io.Reader, b descriptor) (*url.URL, error) {
+	for start := int64(0); start < b.Size; {
+		n := min(r.chunk, b.Size-start)
+		resp, err := r.request(ctx, http.MethodPatch, loc.String(), io.LimitReader(f, n), n, map[string]string{
+			"Content-Type":  "application/octet-stream",
+			"Content-Range": fmt.Sprintf("%d-%d", start, start+n-1),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("remotecache: blob %s at %d: %w", short(b.Digest), start, err)
+		}
+		drain(resp)
+		if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusNoContent {
+			return nil, statusErr(fmt.Sprintf("blob %s at %d", short(b.Digest), start), resp)
+		}
+		next, err := resp.Location()
+		if err != nil {
+			return nil, fmt.Errorf("remotecache: upload location: %w", err)
+		}
+		if !sameHost(next, r.base) {
+			return nil, fmt.Errorf("remotecache: the registry sent the upload to another host (%s)", next.Host)
+		}
+		loc = next
+		start += n
+	}
+	return loc, nil
 }
 
 // Pull writes the key's cache into dir (which must not exist) as a BuildKit
