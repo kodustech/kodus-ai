@@ -91,6 +91,23 @@ describe('isCosmeticRule', () => {
         ).toBe(false);
     });
 
+    // In SQL a single quote is a literal and a double quote an identifier; in
+    // shell single quotes stop expansion. The quote kind is the rule.
+    it.each([
+        'Use single quotes for SQL strings',
+        'Use single quotes in SQL strings',
+        'Use double quotes in shell strings',
+        'Use single quotes in Bash strings',
+        'Use single quotes in SQL files',
+        'Avoid semicolons in shell files',
+    ])(
+        'leaves a quote or semicolon rule outside a language to the model: %s',
+        (title) => {
+            expect(isCosmeticRule({ title })).toBe(false);
+            expect(mentionsFormatting({ title })).toBe(true);
+        },
+    );
+
     it('strips a language qualifier in linear time', () => {
         const rule = `Avoid semicolons${' '.repeat(50_000)}x`;
         const started = Date.now();

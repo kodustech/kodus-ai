@@ -16,18 +16,28 @@ import type { IKodyRule } from '@libs/kodyRules/domain/interfaces/kodyRules.inte
 const FORMATTING_DIRECTIVE =
     /^(?:(?:always|never|do not|don't)\s+)?(?:use|avoid|prefer|require|omit|remove|trim|leave|keep|enforce|write|limit|no)\s+/i;
 
+// Only general-purpose languages: in SQL, shell or a header a semicolon or
+// quote can carry meaning ('x' is a literal and "x" an identifier in SQL), so
+// "Avoid semicolons in SQL" or "Use single quotes in SQL strings" stays with
+// the model.
+const LANGUAGE =
+    '(?:ruby|python|javascript|typescript|jsx|tsx|java|kotlin|go|rust|php|c#|c\\+\\+|swift|scala|elixir|dart)';
+
 // "in Ruby", "in JSX", "in TypeScript files", "in .rb files": where a
-// formatting rule applies, not what it is about. Only general-purpose
-// languages: in SQL, shell or a header a semicolon or quote can carry meaning,
-// so "Avoid semicolons in SQL" stays with the model. The lookbehind starts a
+// formatting rule applies, not what it is about. The lookbehind starts a
 // match only at the first space of a run, keeping the scan linear.
-const LANGUAGE_QUALIFIER =
-    /(?<!\s)\s+in (?:(?:[\w+#-]+ )?files?|(?:ruby|python|javascript|typescript|jsx|tsx|java|kotlin|go|rust|php|c#|c\+\+|swift|scala|elixir|dart|\.[a-z0-9]+)(?: (?:code|files?))?)$/i;
+const LANGUAGE_QUALIFIER = new RegExp(
+    `(?<!\\s)\\s+in (?:(?:all |source )?files?|(?:${LANGUAGE}|\\.[a-z0-9]+)(?: (?:code|files?))?)$`,
+    'i',
+);
 
 const FORMATTING_SUBJECTS = [
     /^(?:unnecessary |trailing )?semi-?colons?(?: at the end of (?:each |every )?(?:lines?|statements?))?$/i,
     /^ruby (?:does not|doesn't) require semi-?colons?(?: to terminate statements?)?$/i,
-    /^(?:(?:single|double)[- ](?:quotes?|quoted strings?)|quote (?:style|marks))(?: (?:for|in) (?:[\w+#-]+ )?(?:strings?|attributes?|attribute values))?$/i,
+    new RegExp(
+        `^(?:(?:single|double)[- ](?:quotes?|quoted strings?)|quote (?:style|marks))(?: (?:for|in) (?:${LANGUAGE} )?(?:strings?|attributes?|attribute values))?$`,
+        'i',
+    ),
     /^(?:(?:exactly|only|at most|no more than) )?(?:(?:one|a single|two|\d+) )?(?:extra |consecutive )?(?:blank|empty) lines?(?: between (?:functions|methods|classes|statements))?$/i,
     /^trailing (?:whitespace|spaces?|commas?)(?: at the end of (?:each )?lines?)?$/i,
     /^(?:indentation|indent(?:ing)? with (?:tabs|spaces|(?:two|four|\d+) spaces)|(?:two|four|\d+) spaces for indentation)(?:, never tabs)?$/i,
