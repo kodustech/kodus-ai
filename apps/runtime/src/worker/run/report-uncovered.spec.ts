@@ -80,6 +80,15 @@ describe('blocker causes', () => {
         expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
     });
 
+    it('a Run that could not boot says where the boot was: the phases of its boot failure reach the report, which still validates', () => {
+        const uncovered = uncoveredByBoot(['GET /a'], { kind: 'resources' });
+        const phases = [{ name: 'yarn install', ms: 900_000, running: true as const }, { name: 'pull image', ms: 20_000 }];
+        const boot = { side: 'base' as const, kind: 'resources' as const, signature: 'boot_timeout', title: 't', logTail: [], at: '2026-11-06T12:00:00.000Z', phases };
+        const report = buildReport({ req, state: 'could_not_boot', verdictState: 'could_not_boot', probes: [], steps: [], uncovered: ['GET /a'], uncoveredDetail: uncovered, bootFailure: boot });
+        expect(report.bootFailure).toEqual({ failsOnBase: true, kind: 'resources', phases });
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+    });
+
     it('keeps a valid suggestion id on its path and drops one the schema would refuse', () => {
         const probes = [
             { ...probe('GET /a', 'finding'), suggestionId: 'sugg_1' },

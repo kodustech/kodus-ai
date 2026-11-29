@@ -436,7 +436,7 @@ function bootFailureOf(state: RunState, uncovered: Uncovered[], boot?: RunBootFa
     if (state !== 'could_not_boot' || !kind) return {};
     // Both sides came up; the cell had no prepared image of the environment (run-orchestrator.ts).
     if (boot?.signature === 'environment_not_prepared') return { bootFailure: { failsOnBase: false, kind, needsSetup: true } };
-    return { bootFailure: { failsOnBase: true, kind, ...(boot?.alias ? { alias: boot.alias } : {}) } };
+    return { bootFailure: { failsOnBase: true, kind, ...(boot?.alias ? { alias: boot.alias } : {}), ...(boot?.phases?.length ? { phases: boot.phases.slice(0, 8) } : {}) } };
 }
 
 /** Every entry point of a member's PR the recipe does not boot: not tested, and never matched against another service. */

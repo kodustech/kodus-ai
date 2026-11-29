@@ -7,6 +7,18 @@ const buildkit = (...tail: string[]) =>
 const none = (s: string) => s;
 
 describe('bootFailureOf', () => {
+    it('carries the phases the boot reached, with the one it stopped in, and none when the cell sent none', () => {
+        const phases = [{ name: 'yarn install', ms: 900_000, running: true as const }, { name: 'pull image', ms: 20_000 }];
+        const f = bootFailureOf({ side: 'base', blocker: { kind: 'resources', signature: 'boot_timeout', message: 'the boot did not finish', phases }, at: AT, clean: none });
+        expect(f.phases).toEqual(phases);
+        expect(bootFailureOf({ side: 'base', blocker: { kind: 'resources', signature: 'boot_timeout', message: 'x' }, at: AT, clean: none })).not.toHaveProperty('phases');
+    });
+
+    it("runs the Run's redaction over a phase name before it is kept", () => {
+        const f = bootFailureOf({ side: 'pr', blocker: { kind: 'unknown', signature: 'compose_up', message: 'x', phases: [{ name: 'RUN token=abc', ms: 5 }] }, at: AT, clean: (t) => t.replace('abc', '[redacted]') });
+        expect(f.phases).toEqual([{ name: 'RUN token=[redacted]', ms: 5 }]);
+    });
+
     it('names the cause from the catalog and shows the line it read it from, not the last ERROR line', () => {
         const f = bootFailureOf({ side: 'pr', blocker: { kind: 'unknown', signature: 'compose_up', message: buildkit() }, at: AT, clean: none });
         expect(f).toMatchObject({ side: 'pr', kind: 'platform', signature: 'platform:go_checksum_db', at: AT, errorLine: GO_LINE });

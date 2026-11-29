@@ -944,6 +944,16 @@ describe('CellHub', () => {
             expect(r.buildingAtTimeout).toBe(true);
         });
 
+        it('a boot that outlived the wait keeps the phases the cell last sent, so the Run can say where it stopped', async () => {
+            const r = await run([{ name: 'yarn install', ms: 900_000, running: true }, { name: 'pull image', ms: 20_000 }]);
+            expect(r.blockers[0]).toMatchObject({ signature: 'boot_timeout', phases: [{ name: 'yarn install', ms: 900_000, running: true }, { name: 'pull image', ms: 20_000 }] });
+        });
+
+        it('a cell that sent no phases leaves the timeout blocker without them', async () => {
+            const r = await run(undefined);
+            expect(r.blockers[0].phases).toBeUndefined();
+        });
+
         it.each([
             ['compose up running: the images were built', [{ name: 'compose up', ms: 60_000, running: true }, { name: 'yarn install', ms: 900_000 }]],
             ['the first healthy answer awaited', [{ name: 'first healthy', ms: 60_000, running: true }, { name: 'yarn install', ms: 900_000 }]],

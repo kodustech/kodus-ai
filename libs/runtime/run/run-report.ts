@@ -4,7 +4,7 @@ import { BLOCKER_KINDS, FINDING_INTENTS, FINDING_KINDS, MAX_RECIPE_CHANGED_PATHS
 import { KEPT_CHECK_SOURCE, KeptCheckOutcomeSchema, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
 import { RepositoryAliasSchema } from '@libs/runtime/contracts/workspace';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
-import { EXERCISED_LANGUAGES, EXERCISED_LINES_LIMITS, ExercisedResultSchema } from '@libs/runtime/protocol/messages';
+import { BootPhasesSchema, EXERCISED_LANGUAGES, EXERCISED_LINES_LIMITS, ExercisedResultSchema } from '@libs/runtime/protocol/messages';
 
 import { LEAF_CHANGE_KINDS, LEAF_DESCRIBED_BY } from './leaf-changes';
 import { RUN_STATES } from './run-state';
@@ -279,7 +279,8 @@ export const RuntimeRunReportSchema = z.strictObject({
     /** could_not_boot: the base fails too, and the kind of the first blocker. */
     /** needsSetup: nothing failed to boot; the cell holds no prepared image of the environment, and the setup has to run again. */
     /** alias: the repository of a multi-repository environment that did not boot, when the blocker names one. */
-    bootFailure: z.strictObject({ failsOnBase: z.boolean(), kind: z.enum(BLOCKER_KINDS), needsSetup: z.boolean().optional(), alias: RepositoryAliasSchema.optional() }).optional(),
+    /** phases: where the boot was when it stopped, slowest first, the one it was in marked `running` (a timeout has no other trace). */
+    bootFailure: z.strictObject({ failsOnBase: z.boolean(), kind: z.enum(BLOCKER_KINDS), needsSetup: z.boolean().optional(), alias: RepositoryAliasSchema.optional(), phases: BootPhasesSchema.optional() }).optional(),
     /**
      * A side whose builds ran with no cache because the cell had evicted the
      * environment's build state to free disk (when: evictedAt); a new setup

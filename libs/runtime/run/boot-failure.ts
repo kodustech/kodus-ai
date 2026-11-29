@@ -1,5 +1,6 @@
 import { type BlockerInput, classifyBlocker, deniedEgressBundle, matchedBlockerLine } from '@libs/runtime/blockers/catalog';
 import { BLOCKER_KINDS, type BlockerKind } from '@libs/runtime/contracts/enums';
+import type { BootPhases } from '@libs/runtime/protocol/messages';
 
 // Why one side's machine did not boot, as proof a developer reads without
 // opening the cell: the catalog's cause (kind, signature, title), the log line
@@ -36,6 +37,14 @@ export interface RunBootFailure {
      * check asks to approve them (owner decision D7 of 2026-11-18).
      */
     deniedHosts?: string[];
+    /** Where the boot was when it stopped, slowest first (claim.failed phases, or the cell's last claim.progress on a timeout); `running` marks the phase it was in. Absent: the cell sent none. */
+    phases?: BootPhases;
+}
+
+/** The boot phases a blocker carries, each name run through the same redaction as the boot output (it comes from a Dockerfile line). */
+function phasesOf(blocker: { phases?: BootPhases }, clean: (text: string) => string): Pick<RunBootFailure, 'phases'> {
+    if (!blocker.phases?.length) return {};
+    return { phases: blocker.phases.map((p) => ({ ...p, name: clipMiddle(oneLine(clean(p.name)).trim() || 'unnamed', 48) })) };
 }
 
 /** The cell's name of the bundle entry that holds the boot's own output (apps/runtime-cell/internal/agent/bundle.go). */
@@ -80,7 +89,7 @@ export function bootOutputOf(b: Pick<BlockerInput, 'message' | 'bundle'>, clean:
 export const FORK_EGRESS_TITLE = "A fork's code gets no approved host and no secret";
 
 /** The boot failure detail of one side, from the first blocker its cell reported. */
-export function bootFailureOf(args: { side: 'base' | 'pr'; blocker: BlockerInput; at: string; clean: (text: string) => string; alias?: string; fork?: boolean }): RunBootFailure {
+export function bootFailureOf(args: { side: 'base' | 'pr'; blocker: BlockerInput & { phases?: BootPhases }; at: string; clean: (text: string) => string; alias?: string; fork?: boolean }): RunBootFailure {
     const { blocker, clean } = args;
     const c = classifyBlocker({ kind: blocker.kind, signature: blocker.signature, message: blocker.message, ...(blocker.bundle ? { bundle: blocker.bundle } : {}) });
     const kind: BlockerKind = (BLOCKER_KINDS as readonly string[]).includes(c.kind) ? (c.kind as BlockerKind) : 'unknown';
@@ -99,6 +108,7 @@ export function bootFailureOf(args: { side: 'base' | 'pr'; blocker: BlockerInput
         ...bootOutputOf(blocker, clean),
         at: args.at,
         ...(args.alias ? { alias: args.alias } : {}),
+        ...phasesOf(blocker, clean),
     };
 }
 

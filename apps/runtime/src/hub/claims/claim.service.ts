@@ -879,10 +879,12 @@ export class ClaimService {
                 void settledCleanup(this.connections.request(cellId, 'claim.release', {}, claimId), 'claim_release', { claimId });
                 const evicted = await this.buildStateEvictedAt(cellId, req);
                 // Where the cell's own progress was when the wait ran out: an image build still running, or not.
-                const building = stillBuilding(this.opts.bootPhasesOf?.(claimId, ids.orgId));
+                const lastPhases = this.opts.bootPhasesOf?.(claimId, ids.orgId);
+                const building = stillBuilding(lastPhases);
                 return {
                     status: 'blocked',
-                    blockers: [{ kind: 'resources', signature: 'boot_timeout', message: bootTimeoutMessage(waitedMs, req.consumer, evicted) }],
+                    // The phases the cell last sent (claim.progress) are all that is known of where the boot was: the host's journal dies with it.
+                    blockers: [{ kind: 'resources', signature: 'boot_timeout', message: bootTimeoutMessage(waitedMs, req.consumer, evicted), ...(lastPhases?.length ? { phases: lastPhases } : {}) }],
                     cellId,
                     ...(evicted ? { buildStateEvictedAt: evicted } : {}),
                     ...(building ? { buildingAtTimeout: true as const } : {}),
