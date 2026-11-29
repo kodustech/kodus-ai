@@ -2333,8 +2333,9 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         // similarity rename has no hunks at all, and the host rejects the
         // comment with "could not be resolved". A patch can also be there
         // and still hold no hunk: GitLab sends "Binary files ... differ"
-        // for a binary rename, and a mode-only change comes as GitHub
-        // `changed` with no patch or GitLab `modified` with an empty one.
+        // for a binary rename, and a mode-only change comes as `modified`
+        // with an empty patch (the GitHub adapter turns GitHub's missing
+        // patch on a file with no changed line into an empty one).
         // Route those PR-level, citing file:line, whoever found it. A plain
         // edit with no patch at all is only withheld (analyzers alone).
         const allChanges = [
@@ -2532,9 +2533,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     s: Partial<CodeSuggestion>,
                     text: string,
                 ): string => {
-                    const where = s.relevantLinesStart
-                        ? `\`${s.relevantFile}:${s.relevantLinesStart}\``
-                        : `\`${s.relevantFile}\``;
+                    // A negative line is a model's "no line", not a place.
+                    const where =
+                        s.relevantLinesStart > 0
+                            ? `\`${s.relevantFile}:${s.relevantLinesStart}\``
+                            : `\`${s.relevantFile}\``;
                     return isAnalyzerSuggestion(s)
                         ? `${where}\n\n${withoutTitle(text, s.oneSentenceSummary)}`
                         : `${where} — ${text}`;

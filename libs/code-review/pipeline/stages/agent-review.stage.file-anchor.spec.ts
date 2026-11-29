@@ -4,6 +4,8 @@ import { CodeReviewPipelineContext } from '../context/code-review-pipeline.conte
 import { resolveAgentPrompt } from '@libs/common/utils/codeManagement/suggestion-comment-blocks';
 import { LLM } from '@libs/llm/llm';
 import { hasManagedModelKey } from '@libs/llm/managed-slot';
+import { GithubService } from '@libs/platform/infrastructure/adapters/services/github/github.service';
+import githubRenameAndModeOnly from '@libs/platform/infrastructure/adapters/services/github/__fixtures__/pr-files-rename-and-mode-only.json';
 
 jest.mock(
     '@libs/code-review/infrastructure/agents/engine/classify-severity',
@@ -137,6 +139,29 @@ const run = async (
         warnings: [],
     });
     return (stage as any).executeStage(makeContext(ctxOver)) as Promise<any>;
+};
+
+/** A files API response mapped by the real GitHub adapter. */
+const githubFilesOf = async (files: unknown[]): Promise<any[]> => {
+    const github = new GithubService(
+        {} as any,
+        {} as any,
+        {} as any,
+        { getFromCache: jest.fn(), addToCache: jest.fn() } as any,
+        { get: () => undefined } as any,
+    );
+    jest.spyOn(github as any, 'getGithubAuthDetails').mockResolvedValue({
+        org: 'acme',
+    });
+    jest.spyOn(github as any, 'instanceOctokit').mockResolvedValue({
+        rest: { pulls: { listFiles: jest.fn() } },
+        paginate: jest.fn().mockResolvedValue(files),
+    });
+    return github.getFilesByPullRequestId({
+        organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' },
+        repository: { id: 'repo-1', name: 'repo-1' },
+        prNumber: 7,
+    });
 };
 
 const inlineSuggestionsOf = (result: any): any[] =>
@@ -615,8 +640,9 @@ describe('a finding on a file with no hunks (a pure rename)', () => {
 
     // A patch can be present and still hold no hunk. GitLab sends a binary
     // rename's diff as the bare "Binary files ... differ" line, and a change
-    // of mode alone comes without a patch (GitHub `changed`) or with an empty
-    // one (GitLab `modified`). None has a line a comment can sit on.
+    // of mode alone comes with an empty patch (GitLab `modified`). GitHub's
+    // `changed` status has no patch either. None has a line a comment can
+    // sit on.
     it.each([
         [
             'a GitLab binary rename',
@@ -627,7 +653,7 @@ describe('a finding on a file with no hunks (a pure rename)', () => {
             },
         ],
         [
-            'a GitHub mode-only change',
+            'a GitHub `changed` file',
             { filename: 'bin/deploy.sh', status: 'changed' },
         ],
         [
@@ -645,6 +671,77 @@ describe('a finding on a file with no hunks (a pure rename)', () => {
         );
         expect(inlineSuggestionsOf(result)).toEqual([]);
         expect(result.validSuggestions ?? []).toEqual([]);
+    });
+
+    // QA round 3 on #2671: the files API sends a mode-only change as
+    // `modified` with no patch and 0 changes, not `changed`. This is the
+    // response GitHub returned for the QA PR, mapped by the real adapter.
+    it('is delivered PR-level for the files GitHub sends with a mode-only change', async () => {
+        const changedFiles = await githubFilesOf(githubRenameAndModeOnly);
+        const MODE_ONLY = 'qa2671/deploy-kiosk.sh';
+        const result = await run(
+            [
+                {
+                    ...findingOn(MODE_ONLY, [1, 1]),
+                    label: 'kody_rules',
+                    brokenKodyRulesIds: [DIFF_ONLY_RULE],
+                },
+                { ...findingOn(MODE_ONLY, [3, 4]), label: 'bug' },
+            ],
+            { changedFiles },
+        );
+
+        expect(
+            (result.validSuggestionsByPR ?? []).map(
+                (s: any) => s.suggestionContent,
+            ),
+        ).toEqual(
+            expect.arrayContaining([
+                expect.stringContaining(`\`${MODE_ONLY}:1\``),
+                expect.stringContaining(`\`${MODE_ONLY}:3\``),
+            ]),
+        );
+        expect(result.validSuggestionsByPR).toHaveLength(2);
+        expect(inlineSuggestionsOf(result)).toEqual([]);
+        expect(result.validSuggestions ?? []).toEqual([]);
+    });
+
+    // A model that has no line for a finding may write a negative one (-1 is
+    // a common "none"). Citing `file:-1` points at nothing; cite the file.
+    it.each([-1, -3])('cites only the file for line %i', async (line) => {
+        const result = await run([findingOn(RENAMED, [line, line])], {
+            changedFiles: [{ filename: RENAMED, status: 'renamed' }],
+        });
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        for (const text of [
+            result.validSuggestionsByPR[0].suggestionContent,
+            result.validSuggestionsByPR[0].fullExplanation,
+        ]) {
+            expect(text.startsWith(`\`${RENAMED}\` — `)).toBe(true);
+        }
+    });
+
+    // A diff GitHub withheld for size has no patch either, but it counts
+    // its changed lines: it is not a file without hunks.
+    it('keeps a GitHub file whose diff was withheld for size inline', async () => {
+        const changedFiles = await githubFilesOf([
+            {
+                filename: 'src/big.ts',
+                status: 'modified',
+                additions: 4000,
+                deletions: 10,
+                changes: 4010,
+            },
+        ]);
+        const result = await run([findingOn('src/big.ts', [3, 4])], {
+            changedFiles,
+        });
+
+        expect(result.validSuggestionsByPR ?? []).toEqual([]);
+        expect(
+            (result.validSuggestions ?? []).map((s: any) => s.relevantFile),
+        ).toEqual(['src/big.ts']);
     });
 
     // QA M32: the PR-level record was rebuilt from label, severity and rule
