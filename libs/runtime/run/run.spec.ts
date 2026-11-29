@@ -2,7 +2,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 
-import { assertTransition, canTransition, checkConclusionFor, decideRunVerdict, isTerminal } from './run-state';
+import { assertTransition, canTransition, checkConclusionFor, isTerminal } from './run-state';
+import { decideProved } from './testing/proved-pair';
 import { InvalidStreamOffsetError } from './run-stream';
 import { FileRunStreamStore } from './adapters/file-run-stream.store';
 import { InMemoryRunStreamStore } from './testing';
@@ -33,14 +34,14 @@ describe('Run state machine', () => {
 
 describe('decideRunVerdict and checkConclusionFor', () => {
     it('success needs not_reproduced on every entry point', () => {
-        const v = decideRunVerdict({ entryPoints: ['POST /orders', 'GET /cart'], probes: [nr('POST /orders'), nr('GET /cart')] });
+        const v = decideProved({ entryPoints: ['POST /orders', 'GET /cart'], probes: [nr('POST /orders'), nr('GET /cart')] });
         expect(v.verdictState).toBe('no_regressions');
         expect(checkConclusionFor('no_regressions', v)).toEqual({ conclusion: 'success', title: 'No regressions in what was tested' });
     });
 
     it('a pre-existing failure alone does not satisfy the not_reproduced requirement', () => {
         // §3/ADR-038: an existing failure is reported, but cannot certify the changed path.
-        const v = decideRunVerdict({
+        const v = decideProved({
             entryPoints: ['GET /cart'],
             probes: [{ probeId: 'old-cart-failure', entryPoint: 'GET /cart', verdict: 'pre_existing', reason: 'fails equally on both sides' }],
         });
@@ -50,7 +51,7 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     });
 
     it('requires not_reproduced separately on each changed entry point', () => {
-        const v = decideRunVerdict({
+        const v = decideProved({
             entryPoints: ['POST /orders', 'GET /cart'],
             probes: [nr('POST /orders'), { probeId: 'old-cart-failure', entryPoint: 'GET /cart', verdict: 'pre_existing', reason: 'fails equally on both sides' }],
         });
@@ -60,7 +61,7 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     });
 
     it('pre_existing does not prevent success when the same entry point also has not_reproduced', () => {
-        const v = decideRunVerdict({
+        const v = decideProved({
             entryPoints: ['GET /cart'],
             probes: [nr('GET /cart'), { probeId: 'old-cart-failure', entryPoint: 'GET /cart', verdict: 'pre_existing', reason: 'another pre-existing failure' }],
         });
@@ -70,14 +71,14 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     });
 
     it('an uncovered entry point is partly_tested and needs action', () => {
-        const v = decideRunVerdict({ entryPoints: ['POST /orders', 'GET /cart'], probes: [nr('POST /orders')] });
+        const v = decideProved({ entryPoints: ['POST /orders', 'GET /cart'], probes: [nr('POST /orders')] });
         expect(v.verdictState).toBe('partly_tested');
         expect(v.uncoveredEntryPoints).toEqual(['GET /cart']);
         expect(checkConclusionFor('partly_tested', v).conclusion).toBe('action_required');
     });
 
     it('regression wins over partly_tested', () => {
-        const v = decideRunVerdict({
+        const v = decideProved({
             entryPoints: ['POST /orders', 'GET /cart'],
             probes: [{ probeId: 'a', entryPoint: 'POST /orders', verdict: 'finding', reason: 'differs' }],
         });
@@ -86,7 +87,7 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     });
 
     it('an intended finding never leads to success', () => {
-        const v = decideRunVerdict({
+        const v = decideProved({
             entryPoints: ['POST /orders'],
             probes: [{ probeId: 'a', entryPoint: 'POST /orders', verdict: 'finding', intent: 'intended', reason: 'differs' }],
         });
@@ -94,19 +95,19 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     });
 
     it('a blocked outbound request makes the Run partly tested: the stored state, the timeline and the check all say so', () => {
-        const v = decideRunVerdict({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')], blockedOutbound: 1 });
+        const v = decideProved({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')], blockedOutbound: 1 });
         expect(v.verdictState).toBe('partly_tested');
         expect(checkConclusionFor(v.verdictState, v)).toEqual({ conclusion: 'action_required', title: 'Partly tested · 1 blocked outbound request' });
     });
 
     it('a dependency change no probe tested makes the Run partly tested', () => {
-        const v = decideRunVerdict({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')], dependencyChangeUntested: true });
+        const v = decideProved({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')], dependencyChangeUntested: true });
         expect(v.verdictState).toBe('partly_tested');
         expect(checkConclusionFor(v.verdictState, v)).toEqual({ conclusion: 'action_required', title: 'Partly tested · dependency change not behavior-tested' });
     });
 
     it('a forced-neutral cause never touches a regression', () => {
-        const v = decideRunVerdict({ entryPoints: ['GET /cart'], probes: [{ probeId: 'a', entryPoint: 'GET /cart', verdict: 'finding', reason: 'x' }], blockedOutbound: 2, dependencyChangeUntested: true });
+        const v = decideProved({ entryPoints: ['GET /cart'], probes: [{ probeId: 'a', entryPoint: 'GET /cart', verdict: 'finding', reason: 'x' }], blockedOutbound: 2, dependencyChangeUntested: true });
         expect(v.verdictState).toBe('regression');
         expect(checkConclusionFor('regression', v).conclusion).toBe('failure');
     });
@@ -124,19 +125,19 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     });
 
     it('a verdict that disagrees with the stored state is never read as green', () => {
-        const green = decideRunVerdict({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')] });
+        const green = decideProved({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')] });
         expect(green.verdictState).toBe('no_regressions');
         expect(checkConclusionFor('partly_tested', green).conclusion).toBe('action_required');
         expect(checkConclusionFor('regression', green).conclusion).toBe('failure');
     });
 
     it('halted keeps the computed verdict and adds the security event', () => {
-        const v = decideRunVerdict({ entryPoints: ['GET /cart'], probes: [{ probeId: 'a', entryPoint: 'GET /cart', verdict: 'finding', reason: 'x' }] });
+        const v = decideProved({ entryPoints: ['GET /cart'], probes: [{ probeId: 'a', entryPoint: 'GET /cart', verdict: 'finding', reason: 'x' }] });
         expect(checkConclusionFor('halted', v)).toEqual({ conclusion: 'failure', title: '1 regression · security event' });
     });
 
     it('a security violation the cell saw halts as a failure that needs attention, whatever the verdict', () => {
-        const v = decideRunVerdict({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')] });
+        const v = decideProved({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')] });
         expect(checkConclusionFor('halted', v, undefined, { securityViolation: true })).toEqual({
             conclusion: 'failure',
             title: 'Security violation · No regressions in what was tested',
@@ -145,12 +146,12 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     });
 
     it('a halted Run never ends green, even when what it tested had no regression', () => {
-        const v = decideRunVerdict({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')] });
+        const v = decideProved({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')] });
         expect(checkConclusionFor('halted', v)).toEqual({ conclusion: 'neutral', title: 'No regressions in what was tested · security event' });
     });
 
     it('an entry point with an inconclusive probe stays uncovered, even when another probe settled it', () => {
-        const v = decideRunVerdict({
+        const v = decideProved({
             entryPoints: ['GET /a'],
             probes: [nr('GET /a'), { probeId: 'p2', entryPoint: 'GET /a', verdict: 'inconclusive', reason: 'flaky' }],
         });
@@ -158,9 +159,9 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     });
 
     describe('what a partly tested check concludes (owner decision of 2026-11-18)', () => {
-        const intended = decideRunVerdict({ entryPoints: ['POST /orders'], probes: [{ probeId: 'a', entryPoint: 'POST /orders', verdict: 'finding', intent: 'intended', reason: 'differs' }] });
-        const inconclusive = decideRunVerdict({ entryPoints: ['GET /a'], probes: [{ probeId: 'p', entryPoint: 'GET /a', verdict: 'inconclusive', reason: 'PR rounds keep disagreeing' }] });
-        const shortfall = decideRunVerdict({ entryPoints: ['GET /a'], probes: [nr('GET /a')], keptChecksNotRun: 1 });
+        const intended = decideProved({ entryPoints: ['POST /orders'], probes: [{ probeId: 'a', entryPoint: 'POST /orders', verdict: 'finding', intent: 'intended', reason: 'differs' }] });
+        const inconclusive = decideProved({ entryPoints: ['GET /a'], probes: [{ probeId: 'p', entryPoint: 'GET /a', verdict: 'inconclusive', reason: 'PR rounds keep disagreeing' }] });
+        const shortfall = decideProved({ entryPoints: ['GET /a'], probes: [nr('GET /a')], keptChecksNotRun: 1 });
 
         it('something left to decide blocks a required check by default', () => {
             for (const v of [intended, inconclusive, shortfall]) expect(checkConclusionFor(v.verdictState, v).conclusion).toBe('action_required');
@@ -172,14 +173,14 @@ describe('decideRunVerdict and checkConclusionFor', () => {
         });
 
         it('a partly tested Run with nothing to test stays neutral', () => {
-            const v = decideRunVerdict({ entryPoints: [], probes: [] });
+            const v = decideProved({ entryPoints: [], probes: [] });
             expect(v).toMatchObject({ verdictState: 'partly_tested', nothingToTest: true });
             expect(checkConclusionFor(v.verdictState, v)).toEqual({ conclusion: 'neutral', title: 'Partly tested' });
         });
 
         it('a probe outside the diff or a forced cause is something to decide, not nothing to test', () => {
-            const outside = decideRunVerdict({ entryPoints: [], probes: [{ ...nr('unmapped'), probeId: 'o' }] });
-            const truncated = decideRunVerdict({ entryPoints: [], probes: [], diffTruncated: true });
+            const outside = decideProved({ entryPoints: [], probes: [{ ...nr('unmapped'), probeId: 'o' }] });
+            const truncated = decideProved({ entryPoints: [], probes: [], diffTruncated: true });
             for (const v of [outside, truncated]) {
                 expect(v.nothingToTest).toBeUndefined();
                 expect(checkConclusionFor(v.verdictState, v).conclusion).toBe('action_required');
@@ -187,7 +188,7 @@ describe('decideRunVerdict and checkConclusionFor', () => {
         });
 
         it('a PR boot the egress proxy stopped needs action whatever the org chose, and is never a regression', () => {
-            const v = decideRunVerdict({ entryPoints: ['GET /a'], probes: [], prEgressDenied: ['api.example.com'] });
+            const v = decideProved({ entryPoints: ['GET /a'], probes: [], prEgressDenied: ['api.example.com'] });
             expect(v.verdictState).toBe('partly_tested');
             for (const partlyTestedCheck of ['action_required', 'neutral'] as const) {
                 expect(checkConclusionFor(v.verdictState, v, undefined, { partlyTestedCheck })).toEqual({ conclusion: 'action_required', title: "Partly tested · the PR's machine was denied api.example.com" });
@@ -201,17 +202,17 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     });
 
     it('a truncated diff is partly tested at best', () => {
-        const v = decideRunVerdict({ entryPoints: ['GET /a'], probes: [nr('GET /a')], diffTruncated: true });
+        const v = decideProved({ entryPoints: ['GET /a'], probes: [nr('GET /a')], diffTruncated: true });
         expect(v.verdictState).toBe('partly_tested');
         expect(v.forcedNeutral).toContain('diff too large to test whole');
     });
 
     it('a Run whose two sides ran with different drawn identities is partly tested at best (S-36)', () => {
-        const v = decideRunVerdict({ entryPoints: ['GET /a'], probes: [nr('GET /a')], identityMismatch: true });
+        const v = decideProved({ entryPoints: ['GET /a'], probes: [nr('GET /a')], identityMismatch: true });
         expect(v.verdictState).toBe('partly_tested');
         expect(v.forcedNeutral).toContain('the two sides ran with different drawn identities');
         // A finding still wins: what the two sides were sent was the same.
-        const f = decideRunVerdict({ entryPoints: ['GET /a'], probes: [{ probeId: 'p1', entryPoint: 'GET /a', verdict: 'finding', intent: 'unintended', reason: 'status 500' }], identityMismatch: true });
+        const f = decideProved({ entryPoints: ['GET /a'], probes: [{ probeId: 'p1', entryPoint: 'GET /a', verdict: 'finding', intent: 'unintended', reason: 'status 500' }], identityMismatch: true });
         expect(f.verdictState).toBe('regression');
     });
 
@@ -219,7 +220,7 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     const newEndpoint = (probeId: string) => ({ probeId, entryPoint: 'POST /orders/preview', verdict: 'new_endpoint' as const, reason: 'main has no such route (404)' });
 
     it('a route the PR adds is reported as a new endpoint, not a regression', () => {
-        const v = decideRunVerdict({ entryPoints: ['POST /orders/preview', 'GET /orders'], probes: [newEndpoint('preview-total'), newEndpoint('preview-empty'), nr('GET /orders')] });
+        const v = decideProved({ entryPoints: ['POST /orders/preview', 'GET /orders'], probes: [newEndpoint('preview-total'), newEndpoint('preview-empty'), nr('GET /orders')] });
         expect(v).toMatchObject({ verdictState: 'no_regressions', findings: [], uncoveredEntryPoints: [] });
         expect(v.newEndpoints.map((p) => p.probeId)).toEqual(['preview-total', 'preview-empty']);
         expect(checkConclusionFor('no_regressions', v)).toEqual({ conclusion: 'success', title: 'No regressions in what was tested · 2 new endpoints' });
@@ -227,21 +228,21 @@ describe('decideRunVerdict and checkConclusionFor', () => {
 
     it('a route the PR removes still fails as a regression', () => {
         const removed = { probeId: 'preview', entryPoint: 'POST /orders/preview', verdict: 'finding' as const, findingKind: 'behavior_change' as const, reason: 'differs' };
-        const v = decideRunVerdict({ entryPoints: ['POST /orders/preview'], probes: [removed] });
+        const v = decideProved({ entryPoints: ['POST /orders/preview'], probes: [removed] });
         expect(checkConclusionFor(v.verdictState, v)).toEqual({ conclusion: 'failure', title: '1 regression' });
     });
 
     it('a new route that errors in the PR is reported as a finding on the new code', () => {
         const error = { probeId: 'preview', entryPoint: 'POST /orders/preview', verdict: 'finding' as const, findingKind: 'new_endpoint_error' as const, reason: 'answers 502' };
-        const v = decideRunVerdict({ entryPoints: ['POST /orders/preview', 'GET /orders'], probes: [error, newEndpoint('preview-empty'), nr('GET /orders')] });
+        const v = decideProved({ entryPoints: ['POST /orders/preview', 'GET /orders'], probes: [error, newEndpoint('preview-empty'), nr('GET /orders')] });
         expect(v.verdictState).toBe('regression');
         expect(checkConclusionFor(v.verdictState, v)).toEqual({ conclusion: 'failure', title: '1 error on a new endpoint · 1 new endpoint' });
-        const both = decideRunVerdict({ entryPoints: ['POST /orders/preview', 'GET /orders'], probes: [error, { ...error, probeId: 'orders', entryPoint: 'GET /orders', findingKind: 'behavior_change' as const }] });
+        const both = decideProved({ entryPoints: ['POST /orders/preview', 'GET /orders'], probes: [error, { ...error, probeId: 'orders', entryPoint: 'GET /orders', findingKind: 'behavior_change' as const }] });
         expect(checkConclusionFor(both.verdictState, both).title).toBe('1 regression · 1 error on a new endpoint');
     });
 
     it('a new endpoint next to an undecided probe of the same route leaves it uncovered', () => {
-        const v = decideRunVerdict({ entryPoints: ['POST /orders/preview'], probes: [newEndpoint('a'), { probeId: 'b', entryPoint: 'POST /orders/preview', verdict: 'inconclusive', reason: 'flaky' }] });
+        const v = decideProved({ entryPoints: ['POST /orders/preview'], probes: [newEndpoint('a'), { probeId: 'b', entryPoint: 'POST /orders/preview', verdict: 'inconclusive', reason: 'flaky' }] });
         expect(v).toMatchObject({ verdictState: 'partly_tested', uncoveredEntryPoints: ['POST /orders/preview'] });
         expect(checkConclusionFor('partly_tested', v).title).toBe('Partly tested · 1 new endpoint');
     });
@@ -406,26 +407,26 @@ describe('kept checks in the verdict (docs/runtime/kept-checks.md §6)', () => {
     const kept = (verdict: 'finding' | 'not_reproduced') => ({ probeId: 'kept:6f1c1d3e-2b7a-4c55-9a0e-3d2f4b5a6c7d', entryPoint: 'unmapped', verdict, reason: 'r', source: 'kept_check' as const, keptCheckId: '6f1c1d3e-2b7a-4c55-9a0e-3d2f4b5a6c7d' });
 
     it('a failing kept check is a regression like any other finding', () => {
-        const v = decideRunVerdict({ entryPoints: ['POST /orders'], probes: [nr('POST /orders'), kept('finding')] });
+        const v = decideProved({ entryPoints: ['POST /orders'], probes: [nr('POST /orders'), kept('finding')] });
         expect(v.verdictState).toBe('regression');
         expect(v.findings.map((f) => f.source)).toEqual(['kept_check']);
         expect(checkConclusionFor('regression', v)).toMatchObject({ conclusion: 'failure', title: '1 regression' });
     });
 
     it('a kept check that could not run holds a green Run at partly tested and says how many', () => {
-        const v = decideRunVerdict({ entryPoints: ['POST /orders'], probes: [nr('POST /orders')], keptChecksNotRun: 2 });
+        const v = decideProved({ entryPoints: ['POST /orders'], probes: [nr('POST /orders')], keptChecksNotRun: 2 });
         expect(v.verdictState).toBe('partly_tested');
         expect(v.forcedNeutral).toContain('2 kept checks could not run');
         expect(checkConclusionFor(v.verdictState, v).conclusion).toBe('action_required');
     });
 
     it('a kept check that could not run never touches a regression', () => {
-        const v = decideRunVerdict({ entryPoints: ['POST /orders'], probes: [kept('finding')], keptChecksNotRun: 1 });
+        const v = decideProved({ entryPoints: ['POST /orders'], probes: [kept('finding')], keptChecksNotRun: 1 });
         expect(v.verdictState).toBe('regression');
     });
 
     it('a passing kept check never settles an entry point the observer did not back', () => {
-        const v = decideRunVerdict({ entryPoints: ['POST /orders'], probes: [kept('not_reproduced')] });
+        const v = decideProved({ entryPoints: ['POST /orders'], probes: [kept('not_reproduced')] });
         expect(v.verdictState).toBe('partly_tested');
         expect(v.uncoveredEntryPoints).toEqual(['POST /orders']);
     });
@@ -446,7 +447,7 @@ describe('the intent oracle in the verdict (docs/runtime/intent-oracle.md)', () 
 
     it('a described change settles its entry point and never fails the check', () => {
         const described = { probeId: 'order-1', entryPoint: 'GET /orders/:id', verdict: 'described_change' as const, reason: 'as described', statedIntents: said(false) };
-        const v = decideRunVerdict({ entryPoints: ['GET /orders/:id'], probes: [described] });
+        const v = decideProved({ entryPoints: ['GET /orders/:id'], probes: [described] });
         expect(v).toMatchObject({ verdictState: 'no_regressions', findings: [], uncoveredEntryPoints: [] });
         expect(v.describedChanges?.map((p) => p.probeId)).toEqual(['order-1']);
         expect(checkConclusionFor(v.verdictState, v)).toEqual({ conclusion: 'success', title: 'No regressions in what was tested · 1 described change' });
@@ -455,7 +456,7 @@ describe('the intent oracle in the verdict (docs/runtime/intent-oracle.md)', () 
     it('an intent mismatch is advisory: never a finding, never a failure (kr-shop #7)', () => {
         const added = { probeId: 'quote', entryPoint: quote, verdict: 'new_endpoint' as const, reason: 'main has no such route' };
         const mismatch = { probeId: 'intent-1', entryPoint: quote, verdict: 'intent_mismatch' as const, reason: 'fails', source: 'intent' as const, statedIntents: said(true) };
-        const v = decideRunVerdict({ entryPoints: [quote], probes: [added, mismatch] });
+        const v = decideProved({ entryPoints: [quote], probes: [added, mismatch] });
         expect(v).toMatchObject({ verdictState: 'no_regressions', findings: [] });
         expect(v.intentMismatches?.map((p) => p.probeId)).toEqual(['intent-1']);
         expect(checkConclusionFor(v.verdictState, v)).toEqual({ conclusion: 'success', title: 'No regressions in what was tested · 1 new endpoint · 1 not what the PR describes' });
@@ -463,19 +464,19 @@ describe('the intent oracle in the verdict (docs/runtime/intent-oracle.md)', () 
 
     it('an intent mismatch alone settles nothing', () => {
         const mismatch = { probeId: 'intent-1', entryPoint: quote, verdict: 'intent_mismatch' as const, reason: 'fails', source: 'intent' as const, statedIntents: said(true) };
-        expect(decideRunVerdict({ entryPoints: [quote], probes: [mismatch] })).toMatchObject({ verdictState: 'partly_tested', uncoveredEntryPoints: [quote] });
+        expect(decideProved({ entryPoints: [quote], probes: [mismatch] })).toMatchObject({ verdictState: 'partly_tested', uncoveredEntryPoints: [quote] });
     });
 
     it("a planned regression whose quoted assertion fails stays a regression, and the check counts the mismatch", () => {
         const regression = { probeId: 'order-1', entryPoint: 'GET /orders/:id', verdict: 'finding' as const, findingKind: 'behavior_change' as const, reason: 'differs', statedIntents: said(true) };
-        const v = decideRunVerdict({ entryPoints: ['GET /orders/:id'], probes: [regression] });
+        const v = decideProved({ entryPoints: ['GET /orders/:id'], probes: [regression] });
         expect(v.verdictState).toBe('regression');
         expect(checkConclusionFor(v.verdictState, v)).toEqual({ conclusion: 'failure', title: '1 regression · 1 not what the PR describes' });
     });
 
     it("an intent probe the gate could not decide never holds its entry point back", () => {
         const undecided = { probeId: 'intent-1', entryPoint: 'GET /orders', verdict: 'inconclusive' as const, reason: 'base varies', source: 'intent' as const };
-        expect(decideRunVerdict({ entryPoints: ['GET /orders'], probes: [nr('GET /orders'), undecided] }).verdictState).toBe('no_regressions');
+        expect(decideProved({ entryPoints: ['GET /orders'], probes: [nr('GET /orders'), undecided] }).verdictState).toBe('no_regressions');
     });
 });
 

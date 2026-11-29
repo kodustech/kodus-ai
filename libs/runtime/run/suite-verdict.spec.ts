@@ -1,6 +1,7 @@
 import type { Classification, ClassifiedTest } from '@libs/runtime/suite';
 
-import { checkConclusionFor, decideRunVerdict } from './run-state';
+import { checkConclusionFor } from './run-state';
+import { decideProved } from './testing/proved-pair';
 import { suiteFindingsOf, suiteUnclassifiedCount, suiteVerdictParts } from './suite-verdict';
 
 // docs/runtime/e2e-suites.md section 10.2: in Run mode the suite is a stage of the Run. A regression becomes a finding of
@@ -35,36 +36,36 @@ describe('the findings of a suite run', () => {
 
 describe('the Run verdict with a suite', () => {
     it('a regression of the suite is the verdict regression, and the check fails', () => {
-        const v = decideRunVerdict({ entryPoints: ['GET /orders'], probes: [settled, ...suiteFindingsOf(classification(test('a.cy.ts', 'regression')))] });
+        const v = decideProved({ entryPoints: ['GET /orders'], probes: [settled, ...suiteFindingsOf(classification(test('a.cy.ts', 'regression')))] });
         expect(v.verdictState).toBe('regression');
         expect(v.findings.map((f) => f.findingKind)).toEqual(['e2e_regression']);
         expect(checkConclusionFor('regression', v).conclusion).toBe('failure');
     });
 
     it('an unclassified failure with no regression makes the Run partly tested, never no_regressions', () => {
-        const v = decideRunVerdict({ entryPoints: ['GET /orders'], probes: [settled], suiteUnclassified: 2 });
+        const v = decideProved({ entryPoints: ['GET /orders'], probes: [settled], suiteUnclassified: 2 });
         expect(v.verdictState).toBe('partly_tested');
         expect(v.forcedNeutral).toContain('2 e2e failures not classified');
         expect(checkConclusionFor('partly_tested', v).conclusion).not.toBe('success');
     });
 
     it('with every probe settled and nothing unclassified, the suite changes nothing', () => {
-        expect(decideRunVerdict({ entryPoints: ['GET /orders'], probes: [settled], suiteUnclassified: 0 }).verdictState).toBe('no_regressions');
+        expect(decideProved({ entryPoints: ['GET /orders'], probes: [settled], suiteUnclassified: 0 }).verdictState).toBe('no_regressions');
     });
 
     it('a suite that could not start holds a green Run back and the check says why, in fixed words', () => {
         const parts = suiteVerdictParts({ status: 'unavailable', reason: 'no_host' });
         expect(parts).toEqual({ findings: [], unclassified: 0, notRun: true, notRunWhy: 'no suite host came up' });
-        const v = decideRunVerdict({ entryPoints: ['GET /orders'], probes: [settled], suiteNotRun: true, suiteNotRunWhy: parts.notRunWhy });
+        const v = decideProved({ entryPoints: ['GET /orders'], probes: [settled], suiteNotRun: true, suiteNotRunWhy: parts.notRunWhy });
         expect(v.verdictState).toBe('partly_tested');
         expect(v.forcedNeutral).toContain('the e2e suite could not run: no suite host came up');
         // A reason the check has no words for says only that it did not run.
         expect(suiteVerdictParts({ status: 'unavailable', reason: 'something new' })).toEqual({ findings: [], unclassified: 0, notRun: true });
-        expect(decideRunVerdict({ entryPoints: ['GET /orders'], probes: [settled], suiteNotRun: true }).forcedNeutral).toContain('the e2e suite could not run');
+        expect(decideProved({ entryPoints: ['GET /orders'], probes: [settled], suiteNotRun: true }).forcedNeutral).toContain('the e2e suite could not run');
     });
 
     it('a regression stays a regression when other failures are unclassified', () => {
-        const v = decideRunVerdict({ entryPoints: [], probes: suiteFindingsOf(classification(test('a.cy.ts', 'regression'))), suiteUnclassified: 3 });
+        const v = decideProved({ entryPoints: [], probes: suiteFindingsOf(classification(test('a.cy.ts', 'regression'))), suiteUnclassified: 3 });
         expect(v.verdictState).toBe('regression');
     });
 });

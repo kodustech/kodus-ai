@@ -14,6 +14,8 @@ export type RunFacts = {
     dependencyChangeUntested: boolean;
     /** The diff was cut to fit: what was cut is untested. */
     diffTruncated: boolean;
+    /** A probe's verdict was not backed by records of both sides (the Runtime's seal): the Run is partly tested. */
+    probesNotProven?: boolean;
     /** Recipe files the PR changes whose PR copy the Run never boots: main's are used. */
     recipeChangedInPr: string[];
     /** Probes Kody wrote that the plan check refused before they ran, and why (the schema's messages). */
@@ -25,6 +27,7 @@ export type RunFacts = {
 const BLOCKED = /^(\d+) blocked outbound requests?$/;
 const DEPENDENCY = "dependency change not behavior-tested";
 const TRUNCATED = "diff too large to test whole";
+const NOT_PROVEN = "a probe was not proven on both sides";
 
 /** The neutral reasons of the check title: everything after its first " · ". */
 export const neutralReasonsOfTitle = (title: string | undefined) =>
@@ -43,6 +46,7 @@ export const parseNeutralReasons = (
         if (blocked) facts.blockedOutbound = Number(blocked[1]);
         else if (reason === DEPENDENCY) facts.dependencyChangeUntested = true;
         else if (reason === TRUNCATED) facts.diffTruncated = true;
+        else if (reason === NOT_PROVEN) facts.probesNotProven = true;
     }
     return facts;
 };

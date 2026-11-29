@@ -19,6 +19,7 @@ The verdict of one probe: a pure function that compares the normalized fields of
 - Writing the intent probes: `libs/runtime/planner/intent-author.ts`. The assertion set and its parser: `libs/runtime/contracts/probe-assertions.ts`.
 
 ## Rules and limits
+- A gate verdict is not yet a published one: `libs/runtime/run/side-outcome.ts` seals it with a proof of what each side was observed to be (a lost machine, `vmHealth` other than `ok`, is never decisive: `GateStep` carries no record that the app itself died); a `finding` the gate decides on a lost PR machine reaches the Run as `inconclusive` until a cell-side app-died field exists.
 - Pure: no I/O, no clock, no text read as an instruction. Only fields of steps the observer produced on the pinned image decide.
 - Anything it cannot decide is `inconclusive`; nothing unknown becomes `not_reproduced`.
 - A decisive field (no dot: `status`, `exit`, `json`…) that varies on the base is never masked away. At most 5 fields masked for the base's variance and its history; past that the probe is `inconclusive`. Fields only the PR carries that vary between its rounds are masked on top of those, and only once a decisive field already differs on every PR round, so a finding's `maskedFields` can list more than 5. When the PR's rounds disagree, a compared field the base agrees on (or one only the PR carries, with the same value on every PR round) that differs from the base on every PR round is a finding, and the fields that vary only between the PR's rounds are masked (v-core N1); without one the probe asks for more rounds, then ends `inconclusive`. 4 rounds per side by default.
@@ -56,5 +57,6 @@ Imported by:
 - [`apps/runtime/src/worker/setup`](../../../apps/runtime/src/worker/setup/AGENTS.md)
 - [`libs/runtime/api/application/use-cases`](../api/application/use-cases/AGENTS.md)
 - [`libs/runtime/contracts`](../contracts/AGENTS.md)
+- [`libs/runtime/run`](../run/AGENTS.md)
 
 <!-- module-map:end -->

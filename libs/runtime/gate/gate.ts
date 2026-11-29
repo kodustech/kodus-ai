@@ -71,7 +71,7 @@ export const LATEST_IMAGE = 'latest';
  * `latest` the image of the first healthy observer step, so base and PR
  * still have to agree on one concrete bake.
  */
-function concretePin(pinned: string, steps: GateStep[]): string {
+export function concretePin(pinned: string, steps: GateStep[]): string {
     if (pinned !== LATEST_IMAGE) return pinned;
     const first = steps
         .filter((s) => s.executor === 'observer' && healthy(s))
@@ -138,7 +138,7 @@ const healthy = (s: GateStep) => s.transport === 'ok' && s.vmHealth === 'ok' && 
 /** A step whose observer answered: transport kept, machine up, no timeout. */
 export const healthyStep = healthy;
 /** The machine itself failed (not the observer's link to it). */
-const machineLost = (s: GateStep) => s.vmHealth !== 'ok' || (s.timedOut && s.transport === 'ok');
+export const machineLostStep = (s: GateStep) => s.vmHealth !== 'ok' || (s.timedOut && s.transport === 'ok');
 
 /** Why the steps cannot be decided at all, or null. The gate never trusts its caller's bookkeeping. */
 function invalidInput(steps: GateStep[], opts: GateOptions, maxRounds: number, maxMasked: number): string | null {
@@ -214,7 +214,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     const baseHealthy = base.every(healthy);
     const prUnhealthy = pr.filter((s) => !healthy(s));
     if (prUnhealthy.length > 0 || !baseHealthy) {
-        const prAlwaysLostTheMachine = prUnhealthy.length === pr.length && pr.every(machineLost);
+        const prAlwaysLostTheMachine = prUnhealthy.length === pr.length && pr.every(machineLostStep);
         if (baseHealthy && prAlwaysLostTheMachine && pr.length >= 2) {
             // A finding rests on two healthy base rounds, as every other one does.
             if (base.length < 2) return { kind: 'more_rounds', base: 2 - base.length, pr: 0, reason: 'the base needs two rounds' };

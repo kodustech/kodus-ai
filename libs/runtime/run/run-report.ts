@@ -8,6 +8,7 @@ import { EXERCISED_LANGUAGES, EXERCISED_LINES_LIMITS, ExercisedResultSchema } fr
 
 import { LEAF_CHANGE_KINDS, LEAF_DESCRIBED_BY } from './leaf-changes';
 import { RUN_STATES } from './run-state';
+import { ReportProofSchema } from './side-outcome';
 
 export { BLOCKER_KINDS, RUN_TRIGGERS };
 
@@ -181,6 +182,11 @@ export const ReportPathSchema = z.strictObject({
     /** A kept check (docs/runtime/kept-checks.md) or an intent probe (docs/runtime/intent-oracle.md) played this path; absent: the Run's plan. */
     source: z.enum([KEPT_CHECK_SOURCE, INTENT_PROBE_SOURCE]).optional(),
     keptCheckId: z.uuid().optional(),
+    /**
+     * The proved sides of this path (side-outcome.ts). Present on every path of a report built after the seal, even as `{}`;
+     * absent on a stored legacy report, which renders as stored. A consistency check, not authentication (ADR-052).
+     */
+    proof: ReportProofSchema.optional(),
 });
 export type ReportPath = z.infer<typeof ReportPathSchema>;
 

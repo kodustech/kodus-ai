@@ -4,6 +4,7 @@ import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import type { GateStep } from '@libs/runtime/gate';
 import { PIXEL_CHANGE_THRESHOLD } from '@libs/runtime/gate/probe-fields';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
+import { isSuiteFinding, reportProofOf, sealProbe } from '@libs/runtime/run';
 import type { Observed, ProbeVerdict, ReportBrowserStep, ReportPath, RunState, RuntimeRunReport, RuntimeRunRequested, Uncovered, VerdictState } from '@libs/runtime/run';
 import type { RunBootFailure } from '@libs/runtime/run/boot-failure';
 import { isKeptCheckNotRun, KEPT_CHECK_SOURCE, type KeptCheckOutcome, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
@@ -155,7 +156,10 @@ export function buildReport(args: {
     /** The projection's intentChecks: what the intent oracle did (docs/runtime/intent-oracle.md). */
     intentChecks?: RuntimeRunProjection['intentChecks'];
 }): RuntimeRunReport {
-    const paths = args.probes.slice(0, 100).map((p) => ({
+    // A report built now seals every probe by its own proof: a decisive verdict no pair of observed sides backs is inconclusive here.
+    // A stored report without `proof` on its paths is a legacy one and renders as stored (libs/runtime-publish).
+    const sealedProbes = args.probes.map(sealProbe);
+    const paths = sealedProbes.slice(0, 100).map((p) => ({
         entryPoint: clip(p.entryPoint || 'unknown', 512),
         probeId: clip(p.probeId || 'probe', 128),
         ...(p.exercised ? { exercised: clip(p.exercised, 256) } : {}),
@@ -173,9 +177,11 @@ export function buildReport(args: {
         ...(p.suggestionId && SUGGESTION_ID.test(p.suggestionId) ? { suggestionId: p.suggestionId } : {}),
         ...(p.source === KEPT_CHECK_SOURCE && p.keptCheckId ? { source: KEPT_CHECK_SOURCE, keptCheckId: p.keptCheckId } : {}),
         ...(p.source === INTENT_PROBE_SOURCE ? { source: INTENT_PROBE_SOURCE } : {}),
+        // The proved sides only; absent for the suite's findings, which the suite's gate owns.
+        ...(isSuiteFinding(p) ? {} : { proof: reportProofOf(p.proof) }),
     }));
     // The projection's own list when the Run wrote one (a boot blocker names its cause there), so the comment and the page agree.
-    const uncovered = args.uncoveredDetail?.length ? args.uncoveredDetail.slice(0, 100) : uncoveredOf(args.probes, args.uncovered, args.stoppedEarly);
+    const uncovered = args.uncoveredDetail?.length ? args.uncoveredDetail.slice(0, 100) : uncoveredOf(sealedProbes, args.uncovered, args.stoppedEarly);
     return {
         state: args.state,
         ...(args.verdictState ? { verdictState: args.verdictState } : {}),

@@ -24,6 +24,15 @@ describe("runFacts", () => {
         ).toMatchObject({ blockedOutbound: 1 });
     });
 
+    it("reads the phrase of a Run whose probe was not proven on both sides", () => {
+        expect(
+            parseNeutralReasons(["a probe was not proven on both sides"]),
+        ).toMatchObject({ probesNotProven: true });
+        expect(parseNeutralReasons(["a probe was not proven"])).not.toHaveProperty(
+            "probesNotProven",
+        );
+    });
+
     it("falls back to the check title when the stream is gone", () => {
         expect(
             neutralReasonsOfTitle(

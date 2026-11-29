@@ -1,6 +1,7 @@
 import { exercisedFact, exercisedShortfall, exercisedSummaryOf } from './exercised-lines';
 import { RuntimeRunReportSchema } from './run-report';
-import { checkConclusionFor, decideRunVerdict, type ProbeVerdict } from './run-state';
+import { checkConclusionFor, type ProbeVerdict } from './run-state';
+import { decideProved } from './testing/proved-pair';
 
 // Which changed lines ran: a Run that would be green stays partly tested when
 // fewer than the threshold of its measured changed lines ran (exercised-lines.ts).
@@ -9,7 +10,7 @@ const measured = (path: string, changedLines: number, exercisedLines: number) =>
 const unknown = (path: string, changedLines: number) => ({ path, changedLines, exercisedLines: null, status: 'unknown' as const, reason: 'not_loaded_unproven' as const });
 const settled: ProbeVerdict = { probeId: 'p1', entryPoint: 'GET /a', verdict: 'not_reproduced', reason: 'same' };
 const finding: ProbeVerdict = { probeId: 'p2', entryPoint: 'GET /a', verdict: 'finding', reason: 'differs' };
-const green = (exercised?: ReturnType<typeof exercisedSummaryOf>) => decideRunVerdict({ entryPoints: ['GET /a'], probes: [settled], exercised });
+const green = (exercised?: ReturnType<typeof exercisedSummaryOf>) => decideProved({ entryPoints: ['GET /a'], probes: [settled], exercised });
 
 describe('exercisedSummaryOf', () => {
     it('sums the measured files and leaves the unknown ones out of both counts', () => {
@@ -67,10 +68,10 @@ describe('the exercised-lines rule in decideRunVerdict', () => {
     it('never touches a regression and never upgrades a partly tested Run', () => {
         const low = exercisedSummaryOf({ language: 'node', files: [measured('a.ts', 10, 1)] }, 0.5);
         const high = exercisedSummaryOf({ language: 'node', files: [measured('a.ts', 10, 10)] }, 0.5);
-        const regression = decideRunVerdict({ entryPoints: ['GET /a'], probes: [finding], exercised: low });
+        const regression = decideProved({ entryPoints: ['GET /a'], probes: [finding], exercised: low });
         expect(regression.verdictState).toBe('regression');
         expect(regression.forcedNeutral).toEqual([]);
-        const partly = decideRunVerdict({ entryPoints: ['GET /a', 'GET /b'], probes: [settled], exercised: high });
+        const partly = decideProved({ entryPoints: ['GET /a', 'GET /b'], probes: [settled], exercised: high });
         expect(partly.verdictState).toBe('partly_tested');
         expect(partly.forcedNeutral).toEqual([]);
     });

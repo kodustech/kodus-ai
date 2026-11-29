@@ -4,6 +4,7 @@ import { type ExercisedSummary, exercisedShortfall } from './exercised-lines';
 import type { LeafChangeSet } from './leaf-changes';
 import type { ReplayLanes } from './replay-lanes';
 import type { ResponseDiff } from './response-diff';
+import { type ProbeProof, sealProbeVerdict } from './side-outcome';
 
 // Run lifecycle (docs §3). Every transition is one DBOS step in the
 // runtime-worker; the Postgres projection (runtime.runtime_runs) is written by the same step.
@@ -215,6 +216,11 @@ export interface ProbeVerdict {
      * difference a `described_change`.
      */
     statedIntents?: ProbeStatedIntent[];
+    /**
+     * What each side was observed to be, from records (side-outcome.ts). A finding or a pass stands only when this pair
+     * allows it; absent, the verdict is sealed to inconclusive (sealProbeVerdict). Consistency, not authentication (ADR-052).
+     */
+    proof?: ProbeProof;
 }
 
 export interface VerdictInput {
@@ -268,6 +274,8 @@ export interface VerdictOutcome {
     verdictState: Exclude<VerdictState, 'could_not_boot'>;
     findings: ProbeVerdict[];
     intendedFindings: ProbeVerdict[];
+    /** Probes whose verdict the seal turned into inconclusive: a side was not observed, or the pair cannot back it (side-outcome.ts). */
+    unproven?: ProbeVerdict[];
     /** Routes the PR adds that main does not have, answered on the PR: informational, never a finding. */
     newEndpoints: ProbeVerdict[];
     /** Differences from main the PR's text describes and that held (docs/runtime/intent-oracle.md): never a finding. */
@@ -303,6 +311,28 @@ export const breaksStatedIntent = (p: Pick<ProbeVerdict, 'statedIntents'>) => !!
  * even when another probe settled it.
  */
 export function decideRunVerdict(input: VerdictInput): VerdictOutcome {
+    // Records first: a verdict no pair of observed sides backs is inconclusive before anything below reads it.
+    // Suite findings are sealed by the suite's own gate (a later wave), not by the observer's pair table.
+    const sealed = input.probes.map(sealProbe);
+    const unproven = sealed.filter((p, i) => p !== input.probes[i]);
+    const outcome = decideSealed({ ...input, probes: sealed });
+    if (!unproven.length) return outcome;
+    // A Run that would have been green and lost entry points to the seal says so, in a fixed phrase.
+    const wouldBeGreen = decideSealed(input).verdictState === 'no_regressions';
+    const forcedNeutral = wouldBeGreen && outcome.verdictState !== 'regression' && !outcome.forcedNeutral.includes(PROBES_NOT_PROVEN_PHRASE) ? [...outcome.forcedNeutral, PROBES_NOT_PROVEN_PHRASE] : outcome.forcedNeutral;
+    return { ...outcome, forcedNeutral, unproven };
+}
+
+/** The fixed phrase of a Run that would have been green but for probes no pair of observed sides backs. The web reads it (run-facts.ts). */
+export const PROBES_NOT_PROVEN_PHRASE = 'a probe was not proven on both sides';
+
+/** A suite finding is the suite's: `e2e_regression` (suite-verdict.ts). */
+export const isSuiteFinding = (p: Pick<ProbeVerdict, 'findingKind'>) => p.findingKind === 'e2e_regression';
+
+/** One probe sealed by its own proof (a suite finding is left to the suite's gate, a later wave). The same object when nothing changes. */
+export const sealProbe = (p: ProbeVerdict): ProbeVerdict => (isSuiteFinding(p) ? p : sealProbeVerdict(p, p.proof));
+
+function decideSealed(input: VerdictInput): VerdictOutcome {
     const findings = input.probes.filter((p) => p.verdict === 'finding');
     const unintended = findings.filter((p) => p.intent !== 'intended');
     const intended = findings.filter((p) => p.intent === 'intended');

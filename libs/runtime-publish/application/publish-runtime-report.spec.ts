@@ -296,6 +296,39 @@ describe('Reply on the confirmed review suggestion (screen 7)', () => {
     });
 });
 
+describe('Check from the report: proof of a regression (verdict-proof)', () => {
+    const checkRequest = (r: RuntimeRunReport): RuntimePublishRequested => ({
+        runId: RUN_ID,
+        attempt: 1,
+        kind: 'check',
+        key: publishKey(RUN_ID, 1, 'check'),
+        correlationId: 'corr-1',
+        // Whatever the Runtime says here loses to the structured report.
+        check: { status: 'completed', conclusion: 'failure', title: '1 regression', summary: '' },
+        report: r,
+    });
+
+    it('a stored legacy report (no proof field) publishes its stored failure, and the publication is not left failed', async () => {
+        const t = await setup();
+        const out = await t.useCase.execute(checkRequest(report()));
+        expect(out).toMatchObject({ outcome: 'published' });
+        expect(t.adapter.updateCheckRun).toHaveBeenCalledWith(expect.objectContaining({ conclusion: CheckConclusion.FAILURE, output: expect.objectContaining({ title: '1 regression' }) }));
+        const rows = await t.publications.listForRun('org-a', RUN_ID);
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.some((row) => row.status === 'failed')).toBe(false);
+    });
+
+    it('a newly built report whose regression has no proved path is not a failure: partly tested, titled not proven', async () => {
+        const t = await setup();
+        const unproven = report({ paths: [{ entryPoint: 'POST /orders', probeId: 'empty-cart', verdict: 'finding', intent: 'unintended', base: { status: 400 }, pr: { status: 500 }, proof: {} }] });
+        const out = await t.useCase.execute(checkRequest(unproven));
+        expect(out).toMatchObject({ outcome: 'published' });
+        const call = t.adapter.updateCheckRun.mock.calls.at(-1)![0];
+        expect(call.conclusion).not.toBe(CheckConclusion.FAILURE);
+        expect(call.output.title).toBe('Partly tested - regression not proven');
+    });
+});
+
 describe('Check from the report (screen 9)', () => {
     it('takes title, summary and conclusion from the verdict table applied by the product', async () => {
         const t = await setup();
