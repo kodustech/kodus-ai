@@ -505,6 +505,34 @@ describe('sameResult (#2423)', () => {
             ).toBe(false);
         });
 
+        // #2819 review: the judge moved a file from one change to another
+        // and kept both texts. Each change is still the one with its text.
+        it('is the same result when the judge only moves a file between two changes', () => {
+            const accepted = { by: 'nina', at: '2026-10-05' };
+            const fixture = {
+                change: 'Adds a students fixture and its loader',
+                evidence: at(
+                    'fixtures/students.json',
+                    'src/students-loader.ts',
+                    'src/app.module.ts',
+                ),
+                accepted,
+            };
+            const register = {
+                change: 'Registers StudentsModule in AppModule',
+                evidence: at('src/app.module.ts'),
+            };
+            const moved = [
+                {
+                    ...register,
+                    evidence: at('src/app.module.ts', 'src/students-loader.ts'),
+                },
+                { ...fixture, evidence: at('fixtures/students.json') },
+            ];
+            expect(sameResult(on([fixture, register]), on(moved))).toBe(true);
+            expect(sameResult(on(moved), on([fixture, register]))).toBe(true);
+        });
+
         // Not a regrouping: the judge dropped a change whose file another
         // change also cites, so the comment lists one change fewer.
         it('is a change when a change is dropped on a file another one cites', () => {

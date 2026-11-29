@@ -1159,6 +1159,43 @@ describe('matchChanges', () => {
             ),
         ).toEqual([undefined, [0], [0]]);
     });
+
+    // #2819 review: the judge moved a file from one change to another and
+    // kept both texts. Every change is matched by its text, so nothing is
+    // left over for a regrouping to account for.
+    it('keeps the text matches when the judge only moves a file between two changes', () => {
+        expect(
+            matchChanges(
+                [
+                    change('Registers the module', 'app.ts', 'loader.ts'),
+                    change('Adds a fixture and its loader', 'a.json'),
+                ],
+                [
+                    change(
+                        'Adds a fixture and its loader',
+                        'a.json',
+                        'loader.ts',
+                        'app.ts',
+                    ),
+                    change('Registers the module', 'app.ts'),
+                ],
+                { sameCommit: true },
+            ),
+        ).toEqual([[1], [0]]);
+        expect(
+            matchChanges(
+                [
+                    change('Adds a view', 'b.ts'),
+                    change('Adds a fixture', 'a.json', 'b.ts', 'c.ts'),
+                ],
+                [
+                    change('Adds a fixture', 'a.json', 'b.ts'),
+                    change('Adds a view', 'c.ts'),
+                ],
+                { sameCommit: true },
+            ),
+        ).toEqual([[1], [0]]);
+    });
 });
 
 describe('carryOver of a regrouped out-of-scope change', () => {
@@ -1233,6 +1270,36 @@ describe('carryOver of a regrouped out-of-scope change', () => {
                 ),
             ),
         ).toEqual(['nina']);
+    });
+
+    // #2819 review: a file moved between two changes that kept their texts
+    // is not a split: the acceptance stays on the change that was accepted.
+    it('never copies it to another change when the judge only moves a file', () => {
+        expect(
+            acceptedOf(
+                carryOver(
+                    check([
+                        {
+                            change: 'Registers the module',
+                            evidence: [{ file: 'app.ts' }, { file: 'b.ts' }],
+                        },
+                        { ...parts[0], change: whole.change },
+                    ]),
+                    run([
+                        {
+                            ...whole,
+                            evidence: [...whole.evidence, { file: 'app.ts' }],
+                            accepted,
+                        },
+                        {
+                            change: 'Registers the module',
+                            evidence: [{ file: 'app.ts' }],
+                        },
+                    ]),
+                    { sameCommit: true },
+                ),
+            ),
+        ).toEqual([undefined, 'nina']);
     });
 
     it('keeps it on a merge only when every part had the same one', () => {

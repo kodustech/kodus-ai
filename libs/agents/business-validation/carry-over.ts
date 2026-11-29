@@ -245,7 +245,38 @@ export function matchChanges(
     const firm = matched.map((j, i) =>
         j !== undefined && sameFiles(i, j) ? j : undefined,
     );
-    const regrouped = matchRegrouped(now, before, firm);
+    // A text match yields only to a regrouping that accounts for a change
+    // the text matching left over. One that only reshuffles text-matched
+    // changes is a file moved between them, and each stays the change with
+    // its text (#2819 review).
+    const tried = matchRegrouped(now, before, firm);
+    const textTaken = new Set(matched.filter((j) => j !== undefined));
+    const accountsForLeftover = (i: number) => {
+        const group = now
+            .map((_, k) => k)
+            .filter((k) => tried[k]?.some((j) => tried[i]!.includes(j)));
+        return group.some(
+            (k) =>
+                matched[k] === undefined ||
+                tried[k]!.some((j) => !textTaken.has(j)),
+        );
+    };
+    // The earlier changes such a regrouping takes: a text match on one of
+    // them yields, wherever its own change is.
+    const claimed = new Set(
+        now.flatMap((_, i) =>
+            tried[i] && accountsForLeftover(i) ? tried[i] : [],
+        ),
+    );
+    const kept = matched.map((j, i) =>
+        firm[i] !== undefined ||
+        (j !== undefined &&
+            !claimed.has(j) &&
+            !(tried[i] && accountsForLeftover(i)))
+            ? j
+            : undefined,
+    );
+    const regrouped = matchRegrouped(now, before, kept);
     const regroupedBefore = new Set(regrouped.flatMap((r) => r ?? []));
     return now.map((_, i) => {
         if (regrouped[i]) return regrouped[i];
