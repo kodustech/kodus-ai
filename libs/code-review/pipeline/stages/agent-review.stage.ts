@@ -3507,12 +3507,14 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             (r) => r.earlier.answered,
         ).length;
         this.logger.log({
-            message: `[REPEAT-CHECK] PR#${prNumber}: ${result.repeats.length} repeats (${answeredRepeats} of answered threads), ${result.reversals.length} reversals, ${result.withheld.length} withheld without a verdict, ${result.kept.length} kept, ${result.revisions.length} linked revisions (history ${history.length}, model ${result.model})`,
+            message: `[REPEAT-CHECK] PR#${prNumber}: ${result.repeats.length} repeats (${answeredRepeats} of answered threads), ${result.reversals.length} reversals, ${result.withheld.length} withheld without a verdict, ${result.kept.length} kept, ${result.revisions.length} linked revisions (history ${history.length}, model ${result.model} in ${result.durationMs} ms, slowest call ${result.slowestCallMs} ms)`,
             context: this.stageName,
             metadata: {
                 organizationId: context.organizationAndTeamData?.organizationId,
                 prNumber,
                 teamId: context.organizationAndTeamData.teamId,
+                durationMs: result.durationMs,
+                slowestCallMs: result.slowestCallMs,
                 discarded: {
                     reversesEarlier: result.reversals.length,
                     answeredThread: answeredRepeats,

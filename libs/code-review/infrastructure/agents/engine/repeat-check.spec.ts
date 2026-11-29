@@ -830,7 +830,7 @@ describe('checkRepeats', () => {
         expect(result.withheld).toEqual([again]);
     });
 
-    it("without a verdict, holds a finder-linked finding on its comment's file and an answered point raised again in its file, moved or reworded, and posts the rest", async () => {
+    it("without a verdict, holds a finder-linked finding on its comment's file and an answered point raised again far from its lines, and posts the rest", async () => {
         const answered = earlier({
             suggestionId: 'answered',
             relevantFile: 'src/label.ts',
@@ -857,23 +857,14 @@ describe('checkRepeats', () => {
             relevantFile: 'src/consumer.ts',
             revisesSuggestionId: 'bug-old',
         };
-        // Lines moved since the earlier round: matched by what it says.
+        // Lines moved far since the earlier round: matched by what it says.
         const reraise = {
             label: 'bug',
             relevantFile: 'src/label.ts',
-            relevantLinesStart: 9,
-            relevantLinesEnd: 9,
+            relevantLinesStart: 60,
+            relevantLinesEnd: 60,
             suggestionContent:
                 'authorLabel renders undefined when the user is missing.',
-        };
-        // On its lines, in other words.
-        const reworded = {
-            label: 'bug',
-            relevantFile: 'src/label.ts',
-            relevantLinesStart: 4,
-            relevantLinesEnd: 4,
-            suggestionContent:
-                'authorLabel reads name from a user that can be missing, so the header shows undefined.',
         };
         // On the answered lines, but another problem.
         const elsewhere = {
@@ -889,14 +880,133 @@ describe('checkRepeats', () => {
         );
 
         const result = await checkRepeats(
-            [linked, linkedElsewhere, reraise, reworded, elsewhere],
+            [linked, linkedElsewhere, reraise, elsewhere],
             [bugComment, answered],
             { organizationId: 'org-1', byokConfig: slot },
         );
 
         expect(result.model).toBe('failed');
-        expect(result.withheld).toEqual([linked, reraise, reworded]);
+        expect(result.withheld).toEqual([linked, reraise]);
         expect(result.kept).toEqual([linkedElsewhere, elsewhere]);
+    });
+
+    describe('an answered point raised again near its lines (#2676)', () => {
+        const answered = earlier({
+            suggestionId: 'answered',
+            relevantFile: 'src/gitlab.service.ts',
+            relevantLinesStart: 3255,
+            relevantLinesEnd: 3260,
+            answered: true,
+            suggestionContent:
+                'GitLab webhook config lookup drops repository-name fallback. Without a fallback, a call with no repositoryFullName can never reach the same-repository match, and the lookup yields undefined when the payload has no project URL.',
+        });
+        const reraise = (over: Partial<RepeatCheckFinding> = {}) => ({
+            label: 'bug',
+            relevantFile: 'src/gitlab.service.ts',
+            relevantLinesEnd: 3237,
+            suggestionContent:
+                'GitLab config lookup loses id-only fallback without host. Callers that cannot supply the instance host now get null instead of a config, for a GitLab payload without project or repository URLs. Fall back to the id-only lookup.',
+            ...over,
+        });
+
+        const answer = (verdict: string, earlierId: string | null) =>
+            runSpy.mockImplementation(async ({ user }) => ({
+                verdicts: [...user.matchAll(/<Finding n="(\d+)">/g)].map(
+                    ([, n]) => ({ finding: Number(n), verdict, earlierId }),
+                ),
+            }));
+
+        it("turns the model's new_place into a repeat, even reworded and 18 lines away", async () => {
+            const finding = reraise();
+            answer('new_place', 'answered');
+            const result = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(runSpy).toHaveBeenCalledTimes(1);
+            expect(result.repeats).toEqual([
+                { finding, earlier: answered, by: 'code' },
+            ]);
+            expect(result.kept).toEqual([]);
+        });
+
+        it('keeps a different problem, and a failure the answered change caused with its link', async () => {
+            const finding = reraise();
+            answer('different_problem', null);
+            const different = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            answer('caused_by_earlier', 'answered');
+            const caused = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(different.kept).toEqual([finding]);
+            expect(caused.kept).toEqual([finding]);
+            expect(caused.revisions).toEqual([{ finding, earlier: answered }]);
+        });
+
+        it('posts it when the model fails, as without the rule', async () => {
+            const finding = reraise();
+            runSpy.mockRejectedValue(
+                Object.assign(new Error('aborted'), { name: 'AbortError' }),
+            );
+            const result = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(result.model).toBe('failed');
+            expect(result.withheld).toEqual([]);
+            expect(result.kept).toEqual([finding]);
+        });
+
+        it('keeps a new_place when the thread was not answered, its suggestion was applied, more than 20 lines away, about something else, linked by the finder, or another rule', async () => {
+            const notAnswered = { ...answered, answered: false };
+            const appliedAnswered = {
+                ...answered,
+                outcome: 'implemented' as const,
+            };
+            const far = reraise({ relevantLinesEnd: 3200 });
+            const other = reraise({
+                suggestionContent:
+                    'The SQL built here interpolates userId; use a parameter.',
+            });
+            const linked = reraise({ revisesSuggestionId: 'answered' });
+            const ruleAnswered = {
+                ...answered,
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-no-console'],
+            };
+            const otherRule = reraise({
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-no-pii-in-logs'],
+            });
+            answer('new_place', 'answered');
+
+            const unanswered = await checkRepeats([reraise()], [notAnswered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            const rest = await checkRepeats([far, other, linked], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            const rule = await checkRepeats([otherRule], [ruleAnswered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+
+            const applied = await checkRepeats([reraise()], [appliedAnswered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+
+            expect(unanswered.kept).toHaveLength(1);
+            expect(applied.kept).toHaveLength(1);
+            expect(rest.kept).toEqual([far, other, linked]);
+            expect(rule.kept).toEqual([otherRule]);
+        });
     });
 
     it('shows the comparison which comments were applied or answered, and the link the finder set', () => {
@@ -1235,7 +1345,7 @@ describe('checkRepeats', () => {
             byokConfig: slot,
         });
         expect(runSpy.mock.calls.map(([call]) => call.timeoutMs)).toEqual([
-            120_000, 60_000,
+            150_000, 60_000,
         ]);
         expect(result.withheld).toEqual([repeat]);
         expect(result.kept).toEqual([different]);
@@ -1402,7 +1512,7 @@ describe('checkRepeats', () => {
             peak.set(timeoutMs, Math.max(peak.get(timeoutMs) ?? 0, ++active));
             await new Promise((resolve) => setImmediate(resolve));
             active--;
-            if (timeoutMs === 120_000)
+            if (timeoutMs === 150_000)
                 throw new DOMException('timed out', 'TimeoutError');
             return {
                 verdicts: [...user.matchAll(/<Finding n="(\d+)">/g)].map(
@@ -1463,7 +1573,7 @@ describe('checkRepeats', () => {
         expect(runSpy.mock.calls[0][0].byokConfig).toEqual(team);
     });
 
-    it('judges ten findings per call', async () => {
+    it('judges five findings per call', async () => {
         const findings = Array.from({ length: 23 }, (_, i) => ({
             label: 'bug',
             relevantFile: 'src/retry.ts',
@@ -1484,7 +1594,7 @@ describe('checkRepeats', () => {
             byokConfig: slot,
         });
 
-        expect(runSpy).toHaveBeenCalledTimes(3);
+        expect(runSpy).toHaveBeenCalledTimes(5);
         expect(result.kept).toHaveLength(23);
     });
 });
