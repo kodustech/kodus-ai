@@ -282,7 +282,7 @@ describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
             .mockRejectedValue(
                 Object.assign(new Error(canary), {
                     name: canary,
-                    code: canary,
+                    code: 4242,
                 }),
             );
         const log = jest
@@ -303,6 +303,31 @@ describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
                     },
                 ],
             ]);
+        } finally {
+            log.mockRestore();
+        }
+    });
+
+    it('omits an unlisted error class and code from compile failure diagnostics', async () => {
+        class SYNTHETIC_CLASS_CANARY extends Error {
+            code = 'ECANARY';
+        }
+        const useCase = makeUseCase();
+        (useCase as any).kodyRulesService.findById = jest
+            .fn()
+            .mockResolvedValue({ uuid: 'r', repositoryId: 'repo', rule: 'R' });
+        (useCase as any).detectorCompiler.compileAndSave = jest
+            .fn()
+            .mockRejectedValue(new SYNTHETIC_CLASS_CANARY('x'));
+        const log = jest
+            .spyOn((useCase as any).logger, 'error')
+            .mockImplementation(() => undefined);
+        try {
+            await useCase.scheduleDetectorCompile('org', 'r');
+            expect((log.mock.calls[0][0] as any).metadata).toStrictEqual({
+                organizationId: 'org',
+                ruleId: 'r',
+            });
         } finally {
             log.mockRestore();
         }

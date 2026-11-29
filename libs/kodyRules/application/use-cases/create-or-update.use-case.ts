@@ -43,6 +43,36 @@ import {
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
+const LOGGED_ERROR_TYPES = [
+    'Error',
+    'TypeError',
+    'RangeError',
+    'MongoServerError',
+    'MongoNetworkError',
+    'MongoNetworkTimeoutError',
+    'MongoServerSelectionError',
+    'MongoBulkWriteError',
+    'MongooseError',
+    'ValidationError',
+    'CastError',
+    'VersionError',
+    'DocumentNotFoundError',
+    'HttpException',
+    'BadRequestException',
+    'ForbiddenException',
+    'NotFoundException',
+    'UnauthorizedException',
+] as const;
+
+const LOGGED_SYSTEM_CODES = [
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'EPIPE',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+] as const;
+
 @Injectable()
 export class CreateOrUpdateKodyRulesUseCase {
     private readonly logger = createLogger(CreateOrUpdateKodyRulesUseCase.name);
@@ -830,21 +860,27 @@ export class CreateOrUpdateKodyRulesUseCase {
         });
     }
 
-    // Message, name and a string code are runtime data that can quote the
-    // rule. The class name comes from code; numeric and Node system codes
-    // (ECONNRESET) have no room for content.
+    // Error fields are runtime data that can quote the rule, so only values
+    // from fixed lists reach the log.
     private errorSummary(error: unknown): {
         errorType?: string;
         errorCode?: string | number;
     } {
         if (!(error instanceof Error)) return {};
+        const type = LOGGED_ERROR_TYPES.find(
+            (name) => error.constructor?.name === name,
+        );
         const code = (error as { code?: unknown }).code;
-        const safeCode =
-            (typeof code === 'number' && Number.isFinite(code)) ||
-            (typeof code === 'string' && /^E[A-Z0-9]{1,20}$/.test(code));
+        // Mongo server codes are protocol numbers, e.g. 11000 duplicate key.
+        const mongoCode =
+            type?.startsWith('Mongo') && Number.isInteger(code)
+                ? (code as number)
+                : undefined;
+        const systemCode = LOGGED_SYSTEM_CODES.find((c) => c === code);
+        const errorCode = mongoCode ?? systemCode;
         return {
-            errorType: error.constructor.name,
-            ...(safeCode && { errorCode: code as string | number }),
+            ...(type && { errorType: type }),
+            ...(errorCode !== undefined && { errorCode }),
         };
     }
 
