@@ -196,9 +196,10 @@ func (a *Agent) recoverBakes() error {
 	if startup == nil {
 		startup = context.Background()
 	}
-	// A host restored from a disk waits there for its disk's images, the
-	// cell's own and an adopted catalog's (up to 3 minutes, dockergvisor
-	// awaitDiskImages), before it checks its bakes and takes a claim.
+	// A host restored from a disk waits there for the cell's own images (up
+	// to 3 minutes, dockergvisor awaitDiskImages). An adopted catalog's bake
+	// images load in the background: the cell connects first and a claim
+	// waits for the images of the bake it boots from.
 	ctx, cancel := context.WithTimeout(startup, 4*time.Minute)
 	recovered, err := a.cfg.Parts.BakeCatalog.RecoverBakes(ctx)
 	cancel()

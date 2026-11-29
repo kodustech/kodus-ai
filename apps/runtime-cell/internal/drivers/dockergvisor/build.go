@@ -229,7 +229,8 @@ func (d *Driver) buildUnit(ctx context.Context, ref driver.MachineRef, u *buildU
 		} else {
 			reuseErr = d.d.TagImage(ctx, from, tag)
 		}
-		if from != "" && errors.Is(reuseErr, dockercli.ErrNoSuchImage) {
+		// An image the cell gave up loading is built here instead.
+		if from != "" && errors.Is(reuseErr, dockercli.ErrNoSuchImage) && !d.keptFailed(from) {
 			return ErrBakeDataUnavailable
 		}
 		switch err := reuseErr; {

@@ -340,6 +340,8 @@ type Driver struct {
 	// bg owns the work that outlives the call that started it (the disk
 	// reclaim, the remote cache pushes) until Shutdown (lifetime.go).
 	bg *lifecycle.Group
+	// kept is the adopted bake images loading in the background.
+	kept keptLoads
 	// maxSize is the largest size Create accepts.
 	maxSize driver.ClaimSize
 	// defaultSize is what a claim that asks no size gets: MemLimit, and CPUs
@@ -393,6 +395,9 @@ type testHooks struct {
 	// disk's images are waited for (awaitDiskImages); zero: the defaults.
 	adoptPollEvery time.Duration
 	adoptWait      time.Duration
+	// keptWait replaces how long a claim waits for a kept bake image still
+	// loading (awaitKeptImages); zero: the default.
+	keptWait time.Duration
 }
 
 // registryDialer dials a build's registry in production.

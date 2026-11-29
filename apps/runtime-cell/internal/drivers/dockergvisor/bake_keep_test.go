@@ -74,7 +74,15 @@ func TestAHostMadeFromATemplateLoadsTheBakeImagesTheTemplateKept(t *testing.T) {
 	if err != nil || len(recovered) != 1 || recovered[0].ImageID != image.ImageID {
 		t.Fatalf("the template's bake was retired although its image was kept: %v %v", recovered, err)
 	}
+	// The images load in the background: the cell does not wait for them.
 	for _, ref := range g.Images {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if present, _ := docker.ImagePresent(ctx, ref); present {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		if present, _ := docker.ImagePresent(ctx, ref); !present {
 			t.Fatalf("the kept image %s was not loaded", ref)
 		}

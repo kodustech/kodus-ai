@@ -830,8 +830,8 @@ func TestACellDoesNotWaitForAnImageARegistryServes(t *testing.T) {
 	}
 }
 
-// Images that never come are not waited for past the bound: the bake is
-// retired as any generation with missing artifacts, and the cell starts.
+// Images that never come do not hold the cell's start: it starts at once, and
+// a claim that needs one builds it (TestAClaimWhoseKeptImageFailedToLoad...).
 func TestAHostMadeFromATemplateStopsWaitingForImagesThatNeverCome(t *testing.T) {
 	d, docker := bakeDriver(t)
 	ctx := context.Background()
@@ -870,8 +870,8 @@ func TestAHostMadeFromATemplateStopsWaitingForImagesThatNeverCome(t *testing.T) 
 	h.adoptPollEvery, h.adoptWait = 5*time.Millisecond, 30*time.Millisecond
 	start := time.Now()
 	recovered, err := host.RecoverBakes(ctx)
-	if err != nil || len(recovered) != 0 {
-		t.Fatalf("a bake without its images was recovered: %v %v", recovered, err)
+	if err != nil || len(recovered) != 1 {
+		t.Fatalf("the bake was not kept while its images are given up on in the background: %v %v", recovered, err)
 	}
 	if waited := time.Since(start); waited > 2*time.Second {
 		t.Fatalf("waited %s for images that never came", waited)

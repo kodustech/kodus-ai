@@ -126,6 +126,11 @@ func (d *Driver) holdGeneration(ctx context.Context, ref driver.MachineRef) (bak
 	if !ok {
 		return bakecatalog.Generation{}, nil, ErrBakeDataUnavailable
 	}
+	// A claim never boots from a bake image that is still loading.
+	if err := d.awaitKeptImages(ctx, g); err != nil {
+		release()
+		return bakecatalog.Generation{}, nil, err
+	}
 	return g, release, nil
 }
 
@@ -168,7 +173,10 @@ func (d *Driver) verifyGeneration(ctx context.Context, g bakecatalog.Generation)
 		has[r] = true
 	}
 	for _, r := range g.Images {
-		if !has[r] {
+		// An image being loaded in the background, or given up on, is not
+		// missing here: a claim waits for it (holdGeneration) and builds
+		// the one given up on.
+		if !has[r] && !d.keptUnready(r) {
 			return ErrBakeDataUnavailable
 		}
 	}
@@ -252,17 +260,17 @@ func (d *Driver) RecoverBakes(ctx context.Context) ([]driver.RecoveredBake, erro
 }
 
 // awaitDiskImages waits, up to adoptWait, until docker holds the cell's own
-// images every boot runs (ownImages) and, on a host that adopted a
-// template's catalog, every image the catalog names. A host provider may
+// images every boot runs (ownImages). The images an adopted template's
+// catalog names are not waited for here: they load in the background
+// (startKeptLoads) and a claim waits for the ones it boots from. A host provider may
 // report the host running and start the cell while it still loads the disk's
 // images: boat restores a disk's docker images by loading each one after the
 // host is usable. On dev the bake's image came 51 s after the cell started,
 // and a suite host took its first claim before the builder's image was back,
 // so its first build failed builder_failed ("No such image"). Without the
-// wait recovery retires a bake whose images are still loading, and a claim
-// builds on a builder that is not there. Images that never come are not an
-// error: a bake without them is retired as any generation with missing
-// artifacts, and a build without the builder fails as the platform's.
+// wait a claim builds on a builder that is not there. Images that never come
+// are not an error: a build without the builder fails as the platform's, and
+// a bake image given up on is built by the claim that needs it.
 func (d *Driver) awaitDiskImages(ctx context.Context, c *bakecatalog.Catalog, adopted bool) error {
 	want := map[string][]string{}
 	if adopted {
@@ -277,7 +285,10 @@ func (d *Driver) awaitDiskImages(ctx context.Context, c *bakecatalog.Catalog, ad
 			return err
 		}
 	}
-	d.loadKeptImages(ctx, want)
+	// The bake images load in the background (startKeptLoads, ~2 minutes for
+	// multi-GB tarballs): the cell connects first, and a claim waits only for
+	// the images of the bake it boots from.
+	d.startKeptLoads(want)
 	own := d.ownImages()
 	wait, every := adoptWait, adoptPollEvery
 	if d.hooks != nil && d.hooks.adoptWait > 0 {
@@ -291,7 +302,7 @@ func (d *Driver) awaitDiskImages(ctx context.Context, c *bakecatalog.Catalog, ad
 	defer deadline.Stop()
 	logged := false
 	for {
-		missingOwn, missingBake := 0, 0
+		missingOwn := 0
 		for _, ref := range own {
 			present, err := d.d.ImagePresent(ctx, ref)
 			if err != nil {
@@ -301,36 +312,21 @@ func (d *Driver) awaitDiskImages(ctx context.Context, c *bakecatalog.Catalog, ad
 				missingOwn++
 			}
 		}
-		for repo, refs := range want {
-			have, err := d.d.ImageRefs(ctx, repo)
-			if err != nil {
-				return err
-			}
-			listed := map[string]bool{}
-			for _, r := range have {
-				listed[r] = true
-			}
-			for _, r := range refs {
-				if !listed[r] {
-					missingBake++
-				}
-			}
-		}
-		if missingOwn+missingBake == 0 {
+		if missingOwn == 0 {
 			if logged {
 				d.log().Info("disk.images.loaded", "waitedMs", time.Since(start).Milliseconds())
 			}
 			return nil
 		}
 		if !logged {
-			d.log().Info("disk.images.waiting", "missingCell", missingOwn, "missingBake", missingBake, "maxWaitMs", wait.Milliseconds())
+			d.log().Info("disk.images.waiting", "missingCell", missingOwn, "maxWaitMs", wait.Milliseconds())
 			logged = true
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
-			d.log().Warn("disk.images.missing", "missingCell", missingOwn, "missingBake", missingBake, "waitedMs", time.Since(start).Milliseconds())
+			d.log().Warn("disk.images.missing", "missingCell", missingOwn, "waitedMs", time.Since(start).Milliseconds())
 			return nil
 		case <-time.After(every):
 		}
