@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -132,8 +135,19 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 	return true
 }
 
+// prPushAttempts is how many times one image's push is tried; prPushBackoff the wait before each retry
+// (a test shortens it).
+const prPushAttempts = 3
+
+var prPushBackoff = []time.Duration{2 * time.Second, 6 * time.Second}
+
+// prReasonMax bounds the reason image.pushed carries.
+const prReasonMax = 240
+
 // startPRPush pushes the images the machine built to the PR repository its grant names, off the
 // boot's path, and tells PRPushed. Nothing happens for a claim without a push right on it.
+// The push runs under the driver's own life, not the boot step's context, and asks the claim for
+// its token on every request.
 func (d *Driver) startPRPush(ref driver.MachineRef) {
 	pr := d.prUseOf(ref.MachineID)
 	if pr == nil || pr.pushed == nil {
@@ -153,9 +167,7 @@ func (d *Driver) startPRPush(ref driver.MachineRef) {
 	d.transfers.pushes.Add(1)
 	if !d.bg.Go("pr image push", func(life context.Context) error {
 		defer d.transfers.pushes.Done()
-		ctx, cancel := context.WithTimeout(life, remotePushTimeout)
-		defer cancel()
-		pr.pushed(d.pushPRImages(ctx, ref, pr, repo, built))
+		pr.pushed(d.pushPRImages(life, ref, pr, repo, built))
 		return nil
 	}) {
 		d.transfers.pushes.Done()
@@ -163,26 +175,42 @@ func (d *Driver) startPRPush(ref driver.MachineRef) {
 	}
 }
 
-func (d *Driver) pushPRImages(ctx context.Context, ref driver.MachineRef, pr *prUse, repo driver.StoreRepo, built []builtImage) driver.PRPush {
-	reg, err := registryOf(pr.creds)
-	if err != nil {
-		return driver.PRPush{Reason: "push_failed"}
-	}
+// pushPRImages pushes each built image, retrying one that fails up to prPushAttempts times. Each
+// attempt has its own deadline and a registry resolved anew (its token is read on every request).
+// When nothing is pushed the reason names the error class and a short, scrubbed message of the last
+// failure, so it survives the host (the cell's own log does not).
+func (d *Driver) pushPRImages(life context.Context, ref driver.MachineRef, pr *prUse, repo driver.StoreRepo, built []builtImage) driver.PRPush {
 	org, env := ref.Tags[driver.TagOrg], ref.Tags[driver.TagEnv]
 	var out driver.PRPush
-	reason := "push_failed"
+	var last error
+	alarm := false
 	for i, im := range built {
-		if im.fp == "" || !pr.creds.Live(d.clock.Now()) {
+		if im.fp == "" {
 			continue
 		}
+		key := remotecache.ImageKey{Org: org, Env: env, Fingerprint: im.fp, Repo: repo.Name}
+		var digest string
+		var st remotecache.Stats
+		var err error
 		began := time.Now()
-		digest, st, err := d.savePush(ctx, reg, remotecache.ImageKey{Org: org, Env: env, Fingerprint: im.fp, Repo: repo.Name}, im.tag, pr.secrets, "prpush-"+ref.MachineID+"-"+strconv.Itoa(i))
-		if err != nil {
-			alarm := errors.Is(err, remotecache.ErrSecretInImage)
-			if alarm {
-				reason = "secret_in_image"
+		for attempt := 1; attempt <= prPushAttempts; attempt++ {
+			digest, st, err = d.pushPRAttempt(life, pr, key, im.tag, "prpush-"+ref.MachineID+"-"+strconv.Itoa(i)+"-"+strconv.Itoa(attempt))
+			if err == nil || !retryablePush(err) || attempt == prPushAttempts {
+				break
 			}
-			d.log().Warn("build.pr_image.push_failed", "machine", ref.MachineID, "service", im.service, "fingerprint", short(im.fp), "alarm", alarm, "err", err)
+			d.log().Warn("build.pr_image.push_retry", "machine", ref.MachineID, "service", im.service, "fingerprint", short(im.fp), "attempt", attempt, "class", pushErrClass(err), "err", err)
+			wait := prPushBackoff[min(attempt-1, len(prPushBackoff)-1)]
+			select {
+			case <-life.Done():
+			case <-time.After(wait):
+			}
+		}
+		if err != nil {
+			last = err
+			if errors.Is(err, remotecache.ErrSecretInImage) {
+				alarm = true
+			}
+			d.log().Warn("build.pr_image.push_failed", "machine", ref.MachineID, "service", im.service, "fingerprint", short(im.fp), "alarm", errors.Is(err, remotecache.ErrSecretInImage), "class", pushErrClass(err), "err", err)
 			continue
 		}
 		ms := time.Since(began).Milliseconds()
@@ -190,9 +218,96 @@ func (d *Driver) pushPRImages(ctx context.Context, ref driver.MachineRef, pr *pr
 		out.Images = append(out.Images, driver.PushedImage{Fingerprint: im.fp, Digest: digest, Bytes: st.Bytes, PushMs: ms})
 	}
 	if len(out.Images) == 0 {
-		out.Reason = reason
+		out.Reason = pushReason(last, alarm, pr)
 		return out
 	}
 	out.OK = true
 	return out
+}
+
+// pushPRAttempt is one try: a deadline of its own under the driver's life, and a registry resolved
+// from the grant as it is now.
+func (d *Driver) pushPRAttempt(life context.Context, pr *prUse, key remotecache.ImageKey, tag, work string) (string, remotecache.Stats, error) {
+	if !pr.creds.Live(d.clock.Now()) {
+		return "", remotecache.Stats{}, errTokenExpired
+	}
+	reg, err := registryOf(pr.creds)
+	if err != nil {
+		return "", remotecache.Stats{}, err
+	}
+	ctx, cancel := context.WithTimeout(life, remotePushTimeout)
+	defer cancel()
+	return d.savePush(ctx, reg, key, tag, pr.secrets, work)
+}
+
+var errTokenExpired = errors.New("the store token expired")
+
+// retryablePush is a failure another try can fix: not a secret in a layer, a layer the cell cannot
+// read, an expired token (a renewal is not waited for here) or a driver that is closing.
+func retryablePush(err error) bool {
+	return !errors.Is(err, remotecache.ErrSecretInImage) && !errors.Is(err, remotecache.ErrUnscannedLayer) &&
+		!errors.Is(err, errTokenExpired) && !errors.Is(err, context.Canceled)
+}
+
+var (
+	statusRE = regexp.MustCompile(`registry answered (\d{3})`)
+	urlRE    = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S+`)
+	pathRE   = regexp.MustCompile(`(?:/[\w.@=+-]+){2,}`)
+)
+
+// pushErrClass names what kind of failure err is.
+func pushErrClass(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ne net.Error
+	msg := err.Error()
+	switch {
+	case errors.Is(err, remotecache.ErrSecretInImage):
+		return "secret_in_image"
+	case errors.Is(err, remotecache.ErrUnscannedLayer):
+		return "unscanned_layer"
+	case errors.Is(err, errTokenExpired):
+		return "token_expired"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, remotecache.ErrDigestMismatch):
+		return "digest_mismatch"
+	case statusRE.MatchString(msg):
+		return "registry_" + statusRE.FindStringSubmatch(msg)[1]
+	case errors.As(err, &ne):
+		return "network"
+	case strings.Contains(msg, "digest") || strings.Contains(msg, "than its size"):
+		return "blob_verify"
+	case strings.Contains(msg, "docker") || strings.Contains(msg, "No such image"):
+		return "save"
+	default:
+		return "other"
+	}
+}
+
+// pushReason is the image.pushed reason: "secret_in_image" as before for a secret, else
+// "push_failed: <class>: <message>", the message without URLs, paths or any secret, bounded.
+func pushReason(err error, alarm bool, pr *prUse) string {
+	if alarm {
+		return "secret_in_image"
+	}
+	if err == nil {
+		return "push_failed"
+	}
+	msg := urlRE.ReplaceAllString(err.Error(), "<url>")
+	msg = pathRE.ReplaceAllString(msg, "<path>")
+	for _, s := range append([]string{pr.creds.Token()}, pr.secrets...) {
+		if s != "" {
+			msg = strings.ReplaceAll(msg, s, "<redacted>")
+		}
+	}
+	msg = strings.Join(strings.Fields(msg), " ")
+	r := "push_failed: " + pushErrClass(err) + ": " + msg
+	if len(r) > prReasonMax {
+		r = strings.ToValidUTF8(r[:prReasonMax], "")
+	}
+	return r
 }

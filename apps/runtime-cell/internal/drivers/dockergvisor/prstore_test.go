@@ -211,8 +211,93 @@ func TestAPushToAStoreThatIsDownReportsFailed(t *testing.T) {
 	f.reg.down = true
 	pr, docker := cell(t, "cell-pr", nil, nil)
 	got := builderPush(t, pr, f.creds(true, time.Now().Add(time.Hour)), project(t))
-	if got.OK || got.Reason != "push_failed" || len(docker.builds) != 1 {
+	if got.OK || !strings.HasPrefix(got.Reason, "push_failed: registry_503") || len(docker.builds) != 1 {
 		t.Fatalf("push %+v, builds %d", got, len(docker.builds))
+	}
+}
+
+// flakyStore fails the first n blob uploads (a PUT) with a 500 and counts every request.
+type flakyStore struct {
+	inner http.Handler
+	mu    sync.Mutex
+	n     int
+	reqs  int
+}
+
+func (s *flakyStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.reqs++
+	fail := r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/blobs/uploads/") && s.n > 0
+	if fail {
+		s.n--
+	}
+	s.mu.Unlock()
+	if fail {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	s.inner.ServeHTTP(w, r)
+}
+
+func fastRetries(t *testing.T) {
+	t.Helper()
+	old := prPushBackoff
+	prPushBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { prPushBackoff = old })
+}
+
+// A push that fails once on a blob upload is tried again and the image reaches the store.
+func TestAPushThatFailsOnceIsRetriedAndSucceeds(t *testing.T) {
+	fastRetries(t)
+	f := newPRFixture(t)
+	f.url = serve(t, &flakyStore{inner: f.srv, n: 1}).URL
+	pr, _ := cell(t, "cell-pr", nil, nil)
+	got := builderPush(t, pr, f.creds(true, time.Now().Add(time.Hour)), project(t))
+	if !got.OK || len(got.Images) != 1 {
+		t.Fatalf("push %+v", got)
+	}
+}
+
+// A push that keeps failing is tried three times, then reports the error class and a short message,
+// without the store's address, a path or the token.
+func TestAPushThatKeepsFailingIsTriedThreeTimesAndSaysWhy(t *testing.T) {
+	fastRetries(t)
+	f := newPRFixture(t)
+	fl := &flakyStore{inner: f.srv, n: 1000}
+	f.url = serve(t, fl).URL
+	pr, _ := cell(t, "cell-pr", nil, nil)
+	got := builderPush(t, pr, f.creds(true, time.Now().Add(time.Hour)), project(t))
+	if got.OK || !strings.HasPrefix(got.Reason, "push_failed: registry_500: ") {
+		t.Fatalf("push %+v", got)
+	}
+	host := strings.TrimPrefix(f.url, "http://")
+	for _, bad := range []string{host, "http://", prToken, "/v2/", f.repo} {
+		if strings.Contains(got.Reason, bad) {
+			t.Fatalf("the reason leaks %q: %s", bad, got.Reason)
+		}
+	}
+	if len(got.Reason) > prReasonMax {
+		t.Fatalf("reason is %d bytes", len(got.Reason))
+	}
+	fl.mu.Lock()
+	left := fl.n
+	fl.mu.Unlock()
+	if left != 1000-prPushAttempts {
+		t.Fatalf("%d uploads failed, want %d attempts", 1000-left, prPushAttempts)
+	}
+}
+
+// A secret in a layer is not retried: the same layer would carry it again.
+func TestASecretInALayerIsNotRetried(t *testing.T) {
+	fastRetries(t)
+	f := newPRFixture(t)
+	fl := &flakyStore{inner: f.srv}
+	f.url = serve(t, fl).URL
+	pr, docker := cell(t, "cell-pr", nil, nil)
+	docker.layerPrefix = "NPM_TOKEN=placeholder-1\n"
+	got := builderPush(t, pr, f.creds(true, time.Now().Add(time.Hour)), project(t))
+	if got.OK || got.Reason != "secret_in_image" {
+		t.Fatalf("push %+v", got)
 	}
 }
 
