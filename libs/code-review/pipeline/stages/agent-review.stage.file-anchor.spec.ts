@@ -691,17 +691,16 @@ describe('a finding on a file with no hunks (a pure rename)', () => {
             { changedFiles },
         );
 
+        const text =
+            'the client instrumentation leaks the session id into every event';
         expect(
-            (result.validSuggestionsByPR ?? []).map(
-                (s: any) => s.suggestionContent,
-            ),
-        ).toEqual(
-            expect.arrayContaining([
-                expect.stringContaining(`\`${MODE_ONLY}:1\``),
-                expect.stringContaining(`\`${MODE_ONLY}:3\``),
-            ]),
-        );
-        expect(result.validSuggestionsByPR).toHaveLength(2);
+            (result.validSuggestionsByPR ?? [])
+                .map((s: any) => s.suggestionContent)
+                .sort(),
+        ).toEqual([
+            `\`${MODE_ONLY}:1\` — ${text}\n\nKody rule violation: [no console\\.log](/settings/code-review/global/kody-rules/${DIFF_ONLY_RULE}?teamId=team-1)`,
+            `\`${MODE_ONLY}:3\` — ${text}`,
+        ]);
         expect(inlineSuggestionsOf(result)).toEqual([]);
         expect(result.validSuggestions ?? []).toEqual([]);
     });
@@ -713,13 +712,12 @@ describe('a finding on a file with no hunks (a pure rename)', () => {
             changedFiles: [{ filename: RENAMED, status: 'renamed' }],
         });
 
+        const cited = `\`${RENAMED}\` — the client instrumentation leaks the session id into every event`;
         expect(result.validSuggestionsByPR).toHaveLength(1);
-        for (const text of [
-            result.validSuggestionsByPR[0].suggestionContent,
-            result.validSuggestionsByPR[0].fullExplanation,
-        ]) {
-            expect(text.startsWith(`\`${RENAMED}\` — `)).toBe(true);
-        }
+        expect(result.validSuggestionsByPR[0]).toMatchObject({
+            suggestionContent: cited,
+            fullExplanation: cited,
+        });
     });
 
     // A diff GitHub withheld for size has no patch either, but it counts

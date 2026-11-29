@@ -1459,7 +1459,7 @@ describe('CommentManagerService — pure helpers', () => {
     // created (not updated) and the template was posted although the PR
     // never got a single comment.
     describe('a custom end-review template when no comment could be posted', () => {
-        const post = async (prLevelStatus: string) => {
+        const post = async (prLevelStatus: string, template?: string) => {
             const createIssueComment = jest.fn().mockResolvedValue({ id: 1 });
             const updateIssueComment = jest.fn().mockResolvedValue(undefined);
             const service = new CommentManagerService(
@@ -1487,7 +1487,7 @@ describe('CommentManagerService — pure helpers', () => {
                 LanguageValue.ENGLISH,
                 [],
                 config as any,
-                'Custom end review',
+                template,
                 undefined,
                 prLevel,
                 false,
@@ -1502,7 +1502,7 @@ describe('CommentManagerService — pure helpers', () => {
                 [],
                 config as any,
                 undefined,
-                'Custom end review',
+                template,
                 false,
                 undefined,
                 false,
@@ -1520,17 +1520,30 @@ describe('CommentManagerService — pure helpers', () => {
             ];
         };
 
-        it('says the comments could not be posted instead', async () => {
-            for (const body of await post('failed')) {
-                expect(body).not.toContain('Custom end review');
-                expect(body).toMatch(/could not be posted/);
-            }
+        // The summary without a template already says the comments could
+        // not be posted; the template must not replace it.
+        it('posts the default summary instead', async () => {
+            // Each summary carries a random marker; the rest must match.
+            const unmarked = (bodies: string[]) =>
+                bodies.map((b) =>
+                    b.replace(/<!-- kody-codereview-completed-[^>]*-->/, ''),
+                );
+            const withTemplate = unmarked(
+                await post('failed', 'Custom end review'),
+            );
+
+            expect(withTemplate).toEqual(unmarked(await post('failed')));
+            expect(withTemplate.map((b) => b.split('\n')[0])).toEqual([
+                '## Code Review Completed, but its comments could not be posted ⚠️',
+                '## Code Review Completed, but its comments could not be posted ⚠️',
+            ]);
         });
 
         it('keeps the template when a comment was posted', async () => {
-            for (const body of await post('sent')) {
-                expect(body).toContain('Custom end review');
-            }
+            expect(await post('sent', 'Custom end review')).toEqual([
+                'Custom end review',
+                'Custom end review',
+            ]);
         });
     });
 
