@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { GitTokenDocs } from "@components/system/git-token-docs";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
@@ -48,8 +48,12 @@ export const BitbucketModal = (props: Props) => {
     // Kept apart from `error`: that one shows under the API token field,
     // which Data Center mode hides, and it blocks the submit until an edit.
     const [dataCenterError, setDataCenterError] = useState("");
+    // Fields stay editable while a save is pending; a refusal that lands
+    // after an edit or a mode switch answers a submission no longer shown.
+    const editsRef = useRef(0);
 
     useEffect(() => {
+        editsRef.current += 1;
         setError({ message: "" });
         setDataCenterError("");
     }, [token, username, email, selfHostedUrl, dataCenterPassword, selfhosted]);
@@ -65,6 +69,7 @@ export const BitbucketModal = (props: Props) => {
         async () => {
             magicModal.lock();
             setDataCenterError("");
+            const submittedAt = editsRef.current;
 
             try {
                 await props.onSaveAction(
@@ -77,6 +82,7 @@ export const BitbucketModal = (props: Props) => {
                 magicModal.hide();
             } catch (error) {
                 magicModal.unlock();
+                if (editsRef.current !== submittedAt) return;
 
                 if (selfhosted) {
                     setDataCenterError(bitbucketDataCenterErrorMessage(error));

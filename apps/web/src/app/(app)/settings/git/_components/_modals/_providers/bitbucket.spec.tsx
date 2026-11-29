@@ -157,3 +157,64 @@ it("clears the Data Center error once a field is edited", async () => {
     );
     expect(screen.queryByRole("alert")).toBeNull();
 });
+
+it.each([
+    {
+        change: "a field is edited",
+        act: () =>
+            fireEvent.change(
+                screen.getByPlaceholderText(
+                    "https://bitbucket.your-company.com",
+                ),
+                { target: { value: "https://git2.example.test" } },
+            ),
+    },
+    {
+        change: "the mode is switched and back",
+        act: () => {
+            const dataCenter = screen.getByRole("button", {
+                name: /Bitbucket Data Center/,
+            });
+            fireEvent.click(dataCenter);
+            fireEvent.click(dataCenter);
+        },
+    },
+])(
+    "drops a refusal that arrives after $change while it was pending",
+    async ({ act }) => {
+        let reject: (error: unknown) => void = () => {};
+        const onSaveAction = jest.fn(
+            () =>
+                new Promise<void>((_, rejectSave) => {
+                    reject = rejectSave;
+                }),
+        );
+        render(<BitbucketModal onSaveAction={onSaveAction} />);
+
+        fireEvent.click(
+            screen.getByRole("button", { name: /Bitbucket Data Center/ }),
+        );
+        for (const [placeholder, value] of [
+            ["Enter your Data Center username", "reviewer"],
+            ["https://bitbucket.your-company.com", "https://git.example.test"],
+            ["Enter your Data Center password", "password"],
+        ]) {
+            fireEvent.change(screen.getByPlaceholderText(placeholder), {
+                target: { value },
+            });
+        }
+        fireEvent.click(
+            screen.getByRole("button", { name: "Validate and save" }),
+        );
+        await waitFor(() => expect(onSaveAction).toHaveBeenCalledTimes(1));
+
+        act();
+        reject(refusal(400, "Error authenticating."));
+
+        const save = screen.getByRole<HTMLButtonElement>("button", {
+            name: "Validate and save",
+        });
+        await waitFor(() => expect(save.disabled).toBe(false));
+        expect(screen.queryByRole("alert")).toBeNull();
+    },
+);
