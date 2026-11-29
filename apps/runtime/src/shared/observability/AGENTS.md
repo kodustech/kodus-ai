@@ -7,6 +7,7 @@ Logs, spans and metrics plumbing for the three control-plane processes (runtime-
 - `diagnostic-fields.ts` `diagnosticFields`: a log line's fields made bounded JSON (string, node and byte budgets), older names written under their taxonomy key, sensitive keys and raw errors dropped, strings scrubbed.
 - `tracing.ts` `inSpan` (a span around a call; a failure is recorded as a safe category, never its message) and `contextFromHeaders` (the W3C parent of a hub request).
 - `otel.ts` `setupRuntimeOtel`: W3C propagation, OTLP or console traces behind `RedactingSpanExporter`, Prometheus metrics on the configured port.
+- `degrade.ts` `degrade`, `settled`, `settledCleanup`, `observed`, `configureDegrade`: a failure the control plane survives on purpose is counted (`runtime.degraded{feature}`) and logged, never swallowed ([degrade](../../../../../docs/runtime/degrade.md)). Observability only: it changes no verdict.
 - `resource.ts` `runtimeResource`, `parseResourceAttributes`: the process's `service.*` resource, with `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_SERVICE_NAME` as the specification orders them.
 
 ## Does not own
@@ -19,6 +20,7 @@ Logs, spans and metrics plumbing for the three control-plane processes (runtime-
 - What may be logged and used as a label: [logs and metrics](../../../AGENTS.md#logs-and-metrics). The logger never throws: a getter, a cycle, a bigint, a revoked proxy or a broken sink is dropped, not raised.
 - `@opentelemetry/resources` is deliberately not a dependency; the `Resource` type is taken from the SDK's config type (`resource.ts`).
 - A flush that fails on shutdown never holds the exit.
+- Runtime code has no empty `catch` and no no-op `.catch(...)`: use `degrade`/`settled`/`settledCleanup` (cleanup paths) or rethrow. `kodusRuntime/no-silent-catch` and its baseline ratchet enforce it; a new feature name goes in `DEGRADE_FEATURES` first.
 
 ## Where new code goes
 - A new metric or log field name: the taxonomy in `libs/runtime/telemetry` first; an alert or panel that reads it, in `apps/runtime/observability/` with its runbook entry.
@@ -31,10 +33,12 @@ Logs, spans and metrics plumbing for the three control-plane processes (runtime-
 
 ## Module map
 
-Files (5, tests apart): `diagnostic-fields.ts`, `logger.ts`, `otel.ts`, `resource.ts`, `tracing.ts`
+Files (6, tests apart): `degrade.ts`, `diagnostic-fields.ts`, `logger.ts`, `otel.ts`, `resource.ts`, `tracing.ts`
 
 Imports these Runtime modules:
 
+- [`apps/runtime/src/shared`](../AGENTS.md)
+- [`libs/runtime/contracts`](../../../../../libs/runtime/contracts/AGENTS.md)
 - [`libs/runtime/telemetry`](../../../../../libs/runtime/telemetry/AGENTS.md)
 
 Imported by:
@@ -45,5 +49,8 @@ Imported by:
 - [`apps/runtime/src/hub/claims`](../../hub/claims/AGENTS.md)
 - [`apps/runtime/src/hub/http`](../../hub/http/AGENTS.md)
 - [`apps/runtime/src/worker`](../../worker/AGENTS.md)
+- [`apps/runtime/src/worker/env`](../../worker/env/AGENTS.md)
+- [`apps/runtime/src/worker/run`](../../worker/run/AGENTS.md)
+- [`apps/runtime/src/worker/suite`](../../worker/suite/AGENTS.md)
 
 <!-- module-map:end -->

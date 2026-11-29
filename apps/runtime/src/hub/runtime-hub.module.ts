@@ -10,6 +10,7 @@ import { PgHostPoolReader } from '../shared/persistence/host-pools';
 import { PgAdmissionStore } from '../shared/admission/pg-admission-store';
 import { PgPhysicalAdmissionDirectory } from '../shared/admission/physical-admission-directory';
 import { FleetAuthGuard, WorkerAuthGuard } from '../shared/identity/internal-auth.guard';
+import { configureDegrade } from '../shared/observability/degrade';
 import { RuntimeLogger } from '../shared/observability/logger';
 import { PgRunStreamStore } from '@libs/runtime/run/adapters/pg-run-stream.store';
 import { ensureDatabase, ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
@@ -69,7 +70,10 @@ export const HUB_LOGGER = Symbol('HUB_LOGGER');
             inject: [RUNTIME_CONFIG, RUNTIME_PG_POOL, HUB_LOGGER, PRODUCT_SECRETS_POOL],
             useFactory: async (c: RuntimeConfig, pool: Pool, logger: RuntimeLogger, secretsPool: Pool | null) => {
                 const streams = c.streamStore === 'postgres' ? new PgRunStreamStore(pool) : new FileRunStreamStore(c.streamDir);
-                const hub = new CellHub(new PgHubStore(pool), streams, new RuntimeMetrics(), {
+                const metrics = new RuntimeMetrics();
+                // Survived failures are counted and logged (degrade.ts); production refuses to start without this.
+                configureDegrade({ log: logger.child('Degrade'), metrics });
+                const hub = new CellHub(new PgHubStore(pool), streams, metrics, {
                     replicaId: c.replicaId,
                     replicaUrl: c.replicaUrl,
                     ca: hubCa(c),

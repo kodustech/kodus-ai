@@ -59,6 +59,7 @@ Imported by:
 - [`apps/runtime/src/shared`](../../../apps/runtime/src/shared/AGENTS.md)
 - [`apps/runtime/src/shared/admission`](../../../apps/runtime/src/shared/admission/AGENTS.md)
 - [`apps/runtime/src/shared/evidence`](../../../apps/runtime/src/shared/evidence/AGENTS.md)
+- [`apps/runtime/src/shared/observability`](../../../apps/runtime/src/shared/observability/AGENTS.md)
 - [`apps/runtime/src/shared/persistence`](../../../apps/runtime/src/shared/persistence/AGENTS.md)
 - [`apps/runtime/src/worker/agent`](../../../apps/runtime/src/worker/agent/AGENTS.md)
 - [`apps/runtime/src/worker/commands`](../../../apps/runtime/src/worker/commands/AGENTS.md)

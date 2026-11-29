@@ -279,3 +279,32 @@ export type EnvironmentRepositoryRole = (typeof ENVIRONMENT_REPOSITORY_ROLES)[nu
  */
 export const WORKSPACE_REF_SOURCES = ['pull_request', 'default_branch', 'paired'] as const;
 export type WorkspaceRefSource = (typeof WORKSPACE_REF_SOURCES)[number];
+
+/**
+ * The best-effort work the control plane survives losing, one value per site
+ * that used to swallow its failure (apps/runtime/src/shared/observability/degrade.ts).
+ * The `feature` label of runtime.degraded is closed to these.
+ */
+export const DEGRADE_FEATURES = [
+    'claim_release',
+    'claim_demand_end',
+    'acquire_progress',
+    'claim_hard_expiry_read',
+    'phase_estimates',
+    'cell_preference',
+    'image_store_grant',
+    'image_store_renew',
+    'image_store_revoke',
+    'early_plan_result',
+    'exercised_lines',
+    'template_build_request',
+    'suite_baseline',
+    'suite_main_history',
+    'suite_artifacts',
+    'suite_queue',
+    'suite_shard_mark',
+    'suite_cleanup',
+    'suite_run_finish',
+    'suite_pr_image',
+] as const;
+export type DegradeFeature = (typeof DEGRADE_FEATURES)[number];

@@ -2,7 +2,7 @@ import type { Attributes, AttributeValue } from '@opentelemetry/api';
 
 import { redactPatterns } from '@libs/runtime/redaction/redaction';
 
-import { ATTR, canonicalKey, dimension, idValue, TAXONOMY, type AttrKey } from './catalog';
+import { ATTR, CLOSED_LOCAL_LABELS, canonicalKey, dimension, idValue, TAXONOMY, type AttrKey } from './catalog';
 
 // The redaction rule of Runtime telemetry (docs/runtime/observability.md,
 // "Never in telemetry"): no secret value, placeholder, canary, token, repo
@@ -109,7 +109,9 @@ export function metricAttributes(metric: string, attrs: Record<string, unknown>)
     for (const label of spec.labels) {
         const value = attrs[label];
         if (label in TAXONOMY.metricLocalLabels) {
-            out[label] = typeof value === 'string' && LOCAL_LABEL.test(value) && !scrubText(value).redacted ? value : 'other';
+            const closed = CLOSED_LOCAL_LABELS[label];
+            const ok = typeof value === 'string' && LOCAL_LABEL.test(value) && !scrubText(value).redacted && (!closed || closed.includes(value));
+            out[label] = ok ? value : 'other';
             continue;
         }
         const a = attributeSpec(label);

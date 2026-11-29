@@ -5,6 +5,7 @@ import { devSealKey } from '../../testing/dev-seal-key';
 import { hubEnvironments, poolCellOf } from '../dbos/run-deps.factory';
 import { SealedSecretOpener } from '../secrets/sealed-tokens';
 import { HubClaimReleaser, HubClient, HubEnvironmentClient, HubPoolTargetSender, HubRequestTimeoutError, HubRunEventSink, isNetworkError, mtlsPost } from './hub-environment-runtime';
+import { configureDegrade } from '../../shared/observability/degrade';
 import { createServer } from 'node:http';
 import { BROWSER_ROUND_GRACE_MS, verifyEvidenceSignature } from '@libs/runtime/contracts/evidence';
 import type { EvidenceUploads } from '../run/run-evidence';
@@ -676,5 +677,17 @@ describe("the PR claim's exercised lines through the hub", () => {
         expect(calls[0]).toMatchObject({ url: 'https://hub-1/internal/claims/claim-1/exercised', body: { organizationId: 'org-a', runId: 'run-1', stepId: 's1', exercised: request } });
         expect(await runtime(client(async () => ({ status: 200, text: '{"exercised":null}' }))).exercisedLines('claim-1', 's2', request)).toBeUndefined();
         expect(await runtime(client(async () => ({ status: 409, text: JSON.stringify({ code: 'refused', message: 'no' }) }))).exercisedLines('claim-1', 's3', request)).toBeUndefined();
+    });
+});
+
+describe('HubEnvironmentClient best-effort reads count their failure', () => {
+    afterEach(() => configureDegrade(undefined));
+
+    it('a progress read the hub cannot answer is no progress, and is counted as acquire_progress', async () => {
+        const counted: string[] = [];
+        configureDegrade({ log: { write: () => undefined }, metrics: { recordDegraded: (f) => void counted.push(f), recordDegradeSinkFailed: () => undefined } });
+        const rt = runtime(client(reset));
+        await expect(rt.progress({ organizationId: 'org-a', idempotencyKey: 'run-1:base:1' })).resolves.toBeNull();
+        expect(counted).toEqual(['acquire_progress']);
     });
 });

@@ -60,6 +60,7 @@ Imports these Runtime modules:
 
 - [`apps/runtime/src/shared`](../../shared/AGENTS.md)
 - [`apps/runtime/src/shared/evidence`](../../shared/evidence/AGENTS.md)
+- [`apps/runtime/src/shared/observability`](../../shared/observability/AGENTS.md)
 - [`apps/runtime/src/shared/persistence`](../../shared/persistence/AGENTS.md)
 - [`apps/runtime/src/worker`](../AGENTS.md)
 - [`apps/runtime/src/worker/canary`](../canary/AGENTS.md)

@@ -3,6 +3,8 @@ const tseslint = require('typescript-eslint');
 const prettierConfig = require('eslint-config-prettier');
 const importPlugin = require('eslint-plugin-import');
 const unusedImports = require('eslint-plugin-unused-imports');
+const noSilentCatch = require('./scripts/runtime/eslint-no-silent-catch.js');
+const silentCatchBaseline = require('./scripts/runtime/silent-catch-baseline.json');
 
 module.exports = tseslint.config(
     eslint.configs.recommended,
@@ -61,6 +63,14 @@ module.exports = tseslint.config(
             '@typescript-eslint/no-floating-promises': 'error',
             '@typescript-eslint/no-misused-promises': 'error',
         },
+    },
+    {
+        // No new empty catch or no-op .catch in runtime code. The baseline is a rule
+        // option, so editing it invalidates `eslint --cache`.
+        files: ['apps/runtime/**/*.ts', 'libs/runtime/**/*.ts', 'libs/runtime-publish/**/*.ts'],
+        ignores: ['**/*.spec.ts', '**/testing.ts', '**/e2e/**', '**/testing/**'],
+        plugins: { kodusRuntime: { rules: { 'no-silent-catch': noSilentCatch } } },
+        rules: { 'kodusRuntime/no-silent-catch': ['error', { baseline: silentCatchBaseline }] },
     },
     {
         ignores: [
