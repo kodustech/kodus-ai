@@ -58,4 +58,17 @@ describe('StepPastPlans', () => {
         ];
         expect(await new StepPastPlans({ list }, async (id) => steps[id]).find(q)).toEqual({ runId: 'covered', plan: accepted({ cannotProve: ['x: y'] }) });
     });
+
+    it('takes a plan that declared the uncovered entry point in cannotProve, but not one that declared only another', async () => {
+        const steps: Record<string, Array<{ name: string; output: unknown }>> = {
+            declared: [{ name: 'agent:plan', output: accepted({ cannotProve: ['POST /a: no route reaches it from the shop app'] }) }],
+            other: [{ name: 'agent:plan', output: accepted({ cannotProve: ['POST /b: needs a queue'] }) }],
+        };
+        const list = async () => [
+            run('other', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'POST /a', reason: 'no_probe' }], requestedAt: '2026-11-13T03:00:00Z' }),
+            run('declared', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'POST /a', reason: 'no_probe' }], requestedAt: '2026-11-13T02:00:00Z' }),
+        ];
+        expect(await new StepPastPlans({ list }, async (id) => steps[id]).find(q)).toEqual({ runId: 'declared', plan: steps.declared[0].output });
+        expect(await new StepPastPlans({ list: async () => [run('other', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'POST /a', reason: 'no_probe' }] })] }, async (id) => steps[id]).find(q)).toBeUndefined();
+    });
 });

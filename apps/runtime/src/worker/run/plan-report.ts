@@ -56,21 +56,21 @@ export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanR
     return fitBudget(report);
 }
 
-/** Shrinks the block until it fits: no given texts, then fewer probes (counted). */
+/** Shrinks the block until it fits: the cannotProve and rejected lines first (shorter, then fewer), then the given texts, then probes last (counted). */
 function fitBudget(r: RunPlanReport): RunPlanReport {
     const fits = () => bytes(r) <= PLAN_REPORT_MAX_BYTES;
     if (fits()) return r;
-    r.probes = r.probes.map(({ given: _g, ...p }) => p);
+    while (!fits() && (r.cannotProve.length || r.rejected.length)) {
+        if (r.cannotProve.length >= r.rejected.length) r.cannotProve = r.cannotProve.slice(0, -1);
+        else r.rejected = r.rejected.slice(0, -1);
+    }
     if (fits()) return r;
+    r.probes = r.probes.map(({ given: _g, ...p }) => p);
     let omitted = r.probesOmitted ?? 0;
     while (!fits() && r.probes.length) {
         r.probes = r.probes.slice(0, -1);
         omitted += 1;
         r.probesOmitted = omitted;
-    }
-    while (!fits() && (r.cannotProve.length || r.rejected.length)) {
-        if (r.cannotProve.length >= r.rejected.length) r.cannotProve = r.cannotProve.slice(0, -1);
-        else r.rejected = r.rejected.slice(0, -1);
     }
     return r;
 }

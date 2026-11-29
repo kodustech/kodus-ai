@@ -64,6 +64,11 @@ function planOf(steps: Array<{ name: string; output: unknown }>): unknown {
     return late && !late.claimFailure ? late : undefined;
 }
 
+/** A plan that left a changed entry point without a probe is only fit to reuse when it said so: the entry point is in its cannotProve ("<entry point>: <why>"). */
+function declaresGaps(run: RuntimeRunProjection, plan: AgentPlan): boolean {
+    return (run.uncovered ?? []).filter((u) => u.reason === 'no_probe').every((u) => (plan.cannotProve ?? []).some((c) => c.startsWith(`${u.entryPoint}:`)));
+}
+
 export class StepPastPlans implements PastPlans {
     constructor(
         private readonly projection: Pick<RunProjectionStore, 'list'>,
@@ -74,13 +79,13 @@ export class StepPastPlans implements PastPlans {
         const runs: RuntimeRunProjection[] = await this.projection.list({ organizationId: q.organizationId, repositoryId: q.repositoryId, prNumber: q.prNumber, limit: 50 });
         const same = runs
             .filter((r) => r.runId !== q.runId && r.headSha === q.headSha && r.baseSha === q.baseSha && r.environmentId === q.environmentId && DECIDED.has(r.verdictState ?? ''))
-            .filter((r) => !r.unusedPlan && !(r.uncovered ?? []).some((u) => u.reason === 'no_probe'))
+            .filter((r) => !r.unusedPlan)
             .sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt))
             .slice(0, PLAN_REUSE_RUNS);
         for (const r of same) {
             const steps = await this.listSteps(r.runId);
             const plan = steps && planOf(steps);
-            if (reusable(plan, q.key)) return { runId: r.runId, plan };
+            if (reusable(plan, q.key) && declaresGaps(r, plan)) return { runId: r.runId, plan };
         }
         return undefined;
     }

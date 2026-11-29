@@ -79,4 +79,14 @@ describe('planReportOf', () => {
         expect(Buffer.byteLength(JSON.stringify(r))).toBeLessThanOrEqual(PLAN_REPORT_MAX_BYTES);
         expect(r.probes.length + (r.probesOmitted ?? 0)).toBe(30);
     });
+
+    it('near the cap it cuts the cannotProve lines before it drops any probe', () => {
+        const probes = Array.from({ length: 30 }, (_, i) => httpProbe(`p${i}-${'i'.repeat(70)}`) as any);
+        const cannotProve = Array.from({ length: 20 }, (_, i) => `GET /shop/orders/${i}: ${'x'.repeat(190)}`);
+        const r = planReportOf(plan({ probes, cannotProve }));
+        expect(Buffer.byteLength(JSON.stringify(r), 'utf8')).toBeLessThanOrEqual(PLAN_REPORT_MAX_BYTES);
+        expect(r.probes).toHaveLength(30);
+        expect(r.probesOmitted).toBeUndefined();
+        expect(r.cannotProve.length).toBeLessThan(10);
+    });
 });
