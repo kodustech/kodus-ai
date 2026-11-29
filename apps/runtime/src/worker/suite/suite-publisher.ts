@@ -50,12 +50,12 @@ export class SuitePublisher {
         });
     }
 
-    async finished(cmd: RuntimeSuiteRequested, result: SuiteServiceResult, suite: { cwd?: string }): Promise<void> {
+    async finished(cmd: RuntimeSuiteRequested, result: SuiteServiceResult, suite: { cwd?: string; gate?: 'default' | 'strict' }): Promise<void> {
         if (cmd.mode === 'baseline' || cmd.mode === 'shadow' || result.status === 'off') return;
         const built = await this.reportOf(cmd, result, suite);
         if (!built) return;
         const report = { ...built, ...sourceOf(cmd) };
-        await this.requester.request({ ...this.envelope(cmd, 'final'), check: { status: 'completed', conclusion: suiteConclusionOf(report.state) }, report });
+        await this.requester.request({ ...this.envelope(cmd, 'final'), check: { status: 'completed', conclusion: suiteConclusionOf(report.state, report.neutralReason) }, report });
     }
 
     /** The check of a suite that was cancelled before it had a stored run to report from (a cancel between the opening of the check and the engine): closed cancelled, with no results. */
@@ -84,7 +84,7 @@ export class SuitePublisher {
         return { suiteRunId: cmd.suiteRunId, targetId: cmd.targetId ?? cmd.suiteRunId, attempt: 1, key: suitePublishKey(cmd.suiteRunId, phase), correlationId: `suite-${cmd.suiteRunId}` };
     }
 
-    private async reportOf(cmd: RuntimeSuiteRequested, result: Exclude<SuiteServiceResult, { status: 'off' }>, suite: { cwd?: string }): Promise<SuiteReport | undefined> {
+    private async reportOf(cmd: RuntimeSuiteRequested, result: Exclude<SuiteServiceResult, { status: 'off' }>, suite: { cwd?: string; gate?: 'default' | 'strict' }): Promise<SuiteReport | undefined> {
         const run = await this.runs.get(cmd.organizationId, cmd.suiteRunId);
         if (!run || run.mode === 'baseline' || run.mode === 'shadow') return undefined;
         const results = await this.runs.results(cmd.organizationId, cmd.suiteRunId);
@@ -100,6 +100,7 @@ export class SuitePublisher {
                 ...(run.finishedAt ? { finishedAt: run.finishedAt.toISOString() } : {}),
             },
             ...(suite.cwd ? { cwd: suite.cwd } : {}),
+            ...(suite.gate ? { gate: suite.gate } : {}),
             results,
             ...(run.classification ? { classification: run.classification } : {}),
             // A run that never said how it chose ran the whole suite; no reason is invented for it.

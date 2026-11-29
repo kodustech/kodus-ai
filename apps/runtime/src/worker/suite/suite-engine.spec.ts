@@ -130,7 +130,8 @@ describe('the first pass of a suite run', () => {
         expect(statusOf(out)).toEqual({ 'a.cy.ts': 'passed', 'b.cy.ts': 'infra', 'c.cy.ts': 'infra' });
         // Two starts in the shard's claim, then one on a fresh host that crashes the same way.
         expect(w.cell.starts.map((x) => x.claimId)).toEqual(['claim:suite:sr-1:0', 'claim:suite:sr-1:0', 'claim:suite:sr-1:62:0']);
-        expect(out.state).toBe('neutral');
+        // An infra red the fresh host did not recover fails the run: neutral would read as passing on GitHub.
+        expect(out.state).toBe('failed');
     });
 
     it('a runner that left no result at all is infra for the whole shard', async () => {

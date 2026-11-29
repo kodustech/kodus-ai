@@ -69,10 +69,38 @@ describe('publishing the suite check', () => {
         expect(w.sent[0].check).toEqual({ status: 'completed', conclusion: 'success' });
     });
 
-    it('a run that could not start closes neutral and says why', async () => {
+    it('a run that could not start closes as a failure, never a neutral that GitHub counts as passing, and says why', async () => {
         const w = await world({ state: 'neutral' });
         await w.publisher.finished(cmd(), { status: 'unavailable', suiteRunId: ID, state: 'neutral', reason: 'template_missing' }, {});
-        expect(w.sent[0]).toMatchObject({ check: { status: 'completed', conclusion: 'neutral' }, report: { state: 'neutral', unavailable: 'template_missing' } });
+        expect(w.sent[0]).toMatchObject({ check: { status: 'completed', conclusion: 'failure' }, report: { state: 'neutral', unavailable: 'template_missing' } });
+    });
+
+    const unprovenRun = { tests: [{ spec: 'a.cy.ts', title: 'works', class: 'failed_unconfirmed', blocks: false, finding: false, baseDrift: 0 }], massFailure: false, requestTemplateBuild: false };
+    const infraRun = { tests: [{ spec: 'a.cy.ts', title: 'works', class: 'unclassified', reason: 'infra', blocks: false, finding: false, baseDrift: 0 }], massFailure: false, requestTemplateBuild: false };
+
+    it('a lenient-gate neutral closes neutral with its reason; an errored run closes as a failure', async () => {
+        const lenient = await world({ results: [failing], classification: unprovenRun, state: 'neutral' });
+        await lenient.publisher.finished(cmd(), { status: 'ran', suiteRunId: ID, state: 'neutral', replayed: false }, {});
+        expect(lenient.sent[0]).toMatchObject({ check: { status: 'completed', conclusion: 'neutral' }, report: { neutralReason: 'lenient_gate' } });
+        const errored = await world({ state: 'errored' });
+        await errored.publisher.finished(cmd(), { status: 'ran', suiteRunId: ID, state: 'errored', replayed: false }, {});
+        expect(errored.sent[0].check).toEqual({ status: 'completed', conclusion: 'failure' });
+    });
+
+    it('an empty selection closes neutral as no_specs_reached; a neutral state with no allowed reason closes as a failure', async () => {
+        const none = await world({ state: 'neutral', selection: { mode: 'none', total: 4 } });
+        await none.publisher.finished(cmd(), { status: 'ran', suiteRunId: ID, state: 'neutral', replayed: false }, {});
+        expect(none.sent[0]).toMatchObject({ check: { conclusion: 'neutral' }, report: { neutralReason: 'no_specs_reached' } });
+        const bare = await world({ state: 'neutral' });
+        await bare.publisher.finished(cmd(), { status: 'ran', suiteRunId: ID, state: 'neutral', replayed: false }, {});
+        expect(bare.sent[0].check).toEqual({ status: 'completed', conclusion: 'failure' });
+        expect(bare.sent[0].report).not.toHaveProperty('neutralReason');
+    });
+
+    it('an infra red that failed the run carries the count, the specs and the error signature in the report', async () => {
+        const w = await world({ results: [failing], classification: infraRun, state: 'failed' });
+        await w.publisher.finished(cmd(), { status: 'ran', suiteRunId: ID, state: 'failed', replayed: false }, { gate: 'default' });
+        expect(w.sent[0]).toMatchObject({ check: { conclusion: 'failure' }, report: { infraFailures: { count: 1, specs: ['a.cy.ts'], errorSignature: 'boom' } } });
     });
 
     it('publishes nothing for a baseline, which has no PR, and nothing for an environment with no suite', async () => {

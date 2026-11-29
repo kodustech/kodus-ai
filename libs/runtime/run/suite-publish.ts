@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
-import { ANNOTATION_MESSAGE_MAX, ANNOTATION_TITLE_MAX, ANNOTATIONS_MAX, FULL_REASONS, SUITE_REPORT_STATES, SUITE_UNAVAILABLE_REASONS } from '@libs/runtime/suite';
+import { ANNOTATION_MESSAGE_MAX, ANNOTATION_TITLE_MAX, ANNOTATIONS_MAX, FULL_REASONS, SUITE_NEUTRAL_REASONS, SUITE_REPORT_STATES, SUITE_UNAVAILABLE_REASONS } from '@libs/runtime/suite';
 
 import { CHECK_CONCLUSIONS } from '@libs/runtime/contracts/enums';
 
@@ -41,6 +41,8 @@ export const SuiteReportSchema = z.strictObject({
         .max(ANNOTATIONS_MAX),
     annotationsOmitted: count,
     unavailable: z.enum(SUITE_UNAVAILABLE_REASONS).optional(),
+    neutralReason: z.enum(SUITE_NEUTRAL_REASONS).optional(),
+    infraFailures: z.strictObject({ count: count, specs: z.array(z.string().min(1).max(512)).max(5), errorSignature: z.string().max(400).optional() }).optional(),
     /** The suite block came from the recipe the environment booted, not one committed in the repository (RuntimeSuiteRequested.suiteSource). */
     source: z.literal('environment').optional(),
     requestedAt: z.iso.datetime(),

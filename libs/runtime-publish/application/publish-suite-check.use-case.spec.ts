@@ -100,9 +100,9 @@ describe('PublishSuiteCheckUseCase', () => {
         expect(check.output.title).toBe([...ci.checks.runs.values()][0].output.title);
     });
 
-    it('takes the conclusion from the report state: a neutral run is neutral whatever the message says', async () => {
+    it('a stored message keeps the conclusion it was built with: an old neutral message is not rewritten to a failure', async () => {
         const t = await setup();
-        await t.useCase.execute(onTheWire(finalMsg({ report: report({ state: 'neutral', classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 2, infra: 0 }, annotations: [] }), check: { status: 'completed', conclusion: 'success' } })));
+        await t.useCase.execute(onTheWire(finalMsg({ report: report({ state: 'neutral', classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 2, infra: 0 }, annotations: [] }), check: { status: 'completed', conclusion: 'neutral' } })));
         expect([...t.checks.runs.values()][0].conclusion).toBe(CheckConclusion.NEUTRAL);
     });
 

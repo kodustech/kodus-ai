@@ -1,4 +1,4 @@
-import { type FullReason, type SuiteCheckConclusion, type SuiteReport, type SuiteUnavailableReason, suiteConclusionOf } from '@libs/runtime/suite';
+import { type FullReason, INFRA_SPECS_SHOWN, type SuiteCheckConclusion, type SuiteReport, type SuiteUnavailableReason, suiteConclusionOf } from '@libs/runtime/suite';
 
 import type { PublishEnvironment } from './publish-environment';
 import type { RuntimeLinks } from './render-runtime-comment';
@@ -35,6 +35,12 @@ const UNAVAILABLE_TEXT: Record<SuiteUnavailableReason, string> = {
     no_specs: 'The recipe names no spec file this run can execute.',
 };
 
+/**
+ * What the author does after an infrastructure failure. One constant, so the check and the docs say the same thing. Kody has
+ * no re-run command of its own, so it names GitHub's native check Re-run (the Checks tab of the pull request).
+ */
+export const SUITE_INFRA_RERUN_INSTRUCTION = "Re-run this check with GitHub's Re-run button on the check once the infrastructure error is gone.";
+
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
 
@@ -52,7 +58,10 @@ function titleOf(r: SuiteReport): string {
     if (r.state === 'cancelled') return 'Cancelled';
     if (r.state === 'errored') return 'Could not finish';
     const c = r.classes;
+    const infra = r.infraFailures?.count ?? 0;
     if (c.regression > 0) return `${plural(c.regression, 'regression')} · ${plural(r.totals.passed, 'spec')} passed`;
+    if (infra > 0 && r.state === 'failed') return `Failed: ${plural(infra, 'infrastructure error')}`;
+    if (r.state === 'neutral' && r.neutralReason === 'lenient_gate') return c.unclassified > 0 ? `Not verified: ${plural(c.unclassified, 'failure')} not classified` : 'Not verified: not everything could be run';
     if (c.unclassified > 0) return `${plural(c.unclassified, 'failure')} not classified`;
     if (r.state === 'failed') return `${plural(r.totals.failed, 'spec')} failed`;
     if (r.state === 'neutral') return 'Not everything could be run';
@@ -83,6 +92,14 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
             if (c.preExisting > 0 || c.flaky > 0) lines.push('', 'Pre-existing and flaky failures do not fail this check.');
         }
     }
+    if (r.infraFailures && !open) {
+        const f = r.infraFailures;
+        lines.push('', `${plural(f.count, 'test')} failed on infrastructure, not on the code under test. This fails the check whatever the gate.`);
+        lines.push(...f.specs.slice(0, INFRA_SPECS_SHOWN).map((s) => `- \`${s}\``));
+        if (f.errorSignature) lines.push('', `Error: \`${f.errorSignature}\``);
+        lines.push('', SUITE_INFRA_RERUN_INSTRUCTION);
+    }
+    if (r.state === 'neutral' && r.neutralReason === 'lenient_gate') lines.push('', 'Not verified: these failures are not proven to come from this pull request, and the gate is lenient, so the check does not fail.');
     lines.push('', selectionLine(r));
     // The suite ran from the setup file Kody wrote, which the repository does not have yet: said, with where to review it.
     if (r.source === 'environment') lines.push(`Suite settings: the setup file Kody wrote from your CI, not in your repository yet.${links.settings ? ` [Review it and add it](${links.settings})` : ''}`);
@@ -92,5 +109,5 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
     if (r.durationMs !== undefined && !open) lines.push(`Time to result: ${minutes(r.durationMs)}.`);
     if (r.annotationsOmitted > 0) lines.push(`${r.annotationsOmitted} more failures are not annotated.`);
     if (links.run) lines.push('', `[Open the Run](${links.run})`);
-    return { title: titleOf(r), summary: lines.join('\n'), ...(open ? {} : { conclusion: suiteConclusionOf(r.state) }) };
+    return { title: titleOf(r), summary: lines.join('\n'), ...(open ? {} : { conclusion: suiteConclusionOf(r.state, r.neutralReason) }) };
 }

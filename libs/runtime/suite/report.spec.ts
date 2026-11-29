@@ -27,11 +27,14 @@ describe('the conclusion of the suite check', () => {
     it('follows D4: a regression fails, flaky and pre-existing never do, unclassified is neutral, and the run states carry through', () => {
         expect(suiteConclusionOf('failed')).toBe('failure');
         expect(suiteConclusionOf('passed')).toBe('success');
-        expect(suiteConclusionOf('neutral')).toBe('neutral');
+        expect(suiteConclusionOf('neutral', 'lenient_gate')).toBe('neutral');
+        expect(suiteConclusionOf('neutral', 'no_specs_reached')).toBe('neutral');
+        // Neutral counts as passing on GitHub: without an allowed reason it fails.
+        expect(suiteConclusionOf('neutral')).toBe('failure');
         expect(suiteConclusionOf('timed_out')).toBe('timed_out');
         expect(suiteConclusionOf('cancelled')).toBe('cancelled');
-        // A run that errored never reads green: a check nobody can trust is neutral.
-        expect(suiteConclusionOf('errored')).toBe('neutral');
+        // A run that errored never reads green or neutral.
+        expect(suiteConclusionOf('errored')).toBe('failure');
         expect(suiteConclusionOf('running')).toBe('neutral');
     });
 });

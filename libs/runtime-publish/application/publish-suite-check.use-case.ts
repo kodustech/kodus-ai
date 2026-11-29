@@ -148,7 +148,10 @@ export class PublishSuiteCheckUseCase {
         const checkRank = CHECK_STATUS_RANK[msg.check.status];
         const links = msg.report.mode === 'run' ? runtimeLinks(this.dashboardUrl, { runId: msg.targetId, repositoryId: scope.repositoryId }) : {};
         const rendered = renderSuiteCheckOutput(msg.report, links);
-        const conclusion = completed && rendered.conclusion ? WIRE_CONCLUSION[rendered.conclusion] : undefined;
+        // A message keeps the conclusion it was built with (the Runtime builds it with `suiteConclusionOf`): a stored or redriven one is never reinterpreted.
+        const stored = msg.check.conclusion && msg.check.conclusion in WIRE_CONCLUSION ? (msg.check.conclusion as SuiteCheckConclusion) : undefined;
+        const concluded = stored ?? rendered.conclusion;
+        const conclusion = completed && concluded ? WIRE_CONCLUSION[concluded] : undefined;
         const checkName = suiteCheckNameOf(publishEnvironmentOf({ repositoryId: scope.repositoryId, workspace: target.workspace }));
         const repo = { owner: repository.owner, name: repository.name };
         if (!CHECKS_PLATFORMS.has(platformType)) {

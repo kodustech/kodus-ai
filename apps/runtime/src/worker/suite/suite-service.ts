@@ -156,7 +156,7 @@ export class SuiteService {
         // Publish steps retry (run-engine.service.ts `isPublishStep`): a broker that restarts never ends the suite without its check.
         // A shadow (the whole suite in the background, D14) never publishes: the PR's check is the selected run's alone.
         const publisher = cmd.mode === 'shadow' ? undefined : this.d.publisher;
-        const suite = { ...(started.suite.config.cwd ? { cwd: started.suite.config.cwd } : {}) };
+        const suite = { ...(started.suite.config.cwd ? { cwd: started.suite.config.cwd } : {}), ...(started.suite.config.gate ? { gate: started.suite.config.gate } : {}) };
         let closed = false;
         try {
             if (publisher) await step('publish:suite-started', () => publisher.started(cmd));
