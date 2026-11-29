@@ -4,6 +4,7 @@ import { type Consumer, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { boundKeyKind, type GrantRepo, type ImageStoreConfig, type ImageStoreProvider, planGrant, type StoreGrant } from '@libs/runtime/fleet/image-store';
 import type { ImageStoreGrant, MessageBody, SharedImage } from '@libs/runtime/protocol';
 
+import { degrade } from '../../shared/observability/degrade';
 import { supports } from '../cell-capabilities';
 import type { CellSession, ClaimRow } from '../hub-store';
 import type { HubLog } from '../hub-types';
@@ -185,6 +186,7 @@ export class ImageStoreService {
             return { grant, ...(prImages?.length ? { prImages: prImages.map((i) => ({ fingerprint: i.fingerprint, digest: i.digest })) } : {}) };
         } catch (e) {
             this.deps.metrics.imageStoreGrant('failed');
+            degrade('image_store_grant', e, { claimId: ids.claimId });
             log('warn', 'image_store.grant_failed', { error: (e as Error).message });
             return undefined;
         }
@@ -263,6 +265,7 @@ export class ImageStoreService {
                 const grant = await this.renewal({ claimId }, session);
                 if (grant && !stopped) await send(grant);
             } catch (e) {
+                degrade('image_store_renew', e, { claimId });
                 this.deps.log('warn', 'image_store.booting_renew_failed', { claimId, error: (e as Error).message });
             }
             if (!stopped) tick();
@@ -293,6 +296,7 @@ export class ImageStoreService {
             return toWire(grant);
         } catch (e) {
             this.deps.metrics.imageStoreGrant('failed');
+            degrade('image_store_renew', e, { claimId: claim.claimId });
             this.deps.log('warn', 'image_store.renew_failed', { claimId: claim.claimId, error: (e as Error).message });
             return undefined;
         }
@@ -308,6 +312,7 @@ export class ImageStoreService {
             await (config ? this.deps.providerFor(config) : undefined)?.revoke(claimId);
             if ((await this.deps.book.failPendingOf(claimId, 'builder_ended')) > 0) this.deps.metrics.imageStorePrImage('failed');
         } catch (e) {
+            degrade('image_store_revoke', e, { claimId });
             this.deps.log('warn', 'image_store.revoke_failed', { claimId, error: (e as Error).message });
         }
     }
