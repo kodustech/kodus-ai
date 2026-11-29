@@ -102,7 +102,7 @@ describe('the runtime.degraded metric', () => {
         const provider = new MeterProvider({ readers: [reader] });
         new RuntimeMetrics(provider.getMeter('test')).recordDegraded(feature);
         await reader.forceFlush();
-        const points = exporter.getMetrics().flatMap((m) => m.scopeMetrics.flatMap((s) => s.metrics)).filter((m) => m.descriptor.name === 'runtime.degraded').flatMap((m) => m.dataPoints);
+        const points = exporter.getMetrics().flatMap((m) => m.scopeMetrics.flatMap((s) => s.metrics)).filter((m) => m.descriptor.name === 'runtime.degraded').flatMap((m) => m.dataPoints as Array<{ attributes: unknown }>);
         await provider.shutdown();
         return points.map((p) => p.attributes);
     }

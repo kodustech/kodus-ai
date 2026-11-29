@@ -138,18 +138,13 @@
     },
     {
       "fingerprint": "apps/runtime/src/worker/env/hub-environment-runtime.ts | HubClient.post | R1 | body = JSON.parse(res.text); | #0",
-      "status": "baseline",
-      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+      "status": "justified",
+      "reason": "JSON.parse of the hub's response body; creation site: this function, from res.text of the call it just made. An unparsable body is an unknown response: the next line treats it as such (503 stays CellUnavailableError, 409 becomes HubRefused with the raw text), so no information is lost."
     },
     {
       "fingerprint": "apps/runtime/src/worker/env/hub-environment-runtime.ts | HubClient.post | R1 | body = JSON.parse(res.text); | #1",
-      "status": "baseline",
-      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
-    },
-    {
-      "fingerprint": "apps/runtime/src/worker/env/hub-environment-runtime.ts | HubEnvironmentClient.sendAcquire | R2 | this.run.preferCell?.(req.organizationId, req.environmentId) | #0",
-      "status": "baseline",
-      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
+      "status": "justified",
+      "reason": "JSON.parse of the hub's response body; creation site: this function, from res.text of the call it just made. An unparsable body is an unknown response: the next line treats it as such (503 stays CellUnavailableError, 409 becomes HubRefused with the raw text), so no information is lost."
     },
     {
       "fingerprint": "apps/runtime/src/worker/env/physical-admission-client.ts | HubPhysicalAdmissionClient.reserveSides | R2 | this.cancel(r.ticket) | #0",

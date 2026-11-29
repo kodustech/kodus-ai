@@ -26,6 +26,7 @@ import { type PhysicalAdmissionTicket, ticketOfSide } from '../../shared/admissi
 import type { CellDataPurger, ClaimReleaser, RunEventSink } from '../run/ports';
 import { evidenceReadUrl, type EvidenceUploads } from '../run/run-evidence';
 import { canonicalEvidenceKey } from '../../shared/evidence/file-evidence-store';
+import { degrade, settled } from '../../shared/observability/degrade';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 
 // EnvironmentRuntime over the hub (docs §1b "Do worker ao hub"): the worker
@@ -491,7 +492,8 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             }
         }
         // Any failure finding the pool's cell is no preference (HubRunContext.preferCell): any eligible cell.
-        const prefer = await this.run.preferCell?.(req.organizationId, req.environmentId).catch(() => undefined);
+        const preferring = this.run.preferCell?.(req.organizationId, req.environmentId);
+        const prefer = preferring ? await settled(preferring, 'cell_preference', { runId: this.run.runId }) : undefined;
         // A new round of the same claim never counts against its own org's cap; a sized
         // claim only goes to a cell that grants the size it will ask (req.size, sent as is),
         // and a claim with an isolation minimum only to a cell that satisfies it.
@@ -557,7 +559,8 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         try {
             const url = (await this.hub.replicaForClaim(claimId)) ?? this.hub.hubBaseUrl;
             return await this.hub.post<ClaimProgress>(url, `/internal/claims/${encodeURIComponent(claimId)}/progress`, { organizationId: req.organizationId }, this.run.correlationId, TIMEOUT.short);
-        } catch {
+        } catch (e) {
+            degrade('acquire_progress', e, { claimId });
             return null;
         }
     }
