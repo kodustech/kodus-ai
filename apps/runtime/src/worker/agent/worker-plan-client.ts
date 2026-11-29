@@ -290,7 +290,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
             { organizationId: call.organizationId },
             workerPlannerInvoker(call, observedModel),
         );
-        const { runStatus, ...answer } = await planTests(
+        const { runStatus, finder: _finder, ...answer } = await planTests(
             { runner, base: reader('base'), head: reader('head') },
             {
                 runId: call.runId,
