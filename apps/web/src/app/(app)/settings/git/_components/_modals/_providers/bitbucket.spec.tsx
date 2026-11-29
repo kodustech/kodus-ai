@@ -182,11 +182,11 @@ it.each([
 ])(
     "drops a refusal that arrives after $change while it was pending",
     async ({ act }) => {
-        let reject: (error: unknown) => void = () => {};
+        let rejectSave: (error: unknown) => void = () => {};
         const onSaveAction = jest.fn(
             () =>
-                new Promise<void>((_, rejectSave) => {
-                    reject = rejectSave;
+                new Promise<void>((_resolve, reject) => {
+                    rejectSave = reject;
                 }),
         );
         render(<BitbucketModal onSaveAction={onSaveAction} />);
@@ -209,7 +209,7 @@ it.each([
         await waitFor(() => expect(onSaveAction).toHaveBeenCalledTimes(1));
 
         act();
-        reject(refusal(400, "Error authenticating."));
+        rejectSave(refusal(400, "Error authenticating."));
 
         const save = screen.getByRole<HTMLButtonElement>("button", {
             name: "Validate and save",
