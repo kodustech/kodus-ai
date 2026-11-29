@@ -43,6 +43,9 @@ export const TEST_PLANNER_MIN_TOKENS = 20_000;
 /** One round, model calls and Git reads, stops here. */
 export const TEST_PLANNER_TIMEOUT_MS = 4 * 60_000;
 export const TEST_PLANNER_UNAVAILABLE = { code: 'llm_unavailable', message: "Kody's model call failed" } as const;
+/** The provider is overloaded or rate limiting us (429, 503, 529): the worker retries a 503 after a pause. */
+export const TEST_PLANNER_OVERLOADED = { statusCode: 503, code: 'llm_overloaded', message: "The model provider is overloaded; try again shortly" } as const;
+const PROVIDER_OVERLOAD_STATUSES: ReadonlySet<number> = new Set([429, 503, 529]);
 
 const MAX_BODY_CHARS = 200_000;
 const counted = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : undefined);
@@ -164,7 +167,7 @@ export class RuntimeTestPlannerUseCase {
         if (!round.reserved) {
             const r = refused ?? { exhausted: 'run', spent: 0, limit: 0 };
             // The scope, spent and limit ride in the 429's body; the API's exception filter logs it with the ids.
-            throw withFailureContext(llmBudgetExceeded(r), { runId: run.runId, organizationId: run.organizationId });
+            throw withFailureContext(llmBudgetExceeded(r, { runId: run.runId, organizationId: run.organizationId }), { runId: run.runId, organizationId: run.organizationId });
         }
         const { reservation, value: result } = round;
 
@@ -183,9 +186,15 @@ export class RuntimeTestPlannerUseCase {
                 }),
             );
 
-        const { runStatus, ...answer } = result;
-        // The model failed before Kody submitted anything: no plan of Kody's, the Run errors as on any LLM failure.
-        if (answer.status === 'no_plan' && runStatus === 'error') throw new BadGatewayException(TEST_PLANNER_UNAVAILABLE);
+        const { runStatus, providerStatus, ...answer } = result;
+        // The model failed before Kody submitted anything: no plan of Kody's, the Run errors as on any LLM failure,
+        // except a provider overload, which is retryable. (Our own budget refusal never gets here: it is the 429 above.)
+        if (answer.status === 'no_plan' && runStatus === 'error') {
+            if (providerStatus !== undefined && PROVIDER_OVERLOAD_STATUSES.has(providerStatus)) {
+                throw withFailureContext(new ServiceUnavailableException(TEST_PLANNER_OVERLOADED), { runId: run.runId, organizationId: run.organizationId, round: req.round });
+            }
+            throw new BadGatewayException(TEST_PLANNER_UNAVAILABLE);
+        }
         this.logger.log({
             message: 'Runtime test planner round finished',
             context: RuntimeTestPlannerUseCase.name,

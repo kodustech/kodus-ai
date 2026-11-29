@@ -2,7 +2,7 @@
 // resolveModelConfig: mock it to inject a scripted model (no key, no network).
 jest.mock('@libs/llm/model-invocation', () => ({ resolveModelConfig: jest.fn() }));
 
-import { BadGatewayException, ConflictException, ForbiddenException, HttpException, UnauthorizedException } from '@nestjs/common';
+import { BadGatewayException, ConflictException, ForbiddenException, HttpException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { MockLanguageModelV3 } from 'ai/test';
 
 import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
@@ -52,12 +52,13 @@ const probe = {
     },
 };
 
-function scripted(turns: Array<{ tool: string; input: unknown } | 'throw'>) {
+function scripted(turns: Array<{ tool: string; input: unknown } | 'throw' | { throwStatus: number }>) {
     let i = 0;
     const model = new MockLanguageModelV3({
         doGenerate: (async () => {
             const t = turns[Math.min(i++, turns.length - 1)];
             if (t === 'throw') throw new Error('provider down');
+            if ('throwStatus' in t) throw Object.assign(new Error('provider refused'), { statusCode: t.throwStatus });
             return {
                 content: [{ type: 'tool-call', toolCallId: `c${i}`, toolName: t.tool, input: JSON.stringify(t.input) }],
                 finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
@@ -158,6 +159,23 @@ describe('POST /internal/runtime/plan', () => {
         await expect(t.uc.execute({ authorization: tokenFor(t.r), body: body(t.r.runId) })).rejects.toBeInstanceOf(BadGatewayException);
         expect(t.usage.rows.every((row) => !row.pending)).toBe(true);
         expect(t.usage.rows.reduce((n, row) => n + row.inputTokens + row.outputTokens, 0)).toBeGreaterThan(0);
+    });
+
+    it.each([429, 503, 529])('answers a retryable 503 llm_overloaded when the provider answers %i, not the generic 502', async (status) => {
+        scripted([{ throwStatus: status }]);
+        const t = await make();
+        const err = await t.uc.execute({ authorization: tokenFor(t.r), body: body(t.r.runId) }).catch((e) => e);
+        expect(err).toBeInstanceOf(ServiceUnavailableException);
+        expect(err.getStatus()).toBe(503);
+        expect(err.getResponse()).toMatchObject({ statusCode: 503, code: 'llm_overloaded' });
+        expect(t.usage.rows.every((row) => !row.pending)).toBe(true);
+    });
+
+    it.each([400, 401, 500])('keeps the generic 502 when the provider answers %i', async (status) => {
+        scripted([{ throwStatus: status }]);
+        const t = await make();
+        const err = await t.uc.execute({ authorization: tokenFor(t.r), body: body(t.r.runId) }).catch((e) => e);
+        expect(err).toBeInstanceOf(BadGatewayException);
     });
 
     it("a round that throws is left to the API's exception filter: the 502 carries the Run's ids, the round and its error, and the use case logs nothing", async () => {

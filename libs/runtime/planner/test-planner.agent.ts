@@ -631,7 +631,7 @@ const usageFrom = (u: TokenUsage) => ({ inputTokens: Math.max(0, Math.floor(u.in
  * and submits probes. It never runs a probe and never decides a verdict: the
  * worker replays the probes on both sides and the gate decides.
  */
-export async function planTests(deps: { runner: AgentRunner; base: RepoReader; head: RepoReader }, input: TestPlannerInput): Promise<RunPlanResponse & { runStatus: string }> {
+export async function planTests(deps: { runner: AgentRunner; base: RepoReader; head: RepoReader }, input: TestPlannerInput): Promise<RunPlanResponse & { runStatus: string; providerStatus?: number }> {
     const state = plannerState();
     const tools = testPlannerTools(deps, input.request, state).map((t) => counted(t, state));
     const maxTokens = Math.min(plannerRoundTokens(input.request.round), input.maxTokens ?? Infinity);
@@ -663,7 +663,10 @@ export async function planTests(deps: { runner: AgentRunner; base: RepoReader; h
     state.routesFound = Object.keys(reachedBy).length > 0 || Object.keys(entries).length > 0;
     state.firstCandidate = firstCandidateOf(entries, unmapped);
     const run = await deps.runner.run(spec, { prompt: testPlannerPrompt({ ...input, reachedBy, entries, ...(environmentNotes ? { environmentNotes } : {}) }) }, { runId: input.runId, ...(input.signal ? { signal: input.signal } : {}) });
-    const base = { usage: usageFrom(run.usage), steps: run.steps.length, runStatus: run.status };
+    // The HTTP status the provider answered, when the runner recorded it on its error event (detail.status): the caller tells an overload from a refusal.
+    const failure = run.status === 'error' ? run.trace.find((e) => e.kind === 'error') : undefined;
+    const providerStatus = typeof failure?.detail?.status === 'number' ? failure.detail.status : undefined;
+    const base = { usage: usageFrom(run.usage), steps: run.steps.length, runStatus: run.status, ...(providerStatus !== undefined ? { providerStatus } : {}) };
     if (state.accepted) return { status: 'planned', plan: shown(state.accepted), rejected: [], ...base };
     // Commands asked for after a refused submission: the next round plans again with their output.
     if (state.browserExplore) return { status: 'explore_browser', ...state.browserExplore, ...base };
