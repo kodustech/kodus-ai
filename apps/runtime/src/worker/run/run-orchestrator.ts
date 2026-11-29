@@ -35,8 +35,13 @@ import {
     canTransition,
     decideRunVerdict,
     NOTHING_TO_TEST,
+    type BootFacts,
     blockerAliasOf,
     type CheckOptions,
+    kindOf,
+    proveBoot,
+    sealProbe,
+    type SideOutcomeKind,
     checkConclusionFor,
     claimShaOf,
     type CommentPhase,
@@ -77,6 +82,7 @@ import { RunLeaseHolds } from './lease-keeper';
 import { checkClaimLease, type ClaimLeaseFailed, throwClaimLeaseFailure } from '../env/claim-liveness';
 import { isCancellation } from '../workflow-cancellation';
 import { type SecurityViolation, SecurityViolationError } from './security-violation';
+import { bootProofOf, probeProofOf } from './probe-proof';
 import { playFirstBaseRound, replayProbe, type RoundOut } from './replay';
 import { type RunIdentityMismatch, runIdentityMismatchOf, runIdentityOf, skewedByIdentity, usesRunIdentity, withRunIdentity } from './run-identity';
 import { stableStepId } from './step-id';
@@ -1091,10 +1097,21 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
         return { finished: await finishRun(run, 'halted', undefined, `security violation on the ${bootViolation.side} claim`) };
     }
     if (isBlocked(base)) return { finished: await couldNotBoot(run, b, base) };
+    // What the records say about each side, once: the proof of the boot and the cause the Run names are decided from the same facts.
+    const sideFacts = (c: Claim | Blocked, extra: Partial<BootFacts> = {}): BootFacts => ({
+        claimId: isBlocked(c) ? (c.held?.claimId ?? '') : c.claimId,
+        imageId: isBlocked(c) ? '' : (c.manifest.imageId ?? ''),
+        infra: false,
+        timedOutOnly: false,
+        deniedEgress: false,
+        coldBase: 'none',
+        ...extra,
+    });
     if (isBlocked(pr) && infraBootBlocker(pr)) {
         // The cell or the hub, not the PR: a fault one of them declared about itself (report.ts
         // infraBootBlocker). Never a finding against the PR; its paths stay untested, and why.
-        return { finished: await prBootNotAttributed(run, b, pr, `the cell could not start the PR's machine (${pr.blockers.map((x) => `${x.kind}:${x.signature}`).join(', ')}); not attributed to the PR`) };
+        const kind = kindOf(proveBoot('pr', 'blocked', sideFacts(pr, { infra: true })));
+        return { finished: await prBootNotAttributed(run, b, pr, `the cell could not start the PR's machine (${pr.blockers.map((x) => `${x.kind}:${x.signature}`).join(', ')}); not attributed to the PR`, kind) };
     }
     if (isBlocked(pr)) {
         // The proxy's own record of what it denied the PR's claims and not the base's (never the PR's output): a
@@ -1103,7 +1120,7 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
         const denied = await deps.step('egress:pr-boot', async () =>
             prOnlyDeniedHosts([...(await deps.claims.deniedEgressOfRun(req.organizationId, req.runId)), ...bundleDeniedOf(pr)]),
         );
-        if (denied.length) return { finished: await prBootDenied(run, b, pr, denied) };
+        if (denied.length) return { finished: await prBootDenied(run, b, pr, denied, kindOf(proveBoot('pr', 'blocked', sideFacts(pr, { deniedEgress: true })))) };
         // The base booted from prepared images and the PR was still building its own when the wait ran out: the time
         // measures our cache, not the PR (report.ts coldBuildTimeout). Facts of the cell, the hub and the worker only.
         if (coldBuildTimeout(pr, { baseBuilt: builtItsImages(base) })) {
@@ -1113,19 +1130,31 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
                     b,
                     pr,
                     "the PR's images were still building from scratch when the wait ran out; the base started from prepared images; not attributed to the PR",
+                    kindOf(proveBoot('pr', 'blocked', sideFacts(pr, { timedOutOnly: true }))),
                     true,
                 ),
             };
         }
         // A base that booted from the bake never ran the build the PR failed: the comparison is fair only once a base built
         // cold from the recipe has booted too. The PR's output decides nothing (infraBootBlocker); the cold base's boot does.
+        // A base that built its own images is that comparison already.
+        let coldBase: BootFacts['coldBase'] = unresolvedImage(base) ? 'boots' : 'none';
         if (!unresolvedImage(base)) {
             const cold = await confirmedByColdBase(run);
-            if (cold === 'fails') return { finished: await prBootNotAttributed(run, b, pr, 'the base fails to build here too; not attributed to the PR') };
+            coldBase = cold;
+            if (cold === 'fails') return { finished: await prBootNotAttributed(run, b, pr, 'the base fails to build here too; not attributed to the PR', kindOf(proveBoot('pr', 'blocked', sideFacts(pr, { coldBase: cold })))) };
             // A side that only ran out of time says how long our build took, not what the PR broke: without a base built
             // the same way that booted in time there is no comparison (dev 2026-11-28: published as "1 regression").
             if (cold === 'unknown' && timedOutOnly(pr))
-                return { finished: await prBootNotAttributed(run, b, pr, "the PR's boot ran out of time and no base built the same way could be tried; not attributed to the PR") };
+                return {
+                    finished: await prBootNotAttributed(
+                        run,
+                        b,
+                        pr,
+                        "the PR's boot ran out of time and no base built the same way could be tried; not attributed to the PR",
+                        kindOf(proveBoot('pr', 'blocked', sideFacts(pr, { timedOutOnly: true, coldBase: cold }))),
+                    ),
+                };
         }
         const boot: ProbeVerdict = {
             probeId: 'boot',
@@ -1133,10 +1162,13 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
             verdict: 'finding',
             findingKind: 'pr_destabilizes_machine',
             reason: `the PR does not boot while the base does: ${pr.blockers.map((x) => x.signature).join(', ')}`,
+            // Sealed by records: a PR boot that only ran out of time, or with no cold base to compare, is not a regression.
+            proof: bootProofOf(sideFacts(base, { coldBase }), sideFacts(pr, { timedOutOnly: timedOutOnly(pr), coldBase })),
         };
         const v = decideRunVerdict({ entryPoints: ['boot'], probes: [boot] });
-        await deps.step('verdict:boot', async () => deps.projection.upsert(req.runId, { probes: [boot], findings: [boot], ...bootFailureFor(run, 'pr', pr, booted.pr.readyAt) }));
-        return { finished: await finishRun(run, 'regression', v) };
+        const decided = v.findings[0] ?? v.unproven?.[0] ?? boot;
+        await deps.step('verdict:boot', async () => deps.projection.upsert(req.runId, { probes: [decided], findings: v.findings, ...bootFailureFor(run, 'pr', pr, booted.pr.readyAt) }));
+        return { finished: await finishRun(run, v.verdictState === 'regression' ? 'regression' : 'partly_tested', v) };
     }
     // The cell holds no bake of the environment: the setup has to run again there.
     if (unresolvedImage(base) && unresolvedImage(pr) && !coldPair(req.environment.imageId, base, pr))
@@ -1157,8 +1189,9 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
  * A PR side that stopped the boot and is not attributed to the PR: partly tested, every behavior entry point untested
  * with the PR's boot blocker as the cause, and the reason says why it is not the PR's.
  */
-async function prBootNotAttributed(run: RunScope, b: BootedSides, pr: Blocked, reason: string, coldBuildTimedOut = false): Promise<RunResult> {
+async function prBootNotAttributed(run: RunScope, b: BootedSides, pr: Blocked, reason: string, proofKind: SideOutcomeKind, coldBuildTimedOut = false): Promise<RunResult> {
     const { deps, req } = run;
+    deps.log?.info({ msg: 'run.boot.not_attributed', runId: req.runId, proofKind });
     const blocker = bootBlockerOf(pr.blockers, pr.buildStateEvictedAt, coldBuildTimedOut);
     const analysis = await diffAnalysisOf(run);
     const ids = await deps.step('uncovered:pr-boot', async () => {
@@ -1216,8 +1249,9 @@ const routeFilesOf = (entryPoints: readonly EntryPoint[], id: string): string[] 
  * this host" card as the boot failure, and a check that needs action
  * whatever the org's fallback (decideRunVerdict prEgressDenied).
  */
-async function prBootDenied(run: RunScope, b: BootedSides, pr: Blocked, hosts: string[]): Promise<RunResult> {
+async function prBootDenied(run: RunScope, b: BootedSides, pr: Blocked, hosts: string[], proofKind: SideOutcomeKind): Promise<RunResult> {
     const { deps, req } = run;
+    deps.log?.info({ msg: 'run.boot.egress_denied', runId: req.runId, proofKind });
     const analysis = await diffAnalysisOf(run);
     const ids = await deps.step('uncovered:pr-egress', async () => {
         const ids = behaviorEntryPointIds(analysis);
@@ -1611,6 +1645,7 @@ async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRun, beha
             stabilityPolicy: policy.snapshot,
             baseStepIds: steps.filter((x) => x.side === 'base').map((x) => x.stepId),
             prStepIds: steps.filter((x) => x.side === 'pr').map((x) => x.stepId),
+            proof: probeProofOf(steps, planned.probe.id, ready),
             ...(lanes ? { lanes } : {}),
             ...(responseDiff ? { responseDiff } : {}),
             ...(statusChange ? { statusChange } : {}),
@@ -1640,6 +1675,7 @@ async function replayKeptChecks(run: RunScope, ready: ReadySides, t: TestedRun, 
         firstIndex: t.plan.probes.length,
         verdictEntryPoints: t.verdictEntryPoints,
         reachableFilesOf: (entryPoint: string) => routeFilesOf(t.entryPoints, entryPoint),
+        proofOf: (steps, probeId) => probeProofOf(steps, probeId, ready),
         played: t.kept,
         replay: (probe, index, o) =>
             run.span('runtime.run.replay')(() =>
@@ -1815,6 +1851,7 @@ async function replayIntentProbes(run: RunScope, ready: ReadySides, t: TestedRun
             stabilityPolicy: policy.snapshot,
             baseStepIds: steps.filter((x) => x.side === 'base').map((x) => x.stepId),
             prStepIds: steps.filter((x) => x.side === 'pr').map((x) => x.stepId),
+            proof: probeProofOf(steps, ip.probe.id, ready),
             ...(lanes ? { lanes } : {}),
             ...(responseDiff ? { responseDiff } : {}),
             ...(statusChange ? { statusChange } : {}),
@@ -2005,7 +2042,8 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         bootMs: ready.baseMs,
         applyMs: ready.applyMs,
         tested: { done: plan.probes.length, total: plan.probes.length },
-        regressions: t.classified.filter((v) => v.verdict === 'finding' && v.intent !== 'intended' && !isNewEndpointError(v)).length,
+        // The same count the check will show: a finding counts only once its proof backs it.
+        regressions: t.classified.map(sealProbe).filter((v) => v.verdict === 'finding' && v.intent !== 'intended' && !isNewEndpointError(v)).length,
     });
 
     const egress = await deps.step('egress', async () => {
@@ -2020,7 +2058,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     if (egress.violation) ctx.securityViolation ??= egress.violation;
     ctx.blockedOutbound = egress.hosts.filter((e: { phase?: string }) => e.phase === 'test');
     // What the comment is built from must not carry a canary either.
-    let probes = t.classified;
+    let probes = t.classified.map(sealProbe);
     if (containsCanary(JSON.stringify(probes), canaries)) {
         leak ??= 'publish';
         probes = redactDeep(probes, canaries);

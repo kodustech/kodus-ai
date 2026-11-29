@@ -14,7 +14,7 @@ Test doubles of the Run's stores, imported as `@libs/runtime/run/testing` by spe
 
 ## Module map
 
-Files (3, tests apart): `in-memory-run-projection.store.ts`, `in-memory-run-stream.store.ts`, `index.ts`
+Files (4, tests apart): `in-memory-run-projection.store.ts`, `in-memory-run-stream.store.ts`, `index.ts`, `proved-pair.ts`
 
 Imports these Runtime modules:
 

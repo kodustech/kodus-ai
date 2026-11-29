@@ -13,7 +13,7 @@ import { browserStepKindsOf, decideIntendedChange, type GateStep, keptCheckOutco
 import { exercisedOf } from '@libs/runtime/probe/exercised';
 import type { Probe } from '@libs/runtime/probe/probe.schema';
 import { redactPatterns } from '@libs/runtime/redaction';
-import type { ProbeVerdict, RuntimeRunRequested } from '@libs/runtime/run';
+import type { ProbeProof, ProbeVerdict, RuntimeRunRequested } from '@libs/runtime/run';
 
 import type { RunDeps } from './ports';
 import type { ReplayResult } from './replay';
@@ -46,6 +46,8 @@ export interface KeptPhaseInput {
     verdictEntryPoints: string[];
     /** The changed files that declare an entry point of the diff: the only ones an intended change is read from. */
     reachableFilesOf: (entryPoint: string) => string[];
+    /** What each side was observed to be, from the check's steps (probe-proof.ts): the verdict is sealed with it. */
+    proofOf: (steps: GateStep[], probeId: string) => ProbeProof;
     /** One probe on both sides through the gate: replayProbe with the Run's claims, image, evidence and canaries. */
     replay: (probe: Probe, index: number, opts: { assertions?: ProbeAssertions; stability: StabilityPolicy }) => Promise<ReplayResult>;
     /** Each played check's verdict and steps, as it settles: a halt keeps what was played. */
@@ -106,6 +108,7 @@ function verdictOf(input: KeptPhaseInput, check: KeptCheck, kept: Probe, replaye
         stabilityPolicy: stability.snapshot,
         baseStepIds: steps.filter((x) => x.side === 'base').map((x) => x.stepId),
         prStepIds: steps.filter((x) => x.side === 'pr').map((x) => x.stepId),
+        proof: input.proofOf(steps, kept.id),
         ...(lanes ? { lanes } : {}),
         ...(responseDiff ? { responseDiff } : {}),
         ...(statusChange ? { statusChange } : {}),

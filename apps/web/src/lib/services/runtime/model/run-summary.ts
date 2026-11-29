@@ -190,6 +190,10 @@ export const factSentences = (facts: RunFacts): RichText[] => {
         out.push([
             "The diff was too large to test whole: what was cut is untested.",
         ]);
+    if (facts.probesNotProven)
+        out.push([
+            "At least one check was not backed by an observation of both main and the PR, so Kody does not call it a result.",
+        ]);
     return out;
 };
 

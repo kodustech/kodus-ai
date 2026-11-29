@@ -2,6 +2,7 @@ import { evidenceKey, verifyEvidenceSignature } from '@libs/runtime/contracts/ev
 import { FakeEnvironmentRuntime, type ProbeOutcome } from '@libs/runtime/environment';
 import { type Probe, ProbeSchema } from '@libs/runtime/probe';
 import type { EvidenceRequest } from '@libs/runtime/protocol';
+import { probeProofOf } from './probe-proof';
 import { type ProbeVerdict, RuntimeRunReportSchema, decideRunVerdict } from '@libs/runtime/run';
 import { checkOf, renderReportComment } from '@libs/runtime-publish/domain/render-runtime-comment';
 import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
@@ -212,6 +213,7 @@ describe('the report of a browser probe (what the PR comment reads)', () => {
             baseStepIds: steps.filter((x) => x.side === 'base').map((x) => x.stepId),
             prStepIds: steps.filter((x) => x.side === 'pr').map((x) => x.stepId),
             ...(lanes ? { lanes } : {}),
+            proof: probeProofOf(steps, probe.id, { pinnedImageId: 'img-shop-1', base: { claimId: claims.base }, pr: { claimId: claims.pr } }),
         };
         const outcome = decideRunVerdict({ entryPoints: ['GET /'], probes: [verdict] });
         const report = buildReport({ req, state: outcome.verdictState, verdictState: outcome.verdictState, probes: [verdict], steps, uncovered: outcome.uncoveredEntryPoints });

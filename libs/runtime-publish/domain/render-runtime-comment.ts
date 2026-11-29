@@ -13,6 +13,7 @@ import {
 import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import type { BootBlockerCause } from '@libs/runtime/run/run-report';
+import { isProvedRegression } from '@libs/runtime/run/side-outcome';
 import { exercisedFact, exercisedShortfall, exercisedThresholdPercent } from '@libs/runtime/run/exercised-lines';
 
 import type { RunTargetWorkspaceRef } from './run-target';
@@ -458,16 +459,25 @@ export function renderProgressComment(
 // Screens 7 and 9: the result, the check and the replies
 // ---------------------------------------------------------------------------
 
+/**
+ * A finding the records back: the one place the publisher decides whether a finding counts. A path built after the seal
+ * carries `proof` (even `{}`) and counts only when the pair of its proved sides allows a regression, by the same table
+ * the Runtime sealed it with (libs/runtime/run/side-outcome.ts SIDE_PAIR_RULES). A stored path with no `proof` is a legacy
+ * one and counts as stored: a redrive never turns a published failure into something that looks passing. A consistency
+ * check, not authentication (ADR-052).
+ */
+export const isProvedFinding = (p: ReportPath): boolean => p.verdict === 'finding' && (p.proof === undefined || isProvedRegression(p.proof));
+const provedFinding = isProvedFinding;
 /** A finding that fails the check: a regression against main, or an error on a route the PR adds. */
 const isFailing = (p: ReportPath) =>
-    p.verdict === 'finding' && p.intent !== 'intended';
+    provedFinding(p) && p.intent !== 'intended';
 const isRegression = (p: ReportPath) =>
     isFailing(p) && p.findingKind !== 'new_endpoint_error';
 /** A route the PR adds that answers 5xx: a finding on the new code, never called a regression (main has no such route). */
 const isNewEndpointError = (p: ReportPath) =>
     isFailing(p) && p.findingKind === 'new_endpoint_error';
 const isIntended = (p: ReportPath) =>
-    p.verdict === 'finding' && p.intent === 'intended';
+    provedFinding(p) && p.intent === 'intended';
 /** Why Kody reads a finding as intended: never page text, only which evidence holds. */
 const INTENDED_BY_TEXT: Record<NonNullable<ReportPath['intendedBy']>, string> = {
     diff: "What differs is what this PR's diff changes: main shows what a changed line removes, this PR what it adds.",
@@ -480,8 +490,28 @@ const isDescribedChange = (p: ReportPath) => p.verdict === 'described_change';
 /** The probes whose answer breaks a sentence of the PR, one each: what the check title counts. */
 const intentMismatchesOf = (report: RuntimeRunReport) => [...new Set((report.intent?.mismatches ?? []).map((m) => m.probeId))].map((probeId) => ({ probeId }));
 
+/**
+ * A report built after the seal whose state says regression while no path is a proved finding: the regression is not proven.
+ * It reads as partly tested (the org's partlyTestedCheck decides the conclusion; neutral is passing on GitHub, so the title
+ * says "not proven"). A legacy report (no path carries `proof`) is never touched.
+ */
+export const regressionNotProven = (report: RuntimeRunReport): boolean =>
+    (report.state === 'regression' || report.verdictState === 'regression') && report.paths.some((p) => p.proof !== undefined) && !report.paths.some(isFailing);
+
+const NOT_PROVEN_TITLE = 'Partly tested - regression not proven';
+
+/** The report as it reads once an unproven regression is partly tested. */
+const provenView = (report: RuntimeRunReport): RuntimeRunReport =>
+    regressionNotProven(report) ? { ...report, ...(report.state === 'regression' ? { state: 'partly_tested' as const } : {}), verdictState: 'partly_tested' as const } : report;
+
 /** The check of the §3 table, computed by the product from the structured fields. */
-export function checkOf(report: RuntimeRunReport): CheckOutcome {
+export function checkOf(original: RuntimeRunReport): CheckOutcome {
+    const report = provenView(original);
+    const check = checkOfView(report);
+    return regressionNotProven(original) ? { ...check, title: check.title.replace(/^Partly tested/, NOT_PROVEN_TITLE) } : check;
+}
+
+function checkOfView(report: RuntimeRunReport): CheckOutcome {
     const findings = report.paths.filter(isFailing);
     const intended = report.paths.filter(isIntended);
     const forcedNeutral: string[] = [];
@@ -935,11 +965,12 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
 }
 
 export function renderReportComment(
-    report: RuntimeRunReport,
+    original: RuntimeRunReport,
     links: RuntimeLinks,
     ran: RanWith = {},
 ): string {
-    const check = checkOf(report);
+    const check = checkOf(original);
+    const report = provenView(original);
     const regressions = report.paths.filter(isRegression);
     const newEndpointErrors = report.paths.filter(isNewEndpointError);
     const intended = report.paths.filter(isIntended);
@@ -1155,11 +1186,12 @@ export function renderSuggestionReply(
 
 /** Check title and summary (screen 9): counts and structured labels only (§4 publisher). */
 export function renderCheckOutput(
-    report: RuntimeRunReport,
+    original: RuntimeRunReport,
     links: RuntimeLinks,
     ran: RanWith = {},
 ): CheckOutcome & { summary: string } {
-    const check = checkOf(report);
+    const check = checkOf(original);
+    const report = provenView(original);
     const regressions = report.paths.filter(isRegression).length;
     const errors = report.paths.filter(isNewEndpointError).length;
     const newEndpoints = report.paths.filter(isNewEndpoint).length;

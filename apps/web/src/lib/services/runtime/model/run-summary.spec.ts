@@ -417,6 +417,19 @@ describe("runSummary", () => {
         ]);
     });
 
+    it("says a probe that no observation of both sides backs", () => {
+        expect(
+            factSentences({
+                dependencyChangeUntested: false,
+                diffTruncated: false,
+                probesNotProven: true,
+                recipeChangedInPr: [],
+            }).map(plainText),
+        ).toEqual([
+            "At least one check was not backed by an observation of both main and the PR, so Kody does not call it a result.",
+        ]);
+    });
+
     it("counts the stats from the same rows the page draws", () => {
         const run = regressionRun();
         expect(

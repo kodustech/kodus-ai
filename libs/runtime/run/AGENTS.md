@@ -4,6 +4,7 @@ The Run and the setup as both sides of the queue see them: the outbox messages b
 
 ## Owns
 - Outbox messages: `run-messages.ts` (`RuntimeRunRequestedSchema`, `RuntimeRunCancelRequestedSchema`, `RuntimePullRequestObservedSchema`, `RuntimePublishRequestedSchema`, the exchange, queues and routing keys, `runtimeOutboxMessage`, `MAX_DIFF_BYTES`).
+- What was observed on each side and the one pair table: `side-outcome.ts` (`SIDE_OUTCOME_KINDS`, `SIDE_PAIR_RULES`, `proveSideFromSteps`, `proveBoot`, `sealProbeVerdict`, `ReportProofSchema`).
 - The Run's states and verdict: `run-state.ts` `canTransition`, `assertTransition`, `decideRunVerdict`, `checkConclusionFor`.
 - The suite's part of a Run (docs/runtime/e2e-suites.md sections 10.1 and 10.2): `suite-publish.ts` (`RuntimeSuitePublishRequestedSchema`, `SUITE_PUBLISH_EVENT`, `suitePublishKey`, `suitePublishEnvelope`: the suite's own check travels the publish queue under its own event name, with a structured `SuiteReport` and the `targetId` the product stored), `suite-verdict.ts` (`suiteFindingsOf`: a regression is a finding of kind `e2e_regression`; `suiteUnclassifiedCount`, which `decideRunVerdict` reads as `suiteUnclassified`: undecided failures make a green Run `partly_tested`, never `no_regressions`).
 - Which changed lines ran: `exercised-lines.ts` `exercisedSummaryOf` (measured files summed, unknown ones in neither count), `exercisedShortfall` ("N of M changed lines ran" below the threshold: a green Run becomes partly tested in `decideRunVerdict`, nothing else changes), `exercisedFact`; the report's `exercised` (`ReportExercisedSchema`).
@@ -20,6 +21,7 @@ The Run and the setup as both sides of the queue see them: the outbox messages b
 
 ## Rules and limits
 - A halted Run never maps to `success`; success needs a `not_reproduced` or `new_endpoint` on every entry point and an untruncated diff ([`AGENTS.md`](../AGENTS.md) "The gate fails closed"). Every change to `decideRunVerdict` or `checkConclusionFor` comes with a case in `run.spec.ts`.
+- A Run can publish `regression` or `no_regressions` only when records, not text, show both sides were observed: `side-outcome.ts` `sealProbeVerdict` (called first by `decideRunVerdict` and by `buildReport`) turns a finding or a pass whose pair `SIDE_PAIR_RULES` does not allow (or that has no proof) into `inconclusive` with a closed `unproven: <side> <why>` reason; proofs are built from `GateStep` fields and settleBoot's computed facts, never from a reason, PR text, blocker message or log line. A new kind needs its row in the one table the publisher also reads (`isProvedFinding`). A consistency check, not authentication (ADR-052): do not say a regression cannot be forged. A stored report with no `proof` on its paths is legacy and renders as stored; suite findings (`e2e_regression`) are not sealed here.
 - `repoToken` and `runToken` are refused unless sealed; a token is opened only inside the step that uses it.
 - No agent or app prose reaches the PR through the report; values in lanes, diffs and boot failures are redacted and cut.
 - The diff is capped at 16 MiB and carries `diffTruncated`.
@@ -40,13 +42,14 @@ The Run and the setup as both sides of the queue see them: the outbox messages b
 
 ## Module map
 
-Files (24, tests apart): `boot-failure.ts`, `build-inputs.ts`, `environment-setup.ts`, `exercised-lines.ts`, `index.ts`, `leaf-changes.ts`, `pr-title.ts`, `recipe-author-version.ts`, `recipe-inference.ts`, `recipe-resources.ts`, `recipe.ts`, `replay-lanes.ts`, `reproduction.ts`, `response-diff.ts`, `run-messages.ts`, `run-projection.ts`, `run-report.ts`, `run-state.ts`, `run-stream.ts`, `run-workspace.ts`, `sealed-secret.ts`, `setup-repo-tokens.ts`, `suite-publish.ts`, `suite-verdict.ts`
+Files (25, tests apart): `boot-failure.ts`, `build-inputs.ts`, `environment-setup.ts`, `exercised-lines.ts`, `index.ts`, `leaf-changes.ts`, `pr-title.ts`, `recipe-author-version.ts`, `recipe-inference.ts`, `recipe-resources.ts`, `recipe.ts`, `replay-lanes.ts`, `reproduction.ts`, `response-diff.ts`, `run-messages.ts`, `run-projection.ts`, `run-report.ts`, `run-state.ts`, `run-stream.ts`, `run-workspace.ts`, `sealed-secret.ts`, `setup-repo-tokens.ts`, `side-outcome.ts`, `suite-publish.ts`, `suite-verdict.ts`
 
 Imports these Runtime modules:
 
 - [`libs/runtime/blockers`](../blockers/AGENTS.md)
 - [`libs/runtime/contracts`](../contracts/AGENTS.md)
 - [`libs/runtime/entry-points`](../entry-points/AGENTS.md)
+- [`libs/runtime/gate`](../gate/AGENTS.md)
 - [`libs/runtime/probe`](../probe/AGENTS.md)
 - [`libs/runtime/protocol`](../protocol/AGENTS.md)
 - [`libs/runtime/redaction`](../redaction/AGENTS.md)

@@ -3,7 +3,9 @@ import { renderCheckOutput, renderReportComment } from '@libs/runtime-publish/do
 
 import { bootBlockerOf, buildReport, noProbeCauseOf, uncoveredByBoot, uncoveredOf } from './report';
 
-const probe = (entryPoint: string, verdict: any) => ({ probeId: entryPoint, entryPoint, verdict, reason: 'r' }) as any;
+import { provedPair } from '@libs/runtime/run/testing/proved-pair';
+
+const probe = (entryPoint: string, verdict: any) => ({ probeId: entryPoint, entryPoint, verdict, reason: 'r', proof: provedPair() }) as any;
 
 describe('uncoveredOf', () => {
     it('carries an exercised pre-existing failure from verdict through report and publication', () => {
