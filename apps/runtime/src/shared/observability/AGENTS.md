@@ -49,5 +49,6 @@ Imported by:
 - [`apps/runtime/src/hub/claims`](../../hub/claims/AGENTS.md)
 - [`apps/runtime/src/hub/http`](../../hub/http/AGENTS.md)
 - [`apps/runtime/src/worker`](../../worker/AGENTS.md)
+- [`apps/runtime/src/worker/run`](../../worker/run/AGENTS.md)
 
 <!-- module-map:end -->

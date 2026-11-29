@@ -85,6 +85,7 @@ import { externalVerificationPlan } from './external-verification';
 import { keptOutcomesOf, type PlayedKeptCheck, playKeptChecks } from './kept-checks';
 import { bootBlockerOf, coldBuildTimeout, entryPointsWithRoutes, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, uncoveredByMemberNotBooted, uncoveredOf, buildReport, observedOf } from './report';
 import { buildStepsOf, phasesOf } from './build-steps';
+import { observed, settled, settledCleanup } from '../../shared/observability/degrade';
 import { type PhaseEstimates, phaseEstimates } from './run-estimates';
 import type { RunEvidence } from './run-evidence';
 import { addTokens, finishedLine, newTally, phaseLine, type RunTally } from './run-log';
@@ -314,7 +315,7 @@ async function tryAcquire(
 async function creditedEnv(deps: RunDeps, req: RuntimeRunRequested, request: AcquireRequest): Promise<Pick<RunDeps['env'], 'acquire'>> {
     if (!deps.claims.hardExpiryOf) return deps.env;
     const claimId = claimIdFor(req.organizationId, request.idempotencyKey);
-    const hard = await deps.claims.hardExpiryOf(req.organizationId, claimId).catch(() => undefined);
+    const hard = await settled(deps.claims.hardExpiryOf(req.organizationId, claimId), 'claim_hard_expiry_read', { runId: req.runId, claimId });
     if (!hard) return deps.env;
     const readyBy = readyDeadlineOf(hard, request.consumer, request.ref.side, request.setupBootMs);
     deps.log?.info({ msg: 'run.acquire.ready_credited', runId: req.runId, side: request.ref.side, claimId, readyBy: new Date(readyBy).toISOString() });
@@ -366,15 +367,15 @@ export const BASE_FIRST_POLL_MS = 1_000;
 async function baseStarted(deps: RunDeps, req: RuntimeRunRequested, base: Promise<unknown>): Promise<void> {
     const progress = deps.env.progress?.bind(deps.env);
     if (!progress) return;
-    let settled = false;
+    let baseEnded = false;
     const done = base.then(
-        () => void (settled = true),
-        () => void (settled = true),
+        () => void (baseEnded = true),
+        () => void (baseEnded = true),
     );
     const until = Date.now() + BASE_FIRST_MAX_MS;
     const key = acquireKey(req, 'base');
-    while (!settled && Date.now() < until) {
-        const p = await progress({ organizationId: req.organizationId, idempotencyKey: key }).catch(() => null);
+    while (!baseEnded && Date.now() < until) {
+        const p = await settled(progress({ organizationId: req.organizationId, idempotencyKey: key }), 'acquire_progress', { runId: req.runId }, null);
         if (p?.phases.length) return;
         await waitOrSettled(Math.min(BASE_FIRST_POLL_MS, Math.max(0, until - Date.now())), done);
     }
@@ -758,7 +759,7 @@ async function estimatesFor(deps: RunDeps, req: RuntimeRunRequested): Promise<Ph
     if (req.trigger === 'simulate' || req.trigger === 'external_finding') return undefined;
     // Estimates only shape the progress comment: unreadable, the comment goes without them.
     return deps.step('estimates', async () =>
-        phaseEstimates(deps.projection, { runId: req.runId, organizationId: req.organizationId, environmentId: req.environment.environmentId }).catch(() => undefined),
+        settled(phaseEstimates(deps.projection, { runId: req.runId, organizationId: req.organizationId, environmentId: req.environment.environmentId }), 'phase_estimates', { runId: req.runId }),
     );
 }
 
@@ -1364,7 +1365,8 @@ function announceMainUp(run: RunScope, base: Promise<AcquireTry>, bootingAt: str
     if (req.trigger === 'simulate' || req.trigger === 'external_finding') return Promise.resolve(false);
     return deps
         .step('publish:progress:applying:main-up', async () => {
-            const r = await base.catch(() => undefined);
+            // base's failure reaches the workflow through bootBoth; only its result matters here.
+            const r = await observed(base);
             if (!r || !('claim' in r) || isBlocked(r.claim)) return false;
             const bootMs = Math.max(0, Date.parse(r.readyAt) - Date.parse(bootingAt) - (r.waitedMs ?? 0));
             await deps.publisher
@@ -1400,7 +1402,7 @@ function startEarlyPlan(run: RunScope, first: { base: Promise<AcquireTry>; pr: P
                 ? {
                       prBuildStarted: async () => {
                           // Progress is best effort: unreadable reads as "not started yet", so the plan waits for the next look.
-                          const p = await deps.env.progress!({ organizationId: req.organizationId, idempotencyKey: acquireKey(req, 'pr') }).catch(() => null);
+                          const p = await settled(deps.env.progress!({ organizationId: req.organizationId, idempotencyKey: acquireKey(req, 'pr') }), 'acquire_progress', { runId: req.runId }, null);
                           return !!p?.phases.some((x) => x.phase === 'compose');
                       },
                   }
@@ -1422,7 +1424,7 @@ function startEarlyPlan(run: RunScope, first: { base: Promise<AcquireTry>; pr: P
         }),
     );
     // Awaited where it is taken or dropped; never an unhandled rejection meanwhile.
-    result.catch(() => undefined);
+    void observed(result);
     run.early = { result, abort };
 }
 
@@ -1438,7 +1440,8 @@ function startEarlyPlan(run: RunScope, first: { base: Promise<AcquireTry>; pr: P
 async function baseAhead(run: RunScope, firstBase: Promise<AcquireTry>, plan: AgentPlan, base: Claim, prAnswered: () => boolean, signal: AbortSignal): Promise<FirstBaseRounds | undefined> {
     const { deps, req, canaries } = run;
     if (!plan.probes.length || !base.manifest.imageId) return undefined;
-    const booted = await firstBase.catch(() => undefined);
+    // firstBase's failure reaches the workflow through bootBoth.
+    const booted = await observed(firstBase);
     const roundSnapshotId = booted && 'claim' in booted ? booted.roundSnapshotId : undefined;
     const securityOf = async (claimId: string) => (await deps.claims.securityViolations(req.organizationId, [claimId]))[0]?.signature;
     const rounds: RoundOut[] = [];
@@ -1486,7 +1489,7 @@ async function stopEarlyPlan(run: RunScope): Promise<void> {
     if (!run.early) return;
     run.early.abort.abort();
     // Waited for only; its failure, if any, reaches the Run where planProbes takes the result.
-    await run.early.result.catch(() => undefined);
+    await observed(run.early.result);
 }
 
 /**
@@ -1500,7 +1503,7 @@ async function dropEarlyPlan(run: RunScope): Promise<void> {
     run.early = undefined;
     early.abort.abort();
     // The PR side is not tested: a plan that failed has nothing to record, as one that was stopped.
-    const made = await early.result.catch(() => undefined);
+    const made = await settledCleanup(early.result, 'early_plan_result', { runId: run.req.runId });
     if (made?.kind === 'aborted') addTokens(run.tally, made.spent);
     if (made?.kind !== 'planned') return;
     const { deps, req, tally } = run;
@@ -2142,7 +2145,7 @@ function startSuiteStage(run: RunScope): void {
         })
         // A cancellation reaches the workflow where the stage is joined; nothing is an unhandled rejection meanwhile.
         .then((r): SuiteStageResult | undefined => r);
-    result.catch(() => undefined);
+    void observed(result);
     run.suite = { result, abort };
 }
 
@@ -2181,7 +2184,7 @@ async function stopSuiteStage(run: RunScope): Promise<void> {
     if (!started) return;
     run.suite = undefined;
     started.abort.abort();
-    await started.result.catch(() => undefined);
+    await observed(started.result);
 }
 
 /** Each kept check's outcome of this Run, in one step (the metric reads them); a simulation records none. */
