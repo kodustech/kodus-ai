@@ -1455,6 +1455,98 @@ describe('CommentManagerService — pure helpers', () => {
         });
     });
 
+    // #2671 QA round 3: with only an end-review template set, the summary is
+    // created (not updated) and the template was posted although the PR
+    // never got a single comment.
+    describe('a custom end-review template when no comment could be posted', () => {
+        const post = async (prLevelStatus: string, template?: string) => {
+            const createIssueComment = jest.fn().mockResolvedValue({ id: 1 });
+            const updateIssueComment = jest.fn().mockResolvedValue(undefined);
+            const service = new CommentManagerService(
+                {} as any,
+                { processTemplate: async (t: string) => t } as any,
+                {} as any,
+                {} as any,
+                { createIssueComment, updateIssueComment } as any,
+                {} as any,
+            );
+            const prLevel = [
+                {
+                    comment: { suggestion: { relevantFile: 'a.ts' } },
+                    deliveryStatus: prLevelStatus,
+                },
+            ] as any;
+            const config = { languageResultPrompt: LanguageValue.ENGLISH };
+            const repo = { name: 'repo', id: 'repo-1' };
+            await service.createComment(
+                { organizationId: 'org' } as any,
+                7,
+                repo,
+                PlatformType.GITHUB,
+                [],
+                LanguageValue.ENGLISH,
+                [],
+                config as any,
+                template,
+                undefined,
+                prLevel,
+                false,
+            );
+            await service.updateOverallComment(
+                { organizationId: 'org' } as any,
+                7,
+                repo,
+                11,
+                12,
+                PlatformType.GITHUB,
+                [],
+                config as any,
+                undefined,
+                template,
+                false,
+                undefined,
+                false,
+                undefined,
+                undefined,
+                undefined,
+                false,
+                undefined,
+                undefined,
+                prLevel,
+            );
+            return [
+                createIssueComment.mock.calls[0][0].body as string,
+                updateIssueComment.mock.calls[0][0].body as string,
+            ];
+        };
+
+        // The summary without a template already says the comments could
+        // not be posted; the template must not replace it.
+        it('posts the default summary instead', async () => {
+            // Each summary carries a random marker; the rest must match.
+            const unmarked = (bodies: string[]) =>
+                bodies.map((b) =>
+                    b.replace(/<!-- kody-codereview-completed-[^>]*-->/, ''),
+                );
+            const withTemplate = unmarked(
+                await post('failed', 'Custom end review'),
+            );
+
+            expect(withTemplate).toEqual(unmarked(await post('failed')));
+            expect(withTemplate.map((b) => b.split('\n')[0])).toEqual([
+                '## Code Review Completed, but its comments could not be posted ⚠️',
+                '## Code Review Completed, but its comments could not be posted ⚠️',
+            ]);
+        });
+
+        it('keeps the template when a comment was posted', async () => {
+            expect(await post('sent', 'Custom end review')).toEqual([
+                'Custom end review',
+                'Custom end review',
+            ]);
+        });
+    });
+
     describe('generatePullRequestFinishSummaryMarkdown — skipped rules reach the PR body (KRC-16)', () => {
         // messageProcessor is constructor arg #2; the config block calls it.
         const withProcessor = () =>

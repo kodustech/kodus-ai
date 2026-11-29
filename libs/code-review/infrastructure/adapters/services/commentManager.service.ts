@@ -1325,17 +1325,11 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
             // `withErrors` variant renders the real reason.
             // Same when no comment could be posted: a template written for a
             // finished review would hide that the findings never reached it.
-            const nothingDelivered =
-                countUndeliveredComments(
-                    codeSuggestions,
-                    prLevelCommentResults,
-                ) > 0 &&
-                ![
-                    ...(codeSuggestions ?? []),
-                    ...(prLevelCommentResults ?? []),
-                ].some((c) => c?.deliveryStatus === DeliveryStatus.SENT);
             let commentBody =
-                reviewFailed || nothingDelivered ? undefined : finalCommentBody;
+                reviewFailed ||
+                nothingDelivered(codeSuggestions, prLevelCommentResults)
+                    ? undefined
+                    : finalCommentBody;
 
             if (!commentBody || commentBody === '') {
                 commentBody = await this.generateLastReviewCommenBody(
@@ -3378,10 +3372,14 @@ ${reviewOptions}
         let commentBody: string;
 
         // Same rationale as updateOverallComment: customer end-review
-        // templates assert success; when the review failed we override to
-        // the default path so the `withErrors` variant shows the real
-        // reason instead of a misleading "all good" template.
-        if (endReviewMessage && !reviewFailed) {
+        // templates assert success; when the review failed, or none of its
+        // comments could be posted, we override to the default path so the
+        // summary shows the real outcome instead of a misleading template.
+        if (
+            endReviewMessage &&
+            !reviewFailed &&
+            !nothingDelivered(codeSuggestions, prLevelCommentResults)
+        ) {
             const placeholderContext = await this.getTemplateContext(
                 changedFiles,
                 organizationAndTeamData,
@@ -3634,6 +3632,16 @@ function countUndeliveredComments(
                 c?.deliveryStatus === DeliveryStatus.FAILED ||
                 c?.deliveryStatus === DeliveryStatus.FAILED_LINES_MISMATCH,
         ).length;
+}
+
+/** The review produced comments and the platform refused every one. */
+function nothingDelivered(
+    ...results: Array<CommentResult[] | undefined>
+): boolean {
+    return (
+        countUndeliveredComments(...results) > 0 &&
+        !results.flat().some((c) => c?.deliveryStatus === DeliveryStatus.SENT)
+    );
 }
 
 /** Tokens a text can never exceed: a summary call must fit the window. */
