@@ -1,3 +1,4 @@
+import { parsedJson } from '@libs/runtime/contracts/json-text';
 import {
     evaluateIntentAssertion,
     type IntentAnswer,
@@ -55,14 +56,7 @@ const cut = (s: string) => (s.length > VALUE_CHARS ? `${s.slice(0, VALUE_CHARS -
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-function parsed(text: string | undefined): { ok: true; value: unknown } | { ok: false } {
-    if (text === undefined) return { ok: false };
-    try {
-        return { ok: true, value: JSON.parse(text) };
-    } catch {
-        return { ok: false };
-    }
-}
+const parsed = parsedJson;
 
 const requestOf = (body: string | undefined) => {
     const r = parsed(body);

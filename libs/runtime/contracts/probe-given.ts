@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { HttpProbeSchema, type HttpProbe, type Probe } from '@libs/runtime/probe/probe.schema';
 
+import { parsedJson } from './json-text';
 import { type JsonPathSegment, parseJsonPath } from './probe-assertions';
 
 // Given requests (docs/runtime/run-path.md step 14): the data a probe's route
@@ -167,12 +168,9 @@ const resolveAt = (root: unknown, path: JsonPathSegment[]): unknown => {
 export function captureFrom(r: GivenRequest, body: string): { vars: GivenVars } | { missing: string } {
     const entries = Object.entries(r.capture ?? {});
     if (!entries.length) return { vars: {} };
-    let json: unknown;
-    try {
-        json = JSON.parse(body);
-    } catch {
-        return { missing: entries[0][0] };
-    }
+    const parsed = parsedJson(body);
+    if (!parsed.ok) return { missing: entries[0][0] };
+    const json = parsed.value;
     const vars: GivenVars = {};
     for (const [name, path] of entries) {
         const value = resolveAt(json, parseJsonPath(path) ?? []);
