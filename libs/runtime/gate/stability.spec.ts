@@ -72,6 +72,15 @@ describe('stability history (ADR-050)', () => {
             expect(probeKeyOf({ kind: 'http', method: 'GET', path: '/api/orders?id=1' } as never)).toBe('http GET /api/orders');
         });
 
+        it('two probes on one route with different given requests have different stability keys, and one without keeps its old key', () => {
+            const spec = { kind: 'http', method: 'GET', path: '/orders/1' } as never;
+            const a = probeKeyOf(spec, [{ method: 'POST', path: '/products', body: '{"name":"mug"}', headers: { 'content-type': 'application/json' } }]);
+            const b = probeKeyOf(spec, [{ method: 'POST', path: '/products', body: '{"name":"cup"}', headers: { 'content-type': 'application/json' } }]);
+            expect(a).toMatch(/^http GET \/orders\/1 given:[0-9a-f]{16}$/);
+            expect(a).not.toBe(b);
+            expect(probeKeyOf(spec)).toBe('http GET /orders/1');
+        });
+
         it('keys a sql probe by its target and query, never one key for every query of a database', () => {
             const a = probeKeyOf({ kind: 'sql', target: { service: 'db' }, query: 'select 1' } as never);
             const b = probeKeyOf({ kind: 'sql', target: { service: 'db' }, query: 'select 2' } as never);

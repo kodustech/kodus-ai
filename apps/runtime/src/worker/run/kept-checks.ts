@@ -1,4 +1,5 @@
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
+import type { Given } from '@libs/runtime/contracts/probe-given';
 import {
     KEPT_CHECK_SOURCE,
     KEPT_CHECKS_BUDGET_MS,
@@ -49,7 +50,7 @@ export interface KeptPhaseInput {
     /** What each side was observed to be, from the check's steps (probe-proof.ts): the verdict is sealed with it. */
     proofOf: (steps: GateStep[], probeId: string) => ProbeProof;
     /** One probe on both sides through the gate: replayProbe with the Run's claims, image, evidence and canaries. */
-    replay: (probe: Probe, index: number, opts: { assertions?: ProbeAssertions; stability: StabilityPolicy }) => Promise<ReplayResult>;
+    replay: (probe: Probe, index: number, opts: { assertions?: ProbeAssertions; given?: Given; stability: StabilityPolicy }) => Promise<ReplayResult>;
     /** Each played check's verdict and steps, as it settles: a halt keeps what was played. */
     onVerdict: (verdict: ProbeVerdict, steps: GateStep[]) => void;
     /** Filled in request order as the phase goes. */
@@ -82,7 +83,7 @@ export async function playKeptChecks(input: KeptPhaseInput): Promise<void> {
             continue;
         }
         const kept = keptCheckProbe(check);
-        const replayed = await input.replay(withRunIdentity(kept, input.base.identity), input.firstIndex + k, { ...(check.assertions ? { assertions: check.assertions } : {}), stability });
+        const replayed = await input.replay(withRunIdentity(kept, input.base.identity), input.firstIndex + k, { ...(check.assertions ? { assertions: check.assertions } : {}), ...(check.probe.given ? { given: check.probe.given } : {}), stability });
         const { steps } = replayed;
         const stale = keptCheckStaleness(steps, { keptStatus: check.assertions?.status });
         input.onVerdict(verdictOf(input, check, kept, replayed, stale, stability), steps);

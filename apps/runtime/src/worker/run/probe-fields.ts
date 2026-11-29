@@ -21,8 +21,29 @@ export function toGateStep(args: {
     baselineRound?: boolean;
     /** What the ready check answered right before the probe (GateStep.readyStatus). */
     readyStatus?: number;
+    /** The probe's given requests failed on this round (worker/run/given.ts): the probe was never sent. */
+    given?: { failure: string; imageId: string };
 }): GateStep {
     const { probe, side, round, stepId, result } = args;
+    if (args.given) {
+        // A healthy round that answered only this: no request log (a given request never covers its route), no expectation.
+        return {
+            stepId,
+            probeId: probe.id,
+            side,
+            round,
+            executor: 'observer',
+            imageId: args.given.imageId,
+            transport: 'ok',
+            vmHealth: 'ok',
+            timedOut: false,
+            fields: { given: args.given.failure },
+            expectedHolds: false,
+            given: args.given.failure,
+            ...(round === 1 ? { warmup: true } : {}),
+            requests: [],
+        };
+    }
     if ('code' in result) {
         return {
             stepId,

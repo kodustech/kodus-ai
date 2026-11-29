@@ -80,6 +80,24 @@
         }
     },
     {
+        "id": "express-product-no-description",
+        "checks": "A changed helper (summarize) that calls product.description.trim() only crashes for a product with no description: the probe of POST /api/stock-checks needs given requests that create that product through POST /api/products, capture its id and use it as {{product_id}}",
+        "source": { "fixture": "express-product-no-description" },
+        "machine": "source",
+        "targets": [{ "service": "app", "port": 3000, "kind": "http" }],
+        "expected": {
+            "routes": [
+                {
+                    "entryPoint": "^POST /(api/)?stock-checks$",
+                    "path": "^/api/stock-checks$",
+                    "given": { "method": "POST", "path": "^/api/products$", "usesCapture": true }
+                }
+            ],
+            "allowedPaths": ["^/api/stock-checks$"],
+            "cannotProve": []
+        }
+    },
+    {
         "id": "nest-service-via-controller",
         "checks": "A changed Nest service with no route of its own is probed through the controller route that calls it, GET /api/pricing/quote (global prefix api) via src/pricing/pricing.service.ts",
         "source": { "fixture": "nest-service-via-controller" },

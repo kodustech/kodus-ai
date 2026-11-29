@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { BrowserProbeSchema, CompareFieldSchema, HttpProbeSchema, type Probe } from '@libs/runtime/probe/probe.schema';
 
 import { ProbeAssertionsSchema } from './probe-assertions';
+import { GivenSchema } from './probe-given';
 
 // A kept check (docs/runtime/kept-checks.md): the probe that proved a
 // regression, kept so every later Run of the repository plays it again on base
@@ -40,6 +41,8 @@ export const KeptCheckProbeSchema = z.strictObject({
     purpose: z.string().min(1).max(512),
     expected: z.string().min(1).max(2_048),
     compare: z.array(CompareFieldSchema).min(1).max(9),
+    /** The requests that made the data the probe needs, played before it on each side (probe-given.ts). Absent: none. */
+    given: GivenSchema.optional(),
 });
 export type KeptCheckProbe = z.infer<typeof KeptCheckProbeSchema>;
 

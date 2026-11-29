@@ -24,6 +24,13 @@ describe('KeptCheckSchema', () => {
         expect(KeptCheckSchema.safeParse(rest).success).toBe(false);
     });
 
+    it('keeps the given requests of its probe, and a stored check without them still parses', () => {
+        const given = [{ method: 'POST' as const, path: '/products', headers: { 'content-type': 'application/json' }, body: '{"name":"mug"}', capture: { product_id: '$.id' } }];
+        const parsed = KeptCheckSchema.parse({ ...http, probe: { ...http.probe, given } });
+        expect(parsed.probe.given).toEqual(given);
+        expect(KeptCheckSchema.parse(http).probe).not.toHaveProperty('given');
+    });
+
     it('refuses a sql or shell probe', () => {
         const sql = { ...http, assertions: undefined, probe: { ...http.probe, spec: { kind: 'sql', target: { service: 'db', port: 5432 }, query: 'select 1', timeoutMs: 1_000 } } };
         const shell = { ...http, assertions: undefined, probe: { ...http.probe, spec: { kind: 'shell', command: 'true', timeoutMs: 1_000 } } };

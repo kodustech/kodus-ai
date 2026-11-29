@@ -1489,6 +1489,7 @@ async function baseAhead(run: RunScope, firstBase: Promise<AcquireTry>, plan: Ag
                 // The Run's drawn identifiers in place of their tokens, as the base claim set them (S-36).
                 probe: withRunIdentity(planned.probe, base.identity),
                 assertions: planned.assertions,
+                ...(planned.given ? { given: planned.given } : {}),
                 securityOf,
                 baseClaimId: base.claimId,
                 pinnedImageId: base.manifest.imageId,
@@ -1570,7 +1571,7 @@ async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRun, beha
     };
     // The probes' stability history (ADR-050): read once, in one step, before the first replay.
     const scope = { orgId: req.organizationId, environmentId: req.environment.environmentId };
-    const keys = plan.probes.map((p) => probeKeyOf(p.probe.spec));
+    const keys = plan.probes.map((p) => probeKeyOf(p.probe.spec, p.given));
     const wanted = [...new Set(keys.filter((k): k is string => !!k))].sort();
     const stability = deps.stability;
     const history: Record<string, StabilityRecord[]> = stability && wanted.length ? await deps.step('stability:read', () => stability.read(scope, wanted)) : {};
@@ -1585,6 +1586,7 @@ async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRun, beha
                 // As the first base round played it: the base claim's identity, the same probe on both sides (S-36).
                 probe: withRunIdentity(planned.probe, ready.base.identity),
                 assertions: planned.assertions,
+                ...(planned.given ? { given: planned.given } : {}),
                 securityOf,
                 claims: { base: ready.base.claimId, pr: ready.pr.claimId },
                 pinnedImageId: ready.pinnedImageId,
@@ -1687,6 +1689,7 @@ async function replayKeptChecks(run: RunScope, ready: ReadySides, t: TestedRun, 
                     index,
                     probe,
                     ...(o.assertions ? { assertions: o.assertions } : {}),
+                    ...(o.given ? { given: o.given } : {}),
                     securityOf,
                     claims: { base: ready.base.claimId, pr: ready.pr.claimId },
                     pinnedImageId: ready.pinnedImageId,
@@ -2097,6 +2100,8 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     const reproduction = reproductionFor({
         findings: verdict.findings,
         probes: [...plan.probes, ...t.intentProbes].map((p) => p.probe),
+        // The data a probe's route needs: a person reproducing the finding makes it first, as the replay did.
+        givenOf: (id) => plan.probes.find((p) => p.probe.id === id)?.given,
         observed: (f) => ({ ...withObserved('base', observedOf(allSteps, f.baseStepIds)), ...withObserved('pr', observedOf(allSteps, f.prStepIds)) }),
         expose: req.environment.expose,
         recipe: req.environment.recipe,

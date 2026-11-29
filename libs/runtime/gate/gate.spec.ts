@@ -520,3 +520,49 @@ describe('decideProbe: the cold first round after a reset', () => {
         expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding' });
     });
 });
+
+describe('decideProbe with given requests (contracts/probe-given.ts)', () => {
+    const given = (failure: string) => ({ given: failure, expectedHolds: false });
+
+    it('given requests that fail on main leave the probe inconclusive, never not_reproduced', () => {
+        const failed = 'given request 1 (POST /api/products) answered 500';
+        const d = decide([
+            step('base', 1, { given: failed }, given(failed)),
+            step('base', 2, { given: failed }, given(failed)),
+            step('pr', 1, { given: failed }, given(failed)),
+            step('pr', 2, { given: failed }, given(failed)),
+        ]);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
+        expect(d.kind === 'verdict' && d.reason).toContain('failed on main');
+    });
+
+    it('given requests that pass on main and fail on the PR in every round are a finding that names them', () => {
+        const failed = 'given request 1 (POST /api/products) answered 500';
+        const d = decide([
+            step('base', 1, { status: '200' }),
+            step('base', 2, { status: '200' }),
+            step('pr', 1, { given: failed }, given(failed)),
+            step('pr', 2, { given: failed }, given(failed)),
+        ]);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', findingKind: 'behavior_change', differingFields: ['given'] });
+        expect(d.kind === 'verdict' && d.reason).toContain('POST /api/products');
+    });
+
+    it('a given failure on one PR round asks for another round instead of deciding', () => {
+        const failed = 'given request 1 (POST /api/products) answered 500';
+        const d = decide([step('base', 1, { status: '200' }), step('base', 2, { status: '200' }), step('pr', 1, { status: '200' }), step('pr', 2, { given: failed }, given(failed))]);
+        expect(d).toMatchObject({ kind: 'more_rounds', pr: 1 });
+    });
+
+    it('a given failure on the cold first base round alone is set aside like any cold round', () => {
+        const failed = 'given request 1 (POST /api/products) answered 503';
+        const d = decide([
+            step('base', 1, { given: failed }, { ...given(failed), warmup: true }),
+            step('base', 2, { status: '200' }),
+            step('base', 3, { status: '200' }),
+            step('pr', 1, { status: '200' }, { warmup: true }),
+            step('pr', 2, { status: '200' }),
+        ]);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+    });
+});

@@ -3,6 +3,7 @@ import { EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { ProbeOutcome } from '@libs/runtime/environment';
 import { type Probe, WARMUP_PROBE_SUFFIX } from '@libs/runtime/probe';
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
+import type { Given } from '@libs/runtime/contracts/probe-given';
 import { laneOf, type ReplayLane, type ReplayLanes, replayLanesOf } from '@libs/runtime/run/replay-lanes';
 import { type ResponseDiff, responseDiffOf, type ResponseSample, statusChangeOf, responseTextSample } from '@libs/runtime/run/response-diff';
 import { redactPatterns } from '@libs/runtime/redaction';
@@ -11,6 +12,7 @@ import { Canary, CanaryLeakError, containsCanary, redactCanaries, redactDeep } f
 import { answered, exitedMessage, type ReadyTarget, RUN_READY_INTERVAL_MS, waitUntilReady } from '../env/ready-check';
 import { checkClaimLease, type ClaimLeaseFailed, throwClaimLeaseFailure } from '../env/claim-liveness';
 import type { StepRunner } from './ports';
+import { playGiven } from './given';
 import { toGateStep } from './probe-fields';
 import { type BrowserBaseline, checkUploadedRefs, envErrorEvidence, evidenceRequestOf, putStepOutput, type RunEvidence } from './run-evidence';
 import { isSecurityViolation, SecurityViolationError } from './security-violation';
@@ -100,6 +102,8 @@ export interface ReplayArgs {
     index: number;
     probe: Probe;
     assertions?: ProbeAssertions;
+    /** The requests that make the data the probe needs, played before it on every round of both sides (worker/run/given.ts). */
+    given?: Given;
     /** An intent probe's quoted assertions: what each round expects (gate/stated-intent.ts). */
     intent?: StatedIntentCheck[];
     securityOf?: (claimId: string) => Promise<string | undefined>;
@@ -143,7 +147,7 @@ export interface ReplayArgs {
 }
 
 /** What a round needs from the replay's arguments. */
-type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims'>;
+type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims'>;
 
 /** The step name of one round: the same whether the replay or playFirstBaseRound plays it, so its stepId and evidence are the same. */
 const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr', round: number) => `probe:${args.index}:${args.probe.id}:${side}:${round}`;
@@ -201,11 +205,27 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
             return { gate: toGateStep({ probe, side, round, stepId, result: lost }), leaked: false };
         }
     }
+    // The data the probe needs, made on this side's fresh machine (contracts/probe-given.ts). A given
+    // request that does not answer 2xx ends the round without the probe: the gate reads why.
+    let sent = toPlay;
+    if (args.given?.length) {
+        const g = await playGiven({ env, claimId: claims[side], probe: toPlay, given: args.given, stepIdOf: (i, t) => stableStepId(args.run.runId, args.run.attempt, `${name}:given:${i}:${t}`), sleep });
+        if ('error' in g) {
+            if (isSecurityViolation(g.error)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: g.error.signature };
+            if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'given', error: envErrorEvidence(g.error) });
+            return { gate: toGateStep({ probe, side, round, stepId, result: g.error }), leaked: false };
+        }
+        if ('failure' in g) {
+            if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'given', error: { code: 'given_failed', reason: g.failure } });
+            return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: g.failure, imageId: g.imageId } }), leaked: false };
+        }
+        sent = g.probe;
+    }
     // Cold after the reset for this route: send it unrecorded until it answers, then measure. A round that
     // fails after the warm-up still counts as it is: the warm-up only skips the first cold answers.
-    if (warmupOf(probe, 0)) {
+    if (warmupOf(sent, 0)) {
         for (let i = 0; i < WARMUP_MAX_TRIES; i++) {
-            const warm = await env.probe(claims[side], warmupOf(probe, i)!, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`));
+            const warm = await env.probe(claims[side], warmupOf(sent, i)!, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`));
             if (isSecurityViolation(warm)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: warm.signature };
             if (answered(warm)) break;
             if (i < WARMUP_MAX_TRIES - 1) await sleep(WARMUP_INTERVAL_MS);
@@ -214,7 +234,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     // Issued here, right before the probe, so a grant lives the probe's timeout and not the reset's.
     const at = { runId: args.run.runId, side, stepId };
     const capture = browser ? [...BROWSER_ROUND_CAPTURE] : [...ROUND_CAPTURE];
-    const raw = await env.probe(claims[side], toPlay, stepId, evidenceRequestOf(args.evidence, at, capture, probe.spec.timeoutMs, knownBaseline, probe.evidence));
+    const raw = await env.probe(claims[side], sent, stepId, evidenceRequestOf(args.evidence, at, capture, probe.spec.timeoutMs, knownBaseline, probe.evidence));
     if (isSecurityViolation(raw)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: raw.signature };
     // The checkpoint keeps only the redacted result; the value never reaches a GateStep.
     let leaked = !!args.canaries?.length && containsCanary(JSON.stringify(raw), args.canaries);

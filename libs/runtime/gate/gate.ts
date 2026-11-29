@@ -39,6 +39,12 @@ export interface GateStep {
      * alone differs (setAsideColdRounds).
      */
     warmup?: boolean;
+    /**
+     * The probe's given requests (contracts/probe-given.ts) did not all answer
+     * 2xx on this round, so the probe was never sent: which one and how. Its
+     * fields hold only `given`; main failing them leaves nothing to compare.
+     */
+    given?: string;
 }
 
 export type Verdict = SharedVerdict;
@@ -119,6 +125,9 @@ export const isDecisiveField = (field: string) => !field.includes('.');
  * difference is the finding then. A round the cell could not measure is
  * "not measured", never a difference.
  */
+/** The start of the reason of a probe whose given requests failed on main (report.ts reads it for the uncovered reason). */
+export const GIVEN_FAILED_ON_MAIN = 'the given requests failed on main, so the probe was never sent there';
+
 export const isMeasureField = (field: string) => field.startsWith('pixels.');
 
 const verdict = (
@@ -210,6 +219,10 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         return verdict('inconclusive', 'no observer step on one side; internal evidence never decides');
     }
 
+    // The given requests failed on main: the probe never ran there, so nothing on the PR can be compared with it.
+    const baseGiven = base.find((s) => s.given !== undefined);
+    if (baseGiven) return verdict('inconclusive', `${GIVEN_FAILED_ON_MAIN}: ${baseGiven.given}`);
+
     // Rule 5: lost transport, timeout, OOM or crash.
     const baseHealthy = base.every(healthy);
     const prUnhealthy = pr.filter((s) => !healthy(s));
@@ -230,6 +243,17 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
 
     if (base.length < 2) {
         return { kind: 'more_rounds', base: 2 - base.length, pr: 0, reason: 'the base needs two rounds' };
+    }
+
+    // The given requests pass on main and fail on the PR: the PR broke the data the probe needs, which is a
+    // change of its own. Every PR round must say so; some only is asked again, then left undecided.
+    const prGiven = pr.filter((s) => s.given !== undefined);
+    if (prGiven.length > 0) {
+        if (prGiven.length === pr.length && pr.length >= 2) {
+            return verdict('finding', `the given requests pass on main and fail on the PR in every round: ${prGiven[0].given}`, { findingKind: 'behavior_change', differingFields: ['given'] });
+        }
+        if (pr.length < maxRounds) return { kind: 'more_rounds', base: 0, pr: 1, reason: 'the given requests failed on the PR; repeat before deciding' };
+        return verdict('inconclusive', 'the given requests failed on some PR rounds only');
     }
 
     // Rule 1: fields where base rounds disagree are masked, unless the verdict rests on them.

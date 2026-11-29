@@ -66,3 +66,44 @@ describe('reconOnBase', () => {
         expect(a.doubts).toEqual(expect.arrayContaining([expect.stringContaining('different text or markup')]));
     });
 });
+
+describe('reconOnBase with given requests', () => {
+    const json = { 'content-type': 'application/json' };
+    const withGiven = (): PlannedProbe => {
+        const p = planned('/api/stock-checks', { entryPoint: 'POST /api/stock-checks' });
+        if (p.probe.spec.kind !== 'http') throw new Error('http');
+        return {
+            ...p,
+            probe: { ...p.probe, spec: { ...p.probe.spec, method: 'POST', path: '/api/stock-checks/{{product_id}}' } },
+            given: [{ method: 'POST', path: '/api/products', headers: { 'Content-Type': 'application/json' }, body: '{"name":"Mug"}', capture: { product_id: '$.id' } }],
+        };
+    };
+    const recon = async (answers: Array<{ status: number; body: string }>) => {
+        const sent: string[] = [];
+        const left = [...answers];
+        const env = {
+            probe: async (_claim: string, probe: { spec: { method: string; path: string } }, stepId: string) => {
+                sent.push(`${probe.spec.method} ${probe.spec.path}`);
+                const a = left.shift() ?? { status: 500, body: '' };
+                return { stepId, executor: 'observer' as const, imageId: 'img', transport: 'ok' as const, http: { status: a.status, headers: json, body: a.body } };
+            },
+        };
+        const { answers: out } = await reconOnBase({ env: env as never, baseClaimId: 'c', probes: [withGiven()], entryPoints: [], stepIdOf: (i, n) => `s-${i}-${n}`, canaries: [], sleep: async () => undefined });
+        return { sent, answer: out[0] };
+    };
+
+    it('plays the given requests first and sends the probe with the captured value written in', async () => {
+        const { sent, answer } = await recon([
+            { status: 201, body: '{"id":"7"}' },
+            { status: 200, body: '{"items":[]}' },
+        ]);
+        expect(sent).toEqual(['POST /api/products', 'POST /api/stock-checks/7']);
+        expect(answer).toMatchObject({ status: 200 });
+    });
+
+    it('reports failed given requests as the probe\'s doubt and does not send the probe', async () => {
+        const { sent, answer } = await recon([{ status: 422, body: '{}' }]);
+        expect(sent).toEqual(['POST /api/products']);
+        expect(answer.doubts).toEqual([expect.stringContaining('the given requests failed on base: given request 1 (POST /api/products) answered 422')]);
+    });
+});

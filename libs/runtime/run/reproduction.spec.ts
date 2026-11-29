@@ -72,6 +72,23 @@ const artifact = (overrides: Partial<Parameters<typeof reproductionManifest>[0]>
 });
 
 describe('reproduction data', () => {
+    it('the reproduction lists the given requests in order with their secrets redacted', () => {
+        const spec: Probe['spec'] = { kind: 'http', target: { service: 'web', port: 3000 }, method: 'GET', path: '/orders/1', timeoutMs: 1000 };
+        const given = [
+            { method: 'POST' as const, path: '/products', headers: { 'content-type': 'application/json', Authorization: 'Bearer ghp_abcdefghijklmnopqrstuvwxyz0123456789' }, body: '{"name":"mug"}', capture: { product_id: '$.id' } },
+            { method: 'POST' as const, path: '/carts/{{product_id}}', body: '{"token":"ghp_abcdefghijklmnopqrstuvwxyz0123456789"}', headers: { 'content-type': 'application/json' } },
+        ];
+        const r = reproductionFor({ findings: [finding('o1')], probes: [probe('o1', spec)], givenOf: () => given, observed: () => ({}), expose });
+        const listed = r!.probes[0].given!;
+        expect(listed.map((g) => g.path)).toEqual(['/products', '/carts/{{product_id}}']);
+        expect(JSON.stringify(listed)).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789');
+        expect(listed[0].capture).toEqual({ product_id: '$.id' });
+        const plain = reproductionFor({ findings: [finding('o1')], probes: [probe('o1', spec)], observed: () => ({}), expose });
+        expect(plain!.probes[0]).not.toHaveProperty('given');
+        const out = reproductionManifest({ runId: 'run-1', repositoryName: 'acme/shop', prNumber: 42, baseSha: BASE, headSha: HEAD, reproduction: r!, probeId: 'o1' });
+        expect(out!.manifest.probe.given).toHaveLength(2);
+    });
+
     it('retains internal historical probe metadata without exporting boot commands', () => {
         const r = reproduction();
         expect(r.probes.map(p => p.probeId)).toEqual([hostile.id]);

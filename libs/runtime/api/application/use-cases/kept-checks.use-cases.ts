@@ -82,7 +82,7 @@ export class KeepRuntimeCheckUseCase {
         const spec = recorded.spec;
         if (spec.kind !== 'http' && spec.kind !== 'browser') throw new UnprocessableEntityException('Only HTTP and browser probes can be kept');
         // A probe the redactor changed would replay a request other than the one that proved the regression.
-        if ([JSON.stringify(spec), recorded.purpose, recorded.expected].some((t) => t.includes(REDACTION_MARKER))) {
+        if ([JSON.stringify(spec), JSON.stringify(recorded.given ?? []), recorded.purpose, recorded.expected].some((t) => t.includes(REDACTION_MARKER))) {
             throw new UnprocessableEntityException('The probe carried a secret-looking value; it cannot be kept as sent');
         }
         let assertions: { kind: 'http'; status: number } | undefined;
@@ -96,12 +96,12 @@ export class KeepRuntimeCheckUseCase {
         const check = KeptCheckSchema.safeParse({
             keptCheckId: randomUUID(),
             entryPoint: finding.entryPoint,
-            probe: { spec, purpose: recorded.purpose, expected: recorded.expected, compare: [...COMPARE_OF[spec.kind]] },
+            probe: { spec, purpose: recorded.purpose, expected: recorded.expected, compare: [...COMPARE_OF[spec.kind]], ...(recorded.given?.length && spec.kind === 'http' ? { given: recorded.given } : {}) },
             ...(assertions ? { assertions } : {}),
             differingFields: (finding.differingFields ?? []).slice(0, 5),
             sourcePrNumber: run.prNumber,
         });
-        const probeKey = probeKeyOf(spec);
+        const probeKey = probeKeyOf(spec, check.success ? check.data.probe.given : undefined);
         if (!check.success || !probeKey) throw new UnprocessableEntityException('The recorded probe cannot be kept');
         const keptBy = input.user?.uuid;
         if (!keptBy) throw new NotFoundException('User not found');

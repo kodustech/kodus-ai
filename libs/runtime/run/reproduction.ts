@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { EXPOSE_KINDS, type ExposeKind } from '@libs/runtime/contracts/enums';
+import { type Given, GivenSchema } from '@libs/runtime/contracts/probe-given';
 import { BrowserProbeSchema, HttpProbeSchema, SqlProbeSchema, type BrowserProbe, type HttpProbe, type Probe, type SqlProbe } from '@libs/runtime/probe/probe.schema';
 import { parseRecipe, type Recipe } from '@libs/runtime/protocol/recipe';
 import { redactPatterns } from '@libs/runtime/redaction/redaction';
@@ -22,6 +23,8 @@ export interface ReproducibleProbe {
     purpose: string;
     expected: string;
     spec: HttpProbe | SqlProbe | BrowserProbe;
+    /** The requests that made the data the probe needs, in the order they were sent, redacted like the probe's own request. */
+    given?: Given;
     /** What the target was, from the environment's expose list. */
     targetKind?: ExposeKind;
     base?: Observed;
@@ -48,15 +51,17 @@ export interface RunReproduction {
 
 const redact = (text: string) => redactPatterns(text).text;
 
+const redactRequest = <T extends { path: string; headers?: Record<string, string>; body?: string }>(r: T): T => ({
+    ...r,
+    path: redact(r.path),
+    ...(r.headers ? { headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k, redact(v)])) } : {}),
+    ...(r.body !== undefined ? { body: redact(r.body) } : {}),
+});
+
 function redactSpec(spec: HttpProbe | SqlProbe | BrowserProbe): HttpProbe | SqlProbe | BrowserProbe {
     switch (spec.kind) {
         case 'http':
-            return {
-                ...spec,
-                path: redact(spec.path),
-                ...(spec.headers ? { headers: Object.fromEntries(Object.entries(spec.headers).map(([k, v]) => [k, redact(v)])) } : {}),
-                ...(spec.body !== undefined ? { body: redact(spec.body) } : {}),
-            };
+            return redactRequest(spec);
         case 'sql':
             return { ...spec, query: redact(spec.query) };
         case 'browser':
@@ -74,6 +79,8 @@ function redactSpec(spec: HttpProbe | SqlProbe | BrowserProbe): HttpProbe | SqlP
 export function reproductionFor(args: {
     findings: ProbeVerdict[];
     probes: Probe[];
+    /** The given requests of a planned probe, by probe id (they are not on the wire Probe). */
+    givenOf?: (probeId: string) => Given | undefined;
     observed: (finding: ProbeVerdict) => { base?: Observed; pr?: Observed };
     expose: { service: string; port: number; kind: ExposeKind }[];
     recipe?: { path: string; content?: string | null };
@@ -85,6 +92,7 @@ export function reproductionFor(args: {
         const p = byId.get(f.probeId);
         if (!p || p.spec.kind === 'shell') continue;
         const spec = p.spec;
+        const given = spec.kind === 'http' ? args.givenOf?.(p.id) : undefined;
         const target = spec.kind === 'browser' ? undefined : args.expose.find((e) => e.service === spec.target.service && e.port === spec.target.port);
         probes.push({
             probeId: p.id,
@@ -92,6 +100,7 @@ export function reproductionFor(args: {
             purpose: redact(p.purpose),
             expected: redact(p.expected),
             spec: redactSpec(spec),
+            ...(given?.length ? { given: given.map(redactRequest) } : {}),
             ...(target ? { targetKind: target.kind } : {}),
             ...args.observed(f),
         });
@@ -136,6 +145,7 @@ export const ReproductionManifestSchema = z.strictObject({
         purpose: z.string().min(1).max(512),
         expected: z.string().min(1).max(2_048),
         spec: z.union([HttpProbeSchema, SqlProbeSchema, BrowserProbeSchema]),
+        given: GivenSchema.optional(),
         targetKind: z.enum(EXPOSE_KINDS).optional(),
         base: ObservedSchema.optional(),
         pr: ObservedSchema.optional(),
@@ -178,6 +188,7 @@ export function reproductionManifest(args: {
         run: { runId: args.runId, repositoryName: args.repositoryName, prNumber: args.prNumber, baseSha: args.baseSha, headSha: args.headSha, ...(imageId ? { imageId } : {}) },
         probe: {
             probeId: p.probeId, entryPoint: p.entryPoint, purpose: p.purpose, expected: p.expected, spec: p.spec,
+            ...(p.given ? { given: p.given } : {}),
             ...(p.targetKind ? { targetKind: p.targetKind } : {}),
             ...(p.base ? { base: p.base } : {}), ...(p.pr ? { pr: p.pr } : {}),
         },

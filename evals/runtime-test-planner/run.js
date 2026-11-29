@@ -255,6 +255,18 @@ const re = (s) => new RegExp(s);
 const pathOf = (p) => String(p.probe?.spec?.path ?? p.probe?.spec?.url ?? '');
 const names = (line, what) => line === what || line.startsWith(`${what}:`) || line.startsWith(`${what} `) || line.startsWith(`unmapped:${what}`);
 
+const PLACEHOLDER = /\{\{([a-z][a-z0-9_]*)\}\}/g;
+/** Whether a probe carries a given request of this method and path, and (usesCapture) writes a value one of them captures. */
+function givenOk(match, want) {
+    const given = (match && match.given) || [];
+    if (!given.some((g) => g.method === want.method && re(want.path).test(String(g.path)))) return false;
+    if (!want.usesCapture) return true;
+    const captured = new Set(given.flatMap((g) => Object.keys(g.capture || {})));
+    const spec = match.probe?.spec || {};
+    const used = [String(spec.path ?? ''), String(spec.body ?? '')].flatMap((t) => [...t.matchAll(PLACEHOLDER)].map((m) => m[1]));
+    return used.some((n) => captured.has(n));
+}
+
 /** What one side's plan got right on one case. */
 function score(testCase, side, { plan, trace, behavior }) {
     const exp = testCase.expected;
@@ -274,6 +286,7 @@ function score(testCase, side, { plan, trace, behavior }) {
             detail.push({ what: `via: ${r.via}`, ok });
         }
         if (r.compare) detail.push({ what: `compare: ${r.compare}`, ok: !!match && (match.probe.compare || []).includes(r.compare) });
+        if (r.given) detail.push({ what: `given: ${r.given.method} ${r.given.path.replace(/^\^|\$$/g, '')}${r.given.usesCapture ? ' with a captured value in the probe' : ''}`, ok: givenOk(match, r.given) });
     }
     const falseProbes = probes.filter((p) => !exp.allowedPaths.some((a) => re(a).test(pathOf(p))));
     detail.push({ what: 'no false probe (a route the diff does not reach)', ok: falseProbes.length === 0 });

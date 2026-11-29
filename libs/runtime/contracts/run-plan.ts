@@ -5,6 +5,7 @@ import type { EntryPoint } from '@libs/runtime/entry-points/extract';
 import type { AgentClaim } from '@libs/runtime/gate/gate';
 import { CompareFieldSchema, decidesVerdict, type Probe, ProbeSchema } from '@libs/runtime/probe/probe.schema';
 import { type IntentAssertion, type ProbeAssertions, ProbeAssertionsSchema, type StatedIntent } from './probe-assertions';
+import { type Given, GivenSchema, givenProblem } from './probe-given';
 
 // POST /internal/runtime/plan (ADR-069): the Run's test planner, an agent on
 // the product's harness with the org's BYOK (ADR-057). It reads the repository
@@ -41,6 +42,8 @@ export interface PlannedProbe {
     probe: Probe;
     /** Deterministic expectations, kept outside the cell's wire Probe. Absent on legacy plans. */
     assertions?: ProbeAssertions;
+    /** The requests that make the data the probe needs (probe-given.ts), kept outside the cell's wire Probe. Absent: none. */
+    given?: Given;
     entryPoint: string;
     /**
      * The changed file with no route of its own (an `unmapped` entry point) that
@@ -214,7 +217,7 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
     if (items.length > RUN_PLAN_LIMITS.maxProbes) rejected.push({ reason: `probes: only the first ${RUN_PLAN_LIMITS.maxProbes} are kept` });
     for (const item of items.slice(0, RUN_PLAN_LIMITS.maxProbes)) {
         // A probe written flat in the item ({entryPoint, id, spec, ...}) is the same probe.
-        const { entryPoint: _ep, via: _via, assertions: rawAssertions, ...flat } = item ?? {};
+        const { entryPoint: _ep, via: _via, assertions: rawAssertions, given: rawGiven, ...flat } = item ?? {};
         const rawProbe = { ...(item?.probe ?? flat) };
         // `expected` is the agent's prediction in words; a structured one is kept as its JSON text.
         if (rawProbe.expected !== undefined && typeof rawProbe.expected !== 'string') rawProbe.expected = JSON.stringify(rawProbe.expected);
@@ -257,8 +260,18 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
             rejected.push({ reason: `probe ${parsed.data.id}: ${browserProblem}` });
             continue;
         }
+        let given: Given | undefined;
+        if (rawGiven !== undefined && !(Array.isArray(rawGiven) && rawGiven.length === 0)) {
+            const g = GivenSchema.safeParse(rawGiven);
+            const problem = g.success ? givenProblem(g.data, parsed.data) : `given.${g.error.issues[0]?.path.join('.') ?? ''}: ${g.error.issues[0]?.message ?? 'invalid'}`;
+            if (problem) {
+                rejected.push({ reason: `probe ${parsed.data.id}: ${problem}` });
+                continue;
+            }
+            given = g.data;
+        }
         ids.add(parsed.data.id);
-        const checkedProbe = { probe: parsed.data, ...(asserted.data ? { assertions: asserted.data } : {}) };
+        const checkedProbe = { probe: parsed.data, ...(asserted.data ? { assertions: asserted.data } : {}), ...(given ? { given } : {}) };
         if (scope.mapped.includes(item.entryPoint)) {
             probes.push({ ...checkedProbe, entryPoint: item.entryPoint });
         } else if (typeof item.via === 'string' && scope.unmappedFiles.includes(item.via) && typeof item.entryPoint === 'string' && ROUTE.test(item.entryPoint)) {

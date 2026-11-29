@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 
 import type { ProbeSpec } from '@libs/runtime/probe/probe.schema';
 import type { Verdict } from '@libs/runtime/contracts/enums';
+import type { Given } from '@libs/runtime/contracts/probe-given';
 import { redactPatterns } from '@libs/runtime/redaction/redaction';
 
 import { GateStep, healthyStep, isMeasureField } from './gate';
@@ -101,10 +102,11 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
  * <hash of the query>`, `browser /login <hash of the steps>`. A shell probe
  * never decides and has none. Never a value the probe sent in clear.
  */
-export function probeKeyOf(spec: ProbeSpec): string | undefined {
+export function probeKeyOf(spec: ProbeSpec, given?: Given): string | undefined {
     switch (spec.kind) {
         case 'http':
-            return `http ${spec.method} ${routeOf(spec.path)}`;
+            // Same route with other given requests is another check; no given keeps the key stored history has.
+            return `http ${spec.method} ${routeOf(spec.path)}${given?.length ? ` given:${digest(given)}` : ''}`;
         case 'sql':
             return `sql ${spec.target.service} ${digest(spec.query)}`;
         case 'browser': {

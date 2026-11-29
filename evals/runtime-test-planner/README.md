@@ -72,6 +72,7 @@ The eval supplies data only: the repository (`sources.js`), what the base machin
 | grafana-8 (control) | CLI text (`reset_password_command.go`) | no probe; the file in cannotProve |
 | grafana-3 (control) | comment in `pkg/cmd/grafana/main.go` | no probe; the file in cannotProve |
 | express-route-mounted | Express handler `GET /orders/:id` on a router mounted at `/api` | a probe on `/api/orders/<id>` |
+| express-product-no-description | Express helper `summarize` calls `product.description.trim()`; crashes only for a product with no description | a probe on `POST /api/stock-checks` with `given` creating the product through `POST /api/products` and capturing its id |
 | nest-service-via-controller | Nest service with no route (global prefix `api`) | `GET /api/pricing/quote` via the service |
 | django-view-via-urls | Django `item_detail` view | `GET /api/items/<pk>/` via `items/views.py` |
 

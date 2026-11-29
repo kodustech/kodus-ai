@@ -13,6 +13,15 @@ const data = () => ({
 });
 
 describe("reproduction data boundary", () => {
+    it("the web reproduction reader accepts a manifest with given requests and refuses unknown keys in them", () => {
+        const base = data();
+        const given = [{ method: "POST", path: "/products", headers: { "content-type": "application/json" }, body: "{}", capture: { product_id: "$.id" } }];
+        const withGiven = { ...base, manifest: { ...base.manifest, probe: { ...base.manifest.probe, given } } };
+        expect(readReproductionDownload(withGiven, expected)).toBe(withGiven);
+        const bad = { ...base, manifest: { ...base.manifest, probe: { ...base.manifest.probe, given: [{ ...given[0], command: "unsafe" }] } } };
+        expect(readReproductionDownload(bad, expected)).toBeUndefined();
+    });
+
     it("accepts versioned data without introducing a browser dependency on server modules", () => {
         const value = data();
         expect(readReproductionDownload(value, expected)).toBe(value);

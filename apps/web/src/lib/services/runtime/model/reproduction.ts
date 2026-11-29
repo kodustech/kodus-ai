@@ -28,7 +28,7 @@ export function readReproductionDownload(
         !Number.isSafeInteger(run.prNumber) || Number(run.prNumber) < 1 ||
         !sha(run.baseSha) || !sha(run.headSha) ||
         (run.imageId !== undefined && (!text(run.imageId, 512) || run.imageId.trim() !== run.imageId || run.imageId === "latest"))) return undefined;
-    if (!only(probe, ["probeId", "entryPoint", "purpose", "expected", "spec", "targetKind", "base", "pr"]) ||
+    if (!only(probe, ["probeId", "entryPoint", "purpose", "expected", "spec", "given", "targetKind", "base", "pr"]) ||
         probe.probeId !== expected.probeId || !text(probe.entryPoint, 512) ||
         !text(probe.purpose, 512) || !text(probe.expected, 2048) || !record(probe.spec)) return undefined;
     const kind = probe.spec.kind;
@@ -37,6 +37,13 @@ export function readReproductionDownload(
         : kind === "sql" ? ["kind", "target", "query", "timeoutMs"]
         : kind === "browser" ? ["kind", "steps", "viewport", "role", "clock", "timeoutMs"] : undefined;
     if (!fields || !only(probe.spec, fields)) return undefined;
+    if (probe.given !== undefined) {
+        if (kind !== "http" || !Array.isArray(probe.given) || probe.given.length < 1 || probe.given.length > 3) return undefined;
+        const ok = probe.given.every((g) => record(g) &&
+            only(g, ["method", "path", "headers", "body", "role", "capture"]) &&
+            typeof g.method === "string" && typeof g.path === "string");
+        if (!ok) return undefined;
+    }
     // The API owns full probe-schema validation. The UI only renders/copies JSON;
     // it never interprets a query, browser step or any other value as executable.
     if (JSON.stringify(value).length > 1_048_576) return undefined;

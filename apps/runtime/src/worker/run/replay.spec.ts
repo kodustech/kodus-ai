@@ -508,3 +508,108 @@ describe('warm-up after the reset', () => {
         expect(out.steps.every((s) => s.fields.status === '200')).toBe(true);
     });
 });
+
+describe('given requests before the probe (contracts/probe-given.ts)', () => {
+    const stockCheck = ProbeSchema.parse({
+        id: 'stock-check-no-description',
+        origin: 'agent',
+        purpose: 'a stock check for a product without a description',
+        expected: '200',
+        compare: ['status'],
+        spec: { kind: 'http', target: { service: 'api', port: 3000 }, method: 'POST', path: '/api/stock-checks', headers: { 'Content-Type': 'application/json' }, body: '{"productIds":["{{product_id}}"]}', timeoutMs: 1_000 },
+    });
+    const given = [{ method: 'POST' as const, path: '/api/products', headers: { 'Content-Type': 'application/json' }, body: '{"name":"Mug"}', capture: { product_id: '$.id' } }];
+    const step = ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner;
+    const answer = (stepId: string, method: string, route: string, status: number, body: unknown) => ({
+        stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1,
+        http: { status, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
+        requests: [{ method, route, status }],
+    });
+    /**
+     * A shop whose catalog is empty after every reset. On the PR, a stock check
+     * of a product with no description crashes (the change under test); `createStatus`
+     * is what creating a product answers on each side.
+     */
+    const shopOf = (createStatus: { b: number; p: number } = { b: 201, p: 201 }) => {
+        const catalog = new Map<string, Map<string, { name: string; description?: string }>>();
+        const log: string[] = [];
+        const env = {
+            reset: async (claim: string) => {
+                catalog.set(claim, new Map());
+                log.push(`${claim} reset`);
+                return { ok: true };
+            },
+            probe: async (claim: string, p: any, stepId: string, evidence?: unknown) => {
+                const spec = p.spec;
+                log.push(`${claim} ${spec.method} ${spec.path}${evidence ? ' +evidence' : ''}`);
+                const products = catalog.get(claim)!;
+                if (spec.path === '/api/products' && spec.method === 'POST') {
+                    const status = createStatus[claim as 'b' | 'p'];
+                    if (status !== 201) return answer(stepId, 'POST', '/api/products', status, { error: 'boom' });
+                    const id = `prod-${products.size + 1}`;
+                    products.set(id, JSON.parse(spec.body));
+                    return answer(stepId, 'POST', '/api/products', 201, { id });
+                }
+                if (spec.path === '/api/stock-checks') {
+                    if (spec.method !== 'POST') return answer(stepId, spec.method, '/api/stock-checks', 405, {});
+                    const ids: string[] = JSON.parse(spec.body).productIds;
+                    const found = ids.map((id) => products.get(id));
+                    if (found.some((x) => !x)) return answer(stepId, 'POST', '/api/stock-checks', 404, { error: 'product not found' });
+                    if (claim === 'p' && found.some((x) => x!.description === undefined)) return answer(stepId, 'POST', '/api/stock-checks', 500, { error: "Cannot read properties of undefined (reading 'trim')" });
+                    return answer(stepId, 'POST', '/api/stock-checks', 200, { ok: true });
+                }
+                return answer(stepId, spec.method, spec.path, 404, {});
+            },
+        } as any;
+        return { env, log };
+    };
+    const play = (env: any, withGiven = true) =>
+        replayProbe({ run: RUN, index: 0, probe: stockCheck, ...(withGiven ? { given } : {}), claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env, step, now: () => 0, sleep: async () => undefined });
+
+    // Behavior: the data the route needs is made on each side after its reset, so the PR's crash on a product without a description is found.
+    it('makes the product first on both sides and finds the crash the PR adds', async () => {
+        const { env } = shopOf();
+        const out = await play(env);
+        expect(out.decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        expect(out.steps.filter((s) => s.side === 'pr').every((s) => s.fields.status === '500')).toBe(true);
+    });
+
+    // Behavior: without the given requests the probe only ever reaches the empty catalog, and both sides agree.
+    it('without them the same probe only reaches the empty catalog', async () => {
+        const plain = ProbeSchema.parse({ ...stockCheck, spec: { ...stockCheck.spec, body: '{"productIds":["prod-1"]}' } });
+        const { env } = shopOf();
+        const out = await replayProbe({ run: RUN, index: 0, probe: plain, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env, step, now: () => 0, sleep: async () => undefined });
+        expect(out.decision.verdict).not.toBe('finding');
+        expect(out.steps.every((s) => s.fields.status === '404')).toBe(true);
+    });
+
+    // Behavior: each round is reset, then the given requests, then the warm-up and the probe; only the probe asks for evidence.
+    it('plays reset, given requests, warm-up and probe in that order, with evidence on the probe only', async () => {
+        const { env, log } = shopOf();
+        await replayProbe({ run: RUN, index: 0, probe: stockCheck, given, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env, step, maxRoundsPerSide: 1, evidence: { organizationId: 'o', store: { put: async () => undefined } } as any, now: () => 0, sleep: async () => undefined });
+        expect(log.filter((l) => l.startsWith('b ')).slice(0, 4)).toEqual(['b reset', 'b POST /api/products', 'b OPTIONS /api/stock-checks', 'b POST /api/stock-checks +evidence']);
+    });
+
+    // Behavior: a route sent only as a given request never covers its entry point.
+    it('keeps the given requests out of the request log the coverage reads', async () => {
+        const { env } = shopOf();
+        const out = await play(env);
+        for (const s of out.steps) expect(s.requests?.map((r) => r.route)).not.toContain('/api/products');
+    });
+
+    // Behavior: when making the data fails on both sides, the probe is never sent and nothing is called equal.
+    it('ends inconclusive, never not_reproduced, when the given requests fail on both sides', async () => {
+        const { env, log } = shopOf({ b: 500, p: 500 });
+        const out = await play(env);
+        expect(out.decision).toMatchObject({ verdict: 'inconclusive' });
+        expect(log.some((l) => l.includes('/api/stock-checks'))).toBe(false);
+    });
+
+    // Behavior: the PR breaking the data the probe needs is a finding that names the given request.
+    it('is a finding naming the given request when it fails only on the PR', async () => {
+        const { env } = shopOf({ b: 201, p: 500 });
+        const out = await play(env);
+        expect(out.decision).toMatchObject({ verdict: 'finding', differingFields: ['given'] });
+        expect(out.decision.reason).toContain('POST /api/products');
+    });
+});

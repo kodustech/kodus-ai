@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { JSONSchema } from '@libs/agent-harness/domain/contracts/json-schema.contract';
 import { BrowserExploreRequestSchema, type BrowserExploreRequest } from '@libs/runtime/contracts/browser-exploration';
+import { GIVEN_LIMITS } from '@libs/runtime/contracts/probe-given';
 import type { AgentRunner, AgentSpec } from '@libs/agent-harness/domain/contracts/agent.contract';
 import type { AgentPolicy, StepDirectives, StepView } from '@libs/agent-harness/domain/contracts/policy.contract';
 import type { TokenUsage } from '@libs/agent-harness/domain/contracts/run-state.contract';
@@ -34,7 +35,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-11-28.1';
+export const TEST_PLANNER_VERSION = 'planner-2026-11-29.1';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -94,6 +95,7 @@ Rules:
 - Every entry point and every unmapped file ends up tested by a probe or listed in cannotProve as "<entry point or file>: <why>", so the developer knows what to check by hand. A file only a CLI or a background job reaches, with no probe that can reach it from outside, goes in cannotProve.
 - Code a request reaches always gets a probe that runs it, even when you judge the change equivalent (the same behavior written another way): its expected is then the same answer on both sides, and the replay checks it. cannotProve is only for what no request from outside reaches (a CLI, a job, a build or test file) or a route you searched for and could not find; never for a change you judge harmless. A change every request goes through (the app's entry file, a middleware, a body parser) is reached by one route called with a request that runs it (for a body parser, a body of that media type).
 - A route Kody's import graph lists, or the nearest route you traced from a changed file, is a hint and not the answer. A route that imports the changed file may never execute the changed lines (another branch, a function it does not call, an input that takes another path). Read the changed lines at the head, find the function and the branch they sit in, then write the request that runs them: the route that calls that function, with the body, query or header that takes that branch (an order whose product has no description, for a changed description fallback). When the route you have does not reach them, search the changed function's name for its callers and use that route.
+- Code that runs only for data that must already exist (a product with no description, an order in a given state) is not reached by a request that fails validation or finds nothing: the machine starts empty. Add "given" to the item: up to ${GIVEN_LIMITS.maxRequests} requests {"method","path","headers","body","role","capture"} sent before the probe, on both sides, that create that data through the app's own routes; then probe the route the diff changes. To find the creating route, search_code for the model or table and its POST or PUT handler, check the environment notes and seed files for ids that already exist (then no given is needed), and read the handler to learn which response field returns the id: never guess a field. "capture":{"product_id":"$.id"} keeps that value under a name; write {{product_id}} in a later given request or in the probe (URL-encoded in a path, raw in a body or header). Use given only when the change depends on existing data. A given request tests nothing: never put its route in entryPoint.
 - Code in this repository is in the repository even when it lives in another package. A workspace package imported by its name (@scope/name, or a bare name in a monorepo's workspaces) is in-repo source: find its directory by searching the name in a package.json "name" field under the workspace folders (packages/, libs/, apps/, functions/ or the ones the root manifest lists) and read it. Never write that a middleware, helper or config is "outside the repository" before you searched for the package by name.
 - Before you submit a plan with no probe, or leave a file in cannotProve because you could not trace a route, explore with ${EXEC_ON_BASE_TOOL}: list what the base machine serves, and call a candidate route (with the path prefix the environment notes or the app's mounts give) to see that it answers and reaches the code. cannotProve is for what no request reaches, never for "the route was hard to find".
 - spec.path is the path the running app serves, which is often not the one the handler declares: before you write it, find where that router or controller is mounted and any prefix the app adds to every route (in the app's entry file: a mount such as app.use("/api", router), a global prefix, an included urls module).
@@ -102,7 +104,7 @@ Rules:
 - Write expected before anything runs: a description of what base should answer. For each HTTP probe, add assertions beside probe: {"kind":"http","status":200,"bodyIncludes":"optional literal response substring"}. Status is an integer 100–599; bodyIncludes, if present, is a nonempty literal substring (at most 2000 characters), not prose or a regex. These checks are evaluated together; expected is descriptive. Never put assertions inside probe.
 - tests are existing tests of the repository that exercise one of entryPoints (never a route you found for an unmapped file: with no entryPoints, send no tests); each command names its test file's path, and they run on both sides as internal evidence. claims are what you believe the change does, each tied to a probe id when one checks it.
 
-Each HTTP probe item: {"entryPoint":"GET /x","via":"<unmapped file, only for a route you found for it>","assertions":{"kind":"http","status":200},"probe":{"id":"short-id","purpose":"one sentence","expected":"the order is returned","compare":["status","json"],"spec":{"kind":"http","target":{"service":"app","port":3000},"method":"GET","path":"/x","timeoutMs":30000}}}.`;
+Each HTTP probe item: {"entryPoint":"GET /x","via":"<unmapped file, only for a route you found for it>","assertions":{"kind":"http","status":200},"probe":{"id":"short-id","purpose":"one sentence","expected":"the order is returned","compare":["status","json"],"spec":{"kind":"http","target":{"service":"app","port":3000},"method":"GET","path":"/x","timeoutMs":30000}}}. With data to create first, the item also carries "given":[{"method":"POST","path":"/api/products","headers":{"Content-Type":"application/json"},"body":"{\\"name\\":\\"Mug\\"}","capture":{"product_id":"$.id"}}] and the probe's body uses {{product_id}}.`;
 
 /**
  * Changed files that draw a page: markup, styles, components, templates, or
@@ -511,7 +513,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader }, r
             inputSchema: {
                 type: 'object',
                 properties: {
-                    probes: { type: 'array', items: { type: 'object' }, description: 'Each {entryPoint, via?, probe, assertions?}; HTTP assertions are {kind:"http",status:100..599,bodyIncludes?:literal substring}. Every nonempty HTTP body declares its Content-Type in spec.headers.' },
+                    probes: { type: 'array', items: { type: 'object' }, description: 'Each {entryPoint, via?, probe, assertions?, given?}; given is up to 3 requests {method, path, headers?, body?, role?, capture?:{name:"$.json.path"}} that create the data the probe needs before it (the probe writes {{name}}); HTTP assertions are {kind:"http",status:100..599,bodyIncludes?:literal substring}. Every nonempty HTTP body declares its Content-Type in spec.headers.' },
                     // A test belongs to one of entryPoints: with none, the plan has no tests field to fill.
                     ...(scope.mapped.length ? { tests: { type: 'array', items: { type: 'object' }, description: 'Each {id, path, command, entryPoint}: entryPoint one of entryPoints.' } } : {}),
                     claims: { type: 'array', items: { type: 'object' }, description: 'Each {text, probeId?}.' },
@@ -598,7 +600,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader }, r
 /** The checked plan as the response carries it; the worker checks it again. */
 function shown(plan: CheckedPlan) {
     return {
-        probes: plan.probes.map((p) => ({ entryPoint: p.entryPoint, ...(p.via ? { via: p.via } : {}), probe: p.probe, ...(p.assertions ? { assertions: p.assertions } : {}) })),
+        probes: plan.probes.map((p) => ({ entryPoint: p.entryPoint, ...(p.via ? { via: p.via } : {}), probe: p.probe, ...(p.assertions ? { assertions: p.assertions } : {}), ...(p.given ? { given: p.given } : {}) })),
         tests: plan.tests,
         claims: plan.claims,
         cannotProve: plan.cannotProve,

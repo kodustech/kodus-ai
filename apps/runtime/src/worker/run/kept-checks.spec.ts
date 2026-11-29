@@ -78,10 +78,19 @@ async function run(opts: { kept?: Answers; checks?: KeptCheck[]; trigger?: Runti
     const projection = (await h.projection.get(req.runId))!;
     const check = h.published.find((p) => p.kind === 'check' && p.check?.status === 'completed');
     const keptRounds = probe.mock.calls.filter(([, p]) => p.id === PROBE_ID).length;
-    return { result, projection, report: check?.report, recorded, keptRounds, req };
+    const keptGivenSends = probe.mock.calls.filter(([, p]) => p.id.startsWith(`${PROBE_ID}:given`)).length;
+    return { result, projection, report: check?.report, recorded, keptRounds, keptGivenSends, req };
 }
 
 describe('kept checks in a Run', () => {
+    it('a kept check made from a probe with given requests replays them before the probe, and one without sends none', async () => {
+        const given = [{ method: 'POST' as const, path: '/products', headers: { 'content-type': 'application/json' }, body: '{"name":"mug"}', capture: { product_id: '$.id' } }];
+        const withGiven = keptCheck({ probe: { ...keptCheck().probe, given } });
+        const kept = await run({ checks: [withGiven], kept: { base: json(200, '{"id":"p1"}'), pr: json(200, '{"id":"p1"}') } });
+        expect(kept.keptGivenSends).toBeGreaterThan(0);
+        expect((await run()).keptGivenSends).toBe(0);
+    });
+
     it('a kept check main and the PR answer with another status carries the status change to the PR list, and an equal status carries none', async () => {
         const changed = await run({ kept: { base: json(200, '{"total":3}'), pr: json(500, '{"error":"internal"}') } });
         const kept = changed.projection.findings!.find((f) => f.probeId === PROBE_ID)!;

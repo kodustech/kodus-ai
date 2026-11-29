@@ -219,6 +219,41 @@ describe('planTests on the harness (the Grafana PR)', () => {
         if (r.status === 'planned') expect(r.plan.probes).toHaveLength(1);
     });
 
+    describe('given requests', () => {
+        const orderProbe = (path: string) => ({
+            id: 'stock-no-description',
+            purpose: 'a stock check of a product with no description',
+            expected: '200 with the product listed',
+            compare: ['status', 'json'],
+            spec: { kind: 'http', target: { service: 'grafana', port: 3000 }, method: 'POST', path, headers: { 'Content-Type': 'application/json' }, body: '{"productIds":["{{product_id}}"]}', timeoutMs: 30_000 },
+        });
+        const createProduct = { method: 'POST', path: '/api/products', headers: { 'Content-Type': 'application/json' }, body: '{"name":"Mug"}', capture: { product_id: '$.id' } };
+
+        it('accepts a plan whose probe has given requests and carries them on the planned probe', async () => {
+            scripted([{ tool: SUBMIT_PLAN_TOOL, input: { probes: [{ entryPoint: 'GET /api/health', via: 'pkg/api/health.go', probe: orderProbe('/api/stock-checks'), given: [createProduct] }] } }]);
+            const r = await run();
+            expect(r).toMatchObject({ status: 'planned', rejected: [] });
+            if (r.status !== 'planned') return;
+            expect(r.plan.probes[0].given).toEqual([createProduct]);
+        });
+
+        it('refuses a probe that uses {{x}} with no capture, naming {{x}}', async () => {
+            const prompts = scripted([
+                { tool: SUBMIT_PLAN_TOOL, input: { probes: [{ entryPoint: 'GET /api/health', via: 'pkg/api/health.go', probe: { ...orderProbe('/api/stock-checks'), spec: { ...orderProbe('/api/stock-checks').spec, body: '{"productIds":["{{x}}"]}' } }, given: [{ ...createProduct, capture: undefined }] }] } },
+                { tool: SUBMIT_PLAN_TOOL, input: { probes: [{ entryPoint: 'GET /api/health', via: 'pkg/api/health.go', probe: healthProbe }] } },
+            ]);
+            await run();
+            expect(prompts[1]).toContain('Refused');
+            expect(prompts[1]).toContain('{{x}}');
+        });
+
+        it('teaches given in the planner prompt', () => {
+            const prompt = testPlannerSystemPrompt(['server.ts']);
+            expect(prompt).toContain('"given"');
+            expect(prompt).toContain('{{product_id}}');
+        });
+    });
+
     it('lists a CLI-only file in cannotProve instead of inventing a route', async () => {
         const req = request({
             entryPoints: [{ id: 'unmapped:pkg/cmd/grafana-cli/commands/install.go', kind: 'unmapped' }],

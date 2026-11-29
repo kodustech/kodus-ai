@@ -4,9 +4,11 @@ import { type ReconAnswer, RUN_PLAN_LIMITS, type PlannedProbe } from '@libs/runt
 import type { EntryPoint } from '@libs/runtime/entry-points';
 import { type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import { effectiveCompare, notJsonBodyFields } from '@libs/runtime/gate/probe-fields';
+import type { Probe } from '@libs/runtime/probe';
 import { redactPatterns } from '@libs/runtime/redaction';
 
 import { type Canary, CanaryLeakError, containsCanary, redactCanaries } from '../canary/canary';
+import { playGiven } from '../run/given';
 import { isSecurityViolation } from '../run/security-violation';
 
 // The reconnaissance pass (planner-eval.md fix 2, P2 and P8): before the
@@ -79,16 +81,33 @@ export async function reconOnBase(args: {
     entryPoints: Pick<EntryPoint, 'id' | 'added'>[];
     stepIdOf: (index: number, n: number) => string;
     canaries: Canary[];
+    /** The wait between tries of a given request; tests pass an instant one. */
+    sleep?: (ms: number) => Promise<void>;
 }): Promise<ReconResult> {
     const answers: ReconAnswer[] = [];
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, args.canaries);
     for (const [index, p] of args.probes.entries()) {
         const spec = p.probe.spec;
         if (spec.kind !== 'http') continue;
-        const probe = { ...p.probe, spec: { ...spec, timeoutMs: Math.min(spec.timeoutMs ?? RECON_LIMITS.timeoutMs, RECON_LIMITS.timeoutMs) } };
+        let probe: Probe = { ...p.probe, spec: { ...spec, timeoutMs: Math.min(spec.timeoutMs ?? RECON_LIMITS.timeoutMs, RECON_LIMITS.timeoutMs) } };
         const times = spec.method === 'GET' || spec.method === 'HEAD' ? 2 : 1;
         const bodies: Array<{ headers: Record<string, string>; body: string }> = [];
         let answer: Omit<ReconAnswer, 'doubts'> = { probeId: p.probe.id, request: clean(requestOf(p)) };
+        // The data the probe needs, made first (no reset: the replay resets before every round), so it does not see the empty state or an unfilled {{name}}.
+        if (p.given?.length) {
+            const g = await playGiven({ env: args.env as EnvironmentRuntime, claimId: args.baseClaimId, probe, given: p.given, stepIdOf: (i, t) => `${args.stepIdOf(index, 0)}:given:${i}:${t}`, sleep: args.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))) });
+            if ('error' in g) {
+                if (isSecurityViolation(g.error)) return { answers, securityViolation: g.error.signature };
+                answers.push({ ...answer, error: g.error.code, doubts: [`the given requests failed on base (${g.error.code})`] });
+                continue;
+            }
+            if ('failure' in g) {
+                const doubts = [clean(`the given requests failed on base: ${g.failure}`).slice(0, 400)];
+                answers.push({ ...answer, doubts });
+                continue;
+            }
+            probe = g.probe;
+        }
         for (let n = 0; n < times; n++) {
             const r = await args.env.probe(args.baseClaimId, probe, args.stepIdOf(index, n));
             if (isSecurityViolation(r)) return { answers, securityViolation: r.signature };
