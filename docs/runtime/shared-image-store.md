@@ -379,3 +379,11 @@ Changed (hub and worker, no Go, no new cell base):
   no credential and starting nothing. A PR side that `nothing_built` still lets the shard build. CI mode and baselines are unchanged.
 - The engine bounds that shard's claim by the suite's deadline, not by the host wait, and reports the specs `not_run` with the cause
   (never `infra`, never a fresh cold host).
+
+### 15.1 Follow-up (29/11): a failed row is not sticky, and the push retries
+
+From the code (`image-store.service.ts`, `prstore.go`); unit-tested, not proven live.
+
+- A `failed` PR image row from an earlier attempt of the same commit refused every later Run of it. A waiting shard now believes such a row (or a `builder_ended`) only after `PR_IMAGE_STALE_GRACE_MS` (90 s); a push failure the shard watched happen (it saw the row `pending`) is believed at once. While it waits, the new Run's builder restarts the push; the hub grants at most `PR_IMAGE_MAX_ATTEMPTS_PER_DAY` (3) pushes per commit per day (counted from `runtime_image_store_grants` rows with a `pr` push scope). Past that it logs `image_store.pr_image_retry_exhausted` and stops restarting.
+- The refusal (`image_store.pr_image_unavailable`) and the failure (`image_store.pr_image_failed`) log the reason the cell sent, the row state and the builder claim.
+- The cell pushes each image up to 3 times (`prPushAttempts`), each with a fresh registry grant and its own deadline (`remotePushTimeout`, 30 min). An expired token is reported (`token_expired`), not skipped silently. The reason sent to the hub is `push_failed: <class>: <message>` with URLs, paths and secrets scrubbed, at most 240 characters; each retry logs `build.pr_image.push_retry`.

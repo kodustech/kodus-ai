@@ -163,6 +163,16 @@ disk). A host boots in 10 to 20 s with main's build ready (`host-providers.md` 8
   `cypress run` entrypoint with a plain Node forwarder (`addLocalhostForward`) that listens on `127.0.0.1:<port>` for
   each port the recipe exposes and pipes it to the service that owns it, and keeps the container running for the
   engine's exec calls. Only exposed ports are forwarded, so the recipe exposes every service the tests reach.
+- **The forward gate (built, unit-tested, not proven live).** The forwarder accepts a connection first and closes it when the
+  service does not answer, so a dead service shows in the runner as `ECONNRESET` on `127.0.0.1`, spec after spec at 0 ms.
+  Before a shard's command starts, the engine probes every forwarded port from the suite container (`suite-forward.ts`:
+  `probeCommand`, a Node script that connects to `127.0.0.1:<port>` and to the service itself, 3 s each) and waits for all
+  of them, polling every 5 s up to 90 s (`FORWARD_WAIT_MS`) or the suite's deadline (`SuiteEngine.forwardGate`). A port
+  still down: the shard's specs are `infra`, cause `forward_down: <ports> did not answer from the suite container`, and the
+  cause is kept for every later command on that claim. While the command runs, a spec whose every failed test failed on a
+  reset or refused request to `127.0.0.1` (`isForwardReset`) is only a suspicion: the engine probes the ports, and when one is
+  down it aborts the command and leaves the spec and the rest `infra`. A probe that cannot tell (no node, no answer) changes
+  nothing: the suite runs as before. The ports come from the claim's `expose` list without the suite's own service.
 - **Java and emulators** (Firebase emulators, the customer's functions) are already services of the environment; the
   suite shard boots the same compose project the Run's PR side boots.
 - **Memory.** Chrome plus the app plus emulators on 16 GB: the same load as one CI shard on 8 vCPU. Unverified on
@@ -261,6 +271,7 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   to `queued` (any shard's pull checks first), at most twice per spec (`attempts`); past that it is `abandoned` and the
   engine reports it `infra`, for the fresh host of 9.2 as before. A shard whose runner crashed twice or whose host was lost
   gives its unfinished specs back at once (no wait for the lease) and stops pulling: a host that failed is not trusted with the rest.
+- **Unrun specs keep their planned shard.** A spec no shard ever held (none could start) is recorded on the shard the plan gave it (`spreadOnto`, by stored durations, else size), not on shard 0, so the stored plan keeps the spread the run asked for.
 - **Unchanged.** Results are stored per spec and phase as before; the stored plan is rewritten to who ran what; the
   re-run, classifier, fail fast (the rest of the queue is `not_run`), artifacts, stats and caps do not know the queue exists.
   A baseline with coverage pulls one spec at a time (never two against a service). A workflow step that runs again reads
@@ -478,7 +489,7 @@ Input: the failed **tests** of the PR's first pass (unit of re-run: the spec fil
 | Kind | Examples | Treated as |
 |---|---|---|
 | test failure | assertion, element not found, command timeout inside a test | goes to the rules below |
-| infra failure | shard host lost, runner process crashed with no result file, browser crash, services unhealthy at start (the claim's health probe), `ECONNREFUSED` to a service of the environment during the whole spec, disk full | `infra`: the spec is re-run **once on a fresh host**; if it fails again as infra: `unclassified/infra`, never a regression |
+| infra failure | shard host lost, runner process crashed with no result file, browser crash, services unhealthy at start (the claim's health probe), `ECONNREFUSED` to a service of the environment during the whole spec, disk full, a forwarded service that stopped answering (`forward_down`, probed, never read from the error text alone) | `infra`: the spec is re-run **once on a fresh host**; if it fails again as infra: `unclassified/infra`, never a regression |
 | spec timeout | `timeout.spec` exceeded, process killed | a test failure with `timedOut: true`; the rules apply, and a timeout on both sides is `pre_existing` |
 | shard timeout | `timeout.shard` exceeded | specs with no result are `not_run`, listed, re-queued once on a new host; still unfinished: `unclassified/not_run`, check `neutral` or `failure` by D4 |
 
@@ -700,6 +711,10 @@ reason, like `MachineMinutesChanged`.
 | Shard crash (runner dies, host lost mid-shard) | Specs with a result stay; the rest re-run **once** on a new host (same plan slice); a second crash: `infra`, not a regression |
 | Services unhealthy in the PR side | The Run's existing boot verdict (`could_not_boot`) applies in Run mode; in CI mode the suite is `infra`, check `failure` (`infra`, never `neutral`) with the boot error |
 | Re-run main host cannot start | 9.5 |
+| A forwarded service never answers, or stops answering mid-shard | `forward_down` (section 4): the specs it left are `infra`, not failed tests. Unit-tested, not proven live |
+| A baseline loses specs to infrastructure (host lost, runner, `forward_down`, `not_run`) | Those specs are run once more on a fresh host (shard index 62) before the baseline is stored; what the fresh host loses too stays lost, so the baseline is `incomplete` as before (`SuiteEngine.retryBaselineLoss`, baseline mode only). Unit-tested, not proven live |
+| A PR image row left `failed` by an earlier attempt of the same commit | Not sticky: a waiting shard believes it only after a 90 s grace (`PR_IMAGE_STALE_GRACE_MS`) while a new Run's builder restarts the push, bounded to 3 push grants a day per commit (`PR_IMAGE_MAX_ATTEMPTS_PER_DAY`); a failure the shard watched happen (it saw the row `pending`) is believed at once. See `shared-image-store.md` section 15. Unit-tested, not proven live |
+| The cell's PR image push fails | Each image is pushed up to 3 times with a fresh registry grant and its own timeout; the reason sent to the hub is `push_failed: <class>: <short scrubbed message>` (class `token_expired`, `timeout`, ...). Unit-tested, not proven live |
 | Output flood | exec output capped per call; logs uploaded with the 256 KiB `logs` limit, truncated with a marker |
 | Hub or worker restart | The DBOS workflow resumes; shards have stable step ids; a shard already finished is not re-run (its results are stored per spec as they arrive) |
 | Spec list changes between shards (same PR) | The plan is stored; a push cancels the suite run (a new head, a new run) as Runs do |

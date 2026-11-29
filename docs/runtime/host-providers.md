@@ -657,6 +657,7 @@ Rules:
   daemon does the restart: `apps/runtime-cell/scripts/dev-gvisor-cell.sh` restarts Docker once when `runsc` is
   missing, waits up to 30 s, and exits with a clear message if it is still missing. A template's own first-boot script
   (outside this repository) needs the same step before it starts the cell.
+- A template keeps its bakes' images as `docker save` tarballs next to the bake catalog (boat's saved snapshot keeps the cell's state directory, not Docker's image store); the cell refuses the seal as busy while it writes them, and a host made from the template loads them in the background after the cell connects (`apps/runtime-cell/internal/drivers/dockergvisor/bake_keep.go`; knobs.md row 2). Unit-tested, not proven on a Run.
 - A template never holds an identity: the seal step removes the key, the certificate and the token file before the
   save, and a host made from it registers with its own token.
 

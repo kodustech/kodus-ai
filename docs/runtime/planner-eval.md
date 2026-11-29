@@ -1,6 +1,6 @@
 # Planner and recipe author eval
 
-> Status (checked against code 2026-11-28): implemented. The planner, recipe author and the runnable eval in `evals/runtime-planner-quality` exist as described; the numbers are a dated measurement.
+> Status (checked against code 2026-11-29): implemented. The planner, recipe author and the runnable eval in `evals/runtime-planner-quality` exist as described; the numbers are a dated measurement.
 
 The quality eval of Kody Runtime's test planner and recipe author: the method, the failure modes it was built from,
 the baseline it measured, and what the fixes it led to moved. The runnable eval is
@@ -309,3 +309,24 @@ that resumes across the deploy would compare old rounds (`body.sha256`) with new
 the missing fields as a difference. Deploy it under a new `RUNTIME_RELEASE_VERSION`, or with no Run in flight.
 `TEST_PLANNER_VERSION` moves with it, so no plan of the previous version is reused. The export reads bodies only where
 `RUNTIME_EVIDENCE_DIR` is set (the worker container).
+
+## Planner changes of 2026-11-29 (planner-2026-11-29.5)
+
+`TEST_PLANNER_VERSION` is `planner-2026-11-29.5` (`libs/runtime/planner/test-planner.agent.ts`), so no plan of an earlier version is reused. Every change below has unit tests. None has a measured effect in the tables above: the eval was not rerun on them, and no Run has shown them live. The numbers above are from before.
+
+What the planner does differently, each from the code:
+
+| Change | Rule | Where |
+|---|---|---|
+| Given requests | A probe can carry up to 3 given requests that make the data its route needs (a record with a field absent), capturing ids into `{{names}}`. The planner is taught when to write them. The eval case `express-product-no-description` in `evals/runtime-test-planner` expects a probe with a `given` that creates the product and uses its captured id | `libs/runtime/contracts/probe-given.ts`, `apps/runtime/src/worker/run/given.ts` |
+| Authentication | The planner is told to read how a route authenticates and send that credential, never to submit a refused request as the test of a change, and to create a record with the field absent when the diff changes how an absent field is handled. A 401 or 403 on the reconnaissance pass is a doubt that gives the revision round | `test-planner.agent.ts`, `agent/plan-recon.ts` |
+| Entry finder | An importer is seeded with only the members the change reaches (default-export object, class, namespace import, barrel re-export), so a route that only imports a helper does not reach a change in another function of it. Every importer path is evaluated (bounded: 32 paths, 4000 steps per route file; past the bound, `unknown`). Files are read to 384 KB (was 128 KB in the import graph); a cut file is `unknown`, never `no`. Routes whose handler calls the change come first, up to 5 per file | `libs/runtime/planner/import-graph/entry-finder.ts`, `reach.ts` |
+| Plan check: reach | A probe that tests a changed file through a route matching none of the routes found to call the change is refused, with those routes listed, when at least one is `yes` | `checkPlanSubmission`, `libs/runtime/contracts/run-plan.ts` |
+| Plan check: refusals | A probe expecting 401 or 403 is refused unless the diff touches authentication (a changed path or changed line naming auth, middleware, guard, permission, session, token or login) | `diffTouchesAuthentication`, same file |
+| Revision | The refusals go back to the planner's revision rounds; the candidates it was shown, the refusals and the reconnaissance counts are kept in `report->'plan'` (`run-path.md`, "Report blocks") | `plan-report.ts` |
+
+The gate side of the same work: a probe refused on both sides with 401, 403, 404 or 405 is `inconclusive` (`HANDLER_NOT_REACHED`), not `not_reproduced`; a 404 or 405 the probe expected settles. See `run-path.md` step 15.
+
+Planner HTTP: a round the provider refuses with 429 (not the budget), 503 or 529 is sent again, three tries, pauses 10 s and 30 s or `Retry-After` (cut at 45 s a pause, 90 s in all), and a stop aborts the wait. A spent LLM budget is never retried and names its scope in the Run's reason. Both from `apps/runtime/src/worker/agent/http-run-plan.ts`.
+
+Not measured: the effect of any row above on right Runs, probe precision or plan seconds. Rerun `run.js` on a week of Runs made on this version before quoting a number.
