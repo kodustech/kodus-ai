@@ -120,7 +120,10 @@ export const anthropicModule: ProviderModule = {
         return createAnthropic({
             apiKey: cfg.apiKey,
             ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}),
-            fetch: withThinkingBindingRetry(opts?.fetch ?? fetch),
+            // Without an injected transport, read the global at request time.
+            fetch: withThinkingBindingRetry(
+                opts?.fetch ?? ((input, init) => fetch(input, init)),
+            ),
             ...(isOpenCodeGoBaseUrl(cfg.baseURL)
                 ? { headers: { 'x-opencode-session': openCodeSessionId(cfg) } }
                 : {}),

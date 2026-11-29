@@ -25,8 +25,10 @@ export function withThinkingBindingRetry(baseFetch: FetchFn): FetchFn {
         const body = JSON.parse(init.body) as {
             thinking?: Record<string, unknown>;
         };
+        // `block_binding` lives inside `thinking`. A request that carried none
+        // keeps its error rather than having a thinking mode chosen for it.
+        if (!body.thinking) return res;
         body.thinking = {
-            type: 'adaptive',
             ...body.thinking,
             block_binding: { prefix_mismatch_behavior: 'drop_block' },
         };

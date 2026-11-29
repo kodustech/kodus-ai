@@ -96,4 +96,58 @@ describe('native Anthropic thinking-block binding retry', () => {
         expect(requests[0].body.thinking).toEqual({ type: 'adaptive' });
         expect(requests[0].beta ?? '').not.toContain('thinking-binding');
     });
+
+    it('does not add thinking to a request that carried none', async () => {
+        const bodies: any[] = [];
+        const model = anthropicModule.build(
+            {
+                provider: 'anthropic',
+                apiKey: 'test-key',
+                model: 'claude-sonnet-4-5',
+            } as any,
+            {
+                fetch: (async (_input: unknown, init: RequestInit) => {
+                    bodies.push(JSON.parse(init.body as string));
+                    return errorResponse(BINDING_MESSAGE);
+                }) as typeof fetch,
+            },
+        );
+
+        await expect(
+            generateText({ model, prompt: 'review this', maxRetries: 0 }),
+        ).rejects.toThrow('bound to a different conversation');
+        expect(bodies).toHaveLength(1);
+        expect(bodies[0]).not.toHaveProperty('thinking');
+    });
+
+    it('returns a second refusal instead of retrying again', async () => {
+        const { requests, result } = run(
+            errorResponse(BINDING_MESSAGE),
+            errorResponse(BINDING_MESSAGE),
+        );
+
+        await expect(result).rejects.toThrow(
+            'bound to a different conversation',
+        );
+        expect(requests).toHaveLength(2);
+    });
+
+    it('uses the global fetch in place when the request is made', async () => {
+        const original = global.fetch;
+        const model = anthropicModule.build({
+            provider: 'anthropic',
+            apiKey: 'test-key',
+            model: 'claude-opus-5-5',
+        } as any);
+        const patched = jest.fn(async () => okResponse());
+        global.fetch = patched as unknown as typeof fetch;
+
+        try {
+            await generateText({ model, prompt: 'review this', maxRetries: 0 });
+        } finally {
+            global.fetch = original;
+        }
+
+        expect(patched).toHaveBeenCalledTimes(1);
+    });
 });
