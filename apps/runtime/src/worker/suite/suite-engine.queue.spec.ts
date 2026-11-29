@@ -145,6 +145,34 @@ describe('the dynamic spec queue in the first pass', () => {
         expect(out.firstPass.every((s) => s.shard === 62 && s.status === 'passed')).toBe(true);
     });
 
+    // A run no shard could start (the PR image never came) leaves the whole queue unclaimed. The record of who owned what must still
+    // follow the balance across the shards that were asked, not name shard 0 for every spec.
+    describe('when no shard pulled anything', () => {
+        const names = Array.from({ length: 74 }, (_, i) => `spec-${String(i).padStart(2, '0')}.cy.ts`);
+        const shardRows = async (w: ReturnType<typeof world>) => (await w.runs.results(ORG, 'sr-1')).filter((r) => r.phase === 'shard');
+
+        it('spreads 74 specs with no history over 3 shards within one spec of each other', async () => {
+            const w = world({ prImageUnavailable: () => 'push_failed', specs: Object.fromEntries(names.map((n) => [n, { ms: MIN }])) }, { queue: true, cfg: { maxShards: 3 } });
+            const out = await w.engine.run(request(), w.inputs(names, { deadlineAt: w.clock.now() + 45 * MIN }));
+            expect(out.firstPass.every((s) => s.status === 'not_run')).toBe(true);
+            const rows = await shardRows(w);
+            const counts = [0, 1, 2].map((shard) => rows.filter((r) => r.shard === shard).length);
+            expect(counts.reduce((a, b) => a + b, 0)).toBe(74);
+            expect(Math.max(...counts) - Math.min(...counts)).toBeLessThanOrEqual(1);
+        });
+
+        it('balances the shards total time by the known durations', async () => {
+            const w = world({ prImageUnavailable: () => 'push_failed', specs: Object.fromEntries(names.map((n) => [n, { ms: MIN }])) }, { queue: true, cfg: { maxShards: 3 } });
+            const known = names.slice(0, 12);
+            const ms = (spec: string) => (known.indexOf(spec) < 0 ? 0 : known.indexOf(spec) < 3 ? 9 * MIN : MIN);
+            for (const spec of known) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec, status: 'passed', durationMs: ms(spec) }]);
+            await w.engine.run(request(), w.inputs(names, { deadlineAt: w.clock.now() + 45 * MIN }));
+            const rows = await shardRows(w);
+            // The three long specs sit on three different shards.
+            for (const shard of [0, 1, 2]) expect(rows.filter((r) => r.shard === shard && known.indexOf(r.spec) >= 0 && known.indexOf(r.spec) < 3)).toHaveLength(1);
+        });
+    });
+
     // A shard stopped by fail fast pulls nothing more: what is still in the queue is not_run, like the rest of a fixed plan.
     it('leaves what is still queued as not_run when fail fast stops the pass', async () => {
         const names = Array.from({ length: 10 }, (_, i) => `s${i}.cy.ts`);

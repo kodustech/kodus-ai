@@ -435,6 +435,10 @@ export interface FakeSuiteWorld {
     overheadMs?: number;
     /** An acquire this answers a number for takes that long to be ready (a slow boot of the PR build on its host). */
     acquireDelayMs?: (req: AcquireRequest) => number | undefined;
+    /** The recipe's expose list, as every claim's manifest carries it (the ports the suite container forwards to localhost). */
+    expose?: Claim['manifest']['expose'];
+    /** What the probe of the forwarded ports finds down on a claim, `ageMs` after it was acquired (`127.0.0.1:5001`, `firebase:9099`). Default: all answer. */
+    forwardDown?: (claimId: string, ageMs: number) => string[];
 }
 
 interface FakeProcess {
@@ -456,7 +460,7 @@ const fileOf = (spec: string) => `results/${spec.replace(/[^A-Za-z0-9.]/g, '_')}
  * `cat` of a result file answers its XML. The runner's JUnit is real text, so the engine's parsing is exercised as is.
  */
 export class FakeSuiteCell {
-    readonly claims = new Map<string, { claimId: string; side: string; sha: string; shard?: number; released: boolean; key: string }>();
+    readonly claims = new Map<string, { claimId: string; side: string; sha: string; shard?: number; released: boolean; key: string; acquiredAt: number }>();
     readonly acquires: AcquireRequest[] = [];
     /** Starts of the command, by claim (a replay of a start does nothing). */
     readonly starts: Array<{ claimId: string; specs: string[]; env: Record<string, string> }> = [];
@@ -495,8 +499,8 @@ export class FakeSuiteCell {
             while (this.clock.now() < readyAt) await this.clock.sleep(1_000);
         }
         const claimId = `claim:${req.idempotencyKey}`;
-        this.claims.set(claimId, { claimId, side: req.ref.side, sha: req.ref.sha, ...(req.shard !== undefined ? { shard: req.shard } : {}), released: false, key: req.idempotencyKey });
-        return { claimId, cellId: 'cell-fake', cellOwner: 'kodus', leaseExpiresAt: '2099-01-01T00:00:00Z', hardExpiresAt: '2099-01-01T00:00:00Z', observer: { id: 'o', state: 'ready' }, manifest: { services: [], expose: [], imageId: 'img', seedSha: 's' } } as Claim;
+        this.claims.set(claimId, { claimId, side: req.ref.side, sha: req.ref.sha, ...(req.shard !== undefined ? { shard: req.shard } : {}), released: false, key: req.idempotencyKey, acquiredAt: this.clock.now() });
+        return { claimId, cellId: 'cell-fake', cellOwner: 'kodus', leaseExpiresAt: '2099-01-01T00:00:00Z', hardExpiresAt: '2099-01-01T00:00:00Z', observer: { id: 'o', state: 'ready' }, manifest: { services: [], expose: this.world.expose ?? [], imageId: 'img', seedSha: 's' } } as Claim;
     }
 
     async release(claimId: string) {
@@ -511,6 +515,7 @@ export class FakeSuiteCell {
         this.execServices.push({ stepId: req.stepId, ...(req.service !== undefined ? { service: req.service } : {}) });
         if (req.service !== undefined && this.world.refusesService) return { code: 'exec_service_unavailable' };
         const ok = (stdout: string): StepResult => ({ stepId: req.stepId, exitCode: 0, stdout, stderr: '', truncated: false, durationMs: 1, transport: 'ok' });
+        if (req.stepId.includes(':probe:')) return ok((this.world.forwardDown?.(claimId, this.clock.now() - claim.acquiredAt) ?? []).map((d) => `down ${d}`).join('\n'));
         if (req.stepId.endsWith(':start')) return ok(this.start(claim, req));
         const key = req.stepId.split(':')[0];
         const proc = this.procs.get(`${claimId}|${key}`);

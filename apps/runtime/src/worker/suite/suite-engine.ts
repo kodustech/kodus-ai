@@ -48,6 +48,7 @@ import type { PgSuiteSpecStats } from './pg-suite-spec-stats';
 import type { SuiteArtifactKeeper } from './suite-artifacts';
 import { cleanSpecResult } from './result-hygiene';
 import { execInService } from './suite-environment';
+import { downTargetsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, probeCommand } from './suite-forward';
 import type { Canary } from '../canary/canary';
 import type { SuiteShardHost } from '../../shared/persistence/suite-demand';
 import type { RunClaims } from '../run/ports';
@@ -206,6 +207,9 @@ export const PR_IMAGE_WAIT_MS = 30 * 60_000;
 /** The demand row lives 120 s unless asked again; the engine asks again at this pace while the run lives. */
 const DEMAND_REFRESH_MS = 45_000;
 const READ_TIMEOUT_MS = 60_000;
+/** How long a shard's command waits for the services the suite container forwards to localhost to answer, and the pause between two probes. */
+export const FORWARD_WAIT_MS = 90_000;
+const FORWARD_POLL_MS = 5_000;
 /** The re-run phase's own cap (design 9.4). */
 export const RERUN_TIMEOUT_MS = 12 * 60_000;
 /** The extra hosts of a run, beside the plan's shards 0..N-1: the fresh host an infra or unrun spec is retried on, and the template host of main. */
@@ -283,6 +287,12 @@ interface Collector {
     done: Map<string, SpecResult>;
     seen: Set<string>;
     reads: number;
+    /** Probes of the forwarded ports sent on this command, for their step ids. */
+    probes?: number;
+    /** Aborted when a forwarded service stops answering: the command is stopped and what it left is `infra`. */
+    abort?: AbortController;
+    /** Set with the cause when a forwarded service stopped answering while the command ran. */
+    forwardDown?: string;
     /** Called at every poll of the command: a shard pulling from the queue renews its lease there. */
     beat?: () => Promise<void>;
 }
@@ -338,6 +348,9 @@ interface RunCtx {
     /** Resolved when every spec of a shard was taken by a sibling: its claim is no longer waited for. */
     drained: Map<number, () => void>;
     cleaned: boolean;
+    /** The ports each claim's suite container forwards to localhost (the recipe's expose list), and the claims where one was found not answering, with the cause. */
+    forwards: Map<string, ForwardTarget[]>;
+    forwardDown: Map<string, string>;
     /** Set when a Run's shard was refused because its PR image is not there ("PR image unavailable: <cause>"): those specs are `not_run`, never retried on a cold host. */
     prImageCause?: string;
     /** The time the run's hosts were held, summed over hosts (a baseline and a first pass count as `firstPass`). */
@@ -405,6 +418,8 @@ export class SuiteEngine {
             pending: new Map(),
             drained: new Map(),
             cleaned: false,
+            forwards: new Map(),
+            forwardDown: new Map(),
             hostMs: { firstPass: 0, rerun: 0 },
         };
     }
@@ -417,9 +432,25 @@ export class SuiteEngine {
         if (ctx.leaked) return await this.concludeLeaked(ctx, firstPass);
         // Cancelled: what ran is stored as it ran; nothing is re-run or judged.
         if (this.cancelled(ctx)) return await this.concludeCancelled(ctx, firstPass);
+        if (req.mode === 'baseline') await this.retryBaselineLoss(ctx, firstPass);
         const classification = req.mode === 'baseline' ? undefined : await this.rerunPhase(ctx, firstPass);
         if (this.cancelled(ctx)) return await this.concludeCancelled(ctx, firstPass);
         return await this.conclude(ctx, firstPass, classification);
+    }
+
+    /**
+     * A baseline is the whole suite on main: specs the environment lost (a host, a runner, a service that stopped answering) are run
+     * once more on a fresh host rather than recorded as an incomplete baseline. What the fresh host loses too stays lost.
+     */
+    private async retryBaselineLoss(ctx: RunCtx, firstPass: FirstPassSpec[]): Promise<void> {
+        const lost = firstPass.filter((s) => s.status === 'infra' || s.status === 'not_run').map((s) => s.spec);
+        if (lost.length === 0 || this.cancelled(ctx)) return;
+        const fresh = await this.freshHostPass(ctx, lost);
+        if (!fresh) return;
+        for (const entry of firstPass) {
+            const r = fresh.ran.done.get(entry.spec);
+            if (r && (entry.status === 'infra' || entry.status === 'not_run')) Object.assign(entry, { shard: FRESH_HOST_SHARD, status: r.status, result: r });
+        }
     }
 
     /** Runs `work` and adds the time it held a host to the run's machine time: `firstPass` for the shards, `rerun` for everything after. */
@@ -581,6 +612,7 @@ export class SuiteEngine {
         }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side)));
         if (isBlocked(claim)) return undefined;
         ctx.claims.push(claim.claimId);
+        this.noteForwards(ctx, claim);
         return claim.claimId;
     }
 
@@ -643,6 +675,7 @@ export class SuiteEngine {
             return;
         }
         this.adopt(ctx, claim, true);
+        this.noteForwards(ctx, claim);
         shard.claimId = claim.claimId;
         shard.startedAt = this.d.clock.now();
         // What a sibling took while the claim booted is theirs; the rest is this shard's from now on.
@@ -662,6 +695,12 @@ export class SuiteEngine {
             if (queued) await settledCleanup(this.d.queue!.release(req.organizationId, req.suiteRunId, shard.shard, new Date(this.d.clock.now())), 'suite_queue');
             await this.markShard(ctx, shard.shard, 'finished');
         }
+    }
+
+    /** The ports the claim's suite container forwards to localhost: the recipe's expose list, which the forwarder was written from. */
+    private noteForwards(ctx: RunCtx, claim: Claim): void {
+        const targets = forwardTargetsOf(claim.manifest.expose, ctx.inputs.config.service);
+        if (targets.length > 0) ctx.forwards.set(claim.claimId, targets);
     }
 
     /** A claim that came up: held (and released at the end), or, after the run ended or when it is not wanted, released now. */
@@ -697,8 +736,11 @@ export class SuiteEngine {
             ),
         );
         const allBlocked = runs.every((r) => r.blocked);
+        // A spec nobody ever held (no shard could start) is recorded on the shard the balance gives it, not on shard 0: the stored plan
+        // keeps the spread the run asked for, by the stored durations, else by size, the same rule a fixed plan follows.
+        const balanced = new Map(spreadOnto(inputs.specs, ctx.stats, runs.map((r) => r.shard)).flatMap((p) => p.specs.map((spec) => [spec, p.shard] as const)));
         for (const l of await q.leftovers(req.organizationId, req.suiteRunId)) {
-            const owner = (l.claimedBy !== undefined ? ctx.shards.get(l.claimedBy) : undefined) ?? runs[0];
+            const owner = (l.claimedBy !== undefined ? ctx.shards.get(l.claimedBy) : undefined) ?? ctx.shards.get(balanced.get(l.spec) ?? -1) ?? runs[0];
             if (!owner.planned.includes(l.spec)) owner.planned.push(l.spec);
             owner.missing.set(l.spec, l.state === 'queued' ? (allBlocked && !ctx.prImageCause ? 'infra' : 'not_run') : 'infra');
         }
@@ -874,7 +916,7 @@ export class SuiteEngine {
      * spec out and a runner or host that never reported are `not_run` and `infra`, never a failure.
      */
     private async runSpecs(ctx: RunCtx, host: { claimId: string; shard: number }, phase: SuitePhase, specs: readonly string[], keyBase: string, o: { timeoutMs: number; crashRetries: number; clear: boolean; env?: Record<string, string>; beat?: () => Promise<void> }): Promise<Ran> {
-        const col: Collector = { phase, shard: host.shard, claimId: host.claimId, ...(o.env ? { env: o.env } : {}), ...(o.beat ? { beat: o.beat } : {}), planned: new Set(specs), done: new Map(), seen: new Set(), reads: 0 };
+        const col: Collector = { phase, shard: host.shard, claimId: host.claimId, ...(o.env ? { env: o.env } : {}), ...(o.beat ? { beat: o.beat } : {}), planned: new Set(specs), done: new Map(), seen: new Set(), reads: 0, abort: new AbortController() };
         const missing = new Map<string, 'not_run' | 'infra'>();
         // A re-run starts from an empty results directory: the runner writes the same file names again.
         if (o.clear) await this.clearResults(ctx, host.claimId, keyBase);
@@ -887,8 +929,20 @@ export class SuiteEngine {
                 for (const s of remaining) missing.set(s, 'not_run');
                 return { done: col.done, missing };
             }
+            // The services the suite reaches through localhost must answer before the command starts; one that does not is the environment's fault.
+            const down = await this.forwardGate(ctx, col, attempt === 0 ? keyBase : `${keyBase}-r${attempt}`);
+            if (down) {
+                for (const s of remaining) missing.set(s, 'infra');
+                return { done: col.done, missing, cause: down };
+            }
             const out = await this.runCommand(ctx, col, remaining, attempt === 0 ? keyBase : `${keyBase}-r${attempt}`, timeoutMs);
             remaining = remaining.filter((s) => !col.done.has(s));
+            // A service stopped answering while the command ran: the specs it left, and the one that hit it, are infra, not red tests.
+            if (col.forwardDown) {
+                ctx.forwardDown.set(col.claimId, col.forwardDown);
+                for (const s of remaining) missing.set(s, 'infra');
+                return { done: col.done, missing, cause: col.forwardDown };
+            }
             if (out.outcome === 'finished' || out.outcome === 'timeout' || out.outcome === 'cancelled') {
                 for (const s of remaining) missing.set(s, 'not_run');
                 return { done: col.done, missing };
@@ -902,6 +956,35 @@ export class SuiteEngine {
         }
         for (const s of remaining) missing.set(s, 'infra');
         return { done: col.done, missing, ...(cause ? { cause } : {}) };
+    }
+
+    /** Asks the suite container which forwarded services do not answer. Undefined when it cannot tell (no node, no answer): the suite then runs as before. */
+    private async probeForwards(ctx: RunCtx, col: Collector, targets: readonly ForwardTarget[], key: string): Promise<string[] | undefined> {
+        const r = await this.execIn(ctx.inputs.config).exec(col.claimId, { stepId: `${key}:probe:${col.probes ?? 0}`, command: probeCommand(targets), ...(ctx.inputs.config.cwd ? { cwd: ctx.inputs.config.cwd } : {}), timeoutMs: READ_TIMEOUT_MS });
+        col.probes = (col.probes ?? 0) + 1;
+        if (!answered(r) || r.exitCode !== 0) return undefined;
+        return downTargetsOf(r.stdout);
+    }
+
+    /** Waits (bounded) until every forwarded service answers. The cause when one still does not, which every later command on the claim shares. */
+    private async forwardGate(ctx: RunCtx, col: Collector, key: string): Promise<string | undefined> {
+        const targets = ctx.forwards.get(col.claimId);
+        if (!targets) return undefined;
+        const known = ctx.forwardDown.get(col.claimId);
+        if (known) return known;
+        const until = Math.min(this.d.clock.now() + FORWARD_WAIT_MS, ctx.inputs.deadlineAt ?? Infinity);
+        for (;;) {
+            const down = await this.probeForwards(ctx, col, targets, key);
+            if (!down || down.length === 0) return undefined;
+            if (this.d.clock.now() + FORWARD_POLL_MS > until || this.cancelled(ctx)) {
+                const cause = forwardDownCause(down);
+                ctx.forwardDown.set(col.claimId, cause);
+                return cause;
+            }
+            await this.d.clock.sleep(FORWARD_POLL_MS);
+            await this.keepDemand(ctx);
+            await col.beat?.();
+        }
     }
 
     /** The environment's exec for the suite's commands: in the recipe's service when it names one. */
@@ -961,6 +1044,8 @@ export class SuiteEngine {
             col.seen.add(f);
             for (const p of parsed) {
                 const spec = plannedNameOf(p.spec, col.planned);
+                // A spec red on a reset connection to localhost is believed only when the forwarded services still answer; else the environment lost it.
+                if (col.planned.has(spec) && !col.done.has(spec) && (col.forwardDown || (await this.forwardLost(ctx, col, p, key)))) continue;
                 // A file of an earlier run in the same directory, or a spec this run was not asked for, is not this run's result.
                 if (!col.planned.has(spec) || col.done.has(spec)) continue;
                 // Titles and errors are the customer's code talking: redacted and bounded before anything stores them; a canary halts the suite.
@@ -978,13 +1063,24 @@ export class SuiteEngine {
         this.checkFailFast(ctx, col);
     }
 
+    /** True when `p` looks like a dead forward and the probe confirms it: the command is then stopped and the spec is left for `infra`. */
+    private async forwardLost(ctx: RunCtx, col: Collector, p: SpecResult, key: string): Promise<boolean> {
+        const targets = ctx.forwards.get(col.claimId);
+        if (!targets || !isForwardReset(p)) return false;
+        const down = await this.probeForwards(ctx, col, targets, key);
+        if (!down || down.length === 0) return false;
+        col.forwardDown = forwardDownCause(down);
+        col.abort?.abort();
+        return true;
+    }
+
     private cancelled(ctx: RunCtx): boolean {
         return !!ctx.inputs.signal?.aborted;
     }
 
     /** What stops a command: the cancel of the whole suite, and, in the first pass of a PR run, fail fast. */
-    private signalOf(ctx: RunCtx, col: Pick<Collector, 'phase' | 'shard'>): { signal?: AbortSignal } {
-        const signals = [ctx.inputs.signal, this.failsFast(ctx, col) ? ctx.stop.signal : undefined].filter((x): x is AbortSignal => !!x);
+    private signalOf(ctx: RunCtx, col: Pick<Collector, 'phase' | 'shard' | 'abort'>): { signal?: AbortSignal } {
+        const signals = [ctx.inputs.signal, this.failsFast(ctx, col) ? ctx.stop.signal : undefined, col.abort?.signal].filter((x): x is AbortSignal => !!x);
         return signals.length === 0 ? {} : { signal: signals.length === 1 ? signals[0] : AbortSignal.any(signals) };
     }
 
@@ -1140,7 +1236,7 @@ export class SuiteEngine {
     /** The specs that never reported, once more, on a host of their own that holds the PR build. */
     private async freshHostPass(ctx: RunCtx, specs: readonly string[]): Promise<{ ran: Ran } | undefined> {
         const at = this.d.clock.now();
-        const claimId = await this.extraHost(ctx, FRESH_HOST_SHARD, 'pr', ctx.sha, 0);
+        const claimId = await this.extraHost(ctx, FRESH_HOST_SHARD, ctx.side, ctx.sha, 0);
         const runnable = specs.filter((s) => SPEC_SAFE.test(s));
         if (!claimId || runnable.length === 0) return undefined;
         const ran = await this.runSpecs(ctx, { claimId, shard: FRESH_HOST_SHARD }, 'shard', runnable, `${ctx.req.suiteRunId}-${FRESH_HOST_SHARD}`, { timeoutMs: ctx.inputs.config.shardTimeoutMs, crashRetries: 0, clear: false });
