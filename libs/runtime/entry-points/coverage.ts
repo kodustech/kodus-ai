@@ -43,7 +43,10 @@ const MAX_MOUNT_SEGMENTS = 2;
  * `southamerica-east1`) and segment 1 is project-id-shaped, so `/a/b/c/info` is never read as a prefixed `/info`.
  * (The function name is not threaded to coverage; the region shape is the guard.)
  */
-const EMULATOR_REGION = /^[a-z]+-[a-z]+\d+$/;
+// Closed set of Google Cloud region shapes (us-central1, europe-west12, southamerica-east1, me-central2, ...), so
+// version-like segments (api-v2, pre-v1) are never read as a region.
+const EMULATOR_REGION =
+    /^(us|europe|asia|australia|northamerica|southamerica|me|africa)-(central|east|west|north|south|northeast|northwest|southeast|southwest)\d{1,2}$/;
 const EMULATOR_PROJECT = /^[a-z][a-z0-9-]{4,29}$/;
 const EMULATOR_PREFIX_SEGMENTS = 3;
 

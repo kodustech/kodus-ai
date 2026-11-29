@@ -50,6 +50,16 @@ describe('entry-point coverage from the observer log (S-32)', () => {
         expect(post('/Demo_Project/us-central1/orders-api/stock-checks')).toBe(false);
     });
 
+    it('does not read a version-like segment (api-v2, pre-v1) as an emulator region', () => {
+        const list = (route: string) => requestMatchesEntryPoint('GET /list', { method: 'GET', route });
+        expect(list('/products/api-v2/x/list')).toBe(false);
+        expect(list('/products/pre-v1/x/list')).toBe(false);
+        expect(list('/products/us-central1/x/list')).toBe(true);
+        expect(list('/products/southamerica-east1/x/list')).toBe(true);
+        expect(list('/products/europe-west1/x/list')).toBe(true);
+        expect(list('/products/asia-northeast1/x/list')).toBe(true);
+    });
+
     const ids = ['POST /orders', 'GET /orders/:id'];
     const sent = (method: string, route: string) => [{ method, route }];
 
