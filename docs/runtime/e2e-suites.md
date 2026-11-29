@@ -566,7 +566,10 @@ the suite run starts, updated at each phase (first pass, re-run), closed with th
   lenient gate; `timed_out` and `cancelled` as today. CI mode may be set to `strict` (any unproven failure fails) with
   the recipe `suite.gate: strict` (D4). **`neutral` never means pass for infra or errored**: GitHub counts a neutral
   check as passing, so the check is `neutral` only for `no_specs_reached` (the selection chose nothing and nothing is
-  red) and the lenient gate; any other `neutral` state concludes `failure`. The report builder recomputes that reason
+  red), the lenient gate, and `not_ready` (a run that could not start for a configuration or first-run state:
+  `template_missing`, `no_repository`, `no_specs`; so a required check is not blocked in a repo whose suite is not ready;
+  `no_host` and `list_failed` are infra faults and fail). Nothing ran while specs were planned fails (`nothing_ran`),
+  except when every spec was not run, timed out or over budget, which keeps the gate-dependent handling; any other `neutral` state concludes `failure`. The report builder recomputes that reason
   from the stored classification, gate and selection mode; a stored or redriven message keeps the conclusion it was
   built with. An infra failure titles `Failed: N infrastructure errors`, lists the first 5 specs and the error
   signature, and tells the author to use GitHub's Re-run on the check.

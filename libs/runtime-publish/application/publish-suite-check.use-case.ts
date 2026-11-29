@@ -150,7 +150,8 @@ export class PublishSuiteCheckUseCase {
         const rendered = renderSuiteCheckOutput(msg.report, links);
         // A message keeps the conclusion it was built with (the Runtime builds it with `suiteConclusionOf`): a stored or redriven one is never reinterpreted.
         const stored = msg.check.conclusion && msg.check.conclusion in WIRE_CONCLUSION ? (msg.check.conclusion as SuiteCheckConclusion) : undefined;
-        const concluded = stored ?? rendered.conclusion;
+        // Defence in depth: only a neutral (the time-gate case) is kept against the report; a stored success never stands when the report does not say passed.
+        const concluded = stored === 'success' && rendered.conclusion !== undefined && rendered.conclusion !== 'success' ? rendered.conclusion : (stored ?? rendered.conclusion);
         const conclusion = completed && concluded ? WIRE_CONCLUSION[concluded] : undefined;
         const checkName = suiteCheckNameOf(publishEnvironmentOf({ repositoryId: scope.repositoryId, workspace: target.workspace }));
         const repo = { owner: repository.owner, name: repository.name };

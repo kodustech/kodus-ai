@@ -106,6 +106,12 @@ describe('PublishSuiteCheckUseCase', () => {
         expect([...t.checks.runs.values()][0].conclusion).toBe(CheckConclusion.NEUTRAL);
     });
 
+    it('a stored success never stands when the report says failed', async () => {
+        const t = await setup();
+        await t.useCase.execute(onTheWire(finalMsg({ report: report({ state: 'failed', classes: { regression: 1, preExisting: 0, flaky: 0, unclassified: 0, infra: 0 } }), check: { status: 'completed', conclusion: 'success' } })));
+        expect([...t.checks.runs.values()][0].conclusion).toBe(CheckConclusion.FAILURE);
+    });
+
     it('sends annotations 50 a request: the first with the close, the rest in follow-up updates of the same check run', async () => {
         const t = await setup();
         const annotations = Array.from({ length: 120 }, (_, i) => ({ path: `s${i}.cy.ts`, line: 1, level: 'failure' as const, title: 't', message: 'm' }));

@@ -69,10 +69,16 @@ describe('publishing the suite check', () => {
         expect(w.sent[0].check).toEqual({ status: 'completed', conclusion: 'success' });
     });
 
-    it('a run that could not start closes as a failure, never a neutral that GitHub counts as passing, and says why', async () => {
+    it.each(['template_missing', 'no_repository', 'no_specs'] as const)('a run that could not start for the configuration state %s closes neutral, so a required check is not blocked', async (reason) => {
         const w = await world({ state: 'neutral' });
-        await w.publisher.finished(cmd(), { status: 'unavailable', suiteRunId: ID, state: 'neutral', reason: 'template_missing' }, {});
-        expect(w.sent[0]).toMatchObject({ check: { status: 'completed', conclusion: 'failure' }, report: { state: 'neutral', unavailable: 'template_missing' } });
+        await w.publisher.finished(cmd(), { status: 'unavailable', suiteRunId: ID, state: 'neutral', reason }, {});
+        expect(w.sent[0]).toMatchObject({ check: { status: 'completed', conclusion: 'neutral' }, report: { state: 'neutral', unavailable: reason, neutralReason: 'not_ready' } });
+    });
+
+    it.each(['no_host', 'list_failed'] as const)('a run that could not start for the infra fault %s closes as a failure and says why', async (reason) => {
+        const w = await world({ state: 'neutral' });
+        await w.publisher.finished(cmd(), { status: 'unavailable', suiteRunId: ID, state: 'neutral', reason }, {});
+        expect(w.sent[0]).toMatchObject({ check: { status: 'completed', conclusion: 'failure' }, report: { state: 'neutral', unavailable: reason } });
     });
 
     const unprovenRun = { tests: [{ spec: 'a.cy.ts', title: 'works', class: 'failed_unconfirmed', blocks: false, finding: false, baseDrift: 0 }], massFailure: false, requestTemplateBuild: false };

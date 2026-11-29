@@ -110,6 +110,8 @@ describe('the report of a suite run', () => {
         const r = buildSuiteReport(input({ run: { ...input().run, state: 'neutral' }, unavailable: 'template_missing' }));
         expect(r.unavailable).toBe('template_missing');
         expect(r.annotations).toEqual([]);
+        expect(r.neutralReason).toBe('not_ready');
+        expect(buildSuiteReport(input({ run: { ...input().run, state: 'neutral' }, unavailable: 'no_host' })).neutralReason).toBeUndefined();
     });
 });
 

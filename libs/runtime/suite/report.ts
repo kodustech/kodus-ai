@@ -2,7 +2,7 @@ import type { Classification, ClassifiedTest } from './classifier';
 import type { FullReason } from './select';
 import { errorSignature } from './error-signature';
 import type { TestResult } from './types';
-import { isInfraRed, neutralReasonOf, type SuiteNeutralReason } from './verdict';
+import { isInfraRed, neutralReasonOf, neutralReasonOfUnavailable, type SuiteNeutralReason } from './verdict';
 
 // What the suite's check says (docs/runtime/e2e-suites.md section 10.1), as structured fields: the product renders them,
 // the Runtime never writes the sentence. Pure: the run's stored state, its first-pass results and the classification in.
@@ -158,7 +158,7 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
     const infraTests = tests.filter(isInfraRed);
     const infraSpecs = [...new Set(infraTests.map((t) => t.spec))];
     const infraSignature = infraSpecs.map((spec) => infraTests.filter((t) => t.spec === spec).map((t) => errorSignature(lastError(first.get(spec)?.tests ?? [], t.title))).find((x) => !!x)).find((x) => !!x);
-    const neutralReason = neutralReasonOf({ state: i.run.state, ...(i.classification ? { classification: i.classification } : {}), ...(i.gate ? { gate: i.gate } : {}), selectionMode: i.selection.mode });
+    const neutralReason = i.unavailable ? neutralReasonOfUnavailable(i.run.state, i.unavailable) : neutralReasonOf({ state: i.run.state, ...(i.classification ? { classification: i.classification } : {}), ...(i.gate ? { gate: i.gate } : {}), selectionMode: i.selection.mode });
     const finished = i.run.finishedAt ? Date.parse(i.run.finishedAt) - Date.parse(i.run.requestedAt) : undefined;
     return {
         state: i.run.state,
@@ -174,7 +174,7 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
         annotations: all.slice(0, ANNOTATIONS_MAX),
         annotationsOmitted: Math.max(0, all.length - ANNOTATIONS_MAX),
         ...(i.unavailable ? { unavailable: i.unavailable } : {}),
-        ...(neutralReason && !i.unavailable ? { neutralReason } : {}),
+        ...(neutralReason ? { neutralReason } : {}),
         ...(infraTests.length > 0 ? { infraFailures: { count: infraTests.length, specs: infraSpecs.slice(0, INFRA_SPECS_SHOWN), ...(infraSignature ? { errorSignature: infraSignature } : {}) } } : {}),
         requestedAt: i.run.requestedAt,
     };

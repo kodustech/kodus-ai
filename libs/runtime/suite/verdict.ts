@@ -8,14 +8,18 @@ import type { Classification, ClassifiedTest } from './classifier';
 export const SUITE_BLOCK_CAUSES = ['regression', 'infra_red', 'unproven_failure', 'nothing_ran'] as const;
 export type SuiteBlockCause = (typeof SUITE_BLOCK_CAUSES)[number];
 
-/** The two reasons a run may end neutral: the only conclusions that stay `neutral` on GitHub. */
-export const SUITE_NEUTRAL_REASONS = ['no_specs_reached', 'lenient_gate'] as const;
+/**
+ * The reasons a run may end neutral: the only conclusions that stay `neutral` on GitHub. `not_ready` is a configuration or
+ * first-run state (no template yet, no repository known, no spec to run): not a fault of the PR and not an infra fault, so it
+ * never blocks a required check. `no_host` and `list_failed` are infra faults and fail.
+ */
+export const SUITE_NEUTRAL_REASONS = ['no_specs_reached', 'lenient_gate', 'not_ready'] as const;
 export type SuiteNeutralReason = (typeof SUITE_NEUTRAL_REASONS)[number];
 
 export interface SuiteVerdictInput {
     classification: Classification;
-    /** The first pass, per spec as it ended; `errorSignature` is the runner's for a red spec, when it had one. */
-    firstPass: ReadonlyArray<{ spec: string; status: string; errorSignature?: string }>;
+    /** The first pass, per spec as it ended. */
+    firstPass: ReadonlyArray<{ spec: string; status: string }>;
     /** `suite.gate`: only `strict` fails an unproven red; absent or `default` is lenient. */
     gate?: 'default' | 'strict';
     /** The specs the selection chose to run, counted after selection (`none` selects 0). */
@@ -30,8 +34,6 @@ export interface SuiteVerdict {
     /** Every cause found, not only the first. */
     causes: SuiteBlockCause[];
     neutralReason?: SuiteNeutralReason;
-    /** The infrastructure reds that failed the run, kept as detail for the check. */
-    infra?: { specs: string[]; errorSignature?: string };
 }
 
 /** Red classes with no proof the PR is at fault: neutral under the lenient gate, failed under the strict one. */
@@ -49,16 +51,18 @@ export function suiteVerdictOf(i: SuiteVerdictInput): SuiteVerdict {
     const unproven = tests.some((t) => UNPROVEN.has(t.class) && !isInfraRed(t));
     const strict = i.gate === 'strict';
     if (unproven && strict) causes.push('unproven_failure');
-    if (i.ranCount === 0 && i.specsPlanned > 0) causes.push('nothing_ran');
+    // Nothing ran and no red explains why: specs that were all not_run, timed out or over budget are unproven reds and keep the gate-dependent handling.
+    if (i.ranCount === 0 && i.specsPlanned > 0 && !unproven) causes.push('nothing_ran');
 
-    if (causes.length > 0) {
-        const specs = [...new Set(infraTests.map((t) => t.spec))];
-        const signature = specs.map((s) => i.firstPass.find((f) => f.spec === s)?.errorSignature).find((s) => !!s);
-        return { state: 'failed', causes, ...(infraTests.length > 0 ? { infra: { specs, ...(signature ? { errorSignature: signature } : {}) } } : {}) };
-    }
+    if (causes.length > 0) return { state: 'failed', causes };
     if (unproven) return { state: 'neutral', causes: [], neutralReason: 'lenient_gate' };
     if (i.selectionMode === 'none' && i.specsPlanned === 0 && tests.length === 0) return { state: 'neutral', causes: [], neutralReason: 'no_specs_reached' };
     return { state: 'passed', causes: [] };
+}
+
+/** A run that could not start: configuration and first-run states stay neutral, infra faults (`no_host`, `list_failed`) fail. */
+export function neutralReasonOfUnavailable(state: string, reason: string): SuiteNeutralReason | undefined {
+    return state === 'neutral' && (reason === 'template_missing' || reason === 'no_repository' || reason === 'no_specs') ? 'not_ready' : undefined;
 }
 
 /**

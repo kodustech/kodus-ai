@@ -475,7 +475,7 @@ export class SuiteService {
         };
     }
 
-    /** The run row that says why nothing ran: neutral, never a failure of the PR. */
+    /** The run row that says why nothing ran. Stored neutral; the check is neutral only for a configuration or first-run reason (`not_ready`), and fails for no_host and list_failed (an infra fault), see neutralReasonOfUnavailable. */
     private async unavailable(cmd: RuntimeSuiteRequested, reason: Extract<SuiteServiceResult, { status: 'unavailable' }>['reason'], blocker?: string): Promise<SuiteServiceResult> {
         await this.d.runs.create(this.runRecord(cmd));
         await this.d.runs.finish(cmd.organizationId, cmd.suiteRunId, 'neutral', new Date(this.d.clock.now()));

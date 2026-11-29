@@ -97,11 +97,21 @@ describe('the suite check output', () => {
         expect(renderSuiteCheckOutput(report({ state: 'neutral' }), {}).conclusion).toBe('failure');
     });
 
-    it('a run that could not start says why, never a green', () => {
-        const out = renderSuiteCheckOutput(report({ state: 'neutral', unavailable: 'template_missing', totals: { passed: 0, failed: 0, skipped: 0, notRun: 0 } }), {});
+    it('a run that could not start for a configuration state stays neutral', () => {
+        expect(renderSuiteCheckOutput(report({ state: 'neutral', unavailable: 'no_specs', neutralReason: 'not_ready', totals: { passed: 0, failed: 0, skipped: 0, notRun: 0 } }), {}).conclusion).toBe('neutral');
+    });
+
+    it('a failed run where no spec reported says so', () => {
+        const out = renderSuiteCheckOutput(report({ state: 'failed', totals: { passed: 0, failed: 0, skipped: 0, notRun: 0 }, classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 0, infra: 0 } }), {});
+        expect(out.title).toBe('Failed: no spec ran');
+        expect(out.summary).toContain('No spec reported a result');
+    });
+
+    it('a run that could not start for an infra fault says why, never a green', () => {
+        const out = renderSuiteCheckOutput(report({ state: 'neutral', unavailable: 'no_host', totals: { passed: 0, failed: 0, skipped: 0, notRun: 0 } }), {});
         expect(out.conclusion).toBe('failure');
         expect(out.title).toBe('Could not run');
-        expect(out.summary).toContain('There is no ready environment template yet');
+        expect(out.summary).toContain('No host could be started');
     });
 
     it('timed out and cancelled map to their own conclusions', () => {

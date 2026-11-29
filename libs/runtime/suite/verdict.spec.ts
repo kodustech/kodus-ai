@@ -15,9 +15,9 @@ const input = (tests: ClassifiedTest[], over: Partial<SuiteVerdictInput> = {}): 
 });
 
 describe('suiteVerdictOf', () => {
-    it.each(['default', 'strict', undefined] as const)('a red that is only unrecovered infra fails with its signature as detail (gate %s)', (gate) => {
+    it.each(['default', 'strict', undefined] as const)('a red that is only unrecovered infra fails (gate %s)', (gate) => {
         const v = suiteVerdictOf(input([t('unclassified', { reason: 'infra' })], { gate }));
-        expect(v).toEqual({ state: 'failed', causes: ['infra_red'], infra: { specs: ['a.cy.ts'], errorSignature: 'socket hang up' } });
+        expect(v).toEqual({ state: 'failed', causes: ['infra_red'] });
     });
 
     it('a regression fails and every cause is collected, not only the first', () => {
@@ -48,6 +48,12 @@ describe('suiteVerdictOf', () => {
 
     it('nothing ran while specs were planned fails; an empty classification does not make that a pass', () => {
         expect(suiteVerdictOf(input([], { ranCount: 0 }))).toEqual({ state: 'failed', causes: ['nothing_ran'] });
+    });
+
+    it.each(['not_run', 'timeout', 'budget'] as const)('every spec %s (ranCount 0) keeps the gate-dependent handling, not nothing_ran', (reason) => {
+        const reds = [t('unclassified', { reason })];
+        expect(suiteVerdictOf(input(reds, { ranCount: 0 }))).toEqual({ state: 'neutral', causes: [], neutralReason: 'lenient_gate' });
+        expect(suiteVerdictOf(input(reds, { ranCount: 0, gate: 'strict' }))).toEqual({ state: 'failed', causes: ['unproven_failure'] });
     });
 
     it('an empty selection with nothing red is neutral no_specs_reached, the only unconditional neutral', () => {
