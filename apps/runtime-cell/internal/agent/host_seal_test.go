@@ -109,3 +109,54 @@ func TestCellSealTrimsTheBuildStateDiskBeforeSealing(t *testing.T) {
 type orderSealer struct{ order *[]string }
 
 func (o *orderSealer) Seal(context.Context) error { *o.order = append(*o.order, "seal"); return nil }
+
+type recKeeper struct {
+	mu      sync.Mutex
+	n       int
+	release chan struct{}
+	err     error
+}
+
+func (k *recKeeper) KeepBakeImages(context.Context) (int, error) {
+	<-k.release
+	k.mu.Lock()
+	k.n++
+	k.mu.Unlock()
+	return 1, k.err
+}
+func (k *recKeeper) count() int { k.mu.Lock(); defer k.mu.Unlock(); return k.n }
+
+// dev, 2026-11-29: boat saved the template's disk without the bake's image (it
+// keeps the cell's state directory, not Docker's images), so every Run host made
+// from it built the environment again. The cell writes the bakes' images to the
+// state directory before the seal, refusing it as busy meanwhile, and the seal
+// goes once they are written, also when the write failed (the template then
+// keeps its build state).
+func TestCellSealWaitsForTheBakeImagesToBeKept(t *testing.T) {
+	for _, keepErr := range []error{nil, context.DeadlineExceeded} {
+		s := &recSealer{}
+		k := &recKeeper{release: make(chan struct{}), err: keepErr}
+		h := newHarness(t, func(c *Config) { c.HostSeal = s; c.Parts.BakeKeeper = k })
+		if got := nackCode(h.handle("", protocol.MessageTypeCellSeal, &protocol.CellSealBody{})); got != "bake_running" {
+			t.Fatalf("nack %q while the images are written, want bake_running", got)
+		}
+		if got := nackCode(h.handle("", protocol.MessageTypeCellSeal, &protocol.CellSealBody{})); got != "bake_running" {
+			t.Fatalf("second ask: nack %q, want bake_running", got)
+		}
+		close(k.release)
+		h.a.Wait()
+		if k.count() != 1 {
+			t.Fatalf("images kept %d times, want once", k.count())
+		}
+		if s.count() != 0 {
+			t.Fatal("the seal started before it was asked again")
+		}
+		if err := h.handle("", protocol.MessageTypeCellSeal, &protocol.CellSealBody{}); err != nil {
+			t.Fatalf("seal refused once the images were kept (keep err %v): %v", keepErr, err)
+		}
+		h.a.Wait()
+		if s.count() != 1 || k.count() != 1 {
+			t.Fatalf("seal %d, keep %d after the images were kept", s.count(), k.count())
+		}
+	}
+}

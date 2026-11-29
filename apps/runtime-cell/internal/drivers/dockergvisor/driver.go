@@ -678,6 +678,7 @@ func (d *Driver) Parts() driver.Parts {
 		Composer: d, Recipes: d, Pooler: d, Memory: d,
 		Diagnoser: d, ServiceLogs: d, BootTimes: d, BootPhases: d, BuildStates: d,
 		SQLObservers: d, Sweeper: d, Coverage: d, DiskUsers: d, BuildCache: d, DiskReclaim: d, ExitedServices: d,
+		BakeKeeper: d,
 	}
 	if d.SandboxesEnabled() {
 		p.Sandboxes = d

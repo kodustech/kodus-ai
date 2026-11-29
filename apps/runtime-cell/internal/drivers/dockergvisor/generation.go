@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -78,10 +77,7 @@ func (d *Driver) catalogFor(ctx context.Context) (*bakecatalog.Catalog, error) {
 		}
 		return d.catalog, nil
 	}
-	root := d.cfg.BakeStateDir
-	if root == "" {
-		root = filepath.Join(d.workDir(), "bake-catalog")
-	}
+	root := d.bakeCatalogRoot()
 	if err := d.dirs.privateRoot(root); err != nil {
 		return nil, err
 	}
@@ -281,6 +277,7 @@ func (d *Driver) awaitDiskImages(ctx context.Context, c *bakecatalog.Catalog, ad
 			return err
 		}
 	}
+	d.loadKeptImages(ctx, want)
 	own := d.ownImages()
 	wait, every := adoptWait, adoptPollEvery
 	if d.hooks != nil && d.hooks.adoptWait > 0 {

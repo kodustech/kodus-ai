@@ -114,6 +114,7 @@ type everyPart struct {
 	driver.BuildCachePruner
 	driver.DiskReclaimer
 	driver.ExitedServiceReader
+	driver.BakeImageKeeper
 }
 
 // The cell wraps its driver before the agent reads its parts: every part the

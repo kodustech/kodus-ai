@@ -809,6 +809,14 @@ type DiskReclaimer interface {
 	ReclaimDisk() error
 }
 
+// BakeImageKeeper keeps the images of the cell's bakes as files in the cell's
+// state directory, the part of a host's disk a provider's saved snapshot keeps
+// (boat keeps it, and not Docker's image store), so a host made from an
+// environment template finds them (KeepBakeImages returns how many it wrote).
+type BakeImageKeeper interface {
+	KeepBakeImages(ctx context.Context) (int, error)
+}
+
 // Diagnoser is a driver that can tell why a setup failed when its blocker
 // does not explain it: service states, the last log
 // lines of each service, the exposed ports and the disk. The agent redacts

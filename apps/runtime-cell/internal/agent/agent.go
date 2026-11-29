@@ -76,6 +76,9 @@ type Agent struct {
 	// from (S-52): tainted machines, the images it baked, the bakes in
 	// progress (its own lock).
 	origin *provenance.Record
+	// sealKeep writes the bakes' images to the state directory before a
+	// template's seal (host_seal.go).
+	sealKeep sealKeep
 	// evidence captures what a step leaves: logs, egress, the cast.
 	evidence *evidence.Collector
 	coverage *coverage.Counter

@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"sync"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
 // HostSealer starts the host's seal (cell-host.sh seal) detached from this
@@ -33,6 +35,9 @@ func (a *Agent) cellSeal() error {
 	if _, _, baking := a.origin.Counts(); baking > 0 {
 		return nack("bake_running", "a bake is in progress on this cell; seal after it has recorded its images")
 	}
+	if k := a.cfg.Parts.BakeKeeper; k != nil && !a.sealKeep.ready(a, k) {
+		return nack("bake_running", "the bakes' images are being written to the state directory; seal after")
+	}
 	a.goTracked(func(ctx context.Context) {
 		// The template's disk is saved as it is: discard what the setup's
 		// builds freed first, or the sparse file keeps every block ever written.
@@ -50,4 +55,41 @@ func (a *Agent) cellSeal() error {
 		a.log.Info("cell.seal", "started", true)
 	})
 	return nil
+}
+
+// sealKeep writes the bakes' images to the state directory before the seal
+// (driver.BakeImageKeeper): the host's saved disk keeps that directory, and
+// on boat not Docker's images (bake_keep.go). It takes minutes for a large
+// image, longer than the fleet waits for a sealed cell to go, so the seal is
+// refused as busy (bake_running, asked again every 10 s) until it is done. A
+// write that failed is logged and the seal goes on: the template then holds
+// the build state but no image, and its Runs build the environment again.
+type sealKeep struct {
+	mu      sync.Mutex
+	running bool
+	done    bool
+}
+
+// ready says the images are kept, starting the write on the first ask.
+func (s *sealKeep) ready(a *Agent, k driver.BakeImageKeeper) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.done {
+		return true
+	}
+	if !s.running {
+		s.running = true
+		a.goTracked(func(ctx context.Context) {
+			n, err := k.KeepBakeImages(context.WithoutCancel(ctx))
+			if err != nil {
+				a.log.Error("cell.seal.bake_images_failed", "alarm", true, "wrote", n, "err", err)
+			} else {
+				a.log.Info("cell.seal.bake_images", "wrote", n)
+			}
+			s.mu.Lock()
+			s.running, s.done = false, true
+			s.mu.Unlock()
+		})
+	}
+	return false
 }

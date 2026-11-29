@@ -84,6 +84,10 @@ type Parts struct {
 	// ExitedServices names the services that exited, for a probe that got no
 	// answer; nil: the cell announces no serviceStates feature.
 	ExitedServices ExitedServiceReader
+	// BakeKeeper writes the bakes' images where a saved host disk keeps them,
+	// before an environment template's host is sealed; nil: the seal keeps
+	// nothing beyond what the disk already holds.
+	BakeKeeper BakeImageKeeper
 }
 
 // Bakes says the driver builds environment images (image.bake).
