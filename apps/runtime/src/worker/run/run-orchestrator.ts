@@ -1527,7 +1527,9 @@ async function stopEarlyPlan(run: RunScope): Promise<void> {
 /**
  * The PR side will not be tested: the plan made while it booted is stopped,
  * and a plan it finished is recorded on the Run as unused, with its tokens,
- * so what the overlap cost is never hidden.
+ * so what the overlap cost is never hidden, and with its plan block (what it
+ * would have sent, the candidates it was shown, what it could not prove), so
+ * a plan with no probe still says why.
  */
 async function dropEarlyPlan(run: RunScope): Promise<void> {
     const early = run.early;
@@ -1543,7 +1545,7 @@ async function dropEarlyPlan(run: RunScope): Promise<void> {
     addTokens(tally, made.plan.usage);
     await deps.step('agent:plan:unused', async () => {
         const unusedPlan = { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, probes: made.plan.probes.length };
-        await deps.projection.upsert(req.runId, { unusedPlan });
+        await deps.projection.upsert(req.runId, { unusedPlan, plan: planReportOf(made.plan, run.canaries) });
         deps.log?.info({ msg: 'run.plan.unused', runId: req.runId, ...unusedPlan });
     });
 }

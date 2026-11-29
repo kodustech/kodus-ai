@@ -174,7 +174,11 @@ describe('Run image pin from acquired manifests (#2505)', () => {
         expect(result).toMatchObject({ state: 'errored', conclusion: 'neutral' });
         expect(h.plan.mock.calls.length).toBeLessThanOrEqual(1);
         const run = (await h.projection.get(h.req.runId))!;
-        if (h.plan.mock.calls.length && run.unusedPlan) expect(run.unusedPlan.inputTokens + run.unusedPlan.outputTokens).toBeGreaterThan(0);
+        if (h.plan.mock.calls.length && run.unusedPlan) {
+            expect(run.unusedPlan.inputTokens + run.unusedPlan.outputTokens).toBeGreaterThan(0);
+            // The plan block stays: what it would have sent and what it could not prove.
+            expect(run.plan?.probes).toHaveLength(run.unusedPlan.probes);
+        }
         expect(run.probes ?? []).toEqual([]);
         expect(h.probe).not.toHaveBeenCalled();
         expect(h.resets).not.toHaveBeenCalled();
