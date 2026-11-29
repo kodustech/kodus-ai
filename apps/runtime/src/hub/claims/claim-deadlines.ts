@@ -1,4 +1,4 @@
-import { type Consumer, HARD_EXPIRY_MINUTES, LEASE_TTL_MINUTES, readyTimeoutMinutes } from '@libs/runtime/environment';
+import { CLAIM_CEILING_FEATURE_GATES, type Consumer, HARD_EXPIRY_MINUTES, LEASE_TTL_MINUTES, readyTimeoutMinutes } from '@libs/runtime/environment';
 
 import type { ClaimRow } from '../hub-store';
 
@@ -10,12 +10,13 @@ export interface ClaimDeadlines {
 
 const MINUTE = 60_000;
 
-/** A setup's ceiling on a cell that does not name `longSetup`: what that cell's own ceiling allows (acquire.go hardCeiling). */
-export const LEGACY_SETUP_CEILING_MINUTES = 45;
-
-/** The ceiling the hub may give a claim on this cell: a setup's longer one only where the cell names `longSetup`. */
+/**
+ * The ceiling the hub may give a claim on this cell: a gated consumer's long ceiling only where the cell names the gate's
+ * feature; a cell that names no features (hello not yet read) is an old one.
+ */
 export function ceilingMinutesOf(consumer: Consumer, cell: { features?: readonly string[] }): number {
-    return consumer === 'setup' && !cell.features?.includes('longSetup') ? LEGACY_SETUP_CEILING_MINUTES : HARD_EXPIRY_MINUTES[consumer];
+    const gate = CLAIM_CEILING_FEATURE_GATES[consumer];
+    return gate && !cell.features?.includes(gate.feature) ? gate.olderCellMinutes : HARD_EXPIRY_MINUTES[consumer];
 }
 
 /** A claim's first round: its consumer's lease and ceiling from `at` (the ceiling `ceilingMinutesOf` the cell, when given). */

@@ -378,6 +378,25 @@ const TestValue = "kodus-test-value"
 // TestURLValue is testValueFor('NAME_URL') (libs/runtime/blockers/catalog.ts): the test value of a variable named like a URL or a host.
 const TestURLValue = "http://kodus-fake.invalid"
 
+// ClaimHardCeilingMinutes is HARD_EXPIRY_MINUTES (libs/runtime/environment/environment-runtime.ts): the most a claim of each consumer may live, in minutes.
+var ClaimHardCeilingMinutes = map[Consumer]int{
+	ConsumerRuntime:     60,
+	ConsumerSetup:       75,
+	ConsumerMcp:         240,
+	ConsumerCustomAgent: 45,
+	ConsumerSandbox:     45,
+	ConsumerPreview:     120,
+	ConsumerSuite:       105,
+}
+
+// ClaimHardCeilingFallbackMinutes is CLAIM_CEILING_FALLBACK_MINUTES (libs/runtime/environment/environment-runtime.ts): the ceiling of a consumer the table above does not name, and of a cell before a gated ceiling.
+const ClaimHardCeilingFallbackMinutes = 45
+
+// ClaimCeilingFeatureGates is CLAIM_CEILING_FEATURE_GATES (libs/runtime/environment/environment-runtime.ts): the hello feature that lets the hub give a consumer its long ceiling.
+var ClaimCeilingFeatureGates = map[Consumer]string{
+	ConsumerSetup: FeatureLongSetup,
+}
+
 // SecretShape is one telemetry redaction rule: the id it is reported as and
 // its pattern.
 type SecretShape struct {

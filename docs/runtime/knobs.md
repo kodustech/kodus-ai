@@ -573,6 +573,18 @@ Stored in the product Postgres, written through the API (`apps/api/src/controlle
 | egress `recommendedEnabled` | PUT `/runtime/egress/settings`, `runtime-org-admin.controller.ts:81` (owner), dto `runtime.dto.ts:84`; defaults `domain/ports.ts:1091` | bool, true | Kodus recommended egress list; off: installs from registries fail | no |
 | egress `whoMayAdd` | same | owners, owners_and_repo_admins, nobody; `owners` | who may add a host to an environment | no |
 
+## Claim ceilings
+
+`HARD_EXPIRY_MINUTES` (`libs/runtime/environment/environment-runtime.ts`) is the only place a claim ceiling is written. It has three consequences, none of them hand-written:
+
+1. Hub gate: `ceilingMinutesOf` (`apps/runtime/src/hub/claims/claim-deadlines.ts`) gives a consumer in `CLAIM_CEILING_FEATURE_GATES` its long ceiling only on a cell whose hello names the gate's feature (setup: `longSetup`), and `olderCellMinutes` to any other, including a cell whose features are not known yet.
+2. Cell clamp: `apps/runtime-cell/internal/agent/acquire.go` `hardCeiling` reads the generated `protocol.ClaimHardCeilingMinutes` (`constants_gen.go`); a `hardExpiresAt` past the ceiling plus `ceilingClockSlack` (1 min) is nacked `ceiling_exceeded`, a passed one `ceiling_passed`.
+3. Fallback: a consumer the cell's table does not name (one newer than the cell) gets `CLAIM_CEILING_FALLBACK_MINUTES` (45, `protocol.ClaimHardCeilingFallbackMinutes`), logged once per consumer value as `claim.ceiling_fallback`.
+
+`dump-json-schema.ts --check` fails (blocking, in the `runtime-cell.yml` job that runs `go test`) when `constants_gen.go` is stale or edited by hand.
+
+Rule: raising any ceiling needs a `CLAIM_CEILING_FEATURE_GATES` entry and a new hello feature (`CELL_FEATURES`, which the cell names once it enforces the new ceiling). `RELEASED_CELL_CEILINGS` is a snapshot of what the last released cell enforces; `claim-ceilings.spec.ts` fails a ceiling above it without a gate. Update the snapshot deliberately, in the edit that releases a cell carrying the raised ceiling.
+
 ## Constants on the critical path (change in code)
 
 Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 51 entries (grouped rows list several constants).
@@ -584,7 +596,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `SUITE_STAGE_MARGIN_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:125` | 5 min | time a Run keeps for exercised read, verdict and publish after the suite stage |
 | `BASE_FIRST_MAX_MS / BASE_FIRST_POLL_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:346` | 20 s / 1 s | how long the PR side waits for the base side to start first |
 | `WARMUP_MAX_TRIES / WARMUP_INTERVAL_MS` | `apps/runtime/src/worker/run/replay.ts:61` | 3 / 1 s | unrecorded HTTP warm-up sends before round 1 until the app answers < 500 |
-| `HARD_EXPIRY_MINUTES` | `libs/runtime/environment/environment-runtime.ts:464` | runtime 60, setup 75, mcp 240, custom_agent 45, sandbox 45, preview 120, suite 105 min | the cell destroys a claim machines at this ceiling |
+| `HARD_EXPIRY_MINUTES` | `libs/runtime/environment/environment-runtime.ts:464` | runtime 60, setup 75, mcp 240, custom_agent 45, sandbox 45, preview 120, suite 105 min | the cell destroys a claim machines at this ceiling; the only place a ceiling is written: the Go cell's `ClaimHardCeilingMinutes` is generated from it and the hub reads it (`ceilingMinutesOf`), see "Claim ceilings" below |
 | `READY_TIMEOUT_MINUTES` | `libs/runtime/environment/environment-runtime.ts:472` | runtime 15, setup 74, mcp 15, custom_agent 15, sandbox 2, preview 30, suite 45 min | hub wait from claim.acquire to claim.ready (the boot/build timeout) |
 | `PR_BUILD_READY_TIMEOUT_MINUTES` | `libs/runtime/environment/environment-runtime.ts:491` | 30 min | PR side boot (build of the PR commit) wait |
 | `RUN_BOOT_MEASURED_MARGIN` | `libs/runtime/environment/environment-runtime.ts:497` | 1.5 | a Run's ready wait grows to the environment setup's measured boot (`setupBootMs`) times this, capped at `READY_TIMEOUT_MINUTES.setup` (74) and at the Run's own ceiling: why a Run's boot timeout reads 36 min and not 15 or 30 |

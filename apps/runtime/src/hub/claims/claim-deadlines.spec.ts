@@ -1,4 +1,10 @@
-import { ceilingMinutesOf, freshDeadlines, LEGACY_SETUP_CEILING_MINUTES, readyWaitMs, retryDeadlines } from './claim-deadlines';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+import { CLAIM_CEILING_FEATURE_GATES, HARD_EXPIRY_MINUTES, RELEASED_CELL_CEILINGS } from '@libs/runtime/environment';
+
+import { capabilitiesOfHello } from '../cell-capabilities';
+import { ceilingMinutesOf, freshDeadlines, readyWaitMs, retryDeadlines } from './claim-deadlines';
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-11-06T10:00:00.000Z');
@@ -77,12 +83,34 @@ describe('claim deadlines', () => {
     });
 
     // A cell before longSetup refuses a setup ceiling past its own 45 min (ceiling_exceeded): hub and cells upgrade in any order.
-    describe("a setup's ceiling by what the cell names", () => {
+    describe("a gated consumer's ceiling by what the cell names", () => {
+        const fixtureHello = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../../../libs/runtime/protocol/fixtures', `${name}.json`), 'utf8')).message.body;
+
         it('is the long one on a cell that names longSetup, and the 45 an older cell enforces elsewhere', () => {
             expect(ceilingMinutesOf('setup', { features: ['imageStore', 'longSetup'] })).toBe(75);
-            expect(ceilingMinutesOf('setup', { features: ['imageStore'] })).toBe(LEGACY_SETUP_CEILING_MINUTES);
+            expect(ceilingMinutesOf('setup', { features: ['imageStore'] })).toBe(45);
+            expect(ceilingMinutesOf('setup', { features: [] })).toBe(45);
+        });
+
+        it('is the old one while the cell names no features (hello not read yet)', () => {
             expect(ceilingMinutesOf('setup', {})).toBe(45);
-            expect(ceilingMinutesOf('runtime', { features: [] })).toBe(60);
+            expect(ceilingMinutesOf('setup', { features: undefined })).toBe(45);
+        });
+
+        it.each(Object.keys(HARD_EXPIRY_MINUTES) as Array<keyof typeof HARD_EXPIRY_MINUTES>)('%s: an ungated consumer gets its HARD_EXPIRY_MINUTES whatever the cell names', (c) => {
+            if (CLAIM_CEILING_FEATURE_GATES[c]) return;
+            for (const cell of [{}, { features: [] }, { features: ['imageStore'] }, { features: ['longSetup'] }]) expect(ceilingMinutesOf(c, cell)).toBe(HARD_EXPIRY_MINUTES[c]);
+        });
+
+        // Mixed versions: a recorded hello of a cell before longSetup, against this hub.
+        it.each(['hello-before-features', 'hello-features'])('a setup claim on the cell of the recorded %s hello lives 45 min, which that cell does not nack', (name) => {
+            const caps = capabilitiesOfHello(fixtureHello(name));
+            expect(caps.features).not.toContain('longSetup');
+            const ceiling = ceilingMinutesOf('setup', caps);
+            const d = freshDeadlines('setup', T0, ceiling);
+            expect(d.hardExpiresAt).toBe(iso(T0 + 45 * MIN));
+            // What that cell enforces: its ceiling plus a minute of clock slack (acquire.go ceilingClockSlack).
+            expect((Date.parse(d.hardExpiresAt) - T0) / MIN).toBeLessThanOrEqual(RELEASED_CELL_CEILINGS.setup + 1);
         });
 
         it("on an older cell waits for the boot until a minute before that cell's ceiling", () => {

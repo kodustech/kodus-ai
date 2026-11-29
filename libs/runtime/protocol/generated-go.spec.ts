@@ -1,10 +1,12 @@
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'fs';
+import { spawnSync } from 'child_process';
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 
 import { RUNTIME_SECRET_NAME_PATTERN, RUNTIME_SECRET_RESERVED_NAMES, RUNTIME_SECRET_RESERVED_PREFIXES } from '@libs/runtime/api/domain/secrets';
 import { testValueFor } from '@libs/runtime/blockers/catalog';
 import { AUTHORED_FILE_PATH_PATTERN, AUTHORED_FILES_LIMITS } from '@libs/runtime/contracts/authored-files';
+import { CLAIM_CEILING_FALLBACK_MINUTES, CLAIM_CEILING_FEATURE_GATES, HARD_EXPIRY_MINUTES } from '@libs/runtime/environment/environment-runtime';
 import { RECIPE_FILE_PATHS, SECURITY_VIOLATION_SIGNATURE } from '@libs/runtime/contracts/enums';
 import { MACHINE_SIZE_LIMITS } from '@libs/runtime/contracts/machine-size';
 import { PREVIEW_ID_PATTERN } from '@libs/runtime/contracts/preview';
@@ -25,7 +27,7 @@ import {
     SANDBOX_PATH_MAX,
 } from './sandbox';
 import { GENERATED_FILES, generatedFiles, staleGeneratedFiles, writeGeneratedFiles } from './scripts/dump-json-schema';
-import { featureGoName, goPattern } from './scripts/go-constants';
+import { consumerGoName, featureGoName, goPattern } from './scripts/go-constants';
 import { RESERVED_JSON_KEYS } from './strict-json';
 
 // The Go cell compiles these values from constants_gen.go, which the schema
@@ -129,6 +131,39 @@ describe('generated Go protocol constants', () => {
     });
 });
 
+describe('generated Go claim ceilings', () => {
+    /** The entries of a generated Go declaration, as name -> value text. */
+    const entries = (decl: string): Record<string, string> => {
+        const body = goFile().match(new RegExp(`${decl} = map\\[Consumer\\]\\w+\\{\\n([\\s\\S]*?)\\n\\}`))![1];
+        return Object.fromEntries(body.split('\n').map((l) => l.trim().replace(/,$/, '').split(/:\s+/) as [string, string]));
+    };
+    const consumers = Object.keys(HARD_EXPIRY_MINUTES);
+
+    it('has an entry for every consumer, in HARD_EXPIRY_MINUTES order, with its value', () => {
+        const table = entries('ClaimHardCeilingMinutes');
+        expect(Object.keys(table)).toEqual(consumers.map(consumerGoName));
+        for (const c of consumers) expect(Number(table[consumerGoName(c)])).toBe(HARD_EXPIRY_MINUTES[c as keyof typeof HARD_EXPIRY_MINUTES]);
+        expect(Number(table.ConsumerSetup)).toBe(75);
+    });
+
+    it('names each Consumer constant the generated types declare', () => {
+        const types = readFileSync(join(REPO_ROOT, 'apps/runtime-cell/internal/protocol/types_gen.go'), 'utf8');
+        const declared = [...types.matchAll(/^\t(Consumer\w+)\s+Consumer = "(\w+)"$/gm)].map((m) => [m[2], m[1]]);
+        expect(declared.map(([c]) => c).sort()).toEqual([...consumers].sort());
+        for (const [value, goName] of declared) expect(consumerGoName(value)).toBe(goName);
+    });
+
+    it('carries the fallback and the gates, and every gated feature is a cell feature', () => {
+        expect(goFile()).toContain(`const ClaimHardCeilingFallbackMinutes = ${CLAIM_CEILING_FALLBACK_MINUTES}`);
+        const gates = entries('ClaimCeilingFeatureGates');
+        expect(Object.keys(gates)).toEqual(Object.keys(CLAIM_CEILING_FEATURE_GATES).map(consumerGoName));
+        for (const [c, gate] of Object.entries(CLAIM_CEILING_FEATURE_GATES)) {
+            expect(CELL_FEATURES).toContain(gate!.feature);
+            expect(gates[consumerGoName(c)]).toBe(featureGoName(gate!.feature));
+        }
+    });
+});
+
 describe('generated Go drift check', () => {
     let dir: string;
     beforeEach(() => {
@@ -149,5 +184,28 @@ describe('generated Go drift check', () => {
         unlinkSync(join(dir, GENERATED_FILES.schema));
 
         expect(staleGeneratedFiles(dir).sort()).toEqual([GENERATED_FILES.constants, GENERATED_FILES.schema].sort());
+    });
+
+    // The CI step: dump-json-schema.ts --check, blocking in the job that runs the cell's go test.
+    describe('dump-json-schema.ts --check', () => {
+        const script = join(__dirname, 'scripts/dump-json-schema.ts');
+        const check = (root: string) =>
+            spawnSync(process.execPath, ['-r', 'ts-node/register/transpile-only', '-r', 'tsconfig-paths/register', script, '--check', '--root', root], { cwd: REPO_ROOT, encoding: 'utf8' });
+
+        it('exits 0 on current files, and 1 naming constants_gen.go after a ceiling is edited without regenerating or constants_gen.go is edited by hand', () => {
+            writeGeneratedFiles(dir);
+            expect(check(dir).status).toBe(0);
+
+            // The same state as HARD_EXPIRY_MINUTES.setup changed in TypeScript with the checked-in Go left as it was.
+            writeFileSync(join(dir, GENERATED_FILES.constants), goFile().replace('ConsumerSetup:       75,', 'ConsumerSetup:       80,'));
+            const stale = check(dir);
+            expect(stale.status).toBe(1);
+            expect(stale.stderr).toContain('constants_gen.go');
+
+            writeGeneratedFiles(dir);
+            expect(check(dir).status).toBe(0);
+            writeFileSync(join(dir, GENERATED_FILES.constants), goFile() + '\n// by hand\n');
+            expect(check(dir).status).toBe(1);
+        }, 60_000);
     });
 });

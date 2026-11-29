@@ -1,4 +1,5 @@
-import { HARD_EXPIRY_MINUTES, LEASE_TTL_MINUTES, READY_TIMEOUT_MINUTES } from './environment-runtime';
+import { CELL_FEATURES } from '../protocol/messages';
+import { CLAIM_CEILING_FALLBACK_MINUTES, CLAIM_CEILING_FEATURE_GATES, HARD_EXPIRY_MINUTES, LEASE_TTL_MINUTES, READY_TIMEOUT_MINUTES, RELEASED_CELL_CEILINGS } from './environment-runtime';
 import { setupBootMsOf } from '../run/environment-setup';
 
 // Every wait on a claim comes from its ceiling: a boot the hub still waits
@@ -33,6 +34,32 @@ describe('claim ceilings', () => {
         expect(HARD_EXPIRY_MINUTES.suite).toBeLessThan(120);
         // Renewed like a Run's: the first lease is a Run's, never past the ceiling.
         expect(LEASE_TTL_MINUTES.suite).toBe(LEASE_TTL_MINUTES.runtime);
+    });
+});
+
+// A cell before a raised ceiling nacks ceiling_exceeded, and a self-hosted fleet upgrades hub and cells in any order, so a
+// raised ceiling travels behind a hello feature. RELEASED_CELL_CEILINGS is what the last released cell enforces: edit it
+// on purpose when a cell release carries a raised ceiling (docs/runtime/knobs.md, "Raising a ceiling").
+describe('a raised claim ceiling is gated', () => {
+    const consumers = Object.keys(HARD_EXPIRY_MINUTES) as Array<keyof typeof HARD_EXPIRY_MINUTES>;
+
+    it.each(consumers)('%s: a ceiling above the released cell comes with a gate for an older cell', (c) => {
+        expect(Object.keys(RELEASED_CELL_CEILINGS).sort()).toEqual([...consumers].sort());
+        if (HARD_EXPIRY_MINUTES[c] <= RELEASED_CELL_CEILINGS[c]) return;
+        const gate = CLAIM_CEILING_FEATURE_GATES[c];
+        expect(gate).toBeDefined();
+        expect(gate!.olderCellMinutes).toBeLessThanOrEqual(RELEASED_CELL_CEILINGS[c]);
+    });
+
+    it('every gate names a hello feature, and the fallback is what the released cell gives a consumer it does not know', () => {
+        for (const gate of Object.values(CLAIM_CEILING_FEATURE_GATES)) expect(CELL_FEATURES).toContain(gate!.feature);
+        expect(CLAIM_CEILING_FALLBACK_MINUTES).toBe(45);
+    });
+
+    it('fails on a raised ceiling without a gate (the guard itself)', () => {
+        const raised = { ...HARD_EXPIRY_MINUTES, mcp: RELEASED_CELL_CEILINGS.mcp + 30 };
+        const ungated = consumers.filter((c) => raised[c] > RELEASED_CELL_CEILINGS[c] && !CLAIM_CEILING_FEATURE_GATES[c]);
+        expect(ungated).toEqual(['mcp']);
     });
 });
 

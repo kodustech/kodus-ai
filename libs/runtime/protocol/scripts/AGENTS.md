@@ -3,8 +3,9 @@
 The generators that carry the TypeScript protocol to the Go cell, run by hand from the repository root. Nothing in production imports them; `../generated-go.spec.ts` imports `dump-json-schema.ts` and `go-constants.ts` to check the checked-in output.
 
 ## Owns
-- `dump-json-schema.ts` `generatedFiles`, `GENERATED_FILES`: writes `apps/runtime-cell/internal/protocol/schema/protocol.schema.json` (from `envelope.ts` `protocolJsonSchemas`) and `apps/runtime-cell/internal/protocol/constants_gen.go`; `--check` writes nothing and exits 1 when either is stale.
+- `dump-json-schema.ts` `generatedFiles`, `GENERATED_FILES`: writes `apps/runtime-cell/internal/protocol/schema/protocol.schema.json` (from `envelope.ts` `protocolJsonSchemas`) and `apps/runtime-cell/internal/protocol/constants_gen.go`; `--check` writes nothing and exits 1 naming each stale file (`--root <dir>` checks another tree); CI runs it in the job that runs the cell's `go test` (`.github/workflows/runtime-cell.yml`).
 - `go-constants.ts` `renderGoConstants`: the constants, patterns, bounds and name lists the cell compiles in, each read from the TypeScript export that owns it (hello features, recipe and secret patterns, machine size and authored-file limits, the preview id, traceparent, telemetry secret shapes, `testValueFor`).
+- `go-constants.ts` `consumerGoName`: also renders `ClaimHardCeilingMinutes` (from `HARD_EXPIRY_MINUTES`), `ClaimHardCeilingFallbackMinutes` and `ClaimCeilingFeatureGates`, so the cell never writes a ceiling by hand (docs/runtime/knobs.md, "Claim ceilings").
 - `dump-recipe-schema.ts`: writes `../recipe.schema.json` from `recipeJsonSchema`.
 - `recipe-contract-runo.ts`: runs the recipe fixtures through Runo's parser (another repository, on Bun) for ENV-08.
 
@@ -33,6 +34,7 @@ Imports these Runtime modules:
 - [`libs/runtime/api/domain`](../../api/domain/AGENTS.md)
 - [`libs/runtime/blockers`](../../blockers/AGENTS.md)
 - [`libs/runtime/contracts`](../../contracts/AGENTS.md)
+- [`libs/runtime/environment`](../../environment/AGENTS.md)
 - [`libs/runtime/probe`](../../probe/AGENTS.md)
 - [`libs/runtime/protocol`](../AGENTS.md)
 - [`libs/runtime/telemetry`](../../telemetry/AGENTS.md)
