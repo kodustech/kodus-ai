@@ -11,6 +11,7 @@ import { decideMachineMinutes } from '@libs/runtime/environment';
 import { CellHub, type CellHubOptions, ClaimScopeError, HubLogLine } from '../cell-hub';
 import { claimIdFor } from './claim.service';
 import type { MachineMinuteStore } from './machine-minutes';
+import { configureDegrade } from '../../shared/observability/degrade';
 import { InMemoryHubStore } from '../testing';
 
 // The claim lifecycle under the races the review found: a release during a
@@ -176,6 +177,24 @@ describe('claim lifecycle', () => {
         await tick();
         expect(t.sock.last('claim.release')).toMatchObject({ claimId: 'gone' });
         expect(t.logs.find((l) => l.msg === 'claim.reconciled_release')).toMatchObject({ claimId: 'gone', state: 'released' });
+    });
+
+    it('a reconcile release the cell never receives is counted as claim_release and the heartbeat goes on', async () => {
+        const counted: Array<[string, unknown]> = [];
+        configureDegrade({ log: { write: (_l, _m, f) => void counted.push(['log', f]) }, metrics: { recordDegraded: (f) => void counted.push([f, undefined]), recordDegradeSinkFailed: () => undefined } });
+        try {
+            const t = await harness();
+            await t.store.insertClaim({ claimId: 'gone', cellId: 'cell-a', orgId: 'org-a', side: 'base', state: 'released', leaseExpiresAt: '', hardExpiresAt: '' });
+            jest.spyOn(t.hub.connections, 'request').mockRejectedValue(new Error('cell unreachable'));
+            await t.h.onMessage(frame('cell-a', 'heartbeat', { claims: [{ claimId: 'gone', machines: 1 }], freeSlots: 3 }));
+            await tick();
+            expect(counted.filter(([f]) => f === 'claim_release')).toHaveLength(1);
+            expect(counted.find(([f]) => f === 'log')?.[1]).toMatchObject({ feature: 'claim_release', claimId: 'gone' });
+            // The reaper path is unchanged: the claim row is still released, nothing else moved.
+            expect((await t.store.claim('gone'))!.state).toBe('released');
+        } finally {
+            configureDegrade(undefined);
+        }
     });
 
     it('step.stream frames are checked in memory, without a store read per frame', async () => {

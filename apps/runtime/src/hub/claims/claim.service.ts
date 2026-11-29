@@ -23,6 +23,7 @@ import { type ClaimDeadlines, freshDeadlines, readyWaitMs, retryDeadlines, ceili
 import { CellMemoryBook, type MemoryAdmission, siblingKeysOf } from './cell-memory';
 import type { PhysicalAdmissionTicket } from '../../shared/admission/admission-contract';
 import type { TicketService } from './ticket.service';
+import { settled, settledCleanup } from '../../shared/observability/degrade';
 import type { MachineMinuteBudget } from './machine-minutes';
 import type { OrgSecretRefs } from './org-secret-refs';
 import { ImageStoreService, isPrImageUnavailable, type PreparedImageStore } from './image-store.service';
@@ -778,7 +779,7 @@ export class ClaimService {
         if (reply.type === 'blocked' || reply.type === 'nack') return this.refusedAcquire(ids, req, reply);
         // The store credential outlives a boot only if renewed meanwhile: the owner's claim.renew reaches a bound claim alone.
         const stopRefresh = store && this.opts.imageStore && !req.consumer.startsWith('sandbox')
-            ? this.opts.imageStore.keepFresh(claimId, session, (grant) => this.connections.request(cellId, 'claim.renew', { leaseExpiresAt, imageStoreGrant: grant }, claimId).catch(() => undefined))
+            ? this.opts.imageStore.keepFresh(claimId, session, (grant) => settled(this.connections.request(cellId, 'claim.renew', { leaseExpiresAt, imageStoreGrant: grant }, claimId), 'image_store_renew', { claimId }))
             : undefined;
         let outcome: ReadyOutcome;
         try {
@@ -875,7 +876,7 @@ export class ClaimService {
             this.log('error', 'claim.not_ready', { ...ids, waitedMs, why: outcome.why });
             if (outcome.why === 'timeout') {
                 // The boot outlived the ceiling: stop it now instead of at the next heartbeat's reconcile (which sends it again if this one is lost).
-                void this.connections.request(cellId, 'claim.release', {}, claimId).catch(() => undefined);
+                void settledCleanup(this.connections.request(cellId, 'claim.release', {}, claimId), 'claim_release', { claimId });
                 const evicted = await this.buildStateEvictedAt(cellId, req);
                 // Where the cell's own progress was when the wait ran out: an image build still running, or not.
                 const building = stillBuilding(this.opts.bootPhasesOf?.(claimId, ids.orgId));
@@ -915,7 +916,7 @@ export class ClaimService {
             // Released (or rebound elsewhere) while the cell was booting: the machines go back.
             this.log('warn', 'claim.ready_after_release', { ...ids, waitedMs });
             // A release the cell does not ack is sent again by the next heartbeat's reconcile: the claim is no longer live here.
-            await this.connections.request(cellId, 'claim.release', {}, claimId).catch(() => undefined);
+            await settledCleanup(this.connections.request(cellId, 'claim.release', {}, claimId), 'claim_release', { claimId });
             return released();
         }
         const { manifest, observer, timing } = outcome.body;
@@ -1164,7 +1165,7 @@ export class ClaimService {
             this.hubMetrics.claimReconciled();
             this.log('warn', 'claim.reconciled_release', { cellId, claimId, state: row?.state ?? 'unknown' });
             // Not awaited: the heartbeat's frame chain never waits on a cell's ack. A lost one is sent again on the next heartbeat that reports the claim.
-            void this.connections.request(cellId, 'claim.release', {}, claimId).catch(() => undefined);
+            void settledCleanup(this.connections.request(cellId, 'claim.release', {}, claimId), 'claim_release', { claimId });
         }
         const reportedIds = new Set(reported.map((r) => r.claimId));
         for (const c of live.values()) {
