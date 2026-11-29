@@ -460,6 +460,7 @@ export async function entriesReaching(
     const reached = await reachGraph(source, changedPaths, targets);
     if (!reached) return { routes: {}, entries: {} };
     const entries: Record<string, EntryCandidate[]> = {};
+    const routes: Record<string, ReachedRoute[]> = { ...reached.routes };
     try {
         const { nodes, view, changedTexts, spend } = reached;
         const started = Date.now();
@@ -491,10 +492,18 @@ export async function entriesReaching(
             });
             if (found.length) entries[t] = found;
         }
+        // The graph's file-level routes follow the finder: a route file whose handler calls the changed function first, one that only imports the file last.
+        for (const [t, list] of Object.entries(entries)) {
+            const best = (file: string) => {
+                const calls = list.filter((e) => e.file === file).map((e) => e.calls);
+                return calls.includes('yes') ? 0 : calls.length && calls.every((c) => c === 'no') ? 2 : 1;
+            };
+            if (reached.routes[t]) routes[t] = [...reached.routes[t]].sort((a, b) => best(a.file) - best(b.file));
+        }
     } catch {
         // The entry finder only adds to the graph's routes: nothing found changes nothing.
     }
-    return { routes: reached.routes, entries };
+    return { routes, entries };
 }
 
 /**

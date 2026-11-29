@@ -12,14 +12,14 @@ import ts from 'typescript';
 // of the repository runs.
 
 export const ENTRY_FINDER_LIMITS = {
-    /** Route files one changed file keeps, nearest first. */
-    routeFiles: 8,
+    /** Route files one changed file keeps, nearest first (a shared helper has many importers; the ones that call the changed function can sit past the nearest few). */
+    routeFiles: 16,
     /** Files one upward walk visits. */
     upNodes: 400,
     /** Import hops of an upward walk. */
     upDepth: 6,
     /** Files read again (parsed) for one changed file. */
-    texts: 60,
+    texts: 100,
     /** Syntax nodes visited per file. */
     nodesPerFile: 40_000,
     /** Importers of one file read per level, when looking for the export that names a function. */
@@ -77,6 +77,12 @@ interface ReexportFact {
     ns?: string;
     names?: { exported: string; imported: string }[];
 }
+/** A name that holds members: used through `Name.member` (or `this.x.member` for a class), so a change in one member reaches only the code that names that member. */
+export interface Container {
+    members: Set<string>;
+    /** A class (or an instance of one): its members are reached through an injected instance as well, by their bare names. */
+    instance: boolean;
+}
 export interface Facts {
     /** Top-level declarations (functions, variables, class members, object members): name to the names its code mentions. */
     fns: Map<string, Set<string>>;
@@ -89,6 +95,8 @@ export interface Facts {
     /** `METHOD /path` of each route call or decorated method to the names its handler mentions. */
     routes: Map<string, Set<string>>;
     httpExports: { name: string; region?: string; refs: Set<string> }[];
+    /** Objects and classes that hold named members (`const U = { a() {} }`, `class U { a() {} }`, `export default { a() {} }`): container to its member names. */
+    containers: Map<string, Container>;
     /** CommonJS exports: names are not followed, so a "no" about this file is not certain. */
     opaque: boolean;
 }
@@ -110,12 +118,20 @@ const joinRoute = (...parts: string[]) => {
 
 const stringOf = (n: ts.Node | undefined): string | undefined => (n && ts.isStringLiteralLike(n) ? n.text : undefined);
 
+const BARE = '@bare:';
+
 /** Every identifier under `node` (property names included): the names its code mentions. */
 function refsOf(node: ts.Node | undefined, into: Set<string> = new Set(), budget = { left: ENTRY_FINDER_LIMITS.nodesPerFile }): Set<string> {
     if (!node) return into;
     const visit = (n: ts.Node) => {
         if (budget.left-- <= 0) return;
-        if (ts.isIdentifier(n)) into.add(n.text);
+        if (ts.isIdentifier(n)) {
+            into.add(n.text);
+            // `X.y` is also kept as one name; a use of `X` that is not `X.y` (passed around, `new X()`, a type) is `@bare:X`: it can reach any member.
+            const p = n.parent;
+            if (p && ts.isPropertyAccessExpression(p) && p.expression === n) into.add(`${n.text}.${p.name.text}`);
+            else if (!(p && ts.isPropertyAccessExpression(p) && p.name === n)) into.add(`${BARE}${n.text}`);
+        }
         ts.forEachChild(n, visit);
     };
     visit(node);
@@ -158,7 +174,7 @@ function regionOf(init: ts.Node, source: string): string | undefined {
 
 /** What the code of one file says about names, imports, routes and Firebase exports. Never throws. */
 export function parseFacts(path: string, text: string): Facts {
-    const facts: Facts = { fns: new Map(), exports: new Map(), reexports: [], imports: [], uses: [], routes: new Map(), httpExports: [], opaque: /\bmodule\.exports\b|(^|[^\w.])exports\.\w+\s*=/.test(text) };
+    const facts: Facts = { fns: new Map(), exports: new Map(), reexports: [], imports: [], uses: [], routes: new Map(), httpExports: [], containers: new Map(), opaque: /\bmodule\.exports\b|(^|[^\w.])exports\.\w+\s*=/.test(text) };
     let sf: ts.SourceFile;
     try {
         sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kindOf(path));
@@ -166,6 +182,8 @@ export function parseFacts(path: string, text: string): Facts {
         facts.opaque = true;
         return facts;
     }
+    // `const u = new U()` and `export default new U()` hold what the class U holds.
+    const aliases: { name: string; init: ts.Expression }[] = [];
     for (const s of sf.statements) {
         if (ts.isImportDeclaration(s)) {
             const spec = stringOf(s.moduleSpecifier);
@@ -188,6 +206,10 @@ export function parseFacts(path: string, text: string): Facts {
         } else if (ts.isExportAssignment(s)) {
             const local = ts.isIdentifier(s.expression) ? s.expression.text : 'default';
             if (local === 'default') addFn(facts.fns, 'default', refsOf(s.expression));
+            if (local === 'default' && ts.isObjectLiteralExpression(s.expression)) {
+                facts.containers.set('default', { members: memberNames(s.expression), instance: false });
+                for (const p of s.expression.properties) if (p.name && ts.isIdentifier(p.name)) addFn(facts.fns, p.name.text, refsOf(p));
+            } else if (local === 'default') aliases.push({ name: 'default', init: s.expression });
             facts.exports.set('default', local);
         } else if (ts.isFunctionDeclaration(s)) {
             const name = s.name?.text ?? (isDefaultStatement(s) ? 'default' : undefined);
@@ -197,6 +219,7 @@ export function parseFacts(path: string, text: string): Facts {
         } else if (ts.isClassDeclaration(s)) {
             const name = s.name?.text ?? (isDefaultStatement(s) ? 'default' : undefined);
             for (const m of s.members) if (m.name && ts.isIdentifier(m.name)) addFn(facts.fns, m.name.text, refsOf(m));
+            if (name) facts.containers.set(name, { members: new Set(s.members.flatMap((m) => (m.name && ts.isIdentifier(m.name) ? [m.name.text] : []))), instance: true });
             if (name && isExportedStatement(s)) facts.exports.set(isDefaultStatement(s) ? 'default' : name, name);
             if (name && !facts.fns.has(name)) facts.fns.set(name, new Set());
             nestRoutes(s, facts);
@@ -215,13 +238,18 @@ export function parseFacts(path: string, text: string): Facts {
                 addFn(facts.fns, name, refsOf(init));
                 if (init && ts.isObjectLiteralExpression(init)) {
                     for (const p of init.properties) if (p.name && ts.isIdentifier(p.name)) addFn(facts.fns, p.name.text, refsOf(p));
-                }
+                    facts.containers.set(name, { members: memberNames(init), instance: false });
+                } else if (init) aliases.push({ name, init });
                 if (exported) {
                     facts.exports.set(name, name);
                     if (init && onRequestCall(init)) facts.httpExports.push({ name, region: regionOf(init, sf.text), refs: refsOf(init) });
                 }
             }
         }
+    }
+    for (const { name, init } of aliases) {
+        const made = ts.isNewExpression(init) && ts.isIdentifier(init.expression) ? facts.containers.get(init.expression.text) : undefined;
+        if (made) facts.containers.set(name, { members: made.members, instance: true });
     }
     const budget = { left: ENTRY_FINDER_LIMITS.nodesPerFile };
     const visit = (n: ts.Node) => {
@@ -244,6 +272,8 @@ export function parseFacts(path: string, text: string): Facts {
     visit(sf);
     return facts;
 }
+
+const memberNames = (o: ts.ObjectLiteralExpression) => new Set(o.properties.flatMap((p) => (p.name && ts.isIdentifier(p.name) ? [p.name.text] : [])));
 
 /** `@Controller('p')` with `@Get('x')` methods: route `GET /p/x` to what the method's code mentions. */
 function nestRoutes(cls: ts.ClassDeclaration, facts: Facts) {
@@ -290,6 +320,10 @@ export function changedNamesOf(path: string, text: string, lines: readonly numbe
             const members = s.members.filter((m) => m.name && ts.isIdentifier(m.name) && hit(m));
             members.forEach((m) => names.add((m.name as ts.Identifier).text));
             if (!members.length && s.name) names.add(s.name.text);
+        } else if (ts.isExportAssignment(s) && ts.isObjectLiteralExpression(s.expression)) {
+            const members = s.expression.properties.filter((p) => p.name && ts.isIdentifier(p.name) && hit(p));
+            members.forEach((p) => names.add((p.name as ts.Identifier).text));
+            if (!members.length) names.add('default');
         } else if (ts.isVariableStatement(s)) {
             for (const d of s.declarationList.declarations) {
                 if (!hit(d) || !ts.isIdentifier(d.name)) continue;
@@ -308,7 +342,8 @@ function closure(facts: Facts, seeds: ReadonlySet<string>): Set<string> {
     for (let again = true, rounds = 0; again && rounds < 50; rounds++) {
         again = false;
         for (const [name, refs] of facts.fns) {
-            if (names.has(name)) continue;
+            // A container joins when a member of it does (below), not when its code mentions a name.
+            if (names.has(name) || facts.containers.has(name)) continue;
             for (const r of refs) {
                 if (names.has(r)) {
                     names.add(name);
@@ -321,7 +356,34 @@ function closure(facts: Facts, seeds: ReadonlySet<string>): Set<string> {
     return names;
 }
 
-const exportsOf = (facts: Facts, names: ReadonlySet<string>) => new Set([...facts.exports].filter(([, local]) => names.has(local)).map(([exported]) => exported));
+/** Exported name to what of it the change reaches: `undefined` the name itself, or the members of a container it holds. */
+type Reached = { members: string[]; instance: boolean } | undefined;
+type Exported = Map<string, Reached>;
+
+function exportsOf(facts: Facts, names: ReadonlySet<string>): Exported {
+    const out: Exported = new Map();
+    for (const [exported, local] of facts.exports) {
+        const c = facts.containers.get(local);
+        if (!c) {
+            if (names.has(local)) out.set(exported, undefined);
+            continue;
+        }
+        const members = names.has(local) ? [...c.members] : [...c.members].filter((m) => names.has(m));
+        if (members.length) out.set(exported, { members, instance: c.instance });
+    }
+    return out;
+}
+
+/** What an importer's code mentions when it uses `local`, the import of an export: the name, or its changed members only. */
+function useOf(local: string, got: Reached, into: Set<string>) {
+    if (!got) return void into.add(local);
+    into.add(`${BARE}${local}`);
+    for (const m of got.members) {
+        into.add(`${local}.${m}`);
+        // A class reaches its members through an injected instance too (`this.bag.m()`).
+        if (got.instance) into.add(m);
+    }
+}
 
 type Resolve = (spec: string, from: string) => string | undefined;
 
@@ -345,19 +407,23 @@ export function followNames(chain: readonly string[], facts: ReadonlyMap<string,
         for (const imp of f.imports) {
             if (resolve(imp.spec, chain[i]) !== from) continue;
             if (imp.imported === '*') {
-                if (exported.size) (seeds.add(imp.local), addAll(seeds, exported));
-            } else if (exported.has(imp.imported)) seeds.add(imp.local);
+                // A namespace: `ns.name(` reaches the exports the change reaches, and `ns` used any other way can reach any of them.
+                if (exported.size) {
+                    seeds.add(`${BARE}${imp.local}`);
+                    for (const name of exported.keys()) seeds.add(`${imp.local}.${name}`);
+                }
+            } else if (exported.has(imp.imported)) useOf(imp.local, exported.get(imp.imported), seeds);
         }
-        const through = new Set<string>();
+        const through: Exported = new Map();
         for (const re of f.reexports) {
             if (resolve(re.spec, chain[i]) !== from) continue;
-            if (re.kind === 'star') addAll(through, exported);
-            else if (re.kind === 'ns') exported.size && through.add(re.ns!);
-            else for (const n of re.names ?? []) if (exported.has(n.imported)) through.add(n.exported);
+            if (re.kind === 'star') exported.forEach((v, k) => through.set(k, v));
+            else if (re.kind === 'ns') exported.size && through.set(re.ns!, undefined);
+            else for (const n of re.names ?? []) if (exported.has(n.imported)) through.set(n.exported, exported.get(n.imported));
         }
         if (!seeds.size && !through.size) return { names: new Set(), dead: true, opaque };
         names = closure(f, seeds);
-        exported = new Set([...exportsOf(f, names), ...through]);
+        exported = new Map([...exportsOf(f, names), ...through]);
     }
     return { names, dead: false, opaque };
 }

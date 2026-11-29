@@ -112,4 +112,103 @@ describe('entries reaching a changed function', () => {
         const files = { 'src/a.ts': 'export const a = 1;' };
         expect((await entriesReaching({ base: treeOf(files) }, ['src/a.ts'], ['src/a.ts'])).entries).toEqual({});
     });
+
+    describe('a change inside one function of a shared helper module', () => {
+        // The helper module holds several functions. Stock checks import it and call validateOrderStock; order creation reaches
+        // generateRegularProductFromStore through utils/order.ts. Stock checks sit one hop nearer than order creation.
+        const BODY = (container: string) => [
+            `${container} {`,
+            '    generateRegularProductFromStore(item) {',
+            '        return { id: item.id, price: item.price };',
+            '    },',
+            '    generateOrderProductsFromStore(items) {',
+            '        return items.map((i) => BagUtils.generateRegularProductFromStore(i));',
+            '    },',
+            '    validateOrderStock(items) {',
+            '        return items.every((i) => i.quantity > 0);',
+            '    },',
+            '}',
+        ];
+        const bagDefault = (price: string) => ["const BagUtils = {", ...BODY('').slice(1, -1).map((l) => l).map((l) => l.replace('item.price', price)), '};', 'export default BagUtils;'].join('\n');
+        const ORDER_UTIL = ["import BagUtils from './bag';", 'export function generateOrderWithCorrectPrices(order) {', '    return { ...order, products: BagUtils.generateOrderProductsFromStore(order.products) };', '}'].join('\n');
+        const STOCK_SERVICE = ["import BagUtils from '../utils/bag';", 'export const checkStock = (req, res) => {', '    res.json({ ok: BagUtils.validateOrderStock(req.body.items) });', '};'].join('\n');
+        const ORDER_CONTROLLER = ["import { generateOrderWithCorrectPrices } from '../utils/order';", 'export const createOrder = (req, res) => {', '    res.json(generateOrderWithCorrectPrices(req.body));', '};'].join('\n');
+        const shop = (bag: string, overrides: Record<string, string> = {}) => ({
+            'src/utils/bag.ts': bag,
+            'src/utils/order.ts': ORDER_UTIL,
+            'src/stock/routes.ts': ["import { Router } from 'express';", "import { checkStock } from './service';", 'const router = Router();', "router.post('/stock-checks', checkStock);", 'export default router;'].join('\n'),
+            'src/stock/service.ts': STOCK_SERVICE,
+            'src/orders/routes.ts': ["import { Router } from 'express';", "import { createOrder } from './controller';", 'const router = Router();', "router.post('/orders', createOrder);", 'export default router;'].join('\n'),
+            'src/orders/controller.ts': ORDER_CONTROLLER,
+            ...overrides,
+        });
+        const target = 'src/utils/bag.ts';
+        const run = async (before: string, after: string, overrides: Record<string, string> = {}, line = 'price') => {
+            const head = shop(after, overrides);
+            return entriesReaching({ base: treeOf(shop(before, overrides)), head: treeOf(head) }, [target], [target], () => lines(after, line));
+        };
+        const calls = (list: { route: string; calls: string }[]) => list.map((e) => [e.route, e.calls]);
+
+        it('maps to the routes whose chain calls that function, not every route that imports the helper (default-export object)', async () => {
+            const { entries, routes } = await run(bagDefault('item.price'), bagDefault('item.price * 2'), {}, 'price * 2');
+            expect(calls(entries[target])).toEqual([
+                ['POST /orders', 'yes'],
+                ['POST /stock-checks', 'no'],
+            ]);
+            expect(entries[target][0].chain).toEqual([target, 'src/utils/order.ts', 'src/orders/controller.ts', 'src/orders/routes.ts']);
+            // The graph's own file-level routes list the symbol-reaching route first too.
+            expect(routes[target].map((r) => r.route)).toEqual(['POST /orders', 'POST /stock-checks']);
+        });
+
+        it('counts a call through a namespace import (Utils.fn())', async () => {
+            const ns = (price: string) => ['export function generateRegularProductFromStore(item) {', `    return { price: ${price} };`, '}', 'export function generateOrderProductsFromStore(items) {', '    return items.map(generateRegularProductFromStore);', '}', 'export function validateOrderStock(items) {', '    return items.length > 0;', '}'].join('\n');
+            const overrides = {
+                'src/utils/order.ts': ["import * as BagUtils from './bag';", 'export function generateOrderWithCorrectPrices(order) {', '    return BagUtils.generateOrderProductsFromStore(order.products);', '}'].join('\n'),
+                'src/stock/service.ts': ["import * as BagUtils from '../utils/bag';", 'export const checkStock = (req, res) => {', '    res.json({ ok: BagUtils.validateOrderStock(req.body.items) });', '};'].join('\n'),
+            };
+            const { entries } = await run(ns('item.price'), ns('item.price * 2'), overrides, 'price * 2');
+            expect(calls(entries[target])).toEqual([
+                ['POST /orders', 'yes'],
+                ['POST /stock-checks', 'no'],
+            ]);
+        });
+
+        it('counts a call through a class of static helpers and through its injected instance', async () => {
+            const cls = (price: string) => ['export class BagUtils {', '    static generateRegularProductFromStore(item) {', `        return { price: ${price} };`, '    }', '    static generateOrderProductsFromStore(items) {', '        return items.map((i) => BagUtils.generateRegularProductFromStore(i));', '    }', '    static validateOrderStock(items) {', '        return items.length > 0;', '    }', '}'].join('\n');
+            const overrides = {
+                'src/utils/order.ts': ["import { BagUtils } from './bag';", 'export function generateOrderWithCorrectPrices(order) {', '    return BagUtils.generateOrderProductsFromStore(order.products);', '}'].join('\n'),
+                'src/stock/service.ts': ["import { BagUtils } from '../utils/bag';", 'export const checkStock = (req, res) => {', '    res.json({ ok: BagUtils.validateOrderStock(req.body.items) });', '};'].join('\n'),
+            };
+            const { entries } = await run(cls('item.price'), cls('item.price * 2'), overrides, 'price * 2');
+            expect(calls(entries[target])).toEqual([
+                ['POST /orders', 'yes'],
+                ['POST /stock-checks', 'no'],
+            ]);
+        });
+
+        it('keeps a route that hands the whole helper object around, since any member can be called through it', async () => {
+            const overrides = { 'src/stock/service.ts': ["import BagUtils from '../utils/bag';", 'const run = (utils, items) => utils.validateOrderStock(items);', 'export const checkStock = (req, res) => {', '    res.json({ ok: run(BagUtils, req.body.items) });', '};'].join('\n') };
+            const { entries } = await run(bagDefault('item.price'), bagDefault('item.price * 2'), overrides, 'price * 2');
+            expect(calls(entries[target])).toEqual([
+                ['POST /stock-checks', 'yes'],
+                ['POST /orders', 'yes'],
+            ]);
+        });
+
+        it('keeps every importing route when the change sits at module top level', async () => {
+            const top = (init: string) => [`${init}`, bagDefault('item.price')].join('\n');
+            const { entries } = await run(top('registerDefaults();'), top('registerDefaults(true);'), {}, 'registerDefaults(true)');
+            expect(calls(entries[target])).toEqual([
+                ['POST /stock-checks', 'unknown'],
+                ['POST /orders', 'unknown'],
+            ]);
+        });
+
+        it('falls back to the file-level answer when the module is CommonJS', async () => {
+            const cjs = (price: string) => [`function generateRegularProductFromStore(item) { return { price: ${price} }; }`, 'function validateOrderStock(items) { return items.length > 0; }', 'module.exports = { generateRegularProductFromStore, validateOrderStock };'].join('\n');
+            const { entries } = await run(cjs('item.price'), cjs('item.price * 2'), {}, 'price * 2');
+            expect(entries[target].map((e) => e.calls)).not.toContain('no');
+            expect(entries[target].length).toBeGreaterThan(0);
+        });
+    });
 });
