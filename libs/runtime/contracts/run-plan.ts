@@ -181,6 +181,8 @@ export function cannotProveOf(raw: unknown): string[] {
 }
 
 export interface PlanScope {
+    /** The names of the probe roles the recipe declares: a probe or a given request naming another is refused. Absent: none declared. */
+    roles?: string[];
     /** Ids of the diff's entry points the extractor mapped (routes, jobs, CLIs). */
     mapped: string[];
     /** Changed files with no route of their own. */
@@ -324,6 +326,12 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
                 continue;
             }
         }
+        const declared = scope.roles ?? [];
+        const roleNamed = [spec.kind === 'http' ? spec.role : undefined, ...(given ?? []).map((g) => g.role)].find((r) => r !== undefined && !declared.includes(r));
+        if (roleNamed !== undefined) {
+            rejected.push({ reason: `probe ${parsed.data.id}: role "${roleNamed}" is not declared in the recipe${declared.length ? ` (declared: ${declared.join(', ')})` : ' (it declares none)'}; use one of the roles you were told, or none` });
+            continue;
+        }
         ids.add(parsed.data.id);
         const checkedProbe = { probe: parsed.data, ...(asserted.data ? { assertions: asserted.data } : {}), ...(given ? { given } : {}) };
         if (scope.mapped.includes(item.entryPoint)) {
@@ -423,6 +431,18 @@ export const ReconAnswerSchema = z.strictObject({
 });
 export type ReconAnswer = z.infer<typeof ReconAnswerSchema>;
 
+/**
+ * A probe role the recipe declares, as the planner is told it: the name a probe's `role` takes, the header it sets and the
+ * NAME of the variable the app reads it from. Never the value: the worker reads that from the machine when it sends the probe.
+ */
+export const RunPlanRoleSchema = z.strictObject({
+    name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+    header: z.string().regex(/^[A-Za-z0-9-]{1,64}$/),
+    scheme: z.string().regex(/^[A-Za-z]{1,16}$/).optional(),
+    env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
+});
+export type RunPlanRole = z.infer<typeof RunPlanRoleSchema>;
+
 export const RunPlanRequestSchema = z.strictObject({
     runId: z.uuid(),
     /** 0 first; each later round carries the output of the commands the one before asked for. */
@@ -434,6 +454,8 @@ export const RunPlanRequestSchema = z.strictObject({
     changedPaths: z.array(z.string().min(1).max(1_024)).max(501),
     diff: z.string().max(RUN_PLAN_LIMITS.diffChars),
     targets: z.array(z.strictObject({ service: z.string().min(1).max(128), port: z.number().int().min(1).max(65_535), kind: z.string().min(1).max(32) })).max(32),
+    /** The probe roles the recipe declares (docs/runtime/probe-roles.md); absent: none. */
+    roles: z.array(RunPlanRoleSchema).max(8).optional(),
     /** Commands the agent may still ask for. */
     browserExploration: z.strictObject({ v: z.literal(1), left: z.number().int().min(0).max(BROWSER_EXPLORE_LIMITS.rounds) }).optional(),
     browserObservations: z.array(z.strictObject({ request: BrowserExploreRequestSchema, result: BrowserExploreResultSchema })).max(BROWSER_EXPLORE_LIMITS.rounds).optional(),

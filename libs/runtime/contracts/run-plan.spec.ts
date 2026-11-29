@@ -183,3 +183,32 @@ describe('plan check of 401 and 403 expectations', () => {
         expect(run(401, base).rejected).toEqual([]);
     });
 });
+
+describe('probe roles in a plan (docs/runtime/probe-roles.md)', () => {
+    const withRole = (role: string) => ({ ...declared, spec: { ...declared.spec, role } });
+    const plan = (item: Record<string, unknown>, roles?: string[]) => checkPlanSubmission({ probes: [{ entryPoint: 'POST /orders', ...item }] }, { ...scope, ...(roles ? { roles } : {}) });
+
+    it('keeps a probe whose role the recipe declares', () => {
+        const out = plan({ probe: withRole('admin') }, ['admin', 'user']);
+        expect(out.rejected).toEqual([]);
+        expect((out.probes[0].probe.spec as { role?: string }).role).toBe('admin');
+    });
+
+    it('refuses a probe whose role is not declared, naming the declared ones', () => {
+        const out = plan({ probe: withRole('root') }, ['admin']);
+        expect(out.probes).toEqual([]);
+        expect(out.rejected).toEqual([{ reason: expect.stringContaining('role "root" is not declared in the recipe (declared: admin)') }]);
+    });
+
+    it('refuses any role when the recipe declares none', () => {
+        expect(plan({ probe: withRole('admin') }).rejected).toEqual([{ reason: expect.stringContaining('(it declares none)') }]);
+    });
+
+    it('refuses a given request whose role is not declared', () => {
+        const given = [{ method: 'POST', path: '/admin/seed', role: 'root' }];
+        const out = plan({ probe: declared, given }, ['admin']);
+        expect(out.probes).toEqual([]);
+        expect(out.rejected).toEqual([{ reason: expect.stringContaining('role "root" is not declared') }]);
+        expect(plan({ probe: declared, given: [{ ...given[0], role: 'admin' }] }, ['admin']).rejected).toEqual([]);
+    });
+});
