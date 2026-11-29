@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"sort"
+	"strings"
 	"sync"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
@@ -64,17 +66,32 @@ func (a *Agent) cellSeal() error {
 // refused as busy (bake_running, asked again every 10 s) until it is done. A
 // write that failed is logged and the seal goes on: the template then holds
 // the build state but no image, and its Runs build the environment again.
+//
+// A keep covers the set of images the cell had baked when it started (set): a
+// bake that finished after it is not in the tarballs, so the next ask finds
+// another set and keeps again before the seal. A failed keep counts as done
+// for its set, or a write that cannot succeed would hold the seal forever.
 type sealKeep struct {
 	mu      sync.Mutex
 	running bool
 	done    bool
+	set     string
 }
 
-// ready says the images are kept, starting the write on the first ask.
+// bakedSet names the images the cell has baked, in an order of its own.
+func bakedSet(a *Agent) string {
+	ids := a.origin.Images()
+	sort.Strings(ids)
+	return strings.Join(ids, "\n")
+}
+
+// ready says the images baked so far are kept, starting the write when they
+// are not.
 func (s *sealKeep) ready(a *Agent, k driver.BakeImageKeeper) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.done {
+	set := bakedSet(a)
+	if s.done && s.set == set {
 		return true
 	}
 	if !s.running {
@@ -87,7 +104,7 @@ func (s *sealKeep) ready(a *Agent, k driver.BakeImageKeeper) bool {
 				a.log.Info("cell.seal.bake_images", "wrote", n)
 			}
 			s.mu.Lock()
-			s.running, s.done = false, true
+			s.running, s.done, s.set = false, true, set
 			s.mu.Unlock()
 		})
 	}

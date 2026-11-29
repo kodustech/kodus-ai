@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/bakecatalog"
@@ -47,20 +48,43 @@ func keptImageFile(ref string) string {
 
 // KeepBakeImages writes a tarball of every image the catalog's bakes name that
 // has none yet, and removes the tarballs (and unfinished writes) of images no
-// bake names any more. It returns how many tarballs it wrote.
+// bake names any more. The current generations' images go first and a failed
+// one does not stop the rest (an older bake's image Docker lost must not cost
+// the current one). It returns how many tarballs it wrote and every failure,
+// joined.
 func (d *Driver) KeepBakeImages(ctx context.Context) (int, error) {
 	c, err := d.catalogFor(ctx)
 	if err != nil {
 		return 0, err
 	}
 	want := map[string]string{}
-	if err := c.Each(func(g bakecatalog.Generation, _ bool) error {
+	var order []string // current generations' images first
+	add := func(g bakecatalog.Generation) {
+		refs := make([]string, 0, len(g.Images))
 		for _, ref := range g.Images {
-			want[keptImageFile(ref)] = ref
+			refs = append(refs, ref)
+		}
+		sort.Strings(refs)
+		for _, ref := range refs {
+			if file := keptImageFile(ref); want[file] == "" {
+				want[file] = ref
+				order = append(order, file)
+			}
+		}
+	}
+	var older []bakecatalog.Generation
+	if err := c.Each(func(g bakecatalog.Generation, current bool) error {
+		if current {
+			add(g)
+		} else {
+			older = append(older, g)
 		}
 		return nil
 	}); err != nil {
 		return 0, err
+	}
+	for _, g := range older {
+		add(g)
 	}
 	dir := d.keptImagesDir()
 	if err := d.dirs.privateRoot(dir); err != nil {
@@ -78,23 +102,26 @@ func (d *Driver) KeepBakeImages(ctx context.Context) (int, error) {
 		}
 	}
 	wrote := 0
-	for file, ref := range want {
-		path := filepath.Join(dir, file)
-		if _, err := os.Stat(path); err == nil {
+	var errs []error
+	for _, file := range order {
+		ref, path := want[file], filepath.Join(dir, file)
+		if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
 			continue
 		}
 		part := path + ".part"
 		if err := d.d.SaveImage(ctx, ref, part); err != nil {
 			_ = os.Remove(part)
-			return wrote, fmt.Errorf("dockergvisor: keep bake image %s: %w", ref, err)
+			errs = append(errs, fmt.Errorf("dockergvisor: keep bake image %s: %w", ref, err))
+			continue
 		}
 		if err := os.Rename(part, path); err != nil {
 			_ = os.Remove(part)
-			return wrote, fmt.Errorf("dockergvisor: keep bake image %s: %w", ref, err)
+			errs = append(errs, fmt.Errorf("dockergvisor: keep bake image %s: %w", ref, err))
+			continue
 		}
 		wrote++
 	}
-	return wrote, nil
+	return wrote, errors.Join(errs...)
 }
 
 // loadKeptImages loads, from the template's tarballs, the bake images an

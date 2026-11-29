@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/provenance"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 )
 
@@ -158,5 +159,36 @@ func TestCellSealWaitsForTheBakeImagesToBeKept(t *testing.T) {
 		if s.count() != 1 || k.count() != 1 {
 			t.Fatalf("seal %d, keep %d after the images were kept", s.count(), k.count())
 		}
+	}
+}
+
+// A bake that starts after the keep finished (the seal was refused while it
+// ran, its images recorded afterwards, the seal asked again) is not in the
+// tarballs the first keep wrote: the keep runs again before the seal goes.
+func TestCellSealKeepsAgainTheImagesOfABakeThatFinishedAfterTheKeep(t *testing.T) {
+	s := &recSealer{}
+	k := &recKeeper{release: make(chan struct{})}
+	close(k.release)
+	h := newHarness(t, func(c *Config) { c.HostSeal = s; c.Parts.BakeKeeper = k })
+	ask := func() error { return h.handle("", protocol.MessageTypeCellSeal, &protocol.CellSealBody{}) }
+	if got := nackCode(ask()); got != "bake_running" {
+		t.Fatalf("first ask: nack %q, want bake_running", got)
+	}
+	h.a.Wait()
+	// A bake finishes after the keep: its image is recorded now.
+	h.a.origin.Add("image-late", provenance.Image{OrgID: "org-1", EnvironmentID: "env-1", SHA: "abc"}, true)
+	if got := nackCode(ask()); got != "bake_running" {
+		t.Fatalf("ask after a new bake: nack %q, want bake_running (kept again first)", got)
+	}
+	h.a.Wait()
+	if k.count() != 2 {
+		t.Fatalf("images kept %d times, want 2 (once per set of baked images)", k.count())
+	}
+	if err := ask(); err != nil {
+		t.Fatalf("seal refused once the new bake's images were kept: %v", err)
+	}
+	h.a.Wait()
+	if s.count() != 1 || k.count() != 2 {
+		t.Fatalf("seal %d, keep %d", s.count(), k.count())
 	}
 }
