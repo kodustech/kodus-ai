@@ -22,9 +22,10 @@ import { Input } from "@components/ui/input";
 import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { useAsyncAction } from "@hooks/use-async-action";
-import { setIntegrationError } from "src/core/utils/extract-error-message";
 import { Save } from "lucide-react";
 import { AuthMode } from "src/core/types";
+import { bitbucketDataCenterErrorMessage } from "src/core/utils/bitbucket-data-center-error";
+import { setIntegrationError } from "src/core/utils/extract-error-message";
 
 type Props = {
     onSaveAction: (
@@ -44,10 +45,14 @@ export const BitbucketModal = (props: Props) => {
     const [selfHostedUrl, setSelfHostedUrl] = useState("");
     const [dataCenterPassword, setDataCenterPassword] = useState("");
     const [error, setError] = useState({ message: "" });
+    // Kept apart from `error`: that one shows under the API token field,
+    // which Data Center mode hides, and it blocks the submit until an edit.
+    const [dataCenterError, setDataCenterError] = useState("");
 
     useEffect(() => {
         setError({ message: "" });
-    }, [token, username, email, selfHostedUrl, dataCenterPassword]);
+        setDataCenterError("");
+    }, [token, username, email, selfHostedUrl, dataCenterPassword, selfhosted]);
 
     const canSubmit =
         !!username &&
@@ -59,6 +64,7 @@ export const BitbucketModal = (props: Props) => {
     const [saveToken, { loading: loadingSaveToken }] = useAsyncAction(
         async () => {
             magicModal.lock();
+            setDataCenterError("");
 
             try {
                 await props.onSaveAction(
@@ -71,7 +77,12 @@ export const BitbucketModal = (props: Props) => {
                 magicModal.hide();
             } catch (error) {
                 magicModal.unlock();
-                setIntegrationError(error, setError);
+
+                if (selfhosted) {
+                    setDataCenterError(bitbucketDataCenterErrorMessage(error));
+                } else {
+                    setIntegrationError(error, setError);
+                }
             }
         },
     );
@@ -229,6 +240,11 @@ export const BitbucketModal = (props: Props) => {
                     </Collapsible>
 
                     {!selfhosted && <GitTokenDocs provider="bitbucket" />}
+                    {selfhosted && dataCenterError && (
+                        <FormControl.Error role="alert">
+                            {dataCenterError}
+                        </FormControl.Error>
+                    )}
 
                     <DialogFooter>
                         <Button
