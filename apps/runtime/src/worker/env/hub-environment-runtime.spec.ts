@@ -685,6 +685,8 @@ describe('HubEnvironmentClient best-effort reads count their failure', () => {
 
     it('a progress read the hub cannot answer is no progress, and is counted as acquire_progress', async () => {
         const counted: string[] = [];
+        // Drain what earlier specs of this file counted before any sink was configured (replayed on the first configure).
+        configureDegrade({ log: { write: () => undefined }, metrics: { recordDegraded: () => undefined, recordDegradeSinkFailed: () => undefined } });
         configureDegrade({ log: { write: () => undefined }, metrics: { recordDegraded: (f) => void counted.push(f), recordDegradeSinkFailed: () => undefined } });
         const rt = runtime(client(reset));
         await expect(rt.progress({ organizationId: 'org-a', idempotencyKey: 'run-1:base:1' })).resolves.toBeNull();

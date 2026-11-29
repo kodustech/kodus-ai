@@ -12,6 +12,11 @@ describe('claim ceilings', () => {
         expect(READY_TIMEOUT_MINUTES[c]).toBeLessThan(HARD_EXPIRY_MINUTES[c]);
     });
 
+    // dev 2026-11-28: a 45 min first lease under a 75 min setup ceiling swept the app container mid-boot.
+    it("a setup's first lease is its whole ceiling: nothing renews it while it builds", () => {
+        expect(LEASE_TTL_MINUTES.setup).toBe(HARD_EXPIRY_MINUTES.setup);
+    });
+
     it.each(consumers)('%s: the lease never outlives the ceiling', (c) => {
         expect(LEASE_TTL_MINUTES[c]).toBeLessThanOrEqual(HARD_EXPIRY_MINUTES[c]);
     });

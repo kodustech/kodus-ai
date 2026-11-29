@@ -453,7 +453,12 @@ export type ClaimProgress = {
 // A sandbox's lease matches the review's sandbox lease (30 min); its ceiling the E2B sandbox's order of magnitude.
 // A preview's lease is its idle stop (15 min, renewed by the edge's traffic) and its ceiling one start (2 h): docs/runtime/preview-urls.md §5.2.
 // A suite shard's lease is a Run's; its ceiling is the PR build's 45 min plus the suite run's 60 min total (docs/runtime/e2e-suites.md 12.1), inside a boat host's 120.
-export const LEASE_TTL_MINUTES: Record<Consumer, number> = { runtime: 45, setup: 45, mcp: 120, custom_agent: 30, sandbox: 30, preview: 15, suite: 45 };
+/**
+ * A claim's first lease, by consumer. A setup's lease is its whole ceiling (the hub never caps it below the ceiling the
+ * cell takes): nothing renews a setup while it builds, so a shorter lease let the cell sweep its machines mid-boot (dev,
+ * 2026-11-28: the ceiling went to 75 min and the 45 min lease removed the app container during compose up at minute 45).
+ */
+export const LEASE_TTL_MINUTES: Record<Consumer, number> = { runtime: 45, setup: 75, mcp: 120, custom_agent: 30, sandbox: 30, preview: 15, suite: 45 };
 /** When a claim's machines are destroyed whatever the lease says, by consumer. */
 /**
  * A setup's ceiling holds a cold seed of a heavy repository: the first template of an environment (or the first on a

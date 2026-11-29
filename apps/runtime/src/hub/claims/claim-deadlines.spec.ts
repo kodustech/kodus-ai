@@ -13,7 +13,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 describe('claim deadlines', () => {
     it('a first round gets its consumer lease and ceiling', () => {
         expect(freshDeadlines('runtime', T0)).toEqual({ leaseExpiresAt: iso(T0 + 45 * MIN), hardExpiresAt: iso(T0 + 60 * MIN) });
-        expect(freshDeadlines('setup', T0)).toEqual({ leaseExpiresAt: iso(T0 + 45 * MIN), hardExpiresAt: iso(T0 + 75 * MIN) });
+        expect(freshDeadlines('setup', T0)).toEqual({ leaseExpiresAt: iso(T0 + 75 * MIN), hardExpiresAt: iso(T0 + 75 * MIN) });
     });
 
     describe('a retried round', () => {
