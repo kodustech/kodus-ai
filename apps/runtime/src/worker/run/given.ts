@@ -2,6 +2,7 @@ import { captureFrom, type Given, givenProbeOf, givenRequestText, type GivenVars
 import { type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
 
+import { prepareRole, type RunRoles } from './probe-roles';
 import { isSecurityViolation } from './security-violation';
 
 // A probe's given requests (contracts/probe-given.ts), played on one side's
@@ -36,6 +37,8 @@ export async function playGiven(args: {
     /** The step id of try `t` of given request `i`: derived from the round's, so a resumed workflow reuses it. */
     stepIdOf: (i: number, t: number) => string;
     sleep: (ms: number) => Promise<void>;
+    /** The Run's probe roles: a given request that names one is sent with its header, resolved on this claim (probe-roles.ts). */
+    roles?: RunRoles;
 }): Promise<GivenPlayed> {
     const vars: GivenVars = {};
     // The image the machine answered on: the gate checks a round against the Run's pin.
@@ -46,8 +49,14 @@ export async function playGiven(args: {
         if (!toSend) return { failure: `given request ${i + 1} (${givenRequestText(r)}) could not be written: a value it uses was not captured`, imageId };
         let status: number | undefined;
         let body = '';
+        // The header of its role, read from the machine this request goes to; never sent as `role`. Try GIVEN_MAX_TRIES is no send's: its step id is the read's.
+        const prepared = await prepareRole(args.roles, { env: args.env, claimId: args.claimId, probe: toSend, stepId: args.stepIdOf(i, GIVEN_MAX_TRIES) });
+        if ('error' in prepared) return { error: prepared.error };
+        if ('failure' in prepared) return { failure: `given request ${i + 1} (${givenRequestText(r)}): ${prepared.failure}`, imageId };
         for (let t = 0; t < GIVEN_MAX_TRIES; t++) {
-            const out = await args.env.probe(args.claimId, toSend, args.stepIdOf(i, t));
+            // Masked the moment it comes back: nothing below reads a role value.
+            const sent = await args.env.probe(args.claimId, prepared.probe, args.stepIdOf(i, t));
+            const out = args.roles ? args.roles.redact(sent) : sent;
             if (isSecurityViolation(out) || isEnvError(out)) return { error: out };
             // No answer from a lost link or a machine that went down: the round is unhealthy, which the gate reads as such, never as a given failure.
             if (out.transport !== 'ok') return { error: { code: 'transport_lost', stepId: out.stepId } };

@@ -9,6 +9,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 
 import { type Canary, CanaryLeakError, containsCanary, redactCanaries } from '../canary/canary';
 import { playGiven } from '../run/given';
+import { prepareRole, type RunRoles } from '../run/probe-roles';
 import { isSecurityViolation } from '../run/security-violation';
 
 // The reconnaissance pass (planner-eval.md fix 2, P2 and P8): before the
@@ -26,6 +27,8 @@ import { isSecurityViolation } from '../run/security-violation';
 
 /** Given request i, try t of a probe's reconnaissance: its own step number, past the probe's own sends (0 and 1). */
 const GIVEN_STEP_BASE = 100;
+/** The step number of a probe's own role read in its reconnaissance (past the sends and the given requests'). */
+const ROLE_STEP = 99;
 
 export const RECON_LIMITS = {
     /** One request per probe (two for a GET, to see whether the body varies), at most this long each. */
@@ -83,12 +86,14 @@ export interface ReconResult {
  * an answer stops the Run as on a replay) and reads its doubts.
  */
 export async function reconOnBase(args: {
-    env: Pick<EnvironmentRuntime, 'probe'>;
+    env: Pick<EnvironmentRuntime, 'probe' | 'exec'>;
     baseClaimId: string;
     probes: PlannedProbe[];
     entryPoints: Pick<EntryPoint, 'id' | 'added'>[];
     stepIdOf: (index: number, n: number) => string;
     canaries: Canary[];
+    /** The Run's probe roles: a probe or a given request that names one goes with its header, read from the base machine. */
+    roles?: RunRoles;
     /** The wait between tries of a given request; tests pass an instant one. */
     sleep?: (ms: number) => Promise<void>;
 }): Promise<ReconResult> {
@@ -103,7 +108,7 @@ export async function reconOnBase(args: {
         let answer: Omit<ReconAnswer, 'doubts'> = { probeId: p.probe.id, request: clean(requestOf(p)) };
         // The data the probe needs, made first (no reset: the replay resets before every round), so it does not see the empty state or an unfilled {{name}}.
         if (p.given?.length) {
-            const g = await playGiven({ env: args.env as EnvironmentRuntime, claimId: args.baseClaimId, probe, given: p.given, stepIdOf: (i, t) => args.stepIdOf(index, GIVEN_STEP_BASE + i * 10 + t), sleep: args.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))) });
+            const g = await playGiven({ env: args.env as EnvironmentRuntime, claimId: args.baseClaimId, probe, given: p.given, stepIdOf: (i, t) => args.stepIdOf(index, GIVEN_STEP_BASE + i * 10 + t), sleep: args.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))), ...(args.roles ? { roles: args.roles } : {}) });
             if ('error' in g) {
                 if (isSecurityViolation(g.error)) return { answers, securityViolation: g.error.signature };
                 answers.push({ ...answer, error: g.error.code, doubts: [`the given requests failed on base (${g.error.code})`] });
@@ -116,8 +121,21 @@ export async function reconOnBase(args: {
             }
             probe = g.probe;
         }
+        // The probe's own role: its header read from the base machine; the answers are masked as they come back.
+        const roleRead = await prepareRole(args.roles, { env: args.env, claimId: args.baseClaimId, probe, stepId: args.stepIdOf(index, ROLE_STEP) });
+        if ('error' in roleRead) {
+            if (isSecurityViolation(roleRead.error)) return { answers, securityViolation: roleRead.error.signature };
+            answers.push({ ...answer, error: roleRead.error.code, doubts: [`the probe's role could not be read on base (${roleRead.error.code})`] });
+            continue;
+        }
+        if ('failure' in roleRead) {
+            answers.push({ ...answer, doubts: [clean(`the probe could not be sent on base: ${roleRead.failure}`).slice(0, 400)] });
+            continue;
+        }
+        probe = roleRead.probe;
         for (let n = 0; n < times; n++) {
-            const r = await args.env.probe(args.baseClaimId, probe, args.stepIdOf(index, n));
+            const sent = await args.env.probe(args.baseClaimId, probe, args.stepIdOf(index, n));
+            const r = args.roles ? args.roles.redact(sent) : sent;
             if (isSecurityViolation(r)) return { answers, securityViolation: r.signature };
             if (containsCanary(JSON.stringify(r), args.canaries)) throw new CanaryLeakError('probe_output');
             if (isEnvError(r)) {

@@ -17,6 +17,7 @@ import {
 import type { ExploredCommand } from '@libs/runtime/run';
 
 import type { Canary } from '../canary/canary';
+import type { RunRoles } from '../run/probe-roles';
 import { explorationEvidence, exploredCommand, putStepOutput, type RunEvidence } from '../run/run-evidence';
 import { stableStepId } from '../run/step-id';
 import type { SecurityViolation } from '../run/security-violation';
@@ -85,6 +86,11 @@ export interface AgentInput {
      * step, with the Run's canaries redacted. Absent: no evidence.
      */
     evidence?: RunEvidence & { canaries?: Canary[] };
+    /**
+     * The Run's probe roles (worker/run/probe-roles.ts): the planner is told their names, headers and variable names
+     * (never a value), and what the machine answers is masked of their values before the model or the evidence reads it.
+     */
+    roles?: RunRoles;
 }
 
 type Observation = { command: string; exitCode: number; stdout: string; stderr?: string };
@@ -192,7 +198,7 @@ export class RuntimeAgent {
      * the next round. The plan received is checked again here.
      */
     private async planOnHarness(input: AgentInput, planner: RunPlanClient, asked: { rounds: number }): Promise<AgentPlan> {
-        const scope = { mapped: input.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(input.entryPoints) };
+        const scope = { mapped: input.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(input.entryPoints), roles: Object.keys(input.roles?.roles ?? {}) };
         const observations: Observation[] = [];
         const browserObservations: NonNullable<RunPlanRequest['browserObservations']> = [];
         const browserSummaries: NonNullable<AgentPlan['browserExploration']> = [];
@@ -206,6 +212,8 @@ export class RuntimeAgent {
             changedPaths: changedPathsOf(input),
             diff: input.diffSummary.slice(0, RUN_PLAN_LIMITS.diffChars),
             targets: (input.targets ?? []).slice(0, 32),
+            // The credentials the routes need: the name, the header and the variable's NAME, never a value.
+            ...(input.roles ? { roles: Object.entries(input.roles.roles).map(([name, r]) => ({ name, header: r.header, ...(r.scheme ? { scheme: r.scheme } : {}), env: r.env })) } : {}),
         };
         const empty = (reason: string): AgentPlan => ({
             probes: [],
@@ -266,6 +274,7 @@ export class RuntimeAgent {
                     entryPoints: input.entryPoints,
                     stepIdOf: (i, n) => stableStepId(input.runId, input.attempt, `agent:plan:recon:${round}:${i}:${n}`),
                     canaries: input.canaries ?? input.evidence?.canaries ?? [],
+                    ...(input.roles ? { roles: input.roles } : {}),
                 });
                 if (seen.securityViolation) return { ...empty('the reconnaissance request stopped for security'), securityViolation: { side: 'base', signature: seen.securityViolation } };
                 const doubts = seen.answers.filter((a) => a.doubts.length).length;
@@ -396,10 +405,13 @@ export class RuntimeAgent {
         const observations: Observation[] = [];
         const exploration: ExploredCommand[] = [];
         const canaries = input.canaries ?? input.evidence?.canaries ?? [];
+        // The roles' values are known before a command runs, so its output is masked of them before anything reads it.
+        if (input.roles && commands.length) await input.roles.prime(this.env, input.baseClaimId, (n) => stableStepId(input.runId, input.attempt, `agent:plan:roles:${n}`));
         for (const [k, command] of commands.entries()) {
             const i = from + k;
             const stepId = stableStepId(input.runId, input.attempt, `agent:plan:explore:${i}`);
-            const r = await this.env.exec(input.baseClaimId, { stepId, command, timeoutMs: EXPLORE_TIMEOUT_MS });
+            const raw = await this.env.exec(input.baseClaimId, { stepId, command, timeoutMs: EXPLORE_TIMEOUT_MS });
+            const r = input.roles ? input.roles.redact(raw) : raw;
             observations.push(observationOf(command, r));
             exploration.push(exploredCommand(i, stepId, command, r, canaries));
             if (input.evidence) await putStepOutput(input.evidence, { runId: input.runId, side: 'base', stepId }, explorationEvidence(i, stepId, command, r, canaries));

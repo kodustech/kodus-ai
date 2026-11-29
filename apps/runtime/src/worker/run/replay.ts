@@ -13,6 +13,7 @@ import { answered, exitedMessage, type ReadyTarget, RUN_READY_INTERVAL_MS, waitU
 import { checkClaimLease, type ClaimLeaseFailed, throwClaimLeaseFailure } from '../env/claim-liveness';
 import type { StepRunner } from './ports';
 import { playGiven } from './given';
+import { prepareRole, type RunRoles } from './probe-roles';
 import { toGateStep } from './probe-fields';
 import { type BrowserBaseline, checkUploadedRefs, envErrorEvidence, evidenceRequestOf, putStepOutput, type RunEvidence } from './run-evidence';
 import { isSecurityViolation, SecurityViolationError } from './security-violation';
@@ -104,6 +105,8 @@ export interface ReplayArgs {
     assertions?: ProbeAssertions;
     /** The requests that make the data the probe needs, played before it on every round of both sides (worker/run/given.ts). */
     given?: Given;
+    /** The Run's probe roles (probe-roles.ts): a probe or a given request that names one is sent with its header, read from the side's machine. */
+    roles?: RunRoles;
     /** An intent probe's quoted assertions: what each round expects (gate/stated-intent.ts). */
     intent?: StatedIntentCheck[];
     securityOf?: (claimId: string) => Promise<string | undefined>;
@@ -147,7 +150,7 @@ export interface ReplayArgs {
 }
 
 /** What a round needs from the replay's arguments. */
-type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims'>;
+type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims'>;
 
 /** The step name of one round: the same whether the replay or playFirstBaseRound plays it, so its stepId and evidence are the same. */
 const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr', round: number) => `probe:${args.index}:${args.probe.id}:${side}:${round}`;
@@ -165,6 +168,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     const browser = probe.spec.kind === 'browser';
     const toPlay = probeToPlay(probe);
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, args.canaries ?? []);
+    const masked = <T,>(out: T): T => (args.roles ? args.roles.redact(out) : out);
     const name = roundName(args, side, round);
     const stepId = stableStepId(args.run.runId, args.run.attempt, name);
     const head = (id: string) => ({ probeId: probe.id, side, round, stepId: id });
@@ -209,7 +213,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     // request that does not answer 2xx ends the round without the probe: the gate reads why.
     let sent = toPlay;
     if (args.given?.length) {
-        const g = await playGiven({ env, claimId: claims[side], probe: toPlay, given: args.given, stepIdOf: (i, t) => stableStepId(args.run.runId, args.run.attempt, `${name}:given:${i}:${t}`), sleep });
+        const g = await playGiven({ env, claimId: claims[side], probe: toPlay, given: args.given, stepIdOf: (i, t) => stableStepId(args.run.runId, args.run.attempt, `${name}:given:${i}:${t}`), sleep, ...(args.roles ? { roles: args.roles } : {}) });
         if ('error' in g) {
             if (isSecurityViolation(g.error)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: g.error.signature };
             if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'given', error: envErrorEvidence(g.error) });
@@ -221,11 +225,23 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         }
         sent = g.probe;
     }
+    // The probe's own role: its header read from this side's machine, the copy sent without `role`. The recorded round keeps the planned probe.
+    const roleRead = await prepareRole(args.roles, { env, claimId: claims[side], probe: sent, stepId: stableStepId(args.run.runId, args.run.attempt, `${name}:role`) });
+    if ('error' in roleRead) {
+        if (isSecurityViolation(roleRead.error)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: roleRead.error.signature };
+        if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'role', error: envErrorEvidence(roleRead.error) });
+        return { gate: toGateStep({ probe, side, round, stepId, result: roleRead.error }), leaked: false };
+    }
+    if ('failure' in roleRead) {
+        if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'role', error: { code: 'given_failed', reason: roleRead.failure } });
+        return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: roleRead.failure, imageId: args.pinnedImageId } }), leaked: false };
+    }
+    sent = roleRead.probe;
     // Cold after the reset for this route: send it unrecorded until it answers, then measure. A round that
     // fails after the warm-up still counts as it is: the warm-up only skips the first cold answers.
     if (warmupOf(sent, 0)) {
         for (let i = 0; i < WARMUP_MAX_TRIES; i++) {
-            const warm = await env.probe(claims[side], warmupOf(sent, i)!, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`));
+            const warm = masked(await env.probe(claims[side], warmupOf(sent, i)!, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`)));
             if (isSecurityViolation(warm)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: warm.signature };
             if (answered(warm)) break;
             if (i < WARMUP_MAX_TRIES - 1) await sleep(WARMUP_INTERVAL_MS);
@@ -234,14 +250,15 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     // Issued here, right before the probe, so a grant lives the probe's timeout and not the reset's.
     const at = { runId: args.run.runId, side, stepId };
     const capture = browser ? [...BROWSER_ROUND_CAPTURE] : [...ROUND_CAPTURE];
-    const raw = await env.probe(claims[side], sent, stepId, evidenceRequestOf(args.evidence, at, capture, probe.spec.timeoutMs, knownBaseline, probe.evidence));
+    // Masked the moment it comes back, before the security check, the canary check or the evidence read it.
+    const raw = masked(await env.probe(claims[side], sent, stepId, evidenceRequestOf(args.evidence, at, capture, probe.spec.timeoutMs, knownBaseline, probe.evidence)));
     if (isSecurityViolation(raw)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: raw.signature };
     // The checkpoint keeps only the redacted result; the value never reaches a GateStep.
     let leaked = !!args.canaries?.length && containsCanary(JSON.stringify(raw), args.canaries);
     let result = leaked ? redactDeep(raw, args.canaries!) : raw;
     if (!('code' in result) && result.evidence) {
         // The artifacts the cell uploaded are read back for canaries before anyone can open them (ADR-043).
-        const checked = await checkUploadedRefs(args.evidence, at, result.evidence.refs, args.canaries);
+        const checked = await checkUploadedRefs(args.evidence, at, result.evidence.refs, args.canaries, args.roles ? (t) => args.roles!.redactText(t) : undefined);
         leaked ||= checked.leaked;
         // The rows themselves travel only in the db artifact, never in the checkpoint.
         const { sample: _rows, ...db } = result.evidence.db ?? ({} as NonNullable<typeof result.evidence.db>);

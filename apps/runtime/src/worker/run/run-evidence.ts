@@ -164,9 +164,11 @@ export async function checkUploadedRefs(
     at: { runId: string; side: 'base' | 'pr'; stepId: string },
     refs: EvidenceRef[] | undefined,
     canaries: Canary[] = [],
+    /** Masks a probe role's value (probe-roles.ts) in a text artifact; it never halts the Run, unlike a canary. */
+    mask?: (text: string) => string,
 ): Promise<{ refs: EvidenceRef[]; leaked: boolean }> {
     if (!refs?.length) return { refs: [], leaked: false };
-    if (ev?.store.takeUpload) return takeUploadedRefs(ev, at, refs, canaries);
+    if (ev?.store.takeUpload) return takeUploadedRefs(ev, at, refs, canaries, mask);
     if (!ev?.store.get) return { refs, leaked: false };
     const kept: EvidenceRef[] = [];
     let leaked = false;
@@ -175,13 +177,13 @@ export async function checkUploadedRefs(
             const key = evidenceKey({ organizationId: ev.organizationId, runId: at.runId, side: at.side, stepId: at.stepId, type: ref.type });
             const obj = await ev.store.get(key);
             if (!obj) continue;
-            if (TEXT_ARTIFACTS.has(ref.type) && canaries.length) {
+            if (TEXT_ARTIFACTS.has(ref.type) && (canaries.length || mask)) {
                 const encoding = BYTE_ARTIFACTS.has(ref.type) ? 'latin1' : 'utf8';
                 const text = obj.body.toString(encoding);
-                if (containsCanary(text, canaries)) {
-                    leaked = true;
-                    await ev.store.put(key, Buffer.from(redactCanaries(text, canaries), encoding), obj.contentType);
-                }
+                const hit = containsCanary(text, canaries);
+                const clean = mask ? mask(hit ? redactCanaries(text, canaries) : text) : hit ? redactCanaries(text, canaries) : text;
+                if (hit) leaked = true;
+                if (clean !== text) await ev.store.put(key, Buffer.from(clean, encoding), obj.contentType);
             }
             kept.push(ref);
         } catch (e) {
@@ -202,13 +204,14 @@ async function takeUploadedRefs(
     at: { runId: string; side: 'base' | 'pr'; stepId: string },
     refs: EvidenceRef[],
     canaries: Canary[],
+    mask?: (text: string) => string,
 ): Promise<{ refs: EvidenceRef[]; leaked: boolean }> {
     const kept: EvidenceRef[] = [];
     let leaked = false;
     for (const ref of refs) {
         try {
             const key = evidenceKey({ organizationId: ev.organizationId, runId: at.runId, side: at.side, stepId: at.stepId, type: ref.type });
-            const read = TEXT_ARTIFACTS.has(ref.type) && canaries.length > 0;
+            const read = TEXT_ARTIFACTS.has(ref.type) && (canaries.length > 0 || !!mask);
             const up = await ev.store.takeUpload!(key, evidenceUploadLimit(ref.type), { read });
             if (!up) continue;
             if (up.redacted) leaked = true;
@@ -216,10 +219,10 @@ async function takeUploadedRefs(
             if (read && up.body) {
                 const encoding = BYTE_ARTIFACTS.has(ref.type) ? 'latin1' : 'utf8';
                 const text = up.body.toString(encoding);
-                if (containsCanary(text, canaries)) {
-                    leaked = true;
-                    replacement = Buffer.from(redactCanaries(text, canaries), encoding);
-                }
+                const hit = containsCanary(text, canaries);
+                const clean = mask ? mask(hit ? redactCanaries(text, canaries) : text) : hit ? redactCanaries(text, canaries) : text;
+                if (hit) leaked = true;
+                if (clean !== text) replacement = Buffer.from(clean, encoding);
             }
             await up.commit(replacement);
             kept.push(ref);

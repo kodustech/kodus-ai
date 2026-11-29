@@ -51,6 +51,7 @@ import { safeFailure } from '@libs/runtime/telemetry/failure';
 
 import { LlmBudgetExceededError, LlmUnavailableError } from '../agent/llm-gateway';
 import type { AgentPlan } from '../agent/runtime-agent';
+import { rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
 import { Canary, canaryLeakSite, containsCanary, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
 import { acquireWaitingForRoom, capacityWaitReason } from '../env/capacity-wait';
 import { classifyIntents, INTENT_READS_PR_DESCRIPTION, INTENT_READS_PR_TITLE } from '../intent/intent-classifier';
@@ -800,6 +801,8 @@ export interface RunScope {
     span: RunSpan;
     startedAt: RunStart;
     canaries: Canary[];
+    /** The probe roles the base recipe declares (probe-roles.ts); absent: none. Holds the Run's role values, never persisted. */
+    roles?: RunRoles;
     ctx: PublishContext;
     tally: RunTally;
     /** Renewals of the Run's claims, from each side's boot until the Run ends (lease-keeper.ts). */
@@ -877,7 +880,8 @@ async function startRun(req: RuntimeRunRequested, deps: RunDeps, opts: RunOption
     // so the values never reach a DBOS checkpoint, the projection or the stream.
     await deps.step('canaries', async () => ({ slots: deps.canaries.forRun(req).map((c) => c.slot) }));
     const canaries = deps.canaries.forRun(req);
-    return { req, deps, opts, span, startedAt, canaries, ctx: { steps: [] }, tally: newTally(), leases: new RunLeaseHolds(deps.leases) };
+    const roles = runRolesOf(rolesOfRecipe(req.environment.recipe?.content));
+    return { req, deps, opts, span, startedAt, canaries, ...(roles ? { roles } : {}), ctx: { steps: [] }, tally: newTally(), leases: new RunLeaseHolds(deps.leases) };
 }
 
 /** Why a side did not boot, for the Run page and one line of the comment: token patterns and canaries redacted. */
@@ -1372,6 +1376,7 @@ function agentPlanInput(run: RunScope, base: Claim, behavior: TestedRun['entryPo
         canaries,
         ...(base.capabilities ? { baseCapabilities: base.capabilities } : {}),
         targets: req.environment.expose,
+        ...(run.roles ? { roles: run.roles } : {}),
         ...(deps.evidence ? { evidence: { ...runEvidence(deps, req, 'exploration')!, canaries } } : {}),
     };
 }
@@ -1502,6 +1507,7 @@ async function baseAhead(run: RunScope, firstBase: Promise<AcquireTry>, plan: Ag
                 ...(roundSnapshotId ? { rounds: { base: roundSnapshotId } } : {}),
                 env: deps.env,
                 canaries,
+                ...(run.roles ? { roles: run.roles } : {}),
                 ...(req.environment.ready ? { ready: req.environment.ready } : {}),
                 ...(deps.evidence ? { evidence: runEvidence(deps, req, 'probe') } : {}),
             });
