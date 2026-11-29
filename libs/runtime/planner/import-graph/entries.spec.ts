@@ -211,4 +211,35 @@ describe('entries reaching a changed function', () => {
             expect(entries[target].length).toBeGreaterThan(0);
         });
     });
+
+    describe('a container re-exported through a barrel', () => {
+        const U = (body: string) => ['const Utils = {', '    fn() {', `        return ${body};`, '    },', '    other() {', '        return 2;', '    },', '};', 'export default Utils;'].join('\n');
+        const route = (imp: string, call: string, path: string) => [`import ${imp} from './barrel';`, "import express from 'express';", 'const app = express();', `app.get('${path}', (q, s) => s.send(${call}));`, 'export default app;'].join('\n');
+        const target = 'src/u.ts';
+        const barrels: Record<string, { barrel: string; imp: string; call: (member: string) => string }> = {
+            'named re-export': { barrel: "import Utils from './u';\nexport { Utils };", imp: '{ Utils }', call: (m) => `Utils.${m}()` },
+            'default re-export': { barrel: "import Utils from './u';\nexport default Utils;", imp: 'Utils', call: (m) => `Utils.${m}()` },
+            'aliased re-export': { barrel: "import Utils from './u';\nexport { Utils as U };", imp: '{ U }', call: (m) => `U.${m}()` },
+            'namespace re-export': { barrel: "import * as ns from './u';\nexport { ns };", imp: '{ ns }', call: (m) => `ns.${m}()` },
+        };
+        const run = async (barrel: string, imp: string, call: (m: string) => string) => {
+            const files = (body: string) => ({ [target]: U(body), 'src/barrel.ts': barrel, 'src/r.ts': route(imp, call('fn'), '/a'), 'src/r2.ts': route(imp, call('other'), '/b') });
+            const head = files('1 + 1');
+            const { entries } = await entriesReaching({ base: treeOf(files('1')), head: treeOf(head) }, [target], [target], () => lines(head[target], '1 + 1'));
+            return Object.fromEntries(entries[target].map((e) => [e.route, e.calls]));
+        };
+
+        for (const [name, { barrel, imp, call }] of Object.entries(barrels)) {
+            it(`keeps the route that calls the changed member through a ${name}`, async () => {
+                const got = await run(barrel, imp, call);
+                expect(got['GET /a']).toBe('yes');
+                // A namespace re-export is passed on whole: conservative, so only the other forms narrow.
+                if (!name.startsWith('namespace')) expect(got['GET /b']).not.toBe('yes');
+            });
+        }
+        it('narrows the member through a named re-export', async () => {
+            const { barrel, imp, call } = barrels['named re-export'];
+            expect((await run(barrel, imp, call))['GET /b']).toBe('no');
+        });
+    });
 });

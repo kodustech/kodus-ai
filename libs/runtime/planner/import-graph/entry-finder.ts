@@ -415,6 +415,15 @@ export function followNames(chain: readonly string[], facts: ReadonlyMap<string,
             } else if (exported.has(imp.imported)) useOf(imp.local, exported.get(imp.imported), seeds);
         }
         const through: Exported = new Map();
+        // `import X from './u'; export { X }` (or `export default X`): the import is passed on as it came, a container keeps its changed members.
+        for (const [name, local] of f.exports) {
+            if (f.containers.has(local)) continue;
+            for (const imp of f.imports) {
+                if (imp.local !== local || resolve(imp.spec, chain[i]) !== from) continue;
+                if (imp.imported === '*') exported.size && through.set(name, undefined);
+                else if (exported.has(imp.imported)) through.set(name, exported.get(imp.imported));
+            }
+        }
         for (const re of f.reexports) {
             if (resolve(re.spec, chain[i]) !== from) continue;
             if (re.kind === 'star') exported.forEach((v, k) => through.set(k, v));
