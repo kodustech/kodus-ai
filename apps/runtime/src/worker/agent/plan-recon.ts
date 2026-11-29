@@ -24,6 +24,9 @@ import { isSecurityViolation } from '../run/security-violation';
 // so whatever a probe changes on base here is gone before anything is
 // compared.
 
+/** Given request i, try t of a probe's reconnaissance: its own step number, past the probe's own sends (0 and 1). */
+const GIVEN_STEP_BASE = 100;
+
 export const RECON_LIMITS = {
     /** One request per probe (two for a GET, to see whether the body varies), at most this long each. */
     timeoutMs: 15_000,
@@ -100,7 +103,7 @@ export async function reconOnBase(args: {
         let answer: Omit<ReconAnswer, 'doubts'> = { probeId: p.probe.id, request: clean(requestOf(p)) };
         // The data the probe needs, made first (no reset: the replay resets before every round), so it does not see the empty state or an unfilled {{name}}.
         if (p.given?.length) {
-            const g = await playGiven({ env: args.env as EnvironmentRuntime, claimId: args.baseClaimId, probe, given: p.given, stepIdOf: (i, t) => `${args.stepIdOf(index, 0)}:given:${i}:${t}`, sleep: args.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))) });
+            const g = await playGiven({ env: args.env as EnvironmentRuntime, claimId: args.baseClaimId, probe, given: p.given, stepIdOf: (i, t) => args.stepIdOf(index, GIVEN_STEP_BASE + i * 10 + t), sleep: args.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))) });
             if ('error' in g) {
                 if (isSecurityViolation(g.error)) return { answers, securityViolation: g.error.signature };
                 answers.push({ ...answer, error: g.error.code, doubts: [`the given requests failed on base (${g.error.code})`] });

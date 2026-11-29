@@ -84,7 +84,7 @@ import { isCancellation } from '../workflow-cancellation';
 import { type SecurityViolation, SecurityViolationError } from './security-violation';
 import { bootProofOf, probeProofOf } from './probe-proof';
 import { playFirstBaseRound, replayProbe, type RoundOut } from './replay';
-import { type RunIdentityMismatch, runIdentityMismatchOf, runIdentityOf, skewedByIdentity, usesRunIdentity, withRunIdentity } from './run-identity';
+import { givenWithRunIdentity, type RunIdentityMismatch, runIdentityMismatchOf, runIdentityOf, skewedByIdentity, usesRunIdentity, withRunIdentity } from './run-identity';
 import { stableStepId } from './step-id';
 import { claimIdFor } from '../../shared/claim-id';
 import { externalVerificationPlan } from './external-verification';
@@ -1539,7 +1539,7 @@ async function baseAhead(run: RunScope, firstBase: Promise<AcquireTry>, plan: Ag
                 // The Run's drawn identifiers in place of their tokens, as the base claim set them (S-36).
                 probe: withRunIdentity(planned.probe, base.identity),
                 assertions: planned.assertions,
-                ...(planned.given ? { given: planned.given } : {}),
+                ...(planned.given ? { given: givenWithRunIdentity(planned.given, base.identity) } : {}),
                 securityOf,
                 baseClaimId: base.claimId,
                 pinnedImageId: base.manifest.imageId,
@@ -1636,7 +1636,7 @@ async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRun, beha
                 // As the first base round played it: the base claim's identity, the same probe on both sides (S-36).
                 probe: withRunIdentity(planned.probe, ready.base.identity),
                 assertions: planned.assertions,
-                ...(planned.given ? { given: planned.given } : {}),
+                ...(planned.given ? { given: givenWithRunIdentity(planned.given, ready.base.identity) } : {}),
                 securityOf,
                 claims: { base: ready.base.claimId, pr: ready.pr.claimId },
                 pinnedImageId: ready.pinnedImageId,

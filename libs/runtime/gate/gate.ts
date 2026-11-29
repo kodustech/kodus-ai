@@ -334,7 +334,10 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     if (diff.length === 0) {
         // The same refusal on every round of both sides never reached the handler: nothing was compared, so nothing is settled.
         const refused = compared.includes('status') ? base[0].fields.status : undefined;
-        if (refused !== undefined && REFUSED_BEFORE_HANDLER.has(refused) && rounds.every((s) => s.fields.status === refused)) {
+        // A 404 or 405 the probe itself expected, holding on every round, is the behavior under test (a missing record answers 404).
+        // A 401 or 403 never is: the planner is told not to expect one, so an expected refusal is a probe that missed the credential.
+        const expectedAbsence = (refused === '404' || refused === '405') && rounds.every((s) => s.expectedHolds === true);
+        if (refused !== undefined && REFUSED_BEFORE_HANDLER.has(refused) && !expectedAbsence && rounds.every((s) => s.fields.status === refused)) {
             const needs = refused === '401' || refused === '403' ? 'the probe needs a credential' : 'the probe needs the served path';
             return verdict('inconclusive', `${HANDLER_NOT_REACHED} (status ${refused}): ${needs}`, { maskedFields: masked });
         }

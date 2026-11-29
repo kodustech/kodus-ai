@@ -605,6 +605,26 @@ describe('given requests before the probe (contracts/probe-given.ts)', () => {
         expect(log.some((l) => l.includes('/api/stock-checks'))).toBe(false);
     });
 
+    // Behavior: a lost link while making the data is an unhealthy round, never a finding on the given requests.
+    it('reads a lost link during a given request as an unhealthy round, not as a given failure', async () => {
+        const { env } = shopOf();
+        const probe = env.probe;
+        env.probe = async (claim: string, p: any, stepId: string, evidence?: unknown) => {
+            const out = await probe(claim, p, stepId, evidence);
+            return claim === 'p' && p.spec.path === '/api/products' ? { ...out, transport: 'lost', http: undefined } : out;
+        };
+        const out = await play(env);
+        expect(out.decision.verdict).not.toBe('finding');
+        expect(out.steps.filter((s) => s.side === 'pr').every((s) => s.transport === 'lost' && s.given === undefined)).toBe(true);
+    });
+
+    // Behavior: a write that answered 502 may already be applied, so it is not sent again.
+    it('never sends a given write again after a 502', async () => {
+        const { env, log } = shopOf({ b: 502, p: 502 });
+        await replayProbe({ run: RUN, index: 0, probe: stockCheck, given, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env, step, maxRoundsPerSide: 1, now: () => 0, sleep: async () => undefined });
+        expect(log.filter((l) => l === 'b POST /api/products')).toHaveLength(1);
+    });
+
     // Behavior: the PR breaking the data the probe needs is a finding that names the given request.
     it('is a finding naming the given request when it fails only on the PR', async () => {
         const { env } = shopOf({ b: 201, p: 500 });

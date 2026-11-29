@@ -88,17 +88,28 @@ describe('reconOnBase with given requests', () => {
     };
     const recon = async (answers: Array<{ status: number; body: string }>) => {
         const sent: string[] = [];
+        const ids: string[] = [];
         const left = [...answers];
         const env = {
             probe: async (_claim: string, probe: { spec: { method: string; path: string } }, stepId: string) => {
                 sent.push(`${probe.spec.method} ${probe.spec.path}`);
+                ids.push(stepId);
                 const a = left.shift() ?? { status: 500, body: '' };
                 return { stepId, executor: 'observer' as const, imageId: 'img', transport: 'ok' as const, http: { status: a.status, headers: json, body: a.body } };
             },
         };
         const { answers: out } = await reconOnBase({ env: env as never, baseClaimId: 'c', probes: [withGiven()], entryPoints: [], stepIdOf: (i, n) => `s-${i}-${n}`, canaries: [], sleep: async () => undefined });
-        return { sent, answer: out[0] };
+        return { sent, ids, answer: out[0] };
     };
+
+    // Behavior: every send, the given requests' too, takes its step id from the caller's derivation (a uuid on a real hub).
+    it('derives the given requests\' step ids from the caller, distinct from the probe\'s', async () => {
+        const { ids } = await recon([
+            { status: 201, body: '{"id":"7"}' },
+            { status: 200, body: '{"items":[]}' },
+        ]);
+        expect(ids).toEqual(['s-0-100', 's-0-0']);
+    });
 
     it('plays the given requests first and sends the probe with the captured value written in', async () => {
         const { sent, answer } = await recon([

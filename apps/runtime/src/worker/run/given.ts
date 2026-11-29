@@ -11,8 +11,12 @@ import { isSecurityViolation } from './security-violation';
 // probe) ever count. What they answered decides only whether the probe can be
 // sent at all, and with which captured values.
 
-/** A gateway or an app still starting answers these: the given request is sent again, as the warm-up sends a cold route. */
+/**
+ * An app still starting answers these: the given request is sent again, as the warm-up sends a cold route. A write is
+ * sent again only on 503 (refused before it ran); a 502 or 504 may come after the app applied it, so only a read retries them.
+ */
 const STARTING = new Set([502, 503, 504]);
+const sendAgain = (method: string, status: number) => STARTING.has(status) && (status === 503 || method === 'GET');
 export const GIVEN_MAX_TRIES = 3;
 export const GIVEN_INTERVAL_MS = 1_000;
 
@@ -45,10 +49,13 @@ export async function playGiven(args: {
         for (let t = 0; t < GIVEN_MAX_TRIES; t++) {
             const out = await args.env.probe(args.claimId, toSend, args.stepIdOf(i, t));
             if (isSecurityViolation(out) || isEnvError(out)) return { error: out };
+            // No answer from a lost link or a machine that went down: the round is unhealthy, which the gate reads as such, never as a given failure.
+            if (out.transport !== 'ok') return { error: { code: 'transport_lost', stepId: out.stepId } };
+            if (out.vmHealth && out.vmHealth !== 'ok') return { error: { code: 'vm_unhealthy', stepId: out.stepId, vmHealth: out.vmHealth } };
             imageId = out.imageId;
             status = out.http?.status;
             body = out.http?.body ?? '';
-            if (status === undefined || !STARTING.has(status)) break;
+            if (status === undefined || !sendAgain(r.method, status)) break;
             if (t < GIVEN_MAX_TRIES - 1) await args.sleep(GIVEN_INTERVAL_MS);
         }
         if (status === undefined || status < 200 || status > 299) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status ?? 'nothing'}`, imageId };

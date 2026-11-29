@@ -79,8 +79,9 @@ describe('decideProbe (ADR-050)', () => {
             step('pr', 2, { status }, over),
         ];
 
-        it.each(['401', '403', '404', '405'])('the same %s on base and PR is inconclusive, never not_reproduced', (status) => {
-            const d = decide(same(status));
+        // The probe expected the handler's answer (expectedHolds false on a refusal); an expected 404/405 is covered below.
+        it.each(['401', '403', '404', '405'])('the same %s on base and PR, not the one the probe expected, is inconclusive, never not_reproduced', (status) => {
+            const d = decide(same(status, { expectedHolds: false }));
             expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
             expect((d as { reason: string }).reason).toContain(HANDLER_NOT_REACHED);
             expect((d as { reason: string }).reason).toContain(`(status ${status})`);
@@ -88,7 +89,7 @@ describe('decideProbe (ADR-050)', () => {
 
         it('says what the probe needs: a credential for 401/403, the served path for 404/405', () => {
             expect((decide(same('401')) as { reason: string }).reason).toContain('credential');
-            expect((decide(same('404')) as { reason: string }).reason).toContain('served path');
+            expect((decide(same('404', { expectedHolds: false })) as { reason: string }).reason).toContain('served path');
         });
 
         it('is not swallowed by pre_existing when the expected behavior fails on both sides', () => {
@@ -600,5 +601,19 @@ describe('decideProbe with given requests (contracts/probe-given.ts)', () => {
             step('pr', 2, { status: '200' }),
         ]);
         expect(d).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+    });
+});
+
+describe('a refused status the probe expected (review fix)', () => {
+    // Behavior: "a missing record answers 404" is the behavior under test, not a request that missed its handler.
+    it('an expected 404 that holds on every round of both sides settles as not_reproduced', () => {
+        const d = decide([step('base', 1, { status: '404' }), step('base', 2, { status: '404' }), step('pr', 1, { status: '404' })]);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+    });
+
+    // Behavior: an expected 401 is a probe that missed the credential, never a test of the change.
+    it('an expected 401 that holds on both sides stays inconclusive', () => {
+        const d = decide([step('base', 1, { status: '401' }), step('base', 2, { status: '401' }), step('pr', 1, { status: '401' })]);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
     });
 });

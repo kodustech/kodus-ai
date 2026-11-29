@@ -1,3 +1,4 @@
+import type { Given } from '@libs/runtime/contracts/probe-given';
 import { createHmac } from 'node:crypto';
 import type { Probe } from '@libs/runtime/probe';
 import type { ClaimRunIdentity } from '@libs/runtime/protocol';
@@ -33,10 +34,19 @@ export const RUN_IDENTITY_TOKENS = { hostname: '{{run.hostname}}', user: '{{run.
  */
 export function withRunIdentity(probe: Probe, identity: ClaimRunIdentity | undefined): Probe {
     if (!identity) return probe;
+    return { ...probe, spec: swapIdentity(probe.spec, identity) };
+}
+
+/** The probe's given requests with the same drawn identity: the data they make is the data the probe reads. */
+export function givenWithRunIdentity(given: Given | undefined, identity: ClaimRunIdentity | undefined): Given | undefined {
+    return given && identity ? swapIdentity(given, identity) : given;
+}
+
+function swapIdentity<T>(value: T, identity: ClaimRunIdentity): T {
     const swap = (s: string) =>
         s.split(RUN_IDENTITY_TOKENS.hostname).join(identity.hostname).split(RUN_IDENTITY_TOKENS.user).join(identity.user).split(RUN_IDENTITY_TOKENS.domain).join(identity.domain);
     const deep = (v: unknown): unknown => (typeof v === 'string' ? swap(v) : Array.isArray(v) ? v.map(deep) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v);
-    return { ...probe, spec: deep(probe.spec) as Probe['spec'] };
+    return deep(value) as T;
 }
 
 /**

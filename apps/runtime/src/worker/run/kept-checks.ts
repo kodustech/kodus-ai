@@ -18,7 +18,7 @@ import type { ProbeProof, ProbeVerdict, RuntimeRunRequested } from '@libs/runtim
 
 import type { RunDeps } from './ports';
 import type { ReplayResult } from './replay';
-import { type RunIdentityMismatch, skewedByIdentity, withRunIdentity } from './run-identity';
+import { givenWithRunIdentity, type RunIdentityMismatch, skewedByIdentity, withRunIdentity } from './run-identity';
 
 // The kept-check phase of a Run (docs/runtime/kept-checks.md §5): after the
 // plan's probes, each kept check of the request is played on base and PR by
@@ -83,7 +83,7 @@ export async function playKeptChecks(input: KeptPhaseInput): Promise<void> {
             continue;
         }
         const kept = keptCheckProbe(check);
-        const replayed = await input.replay(withRunIdentity(kept, input.base.identity), input.firstIndex + k, { ...(check.assertions ? { assertions: check.assertions } : {}), ...(check.probe.given ? { given: check.probe.given } : {}), stability });
+        const replayed = await input.replay(withRunIdentity(kept, input.base.identity), input.firstIndex + k, { ...(check.assertions ? { assertions: check.assertions } : {}), ...(check.probe.given ? { given: givenWithRunIdentity(check.probe.given, input.base.identity) } : {}), stability });
         const { steps } = replayed;
         const stale = keptCheckStaleness(steps, { keptStatus: check.assertions?.status });
         input.onVerdict(verdictOf(input, check, kept, replayed, stale, stability), steps);
