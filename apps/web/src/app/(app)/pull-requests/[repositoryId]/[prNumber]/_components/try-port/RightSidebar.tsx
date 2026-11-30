@@ -348,10 +348,12 @@ function IssueRow({
                 </div>
                 <p
                     // A PR-level finding has no card in the diff to open, so
-                    // selecting it unfolds its full text here instead.
+                    // selecting it unfolds its full text here instead. Its
+                    // text opens with the cited path, which has no space to
+                    // wrap at and was clipped by the card.
                     className={`${
                         active && !issue.file
-                            ? "whitespace-pre-wrap"
+                            ? "whitespace-pre-wrap wrap-anywhere"
                             : "line-clamp-2"
                     } text-sm leading-snug transition-colors ${
                         active

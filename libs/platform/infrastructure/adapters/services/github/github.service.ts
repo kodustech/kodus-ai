@@ -1,3 +1,4 @@
+import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
 import { assertGitServerUrlAllowed } from '../git-server-url.guard';
@@ -221,6 +222,17 @@ interface GitHubInstallationData {
 
 /** A compare response lists at most this many files, with no way to page. */
 const GITHUB_COMPARE_MAX_FILES = 300;
+
+/**
+ * The patch of a file in a files or compare response. GitHub leaves `patch`
+ * out both when it withholds a diff for size and when there is no diff: a
+ * mode-only change (sent as `modified`), a binary file, a pure rename. Only
+ * the second kind counts no changed line, and it is sent as an empty patch so
+ * the review knows the file has no hunk a line comment could sit on.
+ */
+function patchOf(file: { patch?: string; changes?: number }) {
+    return file.patch ?? (file.changes === 0 ? '' : undefined);
+}
 
 /** Who opened a PR in this many days counts as a recent PR author. */
 const PULL_REQUEST_AUTHORS_WINDOW_DAYS = 60;
@@ -5085,7 +5097,7 @@ export class GithubService
                 additions: file.additions,
                 deletions: file.deletions,
                 changes: file.changes,
-                patch: file.patch,
+                patch: patchOf(file),
             }));
     }
 
@@ -5139,7 +5151,7 @@ export class GithubService
                 additions: file.additions,
                 deletions: file.deletions,
                 changes: file.changes,
-                patch: file.patch,
+                patch: patchOf(file),
             })) as FileChange[];
         } catch (error) {
             // A rate limit is not a missing diff: the caller must not answer it
@@ -5275,7 +5287,7 @@ export class GithubService
             additions: file.additions,
             deletions: file.deletions,
             changes: file.changes,
-            patch: file.patch,
+            patch: patchOf(file),
             previous_filename: file.previous_filename,
             blob_url: file.blob_url,
         }));
@@ -6225,6 +6237,14 @@ This is an experimental feature that generates committable changes. Review the d
                         },
                     });
                 }
+                if (params.throwOnReadError) {
+                    throw Object.assign(
+                        new Error(
+                            'GitHub rate limit open for this installation',
+                        ),
+                        { status: 429 },
+                    );
+                }
                 return undefined;
             }
 
@@ -6331,6 +6351,12 @@ This is an experimental feature that generates committable changes. Review the d
                     error,
                     metadata: { ...params },
                 });
+                if (
+                    params.throwOnReadError &&
+                    isTransientProviderError(error)
+                ) {
+                    throw error;
+                }
             }
         }
     }
@@ -6658,6 +6684,25 @@ This is an experimental feature that generates committable changes. Review the d
 
             // Defensive: extract repo name in case fullName (owner/name) is passed
             const repoName = extractRepoName(repository.name);
+            const owner = this.ownerOf(repository, githubAuthDetail);
+
+            // A finding that names a file but no line (#2420) goes on that
+            // file: a conversation comment has no reply thread, so @kody could
+            // not be asked about it. GitHub refusing it keeps the old comment.
+            const file = params.suggestion?.relevantFile;
+            if (file) {
+                const fileComment = await this.createFileLevelComment({
+                    octokit,
+                    owner,
+                    repo: repoName,
+                    prNumber,
+                    path: file,
+                    body,
+                });
+                if (fileComment) {
+                    return fileComment;
+                }
+            }
 
             const response = await octokit.issues.createComment({
                 owner: this.ownerOf(repository, githubAuthDetail),
@@ -6676,6 +6721,66 @@ This is an experimental feature that generates committable changes. Review the d
                 metadata: {
                     ...params,
                 },
+            });
+            return null;
+        }
+    }
+
+    /**
+     * A review comment on a whole file. Null sends the finding to the
+     * conversation: when the PR head cannot be read (nothing was written) or
+     * GitHub refuses the comment. A transient failure of the write throws
+     * instead, since the comment may exist and a fallback would duplicate it.
+     */
+    private async createFileLevelComment(params: {
+        octokit: Octokit;
+        owner: string;
+        repo: string;
+        prNumber: number;
+        path: string;
+        body: string;
+    }): Promise<any | null> {
+        const { octokit, owner, repo, prNumber, path, body } = params;
+        const metadata = { repo, prNumber, path };
+
+        let headSha: string;
+        try {
+            const { data: pullRequest } = await octokit.pulls.get({
+                owner,
+                repo,
+                pull_number: prNumber,
+            });
+            headSha = pullRequest.head.sha;
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read the head of PR#${prNumber} for a file-level comment on ${path}; posting it in the conversation`,
+                context: GithubService.name,
+                error,
+                metadata: { ...metadata, status: error?.status },
+            });
+            return null;
+        }
+
+        try {
+            const { data } = await octokit.pulls.createReviewComment({
+                owner,
+                repo,
+                pull_number: prNumber,
+                commit_id: headSha,
+                path: path.replace(/^\/+/, ''),
+                subject_type: 'file',
+                body,
+            });
+            return data;
+        } catch (error) {
+            if (isTransientProviderError(error)) {
+                throw error;
+            }
+            this.logger.warn({
+                message: `GitHub refused a file-level comment on ${path} for PR#${prNumber}; posting it in the conversation`,
+                context: GithubService.name,
+                error,
+                metadata: { ...metadata, status: error?.status },
             });
             return null;
         }

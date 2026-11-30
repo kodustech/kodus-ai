@@ -33,11 +33,17 @@ import {
 import {
     attachClassification,
     classifyLLMError,
+    providerRetryDelayMs,
     extractHttpStatus,
     LlmErrorCategory,
     type ClassifiedErrorInfo,
 } from '@libs/llm/error-classifier';
 import { extractProviderMessage } from '@libs/llm/review-error-diagnostics';
+import {
+    noteAnswered,
+    rateLimitKey,
+    rateLimitReportHolder,
+} from '@libs/llm/rate-limit-window';
 import { createLogger } from '@libs/core/log/logger';
 import {
     MAX_REFUSAL_RETRIES,
@@ -242,9 +248,16 @@ export function wrapByokModel(
                         }
                     }
                 };
+                // Read here, in the call's own context: the limiter may start
+                // `run` from another call's.
+                const holdReport = rateLimitReportHolder();
                 const run = async () => {
                     try {
-                        return await generate();
+                        const answer = await generate();
+                        // The limit this slot shares is admitting requests:
+                        // calls it holds back are in a queue, not refused.
+                        noteAnswered(rateLimitKey(slot, opts.organizationId));
+                        return answer;
                     } catch (err) {
                         // Classify (so downstream can read the canonical category)
                         // and report — never let the reporter mask the LLM error.
@@ -263,6 +276,12 @@ export function wrapByokModel(
                             // this catch — no re-classification.
                             const cooldownSlot = opts.byokConfig;
                             const cooldownMs = cooldownSlot?.cooldownMs;
+                            // A per-minute 429 says how long to wait (Google:
+                            // "Please retry in 17s", no header). The AI SDK's
+                            // retry waits a \`retry-after-ms\` header when it
+                            // has one, so the agent loop's next attempt lands
+                            // after the window, not 2 s into it (#2130).
+                            withProviderRetryDelay(err, classified.category);
                             if (
                                 classified.category ===
                                     LlmErrorCategory.RATE_LIMIT &&
@@ -275,7 +294,7 @@ export function wrapByokModel(
                                 })?.armCooldown(cooldownMs);
                             }
                         }
-                        try {
+                        const report = () =>
                             opts.reporter?.({
                                 organizationId: opts.organizationId,
                                 provider:
@@ -294,6 +313,20 @@ export function wrapByokModel(
                                 httpStatus: classified?.httpStatus,
                                 routingRefusal: classified?.routingRefusal,
                             });
+                        try {
+                            // A 429 the call goes on to recover from (it
+                            // waits the window and is admitted) is not an
+                            // error of the org's model: the call holds its
+                            // report and files only the one it gives up on
+                            // (#2130 QA: "returned 5 errors … Reviews may be
+                            // impacted" after a review that succeeded).
+                            if (
+                                classified?.category !==
+                                    LlmErrorCategory.RATE_LIMIT ||
+                                !holdReport(err, report)
+                            ) {
+                                report();
+                            }
                         } catch {
                             /* reporter failures must not surface */
                         }
@@ -403,4 +436,36 @@ export function wrapByokModel(
             },
         },
     });
+}
+
+/**
+ * Sets `retry-after-ms` on a rate-limited APICallError that came without a
+ * retry header, from the delay the provider wrote in its body. The AI SDK
+ * reads that header (`getRetryDelayInMs`) and waits it, under a minute, for
+ * its next attempt. A header the provider sent is left as it is.
+ */
+/** The longest retry header the AI SDK honors: `getRetryDelayInMs` takes
+ *  it only under 60 s and otherwise retries on its own 2 s backoff, inside
+ *  the window a "retry in 60s" names. */
+const SDK_RETRY_HEADER_MAX_MS = 59_999;
+
+function withProviderRetryDelay(
+    err: unknown,
+    category: LlmErrorCategory,
+): void {
+    if ((err as { name?: unknown })?.name !== 'AI_APICallError') return;
+    const call = err as { responseHeaders?: Record<string, string> };
+    const headers = call.responseHeaders ?? {};
+    if (headers['retry-after-ms'] || headers['retry-after']) return;
+    const ms = providerRetryDelayMs(err, category);
+    // A window open now (0) keeps the SDK's own short backoff.
+    if (!ms) return;
+    try {
+        call.responseHeaders = {
+            ...headers,
+            'retry-after-ms': String(Math.min(ms, SDK_RETRY_HEADER_MAX_MS)),
+        };
+    } catch {
+        // A frozen error keeps the SDK's own backoff.
+    }
 }

@@ -1799,10 +1799,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 telemetryMeta,
             );
             let severityNormalized = repeatCheck.kept;
+            // A line-less rule finding is posted PR-level, with or without a
+            // file, and its text is cited and linked below: the record keeps
+            // the claim as the next round's repeat check will compare it.
             for (const s of severityNormalized) {
                 if (
                     s.label === 'kody_rules' &&
-                    s.relevantFile &&
                     !s.relevantLinesStart &&
                     s.suggestionContent
                 ) {
@@ -2334,8 +2336,9 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         // similarity rename has no hunks at all, and the host rejects the
         // comment with "could not be resolved". A patch can also be there
         // and still hold no hunk: GitLab sends "Binary files ... differ"
-        // for a binary rename, and a mode-only change comes as GitHub
-        // `changed` with no patch or GitLab `modified` with an empty one.
+        // for a binary rename, and a mode-only change comes as `modified`
+        // with an empty patch (the GitHub adapter turns GitHub's missing
+        // patch on a file with no changed line into an empty one).
         // Route those PR-level, citing file:line, whoever found it. A plain
         // edit with no patch at all is only withheld (analyzers alone).
         const allChanges = [
@@ -2533,9 +2536,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     s: Partial<CodeSuggestion>,
                     text: string,
                 ): string => {
-                    const where = s.relevantLinesStart
-                        ? `\`${s.relevantFile}:${s.relevantLinesStart}\``
-                        : `\`${s.relevantFile}\``;
+                    // A negative line is a model's "no line", not a place.
+                    const where =
+                        s.relevantLinesStart > 0
+                            ? `\`${s.relevantFile}:${s.relevantLinesStart}\``
+                            : `\`${s.relevantFile}\``;
                     return isAnalyzerSuggestion(s)
                         ? `${where}\n\n${withoutTitle(text, s.oneSentenceSummary)}`
                         : `${where} — ${text}`;
@@ -3503,12 +3508,14 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             (r) => r.earlier.answered,
         ).length;
         this.logger.log({
-            message: `[REPEAT-CHECK] PR#${prNumber}: ${result.repeats.length} repeats (${answeredRepeats} of answered threads), ${result.reversals.length} reversals, ${result.withheld.length} withheld without a verdict, ${result.kept.length} kept, ${result.revisions.length} linked revisions (history ${history.length}, model ${result.model})`,
+            message: `[REPEAT-CHECK] PR#${prNumber}: ${result.repeats.length} repeats (${answeredRepeats} of answered threads), ${result.reversals.length} reversals, ${result.withheld.length} withheld without a verdict, ${result.kept.length} kept, ${result.revisions.length} linked revisions (history ${history.length}, model ${result.model} in ${result.durationMs} ms, slowest call ${result.slowestCallMs} ms)`,
             context: this.stageName,
             metadata: {
                 organizationId: context.organizationAndTeamData?.organizationId,
                 prNumber,
                 teamId: context.organizationAndTeamData.teamId,
+                durationMs: result.durationMs,
+                slowestCallMs: result.slowestCallMs,
                 discarded: {
                     reversesEarlier: result.reversals.length,
                     answeredThread: answeredRepeats,
