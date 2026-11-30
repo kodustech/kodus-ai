@@ -80,6 +80,24 @@ type Issued struct {
 	Issuer   *x509.Certificate
 }
 
+// StatusError is a hub answer other than 200: the hub (or a proxy in front of
+// it) was reached, and the status says whether the request was judged.
+type StatusError struct {
+	Path   string
+	Code   int
+	Status string
+	Msg    string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("%s: %s: %s", e.Path, e.Status, e.Msg) }
+
+// Unjudged: the hub asked to come back later (429, its registration rate
+// limit) or failed before it answered (5xx, a hub restarting behind its
+// proxy), so the request was not refused and may be sent again.
+func (e *StatusError) Unjudged() bool {
+	return e.Code == http.StatusTooManyRequests || e.Code >= http.StatusInternalServerError
+}
+
 // RequestCertificate posts the CSR and checks the answer: a client
 // certificate for our key, valid now, naming the cell, and signed by issuer
 // when one is pinned (a renewal), else by the CA it came with (register:
@@ -112,7 +130,7 @@ func requestCertificate(ctx context.Context, hc *http.Client, hub, path string, 
 	}
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := redact.Clip(strings.TrimSpace(string(data)), 512)
-		return nil, fmt.Errorf("%s: %s: %s", path, resp.Status, msg)
+		return nil, &StatusError{Path: path, Code: resp.StatusCode, Status: resp.Status, Msg: msg}
 	}
 	var res CertificateResponse
 	if err := json.Unmarshal(data, &res); err != nil {

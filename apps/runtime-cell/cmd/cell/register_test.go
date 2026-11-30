@@ -93,6 +93,15 @@ func (h *fakeEnrollHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// As the hub: the token is bound to its topology; a cell that names
 		// none gets the token's, one that names another is refused.
+		// A hub restarting behind its proxy, and the hub's registration rate limit.
+		switch body["token"] {
+		case "kcf_fleet-proxy":
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		case "kcf_fleet-busy":
+			http.Error(w, `{"ok":false,"error":"rate_limited"}`, http.StatusTooManyRequests)
+			return
+		}
 		if body["token"] != "tok-1" && body["token"] != "kcf_fleet-good" {
 			http.Error(w, `{"ok":false,"error":"invalid_token"}`, http.StatusUnauthorized)
 			return
@@ -408,6 +417,19 @@ func TestRegisterFromABootstrapFileDeletesIt(t *testing.T) {
 	}
 	if _, err := os.Stat(unreachable); err != nil {
 		t.Fatalf("bootstrap file removed although the hub was never reached: %v", err)
+	}
+
+	// A hub that did not judge the token (a proxy's 502 while the hub restarts,
+	// the hub's 429): nothing burned, the file stays for the enroll unit's next
+	// try. Deleting it here left 5 hosts unable to register after a hub restart.
+	for _, tok := range []string{"kcf_fleet-proxy", "kcf_fleet-busy"} {
+		f := write(tok+".json", srv.URL, tok)
+		if code := runEnroll("register", []string{"-bootstrap", f, "-out", filepath.Join(dir, tok)}, &stdout, &stderr); code == 0 {
+			t.Fatalf("%s: registered", tok)
+		}
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("%s: bootstrap file removed although the hub did not judge the token: %v", tok, err)
+		}
 	}
 
 	// A token the hub refuses is burned: the file goes.

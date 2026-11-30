@@ -174,9 +174,12 @@ func readBootstrap(path string) (*bootstrapFile, error) {
 }
 
 // registerFromBootstrap registers with the bootstrap's token and CA, then
-// deletes the bootstrap file once the hub answered, accepted or refused: the
-// token is burned either way. A hub never reached (a transport error) keeps
-// the file, so a retry can still use the unspent token.
+// deletes the bootstrap file once the hub judged the token, accepted or
+// refused: the token is burned either way. A hub never reached (a transport
+// error) or one that did not judge it (429, 5xx: a hub restarting behind its
+// proxy, or its registration rate limit) keeps the file, so the enroll unit's
+// next try (Restart=on-failure) can still use the unspent token. A token a
+// 5xx did burn is refused on that try, and the file goes then.
 func registerFromBootstrap(ctx context.Context, hub, path string, b *bootstrapFile, topology string, p enrollment.Paths) (*enrollment.CertificateResponse, error) {
 	caTmp, err := os.CreateTemp("", "kodus-hub-ca-*.pem")
 	if err != nil {
@@ -192,7 +195,9 @@ func registerFromBootstrap(ctx context.Context, hub, path string, b *bootstrapFi
 	}
 	res, err := register(ctx, hub, caTmp.Name(), b.Token, topology, p)
 	var transport *url.Error
-	if err == nil || !errors.As(err, &transport) {
+	var status *enrollment.StatusError
+	unjudged := errors.As(err, &transport) || (errors.As(err, &status) && status.Unjudged())
+	if err == nil || !unjudged {
 		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) && err == nil { //nolint:gosec // G703: the -bootstrap file the operator named, removed once used
 			return nil, fmt.Errorf("registered, but the bootstrap file was not removed: %w", rmErr)
 		}
