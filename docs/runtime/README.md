@@ -78,6 +78,7 @@ To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-i
 | File | Purpose | Status | Read when |
 | --- | --- | --- | --- |
 | [e2e-suites.md](e2e-suites.md) | Run a repository's own e2e suite: shards, baseline, classifier | implemented | suites, selection, re-runs |
+| [explain-the-red.md](explain-the-red.md) | One cited line on why a PR-caused suite failure fails, or an abstention | design, not built | suites, LLM |
 | [ci-jobs.md](ci-jobs.md) | Any CI job a repository needs | proposal | never assume it exists |
 
 ### Product & reports
