@@ -377,9 +377,20 @@ function sectionUnder(
 ): string | undefined {
     const lines = description.split('\n');
     const wanted = normalize(heading);
+    // Inside an artifact fence every line is quoted document text: it is
+    // never the configured heading. Outside a fence a quoted line may be one.
+    let openFence: string | undefined;
     const start = lines.findIndex((line) => {
-        // A quoted line is document text, never the configured heading.
-        if (/^\s*>/.test(line)) {
+        const fence = /^<(\/?)artifact_data_([0-9a-f]{16})>$/.exec(line);
+        if (fence) {
+            if (!fence[1] && openFence === undefined) {
+                openFence = fence[2];
+            } else if (fence[1] && fence[2] === openFence) {
+                openFence = undefined;
+            }
+            return false;
+        }
+        if (openFence !== undefined && /^\s*>/.test(line)) {
             return false;
         }
         const match = line

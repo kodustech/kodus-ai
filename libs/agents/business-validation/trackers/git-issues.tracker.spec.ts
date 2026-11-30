@@ -978,6 +978,19 @@ describe('GitIssuesTracker: acceptance criteria and artifacts', () => {
         ]);
     });
 
+    it('still reads a quoted heading line of a task without artifacts', async () => {
+        const { task } = await read(
+            issue({
+                body: '> Acceptance criteria\n- returns 422 on empty form',
+            }),
+        );
+        const graded = applyCriteriaLocation(task, { location: 'auto' });
+        expect(graded.acceptanceCriteria).toEqual([
+            'returns 422 on empty form',
+        ]);
+        expect(gradeTask(graded)).toBe('COMPLETE');
+    });
+
     it('detects and grades a task without artifacts exactly as before', async () => {
         const { task } = await read(
             issue({
