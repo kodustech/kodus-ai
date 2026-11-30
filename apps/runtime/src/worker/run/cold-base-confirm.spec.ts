@@ -133,6 +133,69 @@ describe('a PR boot failure confirmed against a base built cold', () => {
         });
     });
 
+    // A host that could not be started (provider quota, outage, a refused mint) or a placement refusal never ran the build:
+    // only a cold base that booted or failed on the recipe says anything about the PR.
+    it.each([
+        ['capacity', 'host_unavailable'],
+        ['capacity', 'backend_unavailable'],
+        ['resources', 'size_unavailable'],
+        ['resources', 'memory_unavailable'],
+        ['resources', 'isolation_unavailable'],
+    ])('is not attributed to the PR, and never "the base fails too", when the cold base was refused before it started: %s %s', async (kind, signature) => {
+        const h = fixture(() => ({ status: 'blocked', blockers: [{ kind: kind as any, signature, message: 'x' }] }));
+        const req = shopRunRequest();
+        await seed(h.projection, req);
+        expect((await runRuntimeRun(req, h.deps)).state).toBe('partly_tested');
+        const run = (await h.projection.get(req.runId))!;
+        expect(run.findings ?? []).toEqual([]);
+        expect(run.reason).not.toBe('the base fails to build here too; not attributed to the PR');
+    });
+
+    // The wait is one durable step that a replay starts again: its end comes from the Run's own clock (room at + 45 min less
+    // a boot), never from the moment the step began.
+    describe("bounded by the Run's own deadline", () => {
+        const noRoom: Blocked = { status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity', message: 'full' }] };
+        const lateFixture = (cold: (r: AcquireRequest) => Blocked | undefined, lateMs: number) => {
+            const h = fixture(cold);
+            let time = Date.now();
+            h.deps.now = () => new Date(time);
+            h.deps.sleep = async (ms) => {
+                time += ms;
+            };
+            // The PR side's boot took a long time before it failed.
+            const inner = h.env.acquire.bind(h.env);
+            h.env.acquire = async (r, o) => {
+                if (r.ref.side === 'pr' && !r.skipBake) time += lateMs;
+                return inner(r, o);
+            };
+            return { h, now: () => time };
+        };
+
+        it('asks nothing when the Run has no time left for a base built cold', async () => {
+            const { h } = lateFixture(() => undefined, 44 * 60_000);
+            const req = shopRunRequest();
+            await seed(h.projection, req);
+            expect((await runRuntimeRun(req, h.deps)).state).toBe('partly_tested');
+            expect(h.asked.filter((r) => r.skipBake)).toHaveLength(0);
+        });
+
+        it('stops asking before the Run ceiling less a boot, whenever the step began', async () => {
+            const asks: number[] = [];
+            let clock = () => 0;
+            const { h, now } = lateFixture(() => {
+                asks.push(clock());
+                return noRoom;
+            }, 20 * 60_000);
+            clock = now;
+            const startedAt = now();
+            const req = shopRunRequest();
+            await seed(h.projection, req);
+            expect((await runRuntimeRun(req, h.deps)).state).toBe('partly_tested');
+            expect(asks.length).toBeGreaterThan(1);
+            expect(Math.max(...asks)).toBeLessThan(startedAt + 45 * 60_000 - 15 * 60_000);
+        });
+    });
+
     it('asks nothing of a base that was already built cold: its boot is the fair comparison', async () => {
         const h = fixture(() => ({ status: 'blocked', blockers: [{ kind: 'toolchain', signature: 'compose_up', message: 'x' }] }), { baseImageId: 'latest' });
         const req = shopRunRequest();

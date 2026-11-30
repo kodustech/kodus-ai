@@ -40,6 +40,14 @@ describe('the hub fleet routes', () => {
         expect(await status(controller.mint({}, { ...body, hostId: 'side-3', boundKey: 'run:org-a/r-1/main' }))).toBe(400);
     });
 
+    // Behavior: the base built cold (confirming a PR's boot failure) has a host of its own on a split pair: its key is minted too.
+    it('mints a token bound to the cold base of a Run (run:<org>/<run>/cold)', async () => {
+        const { controller, tokens } = setup();
+        await controller.mint({}, { ...body, hostId: 'cold-1', boundKey: 'run:org-a/r-1/cold' });
+        expect([...(tokens.records?.values?.() ?? [])].map((x: any) => x.boundKey)).toContain('run:org-a/r-1/cold');
+        expect(await status(controller.mint({}, { ...body, hostId: 'cold-2', boundKey: 'run:org-a/r-1/cold/x' }))).toBe(400);
+    });
+
     it("mints a token bound to a template's environment (template:<org>/<env>) and refuses other shapes", async () => {
         const { controller, tokens } = setup();
         const r = await controller.mint({}, { ...body, hostId: 'tpl-1', boundKey: 'template:org-a/env-1' });

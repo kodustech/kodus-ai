@@ -6,7 +6,7 @@ import { exercisedSummaryOf } from '@libs/runtime/run/exercised-lines';
 import { isKeptCheckNotRun } from '@libs/runtime/contracts/kept-check';
 import type { ReportExercised } from '@libs/runtime/run/run-report';
 import type { RunCapacityTimeline, RuntimeRunProjection } from '@libs/runtime/run/run-projection';
-import { AcquireRequest, Blocked, Claim, isBlocked, isCapacityWait, readyDeadlineOf } from '@libs/runtime/environment';
+import { AcquireRequest, Blocked, Claim, isBlocked, isCapacityWait, readyDeadlineOf, readyTimeoutMinutes } from '@libs/runtime/environment';
 import {
     GateStep,
     LATEST_IMAGE,
@@ -1227,7 +1227,21 @@ async function prBootNotAttributed(run: RunScope, b: BootedSides, pr: Blocked, r
 }
 
 /** What a cold base's acquire says about a PR's boot failure when it is none of these: the claim never started. */
-const INCONCLUSIVE_COLD_SIGNATURES = new Set(['skip_bake_unsupported', 'cell_unavailable', 'cell_lost', 'admission_ticket_invalid', 'admission_ticket_required']);
+const INCONCLUSIVE_COLD_SIGNATURES = new Set([
+    'skip_bake_unsupported',
+    'cell_unavailable',
+    'cell_lost',
+    'admission_ticket_invalid',
+    'admission_ticket_required',
+    // Refused before anything started (no host could be made, no cell of that size, isolation, backend or memory): nothing ran.
+    'host_unavailable',
+    'backend_unavailable',
+    'size_unavailable',
+    'isolation_unavailable',
+    'memory_unavailable',
+    'pair_unavailable',
+    'no_cell',
+]);
 
 /**
  * The base built cold, to settle a PR boot failure the base's own boot cannot: a base that booted from the bake never ran
@@ -1247,8 +1261,10 @@ async function confirmedByColdBase(run: RunScope): Promise<'fails' | 'boots' | '
         let claim: Claim | Blocked;
         try {
             // On a fleet of perRun hosts the cold base has a host to wait for (its own key when the pair is split, runSideOf):
-            // a refusal for room is a wait, as for the sides, until the Run's room ends. Only a claim that never got room is `unknown`.
-            const until = Math.min(deps.now().getTime() + (deps.capacityWaitMaxMs ?? QUEUE_TIMEOUT_MS), Date.parse(run.roomAt ?? run.startedAt.at) + RUN_TIMEOUT_MS);
+            // a refusal for room is a wait, as for the sides. The end comes from the Run's own clock (durable: this step starts
+            // again on a replay), never from now: the Run's ceiling less the boot a cold base needs. No time left, nothing asked.
+            const until = Date.parse(run.roomAt ?? run.startedAt.at) + RUN_TIMEOUT_MS - readyTimeoutMinutes('runtime', 'base', req.environment.setupBootMs) * 60_000;
+            if (until <= deps.now().getTime()) return 'unknown' as const;
             const waited = await acquireWaitingForRoom(deps.env, acquireRequest(req, 'base', false, deps.canaries.forRun(req), true), {
                 until,
                 // A cell lost while it built is an answer of its own (`unknown`), never a wait.
@@ -1267,7 +1283,7 @@ async function confirmedByColdBase(run: RunScope): Promise<'fails' | 'boots' | '
             await deps.env.release(claim.claimId).catch((e) => deps.onReleaseFailed?.(claim.claimId, e as Error));
             return 'boots' as const;
         }
-        const unanswered = claim.blockers.some((x) => INCONCLUSIVE_COLD_SIGNATURES.has(x.signature) || x.kind === 'security_violation');
+        const unanswered = claim.blockers.some((x) => INCONCLUSIVE_COLD_SIGNATURES.has(x.signature) || x.kind === 'security_violation' || x.kind === 'capacity');
         return unanswered || isCapacityWait(claim) ? ('unknown' as const) : ('fails' as const);
     });
 }
