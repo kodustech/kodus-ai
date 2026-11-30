@@ -25,6 +25,7 @@ import {
     queueEntries,
     type Rerun,
     shardCount,
+    notRunCauseOf,
     shardTargetMs,
     spreadOnto,
     suiteDigestOf,
@@ -1227,7 +1228,7 @@ export class SuiteEngine {
             ...(mainHistory ? { mainHistory } : {}),
             ...(baseline ? { baseline } : {}),
             notRunSpecs,
-            ...(ctx.prImageCause ? { notRunCause: ctx.prImageCause } : {}),
+            ...(ctx.prImageCause ? { notRunCause: notRunCauseOf(ctx.prImageCause) ?? 'unknown' } : {}),
         });
         const requested = classification.requestTemplateBuild ? this.d.templates?.requestBuild?.(req.organizationId, req.environmentId) : undefined;
         if (requested) await settled(requested, 'template_build_request');

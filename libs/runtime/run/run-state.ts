@@ -274,6 +274,8 @@ export interface VerdictInput {
      */
     suiteSpecsNotRun?: number;
     suiteSpecsNotRunWhy?: string;
+    /** Every spec that did not run says the cause is the platform's (a builder that ended, a registry that failed): only then may the check stay neutral. */
+    suiteSpecsNotRunPlatform?: boolean;
 }
 
 export interface VerdictOutcome {
@@ -380,7 +382,7 @@ function decideSealed(input: VerdictInput): VerdictOutcome {
     const specsNotRun = input.suiteSpecsNotRun ?? 0;
     let heldBySpecsNotRun = false;
     if (specsNotRun > 0 && verdictState !== 'regression') {
-        heldBySpecsNotRun = verdictState === 'no_regressions' && !forcedNeutral.length;
+        heldBySpecsNotRun = verdictState === 'no_regressions' && !forcedNeutral.length && input.suiteSpecsNotRunPlatform === true;
         verdictState = 'partly_tested';
         forcedNeutral.push(`${specsNotRun} e2e test${specsNotRun > 1 ? 's' : ''} did not run${input.suiteSpecsNotRunWhy ? ` (${input.suiteSpecsNotRunWhy})` : ''}`);
     }

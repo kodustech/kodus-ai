@@ -1,4 +1,5 @@
 import type { Classification, ClassifiedTest } from './classifier';
+import type { NotRunCause } from './not-run-cause';
 import type { FullReason } from './select';
 import { errorSignature } from './error-signature';
 import type { TestResult } from './types';
@@ -97,9 +98,9 @@ export interface SuiteReport {
     /** Why a `neutral` run is allowed to stay neutral; absent on any other state, and on a message built before this field existed. */
     neutralReason?: SuiteNeutralReason;
     /** Infrastructure reds no fresh host recovered: how many tests, the first specs, and the runner's error signature when it had one. */
-    /** Specs no shard ran, and what kept them from running when the engine knew (a PR image that never came). Not failures. */
-    notRun?: { count: number; cause?: string };
     infraFailures?: { count: number; specs: string[]; errorSignature?: string };
+    /** Specs no shard ran, and what kept them from running when the engine knew (a PR image that never came), as a code. Not failures. */
+    notRun?: { count: number; cause?: NotRunCause };
     /** The suite block came from the recipe the environment booted, not one committed in the repository: the check says so. */
     source?: 'environment';
     requestedAt: string;
@@ -162,7 +163,7 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
         };
     });
     const notRunTests = tests.filter(isNotRun);
-    const notRunCause = notRunTests.find((t) => t.cause)?.cause;
+    const notRunCause = notRunTests.find((t) => t.causeCode)?.causeCode;
     const infraTests = tests.filter(isInfraRed);
     const infraSpecs = [...new Set(infraTests.map((t) => t.spec))];
     const infraSignature = infraSpecs.map((spec) => infraTests.filter((t) => t.spec === spec).map((t) => errorSignature(lastError(first.get(spec)?.tests ?? [], t.title))).find((x) => !!x)).find((x) => !!x);

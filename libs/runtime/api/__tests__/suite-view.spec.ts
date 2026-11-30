@@ -100,6 +100,16 @@ describe('the Run page suite tab: what a run says', () => {
         expect(v.classes.unclassified).toBe(3);
     });
 
+    it('does not count a spec no shard ran as an unclassified failure: the suite check says the same', () => {
+        const v = runSuiteView(
+            withClassification(stored(), {
+                ...CLASSIFICATION,
+                tests: [classified('order.spec.ts', '', 'unclassified', { reason: 'not_run' }), classified('cart.spec.ts', '', 'unclassified', { reason: 'not_run' }), classified('catalog.spec.ts', '', 'unclassified', { reason: 'budget' })],
+            }),
+        );
+        expect(v.classes.unclassified).toBe(1);
+    });
+
     it('shows the error of the last failed attempt on the PR, the PR\'s tries, and what main said', () => {
         const regression = view.failures[0];
         expect(regression.error).toBe('boom in applies a discount code');

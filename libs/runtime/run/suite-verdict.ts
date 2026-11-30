@@ -1,4 +1,4 @@
-import { type Classification, type ClassifiedTest } from '@libs/runtime/suite';
+import { type Classification, type ClassifiedTest, isPlatformNotRunCause, NOT_RUN_CAUSE_PHRASE } from '@libs/runtime/suite';
 
 import type { ProbeVerdict } from './run-state';
 
@@ -56,7 +56,7 @@ const NOT_RUN_WORDS: Record<string, string> = {
     stage_failed: 'it failed to start',
 };
 
-export function suiteVerdictParts(r: SuiteStageResult | undefined): { findings: ProbeVerdict[]; unclassified: number; notRun: boolean; notRunWhy?: string; specsNotRun?: number; specsNotRunWhy?: string } {
+export function suiteVerdictParts(r: SuiteStageResult | undefined): { findings: ProbeVerdict[]; unclassified: number; notRun: boolean; notRunWhy?: string; specsNotRun?: number; specsNotRunWhy?: string; specsNotRunPlatform?: true } {
     if (!r || r.status === 'off') return { findings: [], unclassified: 0, notRun: false };
     if (r.status === 'unavailable') {
         const why = r.reason ? NOT_RUN_WORDS[r.reason] : undefined;
@@ -65,11 +65,14 @@ export function suiteVerdictParts(r: SuiteStageResult | undefined): { findings: 
     // A run that timed out, was cancelled or errored never reached its classification: what it did not decide is not "tested".
     const finished = r.state === 'passed' || r.state === 'failed' || r.state === 'neutral';
     const specsNotRun = suiteNotRunCount(r.classification);
-    const why = specsNotRun > 0 ? r.classification?.tests.find((t) => isNotRun(t) && t.cause)?.cause : undefined;
+    const codes = (r.classification?.tests ?? []).filter(isNotRun).map((t) => t.causeCode);
+    const code = codes.find((c) => c !== undefined);
+    // The platform's only when every spec that did not run says so: one unknown cause keeps the org's conclusion.
+    const platform = specsNotRun > 0 && codes.every((c) => isPlatformNotRunCause(c));
     return {
         findings: suiteFindingsOf(r.classification),
         unclassified: suiteUnclassifiedCount(r.classification),
         notRun: !finished,
-        ...(specsNotRun > 0 ? { specsNotRun, ...(why ? { specsNotRunWhy: why.slice(0, REASON_MAX) } : {}) } : {}),
+        ...(specsNotRun > 0 ? { specsNotRun, ...(code ? { specsNotRunWhy: NOT_RUN_CAUSE_PHRASE[code] } : {}), ...(platform ? { specsNotRunPlatform: true as const } : {}) } : {}),
     };
 }

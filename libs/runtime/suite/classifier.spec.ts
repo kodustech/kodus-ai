@@ -141,8 +141,8 @@ describe('classifyFailures, caps and mass failures (9.4)', () => {
         expect(out.tests).toEqual([expect.objectContaining({ spec: 'late.cy.ts', class: 'unclassified', reason: 'not_run', blocks: false })]);
     });
     it('carries what kept the specs from running on each of them', () => {
-        const out = classifyFailures({ failures: [], plan: planReruns({ specsRun: 0, failures: [] }), prRerun: {}, infraRerun: {}, main: { state: 'ran', results: {} }, baseDrift: 0, diffReachedSpecs: [], notRunSpecs: ['a.cy.ts', 'b.cy.ts'], notRunCause: 'PR image unavailable: x' });
-        expect(out.tests.map((t) => t.cause)).toEqual(['PR image unavailable: x', 'PR image unavailable: x']);
+        const out = classifyFailures({ failures: [], plan: planReruns({ specsRun: 0, failures: [] }), prRerun: {}, infraRerun: {}, main: { state: 'ran', results: {} }, baseDrift: 0, diffReachedSpecs: [], notRunSpecs: ['a.cy.ts', 'b.cy.ts'], notRunCause: 'builder_ended' });
+        expect(out.tests.map((t) => t.causeCode)).toEqual(['builder_ended', 'builder_ended']);
     });
 });
 

@@ -70,6 +70,8 @@ describe('a Run-mode suite and the PR image its PR side publishes', () => {
         const stored = await w.runs.results(ORG, 'sr-1');
         expect(stored.filter((r) => r.status === 'not_run').every((r) => r.errorSignature === 'PR image unavailable: push_failed')).toBe(true);
         expect(stored.some((r) => r.status === 'infra')).toBe(false);
+        // The classification carries the cause as a code, never the hub's text; an unknown reason is not the platform's.
+        expect(out.classification?.tests.map((t) => [t.reason, t.causeCode])).toEqual(Array(4).fill(['not_run', 'push_failed']));
     });
 });
 

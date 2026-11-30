@@ -125,8 +125,7 @@ describe('annotation pages', () => {
 });
 
 describe('specs that never ran in the report', () => {
-    const IMAGE = 'PR image unavailable: the build failed';
-    const notRunTest = (spec: string) => test(spec, 'unclassified', { reason: 'not_run', title: '', cause: IMAGE });
+    const notRunTest = (spec: string) => test(spec, 'unclassified', { reason: 'not_run', title: '', causeCode: 'builder_ended' });
 
     it('are not unclassified failures: they are counted apart, with the cause the classification stored', () => {
         const r = buildSuiteReport(
@@ -137,7 +136,7 @@ describe('specs that never ran in the report', () => {
             }),
         );
         expect(r.classes.unclassified).toBe(1);
-        expect(r.notRun).toEqual({ count: 2, cause: IMAGE });
+        expect(r.notRun).toEqual({ count: 2, cause: 'builder_ended' });
         expect(r.annotations.map((a) => a.path)).toEqual(['c.cy.ts']);
     });
 

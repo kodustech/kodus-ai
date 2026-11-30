@@ -97,7 +97,8 @@ export function runSuiteView(s: StoredSuiteRun): RuntimeSuiteRunView {
         };
     });
     failures.sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group));
-    const count = (g: RuntimeSuiteFailureGroup) => failures.filter((f) => f.group === g).length;
+    // A spec no shard ran failed no test: it is in `totals.notRun`, not in a failure group (the suite's check says the same).
+    const count = (g: RuntimeSuiteFailureGroup) => failures.filter((f) => f.group === g && f.reason !== 'not_run').length;
 
     const shards = s.shards
         .filter((sh) => sh.specs.length > 0)

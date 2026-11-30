@@ -1,0 +1,19 @@
+import { isPlatformNotRunCause, notRunCauseOf } from './not-run-cause';
+
+describe('the cause code of a hub refusal', () => {
+    it('reads the hub reasons that are codes', () => {
+        for (const c of ['builder_ended', 'wait_timeout', 'no_pr_image', 'nothing_built', 'secret_in_image', 'cell_closing']) expect(notRunCauseOf(`PR image unavailable: ${c}`)).toBe(c);
+        expect(notRunCauseOf(undefined)).toBeUndefined();
+    });
+
+    it('tells a push the infrastructure lost from one the PR may have caused', () => {
+        for (const k of ['token_expired', 'canceled', 'timeout', 'network', 'registry_503', 'registry_429']) expect(notRunCauseOf(`PR image unavailable: push_failed: ${k}: boom`)).toBe('push_infra');
+        for (const k of ['registry_403', 'blob_verify', 'digest_mismatch', 'other', 'unscanned_layer']) expect(notRunCauseOf(`PR image unavailable: push_failed: ${k}: boom`)).toBe('push_failed');
+        expect(notRunCauseOf('PR image unavailable: something the cell invented')).toBe('unknown');
+    });
+
+    it('only the platform causes are the platform\'s', () => {
+        expect(['builder_ended', 'wait_timeout', 'cell_closing', 'push_infra'].every((c) => isPlatformNotRunCause(c as never))).toBe(true);
+        expect(['no_pr_image', 'nothing_built', 'secret_in_image', 'push_failed', 'unknown', undefined].some((c) => isPlatformNotRunCause(c as never))).toBe(false);
+    });
+});

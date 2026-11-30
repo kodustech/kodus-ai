@@ -137,22 +137,22 @@ describe('the suite check output', () => {
 });
 
 describe('the suite check when specs never ran', () => {
-    const allNotRun = report({ state: 'neutral', neutralReason: 'lenient_gate', totals: { passed: 0, failed: 0, skipped: 0, notRun: 74 }, notRun: { count: 74, cause: 'PR image unavailable: the build failed' } });
+    const allNotRun = report({ state: 'neutral', neutralReason: 'lenient_gate', totals: { passed: 0, failed: 0, skipped: 0, notRun: 74 }, notRun: { count: 74, cause: 'builder_ended' } });
 
     it('says they did not run and why, never that they failed or were not classified', () => {
         const out = renderSuiteCheckOutput(allNotRun, {});
-        expect(out.title).toBe('74 specs did not run (PR image unavailable: the build failed)');
+        expect(out.title).toBe('74 specs did not run (the PR image build ended before it finished)');
         expect(out.title).not.toMatch(/failure|not classified/);
         expect(out.summary).toContain('| Not run | 74 |');
-        expect(out.summary).toContain('74 specs did not run: PR image unavailable: the build failed.');
+        expect(out.summary).toContain('74 specs did not run: the PR image build ended before it finished.');
         expect(out.summary).not.toContain('Unclassified');
         expect(out.conclusion).toBe('neutral');
     });
 
     it('with real unclassified failures beside them, counts each apart', () => {
-        const out = renderSuiteCheckOutput(report({ ...allNotRun, totals: { passed: 0, failed: 2, skipped: 0, notRun: 4 }, notRun: { count: 4, cause: 'PR image unavailable: x' }, classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 2, infra: 0 } }), {});
+        const out = renderSuiteCheckOutput(report({ ...allNotRun, totals: { passed: 0, failed: 2, skipped: 0, notRun: 4 }, notRun: { count: 4, cause: 'push_infra' }, classes: { regression: 0, preExisting: 0, flaky: 0, unclassified: 2, infra: 0 } }), {});
         expect(out.title).toBe('Not verified: 2 failures not classified · 4 specs did not run');
         expect(out.summary).toContain('| Unclassified | 2 |');
-        expect(out.summary).toContain('4 specs did not run: PR image unavailable: x.');
+        expect(out.summary).toContain('4 specs did not run: the PR image could not be pushed to the registry.');
     });
 });

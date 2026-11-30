@@ -1,3 +1,4 @@
+import type { NotRunCause } from './not-run-cause';
 // The re-run classifier (docs/runtime/e2e-suites.md section 9): given what failed
 // in the first pass on the PR and what the re-runs said, whose fault is each red
 // test. Pure and table-driven: every branch is a row of 9.2 to 9.5. It never
@@ -61,7 +62,7 @@ export interface ClassifyInput {
     /** Specs a shard never ran and that were still unfinished after one re-queue. */
     notRunSpecs: readonly string[];
     /** Why those specs never ran, when the engine knows (a PR image that never came); carried on each of them. */
-    notRunCause?: string;
+    notRunCause?: NotRunCause;
     /**
      * What main's history says per spec (`mainSpecHistory`): a spec that gave different outcomes on one main commit is flaky there, so a PR
      * failure with a signature main's failures also had is that flake, not a regression.
@@ -143,8 +144,8 @@ export interface ClassifiedTest {
     prSignature?: string;
     mainSignature?: string;
     baseDrift: number;
-    /** Only on `unclassified/not_run`: what kept the spec from running, in the engine's words (a PR image that never came). */
-    cause?: string;
+    /** Only on `unclassified/not_run`: what kept the spec from running, as a code (a PR image that never came). */
+    causeCode?: NotRunCause;
     /** Class `flaky` because main itself is flaky on this failure (its history), not because the PR re-run passed. */
     flakyOnMain?: true;
 }
@@ -221,6 +222,6 @@ export function classifyFailures(i: ClassifyInput): Classification {
         return make(f, pr.errorSignature === main.errorSignature ? 'pre_existing' : 'pre_existing_changed', sides);
     });
 
-    for (const spec of i.notRunSpecs) tests.push(make({ spec, title: '' }, 'unclassified', { reason: 'not_run', ...(i.notRunCause ? { cause: i.notRunCause } : {}) }));
+    for (const spec of i.notRunSpecs) tests.push(make({ spec, title: '' }, 'unclassified', { reason: 'not_run', ...(i.notRunCause ? { causeCode: i.notRunCause } : {}) }));
     return { tests, massFailure: i.plan.massFailure, requestTemplateBuild };
 }

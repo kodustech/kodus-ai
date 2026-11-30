@@ -1,4 +1,4 @@
-import { type FullReason, INFRA_SPECS_SHOWN, type SuiteCheckConclusion, type SuiteReport, type SuiteUnavailableReason, suiteConclusionOf } from '@libs/runtime/suite';
+import { type FullReason, NOT_RUN_CAUSE_PHRASE, INFRA_SPECS_SHOWN, type SuiteCheckConclusion, type SuiteReport, type SuiteUnavailableReason, suiteConclusionOf } from '@libs/runtime/suite';
 
 import type { PublishEnvironment } from './publish-environment';
 import type { RuntimeLinks } from './render-runtime-comment';
@@ -62,7 +62,7 @@ function titleOf(r: SuiteReport): string {
     if (c.regression > 0) return `${plural(c.regression, 'regression')} · ${plural(r.totals.passed, 'spec')} passed`;
     if (infra > 0 && r.state === 'failed') return `Failed: ${plural(infra, 'infrastructure error')}`;
     const notRun = r.notRun;
-    const notRunTitle = notRun ? `${plural(notRun.count, 'spec')} did not run${notRun.cause ? ` (${notRun.cause})` : ''}` : undefined;
+    const notRunTitle = notRun ? `${plural(notRun.count, 'spec')} did not run${notRun.cause ? ` (${NOT_RUN_CAUSE_PHRASE[notRun.cause]})` : ''}` : undefined;
     if (r.state === 'neutral' && r.neutralReason === 'lenient_gate') {
         if (c.unclassified > 0) return `Not verified: ${plural(c.unclassified, 'failure')} not classified${notRun ? ` · ${plural(notRun.count, 'spec')} did not run` : ''}`;
         return notRunTitle ?? 'Not verified: not everything could be run';
@@ -107,7 +107,7 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
     }
     if (r.state === 'failed' && !open && !r.infraFailures && r.classes.regression === 0 && r.totals.passed + r.totals.failed + r.totals.skipped === 0) lines.push('', 'No spec reported a result, so there is nothing to say the change is safe. Re-run this check once the infrastructure is available.');
     if (r.state === 'neutral' && r.neutralReason === 'lenient_gate') lines.push('', 'Not verified: these failures are not proven to come from this pull request, and the gate is lenient, so the check does not fail.');
-    if (r.notRun && !open) lines.push('', `${plural(r.notRun.count, 'spec')} did not run${r.notRun.cause ? `: ${r.notRun.cause}` : ''}.`);
+    if (r.notRun && !open) lines.push('', `${plural(r.notRun.count, 'spec')} did not run${r.notRun.cause ? `: ${NOT_RUN_CAUSE_PHRASE[r.notRun.cause]}` : ''}.`);
     lines.push('', selectionLine(r));
     // The suite ran from the setup file Kody wrote, which the repository does not have yet: said, with where to review it.
     if (r.source === 'environment') lines.push(`Suite settings: the setup file Kody wrote from your CI, not in your repository yet.${links.settings ? ` [Review it and add it](${links.settings})` : ''}`);
