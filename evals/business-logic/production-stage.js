@@ -11,6 +11,10 @@
 //   - the Atlassian MCP is the eval's: getAccessibleAtlassianResources,
 //     getJiraIssue and getVisibleJiraProjects answer from the case's ticket,
 //     in Atlassian's shape;
+//   - a case whose task is a GitHub issue also lists Kodus's Git Issues
+//     connection (`kodus-issues-default`); its MCP is the eval's:
+//     KODUS_GET_ISSUE answers from the case's issue, with its artifacts only
+//     when the call asks for them (`includeArtifacts: true`);
 //   - the code host is the eval's: it answers from the case's PR and keeps
 //     the comments the publisher writes;
 //   - the validation runs are kept in memory, none before the case.
@@ -156,8 +160,13 @@ async function startServices(world) {
             id, organizationId: ORG.organizationId, integrationId, provider: 'kodusmcp', status: 'ACTIVE', appName, mcpUrl, allowedTools,
             metadata: { connection: { id, mcpUrl, status: 'ACTIVE', appName, authUrl: '', allowedTools } }, category, createdAt: at, updatedAt: at, deletedAt: null,
         });
+        // Git Issues is linked only for a case whose task is a GitHub issue.
+        const gitIssues = world.current?.issue
+            ? [item('conn-issues', 'kodus-issues-default', 'Git Issues', `${base}/issues`, ['KODUS_GET_ISSUE'], 'task-management')]
+            : [];
         res.json({
             items: [
+                ...gitIssues,
                 item('conn-kodus', KODUS_MCP_INTEGRATION_ID, 'Kodus MCP', `${base}/mcp`, ['KODUS_GET_PULL_REQUEST', 'KODUS_GET_PULL_REQUEST_DIFF'], null),
                 item('conn-atlassian', 'atlassian-rovo-default', 'Atlassian', `${base}/atlassian`, ['getAccessibleAtlassianResources', 'getJiraIssue', 'getVisibleJiraProjects'], 'task-management'),
             ],
@@ -194,6 +203,46 @@ async function startServices(world) {
         res.on('close', () => {
             Promise.resolve().then(() => transport.close()).catch((error) => console.warn('fake Atlassian MCP: transport close failed:', error instanceof Error ? error.message : 'Unknown cleanup error'));
             Promise.resolve().then(() => server.close()).catch((error) => console.warn('fake Atlassian MCP: server close failed:', error instanceof Error ? error.message : 'Unknown cleanup error'));
+        });
+        await server.connect(transport);
+        await transport.handleRequest(req, res, req.body);
+    });
+
+    // Kodus's Git Issues MCP, answering from the case's GitHub issue in the
+    // shape of production's KODUS_GET_ISSUE (libs/mcp-server/tools/kodusIssues.tools.ts).
+    app.post('/issues', async (req, res) => {
+        const server = new McpServer({ name: 'git-issues', version: '1.0.0' }, { capabilities: { tools: {} } });
+        server.registerTool(
+            'KODUS_GET_ISSUE',
+            {
+                description: "Get a single issue by number from the repository's issue tracker.",
+                inputSchema: {
+                    organizationId: z.string(),
+                    teamId: z.string(),
+                    repository: z.object({ owner: z.string(), name: z.string() }),
+                    issueNumber: z.number(),
+                    includeArtifacts: z.boolean().optional(),
+                },
+            },
+            async ({ issueNumber, includeArtifacts }) => {
+                const issue = world.current?.issue;
+                const found = issue && issue.number === issueNumber;
+                const at = '2026-09-01T00:00:00Z';
+                const data = found
+                    ? {
+                          id: String(1000 + issue.number), number: issue.number, title: issue.title, body: issue.body, state: 'open',
+                          url: `https://github.com/${REPOSITORY.fullName}/issues/${issue.number}`, labels: [], assignees: [],
+                          author: { username: 'reporter' }, createdAt: at, updatedAt: at, closedAt: null, platform: 'github',
+                          ...(includeArtifacts && issue.artifacts.length ? { artifacts: issue.artifacts } : {}),
+                      }
+                    : null;
+                return { content: [{ type: 'text', text: JSON.stringify({ success: true, data }) }] };
+            },
+        );
+        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+        res.on('close', () => {
+            Promise.resolve().then(() => transport.close()).catch((error) => console.warn('fake Git Issues MCP: transport close failed:', error instanceof Error ? error.message : 'Unknown cleanup error'));
+            Promise.resolve().then(() => server.close()).catch((error) => console.warn('fake Git Issues MCP: server close failed:', error instanceof Error ? error.message : 'Unknown cleanup error'));
         });
         await server.connect(transport);
         await transport.handleRequest(req, res, req.body);
@@ -306,10 +355,24 @@ async function reviewCase(world, c, opts = {}) {
         pr: c.pr,
         diff: fs.readFileSync(path.join(dir, c.diff), 'utf8'),
         // The ticket the PR closes, and the ones it links to (parent, sub-tasks).
-        tickets: [c.ticket, ...(c.related || [])].map((t) => ({
+        tickets: [c.ticket, ...(c.related || [])].filter(Boolean).map((t) => ({
             ...t,
             task: t.task ? fs.readFileSync(path.join(dir, t.task), 'utf8') : null,
         })),
+        // The GitHub issue the PR closes, when the task is one: its body and
+        // artifacts are files like a ticket's.
+        issue: c.githubIssue
+            ? {
+                  number: c.githubIssue.number,
+                  title: c.githubIssue.title,
+                  body: fs.readFileSync(path.join(dir, c.githubIssue.body), 'utf8'),
+                  artifacts: (c.githubIssue.artifacts || []).map((a) => ({
+                      number: a.number,
+                      name: a.name,
+                      content: fs.readFileSync(path.join(dir, a.file), 'utf8'),
+                  })),
+              }
+            : null,
         repoFiles: Object.fromEntries(
             Object.entries(c.repoFiles || {}).map(([p, f]) => [p, fs.readFileSync(path.join(dir, f), 'utf8')]),
         ),

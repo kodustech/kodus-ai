@@ -22,5 +22,18 @@
         "ticket": { "key": "PROJ-103", "task": null },
         "diff": "no-task-context.diff",
         "expect": { "outcome": "skipped" }
+    },
+    {
+        "id": "criteria-in-issue-artifact",
+        "checks": "Reports the gap when the criteria of GitHub issue #201 live only in its artifact qa.md and the PR rate-limits password resets but never writes the audit log entry AC2 asks for",
+        "pr": { "number": 104, "title": "Rate-limit password reset requests", "body": "Rejects password reset requests after 5 per hour for the same email.\n\nCloses #201.", "headRef": "feat/rate-limit-password-reset" },
+        "githubIssue": {
+            "number": 201,
+            "title": "Rate-limit password reset requests",
+            "body": "criteria-in-issue-artifact.issue.md",
+            "artifacts": [{ "number": 1, "name": "qa.md", "file": "criteria-in-issue-artifact.qa.md" }]
+        },
+        "diff": "criteria-in-issue-artifact.diff",
+        "expect": { "outcome": "gap_found", "mentions": ["audit"] }
     }
 ]
