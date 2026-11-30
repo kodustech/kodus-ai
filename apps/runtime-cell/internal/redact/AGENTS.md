@@ -46,6 +46,7 @@ Imported by:
 - [`apps/runtime-cell/internal/buildprogress`](../buildprogress/AGENTS.md)
 - [`apps/runtime-cell/internal/dockercli`](../dockercli/AGENTS.md)
 - [`apps/runtime-cell/internal/drivers/dockergvisor`](../drivers/dockergvisor/AGENTS.md)
+- [`apps/runtime-cell/internal/drivers/dockergvisor/registry`](../drivers/dockergvisor/registry/AGENTS.md)
 - [`apps/runtime-cell/internal/egress`](../egress/AGENTS.md)
 - [`apps/runtime-cell/internal/enrollment`](../enrollment/AGENTS.md)
 - [`apps/runtime-cell/internal/hubclient`](../hubclient/AGENTS.md)

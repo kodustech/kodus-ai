@@ -794,6 +794,11 @@ func (c CLI) ComposePs(ctx context.Context, project string) ([]byte, error) {
 	return c.run(ctx, nil, composecmd.Ps(project)...)
 }
 
+// ContainerLogs is a container's last lines of output (stdout and stderr).
+func (c CLI) ContainerLogs(ctx context.Context, name string, lines int) ([]byte, error) {
+	return c.run(ctx, nil, "logs", "--tail", strconv.Itoa(lines), name)
+}
+
 func (c CLI) ComposeLogs(ctx context.Context, project, service string, lines int) ([]byte, error) {
 	return c.run(ctx, nil, "compose", "-p", project, "logs", "--no-color", "--no-log-prefix", "--tail", strconv.Itoa(lines), service)
 }

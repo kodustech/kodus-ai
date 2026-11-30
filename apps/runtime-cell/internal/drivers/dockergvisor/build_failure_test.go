@@ -1,9 +1,11 @@
 package dockergvisor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -227,5 +229,40 @@ func TestABuildWritingPastTheImageBoundIsStoppedWhileItRuns(t *testing.T) {
 	_, _, err := d.runBuild(context.Background(), machine("claim-fill", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}, "kodus-build/m-api:claim", "net", "resolv", bakeSubnet, nil)
 	if !errors.Is(err, driver.ErrImageTooLarge) || !f.stopped {
 		t.Fatalf("err %v, stopped while it ran %v", err, f.stopped)
+	}
+}
+
+const exportFailure = `#11 [stage-0 13/13] RUN echo built
+#11 DONE 0.4s
+#12 exporting to image
+#12 exporting layers 410.2s done
+#12 ERROR: failed to push 10.213.243.8:5000/kodus/app:pr: failed commit on ref "layer-sha256:17": failed to do request: Put "http://10.213.243.8:5000/v2/kodus/app/blobs/uploads/0?_state=x": connection reset by peer
+error: failed to solve: failed to push 10.213.243.8:5000/kodus/app:pr: failed to do request`
+
+// 2026-11-30: a pull request's image failed its push to the claim's registry
+// after every step ran, and the cold rebuild that followed ran the Run past its
+// 45 minutes. An export failure is not built again; it ends with what the
+// registry said (an OOM kill of its container shows), read before Stop.
+func TestAnExportFailureOnTheOverlayIsNotBuiltAgain(t *testing.T) {
+	d, docker, build, pr := overlayPR(t)
+	var logs bytes.Buffer
+	d.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	before := len(docker.builds)
+	docker.buildOutput = strings.Split(exportFailure, "\n")
+	docker.buildErr = &dockercli.ExitError{Command: "docker run", Code: 1, Stderr: "error: failed to solve"}
+	if err := bootErr(d, pr, build); err == nil {
+		t.Fatal("a build whose image never reached the registry was taken")
+	}
+	if n := len(docker.builds) - before; n != 1 {
+		t.Fatalf("built %d times after an export failure, want once", n)
+	}
+	out := logs.String()
+	for _, want := range []string{`"msg":"build.export.failed"`, `"workFreeBytes":`, `"step":"exporting to image"`, `connection reset by peer`, `"reason":"export_failed"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log lacks %s:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `"msg":"build.state.fallback"`) {
+		t.Fatal("an export failure fell back to a cold build")
 	}
 }

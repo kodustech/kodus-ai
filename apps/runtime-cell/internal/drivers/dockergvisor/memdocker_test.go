@@ -31,6 +31,10 @@ import (
 // compose down removes the project's containers. Enough for the
 // conformance suite to create, list, renew and destroy.
 type memDocker struct {
+	// registryState, when set, is the state every registry container reports
+	// (an OOM-killed registry); registryLog is what its logs print.
+	registryState *dockercli.ContainerState
+	registryLog   string
 	// buildErr, when set, is what every RunBuild fails with.
 	buildErr error
 	// buildOutput is what every RunBuild prints, line by line, to the
@@ -620,6 +624,10 @@ func (m *memDocker) RunRegistry(_ context.Context, s dockercli.RegistrySpec) (do
 	defer m.mu.Unlock()
 	m.registries = append(m.registries, s)
 	c := dockercli.Container{ID: s.Name, Name: s.Name, Image: s.Image, Labels: s.Labels, Networks: map[string]string{s.Network: "10.250.0.2", s.ClaimNetwork: s.ClaimIP}}
+	c.State.Status = "running"
+	if m.registryState != nil {
+		c.State = *m.registryState
+	}
 	m.containers[s.Name] = c
 	return c, nil
 }
@@ -818,4 +826,13 @@ func (m *memDocker) ComposeLogsWindow(context.Context, string, string, time.Time
 // machine's writes are bound to one.
 func (m *memDocker) DataRoot(context.Context) (string, error) {
 	return "", errors.New("memdocker: no data root")
+}
+
+func (m *memDocker) ContainerLogs(_ context.Context, name string, _ int) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.containers[name]; !ok {
+		return nil, fmt.Errorf("no such container: %s", name)
+	}
+	return []byte(m.registryLog), nil
 }

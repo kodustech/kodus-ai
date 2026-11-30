@@ -1,9 +1,11 @@
 package dockergvisor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -302,5 +304,32 @@ func TestARegistryBuildPushingPastTheImageBoundIsStoppedWhileItRuns(t *testing.T
 				t.Fatalf("what the build pushed stayed in %s: %v", storage, err)
 			}
 		})
+	}
+}
+
+// The registry a pull request's image failed its push to is read before Stop
+// removes it: an OOM kill of its container (the page cache of the blobs a push
+// writes is charged to its cgroup) shows in the build's log, with its last lines.
+func TestAPushTheRegistryFailedSaysHowTheRegistryEnded(t *testing.T) {
+	d, docker := registryDriver(t)
+	seedRegistry(t, d)
+	var logs bytes.Buffer
+	d.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	docker.buildOutput = strings.Split(exportFailure, "\n")
+	docker.buildErr = &dockercli.ExitError{Command: "docker run", Code: 1, Stderr: "error: failed to solve"}
+	docker.registryState = &dockercli.ContainerState{Status: "exited", ExitCode: 137, OOMKilled: true}
+	docker.registryLog = "level=info msg=\"response completed\" http.request.method=PATCH\nKilled"
+	build := sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}
+	if _, _, err := d.runBuild(context.Background(), machine("claim-pr1", bakeEnv), build, "kodus-build/pr1-api:claim", "net", "resolv", bakeSubnet, nil); err == nil {
+		t.Fatal("a build whose image never reached the registry was taken")
+	}
+	if len(docker.registries) == 0 {
+		t.Fatal("the build did not go through the registry")
+	}
+	out := logs.String()
+	for _, want := range []string{`"msg":"build.export.failed"`, `"registryStatus":"exited"`, `"registryExitCode":137`, `"registryOOMKilled":true`, `Killed`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log lacks %s:\n%s", want, out)
+		}
 	}
 }

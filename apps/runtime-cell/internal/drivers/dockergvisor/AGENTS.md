@@ -23,6 +23,7 @@ The cell's driver for self-hosted Linux hosts (`-driver docker-gvisor`, the defa
 - Firecracker VMs: `internal/drivers/microvm`, never a branch here.
 
 ## Rules and limits
+- A build whose image did not reach the claim's registry (`exportFailed`: BuildKit's "exporting to image" failed, or its error says the push did) is never built again, on the overlay or from cold: the same layers go to the same registry. It ends with `build.export.failed`, which reads before `Registry.Stop` the registry container's state (OOMKilled, exit code), its last log lines (redacted) and the work disk's free bytes. The registry's memory ceiling is 4g (`dockercli.DefaultRegistryMemory`; the page cache of the blobs a push writes is charged to it).
 - Root on a shared host is the threat (S-10): docker runs with a minimal environment and no interpolation file, and compose's canonical output is checked a second time before `up`.
 - The boundaries of [`../../../AGENTS.md`](../../../AGENTS.md) apply in full: subpackages never import each other (the driver composes them), the bake and build-cache one-way rules, canaries only in a Run's workload, cell trust only on a claim that gets it, background work in the driver's own group ("Package boundaries", "Untrusted input").
 - The agent must add the sources `Up` returns to the claim's egress policy.

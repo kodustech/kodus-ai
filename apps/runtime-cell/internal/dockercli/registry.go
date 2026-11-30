@@ -123,8 +123,11 @@ type RegistrySpec struct {
 // killed by the kernel mid-push (dev cell, 2026-11-13 13:45:15: file 239 MB of
 // a 256 MiB limit), and the build failed on "connection
 // refused". Page cache is reclaimable once written: a higher ceiling costs the
-// host no memory it could not take back.
-const DefaultRegistryMemory = "1g"
+// host no memory it could not take back. 1g was the ceiling until a pull
+// request's 6.34 GB node_modules layer failed its push to it (mirror, 2026-11-30;
+// cause not proven, the registry's state was not read then: Registry.Health
+// reads it now), so it is 4g.
+const DefaultRegistryMemory = "4g"
 
 // RegistryPort is where a registry container serves.
 const RegistryPort = 5000

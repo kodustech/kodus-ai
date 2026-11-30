@@ -69,6 +69,7 @@ import (
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
 )
 
 // ErrUnseeded is a build that would not seed the environment's registry and
@@ -88,6 +89,9 @@ type Docker interface {
 	TagImage(ctx context.Context, src, dst string) error
 	UntagImage(ctx context.Context, ref string) error
 	Remove(ctx context.Context, name string) error
+	// Inspect and ContainerLogs read a registry that failed a push (Health).
+	Inspect(ctx context.Context, ids ...string) ([]dockercli.Container, error)
+	ContainerLogs(ctx context.Context, name string, lines int) ([]byte, error)
 }
 
 // HostDirs is how the cell owns the host directories a registry writes.
@@ -189,6 +193,60 @@ type Registry struct {
 // Push is where the build pushes its image.
 func (r *Registry) Push() *dockercli.BuildPush {
 	return &dockercli.BuildPush{Registry: net.JoinHostPort(r.claimAddr, strconv.Itoa(dockercli.RegistryPort)), Repo: r.repo, Tag: r.tag}
+}
+
+// healthLogLines is how many of its last log lines a failed registry reports.
+const healthLogLines = 20
+
+// Health is what the daemon says of a build's registry when a push to it
+// failed: whether the container still runs, how it ended (the kernel's OOM
+// kill of its cgroup shows as OOMKilled), and its last log lines, each
+// redacted and clipped. The registry is removed at Stop: this is read first.
+type Health struct {
+	Status    string
+	ExitCode  int
+	OOMKilled bool
+	LogTail   []string
+}
+
+// Health reads the registry container's state and log tail. Best effort and
+// bounded: an unread state is "unknown", a container the daemon no longer
+// knows is "gone", one never started is "not_started".
+func (r *Registry) Health(ctx context.Context) Health {
+	h := Health{Status: "unknown"}
+	if !r.started {
+		h.Status = "not_started"
+		return h
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if cs, err := r.s.cfg.Docker.Inspect(rctx, r.name); err == nil && len(cs) == 0 {
+		h.Status = "gone"
+	} else if err == nil {
+		h.Status, h.ExitCode, h.OOMKilled = cs[0].State.Status, cs[0].State.ExitCode, cs[0].State.OOMKilled
+	}
+	if out, err := r.s.cfg.Docker.ContainerLogs(rctx, r.name, healthLogLines); err == nil {
+		h.LogTail = logTail(out, healthLogLines)
+	}
+	return h
+}
+
+// healthLineMax bounds each log line a Health carries.
+const healthLineMax = 300
+
+func logTail(out []byte, n int) []string {
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	lines = lines[max(0, len(lines)-n):]
+	tail := make([]string, 0, len(lines))
+	for _, l := range lines {
+		if l = strings.TrimSpace(l); l == "" {
+			continue
+		}
+		l, _ = redact.Patterns(l)
+		l, _ = redact.Clip(l, healthLineMax)
+		tail = append(tail, l)
+	}
+	return tail
 }
 
 // Discard keeps what the build pushed out of the seed: Stop wipes it.

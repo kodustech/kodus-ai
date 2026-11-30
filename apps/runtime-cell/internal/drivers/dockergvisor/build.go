@@ -729,6 +729,14 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 			extra = append(extra, buildprogress.Phase{Name: "failed try on state", Ms: first.took.Milliseconds()})
 		}
 	}
+	// A build whose image did not reach the claim's registry failed after every
+	// step ran: building it again, from cold or not, pushes the same layers to
+	// the same registry (2026-11-30: a 6.34 GB layer's push failed, the cold
+	// rebuild that followed ran the Run past its 45 minutes). It ends now, with
+	// what the registry and the disk said, read before Stop removes them.
+	if a.err != nil && exportFailed(a) {
+		d.logExportFailure(ctx, ref, b, a, reg)
+	}
 	// A RUN that dies with SIGSEGV (exit 139) under gVisor is the sandbox's
 	// flake more often than the code's: once, it runs again as it was. Only
 	// 139: a command that fails with any other status is the code's.
@@ -1246,6 +1254,9 @@ func (d *Driver) overlayRetry(ctx context.Context, a *buildAttempt) (string, boo
 	if f, failed := a.steps.Failure(); failed && f.ProcessExit && !f.CacheMount {
 		return "step_failed", false
 	}
+	if exportFailed(a) {
+		return "export_failed", false
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		took := d.clock.Now().Sub(a.started)
 		if deadline.Sub(d.clock.Now()) < took {
@@ -1253,6 +1264,34 @@ func (d *Driver) overlayRetry(ctx context.Context, a *buildAttempt) (string, boo
 		}
 	}
 	return "overlay_may_cause", true
+}
+
+// exportFailed: every step ran and the image did not reach the registry
+// (BuildKit's "exporting to image" failed, or its error says the push did).
+func exportFailed(a *buildAttempt) bool {
+	if f, failed := a.steps.Failure(); failed && strings.HasPrefix(strings.ToLower(f.Step), "exporting") {
+		return true
+	}
+	return a.err != nil && strings.Contains(a.err.Error(), "failed to push")
+}
+
+// logExportFailure says why an image did not reach its registry: the
+// registry container's state (an OOM kill of its cgroup shows here), its last
+// log lines, and the work disk's free bytes.
+func (d *Driver) logExportFailure(ctx context.Context, ref driver.MachineRef, b sandbox.Build, a *buildAttempt, reg *registry.Registry) {
+	free := int64(-1)
+	if n, err := buildstate.FreeBytes(d.workDir()); err == nil {
+		free = n
+	}
+	attrs := []any{"machine", ref.MachineID, "service", b.Service, "cacheInput", a.cacheInput, "workFreeBytes", free, "err", firstLine(a.err)}
+	if f, failed := a.steps.Failure(); failed {
+		attrs = append(attrs, "step", f.Step, "lines", f.Lines)
+	}
+	if reg != nil {
+		h := reg.Health(ctx)
+		attrs = append(attrs, "registryStatus", h.Status, "registryExitCode", h.ExitCode, "registryOOMKilled", h.OOMKilled, "registryLog", h.LogTail)
+	}
+	d.log().Warn("build.export.failed", attrs...)
 }
 
 // exitSegfault is the status of a process ended by SIGSEGV (128 + 11).

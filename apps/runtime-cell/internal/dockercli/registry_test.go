@@ -150,7 +150,7 @@ func TestARegistryGetsACeilingAColdPushFitsIn(t *testing.T) {
 	if _, err := c.RunRegistry(context.Background(), spec); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(create, " --memory 1g ") {
+	if !strings.Contains(create, " --memory "+DefaultRegistryMemory+" ") || DefaultRegistryMemory != "4g" {
 		t.Fatalf("a registry with no ceiling of its own: %q", create)
 	}
 	spec.MemLimit = "2g"
