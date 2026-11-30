@@ -58,6 +58,21 @@ export type ProxyHandlerOptions = {
      * Returns 404 (not 403) so attackers can't probe for existence.
      */
     denyPathPrefixes?: string[];
+    /**
+     * Runs after the path and rate checks, before the upstream fetch, with
+     * the body already read as text. Return a NextResponse to answer the
+     * browser instead of forwarding (an auth or tenant refusal), or headers
+     * to add to the upstream request (a signature over exactly what is
+     * forwarded). Setting it buffers the body, so only use it on small JSON
+     * proxies, never on streams.
+     */
+    guard?: (request: {
+        req: NextRequest;
+        method: string;
+        upstreamPath: string;
+        search: string;
+        rawBody: string;
+    }) => Promise<NextResponse | Record<string, string>>;
 };
 
 /**
@@ -251,6 +266,11 @@ async function forward(
         headers.delete(h);
     }
 
+    // Service-to-service signature headers are minted server-side only; a
+    // browser that sends its own must not have them forwarded.
+    headers.delete("x-kodus-signature");
+    headers.delete("x-kodus-timestamp");
+
     if (options.resolveBearerToken) {
         const token = await options.resolveBearerToken(req);
         if (typeof token === "string") {
@@ -259,6 +279,23 @@ async function forward(
             headers.delete("authorization");
         }
         // undefined → leave the incoming Authorization header alone.
+    }
+
+    const hasBody = req.method !== "GET" && req.method !== "HEAD";
+    let bufferedBody: string | undefined;
+    if (options.guard) {
+        bufferedBody = hasBody ? await req.text() : "";
+        const verdict = await options.guard({
+            req,
+            method: req.method,
+            upstreamPath,
+            search,
+            rawBody: bufferedBody,
+        });
+        if (verdict instanceof NextResponse) return verdict;
+        for (const [name, value] of Object.entries(verdict)) {
+            headers.set(name, value);
+        }
     }
 
     const init: RequestInit = {
@@ -275,7 +312,10 @@ async function forward(
         // because the proxy's `fetch` has no idea the client went away.
         signal: req.signal,
     };
-    if (req.method !== "GET" && req.method !== "HEAD") {
+    if (hasBody && bufferedBody !== undefined) {
+        // The guard read the body; send those exact bytes (they may be signed).
+        init.body = bufferedBody;
+    } else if (hasBody) {
         init.body = req.body;
         (init as RequestInit & { duplex?: string }).duplex = "half";
     }
