@@ -1,5 +1,5 @@
 import type { NormalizedModel } from '@libs/llm/byok-config';
-import { knownSlotContextWindow } from '@libs/llm/slot-window';
+import { slotContextWindow } from '@libs/llm/slot-window';
 import { structuredCallAnswerTokens } from '@libs/llm/structured-review-call';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 import { LLM } from '@libs/llm/llm';
@@ -78,6 +78,7 @@ import {
 import { prompt_repeated_suggestion_clustering_system } from '@libs/common/utils/prompts/repeatedCodeReviewSuggestionClustering';
 import { reviewedCommitIn } from '@libs/code-review/utils/reviewed-commit';
 import { createLogger } from '@libs/core/log/logger';
+import { isPrimaryReviewAgent } from '@libs/code-review/pipeline/stages/primary-review-agents';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
 import {
@@ -647,10 +648,9 @@ export class CommentManagerService implements ICommentManagerService {
                 };
 
                 // --- Chunk changedFiles to the model's window (#2233) ---
-                // The slot's own limit, else the model's known window, less
-                // the answer the slot declares. With neither known, no limit,
-                // as before: a guess would split or skip what a larger model
-                // takes.
+                // The window of the slot and its fallback (the default one
+                // for a model the table doesn't know, as the review uses),
+                // less the answer the slot declares.
                 const maxInputTokens =
                     overflowBudget ??
                     (await this.summaryInputBudget(byokConfigValue));
@@ -684,7 +684,7 @@ export class CommentManagerService implements ICommentManagerService {
                 // More than 4 chunks → skip summary generation
                 if (!fileChunks) {
                     this.logger.warn({
-                        message: `Skipping PR summary generation: changedFiles exceed max 4 chunks for PR#${pullRequest?.number}`,
+                        message: `Skipping PR summary generation for PR#${pullRequest?.number}: the changed files need more than 4 calls of ${maxInputTokens} tokens, or the prompt alone fills one`,
                         context: CommentManagerService.name,
                         metadata: {
                             organizationAndTeamData,
@@ -1315,6 +1315,8 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
          * these the summary called it clean.
          */
         prLevelCommentResults?: Array<CommentResult>,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
     ): Promise<void> {
         try {
             // When the review failed, we cannot honor a customer-configured
@@ -1323,17 +1325,11 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
             // `withErrors` variant renders the real reason.
             // Same when no comment could be posted: a template written for a
             // finished review would hide that the findings never reached it.
-            const nothingDelivered =
-                countUndeliveredComments(
-                    codeSuggestions,
-                    prLevelCommentResults,
-                ) > 0 &&
-                ![
-                    ...(codeSuggestions ?? []),
-                    ...(prLevelCommentResults ?? []),
-                ].some((c) => c?.deliveryStatus === DeliveryStatus.SENT);
             let commentBody =
-                reviewFailed || nothingDelivered ? undefined : finalCommentBody;
+                reviewFailed ||
+                nothingDelivered(codeSuggestions, prLevelCommentResults)
+                    ? undefined
+                    : finalCommentBody;
 
             if (!commentBody || commentBody === '') {
                 commentBody = await this.generateLastReviewCommenBody(
@@ -1350,6 +1346,7 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                     linkedRepositoriesMetadata,
                     reviewWarnings,
                     singleAgentRun,
+                    reviewErrorAgentName,
                 );
             } else {
                 // Custom end-review template is rendering — the default
@@ -1370,6 +1367,12 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                     if (notice) {
                         commentBody = `${commentBody}${notice}`;
                     }
+                    commentBody = this.appendPrimaryAgentDidNotRun(
+                        commentBody,
+                        reviewErrorMessage,
+                        reviewErrorAgentName,
+                        language,
+                    );
                 }
                 const skippedNotice = this.resolveSkippedRulesNotice(
                     reviewWarnings,
@@ -1446,6 +1449,8 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
         reviewWarnings?: ReviewWarning[],
         /** `@kody -v <agent>`: one agent re-checked the pull request. */
         singleAgentRun?: boolean,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
     ): Promise<string> {
         let commentBody = await this.generatePullRequestFinishSummaryMarkdown(
             organizationAndTeamData,
@@ -1460,6 +1465,7 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
             linkedRepositoriesMetadata,
             reviewWarnings,
             singleAgentRun,
+            reviewErrorAgentName,
         );
 
         commentBody = this.sanitizeBitbucketMarkdown(commentBody, platformType);
@@ -2110,6 +2116,62 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
     }
 
     /**
+     * Names a primary reviewer that did not run.
+     *
+     * Downgrading that failure to partial leaves the `withErrors` template,
+     * so the comment would say the review found nothing and the generic
+     * notice would name neither the agent nor the reason. Callers only
+     * reach this when the run is partial. A summary-only failure is not
+     * partial, and an auxiliary agent (Kody Rules, a custom agent) must
+     * not be described as a primary reviewer that failed.
+     */
+    private appendPrimaryAgentDidNotRun(
+        body: string,
+        reviewErrorMessage: string | undefined,
+        reviewErrorAgentName: string | readonly string[] | undefined,
+        language: string,
+    ): string {
+        const agentNames = (
+            typeof reviewErrorAgentName === 'string'
+                ? [reviewErrorAgentName]
+                : (reviewErrorAgentName ?? [])
+        )
+            .map((name) => name?.trim())
+            .filter(Boolean);
+        const reason = reviewErrorMessage?.trim();
+        if (
+            !agentNames.length ||
+            !reason ||
+            !agentNames.every((name) => isPrimaryReviewAgent(name))
+        ) {
+            return body;
+        }
+        const several = agentNames.length > 1;
+        const key = several
+            ? 'primaryAgentsDidNotRun'
+            : 'primaryAgentDidNotRun';
+        const template =
+            getTranslationsForLanguageByCategory(
+                language as LanguageValue,
+                TranslationsCategory.PullRequestFinishSummaryMarkdown,
+            )?.[key] ??
+            getTranslationsForLanguageByCategory(
+                LanguageValue.ENGLISH,
+                TranslationsCategory.PullRequestFinishSummaryMarkdown,
+            )?.[key] ??
+            (several
+                ? 'The {{agentNames}} reviews did not run: {{reason}}'
+                : 'The {{agentName}} review did not run: {{reason}}');
+        const names = several
+            ? listInLanguage(agentNames, language)
+            : agentNames[0];
+        const sentence = template
+            .replace(/\{\{agentNames?\}\}/g, () => names)
+            .replace(/\{\{reason\}\}/g, () => reason);
+        return `${body}\n\n${sentence}`;
+    }
+
+    /**
      * Build the localized collapsible notice naming the Kody Rules that were
      * NOT judged because the repository context they declared they need could
      * not be retrieved (issue #1826, KRC-16).
@@ -2175,6 +2237,8 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
         reviewWarnings?: ReviewWarning[],
         /** `@kody -v <agent>`: one agent re-checked the pull request. */
         singleAgentRun?: boolean,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
     ): Promise<string> {
         try {
             const language =
@@ -2277,6 +2341,12 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                     if (notice) {
                         resultText = `${resultText}${notice}`;
                     }
+                    resultText = this.appendPrimaryAgentDidNotRun(
+                        resultText,
+                        reviewErrorMessage,
+                        reviewErrorAgentName,
+                        language,
+                    );
                 }
             }
 
@@ -3294,16 +3364,22 @@ ${reviewOptions}
         reviewErrorCustomMessage?: string,
         reviewWarnings?: ReviewWarning[],
         approvalDecision?: import('@libs/code-review/domain/approval/approval-decision').ApprovalDecision,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
         /** A line under the body, e.g. an Ultra review's fallback notice. */
         extraLine?: string,
     ): Promise<void> {
         let commentBody: string;
 
         // Same rationale as updateOverallComment: customer end-review
-        // templates assert success; when the review failed we override to
-        // the default path so the `withErrors` variant shows the real
-        // reason instead of a misleading "all good" template.
-        if (endReviewMessage && !reviewFailed) {
+        // templates assert success; when the review failed, or none of its
+        // comments could be posted, we override to the default path so the
+        // summary shows the real outcome instead of a misleading template.
+        if (
+            endReviewMessage &&
+            !reviewFailed &&
+            !nothingDelivered(codeSuggestions, prLevelCommentResults)
+        ) {
             const placeholderContext = await this.getTemplateContext(
                 changedFiles,
                 organizationAndTeamData,
@@ -3331,6 +3407,12 @@ ${reviewOptions}
                 if (notice) {
                     commentBody = `${commentBody}${notice}`;
                 }
+                commentBody = this.appendPrimaryAgentDidNotRun(
+                    commentBody,
+                    reviewErrorMessage,
+                    reviewErrorAgentName,
+                    language ?? LanguageValue.ENGLISH,
+                );
             }
             // Adaptive-fit fidelity warnings are NOT appended to the PR
             // comment (admin-only signal — see updateOverallComment); skipped
@@ -3357,6 +3439,8 @@ ${reviewOptions}
                 reviewErrorCustomMessage,
                 undefined,
                 reviewWarnings,
+                undefined,
+                reviewErrorAgentName,
             );
         }
 
@@ -3417,19 +3501,18 @@ ${reviewOptions}
     }
 
     /**
-     * The input tokens a summary call has: the slot's window (or the model's
-     * known one) less the answer the call declares on the slot or its
-     * fallback. Anthropic's adapter declares the model's whole output limit
-     * when the slot sets none, so that is kept too. Undefined when neither
-     * the slot nor the model table knows the window.
+     * The input tokens a summary call has: the window of the slot and its
+     * fallback less the answer the call declares on either. Anthropic's
+     * adapter declares the model's whole output limit when the slot sets
+     * none, so that is kept too. A model the table doesn't know gets the
+     * default window the review plans with: the summary of a PR the review
+     * sized to 128k went out as one 274k request (#2233 QA). A larger model
+     * says so with `maxInputTokens`.
      */
     private async summaryInputBudget(
         slot: NormalizedModel | undefined,
-    ): Promise<number | undefined> {
-        const window = knownSlotContextWindow(slot);
-        if (window === undefined) {
-            return undefined;
-        }
+    ): Promise<number> {
+        const window = slotContextWindow(slot);
         const answer = (await structuredCallAnswerTokens(slot)) ?? 0;
         return Math.max(1, window - answer);
     }
@@ -3551,6 +3634,16 @@ function countUndeliveredComments(
         ).length;
 }
 
+/** The review produced comments and the platform refused every one. */
+function nothingDelivered(
+    ...results: Array<CommentResult[] | undefined>
+): boolean {
+    return (
+        countUndeliveredComments(...results) > 0 &&
+        !results.flat().some((c) => c?.deliveryStatus === DeliveryStatus.SENT)
+    );
+}
+
 /** Tokens a text can never exceed: a summary call must fit the window. */
 function worstTokens(text: string): number {
     return estimateTextTokens(text, { worstCase: true });
@@ -3601,4 +3694,19 @@ function wholeCharacters(text: string, end: number): string {
     }
     const last = text.charCodeAt(end - 1);
     return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
+}
+
+/** "security and performance", joined the way the review language joins a list. */
+function listInLanguage(items: readonly string[], language: string): string {
+    try {
+        return new Intl.ListFormat(language, {
+            style: 'long',
+            type: 'conjunction',
+        }).format(items);
+    } catch {
+        return new Intl.ListFormat('en-US', {
+            style: 'long',
+            type: 'conjunction',
+        }).format(items);
+    }
 }

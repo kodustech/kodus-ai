@@ -1,5 +1,7 @@
 import {
     isAbortOrHardTimeout,
+    isConnectTimeout,
+    providerRetryDelayMs,
     LlmErrorCategory,
     attachClassification,
     classifyLLMError,
@@ -1104,23 +1106,283 @@ describe('transport failures before any HTTP status (#1844)', () => {
         expect(classifyLLMError(err).category).toBe(LlmErrorCategory.TRANSIENT);
     });
 
-    // What the shared gate must keep doing. These pass before and after the fix.
-    describe('impact: what must not change', () => {
-        it('a connect timeout stays out of the cascade (the abort/timeout rule)', () => {
-            const err = cannotConnect(
+    // QA of #2700: the issue's outage was a connect timeout (3 attempts of
+    // ~127 s), and it never reached the fallback. The endpoint never
+    // answered, the fallback is another one, and the cost is the connect
+    // timeout, not a call's budget.
+    describe('a connect timeout reaches the fallback', () => {
+        const connectTimeout = () =>
+            cannotConnect(
                 'Connect Timeout Error (attempted address: 10.0.0.9:443, timeout: 10000ms)',
                 'UND_ERR_CONNECT_TIMEOUT',
             );
-            expect(shouldFailoverToNextModel(err)).toBe(false);
+
+        it("undici's ConnectTimeoutError (what Node 22's fetch throws)", () => {
+            expect(classifyLLMError(connectTimeout()).category).toBe(
+                LlmErrorCategory.TRANSIENT,
+            );
+            expect(shouldFailoverToNextModel(connectTimeout())).toBe(true);
         });
 
-        it('an ETIMEDOUT stays out of the cascade', () => {
+        it("the kernel's connect ETIMEDOUT, single address or dual stack", () => {
+            const socket = (address: string) =>
+                Object.assign(new Error(`connect ETIMEDOUT ${address}:443`), {
+                    code: 'ETIMEDOUT',
+                    syscall: 'connect',
+                    address,
+                    port: 443,
+                });
+            const single = new APICallError({
+                message:
+                    'Cannot connect to API: connect ETIMEDOUT 10.0.0.9:443',
+                url: 'https://llm.example.invalid/v1',
+                requestBodyValues: {},
+                cause: socket('10.0.0.9'),
+                isRetryable: true,
+            });
+            const dual = new APICallError({
+                message: 'Cannot connect to API: ',
+                url: 'https://llm.example.invalid/v1',
+                requestBodyValues: {},
+                cause: Object.assign(
+                    new AggregateError([
+                        socket('2001:db8::9'),
+                        socket('10.0.0.9'),
+                    ]),
+                    { code: 'ETIMEDOUT' },
+                ),
+                isRetryable: true,
+            });
+            expect(shouldFailoverToNextModel(single)).toBe(true);
+            expect(shouldFailoverToNextModel(dual)).toBe(true);
+        });
+
+        // The agent runner keeps an error's name and message only.
+        it('the same failure after the SDK retries, as text', () => {
+            const retried = Object.assign(
+                new Error(
+                    'Failed after 4 attempts. Last error: Cannot connect to API: Connect Timeout Error (attempted address: 10.0.0.9:443, timeout: 10000ms)',
+                ),
+                { name: 'AI_RetryError' },
+            );
+            expect(shouldFailoverToNextModel(retried)).toBe(true);
+        });
+
+        it('says it timed out and where, in the published message', () => {
+            const { friendlyMessage } = classifyLLMError(
+                connectTimeout(),
+                'openai_compatible',
+            );
+            expect(friendlyMessage).toContain(
+                'the connection to 10.0.0.9:443 timed out after 10 s',
+            );
+        });
+    });
+
+    // Each shape on its own, with no SDK wording to lean on: the structure
+    // alone must say it, and nothing else may.
+    describe('isConnectTimeout', () => {
+        const socket = (syscall: string, address = '10.0.0.9', port?: number) =>
+            Object.assign(new Error(''), {
+                code: 'ETIMEDOUT',
+                syscall,
+                address,
+                ...(port ? { port } : {}),
+            });
+        const wrap = (cause: unknown) =>
+            Object.assign(new Error('fetch failed'), { cause });
+
+        it.each([
+            [
+                "undici's ConnectTimeoutError",
+                wrap(
+                    Object.assign(new Error(''), {
+                        code: 'UND_ERR_CONNECT_TIMEOUT',
+                    }),
+                ),
+            ],
+            ['an ETIMEDOUT on connect', wrap(socket('connect'))],
+            [
+                'a dual-stack connect that timed out on every address',
+                wrap(
+                    Object.assign(
+                        new AggregateError([
+                            socket('connect', '2001:db8::9'),
+                            socket('connect'),
+                        ]),
+                        { code: 'ETIMEDOUT' },
+                    ),
+                ),
+            ],
+            [
+                'the kernel wording after the SDK retries',
+                {
+                    name: 'AI_RetryError',
+                    message:
+                        'Failed after 2 attempts. Last error: Cannot connect to API: connect ETIMEDOUT 10.0.0.9:443',
+                },
+            ],
+        ])('is true for %s', (_label, err) => {
+            expect(isConnectTimeout(err)).toBe(true);
+        });
+
+        it.each([
+            ['an ETIMEDOUT on a read', wrap(socket('read'))],
+            [
+                'a dual-stack aggregate whose parts are not connects',
+                wrap(
+                    Object.assign(new AggregateError([socket('read')]), {
+                        code: 'ETIMEDOUT',
+                    }),
+                ),
+            ],
+            [
+                'an ETIMEDOUT aggregate with no parts',
+                wrap(
+                    Object.assign(new AggregateError([]), {
+                        code: 'ETIMEDOUT',
+                    }),
+                ),
+            ],
+            [
+                'a refused connect',
+                wrap(
+                    Object.assign(new Error(''), {
+                        code: 'ECONNREFUSED',
+                        syscall: 'connect',
+                    }),
+                ),
+            ],
+            [
+                'an abort, whatever it wraps',
+                Object.assign(new Error('aborted'), {
+                    name: 'AbortError',
+                    cause: socket('connect'),
+                }),
+            ],
+            [
+                "an earlier attempt's timeout before a 503",
+                {
+                    name: 'AI_RetryError',
+                    message: 'Failed after 2 attempts.',
+                    errors: [wrap(socket('connect'))],
+                    lastError: Object.assign(new Error('Service Unavailable'), {
+                        statusCode: 503,
+                    }),
+                },
+            ],
+            ['a message that is not text', { message: { connect: 1 } }],
+            [
+                'a headers timeout in words',
+                new Error('Cannot connect to API: Headers Timeout Error'),
+            ],
+            ['nothing', undefined],
+        ])('is false for %s', (_label, err) => {
+            expect(isConnectTimeout(err)).toBe(false);
+        });
+
+        it.each([
+            [
+                'the socket address and port',
+                wrap(socket('connect', '10.0.0.9', 443)),
+                'the connection to 10.0.0.9:443 timed out.',
+            ],
+            [
+                'the address alone when no port came with it',
+                wrap(socket('connect', '10.0.0.9')),
+                'the connection to 10.0.0.9 timed out.',
+            ],
+            [
+                'the address in the kernel wording',
+                new Error(
+                    'Failed after 2 attempts. Last error: Cannot connect to API: connect ETIMEDOUT 203.0.113.7:443',
+                ),
+                'the connection to 203.0.113.7:443 timed out.',
+            ],
+            [
+                'no address when none is known',
+                wrap(
+                    Object.assign(new Error(''), {
+                        code: 'UND_ERR_CONNECT_TIMEOUT',
+                    }),
+                ),
+                'the connection timed out.',
+            ],
+        ])('the published message names %s', (_label, err, said) => {
+            expect(classifyLLMError(err, 'openai').friendlyMessage).toBe(
+                `Couldn't connect to the provider (openai): ${said} If it keeps failing, check the base URL.`,
+            );
+        });
+
+        it("names the final attempt's address, not an earlier one's", () => {
+            const retry = {
+                name: 'AI_RetryError',
+                message: 'Failed after 2 attempts.',
+                errors: [
+                    wrap(socket('connect', '198.51.100.1', 443)),
+                    wrap(socket('connect', '203.0.113.7', 443)),
+                ],
+                lastError: wrap(socket('connect', '203.0.113.7', 443)),
+            };
+            const { friendlyMessage } = classifyLLMError(retry);
+            expect(friendlyMessage).toContain('203.0.113.7:443 timed out');
+            expect(friendlyMessage).not.toContain('198.51.100.1');
+        });
+
+        it("caps undici's attempted addresses at 120 characters too", () => {
+            const many = Array.from(
+                { length: 20 },
+                (_, i) => `10.0.0.${i}:443`,
+            );
+            const { friendlyMessage } = classifyLLMError(
+                wrap(
+                    Object.assign(
+                        new Error(
+                            `Connect Timeout Error (attempted addresses: ${many.join(', ')}, timeout: 10000ms)`,
+                        ),
+                        { code: 'UND_ERR_CONNECT_TIMEOUT' },
+                    ),
+                ),
+            );
+            expect(friendlyMessage).toContain(
+                `the connection to ${many.join(', ').slice(0, 120)} timed out after 10 s`,
+            );
+        });
+
+        it('never publishes more than 120 characters of an address', () => {
+            const { friendlyMessage } = classifyLLMError(
+                wrap(socket('connect', 'a'.repeat(300))),
+            );
+            expect(friendlyMessage).toContain(`${'a'.repeat(120)} timed out`);
+            expect(friendlyMessage).not.toContain('a'.repeat(121));
+        });
+    });
+
+    // What the shared gate must keep doing. These pass before and after the fix.
+    describe('impact: what must not change', () => {
+        // The provider answered the connection; the model is slow. Trying the
+        // fallback would spend another call's budget.
+        it.each([
+            ['Headers Timeout Error', 'UND_ERR_HEADERS_TIMEOUT'],
+            ['Body Timeout Error', 'UND_ERR_BODY_TIMEOUT'],
+        ])('a %s stays out of the cascade', (message, code) => {
+            expect(
+                shouldFailoverToNextModel(cannotConnect(message, code)),
+            ).toBe(false);
+        });
+
+        it('an ETIMEDOUT on an open socket (a read) stays out of the cascade', () => {
+            const read = Object.assign(new Error('read ETIMEDOUT'), {
+                code: 'ETIMEDOUT',
+                syscall: 'read',
+            });
+            expect(shouldFailoverToNextModel(read)).toBe(false);
+        });
+
+        it('our own hard timeout stays out of the cascade', () => {
             expect(
                 shouldFailoverToNextModel(
-                    cannotConnect(
-                        'connect ETIMEDOUT 10.0.0.9:443',
-                        'ETIMEDOUT',
-                    ),
+                    new Error('[HARD-TIMEOUT] generalist exceeded 900000ms'),
                 ),
             ).toBe(false);
         });
@@ -1567,5 +1829,162 @@ describe('classifyLLMError: the address guard refusal is read from the error, no
         expect(classifyLLMError(err).category).toBe(
             LlmErrorCategory.CONFIG_INVALID,
         );
+    });
+});
+
+describe('providerRetryDelayMs — a window named only in a header (#2130 QA of #2792)', () => {
+    const headerOnly = (headers: Record<string, string>) =>
+        new APICallError({
+            message: 'Rate limit reached for requests',
+            url: 'https://api.openai.com/v1/chat/completions',
+            requestBodyValues: {},
+            statusCode: 429,
+            responseHeaders: headers,
+            responseBody: JSON.stringify({
+                error: { message: 'Rate limit reached for requests' },
+            }),
+        });
+
+    it.each([
+        ['retry-after in seconds', { 'retry-after': '6' }, 6_000],
+        ['retry-after-ms', { 'retry-after-ms': '1500' }, 1_500],
+        ['a zero: open now', { 'retry-after': '0' }, 0],
+        ['past a minute: not a window', { 'retry-after': '3600' }, undefined],
+        ['no number', { 'retry-after': 'soon' }, undefined],
+    ])('%s', (_, headers, expected) => {
+        expect(providerRetryDelayMs(headerOnly(headers))).toBe(expected);
+    });
+
+    it('an HTTP date', () => {
+        const at = new Date(Date.now() + 10_000).toUTCString();
+        const ms = providerRetryDelayMs(headerOnly({ 'retry-after': at }));
+        expect(ms).toBeGreaterThan(8_000);
+        expect(ms).toBeLessThanOrEqual(10_000);
+    });
+
+    it('the longest of a header and the body', () => {
+        const err = headerOnly({ 'retry-after': '2' });
+        (err as { responseBody?: string }).responseBody =
+            'Please retry in 17.32s.';
+        expect(providerRetryDelayMs(err)).toBe(17_320);
+    });
+});
+
+describe('providerRetryDelayMs (#2130 QA)', () => {
+    const google429 = (message: string, retryDelay?: string) =>
+        new APICallError({
+            message: 'You exceeded your current quota',
+            url: 'https://generativelanguage.googleapis.com/v1beta/x',
+            requestBodyValues: {},
+            statusCode: 429,
+            responseBody: JSON.stringify({
+                error: {
+                    message,
+                    ...(retryDelay
+                        ? {
+                              details: [
+                                  {
+                                      '@type':
+                                          'type.googleapis.com/google.rpc.RetryInfo',
+                                      retryDelay,
+                                  },
+                              ],
+                          }
+                        : {}),
+                },
+            }),
+        });
+
+    it.each([
+        [
+            'RetryInfo',
+            google429('Quota exceeded per minute.', '17.320s'),
+            17_320,
+        ],
+        ['the body text', google429('Please retry in 4.86s.'), 4_860],
+        ['minutes and seconds', google429('Please retry in 0m30s.'), 30_000],
+        ['a whole minute', google429('Please retry in 1m.'), 60_000],
+        [
+            'the text when RetryInfo says zero',
+            google429('Please retry in 0.3s.', '0s'),
+            300,
+        ],
+        // #2803 review: Google rounds RetryInfo down to whole seconds, so a
+        // wait on "17s" landed before a "17.32s" window opened.
+        [
+            'the longer of RetryInfo and the text',
+            google429('Please retry in 17.32s.', '17s'),
+            17_320,
+        ],
+        [
+            'RetryInfo when it is the longer one',
+            google429('Please retry in 4s.', '17s'),
+            17_000,
+        ],
+        // A slot freeing within milliseconds: the window is open now, not
+        // unnamed (an unnamed one sent the call to the fallback).
+        ['a zero named alone', google429('Please retry in 0.00s.'), 0],
+        [
+            'a zero RetryInfo alone',
+            google429('Quota exceeded per minute.', '0s'),
+            0,
+        ],
+        ['the sub-second form', google429('Please retry in 594.65ms.'), 595],
+        [
+            'the message when only it reached us',
+            Object.assign(
+                new Error(
+                    'Failed after 4 attempts. Last error: You exceeded your current quota, per minute. Please retry in 20s.',
+                ),
+                { statusCode: 429 },
+            ),
+            20_000,
+        ],
+    ])("reads the provider's window from %s", (_label, err, ms) => {
+        expect(providerRetryDelayMs(err)).toBe(ms);
+    });
+
+    it.each([
+        [
+            'a delay past a minute (a daily cap)',
+            google429('Please retry in 1m30s.'),
+        ],
+        ['a 429 that names no delay', google429('Too many requests')],
+        [
+            'an error that is not a rate limit',
+            Object.assign(new Error('Please retry in 5s'), { statusCode: 500 }),
+        ],
+    ])('names no window for %s', (_label, err) => {
+        expect(providerRetryDelayMs(err)).toBeUndefined();
+    });
+
+    // A plain 429, no quota wording: a rate limit by status alone, so only
+    // the delay decides.
+    const plain429 = (message: string) =>
+        Object.assign(new Error(message), { statusCode: 429 });
+
+    it.each([
+        ['retry in 1 minute', 60_000],
+        ['retry in 30 seconds', 30_000],
+        ['retry in 45 secs', 45_000],
+    ])('reads "%s" on a plain 429', (text, ms) => {
+        expect(providerRetryDelayMs(plain429(`Slow down, ${text}.`))).toBe(ms);
+    });
+
+    it.each([
+        ['names no delay', 'Too many requests'],
+        ['asks for more than a minute', 'Too many requests, retry in 120s'],
+    ])('a plain 429 that %s gets no window', (_label, message) => {
+        expect(providerRetryDelayMs(plain429(message))).toBeUndefined();
+    });
+
+    it('reads a per-minute 429 written with minutes as a rate limit', () => {
+        expect(
+            classifyLLMError(
+                google429(
+                    'You exceeded your current quota, please check your plan and billing details. Please retry in 0m30s.',
+                ),
+            ).category,
+        ).toBe(LlmErrorCategory.RATE_LIMIT);
     });
 });

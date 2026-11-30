@@ -25,7 +25,6 @@ import { SandboxLeaseManager } from './sandbox-lease-manager.service';
 import { SandboxLeaseReaperService } from './sandbox-lease-reaper.service';
 import { SandboxLeaseRepository } from '../repositories/sandbox-lease.repository';
 import {
-    assertValidPrKey,
     SandboxCircuitOpenError,
     SandboxWaitAbortedError,
 } from '@libs/sandbox/domain/contracts/sandbox-lease-manager.contract';
@@ -285,6 +284,20 @@ describe('SandboxLeaseManager', () => {
 
     // ─── Test 3: invalidate via PR-close (soft-drain + delete) ───────────
 
+    it('protects shared leases from immediate graph checkout retirement', async () => {
+        await expect(
+            manager.retireSingleUseCheckout(
+                '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:77',
+                'shared',
+            ),
+        ).rejects.toEqual(
+            new Error(
+                'Only a single-use graph checkout can be retired immediately',
+            ),
+        );
+        expect(leaseRepo.retire).not.toHaveBeenCalled();
+    });
+
     it('invalidate: soft-drains 60s and retires the lease so the idle-kill cron kills the sandbox', async () => {
         const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:77';
 
@@ -347,6 +360,7 @@ describe('SandboxLeaseManager', () => {
         await expect(
             manager.acquire(prKey, 'review', undefined, {
                 cloneUrl: 'https://github.com/org/repo.git',
+                authToken: '',
                 branch: 'feature',
                 prNumber: 78,
                 platform: 'GITHUB' as any,
@@ -1574,16 +1588,21 @@ describe('SandboxLeaseManager', () => {
         expect(result.wasCreated).toBe(false);
         // The sync ran BEFORE the sandbox was handed back — exact command
         // built by syncE2BSandboxRepo for a PR-mode, authenticated GitHub sync.
-        expect(run).toHaveBeenCalledWith(
-            expect.stringContaining(
-                "git -c http.extraHeader=\"$GIT_AUTH_HEADER\" fetch --depth=1 'https://github.com/org/repo.git' 'refs/pull/301/head' && git checkout -f FETCH_HEAD",
-            ),
-            expect.objectContaining({
-                envs: expect.objectContaining({
-                    GIT_AUTH_HEADER: expect.any(String),
-                }),
-            }),
-        );
+        expect(run.mock.calls[0]).toEqual([
+            "cd /home/user/repo && git fetch --depth=1 'https://github.com/org/repo.git' 'refs/pull/301/head' && git checkout -f FETCH_HEAD && git clean -fd",
+            {
+                timeoutMs: 300000,
+                envs: {
+                    GIT_CONFIG_COUNT: '2',
+                    GIT_CONFIG_KEY_0: 'http.https://github.com/.extraHeader',
+                    GIT_CONFIG_VALUE_0:
+                        'Authorization: Basic ' +
+                        Buffer.from('x-access-token:token').toString('base64'),
+                    GIT_CONFIG_KEY_1: 'core.hooksPath',
+                    GIT_CONFIG_VALUE_1: '/dev/null',
+                },
+            },
+        ]);
     });
 
     it('joiner WITH cloneParams skips the destructive sync when another consumer is still active', async () => {
@@ -2090,6 +2109,122 @@ describe('SandboxLeaseManager', () => {
 
             await jest.advanceTimersByTimeAsync(1);
             expect(leaseRepo.decrementLease).toHaveBeenCalledTimes(1);
+        });
+
+        // astGrep writes its config, reads its rule file from the target
+        // branch (not a sandbox command), then writes it and scans: the
+        // release lands in the read and must not give the checkout back
+        // before the scan (#2628)
+        it('keeps the sandbox through a held call that waits on something else between its commands', async () => {
+            const { sandbox, leaseId } = await acquireCreated();
+            const provided = await (sandboxProvider.createSandboxWithRepo.mock
+                .results[0].value as Promise<SandboxInstance>);
+            let finishScan!: () => void;
+            (provided.run as jest.Mock)
+                .mockResolvedValueOnce({ stdout: '', exitCode: 0 })
+                .mockReturnValueOnce(
+                    new Promise<any>(
+                        (resolve) =>
+                            (finishScan = () =>
+                                resolve({ stdout: 'match', exitCode: 0 })),
+                    ),
+                );
+            let finishRead!: (rules: string) => void;
+            const readRules = new Promise<string>(
+                (resolve) => (finishRead = resolve),
+            );
+
+            const call = sandbox.remoteCommands.hold!(async () => {
+                await sandbox.run('write sgconfig.yml');
+                const rules = await readRules;
+                return sandbox.run(`scan ${rules}`);
+            });
+            await settle();
+            releasedWith(0);
+
+            // The read takes 6s: well past the config write's quiet window
+            await jest.advanceTimersByTimeAsync(1_000);
+            await manager.release(leaseId, { idleMs: 30_000 });
+            await jest.advanceTimersByTimeAsync(5_000);
+            expect(leaseRepo.decrementLease).not.toHaveBeenCalled();
+
+            finishRead('rules.yml');
+            await settle();
+            expect(provided.run).toHaveBeenLastCalledWith('scan rules.yml');
+            await jest.advanceTimersByTimeAsync(2_000);
+            expect(leaseRepo.decrementLease).not.toHaveBeenCalled();
+
+            finishScan();
+            await expect(call).resolves.toEqual({
+                stdout: 'match',
+                exitCode: 0,
+            });
+            await jest.advanceTimersByTimeAsync(999);
+            expect(leaseRepo.decrementLease).not.toHaveBeenCalled();
+
+            await jest.advanceTimersByTimeAsync(1);
+            expect(leaseRepo.decrementLease).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not stamp a held call as a use of the sandbox', async () => {
+            const { sandbox, leaseId } = await acquireCreated();
+
+            await expect(
+                sandbox.remoteCommands.hold!(async () => 'read elsewhere'),
+            ).resolves.toBe('read elsewhere');
+            await goQuiet();
+            releasedWith(0);
+            await manager.release(leaseId, { idleMs: 30_000 });
+
+            expect(sandbox.usage?.().firstUsedAt).toBeUndefined();
+            expect(sandbox.usage?.().lastUsedAt).toBeUndefined();
+            expect(leaseRepo.decrementLease).toHaveBeenCalledTimes(1);
+        });
+
+        const usesAfterRelease = () =>
+            ((manager as any).logger.warn as jest.Mock).mock.calls.filter(
+                ([entry]) =>
+                    String(entry.message).includes(
+                        'sandbox used after release',
+                    ),
+            );
+
+        it('does not log a use after release for the commands of a call held since before it', async () => {
+            const { sandbox, leaseId } = await acquireCreated();
+            let finishRead!: () => void;
+            const readRules = new Promise<void>(
+                (resolve) => (finishRead = resolve),
+            );
+            const call = sandbox.remoteCommands.hold!(async () => {
+                await sandbox.run('write sgconfig.yml');
+                await readRules;
+                await sandbox.run('write rules.yml');
+                return sandbox.run('scan');
+            });
+            await settle();
+            const lastUsedAt = sandbox.usage?.().lastUsedAt;
+
+            await jest.advanceTimersByTimeAsync(1_000);
+            releasedWith(0);
+            await manager.release(leaseId, { idleMs: 30_000 });
+            finishRead();
+            await call;
+
+            expect(usesAfterRelease()).toHaveLength(0);
+            expect(sandbox.usage?.().lastUsedAt).toBe(lastUsedAt);
+
+            await sandbox.run('git log');
+            expect(usesAfterRelease()).toHaveLength(1);
+        });
+
+        it('logs a use after release for a call held only after it', async () => {
+            const { sandbox, leaseId } = await acquireCreated();
+            releasedWith(0);
+            await manager.release(leaseId, { idleMs: 30_000 });
+
+            await sandbox.remoteCommands.hold!(() => sandbox.run('git log'));
+
+            expect(usesAfterRelease()).toHaveLength(1);
         });
 
         // A process that exits right after a release (a security-scan slice

@@ -1,3 +1,4 @@
+import githubRenameAndModeOnly from './__fixtures__/pr-files-rename-and-mode-only.json';
 import { GithubService } from './github.service';
 
 function setup() {
@@ -106,4 +107,37 @@ it('keeps the link GitHub gives for each changed file', async () => {
     expect(file.blob_url).toBe(
         'https://github.com/acme/api/blob/head/docs/guide.md',
     );
+});
+
+// #2671 QA round 3: GitHub sends a mode-only change as `modified` with no
+// patch and 0 changes (the files response of the QA PR, verbatim). It and the
+// pure rename beside it have no hunk; only a diff withheld for size, which
+// still counts its lines, keeps an absent patch.
+it('sends an empty patch for a file GitHub lists with no changed line', async () => {
+    const { service, octokit, input } = setup();
+    octokit.paginate.mockResolvedValue([
+        ...githubRenameAndModeOnly,
+        {
+            filename: 'src/big.ts',
+            status: 'modified',
+            additions: 4000,
+            deletions: 10,
+            changes: 4010,
+        },
+        {
+            filename: 'src/user.ts',
+            status: 'modified',
+            changes: 1,
+            patch: '@@ -1 +1 @@\n-a\n+b',
+        },
+    ]);
+
+    const files = await service.getFilesByPullRequestId(input);
+
+    expect(files.map((f) => [f.filename, f.status, f.patch])).toEqual([
+        ['qa2671/Telemetry/SessionTelemetryClient.cs', 'renamed', ''],
+        ['qa2671/deploy-kiosk.sh', 'modified', ''],
+        ['src/big.ts', 'modified', undefined],
+        ['src/user.ts', 'modified', '@@ -1 +1 @@\n-a\n+b'],
+    ]);
 });

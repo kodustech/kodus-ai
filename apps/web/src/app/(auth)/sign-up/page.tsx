@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Heading } from "@components/ui/heading";
 import { SvgKodus } from "@components/ui/icons/SvgKodus";
 import { Link } from "@components/ui/link";
@@ -10,6 +10,13 @@ import { RegisterPageContent } from "../components/register-page-content";
 
 export const metadata: Metadata = {
     title: "Sign Up",
+};
+
+// Chrome for Android otherwise lets the keyboard cover the page without
+// resizing it, so the form column gains no scroll range to bring a focused
+// field above the keyboard. iOS Safari ignores this hint.
+export const viewport: Viewport = {
+    interactiveWidget: "resizes-content",
 };
 
 export default function RegisterPage() {
@@ -50,7 +57,10 @@ export default function RegisterPage() {
 
             <div className="flex flex-14 flex-col justify-center overflow-auto">
                 <ScrollArea type="auto">
-                    <div className="flex flex-col items-center gap-10 py-10">
+                    {/* px-3 keeps full-width controls clear of the 10px overlay
+                        scrollbar on phones; symmetric, so the centred form
+                        does not move on desktop. */}
+                    <div className="flex flex-col items-center gap-10 px-3 py-10">
                         <SvgKodus className="h-8 min-h-8 md:hidden" />
 
                         <Suspense>

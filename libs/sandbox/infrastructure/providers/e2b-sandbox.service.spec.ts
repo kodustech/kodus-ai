@@ -1,3 +1,15 @@
+import { execFileSync } from 'node:child_process';
+import * as sandboxContract from '@libs/sandbox/domain/contracts/sandbox.provider';
+jest.mock('@libs/sandbox/domain/contracts/sandbox.provider', () => {
+    const actual = jest.requireActual(
+        '@libs/sandbox/domain/contracts/sandbox.provider',
+    );
+    return {
+        ...actual,
+        sandboxSetupDetails: jest.fn(actual.sandboxSetupDetails),
+    };
+});
+
 import { PlatformType } from '@libs/core/domain/enums';
 
 // The real `e2b` SDK does not resolve to a usable class under jest (its ESM
@@ -8,7 +20,10 @@ jest.mock('e2b', () => {
     class CommandExitError extends Error {
         stdout: string;
         stderr: string;
-        exitCode: number;
+        private readonly code: number;
+        get exitCode() {
+            return this.code;
+        }
         constructor(o: {
             stdout: string;
             stderr: string;
@@ -18,13 +33,15 @@ jest.mock('e2b', () => {
             super(o.error ?? 'command exited non-zero');
             this.stdout = o.stdout;
             this.stderr = o.stderr;
-            this.exitCode = o.exitCode;
+            this.code = o.exitCode;
         }
     }
     return { CommandExitError, Sandbox: class {} };
 });
 
 import { CommandExitError, Sandbox } from 'e2b';
+import { classifyGraphJobError } from '@libs/code-review/workflow/graph-job-failure';
+import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
 
 import {
     E2BSandboxService,
@@ -166,9 +183,7 @@ describe('buildE2BRemoteCommands', () => {
      * `run` resolves; `outcome` is what `wait()` settles with.
      */
     const backgroundRun = (
-        outcome:
-            | { stdout: string; stderr?: string; exitCode: number }
-            | Error,
+        outcome: { stdout: string; stderr?: string; exitCode: number } | Error,
         chunks: Array<string | { stderr: string }> = [],
         // E2B streams output while the command runs, after `run` returned the
         // handle; `late` delivers the chunks then instead of before.
@@ -618,7 +633,10 @@ describe('buildE2BRemoteCommands', () => {
             expect(res).toEqual({ stdout: 'ok', stderr: 'warn', exitCode: 0 });
             expect(run).toHaveBeenCalledWith(
                 `cd ${REPO_DIR} && git status`,
-                expect.objectContaining({ background: true, timeoutMs: 30_000 }),
+                expect.objectContaining({
+                    background: true,
+                    timeoutMs: 30_000,
+                }),
             );
             expect(kill).not.toHaveBeenCalled();
         });
@@ -665,7 +683,9 @@ describe('buildE2BRemoteCommands', () => {
                 program: 'git',
                 maxChars: 2_000_000,
             });
-            expect(JSON.stringify(warn.mock.calls)).not.toContain('SECRET_CANARY');
+            expect(JSON.stringify(warn.mock.calls)).not.toContain(
+                'SECRET_CANARY',
+            );
         });
 
         it('stops a command whose output arrives after run returned', async () => {
@@ -714,7 +734,11 @@ describe('buildE2BRemoteCommands', () => {
                                 opts.onStdout?.(chunk);
                                 if (received === 400) {
                                     clearInterval(timer);
-                                    resolve({ stdout: handle.stdout, stderr: '', exitCode: 0 });
+                                    resolve({
+                                        stdout: handle.stdout,
+                                        stderr: '',
+                                        exitCode: 0,
+                                    });
                                 }
                             }, 0);
                             dropped = (err) => {
@@ -786,6 +810,17 @@ describe('buildE2BRemoteCommands', () => {
                 ['cat;rm -rf / --token=SECRET', 'cat'],
                 [`${'p'.repeat(60)} arg`, 'p'.repeat(40)],
                 ['  grep|head', 'grep'],
+                // An inline assignment carries its value: the program is
+                // what runs after it (#2744 QA).
+                ['API_TOKEN=abc123 seq 1 3000000', 'seq'],
+                ['A=1 B="two words" git log -p', 'git'],
+                ['env -i TOKEN=s3cret PATH=/bin cat big.json', 'cat'],
+                ['TOKEN=only', ''],
+                // A value with an escaped space, or a quote never closed:
+                // no part of it is the program.
+                ['TOKEN=abc\\ def seq', 'seq'],
+                ['TOKEN="abc seq', ''],
+                ["TOKEN='abc seq", ''],
             ];
             for (const [command, program] of cases) {
                 const { run } = backgroundRun(exitError(big, '', -1), [big]);
@@ -795,11 +830,77 @@ describe('buildE2BRemoteCommands', () => {
                 });
                 await rc.exec(command);
                 expect(warn).toHaveBeenCalledWith({
-                    message: '[SANDBOX-EXEC] command stopped after 2000000 output characters',
+                    message:
+                        '[SANDBOX-EXEC] command stopped after 2000000 output characters',
                     context: undefined,
                     metadata: { program, maxChars: 2_000_000 },
                 });
             }
+        });
+
+        // QA of #2787: its 24-form matrix, run through the real exec path. The
+        // value `abc123` must reach no log line, whatever form carries it;
+        // the program is logged where it can be read, nothing where not.
+        it.each<[string, string]>([
+            ['API_TOKEN=abc123 seq 1 3', 'seq'],
+            ['env -i TOKEN=abc123 seq 1 3', 'seq'],
+            ['TOKEN="abc123 x" seq 1 3', 'seq'],
+            ["TOKEN='abc123 x' seq 1 3", 'seq'],
+            ['TOKEN=abc123\\ x seq 1 3', 'seq'],
+            ['A=1 B=abc123 seq 1 3', 'seq'],
+            ['API_TOKEN+=abc123 seq 1 3', 'seq'],
+            ['ARR[0]=abc123 seq 1 3', 'seq'],
+            ['TOKEN=$(echo abc123) seq 1 3', 'seq'],
+            ['TOKEN=$(echo $(cat k) abc123) seq 1 3', 'seq'],
+            ['TOKEN=`echo abc123` seq 1 3', 'seq'],
+            ['env -u FOO TOKEN=abc123 seq 1 3', 'seq'],
+            ['env -- TOKEN=abc123 seq 1 3', 'seq'],
+            ['env -S "TOKEN=abc123 seq 1 3"', ''],
+            ['env -C / TOKEN=abc123 seq 1 3', 'seq'],
+            ['TOKEN=abc123;seq 1 3', ''],
+            ['export API_TOKEN=abc123; seq 1 3', 'export'],
+            ['TOKEN=abc123\nseq 1 3', 'seq'],
+            ['(API_TOKEN=abc123 seq 1 3)', ''],
+            ['TOKEN="abc123 seq 1 3', ''],
+            ['time API_TOKEN=abc123 seq 1 3', 'time'],
+            ['API_TOKEN=abc123', ''],
+            ['declare API_TOKEN=abc123; seq 1 3', 'declare'],
+            ['TOKEN=abc123 command seq 1 3', 'command'],
+            ['sudo API_TOKEN=abc123 seq 1 3', 'sudo'],
+            // Forms this does not parse still log no piece of the value.
+            ['ARR[k]+=abc123 seq', 'seq'],
+            ['TOKEN=`echo abc123 seq', ''],
+            ['TOKEN=$(echo abc123 seq', ''],
+            ['TOKEN=${X:-abc123} seq', 'seq'],
+            // A space inside `${…}` or `$[…]` is part of the value: bash
+            // keeps `${X:-a abc123 }` as one word.
+            ['TOKEN=${X:-a abc123 } seq 1 3', 'seq'],
+            ['TOKEN=${X:-${Y:-a abc123 }} seq', 'seq'],
+            ['TOKEN=${X:-${Y:-${Z:-a abc123 }}} seq', ''],
+            ['TOKEN=${X:-a abc123 seq', ''],
+            ['TOKEN=$[a abc123 ] seq', ''],
+            // #2805 review: a quoted string inside `"$(…)"`, `` "`…`" `` or
+            // `${…}`, and a `$'…'` with an escaped quote, are one word too.
+            ['TOKEN="$(echo "a abc123 b")" seq', 'seq'],
+            ['TOKEN="`echo "a abc123 b"`" seq', 'seq'],
+            ['TOKEN=${X:-"a } abc123 b"} seq', 'seq'],
+            ["TOKEN=$'x\\' abc123 ' seq", 'seq'],
+            ['/usr/bin/git log', '/usr/bin/git'],
+            ['./scripts/run.sh --fast', './scripts/run.sh'],
+        ])('logs no value of %j (program %j)', async (command, program) => {
+            const big = 'w'.repeat(2_000_001);
+            const { run } = backgroundRun(exitError(big, '', -1), [big]);
+            const warn = jest.fn();
+            const rc = buildE2BRemoteCommands(makeSandbox(run), {
+                logger: { warn } as any,
+            });
+            await rc.exec(command);
+            expect(JSON.stringify(warn.mock.calls)).not.toContain('abc123');
+            expect(warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    metadata: { program, maxChars: 2_000_000 },
+                }),
+            );
         });
 
         it('keeps a head that starts with a newline and has no other', async () => {
@@ -835,7 +936,9 @@ describe('buildE2BRemoteCommands', () => {
         });
 
         it('keeps what a stopped command printed when its stream errors', async () => {
-            const chunks = Array.from({ length: 3 }, () => 'y\n'.repeat(600_000));
+            const chunks = Array.from({ length: 3 }, () =>
+                'y\n'.repeat(600_000),
+            );
             const { run } = backgroundRun(new Error('stream closed'), chunks);
             const rc = buildE2BRemoteCommands(makeSandbox(run));
 
@@ -971,6 +1074,77 @@ describe('E2BSandboxService.getPrRefspec', () => {
 // syncE2BSandboxRepo — the reconnect-path fix (#1313 e2e validation):
 // bring a REUSED sandbox's checkout up to date with the current commit.
 // ---------------------------------------------------------------------------
+describe('E2B repository provisioning', () => {
+    const service = new E2BSandboxService({ get: () => undefined } as never);
+    const params: CreateSandboxParams = {
+        cloneUrl: 'https://github.com/org/repo',
+        authToken: 'fixture-token',
+        branch: 'topic',
+        baseBranch: 'main',
+        platform: PlatformType.GITHUB,
+    };
+    it('passes the scoped Git header through the environment for initial and base fetches', async () => {
+        const run = jest
+            .fn()
+            .mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+        const sdk = { commands: { run } } as never;
+        await service['cloneRepository'](sdk, params);
+        await expect(service['fetchBaseBranch'](sdk, params)).resolves.toBe(
+            'main',
+        );
+        const fetches = run.mock.calls.filter(([cmd]) =>
+            cmd.includes('git fetch'),
+        );
+        expect(fetches).toHaveLength(2);
+        for (const [command, opts] of fetches) {
+            expect(command).not.toMatch(
+                /GIT_AUTH_HEADER|GIT_CONFIG_VALUE|extraHeader|fixture-token|Authorization:/i,
+            );
+            expect(opts.envs).toEqual({
+                GIT_CONFIG_COUNT: '2',
+                GIT_CONFIG_KEY_1: 'core.hooksPath',
+                GIT_CONFIG_VALUE_1: '/dev/null',
+                GIT_CONFIG_KEY_0: 'http.https://github.com/.extraHeader',
+                GIT_CONFIG_VALUE_0:
+                    'Authorization: Basic ' +
+                    Buffer.from('x-access-token:fixture-token').toString(
+                        'base64',
+                    ),
+            });
+        }
+    });
+    it.each(['returned', 'thrown'])(
+        'keeps %s clone exit status retryable for graph jobs',
+        async (mode) => {
+            const setup = jest
+                .mocked(sandboxContract.sandboxSetupDetails)
+                .mockClear();
+            const result = {
+                stdout: '',
+                stderr: 'fetch disconnected',
+                exitCode: 128,
+                error: '',
+            };
+            const run = jest.fn();
+            if (mode === 'returned') run.mockResolvedValue(result);
+            else run.mockRejectedValue(new CommandExitError(result));
+            const error = await service['cloneRepository'](
+                { commands: { run } } as never,
+                params,
+            ).catch((e) => e);
+            expect(setup.mock.calls).toEqual([['git-fetch', 128]]);
+
+            expect(error.sandboxSetup).toEqual({
+                operation: 'git-fetch',
+                exitCode: 128,
+            });
+            expect(classifyGraphJobError(error)).toBe(
+                ErrorClassification.RETRYABLE,
+            );
+        },
+    );
+});
+
 describe('syncE2BSandboxRepo', () => {
     const makeSandbox = (run: jest.Mock) => ({ commands: { run } }) as any;
     const baseParams: CreateSandboxParams = {
@@ -999,11 +1173,26 @@ describe('syncE2BSandboxRepo', () => {
         expect(run.mock.calls[0][0]).toContain('git checkout -f FETCH_HEAD');
         const [command, opts] = run.mock.calls[0];
         expect(command).toBe(
-            `cd ${REPO_DIR} && git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 'https://github.com/kodustech/kodus-ai' 'refs/pull/44/head' && git checkout -f FETCH_HEAD && git clean -fd`,
+            `cd ${REPO_DIR} && git fetch --depth=1 'https://github.com/kodustech/kodus-ai' 'refs/pull/44/head' && git checkout -f FETCH_HEAD && git clean -fd`,
         );
-        expect(opts.envs.GIT_AUTH_HEADER).toBe(
-            `Authorization: Basic ${Buffer.from('x-access-token:tok123').toString('base64')}`,
-        );
+        expect(
+            execFileSync('git', ['config', '--get', 'core.hooksPath'], {
+                encoding: 'utf8',
+                env: {
+                    PATH: process.env.PATH,
+                    GIT_CONFIG_NOSYSTEM: '1',
+                    GIT_CONFIG_GLOBAL: '/dev/null',
+                    ...opts.envs,
+                },
+            }).trim(),
+        ).toBe('/dev/null');
+        expect(opts.envs).toEqual({
+            GIT_CONFIG_COUNT: '2',
+            GIT_CONFIG_KEY_0: 'http.https://github.com/.extraHeader',
+            GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from('x-access-token:tok123').toString('base64')}`,
+            GIT_CONFIG_KEY_1: 'core.hooksPath',
+            GIT_CONFIG_VALUE_1: '/dev/null',
+        });
     });
 
     it('gives the reuse sync 5 min, not the 2-min create fetch budget', async () => {
@@ -1363,7 +1552,10 @@ describe('E2B review user lockdown', () => {
         };
     };
 
-    const createWith = async (sbx: ReturnType<typeof fakeSandbox>) => {
+    const createWith = async (
+        sbx: ReturnType<typeof fakeSandbox>,
+        includeParentCommit = false,
+    ) => {
         (Sandbox as any).create = jest.fn().mockResolvedValue(sbx);
         const config = {
             get: (key: string) =>
@@ -1379,9 +1571,23 @@ describe('E2B review user lockdown', () => {
             authToken: 'tok',
             branch: 'feature',
             prNumber: 1,
+            includeParentCommit,
             platform: PlatformType.GITHUB,
         });
     };
+
+    it('fetches the parent only when the graph checkout requests it', async () => {
+        for (const includeParent of [false, true]) {
+            const sbx = fakeSandbox(`${PRIVILEGES_DROPPED_MARKER}\n`);
+            await createWith(sbx, includeParent);
+            const clone = sbx.commands.run.mock.calls.find(([cmd]) =>
+                cmd.includes('git init'),
+            )[0];
+            expect(clone.match(/fetch --depth=(\d+)/)?.[1]).toBe(
+                includeParent ? '2' : '1',
+            );
+        }
+    });
 
     it('locks the review user down as root before the repository arrives', async () => {
         const sbx = fakeSandbox(`${PRIVILEGES_DROPPED_MARKER}\n`);
@@ -1456,6 +1662,20 @@ describe('E2B review user lockdown', () => {
     it('does not trust a lockdown run that exits 0 without the marker', async () => {
         const instance = await createWith(fakeSandbox('done\n'));
         expect(instance.privilegesDropped).toBe(false);
+    });
+
+    it('passes cancellation to the E2B SDK for a running graph command', async () => {
+        const sbx = fakeSandbox(`${PRIVILEGES_DROPPED_MARKER}\n`);
+        const instance = await createWith(sbx);
+        const controller = new AbortController();
+        sbx.commands.run.mockClear();
+        await instance.run('kodus-graph --version', {
+            signal: controller.signal,
+        });
+        expect(sbx.commands.run).toHaveBeenCalledWith(
+            'kodus-graph --version',
+            expect.objectContaining({ signal: controller.signal }),
+        );
     });
 
     it('runs an asRoot command as root, and others as the review user', async () => {
