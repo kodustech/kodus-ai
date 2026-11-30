@@ -628,6 +628,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `REGISTRATION_ATTEMPTS_PER_WINDOW / REGISTRATION_WINDOW_MS` | `apps/runtime/src/hub/http/registration-rate-limit.ts:6` | 10 / 60 s | cell registration rate limit per address |
 | `MAX_STEP_WAIT_MS` | `apps/runtime/src/hub/claims/step-dispatcher.ts:31` | 6 h | longest a claim step waits |
 | `PR_IMAGE_MAX_ATTEMPTS_PER_DAY` | `apps/runtime/src/hub/claims/image-store.service.ts` | 3 | push grants per PR commit per day while a `failed` PR image row is restarted by a new builder |
+| `PR_IMAGE_MAX_ATTEMPTS_ABSOLUTE` | same | 8 | the same ceiling when the last builder ended without a result (`builder_ended`: the platform's failure, not the PR's) |
 | `keptWaitBound` | `apps/runtime-cell/internal/drivers/dockergvisor/bake_keep.go` | 20 min | a claim that pins a bake waits at most this long for that bake's kept images, which the cell loads in the background after it connects; past it the image is built instead (`ErrBakeDataUnavailable`) |
 | `adoptWait` | `apps/runtime-cell/internal/drivers/dockergvisor/generation.go:21` | 3 min | one shared wait for the kept images still missing after the tarballs load |
 | `prPushAttempts` | `apps/runtime-cell/internal/drivers/dockergvisor/prstore.go` | 3 | tries to push one PR image, each with a fresh registry grant |

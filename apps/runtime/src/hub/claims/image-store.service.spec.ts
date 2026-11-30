@@ -4,7 +4,7 @@ import { FakeImageStoreProvider } from '@libs/runtime/fleet/testing';
 
 import type { CellSession } from '../hub-store';
 import { InMemoryImageStoreBook } from '../testing';
-import { bootGrantTtlSeconds, ImageStoreService, MAX_BOOT_GRANT_TTL_SECONDS, type PreparedImageStore } from './image-store.service';
+import { bootGrantTtlSeconds, ImageStoreService, MAX_BOOT_GRANT_TTL_SECONDS, type PreparedImageStore, PR_IMAGE_MAX_ATTEMPTS_ABSOLUTE } from './image-store.service';
 
 // The shard's wait for the PR image its builder pushes (docs/runtime/shared-image-store.md sections 5 and 6).
 
@@ -240,6 +240,23 @@ describe('a PR side that asks to push a sha whose image failed', () => {
         }
         await ctx.service.prepare(bk, writer, { claimId: 'a4', cellId: 'cell-s' });
         expect(await ctx.book.prImage('org', 'env', SHA)).toMatchObject({ state: 'failed', builderClaim: 'a3' });
+        expect(ctx.logs.some((l) => l.msg === 'image_store.pr_image_retry_exhausted')).toBe(true);
+    });
+
+    // 2026-11-30: a sha whose earlier builders died with their Runs (builder_ended) had spent its 3 attempts, and the next
+    // Run's shards ran nothing. A builder that ended without a word is the platform's failure: it does not spend the
+    // PR's attempts, up to an absolute ceiling.
+    it("restarts a row whose builders ended without a word past 3 attempts, up to the absolute ceiling", async () => {
+        const ctx = setup({ start: FAR });
+        await failRow(ctx);
+        const ids = Array.from({ length: PR_IMAGE_MAX_ATTEMPTS_ABSOLUTE }, (_, i) => `b${i + 1}`);
+        for (const id of ids) {
+            await ctx.service.prepare(bk, writer, { claimId: id, cellId: 'cell-s' });
+            expect(await ctx.book.prImage('org', 'env', SHA)).toMatchObject({ state: 'pending', builderClaim: id });
+            await ctx.book.failPendingOf(id, 'builder_ended');
+        }
+        await ctx.service.prepare(bk, writer, { claimId: 'over', cellId: 'cell-s' });
+        expect(await ctx.book.prImage('org', 'env', SHA)).toMatchObject({ state: 'failed', builderClaim: ids.at(-1) });
         expect(ctx.logs.some((l) => l.msg === 'image_store.pr_image_retry_exhausted')).toBe(true);
     });
 });

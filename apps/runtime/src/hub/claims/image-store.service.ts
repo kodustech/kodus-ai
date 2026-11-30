@@ -110,6 +110,12 @@ export type StoreAsk = {
 export const PR_IMAGE_STALE_GRACE_MS = 90_000;
 /** How many builders may be granted a push for one sha in a day: a failed image is restarted by a new builder only this often. */
 export const PR_IMAGE_MAX_ATTEMPTS_PER_DAY = 3;
+/**
+ * The ceiling when the last builder ended without a result (`builder_ended`: its claim ended, a host lost, a Run timed
+ * out): the platform's failure, not the PR's, so it does not spend the PR's 3 attempts. Still bounded: a sha whose
+ * builders keep dying is not restarted forever.
+ */
+export const PR_IMAGE_MAX_ATTEMPTS_ABSOLUTE = 8;
 /** The longest a claim's first credential lives (bootGrantTtlSeconds). */
 export const MAX_BOOT_GRANT_TTL_SECONDS = 90 * 60;
 
@@ -189,8 +195,10 @@ export class ImageStoreService {
                 const row = await this.deps.book.prImage(req.organizationId, req.environmentId, req.ref.sha);
                 if (row?.state === 'failed') {
                     const attempts = await this.deps.book.prPushAttempts(req.organizationId, req.environmentId, req.ref.sha, new Date(now.getTime() - 24 * 3_600_000).toISOString());
-                    if (attempts > PR_IMAGE_MAX_ATTEMPTS_PER_DAY) {
-                        log('warn', 'image_store.pr_image_retry_exhausted', { attempts, lastReason: row.reason ?? null, lastBuilderClaim: row.builderClaim });
+                    // A builder that reported a failure spent one of the PR's attempts; one that ended without a word is ours.
+                    const ceiling = row.reason === 'builder_ended' ? PR_IMAGE_MAX_ATTEMPTS_ABSOLUTE : PR_IMAGE_MAX_ATTEMPTS_PER_DAY;
+                    if (attempts > ceiling) {
+                        log('warn', 'image_store.pr_image_retry_exhausted', { attempts, ceiling, lastReason: row.reason ?? null, lastBuilderClaim: row.builderClaim });
                         return { grant, ...(prImages?.length ? { prImages: prImages.map((i) => ({ fingerprint: i.fingerprint, digest: i.digest })) } : {}) };
                     }
                 }
