@@ -87,3 +87,49 @@ describe("the PR-side shards of a bot's pull request", () => {
         expect(person.cell.acquires.some((a) => a.forkPullRequest)).toBe(false);
     });
 });
+
+// Dev 2026-11-30: the hub held every PR-side shard's acquire in one call for 29 minutes while the PR side built. The engine asked
+// for its hosts again only while it waited for them, so their demand rows (120 s) lapsed two minutes after the hosts came, the
+// fleet ended the three hosts as served, and the acquires the hub answered at last went to cells that were gone.
+describe("the shards' hosts while the hub holds their acquires for the PR image", () => {
+    it('are asked for again at the refresh pace for as long as the acquires are held, and no longer once they are answered', async () => {
+        let ticks: Array<() => void> = [];
+        const ticker = (_ms: number, fn: () => void) => {
+            ticks.push(fn);
+            return () => {
+                ticks = ticks.filter((t) => t !== fn);
+            };
+        };
+        const clock = new SuiteClock();
+        const cell = new FakeSuiteCell(clock, ok);
+        const demand = new FakeSuiteDemand(clock);
+        let release!: () => void;
+        const held = new Promise<void>((r) => (release = r));
+        let holding = 0;
+        const acquire = cell.acquire.bind(cell);
+        cell.acquire = async (r) => {
+            holding++;
+            await held;
+            return acquire(r);
+        };
+        const engine = new SuiteEngine({ env: cell, runs: new InMemorySuiteRuns(clock), stats: new InMemorySuiteSpecStats(), demand, clock, maps: new InMemorySuiteCoverageMaps(), queue: new InMemorySuiteQueue(), ticker });
+        const done = engine.run(request(), { config, specs: files(...specs), deadlineAt: clock.now() + 45 * MIN });
+        while (holding === 0) await new Promise((r) => setImmediate(r));
+        expect(ticks.length).toBeGreaterThan(0);
+
+        const before = demand.requested.length;
+        for (let i = 0; i < 20; i++) {
+            clock.t += 50_000;
+            for (const t of [...ticks]) t();
+            await new Promise((r) => setImmediate(r));
+        }
+        // Twenty refresh periods (more than 16 minutes) held: the demand was asked again every time, so it never lapsed.
+        expect(demand.requested.length - before).toBe(20);
+        expect(demand.requested.at(-1)!.length).toBeGreaterThan(0);
+
+        release();
+        const out = await done;
+        expect(out.firstPass.map((s) => s.status)).toEqual(Array(4).fill('passed'));
+        expect(ticks).toEqual([]);
+    });
+});

@@ -156,6 +156,12 @@ export interface SuiteEngineDeps {
     stats: Pick<PgSuiteSpecStats, 'read' | 'record'>;
     demand: SuiteHostDemand;
     clock: { now(): number; sleep(ms: number): Promise<void> };
+    /**
+     * Calls `fn` every `ms` of real time until the returned stop is called. The pace of a wait that is one long call: the hub
+     * holds a Run's PR-side shard acquire while the PR image builds, and the shard's host demand is asked for again meanwhile.
+     * Absent: setInterval.
+     */
+    ticker?: SuiteTicker;
     /** How many hosts the pool can start now; absent: no limit but the suite's own ceiling. */
     headroom?(): Promise<number>;
     /** Absent: a template is taken to be ready. */
@@ -199,6 +205,12 @@ export async function acquireSuiteClaim(
         }
     }
 }
+export type SuiteTicker = (ms: number, fn: () => void) => () => void;
+const intervalTicker: SuiteTicker = (ms, fn) => {
+    const timer = setInterval(fn, ms);
+    timer.unref?.();
+    return () => clearInterval(timer);
+};
 /** The pause before a shard asks again for a cell the hub does not hold. */
 const SHARD_CELL_RETRY_MS = 10_000;
 const HOST_POLL_MS = 5_000;
@@ -576,7 +588,18 @@ export class SuiteEngine {
 
     private async keepDemand(ctx: RunCtx): Promise<void> {
         if (this.d.clock.now() - ctx.lastDemandAt < DEMAND_REFRESH_MS || ctx.demandShards.size === 0) return;
+        // Taken before the call: shards waiting side by side ask once per pace, not once each.
+        ctx.lastDemandAt = this.d.clock.now();
         await this.requestDemand(ctx, [...ctx.demandShards]);
+    }
+
+    /**
+     * Asks for the run's hosts again at the refresh pace until the returned stop is called: around a shard's acquire, which the
+     * hub may hold for the whole PR build (dev 2026-11-30: held 29 minutes, the demand lapsed after 2 and the fleet ended the
+     * hosts as served). keepDemand itself skips a call that comes before the pace.
+     */
+    private keepDemandWhileWaiting(ctx: RunCtx): () => void {
+        return (this.d.ticker ?? intervalTicker)(DEMAND_REFRESH_MS, () => void settled(this.keepDemand(ctx), 'suite_demand'));
     }
 
     /** The shards whose host is up; waits until each asked shard is up or failed, or the wait runs out. */
@@ -599,6 +622,7 @@ export class SuiteEngine {
         ctx.demandShards.add(shard);
         await this.requestDemand(ctx, [shard]);
         if (!(await this.waitForHosts(ctx, [shard])).includes(shard) || this.cancelled(ctx)) return undefined;
+        const stopKeeping = this.keepDemandWhileWaiting(ctx);
         const claim = await acquireSuiteClaim(this.d.env, {
             organizationId: req.organizationId,
             environmentId: req.environmentId,
@@ -609,7 +633,7 @@ export class SuiteEngine {
             suiteRunId: req.suiteRunId,
             shard,
             ...(this.awaitsPrImage(ctx, side) ? { awaitPrImage: true } : {}),
-        }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side)));
+        }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side))).finally(stopKeeping);
         if (isBlocked(claim)) return undefined;
         ctx.claims.push(claim.claimId);
         this.noteForwards(ctx, claim);
@@ -664,7 +688,8 @@ export class SuiteEngine {
         }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side)));
         // A claim that boots for long (the PR build on its host) is not waited for once siblings have taken all of its specs.
         const drained = new Promise<'drained'>((resolve) => ctx.drained.set(shard.shard, () => resolve('drained')));
-        const claim = await Promise.race([acquiring, drained]);
+        const stopKeeping = this.keepDemandWhileWaiting(ctx);
+        const claim = await Promise.race([acquiring, drained]).finally(stopKeeping);
         if (claim === 'drained') {
             // It still comes up some day: released the moment it does.
             void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');

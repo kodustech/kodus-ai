@@ -304,6 +304,7 @@ export const DEGRADE_FEATURES = [
     'suite_queue',
     'suite_shard_mark',
     'suite_cleanup',
+    'suite_demand',
     'suite_run_finish',
     'suite_pr_image',
 ] as const;

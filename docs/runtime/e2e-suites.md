@@ -192,7 +192,10 @@ disk). A host boots in 10 to 20 s with main's build ready (`host-providers.md` 8
 - A perRun host serves one bound key (`run:<org>/<run>` or `template:<org>/<env>`, `candidate-pools.ts:43-46`). A suite
   shard gets `suite:<org>/<suiteRunId>/<shard>`, with the same one-to-one host lifecycle (`runPerRunHost`,
   `per-run-host.ts:105`). A demand row per shard (`runtime_pool_demand`), N rows per suite run, so N hosts start in
-  parallel. The shard host is kept for the re-run (step 6 of 2.2) and ends with the suite run.
+  parallel. The shard host is kept for the re-run (step 6 of 2.2) and ends with the suite run. A demand row lives 120 s:
+  the engine asks again every 45 s while it waits for the hosts and while a shard's acquire is out, which the hub holds
+  for the whole PR build when the shard waits for the PR image (`keepDemandWhileWaiting`). Without it the fleet ends the
+  hosts as served two minutes after they came (dev 2026-11-30: the acquires then went to cells that were gone).
 - **Extra hosts of a run (built).** Beside the plan's shards `0..N-1` a suite run has at most two more hosts, both demand rows of the same run so `PgSuiteDemand.status` and `end` cover them: shard index 62, the fresh host an infra or unrun spec is retried on (PR side), and shard index 63, the template host of the main re-run (`base` side at the template's sha). The main host's bound key is therefore `suite:<org>/<suiteRun>/63`, not `template:<org>/<env>` (that key serves only the template's own setup and takes nothing else); the fleet makes the host from the environment's template because it resolves a template by environment whatever the bound key.
 - **Template.** `TemplateResolver.resolve` returns the environment's ready template; without one the host boots from
   the cell base and the shard builds cold (section 12). The demand also triggers a template build
