@@ -4,7 +4,7 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 import type { DistributedLocks } from '../../shared/persistence/locks';
 import { bakeFingerprintOf } from './bake-probe';
 import type { SetupCandidatesReader } from './setup-candidates-store';
-import type { TemplateStore } from './template-store';
+import { TEMPLATE_FAILURE_BACKOFF_MS, type TemplateStore } from './template-store';
 import type { TemplateBuildTrigger } from './template-trigger';
 import { staleReason, type TemplateFreshnessPolicy } from './template-freshness';
 import { staleBuild } from './template-watchdog';
@@ -16,8 +16,8 @@ import { staleBuild } from './template-watchdog';
 export const TEMPLATE_REBUILD_LOCK = 'fleet.template_rebuild';
 /** How far back a finished setup is looked at. */
 export const REBUILD_WINDOW_MS = 24 * 3_600_000;
-/** A fingerprint whose build failed this recently is left alone, so a broken bake is not rebuilt on every pass. */
-export const REBUILD_FAILURE_BACKOFF_MS = 30 * 60_000;
+/** A fingerprint whose build failed this recently is left alone, so a broken bake is not rebuilt on every pass (the trigger uses the same bound). */
+export const REBUILD_FAILURE_BACKOFF_MS = TEMPLATE_FAILURE_BACKOFF_MS;
 const BATCH = 200;
 
 /** A template build's own setup (bound key `template:`) is never a reason to build again; nor is a setup that is not active on the default branch. */

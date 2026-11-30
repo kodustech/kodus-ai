@@ -269,6 +269,22 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect(await store.refreshInFlight(k, long)).toBe(false);
     });
 
+    it("backs a fingerprint the provider's account refused off for hours, an ordinary failure for the given bound only", async () => {
+        const store = new PgTemplateStore(pool);
+        const at = { organizationId: 'org-q', environmentId: 'env-q', poolId: 'p', fingerprint: 'c'.repeat(64) };
+        const other = { ...at, environmentId: 'env-q2' };
+        const since30m = () => new Date(Date.now() - 30 * 60_000);
+        await store.begin({ ...at, name: 'n', cellBase: 'v47' });
+        await store.fail(at, 'provider_blocked:credit_required');
+        await store.begin({ ...other, name: 'n2', cellBase: 'v47' });
+        await store.fail(other, 'build_error:no_ready_machine');
+        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '2 hours' WHERE org_id = 'org-q'`);
+        expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(true);
+        expect(await store.holds({ ...other, cellBase: 'v47' }, since30m())).toBe(false);
+        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '7 hours' WHERE org_id = 'org-q'`);
+        expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(false);
+    });
+
     it('a failed freshness rebuild backs off, a watchdog-ended one does not, and the ready template keeps serving', async () => {
         const store = new PgTemplateStore(pool);
         const inputKey = '5'.repeat(64);

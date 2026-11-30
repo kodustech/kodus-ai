@@ -9,7 +9,7 @@ import type { TemplateResolver } from '../per-run-host';
 import { bakeFingerprintOf, templateSetupCommandKey } from './bake-probe';
 import type { BuildTemplateRequest, BuildTemplateResult, SetupHostPort } from './build-template';
 import { refreshFingerprintOf } from './template-freshness';
-import type { TemplateStore } from './template-store';
+import { TEMPLATE_FAILURE_BACKOFF_MS, type TemplateStore } from './template-store';
 
 // When an environment's template gets built (docs/runtime/host-providers.md §8.2): (a) a perRun boat pool has
 // demand for a Run whose environment has no ready template, without blocking that Run (it boots from the cell
@@ -31,7 +31,7 @@ export interface SuiteBaselineRequester {
 }
 
 export interface TemplateTriggerDeps {
-    store: Pick<TemplateStore, 'find' | 'readyName'>;
+    store: Pick<TemplateStore, 'find' | 'readyName' | 'holds'>;
     /** The environment's own latest setup, by environment id (runtime_environment_setups); never a template build's setup record. */
     environmentSetups: { get(environmentId: string): Promise<EnvironmentSetupRecord | null> };
     /** The pool a Run's demand is on. */
@@ -42,6 +42,8 @@ export interface TemplateTriggerDeps {
     /** Absent: no baseline is asked for when a template turns ready. */
     baselines?: SuiteBaselineRequester;
     log?(msg: string, fields: Record<string, unknown>): void;
+    /** Absent: Date.now. */
+    now?(): number;
 }
 
 /** The environment's own recipe declares a suite whose baseline is not turned off (`suite.baseline: false`); a recipe that does not parse declares none. */
@@ -174,6 +176,16 @@ export class TemplateBuildTrigger {
             const found = await this.d.store.find(organizationId, environmentId, poolId, fingerprint);
             // Ready on the pool's base now: nothing to build. Ready on another base holds the old cell, and is built again.
             if (found?.state === 'ready' && found.cellBase === (cellBaseOf(pool.hostClass) ?? '')) return;
+            // A Run's demand backs off a key whose build failed lately as the rebuild pass does (TemplateStore.holds): without it
+            // every Run of an environment whose build keeps failing paid a setup host for the same failure. A refresh is the
+            // rebuild pass's own decision, already taken against the same bound.
+            if (!refresh) {
+                const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
+                if (await this.d.store.holds({ organizationId, environmentId, poolId, fingerprint: inputKey, cellBase: cellBaseOf(pool.hostClass) ?? '' }, failedAfter)) {
+                    this.d.log?.('template.held', { environmentId, poolId });
+                    return;
+                }
+            }
             building = true;
             // An async body: a build that throws synchronously is a rejection like any other. Every outcome ends in the finally.
             hold.state = (async () => {

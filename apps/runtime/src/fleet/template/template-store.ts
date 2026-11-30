@@ -3,6 +3,18 @@ import type { Pool } from 'pg';
 import type { TemplateResolver } from '../per-run-host';
 import { WATCHDOG_FAILURE_PREFIX } from './template-watchdog';
 
+/** How long a fingerprint whose build failed is left alone, by the rebuild pass and by a Run's demand alike: a broken bake is not rebuilt on every pass or every Run. */
+export const TEMPLATE_FAILURE_BACKOFF_MS = 30 * 60_000;
+/**
+ * The start of the failure of a build the provider's account refused (quota, credit, credentials: build-template.ts). Another
+ * try 30 minutes later pays a setup host for the same refusal, so such a fingerprint is left alone for
+ * PROVIDER_BLOCKED_BACKOFF_HOURS instead.
+ */
+export const PROVIDER_BLOCKED_FAILURE = 'provider_blocked' as const;
+export const PROVIDER_BLOCKED_BACKOFF_HOURS = 6;
+/** A failed row that still backs a fingerprint off: failed after `failedAt` ($5), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build. */
+const BACKS_OFF = `(state = 'failed' AND failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND (updated_at > $5 OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours')))`;
+
 // runtime_env_templates (docs/runtime/host-providers.md §8.2): which saved
 // snapshot each environment's Run hosts start from, per pool. runtime-fleet
 // is the only writer. One ready template per environment and pool; a newer
@@ -89,7 +101,10 @@ export interface TemplateStore {
      * (build-template.ts), so the next one can start from the cell base.
      */
     lastFailure(organizationId: string, environmentId: string, poolId: string, cellBase: string): Promise<string | null>;
-    /** Whether this fingerprint needs no build now: a template ready or building on `cellBase` holds it, or its build failed after `failedAfter` (a watchdog-ended build never backs off). */
+    /**
+     * Whether this fingerprint needs no build now: a template ready or building on `cellBase` holds it, or its build failed after
+     * `failedAfter`, or the provider's account refused it in the last PROVIDER_BLOCKED_BACKOFF_HOURS (a watchdog-ended build never backs off).
+     */
     holds(t: TemplateKey & { cellBase: string }, failedAfter: Date): Promise<boolean>;
 }
 
@@ -176,7 +191,7 @@ export class PgTemplateStore implements TemplateStore {
     async holds(t: TemplateKey & { cellBase: string }, failedAfter: Date) {
         const r = await this.db.query(
             `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND COALESCE(input_key, fingerprint) = $4
-               AND ((state = 'ready' AND cell_base = $6) OR (state = 'building' AND cell_base = $6 AND updated_at > now() - interval '3 hours') OR (state = 'failed' AND updated_at > $5 AND failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%')) LIMIT 1`,
+               AND ((state = 'ready' AND cell_base = $6) OR (state = 'building' AND cell_base = $6 AND updated_at > now() - interval '3 hours') OR ${BACKS_OFF}) LIMIT 1`,
             [t.organizationId, t.environmentId, t.poolId, t.fingerprint, failedAfter, t.cellBase],
         );
         return r.rows.length > 0;
@@ -205,7 +220,7 @@ export class PgTemplateStore implements TemplateStore {
     async refreshInFlight(t: KeyOf, failedAfter: Date) {
         const r = await this.db.query(
             `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND COALESCE(input_key, fingerprint) = $4
-               AND ((state = 'building' AND cell_base = $6 AND updated_at > now() - interval '3 hours') OR (state = 'failed' AND updated_at > $5 AND failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%')) LIMIT 1`,
+               AND ((state = 'building' AND cell_base = $6 AND updated_at > now() - interval '3 hours') OR ${BACKS_OFF}) LIMIT 1`,
             [t.organizationId, t.environmentId, t.poolId, t.inputKey, failedAfter, t.cellBase],
         );
         return r.rows.length > 0;

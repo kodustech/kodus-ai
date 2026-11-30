@@ -5,7 +5,7 @@ import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import type { HostPool } from '@libs/runtime/fleet/pool';
 
 import { templateNameOf } from './template-name';
-import type { TemplateStore } from './template-store';
+import { PROVIDER_BLOCKED_FAILURE, type TemplateStore } from './template-store';
 
 // The environment template on boat (docs/runtime/host-providers.md §8.2): a
 // setup host started from the cell base boots the environment on its default
@@ -58,7 +58,7 @@ export interface BuildTemplateRequest {
 /** `source`: what the setup host was created from; absent when no host was made (reused, refused, or the boot itself threw). */
 export type BuildTemplateResult =
     | { ok: true; name: string; reused: boolean; source?: TemplateSource }
-    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'superseded'; cause?: string; source?: TemplateSource };
+    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'provider_blocked' | 'superseded'; cause?: string; source?: TemplateSource };
 
 /** Why a step threw, safe to log and store: a provider's code, or one of this module's own error words; never a free message. */
 function causeOf(e: unknown): string {
@@ -66,6 +66,9 @@ function causeOf(e: unknown): string {
     const m = e instanceof Error ? e.message : '';
     return /^[a-z][a-z0-9_]{2,40}$/.test(m) ? m : 'unexpected';
 }
+
+/** The provider refused the account, not this build: its quota or credit ran out, or its credentials were refused. */
+const isAccountRefusal = (e: unknown): boolean => e instanceof ProviderError && (e.kind === 'quota_exceeded' || e.kind === 'unauthorized');
 
 /** Ends the stored failure of a build that started from the previous template: the next attempt starts from the cell base. */
 export const TEMPLATE_SOURCED_FAILURE = '@template';
@@ -123,8 +126,9 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         source = booted.source;
         result = await build(providerId);
     } catch (e) {
-        // A throw from any step (the seal, the save, the provider) records the row failed, never left building, with why.
-        result = await fail('build_error', causeOf(e));
+        // A throw from any step (the seal, the save, the provider) records the row failed, never left building, with why. The
+        // provider's account refusing (quota, credit, credentials) is its own reason: the store backs it off for hours, not minutes.
+        result = isAccountRefusal(e) ? await fail(PROVIDER_BLOCKED_FAILURE, (e as ProviderError).code) : await fail('build_error', causeOf(e));
     } finally {
         await d.setupHosts.destroy(hostId);
     }

@@ -2,7 +2,7 @@ import type { HostPool } from '@libs/runtime/fleet/pool';
 
 import type { Demand, FleetStore, HostFailure, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
-import type { TemplateRow, TemplateStore } from './template/template-store';
+import { PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, type TemplateRow, type TemplateStore } from './template/template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template/template-watchdog';
 
 // Test doubles of runtime-fleet: the store in memory, a hub that mints and
@@ -205,6 +205,12 @@ export class RecordingSteps {
 export type FleetDepsOverrides = Partial<Omit<PerRunHostDeps, 'step' | 'sleep' | 'now'>>;
 
 /** runtime_env_templates in memory, as PgTemplateStore. */
+/** The fake's PgTemplateStore BACKS_OFF: failed after `failedAfter`, or refused by the provider's account within PROVIDER_BLOCKED_BACKOFF_HOURS; never a watchdog-ended build. */
+const backsOff = (r: { state: string; failure?: string | null; failedAt?: number }, failedAfter: Date) =>
+    r.state === 'failed' &&
+    !r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) &&
+    ((r.failedAt ?? 0) > failedAfter.getTime() || (!!r.failure?.startsWith(PROVIDER_BLOCKED_FAILURE) && (r.failedAt ?? 0) > Date.now() - PROVIDER_BLOCKED_BACKOFF_HOURS * 3_600_000));
+
 export class InMemoryTemplateStore implements TemplateStore {
     readonly rows: Array<TemplateRow & { failure?: string; setupHostId?: string; failedAt?: number; retired?: string; seq?: number; touchedAt?: number; mainSha?: string; mainSeen?: string; behind?: number }> = [];
     /** Milliseconds added to every ready template's age (a test's clock). */
@@ -262,7 +268,7 @@ export class InMemoryTemplateStore implements TemplateStore {
     }
     async holds(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint' | 'cellBase'>, failedAfter: Date) {
         return this.ofKey(t.organizationId, t.environmentId, t.poolId, t.fingerprint).some(
-            (r) => (r.state === 'ready' && r.cellBase === t.cellBase) || (r.state === 'building' && r.cellBase === t.cellBase) || (r.state === 'failed' && !r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) && (r.failedAt ?? 0) > failedAfter.getTime()),
+            (r) => (r.state === 'ready' && r.cellBase === t.cellBase) || (r.state === 'building' && r.cellBase === t.cellBase) || backsOff(r, failedAfter),
         );
     }
     async readyOfKey(t: { organizationId: string; environmentId: string; poolId: string; cellBase: string; inputKey: string }) {
@@ -275,7 +281,7 @@ export class InMemoryTemplateStore implements TemplateStore {
     }
     async refreshInFlight(t: { organizationId: string; environmentId: string; poolId: string; cellBase: string; inputKey: string }, failedAfter: Date) {
         return this.ofKey(t.organizationId, t.environmentId, t.poolId, t.inputKey).some(
-            (r) => (r.state === 'building' && r.cellBase === t.cellBase) || (r.state === 'failed' && !r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) && (r.failedAt ?? 0) > failedAfter.getTime()),
+            (r) => (r.state === 'building' && r.cellBase === t.cellBase) || backsOff(r, failedAfter),
         );
     }
     async promote(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint'>, mainSha?: string) {

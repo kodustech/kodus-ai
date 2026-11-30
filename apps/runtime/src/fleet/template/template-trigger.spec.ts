@@ -7,6 +7,7 @@ import { join } from 'path';
 
 import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
 
+import { bakeFingerprintOf } from './bake-probe';
 import { ENVIRONMENT_KEY_MARGIN_MS, environmentKeyBoundMs, RequestingSetupHost, TemplateBuildTrigger, TriggeringTemplateResolver } from './template-trigger';
 
 const FP = 'c'.repeat(64);
@@ -402,7 +403,9 @@ describe('the environment key of a build', () => {
             expect(trigger.heldKeys()).toBe(0);
             await trigger.onDemand(demand);
             await flush();
-            expect(results).toEqual([{ ok: false, reason: 'already_building' }]);
+            // The building row stops the second demand before any build (TemplateStore.holds); `begin` still refuses a
+            // replica that read the row before the first build wrote it.
+            expect(results).toEqual([]);
             open();
             await flush();
             expect(wrote).toEqual(['h0']);
@@ -472,5 +475,64 @@ describe('the environment key of a build', () => {
         expect(src).toMatch(/HARD_EXPIRY_MINUTES\.setup/);
         expect(src).not.toMatch(/\b(75|45|60|105)\b/);
         expect(environmentKeyBoundMs()).toBe(HARD_EXPIRY_MINUTES.setup * 60_000 + ENVIRONMENT_KEY_MARGIN_MS);
+    });
+});
+
+// A Run on an environment with no ready template asks for its build. When that build keeps failing (a broken bake, or the
+// provider's account out of credit), every Run used to pay a new setup host for the same failure: the rebuild pass backed off,
+// the demand path did not.
+describe("a Run's demand for an environment whose template build failed lately", () => {
+    beforeEach(() => jest.useFakeTimers({ now: new Date('2026-11-30T12:00:00Z'), doNotFake: ['setImmediate', 'nextTick'] }));
+    afterEach(() => jest.useRealTimers());
+
+    async function failedWorld(failure: string) {
+        const store = new InMemoryTemplateStore();
+        const fingerprint = bakeFingerprintOf(record())!;
+        const key = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint };
+        await store.begin({ ...key, name: 'n', cellBase: '' });
+        await store.fail(key, failure);
+        const builds: unknown[] = [];
+        const logs: string[] = [];
+        const trigger = new TemplateBuildTrigger({
+            store,
+            environmentSetups: { get: async () => record() },
+            poolOf: async (poolId) => ({ poolId, pool }),
+            boatPoolsOf: async () => [{ poolId: 'p', pool }],
+            build: async (req) => (builds.push(req), { ok: false, reason: 'bake_failed' }),
+            log: (m) => void logs.push(m),
+        });
+        const demandNow = async () => {
+            await trigger.onDemand(demand);
+            await jest.advanceTimersByTimeAsync(0);
+        };
+        return { builds, logs, demandNow };
+    }
+
+    it('starts no build for 30 minutes after a failed one, says so, and builds again after that', async () => {
+        const w = await failedWorld('bake_failed');
+        await w.demandNow();
+        jest.setSystemTime(new Date('2026-11-30T12:29:00Z'));
+        await w.demandNow();
+        expect(w.builds).toHaveLength(0);
+        expect(w.logs).toContain('template.held');
+        jest.setSystemTime(new Date('2026-11-30T12:31:00Z'));
+        await w.demandNow();
+        expect(w.builds).toHaveLength(1);
+    });
+
+    it("waits 6 hours, not 30 minutes, after the provider's account refused the build", async () => {
+        const w = await failedWorld('provider_blocked:credit_required');
+        jest.setSystemTime(new Date('2026-11-30T17:59:00Z'));
+        await w.demandNow();
+        expect(w.builds).toHaveLength(0);
+        jest.setSystemTime(new Date('2026-11-30T18:01:00Z'));
+        await w.demandNow();
+        expect(w.builds).toHaveLength(1);
+    });
+
+    it('builds at once after a build the watchdog ended: that one never ran to a failure of its own', async () => {
+        const w = await failedWorld('watchdog:setup_host_gone');
+        await w.demandNow();
+        expect(w.builds).toHaveLength(1);
     });
 });

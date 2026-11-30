@@ -185,6 +185,20 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         expect(w.hosts.destroyed).toEqual(w.hosts.booted);
     });
 
+    it("records a refusal of the provider's account (credit, quota, credentials) as provider_blocked, which the store backs off for hours", async () => {
+        for (const [kind, code] of [['unauthorized', 'credit_required'], ['quota_exceeded', 'limit_reached']] as const) {
+            const w = world();
+            w.hosts.boot = async (req: { hostId: string; base: string; from?: string }) => {
+                w.hosts.booted.push(req.hostId);
+                throw new ProviderError(kind, code);
+            };
+            const r = await buildEnvironmentTemplate(w.req, w.deps);
+            expect(r).toEqual({ ok: false, reason: 'provider_blocked', cause: code });
+            expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', `provider_blocked:${code}`]]);
+            expect(w.hosts.destroyed).toEqual(w.hosts.booted);
+        }
+    });
+
     it('records the template failed, not building, when the seal throws, and still destroys the setup host', async () => {
         const w = world();
         w.hosts.seal = async () => {
