@@ -332,11 +332,9 @@ describe('SandboxLeaseManager', () => {
             apiKey: 'test-e2b-key',
         });
         expect(warn).toHaveBeenCalledTimes(1);
-        expect(warn.mock.calls[0][0]).toMatchObject({
-            message: expect.stringMatching(
-                /^SandboxLeaseManager: retired lease record of a killed sandbox was not deleted/,
-            ),
-        });
+        expect(warn.mock.calls[0][0].message).toBe(
+            'SandboxLeaseManager: retired lease record of a killed sandbox was not deleted, idle-kill cron removes it sandboxId="stale" prKey="org:repo:graph:job-1"',
+        );
     });
 
     it('leaves a retired graph checkout to the idle-kill cron when the kill fails', async () => {
