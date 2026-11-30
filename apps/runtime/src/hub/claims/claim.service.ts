@@ -444,6 +444,15 @@ export class ClaimService {
         if (prepared && isPrImageUnavailable(prepared)) return prImageUnavailable(prepared.unavailable);
         const store = prepared as PreparedImageStore | undefined;
         if (store) at = this.now().getTime();
+        // The wait above can last minutes: the cell may have gone meanwhile (a retired host). Nothing is reserved, admitted or
+        // recorded for a cell the hub no longer holds; the claim was never written, so the caller asks again with the same key.
+        if (this.opts.imageStore) {
+            const still = this.connections.get(cellId);
+            if (still !== conn || !(await this.store.session(cellId))) {
+                this.log('warn', 'claim.acquire.cell_gone_while_preparing', ids);
+                throw new CellUnavailableError(cellId);
+            }
+        }
         const overBudget = await this.reserveMachineMinutes(ids, req);
         if (overBudget) return overBudget;
         // Until the claim.acquire goes out, every way out gives the round's minutes back.

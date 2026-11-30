@@ -7,7 +7,8 @@ import { InMemoryRunStreamStore } from '@libs/runtime/run/testing';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import { createCa } from './ca/x509';
-import { CellCredential, CellHub } from './cell-hub';
+import { CellCredential, CellHub, CellUnavailableError } from './cell-hub';
+import { claimIdFor } from './claims/claim.service';
 import { InMemoryHubStore, InMemoryImageStoreBook } from './testing';
 
 // The shared image store at the hub (docs/runtime/shared-image-store.md sections 4 to 6): what a claim.acquire carries,
@@ -35,7 +36,7 @@ const CRED: CellCredential = { cellId: 'cell-a', owner: 'kodus' };
 const FEATURES = ['seedsCache', 'claimSize', 'egressAllow', 'poolMachineSize', 'authoredFiles'];
 const manifest = { services: [{ name: 'web', health: 'ok' }], expose: [{ service: 'web', port: 3000, kind: 'http' }], imageId: 'img-1', seedSha: 'seed-1' };
 
-function setup(opts: { provider?: FakeImageStoreProvider; poolHasStore?: boolean } = {}) {
+function setup(opts: { provider?: FakeImageStoreProvider; poolHasStore?: boolean; waitMs?: number; sleep?: (ms: number) => Promise<void>; reserve?: (r: unknown) => void } = {}) {
     const store = new InMemoryHubStore();
     // The book reads row expiry on the spec's fixed clock, as the service writes it: never the wall clock.
     const book = new InMemoryImageStoreBook(() => Date.parse('2026-11-27T12:00:00.000Z'));
@@ -47,7 +48,10 @@ function setup(opts: { provider?: FakeImageStoreProvider; poolHasStore?: boolean
         ca: createCa('spec CA'),
         log: () => undefined,
         now: () => new Date('2026-11-27T12:00:00.000Z'),
-        imageStore: { book, pools: { imageStoreOf: async () => (opts.poolHasStore === false ? null : config) }, providerFor: () => provider, waitMs: 0 },
+        imageStore: { book, pools: { imageStoreOf: async () => (opts.poolHasStore === false ? null : config) }, providerFor: () => provider, waitMs: opts.waitMs ?? 0, ...(opts.sleep ? { sleep: opts.sleep } : {}) },
+        ...(opts.reserve
+            ? { machineMinutes: { limitMinutes: 1_000, store: { reserve: async (r: unknown) => (opts.reserve!(r), { allowed: true }), cancel: async () => undefined } as any } }
+            : {}),
     });
     /** A cell bound to `boundKey` in pool `boat`, which names (or not) the imageStore feature. */
     const connect = async (features: string[], boundKey: string) => {
@@ -173,5 +177,50 @@ describe('the shared image store at the hub', () => {
         await tick();
         expect(await ctx.book.grantOf(builder.claimId)).toBeNull();
         expect(await ctx.book.prImage('org-a', 'shop', SHA)).toMatchObject({ state: 'failed', reason: 'builder_ended' });
+    });
+
+    it('ends a suite shard acquire as cell-unavailable, holding nothing, when its cell drops while it waits for the PR image', async () => {
+        const reserved: unknown[] = [];
+        let drop: () => Promise<void> = async () => undefined;
+        let ready: () => Promise<void> = async () => undefined;
+        let polls = 0;
+        const ctx = setup({
+            waitMs: 60_000,
+            reserve: (r) => reserved.push(r),
+            // The shard polls for the image: its cell's connection goes away during the first wait, and the image lands in the same wait.
+            sleep: async () => {
+                if (++polls === 1) {
+                    await drop();
+                    await ready();
+                }
+            },
+        });
+        const b = await ctx.connect(WITH_STORE, 'run:org-a/run-1');
+        const builder = await ctx.acquire(b, { side: 'pr', key: 'run-1:pr' });
+        const s = await ctx.connect([...WITH_STORE, 'suite'], 'suite:org-a/suite-1/0');
+        drop = () => s.onClose();
+        // Both fake cells are 'cell-a' (the shard's connection replaces the builder's), so the image lands through the book.
+        ready = () => ctx.book.finishPrImage({ orgId: 'org-a', environmentId: 'shop', prSha: SHA, builderClaim: builder.claimId, state: 'ready', images: [{ fingerprint: fp('1'), digest: dg('1'), bytes: 10, pushMs: 5 } as any] });
+        const admit = jest.spyOn(ctx.hub.claims.memory, 'admit');
+        const ask = () => ctx.hub.acquire('cell-a', {
+            organizationId: 'org-a',
+            environmentId: 'shop',
+            runId: 'run-1',
+            imageId: 'img-1',
+            ref: { side: 'pr', sha: SHA },
+            consumer: 'suite',
+            idempotencyKey: 'suite-1:0',
+            expose: [{ service: 'web', port: 3000, kind: 'http' }],
+            repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
+            repoToken: 'tok',
+            awaitPrImage: true,
+        } as any);
+        await expect(ask()).rejects.toThrow(CellUnavailableError);
+        const shardClaim = claimIdFor('org-a', 'suite-1:0');
+        expect(reserved.filter((r: any) => r.claimId === shardClaim)).toEqual([]);
+        expect(s.sock.last('claim.acquire')).toBeUndefined();
+        expect(admit.mock.calls.filter(([, c]) => (c as any).claimId === shardClaim)).toEqual([]);
+        // Retryable with the same key: the claim was never recorded, so it is not failed acquire_unanswered.
+        expect(await ctx.store.claim(claimIdFor('org-a', 'suite-1:0'))).toBeNull();
     });
 });
