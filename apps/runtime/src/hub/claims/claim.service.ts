@@ -604,7 +604,9 @@ export class ClaimService {
         const memoryClaim = { claimId, runId: req.runId, side: req.ref.side, consumer: req.consumer, sizeMb, ...(siblingKeys.length ? { siblingClaimIds: siblingKeys.map((k) => claimIdFor(req.organizationId, k)) } : {}) };
         // A host bound to this side alone (a pair split across hosts): the other side boots on its own host, so nothing is set aside for it here.
         const side = req.ref.side;
-        const alone = !!req.runId && (side === 'base' || side === 'pr') && !!session.boundKey && session.boundKey === boundKeyOfRunSide(req.organizationId, req.runId, side);
+        // A base built cold has its own key beside the sides' (placement side 'cold').
+        const placedAs = side === 'base' && req.skipBake ? 'cold' : side;
+        const alone = !!req.runId && (placedAs === 'base' || placedAs === 'pr' || placedAs === 'cold') && !!session.boundKey && session.boundKey === boundKeyOfRunSide(req.organizationId, req.runId, placedAs);
         let fit = this.memory.admit(cellId, memoryClaim, at, alone ? { pairFitsElsewhere: true } : {});
         if (fit.kind === 'pair_too_large') {
             // This cell cannot hold both sides together; refused only when no other cell that may serve the org can either.

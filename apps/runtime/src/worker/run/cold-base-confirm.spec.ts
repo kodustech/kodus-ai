@@ -94,6 +94,45 @@ describe('a PR boot failure confirmed against a base built cold', () => {
         expect((await h.projection.get(req.runId))!.findings ?? []).toEqual([]);
     });
 
+    // dev 2026-11-30: on a fleet of perRun hosts the cold base has no room at first (its host is on its way): that is a
+    // wait, not an answer. The PR's failure is confirmed or cleared only by a base that really tried.
+    describe('when the cold base has to wait for a host', () => {
+        const noRoom: Blocked = { status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity', message: 'the host is starting; the claim waits for room' }] };
+        const clock = (h: ReturnType<typeof fixture>) => {
+            let time = Date.now();
+            h.deps.now = () => new Date(time);
+            h.deps.sleep = async (ms) => {
+                time += ms;
+            };
+        };
+
+        it('stands as a regression when the cold base boots once a host has room, asked again with the same key', async () => {
+            let refusals = 2;
+            const h = fixture(() => (refusals-- > 0 ? noRoom : undefined));
+            clock(h);
+            const req = shopRunRequest();
+            await seed(h.projection, req);
+            const result = await runRuntimeRun(req, h.deps);
+            expect(result).toMatchObject({ state: 'regression', conclusion: 'failure' });
+            const cold = h.asked.filter((r) => r.skipBake);
+            expect(cold).toHaveLength(3);
+            expect(new Set(cold.map((r) => r.idempotencyKey))).toEqual(new Set([`${req.runId}:base:${req.attempt}:cold`]));
+            expect(h.released).toContain(h.coldClaims[0]);
+        });
+
+        it('is not attributed to the PR when no host has room before the wait ends', async () => {
+            const h = fixture(() => noRoom);
+            clock(h);
+            h.deps.capacityWaitMaxMs = 60_000;
+            const req = shopRunRequest();
+            await seed(h.projection, req);
+            const result = await runRuntimeRun(req, h.deps);
+            expect(result.state).toBe('partly_tested');
+            expect((await h.projection.get(req.runId))!.findings ?? []).toEqual([]);
+            expect(h.coldClaims).toHaveLength(0);
+        });
+    });
+
     it('asks nothing of a base that was already built cold: its boot is the fair comparison', async () => {
         const h = fixture(() => ({ status: 'blocked', blockers: [{ kind: 'toolchain', signature: 'compose_up', message: 'x' }] }), { baseImageId: 'latest' });
         const req = shopRunRequest();

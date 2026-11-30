@@ -170,6 +170,15 @@ describe('a Run whose two sides do not fit one host', () => {
         expect(base?.splitSides).toBe(true);
     });
 
+    // Behavior: the base built cold (the fair comparison for a PR's boot failure) gets a host of its own when sides are split:
+    // the base's host is full with the base claim and the PR's may already be retiring.
+    it('a base built cold gets its own key beside the sides when the pair does not fit one host, and the Run key when it does', () => {
+        const cold = candidatePools([sized(large)], ask('cold', 8192));
+        expect(cold?.boundKey).toBe(boundKeyOfRunSide('kodus', 'r-1', 'cold'));
+        expect(cold?.boundKey).toBe('run:kodus/r-1/cold');
+        expect(candidatePools([sized(large)], ask('cold', 4096, 2))?.boundKey).toBe('run:kodus/r-1');
+    });
+
     // Behavior: a pool with no recorded host class never splits, as before.
     it('a pool without a host class keeps the single key even for a large size', () => {
         expect(candidatePools([sized(undefined)], ask('pr', 8192))?.boundKey).toBe('run:kodus/r-1');

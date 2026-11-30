@@ -439,6 +439,29 @@ describe('a security violation the cell reports unsolicited', () => {
             expect(t.logs.find((l) => l.msg === 'claim.memory_admitted')).toMatchObject({ siblingMb: 0 });
         });
 
+        it("a base built cold on a host bound to it alone sets nothing aside for the PR, which never comes to this cell", async () => {
+            const t = await harness();
+            await t.h.onMessage(frame('cell-a', 'heartbeat', { claims: [], freeSlots: 4, memory: { allocatableMb: 13_000, committedMb: 0, bootMb: 12_288, readyMb: 2_048 } }));
+            t.store.sessions.set('cell-a', { ...t.store.sessions.get('cell-a')!, features: ['skipBake'], boundKey: 'run:org-a/run-split/cold' } as any);
+            const pending = t.hub.acquire('cell-a', {
+                organizationId: 'org-a',
+                environmentId: 'shop',
+                runId: 'run-split',
+                imageId: 'img-1',
+                ref: { side: 'base', sha: SHA },
+                consumer: 'runtime',
+                idempotencyKey: 'run-split:base:1:cold',
+                skipBake: true,
+                expose: [],
+                repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
+                repoToken: 'tok',
+            });
+            const req = await t.ackAcquire();
+            await t.ready(req.claimId);
+            expect(await pending).toMatchObject({ claimId: req.claimId, cellId: 'cell-a' });
+            expect(t.logs.find((l) => l.msg === 'claim.memory_admitted')).toMatchObject({ siblingMb: 0 });
+        });
+
         it('a Run that does not fit this cell goes on when another connected cell may hold both sides', async () => {
             const t = await harness();
             await t.h.onMessage(frame('cell-a', 'heartbeat', { claims: [], freeSlots: 4, memory: { allocatableMb: 13_000, committedMb: 0, bootMb: 12_288, readyMb: 2_048 } }));

@@ -189,6 +189,18 @@ describe('HubEnvironmentClient', () => {
         expect(calls[0].body).not.toHaveProperty('suiteRunId');
     });
 
+    it("a base built cold asks the placement for a host of its own (side 'cold'), and the PR and base sides keep theirs", async () => {
+        const calls: Call[] = [];
+        const asked: Array<CellWant | undefined> = [];
+        const hub = new HubClient({ cellDirectory: { reserveCell: async (_o: string, want?: CellWant) => (asked.push(want), { cellId: 'cell-a', replicaUrl: 'https://hub-1', owner: 'kodus' as const }), replicaForClaim: async () => 'https://hub-1' }, hubBaseUrl: 'https://hub', postImpl: recording(calls) });
+        const env = runtime(hub);
+        const ref = (side: 'base' | 'pr') => ({ side, sha: 'a'.repeat(40) });
+        await env.acquire({ organizationId: 'org-a', runId: 'run-1', consumer: 'runtime', idempotencyKey: 'run-1:base:1', ref: ref('base') } as any);
+        await env.acquire({ organizationId: 'org-a', runId: 'run-1', consumer: 'runtime', idempotencyKey: 'run-1:pr:1', ref: ref('pr') } as any);
+        await env.acquire({ organizationId: 'org-a', runId: 'run-1', consumer: 'runtime', idempotencyKey: 'run-1:base:1:cold', skipBake: true, ref: ref('base') } as any);
+        expect(asked.map((w) => w?.side)).toEqual(['base', 'pr', 'cold']);
+    });
+
     it('the production factory keeps the PR token too: it was dropped there, so the PR fetched with the base token', async () => {
         const calls: Call[] = [];
         const env = hubEnvironments(client(recording(calls)), secrets, { provider: 'github', apiBase: 'https://api.github.com' })({

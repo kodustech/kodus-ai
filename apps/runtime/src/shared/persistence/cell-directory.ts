@@ -96,7 +96,7 @@ export interface CellWant {
     consumer?: string;
     runId?: string;
     /** A Run's side (consumer 'runtime'): with `size`, lets placement give each side its own perRun host when the pair does not fit one. */
-    side?: 'base' | 'pr';
+    side?: 'base' | 'pr' | 'cold';
     /** A suite shard's claim (consumer 'suite'): the suite run and the shard, which name the host bound to it. */
     suiteRunId?: string;
     shard?: number;

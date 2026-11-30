@@ -1234,8 +1234,9 @@ const INCONCLUSIVE_COLD_SIGNATURES = new Set(['skip_bake_unsupported', 'cell_una
  * the build the PR failed. A second base claim on the environment builds from the recipe at the base commit (no bake, no
  * pool machine, no shared image) and is released as soon as it answers; it is never baked, never seeds a cache. In one
  * durable step, so a replay asks nothing again. `fails`: it did not boot either, so the PR's failure is not the PR's;
- * `boots`: the PR's failure stands; `unknown`: nothing was learned (a cell that cannot, no room, a lost cell), so the
- * verdict is the one it was.
+ * `boots`: the PR's failure stands; `unknown`: nothing was learned (a cell that cannot, no room before the Run's room ended,
+ * a lost cell), so the verdict is the one it was. A refusal for room is waited out first (dev 2026-11-30: it answered
+ * `unknown` at once, so no PR boot failure was ever attributed).
  */
 /** Every blocker of the side is the hub's boot timeout: a fact about time only (no exit, no error of the build). */
 const timedOutOnly = (side: Blocked): boolean => side.blockers.length > 0 && side.blockers.every((x) => x.signature === 'boot_timeout');
@@ -1245,7 +1246,18 @@ async function confirmedByColdBase(run: RunScope): Promise<'fails' | 'boots' | '
     return deps.step('confirm:base-cold', async () => {
         let claim: Claim | Blocked;
         try {
-            claim = await deps.env.acquire(acquireRequest(req, 'base', false, deps.canaries.forRun(req), true));
+            // On a fleet of perRun hosts the cold base has a host to wait for (its own key when the pair is split, runSideOf):
+            // a refusal for room is a wait, as for the sides, until the Run's room ends. Only a claim that never got room is `unknown`.
+            const until = Math.min(deps.now().getTime() + (deps.capacityWaitMaxMs ?? QUEUE_TIMEOUT_MS), Date.parse(run.roomAt ?? run.startedAt.at) + RUN_TIMEOUT_MS);
+            const waited = await acquireWaitingForRoom(deps.env, acquireRequest(req, 'base', false, deps.canaries.forRun(req), true), {
+                until,
+                // A cell lost while it built is an answer of its own (`unknown`), never a wait.
+                cellLostWaitMs: 0,
+                now: deps.now,
+                signal: deps.cancellationSignal?.(),
+                ...(deps.sleep ? { sleep: deps.sleep } : {}),
+            });
+            claim = waited.claim;
         } catch (e) {
             if (isCancellation(e)) throw e;
             deps.log?.warn({ msg: 'run.cold_base.unanswered', runId: req.runId, error: (e as Error)?.message });

@@ -15,7 +15,7 @@ import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs
 import { traceHeaders } from '@libs/runtime/telemetry';
 
 import { describeMachineSize, type MachineSize } from '@libs/runtime/contracts/machine-size';
-import { boundKeyOfRunSide, boundKeyOfSuite } from '@libs/runtime/placement/candidate-pools';
+import { boundKeyOfRunSide, boundKeyOfSuite, type RunSide } from '@libs/runtime/placement/candidate-pools';
 import { repositoryAliasOf } from '@libs/runtime/contracts/workspace';
 
 import { type CellDirectory, type CellLocation, type CellRefusal, type CellWant, isCellRefusal } from '../../shared/persistence/cell-directory';
@@ -363,11 +363,18 @@ export function sameBackendAs(req: Pick<AcquireRequest, 'organizationId' | 'runI
 }
 
 /** The key of the host that serves this claim alone: a suite shard's, or one side's of a Run split across hosts. */
-function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref'>): string | undefined {
+function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake'>): string | undefined {
     if (req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined) return boundKeyOfSuite(req.organizationId, req.suiteRunId, req.shard);
-    const side = req.ref?.side;
-    if (req.consumer === 'runtime' && req.runId && (side === 'base' || side === 'pr')) return boundKeyOfRunSide(req.organizationId, req.runId, side);
+    const side = runSideOf(req);
+    if (side && req.runId) return boundKeyOfRunSide(req.organizationId, req.runId, side);
     return undefined;
+}
+
+/** The side a Run's claim is placed as: a base built cold (skipBake) is its own, so it has a host when the sides' are taken. */
+export function runSideOf(req: Pick<AcquireRequest, 'consumer' | 'runId' | 'ref' | 'skipBake'>): RunSide | undefined {
+    const side = req.ref?.side;
+    if (req.consumer !== 'runtime' || !req.runId || (side !== 'base' && side !== 'pr')) return undefined;
+    return side === 'base' && req.skipBake ? 'cold' : side;
 }
 
 /**
@@ -508,7 +515,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             consumer: req.consumer,
             ...(req.runId ? { runId: req.runId } : {}),
             // A Run's side: a pair that does not fit one perRun host gets one host per side (candidatePools).
-            ...(req.consumer === 'runtime' && req.runId && (req.ref.side === 'base' || req.ref.side === 'pr') ? { side: req.ref.side } : {}),
+            ...(runSideOf(req) ? { side: runSideOf(req)! } : {}),
             ...(req.environmentId ? { environmentId: req.environmentId } : {}),
             // A template's setup: only the cell bound to its key (the directory checks it is this org's).
             ...(req.consumer === 'setup' && req.boundKey ? { boundKey: req.boundKey, ...(req.templateHostId ? { templateHostId: req.templateHostId } : {}) } : {}),

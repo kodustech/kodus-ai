@@ -68,7 +68,12 @@ export interface PlacementAsk {
     sideSize?: PairSize;
 }
 
-export type RunSide = 'base' | 'pr';
+/**
+ * 'cold': the base built cold from the recipe to confirm a PR's boot failure (run-orchestrator confirmedByColdBase). On a
+ * pair that does not fit one host it has a host of its own: the base's is full with the base claim, and the PR's is
+ * retiring once the PR's claim failed (a perRun host is made for a key once, never again).
+ */
+export type RunSide = 'base' | 'pr' | 'cold';
 
 export interface Placement {
     /** Pool ids, best first. */
