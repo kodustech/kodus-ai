@@ -1223,7 +1223,9 @@ describe('syncE2BSandboxRepo', () => {
                 includeParentCommit: true,
             });
 
-            expect(run.mock.calls[0][0]).toContain('git fetch --depth=2 ');
+            expect(run.mock.calls[0][0]).toBe(
+                `cd ${REPO_DIR} && git fetch --depth=2 'file://${git.remote}' 'refs/heads/main' && git checkout -f FETCH_HEAD && git clean -fd`,
+            );
             expect(() =>
                 git.git(repo, 'merge-base', '--is-ancestor', parent, 'HEAD'),
             ).not.toThrow();

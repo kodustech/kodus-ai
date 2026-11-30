@@ -319,6 +319,26 @@ describe('SandboxLeaseManager', () => {
         );
     });
 
+    it('reports a retired record left behind, not a failed kill, when only the delete fails', async () => {
+        const warn = jest.spyOn((manager as any).logger, 'warn');
+        leaseRepo.retire.mockResolvedValueOnce('org:retired:stale');
+        leaseRepo.delete.mockRejectedValueOnce(new Error('mongo down'));
+
+        await expect(
+            manager.retireSingleUseCheckout('org:repo:graph:job-1', 'stale'),
+        ).resolves.toBeUndefined();
+
+        expect(Sandbox.kill).toHaveBeenCalledWith('stale', {
+            apiKey: 'test-e2b-key',
+        });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0]).toMatchObject({
+            message: expect.stringMatching(
+                /^SandboxLeaseManager: retired lease record of a killed sandbox was not deleted/,
+            ),
+        });
+    });
+
     it('leaves a retired graph checkout to the idle-kill cron when the kill fails', async () => {
         leaseRepo.retire.mockResolvedValueOnce('org:retired:stale');
         (Sandbox.kill as jest.Mock).mockRejectedValueOnce(
