@@ -33,6 +33,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -102,7 +103,12 @@ type Registry struct {
 	http     *http.Client
 	maxBytes int64
 	chunk    int64
+	// conc is how many blobs move at once in a push or a pull.
+	conc int
 }
+
+// DefaultConcurrency is how many blobs a push or a pull moves at once when Config.Concurrency is 0.
+const DefaultConcurrency = 4
 
 // DefaultChunkBytes is the most one upload request carries. A proxy in front of a registry
 // refuses a body past its own limit with 413: a boat host's ingress did for a layer of a built
@@ -123,6 +129,9 @@ type Config struct {
 	HTTP     *http.Client
 	// ChunkBytes is the most one upload request carries; 0 is DefaultChunkBytes.
 	ChunkBytes int64
+	// Concurrency is how many blobs a push or a pull moves at once; 0 is DefaultConcurrency and 1 moves
+	// them one after the other.
+	Concurrency int
 }
 
 var repoSegment = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
@@ -168,6 +177,10 @@ func New(c Config) (*Registry, error) {
 	r.chunk = c.ChunkBytes
 	if r.chunk <= 0 {
 		r.chunk = DefaultChunkBytes
+	}
+	r.conc = c.Concurrency
+	if r.conc <= 0 {
+		r.conc = DefaultConcurrency
 	}
 	r.token = c.Token
 	if c.Auth != "" && c.Token == nil {
@@ -282,17 +295,11 @@ func (r *Registry) Push(ctx context.Context, k Key, dir string) (Stats, error) {
 	}
 	m := manifest{SchemaVersion: 2, MediaType: ManifestMediaType, ArtifactType: ArtifactType}
 	for _, b := range blobs {
-		st.Blobs++
-		st.Bytes += b.Size
-		moved, err := r.pushBlob(ctx, repo, b, func() (io.ReadCloser, error) { return openBlob(root, b) })
-		if err != nil {
-			return st, err
-		}
-		if moved {
-			st.Moved++
-			st.MovedBytes += b.Size
-		}
 		m.Layers = append(m.Layers, descriptor{MediaType: BlobMediaType, Digest: b.Digest, Size: b.Size})
+	}
+	// Every blob is up before the manifest that names it; a failure stops the rest.
+	if err := r.pushBlobs(ctx, repo, blobs, &st, func(b descriptor) (io.ReadCloser, error) { return openBlob(root, b) }); err != nil {
+		return st, err
 	}
 	cfg := descriptor{MediaType: IndexMediaType, Digest: digestOf(idx), Size: int64(len(idx))}
 	if _, err := r.pushBlob(ctx, repo, cfg, func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(string(idx))), nil }); err != nil {
@@ -493,6 +500,102 @@ func (r *Registry) pushBlob(ctx context.Context, repo string, b descriptor, open
 	return true, nil
 }
 
+// forEach runs fn for each of 0..n-1, at most limit at a time. The first error cancels the context
+// the others run under and is the one returned; nothing new starts after it. With limit 1 the calls
+// are made in order, one after the other.
+func forEach(ctx context.Context, limit, n int, fn func(ctx context.Context, i int) error) error {
+	if limit < 1 {
+		limit = 1
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg    sync.WaitGroup
+		once  sync.Once
+		first error
+		sem   = make(chan struct{}, limit)
+	)
+loop:
+	for i := range n {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break loop
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := fn(ctx, i); err != nil {
+				once.Do(func() { first = err; cancel() })
+			}
+		}()
+	}
+	wg.Wait()
+	if first != nil {
+		return first
+	}
+	return ctx.Err()
+}
+
+// pushBlobs counts every blob into st and uploads each digest once, up to r.conc at a time (the registry
+// is asked first, as pushBlob does). It returns when all are up, or at the first failure, which cancels
+// the uploads still running.
+func (r *Registry) pushBlobs(ctx context.Context, repo string, blobs []descriptor, st *Stats, open func(descriptor) (io.ReadCloser, error)) error {
+	seen := map[string]bool{}
+	var todo []descriptor
+	for _, b := range blobs {
+		st.Blobs++
+		st.Bytes += b.Size
+		if !seen[b.Digest] {
+			seen[b.Digest] = true
+			todo = append(todo, b)
+		}
+	}
+	var mu sync.Mutex
+	return forEach(ctx, r.conc, len(todo), func(ctx context.Context, i int) error {
+		b := todo[i]
+		moved, err := r.pushBlob(ctx, repo, b, func() (io.ReadCloser, error) { return open(b) })
+		if err != nil {
+			return err
+		}
+		if moved {
+			mu.Lock()
+			st.Moved++
+			st.MovedBytes += b.Size
+			mu.Unlock()
+		}
+		return nil
+	})
+}
+
+// fetchBlobs writes each distinct blob of the list under dir (blobs/sha256/<hex>), up to r.conc at a
+// time, every one checked against its digest and size as it streams.
+func (r *Registry) fetchBlobs(ctx context.Context, repo string, blobs []descriptor, dir string, st *Stats) error {
+	seen := map[string]bool{}
+	var todo []descriptor
+	for _, d := range blobs {
+		if !seen[d.Digest] {
+			seen[d.Digest] = true
+			todo = append(todo, d)
+		}
+	}
+	var mu sync.Mutex
+	return forEach(ctx, r.conc, len(todo), func(ctx context.Context, i int) error {
+		d := todo[i]
+		if err := r.fetchFile(ctx, repo, d, filepath.Join(dir, blobPath(d.Digest))); err != nil {
+			return err
+		}
+		mu.Lock()
+		st.Blobs++
+		st.Moved++
+		st.Bytes += d.Size
+		st.MovedBytes += d.Size
+		mu.Unlock()
+		return nil
+	})
+}
+
 // patchChunks sends the blob as PATCH requests of at most r.chunk bytes, each at the location the
 // last one answered, and returns where the closing PUT goes. The blob's reader checks its digest as
 // the last bytes are read, so a blob that is not its digest fails the last PATCH, never the registry.
@@ -587,19 +690,8 @@ func (r *Registry) Pull(ctx context.Context, k Key, dir string) (Stats, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "blobs", "sha256"), 0o700); err != nil {
 		return st, err
 	}
-	seen := map[string]bool{}
-	for _, l := range m.Layers {
-		if seen[l.Digest] {
-			continue
-		}
-		seen[l.Digest] = true
-		if err := r.fetchFile(ctx, repo, l, filepath.Join(dir, blobPath(l.Digest))); err != nil {
-			return st, err
-		}
-		st.Blobs++
-		st.Moved++
-		st.Bytes += l.Size
-		st.MovedBytes += l.Size
+	if err := r.fetchBlobs(ctx, repo, m.Layers, dir, &st); err != nil {
+		return st, err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "oci-layout"), []byte(`{"imageLayoutVersion":"1.0.0"}`), 0o600); err != nil {
 		return st, err

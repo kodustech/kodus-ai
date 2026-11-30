@@ -10,6 +10,7 @@ import (
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/drivers/dockergvisor/remotecache"
 )
 
 // The PR image in the shared store (docs/runtime/shared-image-store.md section 5), at the driver: what
@@ -282,8 +283,10 @@ func TestAPushThatKeepsFailingIsTriedThreeTimesAndSaysWhy(t *testing.T) {
 	fl.mu.Lock()
 	left := fl.n
 	fl.mu.Unlock()
-	if left != 1000-prPushAttempts {
-		t.Fatalf("%d uploads failed, want %d attempts", 1000-left, prPushAttempts)
+	// Each attempt fails at its first upload; blobs that were up at the same time fail with it, so an
+	// attempt counts for one to remotecache.DefaultConcurrency failed uploads.
+	if failed := 1000 - left; failed < prPushAttempts || failed > prPushAttempts*remotecache.DefaultConcurrency {
+		t.Fatalf("%d uploads failed, want %d attempts of at most %d each", failed, prPushAttempts, remotecache.DefaultConcurrency)
 	}
 }
 

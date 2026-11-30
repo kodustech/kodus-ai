@@ -17,6 +17,7 @@ docker-gvisor's exported BuildKit cache kept off the cell, in an OCI distributio
 ## Rules and limits
 - The builder never holds the store's credential or a route to it; only the cell moves the files.
 - The credential (`Config.Auth`) stays in this package: never in a URL, an error or a log (`TestTheCredentialStaysWithTheRegistry`).
+- Blobs move `Config.Concurrency` at a time (`DefaultConcurrency` 4; 1 is one after the other) in `Push`, `PushImage`, `Pull` and `PullImage` (`pushBlobs`, `fetchBlobs`): every blob is up before the manifest PUT, each digest moves once, the first failure cancels the rest and is the error returned, and a blob over `ChunkBytes` still goes up as PATCH pieces (`concurrency_test.go`).
 - Pulls are bounded by `Config.MaxBytes` (`DefaultMaxBytes` when zero); a pull on a build's path is bounded by `DefaultPullTimeout`, past which the build runs cold.
 
 ## Tests

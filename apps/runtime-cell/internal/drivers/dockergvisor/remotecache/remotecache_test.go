@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeRegistry is the part of the distribution API the store uses, in memory:
@@ -33,6 +34,26 @@ type fakeRegistry struct {
 	partial map[string][]byte
 	maxBody int64
 	patches int
+	// Concurrency probes. An upload is in flight from its POST to the PUT that closes it (or the
+	// failure of either); holdUploads keeps each POST that long before the registry answers, outside
+	// the registry's lock, so uploads can overlap. failPut, when it answers true for a digest, makes
+	// that blob's closing PUT a 500. getDelay does the same for a blob GET. order records
+	// "blob" for each stored blob and "manifest" for each manifest PUT.
+	probe       sync.Mutex
+	inflight    int
+	maxInflight int
+	maxGets     int
+	gets        int
+	holdUploads time.Duration
+	getDelay    time.Duration
+	failPut     func(digest string) bool
+	order       []string
+}
+
+func (f *fakeRegistry) record(what string) {
+	f.probe.Lock()
+	f.order = append(f.order, what)
+	f.probe.Unlock()
 }
 
 func newFakeRegistry() *fakeRegistry {
@@ -45,6 +66,31 @@ func sum(b []byte) string {
 }
 
 func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	isUpload := strings.Contains(r.URL.Path, "/blobs/uploads/")
+	if isUpload && r.Method == http.MethodPost {
+		f.probe.Lock()
+		f.inflight++
+		f.maxInflight = max(f.maxInflight, f.inflight)
+		hold := f.holdUploads
+		f.probe.Unlock()
+		time.Sleep(hold)
+	}
+	if isUpload && r.Method == http.MethodPut {
+		defer func() { f.probe.Lock(); f.inflight--; f.probe.Unlock() }()
+		if f.failPut != nil && f.failPut(r.URL.Query().Get("digest")) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+	}
+	if !isUpload && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
+		f.probe.Lock()
+		f.gets++
+		f.maxGets = max(f.maxGets, f.gets)
+		delay := f.getDelay
+		f.probe.Unlock()
+		time.Sleep(delay)
+		defer func() { f.probe.Lock(); f.gets--; f.probe.Unlock() }()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if u, _, ok := r.BasicAuth(); ok {
@@ -83,6 +129,7 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.blobs[repo+"@"+d] = body
+		f.record("blob")
 		w.WriteHeader(http.StatusCreated)
 	case strings.Contains(p, "/blobs/"):
 		i := strings.Index(p, "/blobs/")
@@ -106,6 +153,7 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
 			body, _ := io.ReadAll(r.Body)
 			f.manifests[key] = body
+			f.record("manifest")
 			// A registry also serves a manifest by its digest.
 			f.manifests[p[:i]+":"+sum(body)] = body
 			w.Header().Set("Docker-Content-Digest", sum(body))

@@ -116,20 +116,15 @@ func (r *Registry) PushImage(ctx context.Context, k ImageKey, dir string) (strin
 		m.Layers = append(m.Layers, d)
 	}
 	var total int64
-	for _, b := range append([]descriptor{m.Config}, m.Layers...) {
+	all := append([]descriptor{m.Config}, m.Layers...)
+	for _, b := range all {
 		if total += b.Size; total > r.maxBytes {
 			return "", st, fmt.Errorf("remotecache: the image passes %d bytes", r.maxBytes)
 		}
-		st.Blobs++
-		st.Bytes += b.Size
-		moved, err := r.pushBlob(ctx, k.Repository(r.prefix), b, func() (io.ReadCloser, error) { return openBlob(root, b) })
-		if err != nil {
-			return "", st, err
-		}
-		if moved {
-			st.Moved++
-			st.MovedBytes += b.Size
-		}
+	}
+	// Every blob is up before the manifest that names it; a failure stops the rest.
+	if err := r.pushBlobs(ctx, k.Repository(r.prefix), all, &st, func(b descriptor) (io.ReadCloser, error) { return openBlob(root, b) }); err != nil {
+		return "", st, err
 	}
 	body, err := json.Marshal(m)
 	if err != nil {
@@ -297,22 +292,11 @@ func (r *Registry) PullImage(ctx context.Context, k ImageKey, digest, tarball, t
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	saved := savedImage{Config: blobPath(m.Config.Digest)}
-	seen := map[string]bool{}
-	for i, d := range append([]descriptor{m.Config}, m.Layers...) {
-		if i > 0 {
-			saved.Layers = append(saved.Layers, blobPath(d.Digest))
-		}
-		if seen[d.Digest] {
-			continue
-		}
-		seen[d.Digest] = true
-		if err := r.fetchFile(ctx, repo, d, filepath.Join(dir, blobPath(d.Digest))); err != nil {
-			return st, err
-		}
-		st.Blobs++
-		st.Moved++
-		st.Bytes += d.Size
-		st.MovedBytes += d.Size
+	for _, l := range m.Layers {
+		saved.Layers = append(saved.Layers, blobPath(l.Digest))
+	}
+	if err := r.fetchBlobs(ctx, repo, append([]descriptor{m.Config}, m.Layers...), dir, &st); err != nil {
+		return st, err
 	}
 	if err := os.WriteFile(filepath.Join(dir, blobPath(digest)), body, 0o600); err != nil {
 		return st, err
