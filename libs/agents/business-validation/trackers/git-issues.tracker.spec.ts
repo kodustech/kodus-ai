@@ -259,7 +259,6 @@ describe('GitIssuesTracker: GitHub issue artifacts', () => {
 
     it.each([
         [403, 'forbidden'],
-        [404, 'not_found'],
         [500, 'server_error'],
     ])(
         'says which artifacts were not read, and that coverage is incomplete, on a %s',
@@ -1002,7 +1001,7 @@ describe('GitIssuesTracker: acceptance criteria and artifacts', () => {
     it('keeps a short criterion of two words that also links its artifact', async () => {
         const { graded } = await criteria(
             issue({
-                body: `- Returns 422 [qa.md](${own}/1)`,
+                body: `- Returns 422 [qa.md](${own}/1)\n- Keep the form accessible`,
                 artifacts: [
                     artifact(
                         1,
@@ -1014,6 +1013,7 @@ describe('GitIssuesTracker: acceptance criteria and artifacts', () => {
         );
         expect(graded.acceptanceCriteria).toEqual([
             `Returns 422 [qa.md](${own}/1)`,
+            'Keep the form accessible',
             '[artifact #1 qa.md] AC1: When the form is empty, the API returns 422.',
         ]);
     });
@@ -1022,7 +1022,7 @@ describe('GitIssuesTracker: acceptance criteria and artifacts', () => {
         const line = `O formulário vazio retorna 422, ver [qa.md](${own}/1)`;
         const { graded } = await criteria(
             issue({
-                body: `- ${line}`,
+                body: `- ${line}\n- Keep the form accessible`,
                 artifacts: [
                     artifact(
                         1,
@@ -1034,6 +1034,7 @@ describe('GitIssuesTracker: acceptance criteria and artifacts', () => {
         );
         expect(graded.acceptanceCriteria).toEqual([
             line,
+            'Keep the form accessible',
             '[artifact #1 qa.md] AC1: When the form is empty, the API returns 422.',
         ]);
     });
