@@ -135,10 +135,25 @@ const heldReports = new AsyncLocalStorage<{ last?: HeldReport }>();
  * once, as before).
  */
 export function holdRateLimitReport(err: unknown, report: () => void): boolean {
+    return rateLimitReportHolder()(err, report);
+}
+
+/**
+ * `holdRateLimitReport` for the call running now, read before its request
+ * waits in a queue. The BYOK limiter starts a queued request from whichever
+ * call frees the slot, so a scope read there is that other call's: the
+ * report went to it, and the call that gave up on the 429 filed nothing.
+ */
+export function rateLimitReportHolder(): (
+    err: unknown,
+    report: () => void,
+) => boolean {
     const scope = heldReports.getStore();
-    if (!scope) return false;
-    scope.last = { err, report };
-    return true;
+    return (err, report) => {
+        if (!scope) return false;
+        scope.last = { err, report };
+        return true;
+    };
 }
 
 /** True when `err` is `target`, or ends with it (a retry's last attempt, a

@@ -40,9 +40,9 @@ import {
 } from '@libs/llm/error-classifier';
 import { extractProviderMessage } from '@libs/llm/review-error-diagnostics';
 import {
-    holdRateLimitReport,
     noteAnswered,
     rateLimitKey,
+    rateLimitReportHolder,
 } from '@libs/llm/rate-limit-window';
 import { createLogger } from '@libs/core/log/logger';
 import {
@@ -248,6 +248,9 @@ export function wrapByokModel(
                         }
                     }
                 };
+                // Read here, in the call's own context: the limiter may start
+                // `run` from another call's.
+                const holdReport = rateLimitReportHolder();
                 const run = async () => {
                     try {
                         const answer = await generate();
@@ -320,7 +323,7 @@ export function wrapByokModel(
                             if (
                                 classified?.category !==
                                     LlmErrorCategory.RATE_LIMIT ||
-                                !holdRateLimitReport(err, report)
+                                !holdReport(err, report)
                             ) {
                                 report();
                             }

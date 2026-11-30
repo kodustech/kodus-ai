@@ -11,7 +11,10 @@ import { generateText } from 'ai';
 import { BYOKProvider } from '@libs/llm/model-providers';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { wrapByokModel } from './byok-model-wrapper';
-import { retryThroughNamedWindows } from './rate-limit-window';
+import {
+    reportRateLimitOnlyIfFinal,
+    retryThroughNamedWindows,
+} from './rate-limit-window';
 
 const googlePerMinute = (seconds: string) =>
     new APICallError({
@@ -209,6 +212,59 @@ describe('the org error report of a rate-limited request', () => {
             retryThroughNamedWindows(async () => model.doGenerate(params)),
         ).rejects.toBeDefined();
 
+        expect(reporter).toHaveBeenCalledTimes(1);
+        expect(reporter.mock.calls[0][0].category).toBe('RATE_LIMIT');
+    });
+
+    // A slot with a limiter queues a request when it is full, and the
+    // limiter starts it from whichever call frees the slot: read there, the
+    // held reports were that other call's, and a queued call that gave up on
+    // its 429 filed nothing.
+    it('is filed when the call gave up after waiting in the slot queue', async () => {
+        const reporter = jest.fn();
+        const queued = {
+            ...slot,
+            maxConcurrentRequests: 1,
+        } as NormalizedModel;
+        const model = (answer: () => Promise<unknown>) =>
+            wrapByokModel(
+                {
+                    specificationVersion: 'v4',
+                    provider: 'test-provider',
+                    modelId: 'gemini-3.8-flash',
+                    supportedUrls: {},
+                    doGenerate: jest.fn(answer),
+                    doStream: jest.fn(),
+                } as never,
+                {
+                    byokConfig: queued,
+                    organizationId: 'org-retry-delay-queue',
+                    provider: 'google_gemini',
+                    reporter,
+                },
+            );
+        const holding = model(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            return {
+                content: [{ type: 'text', text: 'ok' }],
+                finishReason: 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                warnings: [],
+            };
+        });
+        const refused = model(async () => {
+            throw googlePerMinute('20');
+        });
+
+        const first = reportRateLimitOnlyIfFinal(async () =>
+            holding.doGenerate(params),
+        );
+        const second = reportRateLimitOnlyIfFinal(async () =>
+            refused.doGenerate(params),
+        );
+
+        await first;
+        await expect(second).rejects.toBeDefined();
         expect(reporter).toHaveBeenCalledTimes(1);
         expect(reporter.mock.calls[0][0].category).toBe('RATE_LIMIT');
     });
