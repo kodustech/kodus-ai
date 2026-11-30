@@ -74,7 +74,9 @@ How a secret reaches a request, and only that request:
    `scripts/runtime/runtime-secrets-reader-grants.sql`, `RUNTIME_PRODUCT_SECRETS_READ_URL`) and sends them in
    `claim.acquire` and `sandbox.acquire` `secrets: [{id, name, hosts}]` (at most 100), only to a cell whose hello
    names the feature `secrets` (a cell advertises it only when it pushes egress policies). Never to the PR side of a
-   fork; to a sandbox only when its caller opens it with `secrets: true` (a review sandbox holds any PR's code).
+   fork, nor of a pull request a bot account opened (Dependabot, Renovate, a GitHub App: code nobody in the org
+   reviewed; the product reads the author from the Git API and the worker marks the claim `forkPullRequest`, Run and
+   suite shards alike, with no maintainer approval asked); to a sandbox only when its caller opens it with `secrets: true` (a review sandbox holds any PR's code).
    For a claim, the cell gives each secret a placeholder: `kph_` and 32 base32 characters (160 random bits,
    `policy.NewPlaceholder`), new per claim (`internal/agent/org_secrets.go`). The machine gets the placeholder in the
    env var named after the secret: every compose service's environment (Run sides and setups) and every sandbox
