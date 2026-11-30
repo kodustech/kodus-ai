@@ -2,6 +2,7 @@ import * as yaml from 'js-yaml';
 import { posix } from 'path';
 
 import { UNTRUSTED_YAML } from '@libs/runtime/protocol/yaml-limits';
+import { LOCALHOST_FORWARD_PATH } from '@libs/runtime/suite';
 
 // A repository's Cypress suite runs in its CI on one runner, where every service the app needs answers on localhost:
 // the Cypress config's baseUrl, an emulator URL in Cypress env, and the URLs a front end bundles at build time all say
@@ -20,7 +21,7 @@ const SUITE_RUNNER_IMAGE = /^\s*FROM\s+(?:--platform=\S+\s+)?(?:docker\.io\/)?cy
 const FROM = /^\s*FROM\s/i;
 const START = /^\s*(?:CMD|ENTRYPOINT)\s/i;
 
-const FORWARD_PATH = '/usr/local/bin/kodus-localhost-forward.cjs';
+const FORWARD_PATH = LOCALHOST_FORWARD_PATH;
 
 /**
  * Listens on 127.0.0.1:<port> for each `host:port` argument and pipes every connection to that host and port. A port

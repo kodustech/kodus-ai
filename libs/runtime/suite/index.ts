@@ -9,6 +9,7 @@ export { BASELINE_MAX_COMMITS_BEHIND, classifyFailures, MASS_FAILURE_RATIO, need
 export type { BaselineEvidence, Classification, ClassifiedTest, ClassifyInput, FailureClass, MainSide, Rerun, RerunPlan, SuiteFailure, UnclassifiedReason } from './classifier';
 export { DEFAULT_FULL_RUN_FILES, diffBaseFor, FULL_REASONS, IMPORTER_WALK, isUnskippable, MAP_MAX_AGE_MS, MAP_MAX_COMMITS_BEHIND, NOISE_SHARE, select } from './select';
 export type { CoverageMapInput, FullReason, SelectInput, Selection } from './select';
+export { LOCALHOST_FORWARD_PATH } from './localhost-forward';
 export { isPlatformNotRunCause, NOT_RUN_CAUSE_PHRASE, NOT_RUN_CAUSES, notRunCauseOf } from './not-run-cause';
 export type { NotRunCause } from './not-run-cause';
 export { planRepush } from './repush';

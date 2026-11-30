@@ -43,7 +43,7 @@ The pure part of running a repository's own e2e suite (docs/runtime/e2e-suites.m
 
 ## Module map
 
-Files (21, tests apart): `artifacts.ts`, `balance.ts`, `classifier.ts`, `digest.ts`, `error-signature.ts`, `hosts.ts`, `index.ts`, `junit.ts`, `main-history.ts`, `mochawesome.ts`, `not-run-cause.ts`, `order.ts`, `plan.ts`, `queue.ts`, `report.ts`, `repush.ts`, `select.ts`, `shadow.ts`, `spec-list.ts`, `types.ts`, `verdict.ts`
+Files (22, tests apart): `artifacts.ts`, `balance.ts`, `classifier.ts`, `digest.ts`, `error-signature.ts`, `hosts.ts`, `index.ts`, `junit.ts`, `localhost-forward.ts`, `main-history.ts`, `mochawesome.ts`, `not-run-cause.ts`, `order.ts`, `plan.ts`, `queue.ts`, `report.ts`, `repush.ts`, `select.ts`, `shadow.ts`, `spec-list.ts`, `types.ts`, `verdict.ts`
 
 Imports these Runtime modules:
 
@@ -55,6 +55,7 @@ Imported by:
 - [`libs/runtime-publish/application`](../../runtime-publish/application/AGENTS.md)
 - [`libs/runtime-publish/domain`](../../runtime-publish/domain/AGENTS.md)
 - [`libs/runtime/api/application`](../api/application/AGENTS.md)
+- [`libs/runtime/api/application/recipe-author`](../api/application/recipe-author/AGENTS.md)
 - [`libs/runtime/api/domain`](../api/domain/AGENTS.md)
 - [`libs/runtime/run`](../run/AGENTS.md)
 

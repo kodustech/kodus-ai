@@ -172,7 +172,7 @@ disk). A host boots in 10 to 20 s with main's build ready (`host-providers.md` 8
   cause is kept for every later command on that claim. While the command runs, a spec whose every failed test failed on a
   reset or refused request to `127.0.0.1` (`isForwardReset`) is only a suspicion: the engine probes the ports, and when one is
   down it aborts the command and leaves the spec and the rest `infra`. A probe that cannot tell (no node, no answer) changes
-  nothing: the suite runs as before. The ports come from the claim's `expose` list without the suite's own service.
+  nothing: the suite runs as before. The ports come from the claim's `expose` list without the suite's own service. The gate holds only where Kodus's forwarder is installed (`LOCALHOST_FORWARD_PATH`): a suite service that answers localhost its own way (a recipe forwarding a few ports with socat) is probed for nothing, since the other exposed ports were never meant to answer on `127.0.0.1` there (dev 2026-11-30: a baseline lost all 74 specs to `forward_down` on 4400 and 5432 that way).
 - **Java and emulators** (Firebase emulators, the customer's functions) are already services of the environment; the
   suite shard boots the same compose project the Run's PR side boots.
 - **Memory.** Chrome plus the app plus emulators on 16 GB: the same load as one CI shard on 8 vCPU. Unverified on

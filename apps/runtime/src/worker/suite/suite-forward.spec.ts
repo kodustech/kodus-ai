@@ -1,4 +1,10 @@
-import type { SpecResult } from '@libs/runtime/suite';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, writeFileSync } from 'fs';
+import { createServer } from 'net';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+import { LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
 
 import { downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, probeCommand } from './suite-forward';
 
@@ -45,6 +51,40 @@ describe('the probe of the forwarded ports', () => {
 
     it('names the cause as a forward_down infra signature', () => {
         expect(forwardDownCause(['127.0.0.1:5001', 'firebase:9099'])).toBe('forward_down: 127.0.0.1:5001, firebase:9099 did not answer from the suite container');
+    });
+});
+
+describe('the probe run in a suite container', () => {
+    // A port nothing listens on: taken, then freed.
+    const closedPort = async (): Promise<number> => {
+        const server = createServer();
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const port = (server.address() as { port: number }).port;
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        return port;
+    };
+    // Runs the probe as the engine does (`node -e <script> targets`); `forwarder` makes the container look like one Kodus wrote.
+    const probe = (port: number, forwarder: boolean): string => {
+        const args = ['-e', probeScriptOf(probeCommand([{ service: '127.0.0.1', port }])), `127.0.0.1:${port}`];
+        if (!forwarder) return execFileSync(process.execPath, args, { encoding: 'utf8' });
+        const dir = mkdtempSync(join(tmpdir(), 'kodus-forward-'));
+        const preload = join(dir, 'forwarder-installed.cjs');
+        writeFileSync(preload, `const fs = require('fs'); const real = fs.existsSync; fs.existsSync = (p) => p === ${JSON.stringify(LOCALHOST_FORWARD_PATH)} || real(p);`);
+        return execFileSync(process.execPath, ['--require', preload, ...args], { encoding: 'utf8' });
+    };
+    const probeScriptOf = (command: string): string => {
+        const quoted = command.slice('node -e '.length, command.lastIndexOf(' '));
+        return quoted.slice(1, -1).replace(/'\\''/g, "'");
+    };
+
+    it('reports a port that does not answer on localhost when Kodus forwards there', async () => {
+        const port = await closedPort();
+        expect(downTargetsOf(probe(port, true))).toEqual([`127.0.0.1:${port}`]);
+    });
+
+    it('reports nothing in a container without Kodus\'s forwarder, whose suite service answers localhost its own way', async () => {
+        const port = await closedPort();
+        expect(downTargetsOf(probe(port, false))).toEqual([]);
     });
 });
 

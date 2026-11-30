@@ -1,5 +1,5 @@
 import type { Claim } from '@libs/runtime/environment';
-import type { SpecResult } from '@libs/runtime/suite';
+import { LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
 
 // The suite container answers localhost through a Node forwarder (libs/runtime/api/application/recipe-author/authored-dockerfile-e2e.ts
 // `addLocalhostForward`): it listens on 127.0.0.1:<port> for each port the recipe exposes and pipes every connection to the
@@ -32,9 +32,13 @@ export function forwardTargetsOf(expose: Claim['manifest']['expose'], suiteServi
 /**
  * Run in the suite container with each `service:port`: connects to 127.0.0.1:<port> (the forwarder) and to the service itself
  * (what the forwarder pipes to), and prints `down <where>` for each that does not accept within 3 s. The forwarder accepts
- * even when the service is down, so the service is asked directly. Always exits 0: the caller reads the lines.
+ * even when the service is down, so the service is asked directly. A container without Kodus's forwarder prints nothing: its
+ * suite service answers localhost its own way (dev 2026-11-30: a recipe whose runner forwards four ports with socat had every
+ * spec of a baseline left `infra` because 4400 and 5432, which no test reaches on localhost, did not answer there). Always
+ * exits 0: the caller reads the lines.
  */
 const PROBE_SCRIPT = String.raw`const net = require('net');
+if (!require('fs').existsSync(${JSON.stringify(LOCALHOST_FORWARD_PATH)})) process.exit(0);
 const check = (host, port) => new Promise((resolve) => {
   const s = net.connect({ host, port });
   const done = (ok) => { s.destroy(); resolve(ok); };
