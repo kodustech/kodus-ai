@@ -3816,7 +3816,9 @@ export class GithubService
      * List endpoint alone: each item carries its name and current body. Read
      * through the issue's own repository only. What could not be read is named
      * in `unreadArtifacts`, so the review can say its Business Logic coverage
-     * is incomplete; only a rate limit throws, as `getIssue` does for the
+     * is incomplete. Skipped on GitHub Enterprise Server, where the endpoint
+     * is not documented; a 404 on github.com means no artifacts. Only a rate
+     * limit throws, as `getIssue` does for the
      * issue itself.
      */
     private async issueArtifacts(
@@ -3830,6 +3832,11 @@ export class GithubService
         const API_VERSION = '2026-03-10';
         const PER_PAGE = 100;
         const TIMEOUT_MS = 10_000;
+        if (this.graphqlBaseUrlOf(octokit) !== 'https://api.github.com') {
+            // The artifacts endpoint is not documented on GitHub Enterprise
+            // Server: do not call it there.
+            return {};
+        }
         let list: unknown;
         try {
             list = (
@@ -3853,12 +3860,21 @@ export class GithubService
                 // Not an artifact problem: the review cannot go on as if it were.
                 throw error;
             }
+            if (status === 404) {
+                // On github.com a 404 on the list means the issue has no
+                // artifacts.
+                this.logger.debug({
+                    message:
+                        'GitHub issue has no artifacts (list returned 404)',
+                    context: GithubService.name,
+                    metadata: { issueNumber },
+                });
+                return {};
+            }
             return {
                 unreadArtifacts: [
                     {
-                        // 404: the list is unavailable here (GHES, older API,
-                        // preview off). Not the same as an empty list.
-                        reason: status === 404 ? 'not_found' : 'list_failed',
+                        reason: 'list_failed',
                         ...(typeof status === 'number' ? { status } : {}),
                     },
                 ],

@@ -33,16 +33,25 @@ describe('GithubService.getIssue: issue artifacts', () => {
 
     type Handler = (route: string, params: Record<string, any>) => unknown;
 
-    function serviceWith(data: Record<string, unknown>, handler: Handler) {
+    const debug = jest.fn();
+
+    function serviceWith(
+        data: Record<string, unknown>,
+        handler: Handler,
+        baseUrl?: string,
+    ) {
         const request = jest.fn(async (route: string, params: any) => {
             const result = await handler(route, params);
             return { data: result };
         });
         const octokit = {
             rest: { issues: { get: jest.fn().mockResolvedValue({ data }) } },
-            request,
+            request: Object.assign(request, {
+                endpoint: { DEFAULTS: baseUrl ? { baseUrl } : {} },
+            }),
         };
         const service = Object.create(GithubService.prototype) as GithubService;
+        (service as any).logger = { debug };
         (service as any).getAuthenticatedOctokit = async () => octokit;
         return { service, request };
     }
@@ -59,6 +68,7 @@ describe('GithubService.getIssue: issue artifacts', () => {
     const signal = new AbortController().signal;
     let timeoutSpy: jest.SpyInstance;
     beforeEach(() => {
+        debug.mockClear();
         timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(signal);
     });
     afterEach(() => {
@@ -144,16 +154,37 @@ describe('GithubService.getIssue: issue artifacts', () => {
         expect(unreadOf(result)).toEqual([{ reason: 'list_failed' }]);
     });
 
-    it('flags a 404 on the artifact list as unavailable, not as no artifacts', async () => {
+    it('treats a 404 on the artifact list on github.com as no artifacts, without a note', async () => {
         const { service } = serviceWith(issue(), () => {
             throw httpError(404);
         });
         const result = await get(service);
         expect(result?.number).toBe(12);
         expect(artifactsOf(result)).toBeUndefined();
-        expect(unreadOf(result)).toEqual([
-            { reason: 'not_found', status: 404 },
+        expect(unreadOf(result)).toBeUndefined();
+        expect(debug.mock.calls).toEqual([
+            [
+                {
+                    message:
+                        'GitHub issue has no artifacts (list returned 404)',
+                    context: 'GithubService',
+                    metadata: { issueNumber: 12 },
+                },
+            ],
         ]);
+    });
+
+    it('does not call the artifacts API on a GitHub Enterprise Server base URL', async () => {
+        const { service, request } = serviceWith(
+            issue(),
+            () => [item(1, 'qa.md', 'Returns 422.')],
+            'https://ghe.example.com/api/v3',
+        );
+        const result = await get(service);
+        expect(result?.number).toBe(12);
+        expect(artifactsOf(result)).toBeUndefined();
+        expect(unreadOf(result)).toBeUndefined();
+        expect(request).not.toHaveBeenCalled();
     });
 
     it.each([
