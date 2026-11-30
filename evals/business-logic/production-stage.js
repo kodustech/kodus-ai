@@ -162,7 +162,7 @@ async function startServices(world) {
         });
         // Git Issues is linked only for a case whose task is a GitHub issue.
         const gitIssues = world.current?.issue
-            ? [item('conn-issues', 'kodus-issues-default', 'Git Issues', `${base}/issues`, ['KODUS_GET_ISSUE'], 'task-management')]
+            ? [item('conn-issues', 'kodus-issues-default', 'Git Issues', `${base}/mcp/issues`, ['KODUS_GET_ISSUE'], 'task-management')]
             : [];
         res.json({
             items: [
@@ -210,7 +210,7 @@ async function startServices(world) {
 
     // Kodus's Git Issues MCP, answering from the case's GitHub issue in the
     // shape of production's KODUS_GET_ISSUE (libs/mcp-server/tools/kodusIssues.tools.ts).
-    app.post('/issues', async (req, res) => {
+    app.post('/mcp/issues', async (req, res) => {
         const server = new McpServer({ name: 'git-issues', version: '1.0.0' }, { capabilities: { tools: {} } });
         server.registerTool(
             'KODUS_GET_ISSUE',
