@@ -398,9 +398,7 @@ function sectionUnder(
         if (openFence !== undefined && /^\s*>/.test(line)) {
             return false;
         }
-        const match = line
-            .trim()
-            .match(/^(?:#{1,6}\s+|\*\*)?(.+?)(?:\*\*)?:?$/);
+        const match = line.trim().match(/^(?:#{1,6}\s|\*\*)?(.+?)(?:\*\*)?:?$/);
         return match ? normalize(match[1]) === wanted : false;
     });
     if (start < 0) {
