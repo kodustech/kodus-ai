@@ -137,6 +137,7 @@ describe('GithubService.createIssueComment — line-less finding on its file', (
             relevantFile: 'qa2420/MembershipBilling.cs',
         });
 
+        expect(octokit.pulls.createReviewComment).toHaveBeenCalledTimes(1);
         expect(octokit.issues.createComment).not.toHaveBeenCalled();
         expect(created).toBeNull();
     });
