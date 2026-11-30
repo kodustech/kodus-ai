@@ -45,6 +45,13 @@ func (d *Driver) upProject(ctx context.Context, req driver.UpRequest, sp *spareS
 		b.name, b.block = d.projectOf(req.Ref.MachineID)
 	}
 	defer b.finish()
+	// The boot is over, healthy or not: a built image is still the one the
+	// suite's shards wait for. A boot that failed before its builds has none.
+	defer func() {
+		if b.pushPR {
+			d.startPRPush(b.ref)
+		}
+	}()
 	for _, step := range []func() error{
 		b.timed(PhaseSandbox, b.sandbox),   // the claim's network, limits and decoy: what compose is rewritten with
 		b.build,                            // the project's images, and which data volumes it has (timed by its builds' phases)
@@ -150,6 +157,8 @@ type projectBoot struct {
 	opts            sandbox.Options
 
 	started time.Time
+	// pushPR: the builds ended, so the PR image is pushed once the boot does.
+	pushPR bool
 	// own are the boot's own steps' phases (timed).
 	own     []driver.BootPhase
 	steps   driver.BuildSteps
@@ -298,7 +307,9 @@ func (b *projectBoot) build() error {
 		if b.opts.Built, b.steps, err = d.build(ctx, ref, builds, b.network, b.resolv, b.subnet, b.req.BuildSecrets, b.req.SharedImages); err != nil {
 			return err
 		}
-		d.startPRPush(ref)
+		// The PR image push starts when the boot ends (upProject), not here: it
+		// would compete with the app that is starting.
+		b.pushPR = true
 	}
 	b.buildMs = d.clock.Now().Sub(b.started).Milliseconds()
 	if b.keys, err = dataKeys(b.composeFile, b.projectDir); err != nil {

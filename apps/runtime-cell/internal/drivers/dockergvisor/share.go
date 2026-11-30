@@ -120,10 +120,10 @@ func (d *Driver) pushImage(ctx context.Context, g bakecatalog.Generation, fp, im
 
 // savePush saves image with docker save, checks every layer for the secret
 // values and pushes it to reg under key, returning the manifest's digest and
-// what moved. work names the scratch directory under the cell's work dir.
-func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.ImageKey, image string, secrets []string, work string) (string, remotecache.Stats, error) {
+// what moved. scratch names the scratch directory under the cell's work dir.
+func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.ImageKey, image string, secrets []string, scratch string) (string, remotecache.Stats, error) {
 	var none remotecache.Stats
-	dir := filepath.Join(d.workDir(), "share", work)
+	dir := filepath.Join(d.workDir(), "share", scratch)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", none, err
 	}
@@ -133,12 +133,20 @@ func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.I
 	if err := d.d.SaveImage(ctx, image, tarball); err != nil {
 		return "", none, err
 	}
-	err := extractSaved(tarball, dir)
+	// Under a low-priority context (the PR image push, beside a booting app) the
+	// unpacking and the scan run on a thread at nice 19, as docker save does.
+	work := func(f func() error) error { return f() }
+	if dockercli.LowPriority(ctx) {
+		work = niceThread
+	}
+	err := work(func() error { return extractSaved(tarball, dir) })
 	_ = os.Remove(tarball)
 	if err != nil {
 		return "", none, err
 	}
-	if err := remotecache.CheckImageSecrets(dir, func(r io.Reader) (bool, error) { return redact.ReaderContains(r, secrets) }); err != nil {
+	if err := work(func() error {
+		return remotecache.CheckImageSecrets(dir, func(r io.Reader) (bool, error) { return redact.ReaderContains(r, secrets) })
+	}); err != nil {
 		return "", none, err
 	}
 	return reg.PushImage(ctx, key, dir)

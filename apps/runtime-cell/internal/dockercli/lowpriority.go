@@ -1,0 +1,50 @@
+package dockercli
+
+import (
+	"context"
+	"log/slog"
+	"os/exec"
+	"sync"
+)
+
+type lowPriorityKey struct{}
+
+// WithLowPriority marks the commands run under ctx as background work: they
+// run under nice (lowest CPU priority) and the idle I/O class, so a long
+// docker save never takes the CPU or the disk from an app that is booting.
+func WithLowPriority(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lowPriorityKey{}, true)
+}
+
+// LowPriority is whether WithLowPriority marked ctx.
+func LowPriority(ctx context.Context) bool {
+	v, _ := ctx.Value(lowPriorityKey{}).(bool)
+	return v
+}
+
+// lookPath finds the launchers on the host (a test replaces it).
+var lookPath = exec.LookPath
+
+var warnMissing sync.Once
+
+// lowPriorityArgv is the command behind the launchers the host has: nice
+// then ionice (class 3, idle). A host without ionice runs under nice alone,
+// and one with neither runs the command as it is; either is logged once.
+func lowPriorityArgv(name string, args []string) (string, []string) {
+	_, errNice := lookPath("nice")
+	_, errIonice := lookPath("ionice")
+	if errNice != nil || errIonice != nil {
+		warnMissing.Do(func() {
+			slog.Warn("dockercli.low_priority.degraded", "nice", errNice == nil, "ionice", errIonice == nil)
+		})
+	}
+	argv := append([]string{name}, args...)
+	if errIonice == nil {
+		argv = append([]string{"ionice", "-c3"}, argv...)
+	}
+	if errNice == nil {
+		argv = append([]string{"-n", "19"}, argv...)
+		return "nice", argv
+	}
+	return argv[0], argv[1:]
+}

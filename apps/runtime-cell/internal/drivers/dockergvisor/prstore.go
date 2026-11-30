@@ -244,7 +244,8 @@ func (d *Driver) pushPRAttempt(life context.Context, pr *prUse, key remotecache.
 	if err != nil {
 		return "", remotecache.Stats{}, err
 	}
-	ctx, cancel := context.WithTimeout(life, remotePushTimeout)
+	// Low priority: the push runs beside the app it is built for.
+	ctx, cancel := context.WithTimeout(dockercli.WithLowPriority(life), remotePushTimeout)
 	defer cancel()
 	return d.savePush(ctx, reg, key, tag, pr.secrets, work)
 }

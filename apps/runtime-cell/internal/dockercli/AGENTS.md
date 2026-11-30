@@ -36,7 +36,7 @@ The one adapter to the `docker` binary on the cell's host. `drivers/dockergvisor
 
 ## Module map
 
-Files (16, tests apart): `builder_log.go`, `cgroup.go`, `copy_helper.go`, `daemon_says.go`, `disk_usage.go`, `dockercli.go`, `image_config.go`, `image_labels.go`, `image_tarball.go`, `iobound.go`, `nofollow_other.go`, `nofollow_unix.go`, `output.go`, `registry.go`, `sandbox.go`, `service_image.go`
+Files (17, tests apart): `builder_log.go`, `cgroup.go`, `copy_helper.go`, `daemon_says.go`, `disk_usage.go`, `dockercli.go`, `image_config.go`, `image_labels.go`, `image_tarball.go`, `iobound.go`, `lowpriority.go`, `nofollow_other.go`, `nofollow_unix.go`, `output.go`, `registry.go`, `sandbox.go`, `service_image.go`
 
 Imports these Runtime modules:
 

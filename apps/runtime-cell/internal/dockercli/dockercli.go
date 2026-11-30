@@ -226,6 +226,9 @@ func (c CLI) run(ctx context.Context, stdin []byte, args ...string) ([]byte, err
 	if r == nil {
 		r = ExecCommand
 	}
+	if LowPriority(ctx) {
+		bin, args = lowPriorityArgv(bin, args)
+	}
 	return r(ctx, stdin, bin, args...)
 }
 
