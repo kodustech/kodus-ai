@@ -298,6 +298,40 @@ describe('SandboxLeaseManager', () => {
         expect(leaseRepo.retire).not.toHaveBeenCalled();
     });
 
+    // QA #2626: a discarded graph checkout ran until the next idle-kill tick.
+    it('kills a retired graph checkout without waiting for the idle-kill cron', async () => {
+        const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:graph:job-1';
+        const retiredId = '7e2e97b8-aefa-422e-92d4-30b378c0332e:retired:stale';
+        leaseRepo.retire.mockResolvedValueOnce(retiredId);
+
+        await manager.retireSingleUseCheckout(prKey, 'stale');
+
+        expect(leaseRepo.retire).toHaveBeenCalledWith(prKey, 'stale', {
+            idleKillAt: expect.any(Date),
+            busyKillAt: expect.any(Date),
+        });
+        expect(Sandbox.kill).toHaveBeenCalledWith('stale', {
+            apiKey: 'test-e2b-key',
+        });
+        expect(leaseRepo.delete).toHaveBeenCalledWith(retiredId);
+        expect(leaseRepo.retire.mock.invocationCallOrder[0]).toBeLessThan(
+            (Sandbox.kill as jest.Mock).mock.invocationCallOrder[0],
+        );
+    });
+
+    it('leaves a retired graph checkout to the idle-kill cron when the kill fails', async () => {
+        leaseRepo.retire.mockResolvedValueOnce('org:retired:stale');
+        (Sandbox.kill as jest.Mock).mockRejectedValueOnce(
+            new Error('503: unavailable'),
+        );
+
+        await expect(
+            manager.retireSingleUseCheckout('org:repo:graph:job-1', 'stale'),
+        ).resolves.toBeUndefined();
+
+        expect(leaseRepo.delete).not.toHaveBeenCalled();
+    });
+
     it('invalidate: soft-drains 60s and retires the lease so the idle-kill cron kills the sandbox', async () => {
         const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:77';
 

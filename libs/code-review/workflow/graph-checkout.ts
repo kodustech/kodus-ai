@@ -6,6 +6,8 @@ import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/service
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 import { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 
+const GIT_SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
+
 export async function graphCheckoutSha(
     sandbox: SandboxInstance,
     wasCreated: boolean,
@@ -23,9 +25,44 @@ export async function graphCheckoutSha(
     const sha = result.stdout?.trim();
     if (result.exitCode || !sha)
         throw new Error('Failed to resolve HEAD sha from sandbox');
-    // Reconnecting is best-effort. A reused checkout can predate our baseline read.
-    if (!wasCreated && sha !== baseline) throw new GraphBaselineChangedError();
+    // Reconnecting is best-effort. A reused checkout can predate our baseline
+    // read, so it is kept only at or after the baseline. The incremental's
+    // checkout holds the parent, so a retry joining its own clone keeps it.
+    if (
+        !wasCreated &&
+        sha !== baseline &&
+        !(
+            baseline &&
+            (await graphCheckoutHasAncestor(sandbox, baseline, sha, signal))
+        )
+    )
+        throw new GraphBaselineChangedError();
     return sha;
+}
+
+/**
+ * Whether `ancestor` is in the checkout's history of `head`. A commit outside
+ * a shallow clone is never reported as an ancestor.
+ */
+export async function graphCheckoutHasAncestor(
+    sandbox: SandboxInstance,
+    ancestor: string,
+    head: string,
+    signal?: AbortSignal,
+): Promise<boolean> {
+    if (!GIT_SHA.test(ancestor)) return false;
+    signal?.throwIfAborted();
+    // git exits 1 for "not an ancestor" and 128 for a commit missing from the
+    // clone. E2B rejects a non-zero exit instead of returning it, so the shell
+    // turns git's answer into output.
+    const result = await raceWithAbortSignal(
+        sandbox.run(
+            `if git -C ${shSingleQuote(sandbox.repoDir)} merge-base --is-ancestor ${ancestor} ${shSingleQuote(head)} 2>/dev/null; then echo ancestor; fi`,
+            { timeoutMs: 10_000, signal },
+        ),
+        signal,
+    );
+    return result.exitCode === 0 && result.stdout.trim() === 'ancestor';
 }
 
 /** null requests a complete snapshot when the old tree is unavailable or the diff is too large. */
@@ -36,8 +73,7 @@ export async function graphCheckoutFiles(
     signal?: AbortSignal,
 ): Promise<string[] | null> {
     signal?.throwIfAborted();
-    if (!baseline || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseline))
-        return null;
+    if (!baseline || !GIT_SHA.test(baseline)) return null;
     if (baseline === head) return [];
     const git = `git -C ${shSingleQuote(sandbox.repoDir)}`;
     // The sandbox fetches the parent at clone time. A more distant base can be outside its shallow history.
