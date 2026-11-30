@@ -4,7 +4,7 @@ import { FakeImageStoreProvider } from '@libs/runtime/fleet/testing';
 
 import type { CellSession } from '../hub-store';
 import { InMemoryImageStoreBook } from '../testing';
-import { bootGrantTtlSeconds, ImageStoreService, MAX_BOOT_GRANT_TTL_SECONDS, type PreparedImageStore, PR_IMAGE_MAX_ATTEMPTS_ABSOLUTE } from './image-store.service';
+import { bootGrantTtlSeconds, ImageStoreService, MAX_BOOT_GRANT_TTL_SECONDS, type PreparedImageStore, PR_IMAGE_MAX_ATTEMPTS_ABSOLUTE, PR_IMAGE_PUSH_HOLD_MS } from './image-store.service';
 
 // The shard's wait for the PR image its builder pushes (docs/runtime/shared-image-store.md sections 5 and 6).
 
@@ -16,6 +16,8 @@ const image = { fingerprint: 'f'.repeat(64), digest: `sha256:${'d'.repeat(64)}`,
 function setup(over: { waitMs?: number; start?: string } = {}) {
     const book = new InMemoryImageStoreBook();
     const claims = new Map<string, ClaimState>([['builder', 'bound']]);
+    const readyAt = new Map<string, string>();
+    const releasedAt = new Map<string, string>();
     const outcomes: string[] = [];
     const logs: { level: string; msg: string; extra: Record<string, unknown> }[] = [];
     let now = Date.parse(over.start ?? '2026-11-27T12:00:00.000Z');
@@ -27,6 +29,7 @@ function setup(over: { waitMs?: number; start?: string } = {}) {
         pools: { imageStoreOf: async () => ImageStoreConfigSchema.parse({ provider: 'fake' }) },
         providerFor: () => new FakeImageStoreProvider(),
         claimState: async (id) => claims.get(id) ?? null,
+        claimOf: async (id) => (claims.has(id) ? { state: claims.get(id)!, readyAt: readyAt.get(id) ?? null, releasedAt: releasedAt.get(id) ?? null, stateChangedAt: null } : null),
         metrics: { imageStoreGrant: () => undefined, imageStorePrImage: (o) => void outcomes.push(o) },
         log: (level, msg, extra) => void logs.push({ level, msg, extra: extra ?? {} }),
         now: () => new Date(now),
@@ -37,7 +40,7 @@ function setup(over: { waitMs?: number; start?: string } = {}) {
         },
     });
     const pending = () => book.startPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', expiresAt: '2099-01-01T00:00:00.000Z' });
-    return { service, book, claims, outcomes, logs, pending, onPoll: (f: (n: number) => void) => void (onPoll = f), polls: () => polls };
+    return { service, book, claims, readyAt, releasedAt, now: () => now, outcomes, logs, pending, onPoll: (f: (n: number) => void) => void (onPoll = f), polls: () => polls };
 }
 
 describe('a suite shard waiting for its PR image', () => {
@@ -270,6 +273,63 @@ describe('the push result the cell reports', () => {
         expect(await ctx.service.onPushed(claim, { status: 'failed', images: [], reason: 'push_failed' })).toBe('recorded');
         const line = ctx.logs.find((l) => l.msg === 'image_store.pr_image_failed');
         expect(line?.extra).toMatchObject({ reason: 'push_failed', claimId: 'pr-claim' });
+    });
+});
+
+// dev 2026-11-30: a Run's PR side was released with its ~11 min image push still running; the claim's end failed the row
+// `builder_ended`, the shards were refused and all 74 specs were not_run.
+describe('a builder claim that ends while its PR image push may still run', () => {
+    const writer = { ...ask, consumer: 'runtime', ref: { side: 'pr' as const, sha: SHA } };
+    const bk = { ...session, boundKey: 'run:org/run-1' };
+    const released = async (over: { readyAt?: boolean } = {}) => {
+        const ctx = setup({ start: FAR, waitMs: 40 * 60_000 });
+        await ctx.service.prepare(bk, writer, { claimId: 'builder', cellId: 'cell-s' });
+        if (over.readyAt !== false) ctx.readyAt.set('builder', new Date(ctx.now()).toISOString());
+        ctx.claims.set('builder', 'released');
+        ctx.releasedAt.set('builder', new Date(ctx.now()).toISOString());
+        return ctx;
+    };
+
+    it('keeps the row pending and its credential valid after a release that followed a successful boot', async () => {
+        const ctx = await released();
+        await ctx.service.onClaimEnded('builder');
+        expect(await ctx.book.prImage('org', 'env', SHA)).toMatchObject({ state: 'pending', builderClaim: 'builder' });
+        expect(await ctx.book.grantOf('builder')).not.toBeNull();
+    });
+
+    it('becomes ready when image.pushed arrives after the release, and the shard takes the digest', async () => {
+        const ctx = await released();
+        await ctx.service.onClaimEnded('builder');
+        ctx.onPoll((n) => {
+            if (n === 3) void ctx.service.onPushed({ claimId: 'builder', orgId: 'org', environmentId: 'env' } as never, { status: 'ok', images: [image] });
+        });
+        const prepared = (await ctx.service.prepare(session, ask, { claimId: 'shard-0', cellId: 'cell-s' })) as PreparedImageStore | undefined;
+        expect(prepared?.prImages).toEqual([{ fingerprint: image.fingerprint, digest: image.digest }]);
+        expect(ctx.outcomes).toContain('waited_ready');
+    });
+
+    it('fails the row once the hold after the release passes, and revokes the credential', async () => {
+        const ctx = await released();
+        await ctx.service.onClaimEnded('builder');
+        const prepared = await ctx.service.prepare(session, { ...ask, awaitPrImage: true }, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(prepared).toMatchObject({ unavailable: 'builder_ended' });
+        expect(ctx.now() - Date.parse(ctx.releasedAt.get('builder')!)).toBeGreaterThanOrEqual(PR_IMAGE_PUSH_HOLD_MS);
+        expect((await ctx.book.prImage('org', 'env', SHA))?.state).toBe('failed');
+        expect(await ctx.book.grantOf('builder')).toBeNull();
+    });
+
+    it('fails at once a builder that ended without a build (its boot never finished)', async () => {
+        const ctx = await released({ readyAt: false });
+        await ctx.service.onClaimEnded('builder');
+        expect((await ctx.book.prImage('org', 'env', SHA))?.state).toBe('failed');
+        expect(await ctx.book.grantOf('builder')).toBeNull();
+    });
+
+    it('fails at once a builder whose claim failed, even one that had been ready', async () => {
+        const ctx = await released();
+        ctx.claims.set('builder', 'failed');
+        await ctx.service.onClaimEnded('builder');
+        expect((await ctx.book.prImage('org', 'env', SHA))?.state).toBe('failed');
     });
 });
 

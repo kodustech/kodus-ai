@@ -165,7 +165,8 @@ describe('the shared image store at the hub', () => {
         expect((await ctx.book.grantOf(builder.claimId))?.renewals).toBe(1);
     });
 
-    it('ends the claim: its credential is no longer renewed and a PR image it never finished is failed, so shards stop waiting', async () => {
+    // dev 2026-11-30: the Run released its PR side while the cell's ~11 min push still ran, and the row was failed builder_ended.
+    it('a PR side released after its boot keeps its credential and its pending image, and image.pushed after the release makes the row ready', async () => {
         const ctx = setup();
         const c = await ctx.connect(WITH_STORE, 'run:org-a/run-1');
         const builder = await ctx.acquire(c, { side: 'pr', key: 'run-1:pr' });
@@ -175,7 +176,39 @@ describe('the shared image store at the hub', () => {
         await c.onMessage(frame('cell-a', 'ack', {}, { re: c.sock.last('claim.release').id }));
         await released;
         await tick();
-        expect(await ctx.book.grantOf(builder.claimId)).toBeNull();
+        expect(await ctx.book.grantOf(builder.claimId)).not.toBeNull();
+        expect(await ctx.book.prImage('org-a', 'shop', SHA)).toMatchObject({ state: 'pending', builderClaim: builder.claimId });
+        await c.onMessage(frame('cell-a', 'image.pushed', { status: 'ok', images: [{ fingerprint: fp('1'), digest: dg('1'), bytes: 10, pushMs: 5 }] }, { claimId: builder.claimId }));
+        expect(await ctx.book.prImage('org-a', 'shop', SHA)).toMatchObject({ state: 'ready' });
+    });
+
+    it('a PR side that ended without a build (released before it was ready): its credential is revoked and its image failed at once', async () => {
+        const ctx = setup();
+        const c = await ctx.connect(WITH_STORE, 'run:org-a/run-1');
+        const p = ctx.hub.acquire('cell-a', {
+            organizationId: 'org-a',
+            environmentId: 'shop',
+            runId: 'run-1',
+            imageId: 'img-1',
+            ref: { side: 'pr', sha: SHA },
+            consumer: 'runtime',
+            idempotencyKey: 'run-1:pr-fail',
+            expose: [{ service: 'web', port: 3000, kind: 'http' }],
+            repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
+            repoToken: 'tok',
+        });
+        p.catch(() => undefined);
+        await tick();
+        await tick();
+        const req = c.sock.last('claim.acquire');
+        await c.onMessage(frame('cell-a', 'ack', {}, { re: req.id }));
+        const released = ctx.hub.claims.release({ claimId: req.claimId, organizationId: 'org-a' });
+        await tick();
+        await tick();
+        await c.onMessage(frame('cell-a', 'ack', {}, { re: c.sock.last('claim.release').id }));
+        await released;
+        await tick();
+        expect(await ctx.book.grantOf(req.claimId)).toBeNull();
         expect(await ctx.book.prImage('org-a', 'shop', SHA)).toMatchObject({ state: 'failed', reason: 'builder_ended' });
     });
 

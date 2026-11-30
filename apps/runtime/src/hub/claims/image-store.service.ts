@@ -108,6 +108,12 @@ export type StoreAsk = {
 
 /** How long a failed `builder_ended` row is given to be taken up again by a new builder before a waiting shard believes it. */
 export const PR_IMAGE_STALE_GRACE_MS = 90_000;
+/**
+ * How long after its release a builder claim's PR image push is given to report (image.pushed) before its pending row is
+ * failed. The cell holds a released machine's images up to 20 min for a push still reading them (prPushHoldMax), plus the
+ * claim's own storePushWait; this adds the margin for the result to arrive.
+ */
+export const PR_IMAGE_PUSH_HOLD_MS = 25 * 60_000;
 /** How many builders may be granted a push for one sha in a day: a failed image is restarted by a new builder only this often. */
 export const PR_IMAGE_MAX_ATTEMPTS_PER_DAY = 3;
 /**
@@ -144,6 +150,11 @@ export class ImageStoreService {
             /** The provider for a config's kind, or undefined when this hub cannot serve it (no signing key). */
             providerFor: (config: ImageStoreConfig) => ImageStoreProvider | undefined;
             claimState: (claimId: string) => Promise<ClaimState | null>;
+            /**
+             * The claim row, to tell a builder released after its boot (its PR image push may still be running) from one that
+             * ended without a build. Without it, an ended builder is always taken as having no push.
+             */
+            claimOf?: (claimId: string) => Promise<Pick<ClaimRow, 'state' | 'readyAt' | 'releasedAt' | 'stateChangedAt'> | null>;
             metrics: ImageStoreMetrics;
             log: HubLog;
             now: () => Date;
@@ -262,8 +273,11 @@ export class ImageStoreService {
                 // Pending: the builder may have ended through a path that never told this service (a revocation, a lease sweep).
                 const builder = await this.deps.claimState(row.builderClaim);
                 if (builder === null || !LIVE_CLAIM_STATES.includes(builder)) {
-                    await this.deps.book.failPendingOf(row.builderClaim, 'builder_ended');
-                    continue;
+                    // Released after its boot: the cell's push may still run, and its result arrives after the release, until the hold.
+                    if (!(await this.pushMayRun(row.builderClaim))) {
+                        await this.endBuilder(row.builderClaim);
+                        continue;
+                    }
                 }
                 capCause = 'wait_timeout';
             }
@@ -327,19 +341,46 @@ export class ImageStoreService {
         }
     }
 
-    /** The claim ended: no more renewals, and a PR image it never finished is failed so its shards stop waiting. */
+    /**
+     * The claim ended: no more renewals. A builder released after its boot keeps its credential and its pending PR image: the cell
+     * pushes after the release (it holds the images for it) and reports `image.pushed` to a released claim. Any other end (the
+     * boot failed, a lease sweep, a revocation) revokes the credential and fails the image at once.
+     */
     async onClaimEnded(claimId: string): Promise<void> {
         try {
-            const rec = await this.deps.book.grantOf(claimId);
-            if (!rec) return;
-            await this.deps.book.revokeGrant(claimId, this.deps.now().toISOString());
-            const config = await this.deps.pools.imageStoreOf(rec.poolId);
-            await (config ? this.deps.providerFor(config) : undefined)?.revoke(claimId);
-            if ((await this.deps.book.failPendingOf(claimId, 'builder_ended')) > 0) this.deps.metrics.imageStorePrImage('failed');
+            if (await this.pushMayRun(claimId)) {
+                this.deps.log('info', 'image_store.push_in_flight', { claimId, holdMs: PR_IMAGE_PUSH_HOLD_MS });
+                return;
+            }
+            await this.endBuilder(claimId);
         } catch (e) {
             degrade('image_store_revoke', e, { claimId });
             this.deps.log('warn', 'image_store.revoke_failed', { claimId, error: (e as Error).message });
         }
+    }
+
+    /**
+     * Whether a pending PR image of this ended claim may still be pushed: the claim was released after its boot finished (its
+     * PR push starts when the boot ends), it still holds its push credential, and the hold after the release has not passed.
+     */
+    private async pushMayRun(claimId: string): Promise<boolean> {
+        const claim = await this.deps.claimOf?.(claimId);
+        if (!claim || claim.state !== 'released' || !claim.readyAt) return false;
+        const rec = await this.deps.book.grantOf(claimId);
+        if (!rec || !rec.repos.some((r) => r.scope === 'pr' && r.push)) return false;
+        const since = Date.parse(claim.releasedAt ?? claim.stateChangedAt ?? '');
+        return Number.isNaN(since) || this.deps.now().getTime() - since < PR_IMAGE_PUSH_HOLD_MS;
+    }
+
+    /** The builder is done for good: its credential revoked and a PR image it never finished failed, so its shards stop waiting. */
+    private async endBuilder(claimId: string): Promise<void> {
+        const rec = await this.deps.book.grantOf(claimId);
+        if (rec) {
+            await this.deps.book.revokeGrant(claimId, this.deps.now().toISOString());
+            const config = await this.deps.pools.imageStoreOf(rec.poolId);
+            await (config ? this.deps.providerFor(config) : undefined)?.revoke(claimId);
+        }
+        if ((await this.deps.book.failPendingOf(claimId, 'builder_ended')) > 0) this.deps.metrics.imageStorePrImage('failed');
     }
 
     /** `image.pushed` from the builder's cell: recorded only for the claim that asked to push this sha. */
