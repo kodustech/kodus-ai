@@ -74,7 +74,7 @@ The value is never persisted, logged, put in a report, sent to the model, or kep
 
 ## Limits
 
-- At most 8 roles; one header per role; the value is one line.
+- At most 8 roles; one header per role; the value is one line of at least 8 characters (a shorter one would be masked inside ordinary text and field names of the answer).
 - Only the environment of a compose service is read (`printenv`). A credential that is a file, a
   seeded user's login or a token the app mints is not a role.
 - A value the app transforms before it echoes it (a hash, a different encoding) is not masked.

@@ -66,11 +66,11 @@ describe('probe roles resolved by the worker', () => {
     });
 
     it('puts the scheme before the value with one space', async () => {
-        const { env, execs } = machines({ exec: (_c, req) => ({ stepId: req.stepId, exitCode: 0, stdout: 'tok-123\n', stderr: '', truncated: false, durationMs: 1, transport: 'ok' }) });
+        const { env, execs } = machines({ exec: (_c, req) => ({ stepId: req.stepId, exitCode: 0, stdout: 'tok-12345678\n', stderr: '', truncated: false, durationMs: 1, transport: 'ok' }) });
         const probe = ProbeSchema.parse({ ...adminProbe, spec: { ...adminProbe.spec, role: 'user', headers: { Accept: 'application/json', authorization: 'stale' } } });
         const out = await prepareRole(runRolesOf(ROLES), { env, claimId: 'b', probe, stepId: 'step-1' });
         expect(out).toEqual({ probe: { ...probe, spec: expect.not.objectContaining({ role: expect.anything() }) } });
-        expect((out as any).probe.spec.headers).toEqual({ Accept: 'application/json', Authorization: 'Bearer tok-123' });
+        expect((out as any).probe.spec.headers).toEqual({ Accept: 'application/json', Authorization: 'Bearer tok-12345678' });
         expect(execs[0].req.command).toBe('printenv API_TOKEN');
     });
 
@@ -102,6 +102,7 @@ describe('probe roles resolved by the worker', () => {
         ['a variable that is not set', { exitCode: 1, stdout: '' }, 'is not set'],
         ['an empty variable', { exitCode: 0, stdout: '\n' }, 'is empty'],
         ['a value the cell masked', { exitCode: 0, stdout: '[redacted:secret]\n' }, 'masked'],
+        ['a value too short to mask safely', { exitCode: 0, stdout: 'admin\n' }, 'shorter than 8 characters'],
     ])('sends nothing and says why when it reads %s', async (_n, out, why) => {
         const { env, sent } = machines({ exec: (_c, req) => ({ stepId: req.stepId, stderr: '', truncated: false, durationMs: 1, transport: 'ok', ...out }) });
         const evidence: any[] = [];

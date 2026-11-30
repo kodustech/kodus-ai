@@ -16,6 +16,13 @@ import { isSecurityViolation } from './security-violation';
 /** One `printenv` of a variable of a service: short, it reads no file and starts no process of the app. */
 export const ROLE_EXEC_TIMEOUT_MS = 10_000;
 
+/**
+ * The shortest value a role may have. The value is masked wherever it shows up in an answer, keys included: a short one
+ * ("admin", "e2e") would also be masked inside ordinary text and field names, and the gate would compare damaged
+ * answers. A credential that short is no credential anyway.
+ */
+export const ROLE_VALUE_MIN_CHARS = 8;
+
 export type RolePrepared =
     /** The probe to send: no `role`, the header set (or the probe itself when it names no role). */
     | { probe: Probe }
@@ -76,6 +83,7 @@ export class RunRoles {
         const value = out.stdout.replace(/\r?\n$/, '');
         if (!value.trim()) return { failure: `${what} is empty in that service` };
         if (/[\r\n]/.test(value)) return { failure: `${what} is not one line` };
+        if (value.length < ROLE_VALUE_MIN_CHARS) return { failure: `${what} is shorter than ${ROLE_VALUE_MIN_CHARS} characters: too short to mask in an answer without damaging it` };
         // Known before anything else reads the value, so nothing after this can carry it unmasked.
         this.values.add(value);
         this.cache.set(`${claimId}\0${name}`, value);
