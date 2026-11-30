@@ -40,7 +40,7 @@ func (Tmpfs) Cap(dir string) error {
 	if initNS, err := os.Readlink("/proc/1/ns/mnt"); err != nil || initNS != self {
 		return fmt.Errorf("coverage: the cell is not in the host's mount namespace (%s, init %s): Docker would not see the cap: %w", self, initNS, err)
 	}
-	opts := "size=" + strconv.Itoa(dirBytesFor(memTotal())) + ",nr_inodes=" + strconv.Itoa(DirFiles) + ",mode=1777"
+	opts := "size=" + strconv.Itoa(DirBytes) + ",nr_inodes=" + strconv.Itoa(DirFiles) + ",mode=1777"
 	if err := syscall.Mount("kodus-coverage", dir, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, opts); err != nil {
 		return fmt.Errorf("coverage: mount: %w", err)
 	}
@@ -51,7 +51,7 @@ func (Tmpfs) Cap(dir string) error {
 	return nil
 }
 
-// tmpfsCapped: dir is a tmpfs of at most MaxDirBytes and DirFiles.
+// tmpfsCapped: dir is a tmpfs of at most DirBytes and DirFiles.
 func tmpfsCapped(dir string) (bool, error) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(dir, &st); err != nil {
@@ -61,28 +61,7 @@ func tmpfsCapped(dir string) (bool, error) {
 		return false, nil
 	}
 	bytes := uint64(st.Blocks) * uint64(st.Bsize) //nolint:gosec // G115: statfs counts and block size are non-negative
-	return bytes > 0 && bytes <= MaxDirBytes && st.Files > 0 && st.Files <= DirFiles, nil
-}
-
-// memTotal is the host's memory (/proc/meminfo MemTotal), 0 when unread.
-func memTotal() uint64 {
-	f, err := os.Open("/proc/meminfo")
-	if err != nil {
-		return 0
-	}
-	defer func() { _ = f.Close() }()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		if rest, ok := strings.CutPrefix(sc.Text(), "MemTotal:"); ok {
-			fields := strings.Fields(rest)
-			if len(fields) > 0 {
-				if kb, err := strconv.ParseUint(fields[0], 10, 64); err == nil {
-					return kb << 10
-				}
-			}
-		}
-	}
-	return 0
+	return bytes > 0 && bytes <= DirBytes && st.Files > 0 && st.Files <= DirFiles, nil
 }
 
 func (Tmpfs) Release(dir string) error {

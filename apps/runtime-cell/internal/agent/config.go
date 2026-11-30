@@ -151,7 +151,7 @@ type Config struct {
 	// unsupported_driver. cmd/cell turns it on unless -exercised-lines=false.
 	ExercisedLines bool
 	// CoverageCap bounds each instrumented claim's coverage directory
-	// (coverage.DirBytes, coverage.DirFiles); a claim it cannot cap is not
+	// (coverage.DirBytes, coverage.DirFiles; folded by coverage.Compact); a claim it cannot cap is not
 	// instrumented. Nil: coverage.Tmpfs, a tmpfs mounted over it.
 	CoverageCap coverage.Capper
 	OrgKey      func(orgID string) (string, error)

@@ -43,7 +43,7 @@ const (
 	MaxMeasure = 30 * time.Second
 )
 
-// Prepare makes the claim's coverage directory, capped by c (dirBytesFor,
+// Prepare makes the claim's coverage directory, capped by c (DirBytes,
 // DirFiles; writable by any uid of its services), and the preload they
 // read. A directory c cannot cap is ErrUncapped: the claim is then not
 // instrumented. A second call (a reset's boot) keeps the directory's files.
@@ -97,7 +97,7 @@ type Counter struct {
 	slot chan struct{} // one mapping at a time on the cell
 
 	mu   sync.Mutex
-	dirs map[string]dirState // by coverage directory (Sweep)
+	dirs map[string]*dirState // by coverage directory (Sweep)
 }
 
 // measure maps the claim's coverage once the cell's one mapping slot is
@@ -122,7 +122,7 @@ func (k *Counter) measure(ctx context.Context, files []exercised.File, dir strin
 func (k *Counter) compactAndMeasure(ctx context.Context, c Claim, files []exercised.File, read exercised.Source) ([]exercised.Result, error) {
 	compactMu.Lock()
 	defer compactMu.Unlock()
-	if _, err := compact(c.Dir, 0); err != nil {
+	if _, err := compact(ctx, c.Dir, 0); err != nil {
 		c.Log.Warn("claim.coverage.compact_failed", "err", err)
 	}
 	return k.measure(ctx, files, c.Dir, read)
@@ -226,7 +226,7 @@ func (k *Counter) FlushBeforeReset(ctx context.Context, c Claim) {
 	}
 	// The reset ends the services: what they wrote is folded before it.
 	defer func() {
-		if _, err := Compact(c.Dir, 0); err != nil {
+		if _, err := Compact(ctx, c.Dir, 0); err != nil {
 			c.Log.Warn("claim.coverage.compact_failed", "err", err)
 		}
 	}()

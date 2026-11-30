@@ -12,32 +12,28 @@ import (
 
 // The bound of a claim's coverage directory. The services write it as a
 // bind, outside their writable layer's storage_opt cap, so the directory
-// is a tmpfs of its own: past its size or DirFiles a write fails (ENOSPC)
-// inside the PR's process, and nothing reaches the host's disk. Its size is
-// a sixteenth of the host's memory (a tmpfs holds memory only for what is
-// written), between MinDirBytes and MaxDirBytes: an app of many processes
-// writes a whole V8 file from each, and Sweep folds them as it goes, so the
-// size is the room between two sweeps, never the coverage a Run keeps (that
-// is bounded by exercised.MaxCoverageBytes once folded). A mount that fills
-// anyway is claim.coverage.full and the claim's lines are unknown (Sweep).
+// is a tmpfs of its own: past DirBytes or DirFiles a write fails (ENOSPC)
+// inside the PR's process, and nothing reaches the host's disk. The pages
+// are charged to the cgroup of the process that wrote them (the claim's
+// container), so the size is also memory the app can lose: DirBytes is the
+// room between two sweeps, not what a Run keeps. An app of many processes
+// writes a whole V8 file from each, and Sweep (every SweepEvery) folds them,
+// so what stays is bounded by exercised.MaxCoverageBytes. It is twice the
+// old 65 MiB and not a share of the host's memory, because folding keeps the
+// directory small. A mount that fills anyway is claim.coverage.full and the
+// claim's lines are unknown (Sweep). Not counted in the cell's memory
+// admission (docs/runtime/exercised-lines.md).
 const (
-	MinDirBytes = 128 << 20
-	MaxDirBytes = 512 << 20
-	DirFiles    = 4*exercised.MaxCoverageFiles + exercised.MaxStartMarkers
+	DirBytes = 128 << 20
+	DirFiles = 4*exercised.MaxCoverageFiles + exercised.MaxStartMarkers
 )
-
-// dirBytesFor is the size of the tmpfs on a host with memTotal bytes of
-// memory (zero when unknown: MinDirBytes).
-func dirBytesFor(memTotal uint64) int {
-	return int(min(max(memTotal/16, MinDirBytes), MaxDirBytes)) //nolint:gosec // G115: bounded by MaxDirBytes
-}
 
 // ErrUncapped means the coverage directory could not be bounded, so the claim
 // is not instrumented.
 var ErrUncapped = errors.New("coverage: the coverage directory cannot be capped")
 
 // Capper bounds a claim's coverage directory. Cap leaves dir a mount of at
-// most MaxDirBytes and DirFiles, or fails; a dir capped already stays as it
+// most DirBytes and DirFiles, or fails; a dir capped already stays as it
 // is (a reset's boot). Release takes the cap off, and does nothing to a dir
 // that has none. Recover takes off the caps a cell that stopped without
 // its releases left under claims (<workdir>/claims), and says how many.

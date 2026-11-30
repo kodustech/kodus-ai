@@ -2,12 +2,15 @@ package coverage
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -72,18 +75,31 @@ type scriptAcc struct {
 // stay: a process still alive writes under its pid again. Written to a
 // temporary name and renamed in, so the reader sees every file or the
 // merged one, and both give the same count.
-func Compact(dir string, minAge time.Duration) (CompactStats, error) {
+func Compact(ctx context.Context, dir string, minAge time.Duration) (CompactStats, error) {
 	compactMu.Lock()
 	defer compactMu.Unlock()
-	return compact(dir, minAge)
+	return compact(ctx, dir, minAge)
+}
+
+// errBusy: another compaction or a count holds compactMu.
+var errBusy = errors.New("coverage: another compaction or count is running")
+
+// tryCompact is Compact that gives up, with errBusy, rather than wait for a
+// count mapping the directory (up to MaxMeasure).
+func tryCompact(ctx context.Context, dir string, minAge time.Duration) (CompactStats, error) {
+	if !compactMu.TryLock() {
+		return CompactStats{}, errBusy
+	}
+	defer compactMu.Unlock()
+	return compact(ctx, dir, minAge)
 }
 
 // compact runs passes of at most maxCompactFiles files each until one has
 // nothing left over, so a directory of any number of files ends as one.
-func compact(dir string, minAge time.Duration) (CompactStats, error) {
+func compact(ctx context.Context, dir string, minAge time.Duration) (CompactStats, error) {
 	var total CompactStats
 	for range maxPasses {
-		st, full, err := compactPass(dir, minAge)
+		st, full, err := compactPass(ctx, dir, minAge)
 		total.Merged += st.Merged
 		total.BytesBefore += st.BytesBefore
 		total.Kept, total.BytesAfter = st.Kept, max(total.BytesAfter, st.BytesAfter)
@@ -95,7 +111,7 @@ func compact(dir string, minAge time.Duration) (CompactStats, error) {
 }
 
 // compactPass is one pass; full says it stopped at its file bound.
-func compactPass(dir string, minAge time.Duration) (st CompactStats, full bool, err error) {
+func compactPass(ctx context.Context, dir string, minAge time.Duration) (st CompactStats, full bool, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -122,6 +138,9 @@ func compactPass(dir string, minAge time.Duration) (st CompactStats, full bool, 
 	var folded []string
 	var read int64
 	for _, n := range names {
+		if err := ctx.Err(); err != nil {
+			return CompactStats{Kept: len(names)}, false, err
+		}
 		if !starts[pidOf(n, "coverage-")] || len(folded) >= maxCompactFiles || read >= maxCompactBytes {
 			st.Kept++
 			continue
@@ -154,14 +173,26 @@ func compactPass(dir string, minAge time.Duration) (st CompactStats, full bool, 
 		st.Kept += len(folded)
 		return st, false, nil
 	}
-	target := "coverage-" + pidOf(folded[0], "coverage-") + "-merged.json"
+	// Never a name that holds a file this pass did not fold: its coverage
+	// is in no other file.
+	target := ""
+	for seq := 0; ; seq++ {
+		target = "coverage-" + pidOf(folded[0], "coverage-") + "-merged"
+		if seq > 0 {
+			target += "-" + strconv.Itoa(seq)
+		}
+		target += ".json"
+		if _, err := os.Lstat(filepath.Join(dir, target)); err != nil || slices.Contains(folded, target) {
+			break
+		}
+	}
 	written, err := writeMerged(dir, target, acc)
 	if err != nil {
 		return CompactStats{Kept: len(names)}, false, err
 	}
 	st.BytesAfter = written
 	for _, n := range folded {
-		if !strings.HasSuffix(n, "-merged.json") { // an earlier merge is not a file the Run wrote
+		if !isMerged(n) { // an earlier merge is not a file the Run wrote
 			st.Merged++
 			if info, _ := os.Lstat(filepath.Join(dir, n)); info != nil {
 				st.BytesBefore += info.Size()
@@ -175,6 +206,11 @@ func compactPass(dir string, minAge time.Duration) (st CompactStats, full bool, 
 		}
 	}
 	return st, len(folded) >= maxCompactFiles, nil
+}
+
+// isMerged: a file a compaction wrote.
+func isMerged(name string) bool {
+	return strings.HasPrefix(name, "coverage-") && strings.Contains(name, "-merged")
 }
 
 // pidOf is the pid a coverage file or start marker name carries after

@@ -22,7 +22,7 @@ func needRoot(t *testing.T) {
 	}
 }
 
-// A PR that writes its coverage directory without end stops at its size (dirBytesFor)
+// A PR that writes its coverage directory without end stops at DirBytes
 // (ENOSPC in its own process), and at DirFiles files: the host's disk never
 // sees it.
 func TestTmpfsCapStopsWritesPastTheBound(t *testing.T) {
@@ -42,7 +42,7 @@ func TestTmpfsCapStopsWritesPastTheBound(t *testing.T) {
 	}
 	chunk := bytes.Repeat([]byte("x"), 1<<20)
 	written := 0
-	size := dirBytesFor(memTotal())
+	size := DirBytes
 	for written <= size {
 		n, err := f.Write(chunk)
 		written += n

@@ -2,6 +2,10 @@ package coverage
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/exercised"
@@ -10,7 +14,7 @@ import (
 // What a sweep does to a claim's coverage directory.
 const (
 	// SweepEvery is how often the agent sweeps every instrumented claim.
-	SweepEvery = 5 * time.Second
+	SweepEvery = 2 * time.Second
 	// SweepFiles: a directory with this many coverage files is compacted.
 	SweepFiles = 8
 	// compactAbove: or one a quarter full.
@@ -37,75 +41,162 @@ type Fill struct {
 var fillOf = fill
 
 // dirState is what a sweep keeps of one claim's directory: whether it said
-// the mount was nearly full or full, so each is said once.
-type dirState struct{ warned, full bool }
+// the mount was nearly full, full or that a write failed (each once), the
+// files it already checked, and whether the claim was released.
+type dirState struct {
+	warned, full, released bool
+	seen                   map[string]bool
+}
 
 // Sweep keeps a claim's coverage directory from filling (feature
 // exercisedLines): it folds the files the Run's processes wrote into one
 // (Compact) when there are many or the mount is a quarter used, and says,
 // once each, when the mount is nearly full (claim.coverage.nearly_full) or
 // full (claim.coverage.full, with an alarm). A full mount means the
-// services lost writes (ENOSPC), so the claim's lines are unknown from then
-// on: Count answers coverage_too_large instead of taking the lost lines for
-// lines that did not run. A no-op for a claim with no directory.
+// services lost writes (ENOSPC), and so does a file the services left half
+// written or without a start marker (claim.coverage.write_failed, alarm):
+// ENOSPC between two sweeps leaves exactly that once the compaction freed
+// the room. The claim's lines are unknown from then on: Count answers
+// coverage_too_large instead of taking the lost lines for lines that did not
+// run. A sweep never waits for a count that holds the compaction lock, and
+// skips a released claim.
 func (k *Counter) Sweep(ctx context.Context, c Claim) {
-	if c.Dir == "" || ctx.Err() != nil {
+	if c.Dir == "" || ctx.Err() != nil || k.released(c.Dir) {
 		return
+	}
+	if bad := k.failedWrites(c.Dir); bad > 0 {
+		k.mark(c.Dir, func(st *dirState) bool { done := st.full; st.full = true; return !done }, func() {
+			c.Log.Error("claim.coverage.write_failed", "files", bad, "alarm", true)
+		})
 	}
 	f, haveFill := fillOf(c.Dir)
 	if files := measureDir(c.Dir).files; files >= SweepFiles || (haveFill && f.Total > 0 && float64(f.Used) >= compactAbove*float64(f.Total)) {
-		before := f
-		if st, err := Compact(c.Dir, settleAge); err != nil {
+		switch st, err := tryCompact(ctx, c.Dir, settleAge); {
+		case errors.Is(err, errBusy):
+		case err != nil:
 			c.Log.Warn("claim.coverage.compact_failed", "err", err, "files", files)
-		} else if st.Merged > 0 {
+		case st.Merged > 0:
 			c.Log.Info("claim.coverage.compacted", "files", st.Merged, "kept", st.Kept, "bytesBefore", st.BytesBefore, "bytesAfter", st.BytesAfter)
 			f, haveFill = fillOf(c.Dir)
 		}
-		_ = before
 	}
 	if !haveFill || f.Total == 0 {
 		return
 	}
-	st := k.state(c.Dir)
 	switch free := f.Total - min(f.Used, f.Total); {
 	case free < freeBytesMin || f.FreeInodes < freeInodesMin:
-		if !st.full {
-			st.full = true
-			k.setState(c.Dir, st)
+		k.mark(c.Dir, func(st *dirState) bool { done := st.full; st.full = true; return !done }, func() {
 			c.Log.Error("claim.coverage.full", "usedBytes", f.Used, "totalBytes", f.Total, "freeInodes", f.FreeInodes, "alarm", true)
-		}
+		})
 	case float64(f.Used) >= nearlyFull*float64(f.Total):
-		if !st.warned {
-			st.warned = true
-			k.setState(c.Dir, st)
+		k.mark(c.Dir, func(st *dirState) bool { done := st.warned; st.warned = true; return !done }, func() {
 			c.Log.Warn("claim.coverage.nearly_full", "usedBytes", f.Used, "totalBytes", f.Total, "freeInodes", f.FreeInodes)
-		}
+		})
 	}
 }
 
-func (k *Counter) state(dir string) dirState {
+// mark applies set to dir's state under the lock, and runs say when it
+// changed something and the claim is not released.
+func (k *Counter) mark(dir string, set func(*dirState) bool, say func()) {
 	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.dirs[dir]
+	st := k.stateLocked(dir)
+	changed := !st.released && set(st)
+	k.mu.Unlock()
+	if changed {
+		say()
+	}
 }
 
-func (k *Counter) setState(dir string, s dirState) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+func (k *Counter) stateLocked(dir string) *dirState {
 	if k.dirs == nil {
-		k.dirs = map[string]dirState{}
+		k.dirs = map[string]*dirState{}
 	}
-	k.dirs[dir] = s
+	st := k.dirs[dir]
+	if st == nil {
+		st = &dirState{seen: map[string]bool{}}
+		k.dirs[dir] = st
+	}
+	return st
 }
 
-// lost: a sweep saw dir's mount full, so the services lost coverage writes.
-func (k *Counter) lost(dir string) bool { return k.state(dir).full }
+func (k *Counter) released(dir string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.stateLocked(dir).released
+}
 
-// Forget drops what a sweep kept of a claim's directory, as the claim goes.
+// lost: a sweep saw dir's mount full or a write fail, so the services lost
+// coverage writes.
+func (k *Counter) lost(dir string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.stateLocked(dir).full
+}
+
+// Forget ends a claim's directory: its state goes and no sweep in flight
+// brings it back. Called as the claim is released.
 func (k *Counter) Forget(dir string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	delete(k.dirs, dir)
+	st := k.stateLocked(dir)
+	*st = dirState{released: true}
+}
+
+// failedWrites counts the coverage files, not yet checked and older than
+// settleAge, that a failed write leaves: the services' own files that end
+// anywhere but at the closing brace V8's JSON ends with, and files whose pid
+// left no start marker (the preload's marker write failed too). Cheap: names
+// and the last byte of each new file.
+func (k *Counter) failedWrites(dir string) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	starts := map[string]bool{}
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasPrefix(e.Name(), exercised.StartMarkerPrefix) {
+			starts[pidOf(e.Name(), exercised.StartMarkerPrefix)] = true
+		}
+	}
+	bad := 0
+	now := time.Now()
+	for _, e := range entries {
+		n := e.Name()
+		if !e.Type().IsRegular() || !strings.HasPrefix(n, "coverage-") || !strings.HasSuffix(n, ".json") || isMerged(n) {
+			continue
+		}
+		k.mu.Lock()
+		seen := k.stateLocked(dir).seen[n]
+		k.mu.Unlock()
+		if seen {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || now.Sub(info.ModTime()) < settleAge {
+			continue // may be being written
+		}
+		if !starts[pidOf(n, "coverage-")] || !endsWithBrace(filepath.Join(dir, n), info.Size()) {
+			bad++
+		}
+		k.mu.Lock()
+		k.stateLocked(dir).seen[n] = true
+		k.mu.Unlock()
+	}
+	return bad
+}
+
+// endsWithBrace: the file's last non-blank byte is '}'.
+func endsWithBrace(p string, size int64) bool {
+	f, err := os.Open(p) //nolint:gosec // G304: a file of the claim's own coverage directory
+	if err != nil || size == 0 {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	tail := make([]byte, min(size, 16))
+	if _, err := f.ReadAt(tail, size-int64(len(tail))); err != nil {
+		return false
+	}
+	return strings.HasSuffix(strings.TrimRight(string(tail), " \t\r\n"), "}")
 }
 
 // unknownResults is the answer when coverage was lost: every JS file

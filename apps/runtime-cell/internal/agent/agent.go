@@ -47,16 +47,18 @@ type Agent struct {
 	// trimHello asks the next hello to fit an older hub's 32 features: set
 	// when a hub refused a longer hello's body, cleared by the next one.
 	trimHello atomic.Bool
-	cfg       Config
-	clock     clock.Clock
-	log       *slog.Logger
-	leases    *lease.Manager
-	deadman   *lease.DeadMan
-	steps     *dedup.Store
-	claims    *claims.Registry
-	outbox    *outbox.Outbox
-	m         agentMetrics
-	wg        sync.WaitGroup
+	// sweepingCoverage: a coverage sweep is running (session.go housekeeping).
+	sweepingCoverage atomic.Bool
+	cfg              Config
+	clock            clock.Clock
+	log              *slog.Logger
+	leases           *lease.Manager
+	deadman          *lease.DeadMan
+	steps            *dedup.Store
+	claims           *claims.Registry
+	outbox           *outbox.Outbox
+	m                agentMetrics
+	wg               sync.WaitGroup
 	// ceilingFallbackLogged holds the consumers whose ceiling fell back to the generated default, logged once each.
 	ceilingFallbackLogged sync.Map
 

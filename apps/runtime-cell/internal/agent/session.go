@@ -263,7 +263,14 @@ func (a *Agent) housekeeping(ctx context.Context, rc RunConfig) {
 		case <-ctx.Done():
 			return
 		case <-covTick:
-			a.sweepCoverage(ctx)
+			// Beside the lease and dead-man work, never in front of it: a
+			// sweep can wait on disk, and one at a time is enough.
+			if a.sweepingCoverage.CompareAndSwap(false, true) {
+				a.goTracked(func(ctx context.Context) {
+					defer a.sweepingCoverage.Store(false)
+					a.sweepCoverage(ctx)
+				})
+			}
 		case <-dm.C:
 			if a.deadman.Tick(ctx) != lease.Healthy {
 				a.ReapDeadClaims(ctx)

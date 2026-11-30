@@ -106,7 +106,7 @@ Built (Node, docker-gvisor):
   3 s on the clock, `internal/exercised` maps), `-exercised-lines` on by default. microvm and k8s have no flusher and
   answer `unsupported_driver`.
 - The coverage directory's bound (section 10): a tmpfs the cell mounts over `<claim>/coverage`
-  (`agent/coverage` `Tmpfs`, 128 to 512 MiB and 1280 files), released before the claim's directory goes, recovered at start.
+  (`agent/coverage` `Tmpfs`, 128 MiB and 1280 files), released before the claim's directory goes, recovered at start.
 - Worker and hub: `entry-points/executable-lines.ts` (the lines sent), durable step `exercised` in
   `run-orchestrator.ts`, `RunDeps.requestExercised` through `POST internal/claims/:id/exercised`.
 - Verdict: `run/exercised-lines.ts`, applied in `run-state.ts` `decideRunVerdict`; threshold from the Run request's
@@ -157,10 +157,10 @@ root"). No unit for the agent itself is in the tree (`docs/runtime/cell-distribu
 
 Choice: a tmpfs mounted over the directory by the cell (`agent/coverage` `Tmpfs`):
 
-- `size` a sixteenth of the host's memory between 128 and 512 MiB, `nr_inodes=1280`, `mode=1777`,
+- `size=128 MiB` (the room between two sweeps; the pages are charged to the claim's container cgroup, so it is not sized from the host's memory), `nr_inodes=1280`, `mode=1777`,
   `nosuid,nodev,noexec`. An app of many processes (a Firebase emulator with a worker per function) writes a whole V8
   file from each, megabytes apiece, so the size is the room between two sweeps, not what a Run keeps: the agent
-  sweeps every instrumented claim every 5 s (`coverage.Counter.Sweep`) and folds the files of finished processes
+  sweeps every instrumented claim every 2 s (`coverage.Counter.Sweep`) and folds the files of finished processes
   into one (`coverage.Compact`: per script the characters that ran in any file, with its source map cache entry, the
   union the reader takes), and `Count` folds before it reads. A mount that fills anyway is `claim.coverage.full`
   (alarm; `nearly_full` at 75%): the services lost writes, so the claim's lines answer `coverage_too_large`, never a
@@ -176,7 +176,7 @@ Choice: a tmpfs mounted over the directory by the cell (`agent/coverage` `Tmpfs`
   uninstrumented (`claim.coverage.uncapped`) and reads `no_coverage_written`. Not caught: a cell run as a privileged
   container with the Docker socket. Its init is its own, so the check passes, yet Docker never sees its mounts. A
   cell in a default container has no `CAP_SYS_ADMIN` and is refused at the mount.
-- Not counted in the cell's memory admission: up to 512 MiB of host memory per instrumented machine, two per Run.
+- Not counted in the cell's memory admission: up to 128 MiB of host memory per instrumented machine (charged to the claim's cgroup; the cell's memory admission does not plan for it, and folding keeps real use far below), two per Run.
 - The cap lives as long as the claim: a reset's boot keeps it and its files. Release unmounts it before removing the
   claim's directory; a cell that stopped without its releases has its caps unmounted at the next start
   (`Tmpfs.Recover`, from `/proc/self/mountinfo`).

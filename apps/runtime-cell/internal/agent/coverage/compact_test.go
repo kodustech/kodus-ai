@@ -84,7 +84,7 @@ func TestCompactFoldsManyFilesIntoOneThatAnswersTheSame(t *testing.T) {
 		t.Fatalf("200 files read %+v %v, want coverage_too_large", r, err)
 	}
 	before := measureDir(dir)
-	st, err := Compact(dir, 0)
+	st, err := Compact(context.Background(), dir, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestCompactKeepsTheSourceMapCache(t *testing.T) {
 	if err != nil || !want.Measured {
 		t.Fatalf("before: %+v %v", want, err)
 	}
-	if _, err := Compact(dir, 0); err != nil {
+	if _, err := Compact(context.Background(), dir, 0); err != nil {
 		t.Fatal(err)
 	}
 	got, err := answerOf(t, dir, "src/typed.ts", 2, 6, 7)
@@ -136,11 +136,11 @@ func TestCompactAddsToAnEarlierMerge(t *testing.T) {
 	dir := t.TempDir()
 	writeProcess(t, dir, 1, string(fixture(t, "coverage-plain.json")))
 	writeProcess(t, dir, 2, string(fixture(t, "coverage-plain.json")))
-	if _, err := Compact(dir, 0); err != nil {
+	if _, err := Compact(context.Background(), dir, 0); err != nil {
 		t.Fatal(err)
 	}
 	writeProcess(t, dir, 3, flipped(t))
-	if _, err := Compact(dir, 0); err != nil {
+	if _, err := Compact(context.Background(), dir, 0); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(coverageFilesOf(t, dir)); n != 1 {
@@ -165,7 +165,7 @@ func TestCompactLeavesWhatItCannotMerge(t *testing.T) {
 	}
 	forged := strings.Replace(plain, `"startOffset": 0`, `"startOffset": -4`, 1)
 	writeProcess(t, dir, 4, forged)
-	st, err := Compact(dir, 0)
+	st, err := Compact(context.Background(), dir, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestCompactLeavesAFileYoungerThanMinAge(t *testing.T) {
 	dir := t.TempDir()
 	writeProcess(t, dir, 1, string(fixture(t, "coverage-plain.json")))
 	writeProcess(t, dir, 2, string(fixture(t, "coverage-plain.json")))
-	st, err := Compact(dir, time.Hour)
+	st, err := Compact(context.Background(), dir, time.Hour)
 	if err != nil || st.Merged != 0 || len(coverageFilesOf(t, dir)) != 2 {
 		t.Fatalf("stats %+v %v, files %v", st, err, coverageFilesOf(t, dir))
 	}
@@ -200,7 +200,7 @@ func TestCompactNeverFoldsScriptsOfAnotherLength(t *testing.T) {
 	longer := strings.Replace(plain, `"endOffset": 132`, `"endOffset": 140`, 1)
 	writeProcess(t, dir, 1, plain)
 	writeProcess(t, dir, 2, longer)
-	if _, err := Compact(dir, 0); err != nil {
+	if _, err := Compact(context.Background(), dir, 0); err != nil {
 		t.Fatal(err)
 	}
 	r, err := answerOf(t, dir, "src/plain.js", 2)
@@ -224,7 +224,7 @@ func withFill(t *testing.T, f func(string) (Fill, bool)) {
 func TestSweepCompactsADirectoryWithManyFiles(t *testing.T) {
 	var logs bytes.Buffer
 	c := claimWith(t, &logs)
-	withFill(t, fakeFill(10<<20, 512<<20, 1000))
+	withFill(t, fakeFill(10<<20, 128<<20, 1000))
 	for pid := 1; pid <= SweepFiles; pid++ {
 		writeProcess(t, c.Dir, pid, string(fixture(t, "coverage-plain.json")))
 	}
@@ -241,7 +241,7 @@ func TestSweepCompactsADirectoryWithManyFiles(t *testing.T) {
 func TestSweepLeavesAQuietDirectoryAlone(t *testing.T) {
 	var logs bytes.Buffer
 	c := claimWith(t, &logs)
-	withFill(t, fakeFill(1<<20, 512<<20, 1000))
+	withFill(t, fakeFill(1<<20, 128<<20, 1000))
 	writeProcess(t, c.Dir, 1, string(fixture(t, "coverage-plain.json")))
 	writeProcess(t, c.Dir, 2, string(fixture(t, "coverage-plain.json")))
 	(&Counter{Clock: clock.NewFake(time.Unix(0, 0))}).Sweep(context.Background(), c)
@@ -257,7 +257,7 @@ func TestSweepLeavesAQuietDirectoryAlone(t *testing.T) {
 func TestAFullMountIsReportedOnceAndTheCountIsUnknown(t *testing.T) {
 	var logs bytes.Buffer
 	c := claimWith(t, &logs)
-	withFill(t, fakeFill(512<<20-1000, 512<<20, 1000))
+	withFill(t, fakeFill(128<<20-1000, 128<<20, 1000))
 	writeProcess(t, c.Dir, 1, string(fixture(t, "coverage-plain.json")))
 	k := &Counter{Flusher: &writingFlusher{dir: c.Dir, coverage: fixture(t, "coverage-plain.json")}, Clock: clock.NewFake(time.Unix(0, 0))}
 	k.Sweep(context.Background(), c)
@@ -274,7 +274,7 @@ func TestAFullMountIsReportedOnceAndTheCountIsUnknown(t *testing.T) {
 func TestANearlyFullMountWarnsOnceAndKeepsCounting(t *testing.T) {
 	var logs bytes.Buffer
 	c := claimWith(t, &logs)
-	withFill(t, fakeFill(400<<20, 512<<20, 1000))
+	withFill(t, fakeFill(100<<20, 128<<20, 1000))
 	k := &Counter{Flusher: &writingFlusher{dir: c.Dir, coverage: fixture(t, "coverage-plain.json")}, Clock: clock.NewFake(time.Unix(0, 0))}
 	k.Sweep(context.Background(), c)
 	k.Sweep(context.Background(), c)
@@ -294,7 +294,7 @@ func TestANearlyFullMountWarnsOnceAndKeepsCounting(t *testing.T) {
 func TestAMountOutOfInodesIsFull(t *testing.T) {
 	var logs bytes.Buffer
 	c := claimWith(t, &logs)
-	withFill(t, fakeFill(1<<20, 512<<20, 3))
+	withFill(t, fakeFill(1<<20, 128<<20, 3))
 	(&Counter{Clock: clock.NewFake(time.Unix(0, 0))}).Sweep(context.Background(), c)
 	if !strings.Contains(logs.String(), `"msg":"claim.coverage.full"`) {
 		t.Fatalf("logs: %s", logs.String())
@@ -317,16 +317,17 @@ func TestCountCompactsBeforeItReads(t *testing.T) {
 	}
 }
 
-func TestForgetDropsTheDirectorysState(t *testing.T) {
+// A sweep that was in flight when the claim was released does not bring its
+// directory's state back or compact what is gone.
+func TestAReleasedClaimIsNotSweptAgain(t *testing.T) {
 	var logs bytes.Buffer
 	c := claimWith(t, &logs)
-	withFill(t, fakeFill(1<<20, 512<<20, 1))
+	withFill(t, fakeFill(1<<20, 128<<20, 1))
 	k := &Counter{Clock: clock.NewFake(time.Unix(0, 0))}
-	k.Sweep(context.Background(), c)
 	k.Forget(c.Dir)
 	k.Sweep(context.Background(), c)
-	if n := strings.Count(logs.String(), `"msg":"claim.coverage.full"`); n != 2 {
-		t.Fatalf("%d full lines, want 1 per claim directory", n)
+	if strings.Contains(logs.String(), "claim.coverage") {
+		t.Fatalf("a released claim was swept: %s", logs.String())
 	}
 }
 
@@ -347,13 +348,96 @@ func measureDirAll(dir string) dirCount {
 	return c
 }
 
-func TestTheMountIsAFractionOfMemoryBetweenItsBounds(t *testing.T) {
-	for _, c := range []struct {
-		mem  uint64
-		want int
-	}{{0, MinDirBytes}, {1 << 30, MinDirBytes}, {4 << 30, 256 << 20}, {64 << 30, MaxDirBytes}} {
-		if got := dirBytesFor(c.mem); got != c.want {
-			t.Errorf("dirBytesFor(%d) = %d, want %d", c.mem, got, c.want)
-		}
+// A later file of the lowest pid must not replace a merged file that was not
+// folded in this pass (its script has another length under the same URL):
+// that file holds coverage nothing else does.
+func TestCompactNeverOverwritesAMergedFileItDidNotFold(t *testing.T) {
+	dir := t.TempDir()
+	plain := string(fixture(t, "coverage-plain.json"))
+	longer := strings.Replace(plain, `"endOffset": 132`, `"endOffset": 140`, 1)
+	if err := writeAsStarted(dir, "coverage-1-merged.json", []byte(longer)); err != nil {
+		t.Fatal(err)
+	}
+	writeProcess(t, dir, 1, plain)
+	writeProcess(t, dir, 2, plain)
+	if _, err := Compact(context.Background(), dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := coverageFilesOf(t, dir); len(got) != 2 {
+		t.Fatalf("%d files, want the earlier merged file and the new one: %v", len(got), got)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "coverage-1-merged.json"))
+	if err != nil || !strings.Contains(string(raw), `"endOffset": 140`) {
+		t.Fatalf("the earlier merged file was replaced: %v", err)
+	}
+}
+
+// A write that failed (ENOSPC between two sweeps) leaves half a JSON or a
+// process with no start marker. The reader skips both, so the count would be
+// short: the sweep marks the claim's coverage lost.
+func TestASweepThatFindsAFailedWriteMarksTheCoverageLost(t *testing.T) {
+	for name, setup := range map[string]func(dir string){
+		"truncated": func(dir string) { writeProcess(t, dir, 5, `{"result":[{"scriptId":"1","url":"file:///app/src/pl`) },
+		"no marker": func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, "coverage-6-1-0.json"), fixture(t, "coverage-plain.json"), 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			c := claimWith(t, &logs)
+			withFill(t, func(string) (Fill, bool) { return Fill{}, false })
+			writeProcess(t, c.Dir, 1, string(fixture(t, "coverage-plain.json")))
+			setup(c.Dir)
+			k := &Counter{Flusher: &writingFlusher{dir: c.Dir, coverage: fixture(t, "coverage-plain.json")}, Clock: clock.NewFake(time.Unix(0, 0))}
+			k.Sweep(context.Background(), c)
+			k.Sweep(context.Background(), c)
+			if n := strings.Count(logs.String(), `"msg":"claim.coverage.write_failed"`); n != 1 || !strings.Contains(logs.String(), `"alarm":true`) {
+				t.Fatalf("want one claim.coverage.write_failed with an alarm: %s", logs.String())
+			}
+			got := k.Count(context.Background(), c, request)
+			if r := got.Files[0].Reason; got.Files[0].Status != protocol.StepResultBodyExercisedFilesItemStatusUnknown || r == nil || *r != protocol.StepResultBodyExercisedFilesItemReasonCoverageTooLarge {
+				t.Fatalf("answered %+v, want coverage_too_large", got.Files[0])
+			}
+		})
+	}
+}
+
+// A count holds the compaction lock while it maps (up to MaxMeasure): the
+// sweep, which runs beside the agent's lease and dead-man work, never waits
+// for it.
+func TestASweepDoesNotWaitForABusyCount(t *testing.T) {
+	var logs bytes.Buffer
+	c := claimWith(t, &logs)
+	withFill(t, fakeFill(1<<20, 128<<20, 1000))
+	for pid := 1; pid <= SweepFiles; pid++ {
+		writeProcess(t, c.Dir, pid, string(fixture(t, "coverage-plain.json")))
+	}
+	compactMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		(&Counter{Clock: clock.NewFake(time.Unix(0, 0))}).Sweep(context.Background(), c)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		compactMu.Unlock()
+		t.Fatal("the sweep waited for the compaction lock")
+	}
+	compactMu.Unlock()
+	if n := len(coverageFilesOf(t, c.Dir)); n != SweepFiles {
+		t.Fatalf("%d files: a busy sweep compacts nothing", n)
+	}
+}
+
+func TestACompactionStopsWithItsContext(t *testing.T) {
+	dir := t.TempDir()
+	for pid := 1; pid <= 4; pid++ {
+		writeProcess(t, dir, pid, string(fixture(t, "coverage-plain.json")))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Compact(ctx, dir, 0); err == nil || len(coverageFilesOf(t, dir)) != 4 {
+		t.Fatalf("err %v, files %v: an ended context folds nothing", err, coverageFilesOf(t, dir))
 	}
 }
