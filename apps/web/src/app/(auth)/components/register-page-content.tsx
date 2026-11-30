@@ -235,6 +235,13 @@ const WithEmail = () => {
                     });
                 }
             }
+            if (err?.response?.data?.error_key === "DISPOSABLE_EMAIL") {
+                form.setError("email", {
+                    message:
+                        err.response.data.message ??
+                        "Disposable email addresses cannot be used to sign up.",
+                });
+            }
         }
     });
 
