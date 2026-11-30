@@ -302,7 +302,10 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                 branch: 'cli',
                 pullRequest: {
                     number: 0,
-                    title: 'CLI Review',
+                    // There is no pull request: a placeholder title reached
+                    // the agents as the PR's title, and a Kody Rule about the
+                    // title was judged against it (#2420).
+                    title: '',
                     base: {
                         repo: { fullName: 'cli/cli-review' },
                         // With instructions on, an unresolved branch stays

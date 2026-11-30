@@ -206,6 +206,68 @@ describe('UpdateCommentsAndGenerateSummaryStage - lineComments forwarding', () =
         expect(args[15]).toEqual(reviewWarnings);
     });
 
+    it('forwards the failing primary agent so the end comment can name it', async () => {
+        const { stage, commentManagerService } = makeStage();
+        const lastReviewError = {
+            category: 'QUOTA_EXCEEDED',
+            friendlyMessage: 'out of credits',
+            agentName: 'security',
+            occurredAt: new Date(),
+        };
+        const partial = {
+            stage: 'AgentReviewStage',
+            error: new Error('out of credits'),
+            severity: 'partial' as const,
+        };
+
+        await (stage as any).executeStage(
+            baseContext({
+                lastReviewError,
+                errors: [partial],
+                pullRequestMessagesConfig: {
+                    startReviewMessage: {
+                        status: PullRequestMessageStatus.ACTIVE,
+                        content: 'Review started',
+                    },
+                    endReviewMessage: undefined,
+                },
+            }),
+        );
+        expect(
+            commentManagerService.updateOverallComment.mock.calls[0][20],
+        ).toBe('security');
+
+        await (stage as any).executeStage(
+            baseContext({
+                lastReviewError,
+                errors: [partial],
+            }),
+        );
+        expect(
+            commentManagerService.updateOverallComment.mock.calls[1][20],
+        ).toBe('security');
+
+        await (stage as any).executeStage(
+            baseContext({
+                lastReviewError,
+                errors: [partial],
+                pullRequestMessagesConfig: {
+                    startReviewMessage: {
+                        status: PullRequestMessageStatus.OFF,
+                        content: 'Review started',
+                    },
+                    endReviewMessage: {
+                        status: PullRequestMessageStatus.ACTIVE,
+                        content: 'Done!',
+                    },
+                },
+            }),
+        );
+        expect(commentManagerService.createComment.mock.calls[0][17]).toBe(
+            'security',
+        );
+    });
+
     it('forwards context.reviewWarnings on the createComment branch (KRC-16)', async () => {
         const { stage, commentManagerService } = makeStage();
         const reviewWarnings = [
@@ -556,6 +618,195 @@ describe('UpdateCommentsAndGenerateSummaryStage - frozen-context error recording
             ).toHaveBeenCalledTimes(2);
             expect(commentManagerService.generateSummaryPR).toHaveBeenCalled();
             expect(result.errors).toHaveLength(0);
+        });
+    });
+
+    // QA of #2791: only the summary failed, the review was clean, and the
+    // final comment said "No issues were found… Keep up the excellent work!"
+    // with nothing about the summary the PR description never got.
+    describe('a summary that never reached the PR (#1844)', () => {
+        const extraLineOf = (calls: unknown[][]) => calls[0][18];
+
+        it('says so in the final comment, with the cause of a failed model call', async () => {
+            const { stage, commentManagerService } = makeStage();
+            commentManagerService.generateSummaryPR.mockRejectedValue(
+                modelFailure(
+                    Object.assign(new Error('Unauthorized'), {
+                        name: 'AI_APICallError',
+                        statusCode: 401,
+                    }),
+                ),
+            );
+
+            const result = await (stage as any).executeStage(
+                summaryFailContext(),
+            );
+
+            expect(
+                extraLineOf(
+                    commentManagerService.updateOverallComment.mock.calls,
+                ),
+            ).toBe(
+                `> PR summary: not generated, so the description was left as it was. ${result.lastReviewError.friendlyMessage}`,
+            );
+        });
+
+        // #2802 review: an unknown category's message is "Unexpected error
+        // while running the code review", which says the review failed when
+        // only the summary did (a placeholder answer, an unparseable one).
+        it('names no cause the classifier does not know', async () => {
+            const { stage, commentManagerService } = makeStage();
+            commentManagerService.generateSummaryPR.mockRejectedValue(
+                modelFailure(new Error('No result returned')),
+            );
+
+            const result = await (stage as any).executeStage(
+                summaryFailContext(),
+            );
+
+            expect(result.lastReviewError?.category).toBe('UNKNOWN');
+            expect(
+                extraLineOf(
+                    commentManagerService.updateOverallComment.mock.calls,
+                ),
+            ).toBe(
+                '> PR summary: not generated, so the description was left as it was.',
+            );
+        });
+
+        it('says only that it was not generated when the failure names no cause', async () => {
+            const { stage, commentManagerService } = makeStage();
+
+            await (stage as any).executeStage(summaryFailContext());
+
+            expect(
+                extraLineOf(
+                    commentManagerService.updateOverallComment.mock.calls,
+                ),
+            ).toBe(
+                '> PR summary: not generated, so the description was left as it was.',
+            );
+        });
+
+        it('says it was generated but not written when the code host refused the write', async () => {
+            const { stage, commentManagerService } = makeStage();
+            commentManagerService.generateSummaryPR.mockResolvedValue(
+                'summary',
+            );
+            commentManagerService.updateSummarizationInPR.mockRejectedValue(
+                Object.assign(new Error('Resource not accessible'), {
+                    status: 403,
+                }),
+            );
+
+            await (stage as any).executeStage(summaryFailContext());
+
+            expect(
+                extraLineOf(
+                    commentManagerService.updateOverallComment.mock.calls,
+                ),
+            ).toBe(
+                '> PR summary: generated, but it could not be written to the pull request description.',
+            );
+        });
+
+        it('says the pull request could not be read when the summary never started', async () => {
+            const { stage, commentManagerService, codeManagementService } =
+                makeStage();
+            codeManagementService.getPullRequestByNumber.mockRejectedValue(
+                Object.assign(new Error('Forbidden'), { status: 403 }),
+            );
+
+            await (stage as any).executeStage(summaryFailContext());
+
+            expect(
+                extraLineOf(
+                    commentManagerService.updateOverallComment.mock.calls,
+                ),
+            ).toBe(
+                '> PR summary: not generated, since the pull request could not be read.',
+            );
+        });
+
+        it('goes under the line of an Ultra review that needed its fallback', async () => {
+            const { stage, commentManagerService } = makeStage();
+
+            await (stage as any).executeStage(
+                frozenContext({
+                    ...summaryFailContext(),
+                    ultra: {
+                        outcome: 'success',
+                        runs: [
+                            {
+                                position: 2,
+                                modelName: 'openai:b',
+                                replacedBy: 'f',
+                            },
+                            { position: 'fallback', modelName: 'openai:f' },
+                        ],
+                    },
+                } as any),
+            );
+
+            expect(
+                extraLineOf(
+                    commentManagerService.updateOverallComment.mock.calls,
+                ),
+            ).toBe(
+                '> Ultra review: `openai:b` failed, and the fallback `openai:f` took its place.\n\n> PR summary: not generated, so the description was left as it was.',
+            );
+        });
+
+        it('adds nothing when the summary was written', async () => {
+            const { stage, commentManagerService } = makeStage();
+            commentManagerService.generateSummaryPR.mockResolvedValue(
+                'summary',
+            );
+
+            await (stage as any).executeStage(summaryFailContext());
+
+            expect(
+                extraLineOf(
+                    commentManagerService.updateOverallComment.mock.calls,
+                ),
+            ).toBeUndefined();
+        });
+
+        it('says so under a custom end-review message too', async () => {
+            const { stage, commentManagerService } = makeStage();
+            const messages = (start: PullRequestMessageStatus) => ({
+                pullRequestMessagesConfig: {
+                    startReviewMessage: { status: start },
+                    endReviewMessage: {
+                        status: PullRequestMessageStatus.ACTIVE,
+                        content: 'All good!',
+                    },
+                },
+            });
+
+            await (stage as any).executeStage(
+                frozenContext({
+                    ...summaryFailContext(),
+                    ...messages(PullRequestMessageStatus.ACTIVE),
+                } as any),
+            );
+            await (stage as any).executeStage(
+                frozenContext({
+                    ...summaryFailContext(),
+                    ...messages(PullRequestMessageStatus.OFF),
+                } as any),
+            );
+
+            const line =
+                '> PR summary: not generated, so the description was left as it was.';
+            expect(
+                extraLineOf(
+                    commentManagerService.updateOverallComment.mock.calls,
+                ),
+            ).toBe(line);
+            expect(
+                commentManagerService.createComment.mock.calls[0].at(-1),
+            ).toBe(line);
         });
     });
 

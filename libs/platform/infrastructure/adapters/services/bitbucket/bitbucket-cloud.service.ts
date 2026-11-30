@@ -1,3 +1,4 @@
+import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { createLogger } from '@libs/core/log/logger';
@@ -44,7 +45,10 @@ import {
     AUTH_INTEGRATION_SERVICE_TOKEN,
     IAuthIntegrationService,
 } from '@libs/integrations/domain/authIntegrations/contracts/auth-integration.service.contracts';
-import { BitbucketAuthDetail } from '@libs/integrations/domain/authIntegrations/types/bitbucket-auth-detail.type';
+import {
+    BitbucketAuthDetail,
+    isDataCenterAuth,
+} from '@libs/integrations/domain/authIntegrations/types/bitbucket-auth-detail.type';
 import {
     IIntegrationConfigService,
     INTEGRATION_CONFIG_SERVICE_TOKEN,
@@ -1682,6 +1686,8 @@ export class BitbucketCloudService implements Omit<
                     organizationAndTeamData,
                     IntegrationConfigKey.REPOSITORIES,
                 ),
+                // Team-scoped: the router sends a team with no pair here,
+                // and it must not read another team's Data Center pair.
                 this.integrationService.findOne({
                     organization: {
                         uuid: organizationAndTeamData.organizationId,
@@ -2607,6 +2613,7 @@ export class BitbucketCloudService implements Omit<
         repository: { name: string; id: string };
         file: any;
         pullRequest: any;
+        throwOnReadError?: boolean;
     }): Promise<any | null> {
         try {
             const { organizationAndTeamData, repository, file, pullRequest } =
@@ -2697,6 +2704,9 @@ export class BitbucketCloudService implements Omit<
                     params,
                 },
             });
+            if (params.throwOnReadError && isTransientProviderError(error)) {
+                throw error;
+            }
             return null;
         }
     }
@@ -4279,13 +4289,6 @@ export class BitbucketCloudService implements Omit<
                 return checkRepos;
             }
 
-            const integration =
-                await this.integrationService.connectionToUpdate(
-                    organizationAndTeamData,
-                    PlatformType.BITBUCKET,
-                    params?.newConnection,
-                );
-
             const authDetails: BitbucketAuthDetail = {
                 username: username,
                 appPassword: encrypt(token),
@@ -4295,9 +4298,9 @@ export class BitbucketCloudService implements Omit<
             };
 
             const integrationId = await this.handleIntegration(
-                integration,
                 authDetails,
                 organizationAndTeamData,
+                { newConnection: params?.newConnection },
             );
 
             return {
@@ -4365,24 +4368,25 @@ export class BitbucketCloudService implements Omit<
         }
     }
 
+    /** Saves the credentials on their connection; answers its id. */
     async handleIntegration(
-        integration: IntegrationEntity | null,
         authDetails: BitbucketAuthDetail,
         organizationAndTeamData: OrganizationAndTeamData,
+        options: { newConnection?: boolean } = {},
     ): Promise<string | undefined> {
-        if (!integration) {
-            const created = await this.addAccessToken(
+        const integration =
+            await this.integrationService.saveCodeManagementAuth(
                 organizationAndTeamData,
+                PlatformType.BITBUCKET,
                 authDetails,
+                {
+                    // A Data Center credential before this one on the same
+                    // connection: its repository ids are that server's, and it
+                    // must pick Cloud's.
+                    resetsSelection: (previous) => isDataCenterAuth(previous),
+                    newConnection: options.newConnection,
+                },
             );
-            return created?.uuid;
-        }
-        await this.updateAuthIntegration({
-            organizationAndTeamData,
-            authIntegrationId: integration?.authIntegration?.uuid,
-            integrationId: integration?.uuid,
-            authDetails,
-        });
         return integration?.uuid;
     }
 

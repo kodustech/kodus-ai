@@ -96,6 +96,24 @@ describe('KodyRuleDetectorCompilerService.compileAndSave (#1449 T0)', () => {
         );
     });
 
+    it('logs a compile whose detector write lost to a newer edit', async () => {
+        const { svc, kodyRulesService } = make({
+            mechanical: true,
+            pattern: 'console\\.(log|warn|error)\\(',
+        });
+        kodyRulesService.updateRuleDetector.mockResolvedValue(null);
+        const log = jest.spyOn((svc as any).logger, 'log');
+        await expect(
+            svc.compileAndSave(org, 'r1', mechanicalRule),
+        ).resolves.toEqual({ compiled: false, declineReason: 'rule-changed' });
+        expect(log).toHaveBeenCalledWith({
+            message:
+                'Discarded T0 detector for rule r1: the rule changed during the compile',
+            context: KodyRuleDetectorCompilerService.name,
+            metadata: { ruleUuid: 'r1', model: 'system' },
+        });
+    });
+
     it('never throws / never persists when the LLM call errors', async () => {
         const { svc, kodyRulesService } = make(null);
         mockRun.mockReset();

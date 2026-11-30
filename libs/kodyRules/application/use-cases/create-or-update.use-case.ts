@@ -43,6 +43,36 @@ import {
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
+const LOGGED_ERROR_TYPES = [
+    'Error',
+    'TypeError',
+    'RangeError',
+    'MongoServerError',
+    'MongoNetworkError',
+    'MongoNetworkTimeoutError',
+    'MongoServerSelectionError',
+    'MongoBulkWriteError',
+    'MongooseError',
+    'ValidationError',
+    'CastError',
+    'VersionError',
+    'DocumentNotFoundError',
+    'HttpException',
+    'BadRequestException',
+    'ForbiddenException',
+    'NotFoundException',
+    'UnauthorizedException',
+] as const;
+
+const LOGGED_SYSTEM_CODES = [
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'EPIPE',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+] as const;
+
 @Injectable()
 export class CreateOrUpdateKodyRulesUseCase {
     private readonly logger = createLogger(CreateOrUpdateKodyRulesUseCase.name);
@@ -233,10 +263,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                         result.uuid,
                         result,
                     )
-                    .catch(() =>
+                    .catch((error) =>
                         this.logDetectorCompileFailure(
                             organizationId,
                             result.uuid,
+                            error,
                         ),
                     );
             }
@@ -247,7 +278,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                 message: 'Could not create or update Kody rules',
                 context: CreateOrUpdateKodyRulesUseCase.name,
                 serviceName: 'CreateOrUpdateKodyRulesUseCase',
-                metadata: { organizationId, ruleId: kodyRule?.uuid },
+                metadata: {
+                    organizationId,
+                    ruleId: kodyRule?.uuid,
+                    ...this.errorSummary(error),
+                },
             });
             throw error;
         }
@@ -272,19 +307,20 @@ export class CreateOrUpdateKodyRulesUseCase {
                 ruleId,
                 saved,
             );
-        } catch {
-            this.logDetectorCompileFailure(organizationId, ruleId);
+        } catch (error) {
+            this.logDetectorCompileFailure(organizationId, ruleId, error);
         }
     }
 
     private logDetectorCompileFailure(
         organizationId: string,
         ruleId: string,
+        error: unknown,
     ): void {
         this.logger.error({
             message: 'Background detector compile failed',
             context: CreateOrUpdateKodyRulesUseCase.name,
-            metadata: { organizationId, ruleId },
+            metadata: { organizationId, ruleId, ...this.errorSummary(error) },
         });
     }
 
@@ -825,6 +861,30 @@ export class CreateOrUpdateKodyRulesUseCase {
                 resolve();
             });
         });
+    }
+
+    // Error fields are runtime data that can quote the rule, so only values
+    // from fixed lists reach the log.
+    private errorSummary(error: unknown): {
+        errorType?: string;
+        errorCode?: string | number;
+    } {
+        if (!(error instanceof Error)) return {};
+        const type = LOGGED_ERROR_TYPES.find(
+            (name) => error.constructor?.name === name,
+        );
+        const code = (error as { code?: unknown }).code;
+        // Mongo server codes are protocol numbers, e.g. 11000 duplicate key.
+        const mongoCode =
+            type?.startsWith('Mongo') && Number.isInteger(code)
+                ? (code as number)
+                : undefined;
+        const systemCode = LOGGED_SYSTEM_CODES.find((c) => c === code);
+        const errorCode = mongoCode ?? systemCode;
+        return {
+            ...(type && { errorType: type }),
+            ...(errorCode !== undefined && { errorCode }),
+        };
     }
 
     private normalizeError(error: unknown): Error {

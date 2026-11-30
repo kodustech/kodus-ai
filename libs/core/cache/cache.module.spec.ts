@@ -3,7 +3,11 @@ import { Test } from '@nestjs/testing';
 import type { Cache } from 'cache-manager';
 
 import { BoundedMemoryStore } from './bounded-memory-store';
-import { GLOBAL_CACHE_BOUNDS, GlobalCacheModule } from './cache.module';
+import {
+    GLOBAL_CACHE_BOUNDS,
+    GlobalCacheModule,
+    globalCacheMaxBytes,
+} from './cache.module';
 
 /**
  * The global cache grew without bound in production (Nov 2026): the options
@@ -20,11 +24,29 @@ describe('GlobalCacheModule', () => {
         cache = moduleRef.get<Cache>(CACHE_MANAGER);
     });
 
-    it('is bounded at 50,000 entries, 256M characters, 8M per entry', () => {
-        expect(GLOBAL_CACHE_BOUNDS).toEqual({
-            maxEntries: 50_000,
-            maxChars: 268_435_456,
-            maxEntryChars: 8_388_608,
+    it('is bounded at 200,000 entries and 8 MB per entry', () => {
+        expect(GLOBAL_CACHE_BOUNDS.maxEntries).toBe(200_000);
+        expect(GLOBAL_CACHE_BOUNDS.maxEntryBytes).toBe(8_388_608);
+        expect(GLOBAL_CACHE_BOUNDS.maxBytes).toBe(globalCacheMaxBytes());
+    });
+
+    describe('byte budget', () => {
+        const GB = 1024 ** 3;
+
+        // Production review workers run with an 8 GB heap.
+        it('holds 2 GB of values on an 8 GB heap', () => {
+            expect(globalCacheMaxBytes(8 * GB)).toBe(2 * GB);
+        });
+
+        // A self-hosted worker on Node's default heap: 2 GB of cache would
+        // take all of it.
+        it('holds a quarter of a smaller heap', () => {
+            expect(globalCacheMaxBytes(2 * GB)).toBe(GB / 2);
+            expect(globalCacheMaxBytes(1 * GB)).toBe(GB / 4);
+        });
+
+        it('never holds more than 2 GB however large the heap', () => {
+            expect(globalCacheMaxBytes(64 * GB)).toBe(2 * GB);
         });
     });
 
@@ -36,14 +58,20 @@ describe('GlobalCacheModule', () => {
         expect(store.bounds).toEqual(GLOBAL_CACHE_BOUNDS);
     });
 
+    // This loop takes 300-500 s on the CI runner. With a 60 s TTL the store
+    // rightly swept the expired keys midway and held 42,243: the TTL must
+    // outlive the run, or this measures the clock instead of the bound.
     it('stops growing at the entry bound when set through the cache', async () => {
         const store: BoundedMemoryStore = (cache as any).stores[0].store;
+        const outlivesTheRun = 24 * 60 * 60_000;
         for (let i = 0; i <= GLOBAL_CACHE_BOUNDS.maxEntries; i++) {
-            await cache.set(`k:count:${i}`, 'v', 60_000);
+            await cache.set(`k:count:${i}`, 'v', outlivesTheRun);
         }
         expect(store.size).toBe(GLOBAL_CACHE_BOUNDS.maxEntries);
         expect(await cache.get('k:count:0')).toBeUndefined();
-        expect(await cache.get(`k:count:${GLOBAL_CACHE_BOUNDS.maxEntries}`)).toBe('v');
+        expect(
+            await cache.get(`k:count:${GLOBAL_CACHE_BOUNDS.maxEntries}`),
+        ).toBe('v');
     });
 
     it('caches an ordinary value', async () => {

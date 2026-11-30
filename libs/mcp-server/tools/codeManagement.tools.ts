@@ -1080,10 +1080,12 @@ export class CodeManagementTools {
                         };
                     }
 
+                    // `||`, not `??`: GitLab, and GitHub for a file with no
+                    // changed line, send an empty patch, not a missing one.
                     return {
                         success: true,
                         data:
-                            file.patch ??
+                            file.patch ||
                             `${params.filePath} changed without a textual diff (binary, renamed only, or too large to show)`,
                     };
                 },

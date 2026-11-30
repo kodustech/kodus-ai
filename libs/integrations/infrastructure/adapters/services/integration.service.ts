@@ -12,6 +12,7 @@ import {
 import {
     IIntegrationRepository,
     INTEGRATION_REPOSITORY_TOKEN,
+    SaveCodeManagementAuthOptions,
 } from '@libs/integrations/domain/integrations/contracts/integration.repository.contracts';
 import {
     ConnectionRepositoryHint,
@@ -25,6 +26,7 @@ import {
     repositoryNamesOf,
 } from '@libs/integrations/domain/integrations/utils/repository-names';
 import { AmbiguousConnectionException } from '@libs/integrations/domain/integrations/errors/ambiguous-connection.exception';
+import { connectionToUpdateAmong } from '@libs/integrations/domain/integrations/utils/connection-to-update';
 
 /** Long enough for one request or cron step, short enough to see a reset. */
 const RESOLUTION_MEMO_TTL_MS = 5_000;
@@ -150,20 +152,25 @@ export class IntegrationService implements IIntegrationService {
         if (newConnection) return undefined;
 
         const connections = (await this.find(scope)) ?? [];
-        const active = connections.filter((connection) => connection.status);
-        if (active.length > 1) {
-            this.logger.warn({
-                message: 'connection_to_update_ambiguous',
-                context: IntegrationService.name,
-                metadata: {
-                    ...organizationAndTeamData,
-                    platform,
-                    connections: active.length,
-                },
-            });
-            throw new AmbiguousConnectionException();
+        try {
+            return connectionToUpdateAmong(connections, {});
+        } catch (error) {
+            this.logAmbiguousConnect(error, organizationAndTeamData, platform);
+            throw error;
         }
-        return active[0] ?? connections[0];
+    }
+
+    private logAmbiguousConnect(
+        error: unknown,
+        organizationAndTeamData: OrganizationAndTeamData,
+        platform: PlatformType,
+    ): void {
+        if (!(error instanceof AmbiguousConnectionException)) return;
+        this.logger.warn({
+            message: 'connection_to_update_ambiguous',
+            context: IntegrationService.name,
+            metadata: { ...organizationAndTeamData, platform },
+        });
     }
 
     // A write changes which connection answers; this process forgets its
@@ -171,6 +178,31 @@ export class IntegrationService implements IIntegrationService {
     async create(integration: IIntegration): Promise<IntegrationEntity> {
         try {
             return await this.integrationRepository.create(integration);
+        } finally {
+            this.resolutions.clear();
+        }
+    }
+
+    /**
+     * Saves a connect's credentials on the connection `connectionToUpdate`
+     * would pick, chosen and written under the team's lock.
+     */
+    async saveCodeManagementAuth(
+        organizationAndTeamData: OrganizationAndTeamData,
+        platform: PlatformType,
+        authDetails: Record<string, unknown>,
+        options?: SaveCodeManagementAuthOptions,
+    ): Promise<IntegrationEntity> {
+        try {
+            return await this.integrationRepository.saveCodeManagementAuth(
+                organizationAndTeamData,
+                platform,
+                authDetails,
+                options,
+            );
+        } catch (error) {
+            this.logAmbiguousConnect(error, organizationAndTeamData, platform);
+            throw error;
         } finally {
             this.resolutions.clear();
         }

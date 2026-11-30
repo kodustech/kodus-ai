@@ -153,7 +153,10 @@ const harnesses: Harness[] = [
             svc.checkRepositoryPermissions = jest
                 .fn()
                 .mockResolvedValue({ success: true });
-            svc.integrationService.connectionToUpdate.mockRejectedValue(err);
+            // Setup writes the pair in one locked transaction, like Data Center.
+            svc.integrationService.saveCodeManagementAuth = jest
+                .fn()
+                .mockRejectedValue(err);
         },
     },
     {
@@ -182,7 +185,11 @@ const harnesses: Harness[] = [
                     .fn()
                     .mockResolvedValue({ status: 200, data: { values: [] } }),
             }));
-            svc.integrationService.connectionToUpdate.mockRejectedValue(err);
+            // The first setup writes the auth and the integration in one
+            // transaction.
+            svc.integrationService.saveCodeManagementAuth = jest
+                .fn()
+                .mockRejectedValue(err);
         },
     },
     {
