@@ -17,7 +17,7 @@ import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { createCodeManagementIntegration } from "@services/codeManagement/fetch";
-import { AxiosError, isAxiosError } from "axios";
+import { AxiosError } from "axios";
 import { SaveIcon } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { GitTokenDocs } from "src/core/components/system/git-token-docs";
@@ -30,6 +30,7 @@ import {
     DialogTitle,
 } from "src/core/components/ui/dialog";
 import { AuthMode, PlatformType } from "src/core/types";
+import { bitbucketDataCenterErrorMessage } from "src/core/utils/bitbucket-data-center-error";
 import { z } from "zod";
 
 const tokenFormSchema = z.object({
@@ -117,11 +118,7 @@ export const BitbucketTokenModal = (props: {
             magicModal.unlock();
 
             if (selfhosted) {
-                setDataCenterError(
-                    isAxiosError(error) && error.response?.status === 400
-                        ? "Could not connect to Bitbucket Data Center. Check the server URL and credentials, then try again."
-                        : "Could not confirm the Bitbucket Data Center connection. Please try again.",
-                );
+                setDataCenterError(bitbucketDataCenterErrorMessage(error));
             } else if (error instanceof AxiosError && error.status === 400) {
                 form.setError("token", {
                     type: "custom",
