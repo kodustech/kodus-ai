@@ -429,17 +429,31 @@ export class RuntimeAgent {
     }
 }
 
-/** The plan without the probes whose request (the probe or its given requests) holds a role value: rejected, naming the variable to use. */
-function withoutRoleValues<T extends { probes: Array<{ probe: { id: string } }>; rejected: Array<{ reason: string }> }>(checked: T, roles: RunRoles | undefined): T {
+/** Every string of a value, keys included, as the model wrote it (not JSON-escaped, so a value with a quote or a backslash still matches). */
+function stringsOf(value: unknown, out: string[] = []): string[] {
+    if (typeof value === 'string') out.push(value);
+    else if (Array.isArray(value)) for (const v of value) stringsOf(v, out);
+    else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) stringsOf(v, stringsOf(k, out));
+    return out;
+}
+
+/**
+ * The plan without what the model wrote with a role value in it: a probe (or its given requests) and a test command are
+ * rejected, naming the variable to use; claims and cannotProve lines, which run nothing, are masked.
+ */
+function withoutRoleValues<T extends { probes: Array<{ probe: { id: string } }>; tests: Array<{ id: string }>; claims: Array<{ text: string }>; cannotProve: string[]; rejected: Array<{ reason: string }> }>(checked: T, roles: RunRoles | undefined): T {
     if (!roles) return checked;
     const rejected = [...checked.rejected];
-    const probes = checked.probes.filter((p) => {
-        const refusal = roles.refusal(JSON.stringify(p));
-        if (refusal === undefined) return true;
-        rejected.push({ reason: `probe ${p.probe.id}: ${refusal}` });
-        return false;
-    });
-    return { ...checked, probes, rejected };
+    const keep = <I>(items: I[], label: (i: I) => string): I[] =>
+        items.filter((i) => {
+            const refusal = stringsOf(i).map((t) => roles.refusal(t)).find((r) => r !== undefined);
+            if (refusal === undefined) return true;
+            rejected.push({ reason: `${label(i)}: ${refusal}` });
+            return false;
+        });
+    const probes = keep(checked.probes, (p) => `probe ${p.probe.id}`);
+    const tests = keep(checked.tests, (t) => `test ${t.id}`);
+    return { ...checked, probes, tests, rejected, claims: checked.claims.map((c) => ({ ...c, text: roles.redactText(c.text) })), cannotProve: checked.cannotProve.map((c) => roles.redactText(c)) };
 }
 
 /** An observation as the planner's request carries it (its schema's bounds). */

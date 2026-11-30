@@ -38,7 +38,7 @@ function planner(answers: RunPlanResponse[]) {
     return { client, calls };
 }
 /** A base machine whose app echoes the admin header it was sent, and whose shell prints SECRET when asked to. */
-function machine() {
+function machine(secret = SECRET) {
     const probes: any[] = [];
     const execs: Array<{ command: string; service?: string }> = [];
     return {
@@ -50,7 +50,7 @@ function machine() {
         },
         exec: async (_c: string, req: { stepId: string; command: string; service?: string }) => {
             execs.push({ command: req.command, service: req.service });
-            const stdout = req.command.startsWith('printenv') ? `${SECRET}\n` : `{"sentHeader":"${SECRET}"}`;
+            const stdout = req.command.startsWith('printenv') ? `${secret}\n` : `{"sentHeader":"${secret}"}`;
             return { stepId: req.stepId, exitCode: 0, stdout, stderr: '', durationMs: 5, transport: 'ok' };
         },
     } as any;
@@ -139,6 +139,27 @@ describe('RuntimeAgent and probe roles', () => {
             expect(reasons).toContain('$ADMIN_TOKEN');
             expect(reasons).not.toContain(SECRET);
             expect(JSON.stringify(out)).not.toContain(SECRET);
+        });
+        it('drops a test whose command holds the value and masks it in claims and cannotProve', async () => {
+            const plan = planned('admin') as any;
+            plan.plan.tests = [{ id: 't1', path: 'src/admin.spec.ts', command: `npx jest src/admin.spec.ts --testNamePattern ${SECRET}`, entryPoint: 'GET /admin/orders' }];
+            plan.plan.claims = [{ text: `the header ${SECRET} is accepted`, probeId: 'admin-orders' }];
+            plan.plan.cannotProve = [`GET /other: needs ${b64}`];
+            const out = await new RuntimeAgent(noLlm, machine(), planner([plan]).client).plan({ ...input, roles: runRolesOf(ROLES) });
+            expect(out.tests).toHaveLength(0);
+            expect(out.rejected.map((r) => r.reason).join('\n')).toContain('$ADMIN_TOKEN');
+            expect(JSON.stringify(out)).not.toContain(SECRET);
+            expect(JSON.stringify(out)).not.toContain(b64);
+            expect(out.claims[0].text).toContain('[redacted:role]');
+        });
+
+        it('refuses a value that JSON escapes (a quote and a backslash in it)', async () => {
+            const odd = 'ab"cd\\ef-1234';
+            const plan = planned('admin') as any;
+            plan.plan.probes[0].given = [{ method: 'POST', path: '/x', headers: { 'X-Admin-Token': odd } }];
+            const out = await new RuntimeAgent(noLlm, machine(odd), planner([plan]).client).plan({ ...input, roles: runRolesOf(ROLES) });
+            expect(out.probes).toHaveLength(0);
+            expect(JSON.stringify(out.rejected)).toContain('$ADMIN_TOKEN');
         });
     });
 
