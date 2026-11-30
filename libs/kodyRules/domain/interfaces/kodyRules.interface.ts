@@ -367,6 +367,10 @@ export interface IKodyRuleFileScope {
     model?: string;
 }
 
+export type KodyRuleCompileInput = Partial<
+    Pick<IKodyRule, 'title' | 'rule' | 'examples'>
+>;
+
 /**
  * A record that the compiler RAN, independent of what it concluded.
  *
@@ -388,6 +392,12 @@ export interface IKodyRuleCompileAttempt {
     outcome: 'compiled' | 'declined';
     /** Why, when declined — the same vocabulary `CompileResult` reports. */
     declineReason?: string;
+    /**
+     * Which decision settled the cosmetic question: the local gate, or the
+     * model when asked for an explicit verdict (on a decline or a compile).
+     * Older attempts lack this field.
+     */
+    cosmeticSource?: 'gate' | 'model';
     /** Model marker that ran it ('byok' | 'system'). */
     model?: string;
 }

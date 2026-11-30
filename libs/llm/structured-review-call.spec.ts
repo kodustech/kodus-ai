@@ -54,6 +54,7 @@ jest.mock('@libs/llm/reasoning-options', () => ({
 import {
     runStructuredReviewCall,
     runTextReviewCall,
+    withJsonUserHint,
 } from '@libs/llm/structured-review-call';
 import {
     NoObjectGeneratedError,
@@ -1185,6 +1186,216 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         assertNoSecondModelBuilt();
     });
 
+    // QA of #2700: the re-issue came 2-4 s after a 429 that asked for 4.86 s,
+    // landed inside the window and gave up (#2130).
+    it("RATE_LIMIT (429) naming its window → one re-issue after the provider's wait", async () => {
+        mockGetLimiter.mockReturnValue(null);
+        const rateErr: any = new Error(
+            'You exceeded your current quota, please check your plan and billing details. Please retry in 4.86s.',
+        );
+        rateErr.status = 429;
+        mockGenerate
+            .mockRejectedValueOnce(rateErr)
+            .mockResolvedValueOnce(ok({ violations: ['reissued'] }));
+
+        const out = await runStructuredReviewCall({ ...base });
+
+        expect(out).toEqual({ violations: ['reissued'] });
+        // The named wait, plus at most a second of spread.
+        const waitMs = (sleep as jest.Mock).mock.calls.at(-1)[0];
+        expect(waitMs).toBeGreaterThanOrEqual(4_860);
+        expect(waitMs).toBeLessThanOrEqual(5_860);
+    });
+
+    // QA of #2792: four one-shot calls on one per-minute limit waited the same
+    // named window and re-sent together; the limit let two through, and the
+    // other two met a second 429 naming when a slot frees, and gave up.
+    it('RATE_LIMIT (429) naming its window again → waits it again, then answers', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        (sleep as jest.Mock).mockClear();
+        const random = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+        const windowed = (s: string) =>
+            Object.assign(
+                new Error(`Resource exhausted. Please retry in ${s}.`),
+                { status: 429 },
+            );
+        mockGenerate
+            .mockRejectedValueOnce(windowed('20s'))
+            .mockRejectedValueOnce(windowed('19.99s'))
+            .mockRejectedValueOnce(windowed('0.5s'))
+            .mockResolvedValueOnce(ok({ violations: ['third re-issue'] }));
+
+        const out = await runStructuredReviewCall({ ...base });
+
+        expect(out).toEqual({ violations: ['third re-issue'] });
+        expect(mockGenerate).toHaveBeenCalledTimes(4);
+        const waits = (sleep as jest.Mock).mock.calls.map((c) => c[0]);
+        expect(waits).toHaveLength(3);
+        // Each named window, plus half of the one-second spread.
+        expect(waits).toEqual([20_500, 20_490, 1_000]);
+        random.mockRestore();
+        assertNoSecondModelBuilt();
+    });
+
+    // The QA's own setup: one key answers 429 for 20 s, then lets N requests
+    // through per rolling 20 s and tells the rest when a slot frees. Each row
+    // runs under ten spreads: one random draw passed 6 on 2 and another
+    // failed it, 7 of 25 runs (#2803 review). 7 and 8 on 2 are two reviews
+    // of one org running Kody Rules shards at once.
+    const seeded = (seed: number) => () => {
+        seed = (seed + 0x6d2b79f5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    const answeredOnOneLimit = async (
+        callers: number,
+        perWindow: number,
+        seed: number,
+    ): Promise<number> => {
+        jest.useFakeTimers({ now: 0 });
+        const random = jest
+            .spyOn(Math, 'random')
+            .mockImplementation(seeded(seed));
+        try {
+            mockGetLimiter.mockReturnValue(null);
+            (sleep as jest.Mock).mockImplementation(
+                (ms: number) => new Promise((done) => setTimeout(done, ms)),
+            );
+            const granted: number[] = [];
+            const limited = (ms: number) =>
+                Object.assign(
+                    new Error(
+                        `Resource exhausted. Please retry in ${(ms / 1000).toFixed(2)}s.`,
+                    ),
+                    { status: 429 },
+                );
+            mockGenerate.mockImplementation(() => {
+                const now = Date.now();
+                if (now < 20_000) return Promise.reject(limited(20_000 - now));
+                const open = granted.filter((t) => t > now - 20_000);
+                if (open.length >= perWindow) {
+                    return Promise.reject(limited(open[0] + 20_000 - now));
+                }
+                granted.push(now);
+                return Promise.resolve(ok({ violations: ['answered'] }));
+            });
+
+            const all = Promise.allSettled(
+                Array.from({ length: callers }, () =>
+                    runStructuredReviewCall({ ...base }),
+                ),
+            );
+            await jest.advanceTimersByTimeAsync(400_000);
+            const results = await all;
+            return results.filter((r) => r.status === 'fulfilled').length;
+        } finally {
+            random.mockRestore();
+            jest.useRealTimers();
+            (sleep as jest.Mock).mockImplementation(() => Promise.resolve());
+            mockGenerate.mockReset();
+        }
+    };
+
+    it.each([
+        [4, 2],
+        [6, 2],
+        [7, 2],
+        [8, 2],
+        [10, 2],
+        [4, 3],
+    ])(
+        '%i one-shot calls on one limit of %i per 20 s all answer, with no fallback, whatever the spread',
+        async (callers, perWindow) => {
+            for (let seed = 1; seed <= 10; seed++) {
+                expect(await answeredOnOneLimit(callers, perWindow, seed)).toBe(
+                    callers,
+                );
+            }
+        },
+    );
+
+    // The re-issues stop at 180 s of named windows (at most eight), so a
+    // limit that never frees reaches the fallback in about three minutes.
+    it.each([
+        ['20s', 9],
+        ['60s', 4],
+    ])(
+        'RATE_LIMIT (429) naming %s every time → the fallback after 180 s of windows',
+        async (window, calls) => {
+            mockGetLimiter.mockReturnValue(null);
+            (sleep as jest.Mock).mockClear();
+            const windowed = () =>
+                Object.assign(new Error(`Please retry in ${window}.`), {
+                    status: 429,
+                });
+            const errors = Array.from({ length: calls }, windowed);
+            errors.forEach((e) => mockGenerate.mockRejectedValueOnce(e));
+
+            const thrown = await runStructuredReviewCall({ ...base }).catch(
+                (e) => e,
+            );
+
+            expect(thrown).toBe(errors.at(-1));
+            expect(retriesWereExhausted(thrown)).toBe(true);
+            expect(mockGenerate).toHaveBeenCalledTimes(calls);
+            const waited = (sleep as jest.Mock).mock.calls.reduce(
+                (sum, c) => sum + c[0],
+                0,
+            );
+            expect(waited).toBeLessThanOrEqual(180_000 + (calls - 1) * 1_000);
+        },
+    );
+
+    it('a window, then a 429 naming none → that 429 goes to the fallback', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        const spent = Object.assign(
+            new Error('Usage limit reached for 5 hour.'),
+            { status: 429 },
+        );
+        mockGenerate
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Please retry in 20s.'), {
+                    status: 429,
+                }),
+            )
+            .mockRejectedValueOnce(spent);
+
+        const thrown = await runStructuredReviewCall({ ...base }).catch(
+            (e) => e,
+        );
+
+        expect(thrown).toBe(spent);
+        expect(retriesWereExhausted(thrown)).toBe(true);
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
+    it('a window, then the slot cools down → no more re-issues', async () => {
+        const limiter = { isInCooldown: jest.fn(() => false) };
+        mockGetLimiter.mockReturnValue(limiter);
+        const again = Object.assign(new Error('Please retry in 20s.'), {
+            status: 429,
+        });
+        mockGenerate
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Please retry in 20s.'), {
+                    status: 429,
+                }),
+            )
+            .mockImplementationOnce(() => {
+                limiter.isInCooldown.mockReturnValue(true);
+                return Promise.reject(again);
+            });
+
+        const thrown = await runStructuredReviewCall({ ...base }).catch(
+            (e) => e,
+        );
+
+        expect(thrown).toBe(again);
+        expect(retriesWereExhausted(thrown)).toBe(true);
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
     it('RATE_LIMIT (429) twice → throws the second 429 marked exhausted', async () => {
         // A spent plan window (e.g. a 5-hour usage cap) answers 429 again.
         mockGetLimiter.mockReturnValue(null);
@@ -1383,6 +1594,118 @@ describe('MATRIX C — unparseable / transport (the fail-safe layer)', () => {
         // Reroute is single-shot: exactly one attempt, no 2nd-model cascade.
         expect(mockGenerate).toHaveBeenCalledTimes(1);
         assertNoSecondModelBuilt();
+    });
+});
+
+describe('reroute-json — no valid object re-asks once through the reroute', () => {
+    it('re-asks with the JSON hint, still without Output.object, and returns the second answer', async () => {
+        mockGenerate
+            .mockResolvedValueOnce({ text: 'no object here', usage: {} })
+            .mockResolvedValueOnce({ text: '{"keep":true}', usage: {} });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).resolves.toEqual({ keep: true });
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+        const second = mockGenerate.mock.calls[1][0];
+        // Output.object is what an always-thinking model rejects.
+        expect(second.output).toBeUndefined();
+        expect(second.prompt).toBe(withJsonUserHint('usr'));
+        assertNoSecondModelBuilt();
+    });
+
+    it('throws after the second request when it has no valid object either (no 3rd call)', async () => {
+        mockGenerate
+            .mockResolvedValueOnce({ text: 'no object here', usage: {} })
+            .mockResolvedValueOnce({ text: 'still none', usage: {} });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).rejects.toThrow('produced no valid object');
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
+    it('a 429 on the re-ask is handed to the fallback (retries exhausted)', async () => {
+        const limited: any = new Error('429 Too Many Requests');
+        limited.status = 429;
+        mockGenerate
+            .mockResolvedValueOnce({ text: 'no object here', usage: {} })
+            .mockRejectedValueOnce(limited);
+        const err = await runStructuredReviewCall({
+            ...base,
+            schema: keepSchema,
+            byokConfig: zooKimiSlot,
+        }).catch((e) => e);
+        expect(err).toBe(limited);
+        expect(retriesWereExhausted(err)).toBe(true);
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
+    it('a reply the token limit cut off is not re-asked into the same limit', async () => {
+        mockGenerate.mockResolvedValueOnce({
+            text: '{"keep":',
+            finishReason: 'length',
+            usage: {},
+        });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).rejects.toThrow('produced no valid object');
+        expect(mockGenerate).toHaveBeenCalledTimes(1);
+    });
+
+    // Review on #2700: the OpenAI-compatible SDK maps an upstream's max_tokens
+    // to 'other'; a filter or a refusal would refuse again.
+    it.each(['other', 'content-filter'])(
+        'a reply that finished with %s is not re-asked',
+        async (finishReason) => {
+            mockGenerate.mockResolvedValueOnce({
+                text: '{"keep":',
+                finishReason,
+                usage: {},
+            });
+            await expect(
+                runStructuredReviewCall({
+                    ...base,
+                    schema: keepSchema,
+                    byokConfig: zooKimiSlot,
+                }),
+            ).rejects.toThrow('produced no valid object');
+            expect(mockGenerate).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it('the re-ask, the last request, takes an answer followed by a quoted line', async () => {
+        const answerThenQuote =
+            '{"keep":true}\n```ts\nconst x = await fetchUser(id);\n```';
+        mockGenerate
+            .mockResolvedValueOnce({
+                text: answerThenQuote,
+                finishReason: 'stop',
+                usage: {},
+            })
+            .mockResolvedValueOnce({
+                text: answerThenQuote,
+                finishReason: 'stop',
+                usage: {},
+            });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).resolves.toEqual({ keep: true });
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
     });
 });
 

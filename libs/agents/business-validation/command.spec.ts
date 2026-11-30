@@ -1,5 +1,39 @@
-import { inlineTask, replyFor } from './command';
+import { commandArgument, inlineTask, replyFor } from './command';
 import { gradeTask, canJudgeAgainst } from './task-quality';
+
+describe('commandArgument', () => {
+    it('reads what follows the command', () => {
+        expect(commandArgument('@kody -v business-logic PROJ-42')).toBe(
+            'PROJ-42',
+        );
+        expect(commandArgument('@kody -v business-logic')).toBeUndefined();
+        expect(commandArgument(undefined)).toBeUndefined();
+    });
+
+    it("does not read Kody's own command text from a quote the comment opens with", () => {
+        const footer =
+            '> Fixed it? Comment `@kody -v business-logic` and this comment is updated.';
+        expect(
+            commandArgument(`${footer}\n\n@kody -v business-logic`),
+        ).toBeUndefined();
+        expect(
+            commandArgument(
+                `> or run \`@kody -v business-logic\` followed by the task id (\`#123\`)\r\n\r\n@kody -v business-logic PROJ-42`,
+            ),
+        ).toBe('PROJ-42');
+        expect(
+            commandArgument(
+                '>>>\nFixed it? Comment `@kody -v business-logic` and this comment is updated.\n>>>\n\n@kody -v business-logic',
+            ),
+        ).toBeUndefined();
+    });
+
+    it('keeps a quote placed after the command', () => {
+        expect(
+            commandArgument('@kody -v business-logic PROJ-42\n> context'),
+        ).toBe('PROJ-42\n> context');
+    });
+});
 
 describe('inlineTask', () => {
     it('judges a task written in the command even when it is shorter than a tracker description', () => {
@@ -68,5 +102,89 @@ describe('replyFor', () => {
         expect(reply).toMatch(/same result as before/);
         expect(reply).toMatch(/SAA-96 has open requirements/);
         expect(reply).not.toMatch(/updated/);
+    });
+
+    // QA of #2681 on GitLab: AC3 PARTIAL, the run passed (PARTIAL does not
+    // fail a task), and the reply said "#1 met".
+    it('does not call a task met while a requirement is partial', () => {
+        const requirement = (state: string, accepted?: object) => ({
+            requirement: `AC ${state}`,
+            state,
+            evidence: [],
+            confidence: 'high',
+            ...(accepted ? { accepted } : {}),
+        });
+        const withRequirements = (...requirements: object[]) =>
+            ({
+                kind: 'validated',
+                passed: true,
+                checks: [
+                    {
+                        task: { id: '#1' },
+                        verdict: { requirements },
+                        passed: true,
+                    },
+                ],
+            }) as any;
+
+        const partial = withRequirements(
+            requirement('met'),
+            requirement('partial'),
+            requirement('partial'),
+        );
+        expect(replyFor(partial, 'updated', true)).toMatch(
+            /#1 has 2 partial requirements and none missing/,
+        );
+        expect(replyFor(partial, 'updated', true)).not.toMatch(/\bmet\b/);
+        expect(
+            replyFor(
+                withRequirements(requirement('met'), requirement('partial')),
+                'none',
+            ),
+        ).toBe(
+            'Business logic re-checked: #1 has 1 partial requirement and none missing.',
+        );
+
+        const accepted = withRequirements(
+            requirement('met'),
+            requirement('partial', { by: 'nina' }),
+        );
+        expect(replyFor(accepted, 'none')).toBe(
+            'Business logic re-checked: #1 met.',
+        );
+    });
+
+    // A PR that says it is part of a task passes with requirements missing
+    // (`taskPasses`, UC-18): the reply says they are missing, never "none".
+    it('names the missing requirements of a task the PR is part of', () => {
+        const requirement = (state: string) => ({
+            requirement: `AC ${state}`,
+            state,
+            evidence: [],
+            confidence: 'high',
+        });
+        const partOf = (...states: string[]) =>
+            ({
+                kind: 'validated',
+                passed: true,
+                checks: [
+                    {
+                        task: { id: '#1' },
+                        reference: { intent: 'part_of' },
+                        verdict: { requirements: states.map(requirement) },
+                        passed: true,
+                    },
+                ],
+            }) as any;
+
+        expect(replyFor(partOf('met', 'missing'), 'none')).toBe(
+            'Business logic re-checked: #1 has 1 missing requirement, not failed because the pull request is part of the task.',
+        );
+        expect(replyFor(partOf('missing', 'missing', 'partial'), 'none')).toBe(
+            'Business logic re-checked: #1 has 2 missing and 1 partial requirements, not failed because the pull request is part of the task.',
+        );
+        expect(replyFor(partOf('met', 'met'), 'none')).toBe(
+            'Business logic re-checked: #1 met.',
+        );
     });
 });

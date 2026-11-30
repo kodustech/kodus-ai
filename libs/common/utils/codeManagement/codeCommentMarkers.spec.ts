@@ -16,6 +16,7 @@ import {
     isHeavyReviewCommand,
     isKodyMentionNonReview,
     requestedReviewModeOf,
+    withoutLeadingQuote,
 } from './codeCommentMarkers';
 
 describe('isReviewCommand', () => {
@@ -157,6 +158,110 @@ describe('isKodyMentionNonReview', () => {
         expect(
             isKodyMentionNonReview('@kody what do you think?', 'mybot'),
         ).toBe(true);
+    });
+});
+
+describe('a mention after a quote (GitHub "Quote reply")', () => {
+    const quoted = '> Only teachers can download the export\n>\n> second line';
+
+    it('reads the mention that follows the quote block', () => {
+        expect(
+            isKodyMentionNonReview(
+                `${quoted}\n\n@kody this is in roles.guard.ts`,
+            ),
+        ).toBe(true);
+        expect(isKodyMentionNonReview(`${quoted}\r\n\r\n@kody done`)).toBe(
+            true,
+        );
+        expect(isKodyMentionNonReview(`  > a\n\n@mybot done`, 'mybot')).toBe(
+            true,
+        );
+    });
+
+    it('is not a mention when only the quote names Kody, or after the quote comes a review command', () => {
+        expect(isKodyMentionNonReview('> @kody said this\n\nthanks')).toBe(
+            false,
+        );
+        expect(isKodyMentionNonReview(`${quoted}\n\n@kody review`)).toBe(false);
+        expect(isKodyMentionNonReview(`${quoted}\n\nhey @kody done`)).toBe(
+            false,
+        );
+        expect(isKodyMentionNonReview('> only a quote')).toBe(false);
+    });
+
+    it('leaves a comment that does not open with a quote as it is', () => {
+        expect(withoutLeadingQuote('@kody a\n> b')).toBe('@kody a\n> b');
+        expect(withoutLeadingQuote('> a\n\n@kody b\n> c')).toBe('@kody b\n> c');
+    });
+
+    it('keeps a line typed right under a quoted line inside the quote, as it renders', () => {
+        expect(isKodyMentionNonReview('> Only teachers\n@kody done')).toBe(
+            false,
+        );
+        expect(isKodyMentionNonReview('> a\nb\n@kody done')).toBe(false);
+        expect(isKodyMentionNonReview('> a\n>\n@kody done')).toBe(true);
+        expect(isKodyMentionNonReview('> a\nb\n\n@kody done')).toBe(true);
+    });
+
+    it('ends the quote where a heading, list or code block starts, as it renders', () => {
+        expect(isKodyMentionNonReview('> a\n- item\n\n@kody done')).toBe(false);
+        expect(isKodyMentionNonReview('> a\n# title\n\n@kody done')).toBe(
+            false,
+        );
+        expect(
+            isKodyMentionNonReview('> ```\n> code line\n> ```\n@kody done'),
+        ).toBe(true);
+        expect(isKodyMentionNonReview('> ```\n> code line\n@kody done')).toBe(
+            true,
+        );
+        expect(isKodyMentionNonReview('    > code\n\n@kody done')).toBe(false);
+    });
+
+    it('ends the quote after a table, a `===` heading or indented code it holds', () => {
+        expect(
+            isKodyMentionNonReview(
+                '> | a | b |\n> |---|---|\n> | 1 | 2 |\n@kody hi',
+            ),
+        ).toBe(true);
+        expect(isKodyMentionNonReview('> title\n> ===\n@kody hi')).toBe(true);
+        expect(isKodyMentionNonReview('>     code\n@kody hi')).toBe(true);
+        expect(
+            isKodyMentionNonReview('> one cell\n> |---|---|\n@kody hi'),
+        ).toBe(false);
+        expect(isKodyMentionNonReview('> - item\n> ===\n@kody hi')).toBe(false);
+        expect(isKodyMentionNonReview('> a\n\u00a0\n@kody hi')).toBe(false);
+    });
+
+    it('stays fast on a long table-like line under a quote', () => {
+        const body = `> a\n> |-${' '.repeat(256_000)}x\n\n@kody help`;
+        const started = Date.now();
+        expect(isKodyMentionNonReview(body)).toBe(true);
+        expect(Date.now() - started).toBeLessThan(500);
+    });
+
+    it('reads a GitLab `>>>` quote as one block, mention inside or after it', () => {
+        expect(
+            isKodyMentionNonReview(
+                '>>>\n@kody please check AC 3\n>>>\n\nthanks',
+            ),
+        ).toBe(false);
+        expect(
+            isKodyMentionNonReview(
+                '>>>\r\nOnly teachers\r\n\r\nsecond paragraph\r\n>>>\r\n\r\n@kody done',
+            ),
+        ).toBe(true);
+        expect(isKodyMentionNonReview('>>>\nquoted\n>>>\n@kody done')).toBe(
+            true,
+        );
+        expect(isKodyMentionNonReview('>>>\n@kody unclosed')).toBe(false);
+        expect(
+            isKodyMentionNonReview('>>>>\nq\n>>>\n@kody inner\n>>>>\n\nthanks'),
+        ).toBe(false);
+        expect(isKodyMentionNonReview('>>>>\nq\n>>>\n\n@kody hi')).toBe(false);
+        expect(isKodyMentionNonReview('>>>\nq\n>>>>\n\n@kody hi')).toBe(true);
+        expect(isKodyMentionNonReview('> a\n\n>>>\nb\n>>>\n\n@kody done')).toBe(
+            true,
+        );
     });
 });
 

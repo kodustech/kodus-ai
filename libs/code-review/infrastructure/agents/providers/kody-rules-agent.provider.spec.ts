@@ -11,6 +11,7 @@ import * as path from 'path';
 import { buildRepoLookup } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import { LocalSandboxService } from '@libs/sandbox/infrastructure/providers/local-sandbox.service';
 import { runStructuredReviewCall } from '@libs/llm/structured-review-call';
+import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 import {
     judgeKodyRulesSharded,
     shardViolationsWireSchema,
@@ -596,6 +597,103 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         expect(out.suggestions[0].relevantFile).toBe('src/a.ts');
     });
 
+    // QA on #2420 (Failed 5): a file-scoped PR-title rule the shard model
+    // anchors to a line (the issue's own case) was withheld as
+    // unsupported_citation, so the PR got no comment for it.
+    it.each([
+        ['PR title', 0, { relevantFile: 'qa2420/CheckinReport.cs' }, 1],
+        // A lined claim the judge places in code it never read stays out.
+        ['qa2420/CheckinReport.cs', 5, undefined, 0],
+    ])(
+        'a lined title finding judged at %s:%i',
+        async (path, line, expected, count) => {
+            // The source collection read the file, as on live Azure PR 236.
+            const runner = jest
+                .spyOn(AiSdkAgentRunner.prototype, 'run')
+                .mockImplementation(
+                    async (_spec: any, _input: any, ctx: any) => {
+                        ctx.services.readEvidence.push({
+                            path: 'qa2420/CheckinReport.cs',
+                            content: '1: using System;',
+                        });
+                        return {
+                            status: 'completed',
+                            steps: [],
+                            artifacts: [],
+                        } as never;
+                    },
+                );
+            try {
+                const { provider } = makeProvider([
+                    {
+                        violations: [
+                            {
+                                ruleId: 1,
+                                relevantLinesStart: 1,
+                                relevantLinesEnd: 1,
+                                existingCode: 'using System;',
+                                suggestionContent:
+                                    'The PR title "update" does not start with the required [qa2420-file] prefix.',
+                            },
+                        ],
+                    },
+                    {
+                        rationale: 'The title is "update".',
+                        regressionCoverageClaim: false,
+                        existingRegressionPath: '',
+                        existingRegressionLine: 0,
+                        verdict: 'violated',
+                        path,
+                        line,
+                    },
+                ]);
+                const out = await provider.execute(
+                    input({
+                        prTitle: 'update',
+                        changedFiles: [
+                            {
+                                filename: 'qa2420/CheckinReport.cs',
+                                patch: '1 +using System;',
+                                patchWithLinesStr: '1 +using System;',
+                            },
+                        ],
+                        remoteCommands: { read: async () => '' },
+                        repoLookup: {
+                            available: true,
+                            unavailableReason: '',
+                            grep: async () => '',
+                            read: async () => '',
+                            exists: async () => true,
+                            probe: async () => {},
+                        },
+                        kodyRules: [
+                            {
+                                uuid: 'qa2420-E',
+                                title: 'QA2420 PR title (file scope)',
+                                rule: 'The PR title must start with [qa2420-file].',
+                                scope: KodyRulesScope.FILE,
+                                status: 'active',
+                                severity: 'high',
+                                path: 'qa2420/**',
+                            },
+                        ],
+                    }) as any,
+                );
+                expect(out.suggestions).toHaveLength(count);
+                if (expected) {
+                    expect(out.suggestions[0]).toMatchObject(expected);
+                    expect(
+                        out.suggestions[0].relevantLinesStart,
+                    ).toBeUndefined();
+                    expect(out.suggestions[0].relevantLinesEnd).toBeUndefined();
+                    expect(out.suggestions[0].existingCode).toBeUndefined();
+                }
+            } finally {
+                runner.mockRestore();
+            }
+        },
+    );
+
     // Issue #1313 Fase 1b: this execute() override bypasses super.execute
     // (see class docstring), so the base provider's loopParams-forwarding
     // pattern for previousDecisions never applies here — this is the ONLY
@@ -1093,6 +1191,73 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         expect(partial).toMatchObject({
             reason: 'judge_shard_failed',
             detail: expect.stringContaining('1 of 2 Kody Rules check(s)'),
+        });
+    });
+
+    // Every shard calls the same model: once the provider refuses it for a
+    // reason no retry fixes, the rest are skipped, and the refusal is logged
+    // where the review's ids are (Nov 2026: 14k such shard calls in a day).
+    it('stops calling a provider that refused the review and logs it with the PR', async () => {
+        const { provider } = makeProvider([]);
+        const warnSpy = jest
+            .spyOn((provider as any).shardLogger, 'warn')
+            .mockImplementation(() => undefined);
+        const { APICallError } = jest.requireActual('ai');
+        mockRunStructuredReviewCall.mockReset();
+        mockRunStructuredReviewCall.mockRejectedValue(
+            new APICallError({
+                message: 'Incorrect API key provided',
+                url: 'https://provider.example/v1/chat',
+                requestBodyValues: {},
+                statusCode: 401,
+                responseBody:
+                    '{"error":{"message":"Incorrect API key provided"}}',
+                isRetryable: false,
+            }),
+        );
+        const rule = {
+            uuid: 'no-any',
+            title: 'no any',
+            rule: 'do not use any',
+            status: 'active',
+            severity: 'high',
+            path: '**/*.ts',
+        };
+
+        await expect(
+            provider.execute(
+                input({
+                    prNumber: 4242,
+                    changedFiles: Array.from({ length: 12 }, (_, n) => ({
+                        filename: `src/f${n}.ts`,
+                        patch: `11 +const v${n}: any = 1`,
+                    })),
+                    kodyRules: [rule],
+                }) as any,
+            ),
+        ).rejects.toHaveProperty(
+            'message',
+            'Kody Rules could not be evaluated: all 12 rule check(s) failed to run. Your Kody Rules were not applied to this PR.',
+        );
+
+        // The four shards already in flight (concurrency 4) fail; the other
+        // eight are skipped instead of called.
+        expect(mockRunStructuredReviewCall).toHaveBeenCalledTimes(4);
+        const refusals = warnSpy.mock.calls.filter(
+            (c) =>
+                (c[0] as any)?.message ===
+                '[kody-rules] the model provider refused PR#4242 (AUTH_INVALID); the remaining shards were skipped instead of called',
+        );
+        expect(refusals).toHaveLength(1);
+        expect((refusals[0][0] as any).metadata).toEqual({
+            organizationAndTeamData: {
+                organizationId: '11111111-1111-1111-1111-111111111111',
+                teamId: '22222222-2222-2222-2222-222222222222',
+            },
+            prNumber: 4242,
+            category: 'AUTH_INVALID',
+            shardsRun: 12,
+            shardsErrored: 12,
         });
     });
 

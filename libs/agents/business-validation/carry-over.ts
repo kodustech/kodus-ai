@@ -6,30 +6,40 @@ import type {
     TaskCheck,
 } from './business-validation.types';
 import { taskPasses } from './check-policy';
-import type { ValidationResult } from './judge/validation.types';
+import type {
+    OutOfScopeChange,
+    ValidationResult,
+} from './judge/validation.types';
 import { deriveStatus } from './judge/validation-verdict';
 import type { RunTask } from './runs/validation-run.model';
 
 /**
  * A re-check on top of the PR's previous run: what a reviewer accepted stays
  * accepted (UC-37), and a requirement whose state changed says what it was
- * ("was missing", UC-34).
+ * ("was missing", UC-34). `sameCommit`: the previous run judged the same
+ * head, so an out-of-scope change reworded on the same files is the same one
+ * (`matchOutOfScope`).
  */
 export function carryOver(
     outcome: BusinessValidationOutcome,
     previous: RunTask[] | undefined,
+    { sameCommit = false }: { sameCommit?: boolean } = {},
 ): BusinessValidationOutcome {
     if (outcome.kind !== 'validated' || !previous?.length) {
         return outcome;
     }
     const checks = outcome.checks.map((check) => {
         const before = previous.find((t) => t.id === check.task.id);
-        return before ? applyPrevious(check, before) : check;
+        return before ? applyPrevious(check, before, sameCommit) : check;
     });
     return { ...outcome, checks, passed: checks.every((c) => c.passed) };
 }
 
-function applyPrevious(check: TaskCheck, before: RunTask): TaskCheck {
+function applyPrevious(
+    check: TaskCheck,
+    before: RunTask,
+    sameCommit: boolean,
+): TaskCheck {
     const current = check.verdict.requirements ?? [];
     // Likeness may only stand in for the same text when the task's text is
     // the one the acceptance was given on: edited, "on the orders page"
@@ -61,8 +71,22 @@ function applyPrevious(check: TaskCheck, before: RunTask): TaskCheck {
             .filter((c) => c.accepted)
             .map((c) => [requirementKey(c.change), c.accepted!]),
     );
-    const outOfScope = (check.verdict.outOfScope ?? []).map((c) => {
-        const accepted = acceptedChanges.get(requirementKey(c.change));
+    const currentChanges = check.verdict.outOfScope ?? [];
+    const priorChanges = matchOutOfScope(currentChanges, before.outOfScope, {
+        sameCommit,
+    });
+    const regrouped = sameCommit
+        ? matchRegrouped(currentChanges, before.outOfScope, priorChanges)
+        : [];
+    const outOfScope = currentChanges.map((c, i) => {
+        const at = priorChanges[i];
+        const accepted =
+            acceptedChanges.get(requirementKey(c.change)) ??
+            (at !== undefined
+                ? before.outOfScope[at].accepted
+                : sharedAcceptance(
+                      (regrouped[i] ?? []).map((j) => before.outOfScope[j]),
+                  ));
         return accepted ? { ...c, accepted } : c;
     });
     const verdict: ValidationResult = {
@@ -139,6 +163,187 @@ export function matchPrevious(
     return result;
 }
 
+/**
+ * For each out-of-scope change of this run, the index of the same one in the
+ * last run, each earlier change taken once. The exact text wins. On the same
+ * commit the code is the same and only the judge's wording changes, so a
+ * change citing the same set of files is the same one, when no other
+ * unmatched change on either side cites that set: two changes on one file,
+ * both reworded, can't be told apart, so neither is matched (QA of #2681).
+ * Across commits only the text counts: a new push can put a different change
+ * in the same file, and its wording shares most words with the last one
+ * ("Adds …, which the task does not ask for"), so no likeness tells them
+ * apart, and an acceptance must not move to a change nobody reviewed.
+ */
+export function matchOutOfScope(
+    now: readonly OutOfScopeChange[],
+    before: readonly OutOfScopeChange[],
+    { sameCommit }: { sameCommit: boolean },
+): Array<number | undefined> {
+    const taken = new Set<number>();
+    const result: Array<number | undefined> = now.map(() => undefined);
+    const byKey = new Map<string, number[]>();
+    before.forEach((c, j) => {
+        const key = requirementKey(c.change);
+        byKey.set(key, [...(byKey.get(key) ?? []), j]);
+    });
+    now.forEach((c, i) => {
+        const exact = byKey.get(requirementKey(c.change))?.shift();
+        if (exact !== undefined) {
+            taken.add(exact);
+            result[i] = exact;
+        }
+    });
+    if (!sameCommit) {
+        return result;
+    }
+    const countFiles = (
+        changes: readonly OutOfScopeChange[],
+        open: (k: number) => boolean,
+    ) => {
+        const counts = new Map<string, number>();
+        changes.forEach((c, k) => {
+            const key = citedFiles(c);
+            if (key && open(k)) counts.set(key, (counts.get(key) ?? 0) + 1);
+        });
+        return counts;
+    };
+    const nowCounts = countFiles(now, (i) => result[i] === undefined);
+    const beforeCounts = countFiles(before, (j) => !taken.has(j));
+    now.forEach((c, i) => {
+        const key = citedFiles(c);
+        if (
+            result[i] !== undefined ||
+            !key ||
+            nowCounts.get(key) !== 1 ||
+            beforeCounts.get(key) !== 1
+        ) {
+            return;
+        }
+        const j = before.findIndex(
+            (b, k) => !taken.has(k) && citedFiles(b) === key,
+        );
+        taken.add(j);
+        result[i] = j;
+    });
+    return result;
+}
+
+/**
+ * On one commit, the out-of-scope changes the judge split or merged by file
+ * since the last run: for each change of this run left unmatched by
+ * `matchOutOfScope`, the earlier changes it regroups. One earlier change on
+ * `a.ts` and `b.ts` may come back as one change per file (QA of #2788), or
+ * the other way round. Only a clean regrouping counts: the parts cite no file
+ * in common, together they cite exactly the files of the whole, and no other
+ * unmatched change could hold them. A change dropped, or added, on a file
+ * another change also cites is not a regrouping.
+ */
+export function matchRegrouped(
+    now: readonly OutOfScopeChange[],
+    before: readonly OutOfScopeChange[],
+    matched: ReadonlyArray<number | undefined>,
+): Array<number[] | undefined> {
+    const taken = new Set(matched);
+    const openNow = now
+        .map((_, i) => i)
+        .filter((i) => matched[i] === undefined && changeFiles(now[i]).length);
+    const openBefore = before
+        .map((_, j) => j)
+        .filter((j) => !taken.has(j) && changeFiles(before[j]).length);
+    const result: Array<number[] | undefined> = now.map(() => undefined);
+    const splitBefore = new Set<number>();
+    // Split: several of this run's changes are one earlier change.
+    for (const j of openBefore) {
+        const whole = changeFiles(before[j]);
+        const parts = openNow.filter((i) => {
+            const files = changeFiles(now[i]);
+            return (
+                within(files, whole) &&
+                openBefore.filter((k) => within(files, changeFiles(before[k])))
+                    .length === 1
+            );
+        });
+        if (
+            cleanSplit(
+                parts.map((i) => changeFiles(now[i])),
+                whole,
+            )
+        ) {
+            parts.forEach((i) => (result[i] = [j]));
+            splitBefore.add(j);
+        }
+    }
+    // Merge: one of this run's changes is several earlier ones. An earlier
+    // change already split is accounted for: as a part here too it would
+    // let a change on its files and more read as the same (#2804 review).
+    for (const i of openNow) {
+        if (result[i]) continue;
+        const whole = changeFiles(now[i]);
+        const parts = openBefore.filter((j) => {
+            const files = changeFiles(before[j]);
+            return (
+                !splitBefore.has(j) &&
+                within(files, whole) &&
+                openNow.filter((k) => within(files, changeFiles(now[k])))
+                    .length === 1
+            );
+        });
+        if (
+            cleanSplit(
+                parts.map((j) => changeFiles(before[j])),
+                whole,
+            )
+        ) {
+            result[i] = parts;
+        }
+    }
+    return result;
+}
+
+/**
+ * Two or more parts that together cite exactly `whole`, each file once:
+ * as many citations as files, and every file cited, leaves no room for a
+ * file two parts share.
+ */
+function cleanSplit(parts: string[][], whole: string[]): boolean {
+    const cited = parts.flat();
+    return (
+        parts.length >= 2 &&
+        cited.length === whole.length &&
+        within(whole, cited)
+    );
+}
+
+function within(files: string[], of: string[]): boolean {
+    return files.every((f) => of.includes(f));
+}
+
+/** The acceptance a regrouped change keeps: the one every part had. */
+function sharedAcceptance(
+    parts: readonly OutOfScopeChange[],
+): OutOfScopeChange['accepted'] {
+    const first = parts[0]?.accepted;
+    const same = (a: OutOfScopeChange['accepted']) =>
+        !!a &&
+        a.by === first!.by &&
+        (a.reason ?? null) === (first!.reason ?? null) &&
+        (a.movedTo ?? null) === (first!.movedTo ?? null);
+    return first && parts.every((p) => same(p.accepted)) ? first : undefined;
+}
+
+/** The distinct files a change cites, sorted. */
+export function changeFiles(change: OutOfScopeChange): string[] {
+    return [...new Set((change.evidence ?? []).map((e) => e.file))]
+        .filter(Boolean)
+        .sort();
+}
+
+/** The files a change cites, as one key; empty when it cites none. */
+function citedFiles(change: OutOfScopeChange): string {
+    return changeFiles(change).join('\n');
+}
+
 function words(text: string): Set<string> {
     return new Set(
         requirementKey(text)
@@ -149,7 +354,36 @@ function words(text: string): Set<string> {
 
 /** The numbers and comparison signs, which must agree for two texts to be one requirement. */
 function signs(text: string): string {
-    return (text.match(/\d+(?:[.,]\d+)?|[<>=≤≥≠]+/g) ?? []).sort().join(' ');
+    return (withoutLabel(text).match(/\d+(?:[.,]\d+)?|[<>=≤≥≠]+/g) ?? [])
+        .sort()
+        .join(' ');
+}
+
+/**
+ * A label the judge puts before a requirement on one run and not the next:
+ * "AC1:", "AC-2 –", "[R3]", "Requirement 4.", "1." or "2)". Its number is
+ * the criterion's position, not part of what it asks, and counted as one it
+ * kept "AC2: X" from ever matching "X" (QA of #2788). A number the
+ * requirement itself starts with ("10 items per page", "1.5 s timeout")
+ * has no label word and no separator after it, and stays; so does one of
+ * three digits or more ("AC 220 volts"), which no criterion list reaches.
+ * It may sit behind a bullet, a checkbox or a quote ("- [ ] AC1:", "> AC1:")
+ * and be in pt-BR ("CA1:", "RF01:", "Critério de aceite 1:") or Gherkin
+ * ("Scenario 1:", "Cenário 2:") (#2804 review).
+ */
+// Each run of spaces sits after something it can't be (a bracket, a
+// separator): two optional runs side by side made a long run of spaces
+// take seconds to reject (CodeQL on #2804).
+const LABEL =
+    /^[\s•>-]*(?:\[[ xX]\]\s*)?(?:[[(]\s*)?(?:(?:(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio(?:\s+de\s+(?:aceita[çc][ãa]o|aceite))?|cen[aá]rio|scenario|requirement|requisito|req|ac|ca|rf|rnf|rn)\s*(?:[-#]\s*)?|r)\d{1,2}(?:\.\d{1,2})*(?:\s*[)\]])?(?:\s*[:.)\-–—])?|\d{1,2}(?:\.\d{1,2})*\s*(?:[)\]](?:\s*[:.\-–—])?|[:.]))\s+/iu;
+
+/**
+ * The requirement without its label, for matching only (never shown).
+ * Emphasis markers go first ("**AC1:**", "`AC1`:"): matched inside the
+ * pattern they would bring back the slow shape CodeQL flagged.
+ */
+export function withoutLabel(text: string): string {
+    return text.replace(/[*_`]/g, '').replace(LABEL, '');
 }
 
 const NEGATION =
@@ -175,16 +409,34 @@ function overlap(a: Set<string>, b: Set<string>): number {
 }
 
 /**
- * Requirements are matched by their text, ignoring case, spacing and the
- * punctuation around it ("reload" and "reload!"). Symbols inside stay:
+ * Requirements are matched by their text, ignoring case, spacing, the
+ * punctuation around it ("reload" and "reload!") and a leading label
+ * ("AC1: reload"). Symbols inside stay:
  * "count > 10" and "count < 10" are different requirements, and one must
  * not inherit the other's acceptance.
  */
 export function requirementKey(text: string): string {
-    return text
-        .toLowerCase()
-        .replace(/\s+/g, ' ')
-        .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    return trimToWords(withoutLabel(text).toLowerCase().replace(/\s+/g, ' '));
+}
+
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+/**
+ * The text from its first letter or digit to its last. A scan, not
+ * `/[^\p{L}\p{N}]+$/`: that regex retries from every position, so a long
+ * run of punctuation inside the text took seconds.
+ */
+function trimToWords(text: string): string {
+    const chars = Array.from(text);
+    const first = chars.findIndex((c) => WORD_CHAR.test(c));
+    if (first < 0) {
+        return '';
+    }
+    let last = chars.length - 1;
+    while (!WORD_CHAR.test(chars[last])) {
+        last -= 1;
+    }
+    return chars.slice(first, last + 1).join('');
 }
 
 /** What the judge read of a task, hashed: its title, text and fields. */

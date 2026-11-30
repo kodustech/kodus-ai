@@ -1,4 +1,7 @@
+import { isTransientProviderError } from './transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
+import { assertGitServerUrlAllowed } from './git-server-url.guard';
+import { integrationRequestGuard } from '@libs/llm/gateway-address-guard';
 import { forgejoConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -172,6 +175,10 @@ import {
     WebhookSetupResult,
 } from './webhook-setup/webhook-setup';
 import { recordWebhookSetupOutcome } from './webhook-setup/webhook-setup-failures.service';
+import {
+    logIntegrationLinkFailure,
+    toIntegrationLinkError,
+} from './integration-link-error';
 
 /**
  * The Forgejo client returns failures instead of throwing. Turns one into an
@@ -277,6 +284,12 @@ export class ForgejoService implements Omit<
             headers: {
                 Authorization: `token ${token}`,
             },
+            // The host is the org's: the socket judges what it resolves to,
+            // and every redirect hop is judged again (gateway-address-guard.ts).
+            ...integrationRequestGuard(
+                `${authDetail.host}/api/v1`,
+                'Git server',
+            ),
         });
     }
 
@@ -314,10 +327,17 @@ export class ForgejoService implements Omit<
             updated_at?: string;
             user?: ForgejoUser;
             resolver?: ForgejoUser | null;
+            path?: string;
+            position?: number;
+            original_position?: number;
         },
     ): PullRequestReviewComment {
         return {
             id: comment.id,
+            // File and line group a conversation: Forgejo has no reply link.
+            path: comment.path,
+            position: comment.position,
+            originalPosition: comment.original_position,
             // The comment id, not the review's: Forgejo reviews are not
             // comment threads, and the only behavioural reader of this field -
             // the reactions lookup - needs the per-comment identity, which the
@@ -1118,10 +1138,17 @@ export class ForgejoService implements Omit<
         try {
             const { token, host, organizationAndTeamData } = params;
 
-            if (!host) throw new Error('Forgejo host URL is required');
-            if (!token) throw new Error('Forgejo access token is required');
+            if (!host) {
+                throw new BadRequestException('Forgejo host URL is required');
+            }
+            if (!token) {
+                throw new BadRequestException(
+                    'Forgejo access token is required',
+                );
+            }
 
             const normalizedHost = host.replace(/\/+$/, '');
+            await assertGitServerUrlAllowed(normalizedHost);
 
             const authDetails: ForgejoAuthDetail = {
                 accessToken: encrypt(token),
@@ -1156,17 +1183,19 @@ export class ForgejoService implements Omit<
                 status: CreateAuthIntegrationStatus.SUCCESS,
             };
         } catch (err) {
-            const errorMessage =
-                err?.response?.data?.message || err?.message || 'Unknown error';
-            this.logger.error({
-                message: 'Error authenticating with Forgejo token',
+            const linkError = toIntegrationLinkError(err, 'Forgejo');
+            logIntegrationLinkFailure(this.logger, {
+                provider: 'Forgejo',
                 context: ForgejoService.name,
-                error: err,
-                metadata: { errorMessage },
+                err,
+                linkError,
+                // Named fields only: params carries the token.
+                metadata: {
+                    organizationAndTeamData: params?.organizationAndTeamData,
+                    host: params?.host,
+                },
             });
-            throw new BadRequestException(
-                `Error authenticating with Forgejo: ${errorMessage}`,
-            );
+            throw linkError;
         }
     }
 
@@ -1611,6 +1640,7 @@ export class ForgejoService implements Omit<
             const result = await repoGet({
                 client,
                 path: { owner: repoInfo.owner, repo: repoInfo.repo },
+                throwOnError: params.strict,
             });
             return result.data?.default_branch || fallback('none returned');
         } catch (error) {
@@ -3932,6 +3962,7 @@ export class ForgejoService implements Omit<
         ref?: string;
         file?: { filename?: string };
         pullRequest?: { head?: { ref?: string }; base?: { ref?: string } };
+        throwOnReadError?: boolean;
     }): Promise<any | null> {
         try {
             const authDetail = await this.getAuthDetails(
@@ -3961,6 +3992,7 @@ export class ForgejoService implements Omit<
                     filepath: filePath,
                 },
                 query: { ref },
+                throwOnError: params.throwOnReadError,
             });
             const content = result.data;
 
@@ -3987,7 +4019,9 @@ export class ForgejoService implements Omit<
 
             return { data: file };
         } catch (error) {
-            if ((error as any)?.status === 404) {
+            const status =
+                (error as any)?.status ?? (error as any)?.response?.status;
+            if (status === 404) {
                 return null;
             }
             this.logger.error({
@@ -3995,6 +4029,9 @@ export class ForgejoService implements Omit<
                 context: ForgejoService.name,
                 error,
             });
+            if (params.throwOnReadError && isTransientProviderError(error)) {
+                throw error;
+            }
             return null;
         }
     }

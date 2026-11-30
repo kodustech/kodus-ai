@@ -3,7 +3,11 @@ import { forwardRef, Inject, Injectable } from '@nestjs/common';
 
 import { LanguageValue } from '@libs/core/domain/enums/language-parameter.enum';
 
-import { ICodeBaseConfigService } from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
+import {
+    ICodeBaseConfigService,
+    KodusConfigFileReadError,
+} from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
+import { isTransientProviderError } from '@libs/platform/infrastructure/adapters/services/transient-provider-error';
 import { GlobalParametersKey } from '@libs/core/domain/enums/global-parameters-key.enum';
 import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
@@ -76,6 +80,13 @@ import { approvalPoliciesSchema } from '@libs/core/infrastructure/config/types/g
 
 const IP_E2B_CACHE_KEY = 'global:ip_e2b';
 const IP_E2B_CACHE_TTL = 604800000; // 1 week
+
+/** `typeof null` is `object`, and arrays are objects too. */
+function implicitRepliesValueType(value: unknown): string {
+    if (value === null) return 'null';
+    if (Array.isArray(value)) return 'array';
+    return typeof value;
+}
 
 @Injectable()
 export default class CodeBaseConfigService implements ICodeBaseConfigService {
@@ -815,6 +826,25 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         return defaultBranch;
     }
 
+    /** `strict` keeps Bitbucket and Forgejo from guessing a branch when the lookup fails. */
+    private async getDefaultBranchOrReadError(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+    ): Promise<string> {
+        try {
+            return await this.codeManagementService.getDefaultBranch({
+                organizationAndTeamData,
+                repository,
+                strict: true,
+            });
+        } catch (error) {
+            if (isTransientProviderError(error)) {
+                throw new KodusConfigFileReadError(error);
+            }
+            throw error;
+        }
+    }
+
     async getKodusConfigFile(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string };
@@ -827,6 +857,9 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         onDroppedKeys?: (keys: string[]) => void;
         /** Pipeline reads isolate policy errors; settings editing stays strict. */
         tolerateReviewSettingsErrors?: boolean;
+        /** A non-boolean `conversation.implicitReplies` was dropped. */
+        onRejectedImplicitReplies?: () => void;
+        throwOnReadError?: boolean;
     }): Promise<KodusConfigFile | undefined> {
         const {
             organizationAndTeamData,
@@ -850,7 +883,15 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
 
         const defaultBranchName =
             defaultBranch ||
-            (await this.getDefaultBranch(organizationAndTeamData, repository));
+            (params.throwOnReadError
+                ? await this.getDefaultBranchOrReadError(
+                      organizationAndTeamData,
+                      repository,
+                  )
+                : await this.getDefaultBranch(
+                      organizationAndTeamData,
+                      repository,
+                  ));
 
         const kodusConfigFileContent = await this.getConfigurationFile(
             organizationAndTeamData,
@@ -858,6 +899,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             defaultBranchName,
             directoryPath,
             directoryId,
+            params.throwOnReadError,
         );
 
         if (!kodusConfigFileContent) {
@@ -879,6 +921,25 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             }
         }
         if (droppedKeys.length) params.onDroppedKeys?.(droppedKeys);
+
+        kodusConfigYMLfile = this.withoutInvalidConversation(
+            kodusConfigYMLfile,
+            (valueType) => {
+                // The value comes from repository YAML. Log its type only:
+                // the field can hold an arbitrary string or object.
+                this.logger.warn({
+                    message:
+                        'Ignoring an invalid conversation.implicitReplies in kodus-config.yml: the stored setting applies',
+                    context: CodeBaseConfigService.name,
+                    metadata: {
+                        organizationAndTeamData,
+                        repository,
+                        valueType,
+                    },
+                });
+                params.onRejectedImplicitReplies?.();
+            },
+        );
 
         const contractErrors = validateRiskApprovalSettings(kodusConfigYMLfile);
         let settingsError = contractErrors.length
@@ -913,12 +974,53 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         return kodusConfigYMLfile;
     }
 
+    /**
+     * `conversation.implicitReplies` (#2576) is only meaningful as a boolean.
+     * Any other value (a quoted "false", YAML 1.2 `no`, `0`, an empty key) is
+     * dropped, so a reply reads the file as if the key were missing. `onRejected`
+     * tells sync, which would otherwise treat the missing key as a deletion of
+     * a boolean already stored for that scope.
+     */
+    private withoutInvalidConversation(
+        file: KodusConfigFile,
+        onRejected: (valueType: string) => void,
+    ): KodusConfigFile {
+        const conversation: unknown = file.conversation;
+        if (conversation === undefined) return file;
+
+        const block =
+            conversation !== null &&
+            typeof conversation === 'object' &&
+            !Array.isArray(conversation)
+                ? (conversation as Record<string, unknown>)
+                : undefined;
+        if (
+            block &&
+            (block.implicitReplies === undefined ||
+                typeof block.implicitReplies === 'boolean')
+        ) {
+            return file;
+        }
+
+        onRejected(
+            implicitRepliesValueType(
+                block ? block.implicitReplies : conversation,
+            ),
+        );
+
+        const { conversation: _, ...rest } = file;
+        if (!block) return rest as KodusConfigFile;
+        const { implicitReplies: __, ...validConversation } = block;
+        return { ...rest, conversation: validConversation } as KodusConfigFile;
+    }
+
     private async getConfigurationFile(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { id: string; name: string },
         defaultBranchName = 'main',
         directoryPath?: string,
         directoryId?: string,
+        throwOnReadError = false,
     ): Promise<string | null> {
         const configFileName = 'kodus-config.yml';
         let fullPath = configFileName;
@@ -936,16 +1038,25 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             fullPath = `${normalizedPath}${configFileName}`;
         }
 
-        const response =
-            await this.codeManagementService.getRepositoryContentFile({
-                organizationAndTeamData,
-                repository: { id: repository.id, name: repository.name },
-                file: { filename: fullPath },
-                pullRequest: {
-                    head: { ref: defaultBranchName },
-                    base: { ref: defaultBranchName },
-                },
-            });
+        let response: any;
+        try {
+            response =
+                await this.codeManagementService.getRepositoryContentFile({
+                    organizationAndTeamData,
+                    repository: { id: repository.id, name: repository.name },
+                    file: { filename: fullPath },
+                    pullRequest: {
+                        head: { ref: defaultBranchName },
+                        base: { ref: defaultBranchName },
+                    },
+                    throwOnReadError,
+                });
+        } catch (error) {
+            if (throwOnReadError && isTransientProviderError(error)) {
+                throw new KodusConfigFileReadError(error);
+            }
+            throw error;
+        }
 
         if (!response || !response.data || !response.data.content) {
             return null;

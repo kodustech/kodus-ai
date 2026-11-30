@@ -35,6 +35,101 @@ describe('GetModelCapabilitiesUseCase — provider-owned UI capability hints', (
     });
 
     describe('Anthropic (temperature policy owned by the module, not capabilities)', () => {
+        // #2036: MiniMax M3.1 always reasons and refuses a disable. Its QA
+        // found no level could be picked; MiniMax documents adaptive thinking
+        // with `output_config.effort` (low..max), so the levels are offered
+        // and Off is not.
+        it('offers the levels of a model that always reasons and takes adaptive effort (#2036)', () => {
+            for (const model of [
+                'MiniMax-M3.1-Flash-Preview',
+                'MiniMax-M3.1-Flash',
+            ]) {
+                const c = useCase.execute('anthropic_compatible', model);
+                expect(c.supportsReasoning).toBe(true);
+                expect(c.reasoningAlwaysOn).toBe(true);
+                expect(c.reasoningOptions).toEqual(['low', 'medium', 'high']);
+            }
+        });
+
+        it('still offers no level for M3.1 on the OpenAI wire, where none is sent', () => {
+            const c = useCase.execute(
+                'openai_compatible',
+                'MiniMax-M3.1-Flash',
+            );
+            expect(c.supportsReasoning).toBe(false);
+            expect(c.reasoningAlwaysOn).toBe(true);
+            expect(c.reasoningOptions).toEqual([]);
+        });
+
+        // #2795 review: MiniMax documents temperature as having no effect on
+        // M3 and M3.1-Flash ("always use 1"), and the form showed a value the
+        // model never read.
+        it('says temperature cannot be set on MiniMax M3 and M3.1, on either wire', () => {
+            for (const [provider, model] of [
+                ['anthropic_compatible', 'MiniMax-M3.1-Flash'],
+                ['anthropic_compatible', 'MiniMax-M3'],
+                ['openai_compatible', 'MiniMax-M3.1-Flash'],
+            ] as const) {
+                expect(useCase.execute(provider, model).temperature).toEqual({
+                    kind: 'unsupported',
+                });
+            }
+        });
+
+        // #2795 review: the Custom example was `thinking: enabled` with a
+        // budget, a shape MiniMax does not document for M3.1 (only adaptive).
+        it('shows the adaptive example for M3.1 on the Anthropic wire', () => {
+            const example = useCase.execute(
+                'anthropic_compatible',
+                'MiniMax-M3.1-Flash',
+            ).reasoningOverrideExample;
+            expect(JSON.parse(example!)).toEqual({
+                thinking: { type: 'adaptive' },
+                effort: 'high',
+            });
+            expect(
+                JSON.parse(
+                    useCase.execute('anthropic_compatible', 'kimi-k2.7-code')
+                        .reasoningOverrideExample!,
+                ).thinking.type,
+            ).toBe('enabled');
+        });
+
+        // #2036's measurements (api.minimax.io/anthropic): plain MiniMax-M3
+        // answers with no thinking blocks with the field omitted and accepts
+        // `disabled`, so it is not a model that always reasons.
+        it('does not say plain MiniMax-M3 always reasons (#2036)', () => {
+            for (const model of ['MiniMax-M3', 'minimax-m3']) {
+                expect(
+                    useCase.execute('anthropic_compatible', model)
+                        .reasoningAlwaysOn,
+                ).toBeFalsy();
+            }
+        });
+
+        // Kimi k2.7-code/k3 and GLM-5.3 always think, but a slot with no saved
+        // level is sent a thinking budget here, so "its level can't be set"
+        // would be false.
+        it('does not say it for a model that is sent a level', () => {
+            for (const model of ['kimi-k2.7-code', 'k3', 'glm-5.3']) {
+                expect(
+                    useCase.execute('anthropic_compatible', model)
+                        .reasoningAlwaysOn,
+                ).toBeFalsy();
+            }
+        });
+
+        it('never says a model it knows nothing about always reasons', () => {
+            for (const [provider, model] of [
+                ['anthropic_compatible', 'llama-3.3-70b-instruct'],
+                ['openai', 'gpt-4o'],
+            ]) {
+                expect(
+                    useCase.execute(provider, model).reasoningAlwaysOn,
+                ).toBeFalsy();
+            }
+        });
+
         it('4.7+ rejects temperature → unsupported', () => {
             const c = useCase.execute('anthropic', 'claude-opus-4-7');
             expect(c.temperature.kind).toBe('unsupported');
@@ -85,7 +180,9 @@ describe('GetModelCapabilitiesUseCase — provider-owned UI capability hints', (
         it('sends BOTH answers for a model whose constraint is scoped to thinking', () => {
             const c = useCase.execute('openai_compatible', 'deepseek-v4-pro');
             expect(c.temperature).toEqual({ kind: 'unsupported' });
-            expect(c.temperatureWhenReasoningOff).toEqual({ kind: 'adjustable' });
+            expect(c.temperatureWhenReasoningOff).toEqual({
+                kind: 'adjustable',
+            });
         });
 
         it('omits the second answer when it does not differ', () => {
@@ -110,9 +207,9 @@ describe('GetModelCapabilitiesUseCase — provider-owned UI capability hints', (
         it('stays a pure function of (provider, model)', () => {
             // The regression guard for the shape itself: two identical calls must
             // be identical, with no hidden third input.
-            expect(useCase.execute('openai_compatible', 'deepseek-v4-pro')).toEqual(
+            expect(
                 useCase.execute('openai_compatible', 'deepseek-v4-pro'),
-            );
+            ).toEqual(useCase.execute('openai_compatible', 'deepseek-v4-pro'));
         });
     });
 

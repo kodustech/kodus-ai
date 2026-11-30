@@ -198,8 +198,14 @@ export function kodyRuleEvidenceVerifier(
             Math.max(1, Math.min(90_000, deadline - Date.now()));
         const rule = ruleForCandidate(violation, shard);
         if (!rule) return 'unknown_rule' as const;
-        const metadataAllowed =
-            shard.filename === null && !violation.needsRepositoryEvidence;
+        // A file shard sees the PR title and description too, and a rule
+        // about them can be scoped to files (#2420: "Write a clear, scoped PR
+        // title"), so the metadata may support a candidate there. The shard
+        // model still anchors such a claim to a line (the issue's own case, at
+        // line 33); a metadata verdict then says the line is not what the
+        // finding is about, and the provider drops it.
+        const metadataAllowed = !violation.needsRepositoryEvidence;
+        const lined = shard.filename !== null && !!violation.relevantLinesStart;
         if (!repoAvailable && !metadataAllowed)
             return 'sandbox_unavailable' as const;
         // The description the shard read: the whole of it for a PR-level
@@ -259,7 +265,11 @@ export function kodyRuleEvidenceVerifier(
             remaining -= read.content.length;
             excerpts.push(read);
         }
-        if (!excerpts.length && !metadataAllowed) return 'no_excerpts' as const;
+        // A lined candidate moves to the metadata only when the judge had the
+        // code it cites to compare with; with nothing read it stays out,
+        // without a verdict call.
+        if (!excerpts.length && (!metadataAllowed || lined))
+            return 'no_excerpts' as const;
         const relatedPatches = [
             ...new Set([shard.filename, ...excerpts.map(({ path }) => path)]),
         ]
@@ -283,7 +293,9 @@ export function kodyRuleEvidenceVerifier(
             attrs: { prNumber: input.prNumber, ruleId: rule.uuid },
         });
         if (hasRuleEvidence(verdict, metadataAllowed, excerpts))
-            return 'verified' as const;
+            return lined && verdict.line === 0
+                ? ('verified_pr_metadata' as const)
+                : ('verified' as const);
         return verdict.verdict === 'violated'
             ? ('unsupported_citation' as const)
             : verdict.verdict;

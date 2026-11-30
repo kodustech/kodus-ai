@@ -1,9 +1,37 @@
+import {
+    GraphBaselineChangedError,
+    GraphJobAttempt,
+    StaleGraphJobError,
+} from '@libs/code-review/domain/graph-job-attempt';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import {
+    DataSource,
+    EntityManager,
+    In,
+    JsonContains,
+    Repository,
+} from 'typeorm';
+import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
+import { WorkflowJobModel } from '@libs/core/workflow/infrastructure/repositories/schemas/workflow-job.model';
 
 import { AstNodeModel } from './schemas/astNode.model';
 import { AstEdgeModel } from './schemas/astEdge.model';
+import { AstGraphStatus, RepositoryModel } from './schemas/repository.model';
+
+export interface GraphWriteResult {
+    nodeCount: number;
+    edgeCount: number;
+    /** Full builds only: merge deferred while the build ran, if any. */
+    mergedDuringBuild?: string | null;
+}
+
+interface GraphRevision {
+    job?: GraphJobAttempt;
+    sha?: string;
+    expectedSha?: string | null;
+    signal?: AbortSignal;
+}
 
 // ---------------------------------------------------------------------------
 // JSON interfaces matching kodus-graph's GraphInputSchema (snake_case)
@@ -145,111 +173,201 @@ export class AstGraphRepository {
         repoId: string,
         nodes: GraphNodeJson[],
         edges: GraphEdgeJson[],
+        revision?: GraphRevision,
+    ): Promise<GraphWriteResult> {
+        return this.writeGraph(repoId, nodes, edges, revision, undefined, true);
+    }
+
+    /** `filePaths` undefined replaces every row without owning the build state. */
+    async incrementalUpdate(
+        repoId: string,
+        filePaths: string[] | undefined,
+        nodes: GraphNodeJson[],
+        edges: GraphEdgeJson[],
+        revision?: GraphRevision,
     ): Promise<{ nodeCount: number; edgeCount: number }> {
+        return this.writeGraph(repoId, nodes, edges, revision, filePaths);
+    }
+
+    private async writeGraph(
+        repoId: string,
+        nodes: GraphNodeJson[],
+        edges: GraphEdgeJson[],
+        revision?: GraphRevision,
+        filePaths?: string[],
+        fullBuild = false,
+    ): Promise<GraphWriteResult> {
+        const signal = revision?.signal;
         return this.dataSource.transaction(async (manager) => {
-            await manager.query(`DELETE FROM ast_edges WHERE repo_id = $1`, [
-                repoId,
-            ]);
-            await manager.query(`DELETE FROM ast_nodes WHERE repo_id = $1`, [
-                repoId,
-            ]);
+            signal?.throwIfAborted();
+            // Serialize writers before they replace rows or count a revision.
+            await this.lockRepository(manager, repoId, revision);
+            if (!filePaths || filePaths.length) {
+                const where = filePaths
+                    ? 'repo_id = $1 AND file_path = ANY($2::text[])'
+                    : 'repo_id = $1';
+                const params = filePaths ? [repoId, filePaths] : [repoId];
+                signal?.throwIfAborted();
+                await manager.query(
+                    `DELETE FROM ast_edges WHERE ${where}`,
+                    params,
+                );
+                signal?.throwIfAborted();
+                await manager.query(
+                    `DELETE FROM ast_nodes WHERE ${where}`,
+                    params,
+                );
+            }
 
             for (let i = 0; i < nodes.length; i += NODE_CHUNK_SIZE) {
-                const chunk = nodes.slice(i, i + NODE_CHUNK_SIZE);
+                signal?.throwIfAborted();
                 const { sql, params } = this.buildNodeInsertSQL(
                     repoId,
-                    chunk,
+                    nodes.slice(i, i + NODE_CHUNK_SIZE),
                     true,
                 );
                 await manager.query(sql, params);
             }
-
             for (let i = 0; i < edges.length; i += EDGE_CHUNK_SIZE) {
-                const chunk = edges.slice(i, i + EDGE_CHUNK_SIZE);
+                signal?.throwIfAborted();
                 const { sql, params } = this.buildEdgeInsertSQL(
                     repoId,
-                    chunk,
+                    edges.slice(i, i + EDGE_CHUNK_SIZE),
                     true,
                 );
                 await manager.query(sql, params);
             }
 
-            // Query actual counts — ON CONFLICT DO NOTHING may skip duplicates
-            const [nodeRows] = await manager.query(
-                `SELECT count(*)::int AS cnt FROM ast_nodes WHERE repo_id = $1`,
-                [repoId],
-            );
-            const [edgeRows] = await manager.query(
-                `SELECT count(*)::int AS cnt FROM ast_edges WHERE repo_id = $1`,
-                [repoId],
-            );
-
-            return {
-                nodeCount: nodeRows.cnt,
-                edgeCount: edgeRows.cnt,
-            };
+            signal?.throwIfAborted();
+            return this.finishGraphWrite(manager, repoId, revision, fullBuild);
         });
     }
 
-    /**
-     * Incremental update: delete stale data for changed files, then insert
-     * fresh data — all in a single transaction.
-     * Uses ON CONFLICT DO NOTHING because edges from non-updated files may
-     * share qualified names with the new data.
-     */
-    async incrementalUpdate(
+    private async lockRepository(
+        manager: EntityManager,
         repoId: string,
-        filePaths: string[],
-        nodes: GraphNodeJson[],
-        edges: GraphEdgeJson[],
-    ): Promise<{ nodeCount: number; edgeCount: number }> {
-        return this.dataSource.transaction(async (manager) => {
-            if (filePaths.length > 0) {
-                await manager.query(
-                    `DELETE FROM ast_edges WHERE repo_id = $1 AND file_path = ANY($2::text[])`,
-                    [repoId, filePaths],
-                );
-                await manager.query(
-                    `DELETE FROM ast_nodes WHERE repo_id = $1 AND file_path = ANY($2::text[])`,
-                    [repoId, filePaths],
-                );
-            }
-
-            for (let i = 0; i < nodes.length; i += NODE_CHUNK_SIZE) {
-                const chunk = nodes.slice(i, i + NODE_CHUNK_SIZE);
-                const { sql, params } = this.buildNodeInsertSQL(
-                    repoId,
-                    chunk,
-                    true,
-                );
-                await manager.query(sql, params);
-            }
-
-            for (let i = 0; i < edges.length; i += EDGE_CHUNK_SIZE) {
-                const chunk = edges.slice(i, i + EDGE_CHUNK_SIZE);
-                const { sql, params } = this.buildEdgeInsertSQL(
-                    repoId,
-                    chunk,
-                    true,
-                );
-                await manager.query(sql, params);
-            }
-
-            // Query actual total counts for the repo after the incremental update
-            const [nodeRows] = await manager.query(
-                `SELECT count(*)::int AS cnt FROM ast_nodes WHERE repo_id = $1`,
-                [repoId],
-            );
-            const [edgeRows] = await manager.query(
-                `SELECT count(*)::int AS cnt FROM ast_edges WHERE repo_id = $1`,
-                [repoId],
-            );
-
-            return {
-                nodeCount: nodeRows.cnt,
-                edgeCount: edgeRows.cnt,
-            };
+        revision?: GraphRevision,
+    ): Promise<RepositoryModel> {
+        const locked = await manager.findOneOrFail(RepositoryModel, {
+            select: {
+                uuid: true,
+                astGraphSha: true,
+                astGraphStatus: true,
+                astGraphMergedDuringBuild: true,
+            },
+            where: { uuid: repoId },
+            lock: { mode: 'for_no_key_update' },
         });
+        if (
+            revision?.expectedSha !== undefined &&
+            locked.astGraphSha !== revision.expectedSha &&
+            locked.astGraphSha !== revision.sha
+        ) {
+            throw new GraphBaselineChangedError();
+        }
+        return locked;
+    }
+
+    async updateBuildStatus(
+        repoId: string,
+        status: AstGraphStatus.BUILDING | AstGraphStatus.FAILED,
+        revision?: GraphRevision,
+    ): Promise<void> {
+        const { signal, job } = revision ?? {};
+        await this.dataSource.transaction(async (manager) => {
+            signal?.throwIfAborted();
+            await this.lockRepository(manager, repoId, revision);
+            await this.lockJob(manager, job);
+            signal?.throwIfAborted();
+            await manager.update(
+                RepositoryModel,
+                { uuid: repoId },
+                {
+                    astGraphStatus: status,
+                },
+            );
+            signal?.throwIfAborted();
+        });
+    }
+
+    async failBuildForAttempt(
+        repoId: string,
+        job: GraphJobAttempt,
+    ): Promise<void> {
+        await this.dataSource.transaction(async (manager) => {
+            await this.lockRepository(manager, repoId);
+            await this.lockJob(manager, job, JobStatus.FAILED);
+            await manager.update(
+                RepositoryModel,
+                {
+                    uuid: repoId,
+                    astGraphStatus: In([
+                        AstGraphStatus.PENDING,
+                        AstGraphStatus.BUILDING,
+                    ]),
+                },
+                { astGraphStatus: AstGraphStatus.FAILED },
+            );
+        });
+    }
+
+    private async lockJob(
+        manager: EntityManager,
+        job?: GraphJobAttempt,
+        status = JobStatus.PROCESSING,
+    ): Promise<void> {
+        if (!job) return;
+        // A retry can reuse the job ID. Only the current attempt may publish it.
+        // Hold through COMMIT so a concurrent failure cannot become visible first.
+        const active = await manager.findOne(WorkflowJobModel, {
+            select: { uuid: true },
+            where: {
+                uuid: job.jobId,
+                status,
+                metadata: JsonContains({ attemptId: job.attemptId }),
+            },
+            lock: { mode: 'pessimistic_read' },
+        });
+        if (!active) throw new StaleGraphJobError(job.jobId);
+    }
+
+    private async finishGraphWrite(
+        manager: EntityManager,
+        repoId: string,
+        revision: GraphRevision | undefined,
+        fullBuild: boolean,
+    ): Promise<GraphWriteResult> {
+        // Count the stored rows: ON CONFLICT can skip duplicate parser output.
+        const [counts] = await manager.query(
+            `SELECT (SELECT count(*)::int FROM ast_nodes WHERE repo_id = $1) AS "nodeCount",
+                    (SELECT count(*)::int FROM ast_edges WHERE repo_id = $1) AS "edgeCount"`,
+            [repoId],
+        );
+        if (!revision) return counts;
+        revision.signal?.throwIfAborted();
+        await this.lockJob(manager, revision.job);
+        revision.signal?.throwIfAborted();
+        const locked = await this.lockRepository(manager, repoId);
+        const update: Partial<RepositoryModel> = {
+            astGraphBuiltAt: new Date(),
+            astGraphSha: revision.sha,
+            astGraphNodeCount: counts.nodeCount,
+            astGraphEdgeCount: counts.edgeCount,
+        };
+        // A full build in flight owns the final state. An incremental may
+        // still restore READY from FAILED: its rows leave the graph current.
+        if (fullBuild || locked.astGraphStatus !== AstGraphStatus.BUILDING)
+            update.astGraphStatus = AstGraphStatus.READY;
+        // Publish the SHA, counts and rows in one transaction. An abort during
+        // any of these writes must leave the previous revision intact.
+        await manager.update(RepositoryModel, { uuid: repoId }, update);
+        revision.signal?.throwIfAborted();
+        return {
+            ...counts,
+            ...(fullBuild && {
+                mergedDuringBuild: locked.astGraphMergedDuringBuild,
+            }),
+        };
     }
 
     // -----------------------------------------------------------------------

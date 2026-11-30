@@ -29,6 +29,7 @@ import {
     extractJsonFromText,
     normalizeEnvelope,
     readOutput,
+    endedOnItsOwn,
     repairAndValidate,
     salvageStructuredError,
 } from '@libs/llm/structured-output-repair';
@@ -73,12 +74,16 @@ import { createLogger } from '@libs/core/log/logger';
 import { zodToStrictWireSchema } from '@libs/llm/strict-wire-schema';
 import {
     classifyLLMError,
+    providerRetryDelayMs,
     isAbortOrHardTimeout,
     LlmErrorCategory,
     markRetriesExhausted,
 } from '@libs/llm/error-classifier';
 import {
     RATE_LIMIT_RETRY_DELAY_MS,
+    RATE_LIMIT_WINDOW_BUDGET_MS,
+    RATE_LIMIT_WINDOW_MAX_REISSUES,
+    RATE_LIMIT_WINDOW_SPREAD_MS,
     RETRYABLE_CATEGORY,
     jitteredBackoffMs,
     sleep,
@@ -708,7 +713,12 @@ async function runReviewCall<T>(
     // A 429 gets one re-issue after a longer wait, never an instant re-fire.
     // A second 429 means the limit is not a passing burst (a spent plan window
     // answers 429 for hours), so it is marked exhausted and the model failover
-    // moves the call to the org's fallback. A slot in cooldown is never
+    // moves the call to the org's fallback, unless it names a per-minute
+    // window again: calls sharing one limit wait the same window and re-send
+    // together, and the ones it turns away are told when a slot frees (#2130
+    // QA of #2792). Those wait again while the named windows add up to at
+    // most 180 s (eight re-issues at most): a count alone ran out early when
+    // many calls shared one limit (#2803 review). A slot in cooldown is never
     // re-issued into; its 429 is marked at once, the fallback is its own slot.
     const slotInCooldown = () =>
         !!getLimiterForSlot({
@@ -719,18 +729,39 @@ async function runReviewCall<T>(
         err: unknown,
         reissue: () => Promise<T>,
     ): Promise<T> => {
-        if (slotInCooldown()) throw markRetriesExhausted(err);
-        await sleep(jitteredBackoffMs(1, RATE_LIMIT_RETRY_DELAY_MS));
-        try {
-            return await reissue();
-        } catch (retryErr) {
-            if (
-                classifyLLMError(retryErr).category ===
-                LlmErrorCategory.RATE_LIMIT
-            ) {
-                throw markRetriesExhausted(retryErr);
+        let last = err;
+        let windowsWaited = 0;
+        for (let reissues = 0; ; reissues++) {
+            const window = providerRetryDelayMs(last);
+            const again =
+                reissues === 0 ||
+                (window !== undefined &&
+                    reissues < RATE_LIMIT_WINDOW_MAX_REISSUES &&
+                    windowsWaited + window <= RATE_LIMIT_WINDOW_BUDGET_MS);
+            if (!again || slotInCooldown()) throw markRetriesExhausted(last);
+            windowsWaited += window ?? 0;
+            // The provider's own window when it named one (#2130): a fixed
+            // 2-4 s landed inside it. A spread on top keeps the calls it held
+            // back from all re-sending in the same millisecond.
+            await sleep(
+                window === undefined
+                    ? jitteredBackoffMs(1, RATE_LIMIT_RETRY_DELAY_MS)
+                    : window +
+                          Math.round(
+                              Math.random() * RATE_LIMIT_WINDOW_SPREAD_MS,
+                          ),
+            );
+            try {
+                return await reissue();
+            } catch (retryErr) {
+                if (
+                    classifyLLMError(retryErr).category !==
+                    LlmErrorCategory.RATE_LIMIT
+                ) {
+                    throw retryErr;
+                }
+                last = retryErr;
             }
-            throw retryErr;
         }
     };
 
@@ -752,6 +783,8 @@ async function runReviewCall<T>(
             const repaired = await salvageStructuredError<T>(
                 err,
                 mode.validatingSchema,
+                // Already the re-ask: nothing follows it.
+                { lastChance: true },
             );
             if (repaired !== undefined) {
                 logger.warn({
@@ -781,23 +814,38 @@ async function runReviewCall<T>(
     if (structuredPlan === 'reroute-json') {
         const inv = buildInvocation(false);
         const reroutedSystem = withJsonContract(system, mode.schemaForPrompt);
-        const reroute = () =>
+        const noValidObject = new WeakSet<Error>();
+        const reroute = (recovery?: string) =>
             call(
                 inv.model,
                 inv.modelName,
                 reroutedSystem,
-                { structuredReroute: 'thinking-forced-tool_choice' },
+                {
+                    structuredReroute: 'thinking-forced-tool_choice',
+                    ...(recovery ? { structuredRecovery: recovery } : {}),
+                },
                 {
                     outputArgs: {}, // plain generateText — no Output.object, no tool_choice
+                    ...(recovery ? { prompt: withJsonUserHint(user) } : {}),
                     extract: async (r: any) => {
+                        const ended = endedOnItsOwn(r?.finishReason);
                         const value = await repairAndValidate<T>(
                             mode.validatingSchema,
                             (r?.text ?? '') as string,
+                            // The re-ask is the last request this path makes.
+                            { lastChance: !!recovery && ended },
                         );
                         if (value === undefined) {
-                            throw new Error(
+                            const e = new Error(
                                 `[structured-output] reroute-json produced no valid object for ${runName}`,
                             );
+                            // A reply cut off by the token limit, a filter or
+                            // an unnamed upstream stop re-asks into the same
+                            // wall: thrown as is, like the text path.
+                            if (ended) {
+                                noValidObject.add(e);
+                            }
+                            throw e;
                         }
                         return value;
                     },
@@ -806,7 +854,25 @@ async function runReviewCall<T>(
         try {
             return await reroute();
         } catch (err) {
-            // Single-shot otherwise; only a 429 earns the re-issue.
+            // No valid object is repairAndValidate's "re-ask" (a reply cut off
+            // after a quoted code block, or valid objects on both sides of one):
+            // the same one re-ask the text path gives a schema mismatch, through
+            // the reroute itself, since Output.object is what this model rejects.
+            if (err instanceof Error && noValidObject.has(err)) {
+                try {
+                    return await reroute('reroute-no-valid-object');
+                } catch (again) {
+                    // Already the second request: a 429 here goes to the fallback.
+                    if (
+                        classifyLLMError(again).category ===
+                        LlmErrorCategory.RATE_LIMIT
+                    ) {
+                        throw markRetriesExhausted(again);
+                    }
+                    throw again;
+                }
+            }
+            // Otherwise only a 429 earns the re-issue.
             if (
                 classifyLLMError(err).category !== LlmErrorCategory.RATE_LIMIT
             ) {
