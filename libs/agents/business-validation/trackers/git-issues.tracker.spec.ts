@@ -978,6 +978,47 @@ describe('GitIssuesTracker: acceptance criteria and artifacts', () => {
         ]);
     });
 
+    it.each(['Veja', 'Ver'])(
+        'drops a %s line that only points at an own artifact, whatever the language',
+        async (word) => {
+            const { graded } = await criteria(
+                issue({
+                    body: `- ${word} [qa.md](${own}/1)\n- ${word} [eng.md](${own}/2)`,
+                    artifacts: [
+                        artifact(
+                            1,
+                            'qa.md',
+                            '- AC1: When the form is empty, the API returns 422.',
+                        ),
+                    ],
+                }),
+            );
+            expect(graded.acceptanceCriteria).toEqual([
+                '[artifact #1 qa.md] AC1: When the form is empty, the API returns 422.',
+            ]);
+        },
+    );
+
+    it('keeps a substantive Portuguese criterion that also links its artifact', async () => {
+        const line = `O formulário vazio retorna 422, ver [qa.md](${own}/1)`;
+        const { graded } = await criteria(
+            issue({
+                body: `- ${line}`,
+                artifacts: [
+                    artifact(
+                        1,
+                        'qa.md',
+                        '- AC1: When the form is empty, the API returns 422.',
+                    ),
+                ],
+            }),
+        );
+        expect(graded.acceptanceCriteria).toEqual([
+            line,
+            '[artifact #1 qa.md] AC1: When the form is empty, the API returns 422.',
+        ]);
+    });
+
     it('still reads a quoted heading line of a task without artifacts', async () => {
         const { task } = await read(
             issue({

@@ -358,6 +358,11 @@ function isReferenceOnly(line: string, own: RegExp | undefined): boolean {
     const rest = withoutOwnLinks(line, own)
         .replace(/`[^`]*`/g, ' ')
         .toLowerCase();
+    // Whatever the language, a line with at most 2 words left once its own
+    // links are blanked only points at the artifact ("Veja [qa.md](...)").
+    if ((rest.match(/[\p{L}\p{N}]+/gu) ?? []).length <= 2) {
+        return true;
+    }
     const words = rest.match(/\p{L}[\p{L}\p{N}._-]*/gu) ?? [];
     return words.every(
         (word) =>
