@@ -71,7 +71,8 @@ export class TemplateRebuildPass {
         const pools = await this.d.boatPools();
         if (pools.length === 0) return 0;
         await this.reapStaleBuilds(pools);
-        await this.deleteStranded();
+        // Housekeeping: a store that cannot answer it (a migration mid-rollout) never stops the builds below.
+        await this.deleteStranded().catch((e) => this.d.log?.('template.stranded_pass_failed', { error: (e as Error).message }));
         const admitted = (p: { pool: HostPool }, org: string) => !p.pool.admission || p.pool.admission.allowOrgs.includes(org);
         const orgs = pools.some((p) => !p.pool.admission) ? null : [...new Set(pools.flatMap((p) => p.pool.admission?.allowOrgs ?? []))];
         const now = this.d.now();

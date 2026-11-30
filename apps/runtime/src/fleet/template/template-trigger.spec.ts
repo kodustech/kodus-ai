@@ -520,12 +520,12 @@ describe("a Run's demand for an environment whose template build failed lately",
         expect(w.builds).toHaveLength(1);
     });
 
-    it("waits 6 hours, not 30 minutes, after the provider's account refused the build", async () => {
+    it("waits 2 hours, not 30 minutes, after the provider's account refused the build", async () => {
         const w = await failedWorld('provider_blocked:credit_required');
-        jest.setSystemTime(new Date('2026-11-30T17:59:00Z'));
+        jest.setSystemTime(new Date('2026-11-30T13:59:00Z'));
         await w.demandNow();
         expect(w.builds).toHaveLength(0);
-        jest.setSystemTime(new Date('2026-11-30T18:01:00Z'));
+        jest.setSystemTime(new Date('2026-11-30T14:01:00Z'));
         await w.demandNow();
         expect(w.builds).toHaveLength(1);
     });

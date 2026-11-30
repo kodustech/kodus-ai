@@ -11,9 +11,9 @@ export const TEMPLATE_FAILURE_BACKOFF_MS = 30 * 60_000;
  * PROVIDER_BLOCKED_BACKOFF_HOURS instead.
  */
 export const PROVIDER_BLOCKED_FAILURE = 'provider_blocked' as const;
-export const PROVIDER_BLOCKED_BACKOFF_HOURS = 6;
-/** A failed row that still backs a fingerprint off: failed after `failedAt` ($5), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build. */
-const BACKS_OFF = `(state = 'failed' AND failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND (updated_at > $5 OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours')))`;
+export const PROVIDER_BLOCKED_BACKOFF_HOURS = 2;
+/** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one. */
+const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND (updated_at > $5 OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours')))`;
 
 // runtime_env_templates (docs/runtime/host-providers.md §8.2): which saved
 // snapshot each environment's Run hosts start from, per pool. runtime-fleet
@@ -107,6 +107,8 @@ export interface TemplateStore {
      * (a template's name has no pool in it), so a build that takes a row over is never cut under it. At most `limit`.
      */
     strandedSnapshots(limit: number): Promise<string[]>;
+    /** Whether a ready or building row of any pool names the snapshot: a template name carries no pool, so a retired one may still serve elsewhere. */
+    nameInUse(name: string): Promise<boolean>;
     /** Records that the snapshot is gone at the provider, on every replaced or failed row that names it. */
     markSnapshotGone(name: string): Promise<void>;
     /** How many distinct snapshots the templates hold at the provider: served, being built, or not yet seen deleted. */
@@ -207,6 +209,11 @@ export class PgTemplateStore implements TemplateStore {
             [limit],
         );
         return r.rows.map((x: { snapshot_name: string }) => x.snapshot_name);
+    }
+
+    async nameInUse(name: string) {
+        const r = await this.db.query(`SELECT 1 FROM runtime.runtime_env_templates WHERE snapshot_name = $1 AND state IN ('ready', 'building') LIMIT 1`, [name]);
+        return r.rows.length > 0;
     }
 
     async markSnapshotGone(name: string) {

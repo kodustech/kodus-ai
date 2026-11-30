@@ -157,7 +157,12 @@ groups:
   - name: kody-runtime-fleet
     rules:
       - alert: RuntimeFleetProviderRefused
-        expr: sum(increase(runtime_fleet_host_failed_total{reason="provider_refused"}[15m])) > 0 or sum(increase(runtime_fleet_template_build_total{reason="provider_blocked"}[15m])) > 0
+        # A series a process just created is invisible to increase(): its first value counts through "unless ... offset".
+        expr: |
+          sum(increase(runtime_fleet_host_failed_total{reason="provider_refused"}[15m])) > 0
+          or sum(runtime_fleet_host_failed_total{reason="provider_refused"} unless runtime_fleet_host_failed_total{reason="provider_refused"} offset 15m) > 0
+          or sum(increase(runtime_fleet_template_build_total{reason="provider_blocked"}[15m])) > 0
+          or sum(runtime_fleet_template_build_total{reason="provider_blocked"} unless runtime_fleet_template_build_total{reason="provider_blocked"} offset 15m) > 0
         labels: { severity: page, component: kody-runtime }
         annotations:
           summary: The host provider refused the account

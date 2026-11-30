@@ -206,8 +206,9 @@ export type FleetDepsOverrides = Partial<Omit<PerRunHostDeps, 'step' | 'sleep' |
 
 /** runtime_env_templates in memory, as PgTemplateStore. */
 /** The fake's PgTemplateStore BACKS_OFF: failed after `failedAfter`, or refused by the provider's account within PROVIDER_BLOCKED_BACKOFF_HOURS; never a watchdog-ended build. */
-const backsOff = (r: { state: string; failure?: string | null; failedAt?: number }, failedAfter: Date) =>
+const backsOff = (r: { state: string; failure?: string | null; failedAt?: number; cellBase: string }, failedAfter: Date, cellBase: string) =>
     r.state === 'failed' &&
+    r.cellBase === cellBase &&
     !r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) &&
     ((r.failedAt ?? 0) > failedAfter.getTime() || (!!r.failure?.startsWith(PROVIDER_BLOCKED_FAILURE) && (r.failedAt ?? 0) > Date.now() - PROVIDER_BLOCKED_BACKOFF_HOURS * 3_600_000));
 
@@ -275,6 +276,9 @@ export class InMemoryTemplateStore implements TemplateStore {
         const names = this.rows.filter((r) => (r.state === 'replaced' || r.state === 'failed') && !r.gone && this.touched(r) < Date.now() - 3_600_000 && !live.has(r.name)).map((r) => r.name);
         return [...new Set(names)].slice(0, limit);
     }
+    async nameInUse(name: string) {
+        return this.rows.some((r) => r.name === name && (r.state === 'ready' || r.state === 'building'));
+    }
     async markSnapshotGone(name: string) {
         for (const r of this.rows) if (r.name === name && (r.state === 'replaced' || r.state === 'failed')) r.gone = true;
     }
@@ -283,7 +287,7 @@ export class InMemoryTemplateStore implements TemplateStore {
     }
     async holds(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint' | 'cellBase'>, failedAfter: Date) {
         return this.ofKey(t.organizationId, t.environmentId, t.poolId, t.fingerprint).some(
-            (r) => (r.state === 'ready' && r.cellBase === t.cellBase) || (r.state === 'building' && r.cellBase === t.cellBase) || backsOff(r, failedAfter),
+            (r) => (r.state === 'ready' && r.cellBase === t.cellBase) || (r.state === 'building' && r.cellBase === t.cellBase) || backsOff(r, failedAfter, t.cellBase),
         );
     }
     async readyOfKey(t: { organizationId: string; environmentId: string; poolId: string; cellBase: string; inputKey: string }) {
@@ -296,7 +300,7 @@ export class InMemoryTemplateStore implements TemplateStore {
     }
     async refreshInFlight(t: { organizationId: string; environmentId: string; poolId: string; cellBase: string; inputKey: string }, failedAfter: Date) {
         return this.ofKey(t.organizationId, t.environmentId, t.poolId, t.inputKey).some(
-            (r) => (r.state === 'building' && r.cellBase === t.cellBase) || backsOff(r, failedAfter),
+            (r) => (r.state === 'building' && r.cellBase === t.cellBase) || backsOff(r, failedAfter, t.cellBase),
         );
     }
     async promote(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint'>, mainSha?: string) {

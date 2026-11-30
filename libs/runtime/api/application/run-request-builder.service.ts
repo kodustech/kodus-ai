@@ -42,6 +42,7 @@ import { RuntimeEnvironmentMembers } from './environment-members.service';
 import { sealForRuntime } from './secret-sealer';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { RuntimePullRequestDescriptions } from './pr-author-description.service';
+import { isAgentAuthor } from './agent-author';
 
 /** A branch name the request may carry (what the report says a repository ran from), or nothing. */
 const branchOf = (branch: string | undefined) => (branch && branch.length <= 256 ? { branch } : {});
@@ -69,8 +70,11 @@ export function diffForRun(diff: PullRequestDiff): Pick<RuntimeRunRequested, 'di
 /** How long the linked tasks may take to read before the Run goes without them. */
 const LINKED_TASKS_BUDGET_MS = 15_000;
 
-/** The PR's author is a bot account, as the platform says or by GitHub's `[bot]` login suffix for an App. */
-export const botAuthored = (head: { authorLogin?: string; authorIsBot?: boolean }): boolean => head.authorIsBot === true || /\[bot\]$/i.test(head.authorLogin ?? '');
+/**
+ * The PR's author is a bot or a coding agent (pull-request-trigger.use-case.ts isAgentAuthor: the platform's word, GitHub's
+ * `[bot]` suffix for an App, or an agent's own account such as copilot-swe-agent): code nobody in the org reviewed.
+ */
+export const botAuthored = (head: { authorLogin?: string; authorIsBot?: boolean }): boolean => isAgentAuthor(head);
 
 @Injectable()
 export class RuntimeRunRequestBuilder {

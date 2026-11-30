@@ -362,6 +362,25 @@ tests:
               summary: "The host provider refused the account"
               description: "No Run host and no environment template can be made until the account's credit, quota or credentials are fixed; Runs on its pools end host_unavailable."
               runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleetproviderrefused
+  - name: the first refusal of a fresh fleet process pages too, though increase() cannot see a series' first value
+    interval: 1m
+    input_series:
+      - series: runtime_fleet_host_failed_total{reason="provider_refused",instance="f2"}
+        values: _ _ 1 1 1
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RuntimeFleetProviderRefused
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RuntimeFleetProviderRefused
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              component: kody-runtime
+            exp_annotations:
+              summary: "The host provider refused the account"
+              description: "No Run host and no environment template can be made until the account's credit, quota or credentials are fixed; Runs on its pools end host_unavailable."
+              runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleetproviderrefused
   - name: a template save the provider refused for the account pages too
     interval: 1m
     input_series:

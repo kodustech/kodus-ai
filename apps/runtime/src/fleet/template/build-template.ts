@@ -67,8 +67,11 @@ function causeOf(e: unknown): string {
     return /^[a-z][a-z0-9_]{2,40}$/.test(m) ? m : 'unexpected';
 }
 
-/** The provider refused the account, not this build: its quota or credit ran out, or its credentials were refused. */
-const isAccountRefusal = (e: unknown): boolean => e instanceof ProviderError && (e.kind === 'quota_exceeded' || e.kind === 'unauthorized');
+/**
+ * The provider refused the account, not this build: its credit ran out (boat's 402) or its credentials were refused. A quota
+ * (quota_exceeded) can be a passing limit, such as active sandboxes, and backs off as any failure does.
+ */
+const isAccountRefusal = (e: unknown): boolean => e instanceof ProviderError && e.kind === 'unauthorized';
 
 /** Ends the stored failure of a build that started from the previous template: the next attempt starts from the cell base. */
 export const TEMPLATE_SOURCED_FAILURE = '@template';
@@ -132,12 +135,15 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     } finally {
         await d.setupHosts.destroy(hostId);
     }
-    // A delete that fails leaves the row unmarked: the rebuild pass deletes it later (TemplateStore.strandedSnapshots).
-    for (const older of retired)
+    // A delete that fails leaves the row unmarked: the rebuild pass deletes it later (TemplateStore.strandedSnapshots). A name another
+    // pool still serves stays: a template name carries no pool.
+    for (const older of retired) {
+        if (await d.store.nameInUse(older).catch(() => true)) continue;
         await images
             .remove(older)
             .then(() => d.store.markSnapshotGone(older))
             .catch((e) => d.log?.('template.retire_failed', { environmentId: req.environmentId, poolId: req.poolId, cause: causeOf(e) }));
+    }
     return result;
 
     async function build(providerId: string): Promise<BuildTemplateResult> {

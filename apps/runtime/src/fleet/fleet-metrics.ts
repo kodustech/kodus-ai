@@ -31,6 +31,8 @@ export class FleetMetrics {
     constructor(
         meter: Meter = new CatalogMeter(metrics.getMeter('kody-runtime')),
         private readonly now: () => number = Date.now,
+        /** At least FLEET_GAUGE_FRESH_MS; the module passes three reconcile intervals when they are longer. */
+        private readonly freshMs: number = FLEET_GAUGE_FRESH_MS,
     ) {
         this.hostFailedCounter = meter.counter(FLEET_METRIC.hostFailed);
         this.templateBuildCounter = meter.counter(FLEET_METRIC.templateBuild);
@@ -45,7 +47,7 @@ export class FleetMetrics {
     }
 
     private fresh<T>(r: Reading<T>): T | null {
-        return r && this.now() - r.at <= FLEET_GAUGE_FRESH_MS ? r.value : null;
+        return r && this.now() - r.at <= this.freshMs ? r.value : null;
     }
 
     /** A per-run host the fleet gave up on (HOST_FAILURES). */
@@ -53,8 +55,12 @@ export class FleetMetrics {
         this.hostFailedCounter.add(1, { reason });
     }
 
-    /** A template build that ended: `reason` is the failure's (BuildTemplateResult), `none` for one that succeeded. */
+    /**
+     * A template build that ended: `reason` is the failure's (BuildTemplateResult), `none` for one that succeeded. A refusal
+     * before any host (the org not admitted, a provider with no saved images) is configuration, not a failed build: not counted.
+     */
     templateBuilt(r: { ok: boolean; reason?: string }): void {
+        if (!r.ok && (r.reason === 'org_not_admitted' || r.reason === 'no_images')) return;
         this.templateBuildCounter.add(1, { outcome: r.ok ? 'ok' : 'failed', reason: r.ok ? 'none' : (r.reason ?? 'unknown') });
     }
 

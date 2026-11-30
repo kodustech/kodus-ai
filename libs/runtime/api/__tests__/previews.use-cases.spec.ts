@@ -82,6 +82,7 @@ async function setup(
         runs?: ReturnType<typeof run>[];
         assigned?: string[];
         fork?: boolean | undefined;
+        authorLogin?: string;
         members?: string[];
         settings?: Partial<PreviewSettings>;
         env?: Partial<ProductEnvironment>;
@@ -99,7 +100,7 @@ async function setup(
     const members = opts.members ? { repositoryIdsOfEnvironment: async () => opts.members! } : undefined;
     const access = new RuntimeRunAccessService(await storeWith(...runs), authorization, members as any);
     const git = {
-        getPullRequestHead: async () => ({ headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40), fork: opts.fork as boolean }),
+        getPullRequestHead: async () => ({ headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40), fork: opts.fork as boolean, ...(opts.authorLogin ? { authorLogin: opts.authorLogin } : {}) }),
     };
     const tokens = { issue: async () => 'ghs_example_not_a_real_token' };
     const pem = keys.privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
@@ -237,6 +238,12 @@ describe('Runtime previews (API), phase 2', () => {
         const { service, previews, runs } = await setup({ fork: false, settings: { idleMinutes: 5, ceilingMinutes: 60, monthlyMachineMinutes: 600 }, env: { previewSecrets: 'run' } });
         await service.open(repoAdmin, runs[0].runId, 'pr');
         expect(previews.opened[0]).toMatchObject({ prNumber: 7, policy: { idleMinutes: 5, ceilingMinutes: 60, secrets: true, forkPullRequest: false, monthlyMachineMinutes: 600 } });
+    });
+
+    it("opens a bot's PR side without the org's secrets, as its Run ran, and asks no fork approval", async () => {
+        const { service, previews, runs } = await setup({ fork: false, authorLogin: 'dependabot[bot]', env: { previewSecrets: 'run' } });
+        await service.open(repoAdmin, runs[0].runId, 'pr');
+        expect(previews.opened[0].policy).toMatchObject({ secrets: false, forkPullRequest: true });
     });
 
     it('refuses to open while an owner has previews off, and the card says why', async () => {

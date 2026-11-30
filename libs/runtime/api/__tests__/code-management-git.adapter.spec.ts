@@ -73,6 +73,13 @@ describe('CodeManagementRuntimeGitAdapter: facts from the Git API (ADR-057)', ()
         expect(asked.includeLabels).toBe(true);
     });
 
+    it("takes GitHub's own word that the author is a bot (user.type Bot), with no [bot] in the login", async () => {
+        const adapter = new CodeManagementRuntimeGitAdapter({ getPullRequest: async () => pr({ user: { id: 2, login: 'Copilot', type: 'Bot' } }) } as any);
+        expect(await adapter.getPullRequestHead(input)).toMatchObject({ authorIsBot: true, authorLogin: 'Copilot' });
+        const person = new CodeManagementRuntimeGitAdapter({ getPullRequest: async () => pr({ user: { id: 3, login: 'maria', type: 'User' } }) } as any);
+        expect(await person.getPullRequestHead(input)).not.toHaveProperty('authorIsBot');
+    });
+
     it('says when the diff was cut (too many files or a patch too big), never hides it', async () => {
         const many = Array.from({ length: 501 }, (_, i) => ({ filename: `src/f${i}.md`, patch: '@@' }));
         const adapter = new CodeManagementRuntimeGitAdapter({ getFilesByPullRequestId: async () => many } as any);

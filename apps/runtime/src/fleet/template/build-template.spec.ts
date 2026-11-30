@@ -82,6 +82,22 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         expect(w.store.rows.find((t) => t.fingerprint === old)?.gone).toBe(true);
     });
 
+    it("keeps a replaced snapshot another pool still serves: a template name carries no pool", async () => {
+        const w = world();
+        const old = 'b'.repeat(64);
+        w.hosts.bake = { ok: true, fingerprint: old, ref: 'default_branch' };
+        await buildEnvironmentTemplate({ ...w.req, fingerprint: old }, w.deps);
+        const oldName = templateNameOf('org-kodus', 'env-shop', old, BASE);
+        // Another pool of the same cell base serves the same name.
+        const other = { organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-us-perrun', fingerprint: old, name: oldName, cellBase: BASE };
+        await w.store.begin(other);
+        await w.store.promote(other);
+        w.hosts.bake = { ok: true, fingerprint: FP, ref: 'default_branch' };
+        await buildEnvironmentTemplate(w.req, w.deps);
+        expect(w.provider.savedImages.has(oldName)).toBe(true);
+        expect(w.store.rows.find((t) => t.fingerprint === old && t.poolId === 'boat-eu-perrun')?.gone).toBeFalsy();
+    });
+
     it('a pool moved to a new cell base builds the template again on it and deletes the old disk, which held the old cell', async () => {
         const w = world();
         await buildEnvironmentTemplate(w.req, w.deps);
@@ -187,16 +203,16 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         expect(w.hosts.destroyed).toEqual(w.hosts.booted);
     });
 
-    it("records a refusal of the provider's account (credit, quota, credentials) as provider_blocked, which the store backs off for hours", async () => {
-        for (const [kind, code] of [['unauthorized', 'credit_required'], ['quota_exceeded', 'limit_reached']] as const) {
+    it("records a refusal of the provider's account (credit, credentials) as provider_blocked, which the store backs off for hours; a quota as any failure", async () => {
+        for (const [kind, code, reason] of [['unauthorized', 'credit_required', 'provider_blocked'], ['quota_exceeded', 'limit_reached', 'build_error']] as const) {
             const w = world();
             w.hosts.boot = async (req: { hostId: string; base: string; from?: string }) => {
                 w.hosts.booted.push(req.hostId);
                 throw new ProviderError(kind, code);
             };
             const r = await buildEnvironmentTemplate(w.req, w.deps);
-            expect(r).toEqual({ ok: false, reason: 'provider_blocked', cause: code });
-            expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', `provider_blocked:${code}`]]);
+            expect(r).toEqual({ ok: false, reason, cause: code });
+            expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', `${reason}:${code}`]]);
             expect(w.hosts.destroyed).toEqual(w.hosts.booted);
         }
     });

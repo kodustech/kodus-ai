@@ -278,10 +278,12 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await store.fail(at, 'provider_blocked:credit_required');
         await store.begin({ ...other, name: 'n2', cellBase: 'v47' });
         await store.fail(other, 'build_error:no_ready_machine');
-        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '2 hours' WHERE org_id = 'org-q'`);
+        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '1 hour' WHERE org_id = 'org-q'`);
         expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(true);
         expect(await store.holds({ ...other, cellBase: 'v47' }, since30m())).toBe(false);
-        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '7 hours' WHERE org_id = 'org-q'`);
+        // A failure on a former cell base never blocks the first build on the new one.
+        expect(await store.holds({ ...at, cellBase: 'v48' }, since30m())).toBe(false);
+        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '3 hours' WHERE org_id = 'org-q'`);
         expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(false);
     });
 
@@ -310,6 +312,8 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await store.begin(shared);
         await store.promote(shared);
         expect(await mine()).toEqual([]);
+        expect(await store.nameInUse('snap-g-a')).toBe(true);
+        expect(await store.nameInUse('snap-g-f')).toBe(false);
         // A row taken over by a new build is not gone any more.
         await store.begin(failed);
         expect((await pool.query(`SELECT snapshot_gone_at FROM runtime.runtime_env_templates WHERE snapshot_name = 'snap-g-f'`)).rows[0].snapshot_gone_at).toBeNull();

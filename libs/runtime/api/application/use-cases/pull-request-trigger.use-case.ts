@@ -38,15 +38,11 @@ import { RuntimeRunRequestBuilder } from '../run-request-builder.service';
 import { RuntimeSuiteCiTrigger } from '../suite-ci-trigger.service';
 import { RuntimePullRequestDescriptions } from '../pr-author-description.service';
 import { RuntimeRunEnqueuer } from '../runtime-run-enqueuer.service';
+import { isAgentAuthor } from '../agent-author';
 
-/** Coding agents that open PRs under their own account; bots end in [bot]. */
-const AGENT_LOGINS = /^(devin-ai-integration|copilot-swe-agent|claude|codex|cursor|sweep-ai|openhands-agent|google-labs-jules)(\[bot\])?$/i;
 
-/** Whether the PR's author (as the Git API names it) is a bot or a coding agent. */
-export const isAgentAuthor = (head: Pick<PullRequestHead, 'authorLogin' | 'authorIsBot'>) => {
-    const login = head.authorLogin ?? '';
-    return head.authorIsBot === true || /\[bot\]$/i.test(login) || AGENT_LOGINS.test(login);
-};
+/** Whether the PR's author is a bot or a coding agent (agent-author.ts); kept here for its importers. */
+export { isAgentAuthor };
 
 export type TriggerOutcome =
     | { action: 'enqueued'; runId: string; trigger: 'pull_request' | 'comment' }

@@ -63,6 +63,7 @@ import {
 } from '../../domain/previews';
 import { RuntimeRunAccessService } from '../run-access.service';
 import { sealForRuntime } from '../secret-sealer';
+import { botAuthored } from '../run-request-builder.service';
 
 // Preview URLs, the API side (docs/runtime/preview-urls.md §6.1, §9.3). Every
 // route loads the Run (or the environment) behind the preview and checks the
@@ -218,7 +219,8 @@ export class RuntimePreviewsService {
         if ((await this.access.repositoryIdsOf(run)).length > 1) throw new ConflictException(PREVIEW_REFUSALS_TEXT.multiRepository);
         const orgTeam = { organizationId: run.organizationId, teamId: run.teamId };
         const repo = { repositoryId: run.repositoryId, repositoryName: run.repositoryName };
-        const fork = side.data === 'pr' ? await this.forkOf(run, orgTeam, repo) : false;
+        const author = side.data === 'pr' ? await this.authorOf(run, orgTeam, repo) : { fork: false, bot: false };
+        const fork = author.fork;
         if (fork) {
             // Decision 6: off by default; when on, members only, and only a commit a Run tested after the approval gate.
             if (settings.forks === 'off') throw new ConflictException(FORK_PREVIEW_OFF);
@@ -239,7 +241,7 @@ export class RuntimePreviewsService {
                 sha: side.data === 'pr' ? run.headSha : run.baseSha,
                 sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId),
                 openedBy: user.uuid!,
-                policy: this.policyOf(settings, env, fork),
+                policy: this.policyOf(settings, env, fork, author.bot),
             })
             .catch(fromPort);
         // Defense in depth over the worker's own scoping: the answer must be this Run's preview.
@@ -247,13 +249,14 @@ export class RuntimePreviewsService {
         return view;
     }
 
-    private policyOf(settings: PreviewSettings, env: ProductEnvironment | null, fork: boolean): PreviewPolicy {
+    private policyOf(settings: PreviewSettings, env: ProductEnvironment | null, fork: boolean, bot = false): PreviewPolicy {
         return {
             idleMinutes: settings.idleMinutes,
             ceilingMinutes: settings.ceilingMinutes,
-            // Decision 4: none unless an owner set the environment to "same as the Run"; never a fork's PR side.
-            secrets: env?.previewSecrets === 'run' && !fork,
-            forkPullRequest: fork,
+            // Decision 4: none unless an owner set the environment to "same as the Run"; never a fork's or a bot's PR side
+            // (a bot's code is nobody's in the org reviewed, as the Run treats it: run-request-builder.service.ts botAuthored).
+            secrets: env?.previewSecrets === 'run' && !fork && !bot,
+            forkPullRequest: fork || bot,
             ...(settings.monthlyMachineMinutes ? { monthlyMachineMinutes: settings.monthlyMachineMinutes } : {}),
         };
     }
@@ -269,17 +272,17 @@ export class RuntimePreviewsService {
     }
 
     /**
-     * Whether the PR is a fork's comes from the Git API, never from a stored
+     * Whether the PR is a fork's, and whether a bot or coding agent wrote it, come from the Git API, never from a stored
      * flag; an unknown answer counts as a fork (the safe side).
      */
-    private async forkOf(run: RuntimeRunProjection, orgTeam: { organizationId: string; teamId: string }, repo: { repositoryId: string; repositoryName: string }): Promise<boolean> {
-        let fork: boolean | undefined;
+    private async authorOf(run: RuntimeRunProjection, orgTeam: { organizationId: string; teamId: string }, repo: { repositoryId: string; repositoryName: string }): Promise<{ fork: boolean; bot: boolean }> {
+        let head: Awaited<ReturnType<typeof this.git.getPullRequestHead>>;
         try {
-            fork = (await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: run.prNumber }))?.fork;
+            head = await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: run.prNumber });
         } catch {
             throw new ServiceUnavailableException('Kodus could not read the pull request. Try again.');
         }
-        return fork !== false;
+        return { fork: head?.fork !== false, bot: head ? botAuthored(head) : false };
     }
 
     /** The environment, if it is the caller's to preview: every repository of it in the caller's repo scope. */

@@ -21,6 +21,9 @@ describe('the fleet metrics', () => {
         w.m.hostFailed('provider_refused');
         w.m.templateBuilt({ ok: false, reason: 'provider_blocked' });
         w.m.templateBuilt({ ok: true });
+        // A refusal before any host is configuration, not a failed build.
+        w.m.templateBuilt({ ok: false, reason: 'org_not_admitted' });
+        w.m.templateBuilt({ ok: false, reason: 'no_images' });
         expect(w.added).toEqual([
             [FLEET_METRIC.hostFailed, { reason: 'provider_refused' }],
             [FLEET_METRIC.templateBuild, { outcome: 'failed', reason: 'provider_blocked' }],

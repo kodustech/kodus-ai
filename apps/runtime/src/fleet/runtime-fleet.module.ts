@@ -24,7 +24,7 @@ import { buildEnvironmentTemplate } from './template/build-template';
 import { fleetTemplateTrigger } from './template/fleet-template-trigger';
 import { RequestingSetupHost, type TemplateBuildTrigger, type TemplateSetupRequester, TriggeringTemplateResolver } from './template/template-trigger';
 import { PgSetupCandidates } from './template/setup-candidates-store';
-import { FleetMetrics } from './fleet-metrics';
+import { FLEET_GAUGE_FRESH_MS, FleetMetrics } from './fleet-metrics';
 import { TemplateRebuildPass } from './template/template-rebuild';
 import { PgTemplateSetupRequester } from './template/pg-template-setup-requester';
 import { PgTemplateStore, StoreTemplateResolver } from './template/template-store';
@@ -58,7 +58,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
     private reconciler?: FleetReconciler;
     private rebuildTimer?: NodeJS.Timeout;
     /** The fleet's own signals (fleet-metrics.ts): provider refusals, template builds, pools that take no host, saved snapshots. */
-    private readonly metrics = new FleetMetrics();
+    private readonly metrics: FleetMetrics;
     /** Started by a Run's demand and by the rebuild pass (`TemplateRebuildPass`), which finds the setups that ended with a new fingerprint. */
     templateTrigger?: TemplateBuildTrigger;
 
@@ -70,7 +70,10 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         @Inject(ProviderRegistry) private readonly providers: ProviderRegistry,
         @Optional() @Inject(FLEET_HOST_SEALER) private readonly sealer?: HostSealer | null,
         @Optional() @Inject(FLEET_TEMPLATE_SETUP_REQUESTER) private readonly requester?: TemplateSetupRequester | null,
-    ) {}
+    ) {
+        // Fresh for three reconcile intervals at least: a gauge never blinks out between two passes.
+        this.metrics = new FleetMetrics(undefined, Date.now, Math.max(FLEET_GAUGE_FRESH_MS, 3 * config.reconcileIntervalMs));
+    }
 
     async onApplicationBootstrap() {
         const c = this.config;

@@ -39,6 +39,10 @@ operator edits. Names follow the taxonomy ([observability.md](observability.md) 
 | [RuntimeCellExfiltrationAlert](#runtimecellexfiltrationalert) | page | a cell's injector or agent raised an exfiltration alert |
 | [RuntimeOpenBaoDown](#runtimeopenbaodown) | page | OpenBao sealed or unreachable from an injector for 2 m |
 | [RuntimeDailyCostHigh](#runtimedailycosthigh) | warning | machine time and LLM tokens of 24 h at the configured prices above the threshold, for 15 m |
+| [RuntimeFleetProviderRefused](#runtimefleetproviderrefused) | page | the host provider refused the account (a host or a template save) in 15 m |
+| [RuntimeFleetPoolNotScaling](#runtimefleetpoolnotscaling) | warning | a pool takes no new host (breaker open, base missing, cannot start, class unavailable) for 10 m |
+| [RuntimeFleetTemplateBuildsFailing](#runtimefleettemplatebuildsfailing) | warning | 3 or more template builds failed in 2 h |
+| [RuntimeFleetSavedSnapshotsHigh](#runtimefleetsavedsnapshotshigh) | warning | the templates hold 18 saved snapshots or more for 10 m |
 
 ### RuntimeItemStuck
 
@@ -151,10 +155,12 @@ the test planner when they run in the product; the Usage screen has the exact fi
 
 `runtime_fleet_host_failed_total{reason="provider_refused"}` or `runtime_fleet_template_build_total{reason="provider_blocked"}`
 rose: the host provider refused the account (a `ProviderError` of kind `quota_exceeded`, `unauthorized` or
-`invalid_class`; on boat a 402 `credit_required` when the wallet is empty, or a plan limit). Nothing the fleet retries
+`invalid_class` for a host; on boat a 402 `credit_required` when the wallet is empty, or a plan limit; for a template
+save, `unauthorized` only). Nothing the fleet retries
 fixes it: check the account's balance and limits (`boat limits --all`, `boat wallet`) and its API key. A refused template
-build is backed off for 6 hours (`provider_blocked`), so after the fix the next build waits for that window or a new
-setup fingerprint.
+build is backed off for 2 hours (`provider_blocked`), so after the fix the next build waits for that window or a new
+setup fingerprint. The first refusal of a fleet process counts too: a counter series that just appeared is read through
+`unless ... offset 15m`, which `increase()` alone misses.
 
 ### RuntimeFleetPoolNotScaling
 
@@ -168,7 +174,8 @@ minute.
 
 Three or more template builds ended `failed` in two hours (`runtime_fleet_template_build_total{outcome="failed"}`, by
 `reason`). Each one paid a setup host; Run hosts boot cold from the cell base meanwhile. The `template.built` log line
-names the reason and cause; a key that failed is backed off for 30 minutes (6 hours for `provider_blocked`).
+names the reason and cause; a key that failed is backed off for 30 minutes (2 hours for `provider_blocked`). A refusal before any
+host (`org_not_admitted`, `no_images`) is configuration and is not counted.
 
 ### RuntimeFleetSavedSnapshotsHigh
 

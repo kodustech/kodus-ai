@@ -124,7 +124,8 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             fork: !headRepo || !baseRepo || String(headRepo) !== String(baseRepo),
             authorId: pr.user?.id !== undefined ? String(pr.user.id) : undefined,
             authorLogin: pr.user?.login,
-            ...(pr.user?.login && /\[bot\]$/i.test(pr.user.login) ? { authorIsBot: true } : {}),
+            // GitHub's own word (user.type Bot) or an App's [bot] login.
+            ...((pr.user as { type?: unknown } | undefined)?.type === 'Bot' || (pr.user?.login && /\[bot\]$/i.test(pr.user.login)) ? { authorIsBot: true } : {}),
             state: pr.state === PullRequestState.OPENED ? 'open' : pr.state === PullRequestState.MERGED ? 'merged' : 'closed',
             ...(typeof pr.isDraft === 'boolean' ? { draft: pr.isDraft } : {}),
             ...(Array.isArray(pr.labels) ? { labels: pr.labels.filter((l): l is string => typeof l === 'string').slice(0, 100) } : {}),
