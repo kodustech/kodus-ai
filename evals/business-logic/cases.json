@@ -25,7 +25,7 @@
     },
     {
         "id": "criteria-in-issue-artifact",
-        "checks": "Reports the gap when the criteria of GitHub issue #201 live only in its artifact qa.md and the PR rate-limits password resets but never writes the audit log entry AC2 asks for",
+        "checks": "Reports the gap when issue #201 keeps its criteria only in artifact qa.md and the PR rate-limits resets but skips the audit log AC2 asks for",
         "pr": { "number": 104, "title": "Rate-limit password reset requests", "body": "Rejects password reset requests after 5 per hour for the same email.\n\nCloses #201.", "headRef": "feat/rate-limit-password-reset" },
         "githubIssue": {
             "number": 201,
