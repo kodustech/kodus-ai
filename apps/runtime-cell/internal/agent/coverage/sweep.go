@@ -3,6 +3,7 @@ package coverage
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,7 +46,11 @@ var fillOf = fill
 // files it already checked, and whether the claim was released.
 type dirState struct {
 	warned, full, released bool
-	seen                   map[string]bool
+	// pressured: a sweep saw the mount at nearlyFull or fuller (or out of
+	// bytes or inodes) at some point. Only then can a write have failed for
+	// lack of space; it never goes back.
+	pressured bool
+	seen      map[string]bool
 }
 
 // Sweep keeps a claim's coverage directory from filling (feature
@@ -64,12 +69,13 @@ func (k *Counter) Sweep(ctx context.Context, c Claim) {
 	if c.Dir == "" || ctx.Err() != nil || k.released(c.Dir) {
 		return
 	}
-	if bad := k.failedWrites(c.Dir); bad > 0 {
+	f, haveFill := fillOf(c.Dir)
+	k.observePressure(c.Dir, f, haveFill)
+	if bad := k.failedWrites(c.Dir, c.Log); bad > 0 {
 		k.mark(c.Dir, func(st *dirState) bool { done := st.full; st.full = true; return !done }, func() {
 			c.Log.Error("claim.coverage.write_failed", "files", bad, "alarm", true)
 		})
 	}
-	f, haveFill := fillOf(c.Dir)
 	if files := measureDir(c.Dir).files; files >= SweepFiles || (haveFill && f.Total > 0 && float64(f.Used) >= compactAbove*float64(f.Total)) {
 		switch st, err := tryCompact(ctx, c.Dir, settleAge); {
 		case errors.Is(err, errBusy):
@@ -78,6 +84,7 @@ func (k *Counter) Sweep(ctx context.Context, c Claim) {
 		case st.Merged > 0:
 			c.Log.Info("claim.coverage.compacted", "files", st.Merged, "kept", st.Kept, "bytesBefore", st.BytesBefore, "bytesAfter", st.BytesAfter)
 			f, haveFill = fillOf(c.Dir)
+			k.observePressure(c.Dir, f, haveFill)
 		}
 	}
 	if !haveFill || f.Total == 0 {
@@ -93,6 +100,22 @@ func (k *Counter) Sweep(ctx context.Context, c Claim) {
 			c.Log.Warn("claim.coverage.nearly_full", "usedBytes", f.Used, "totalBytes", f.Total, "freeInodes", f.FreeInodes)
 		})
 	}
+}
+
+// observePressure records that dir's mount was seen nearly full or out of
+// bytes or inodes: the only state in which a coverage write can fail for
+// lack of space.
+func (k *Counter) observePressure(dir string, f Fill, ok bool) {
+	if !ok || f.Total == 0 {
+		return
+	}
+	free := f.Total - min(f.Used, f.Total)
+	if float64(f.Used) < nearlyFull*float64(f.Total) && free >= freeBytesMin && f.FreeInodes >= freeInodesMin {
+		return
+	}
+	k.mu.Lock()
+	k.stateLocked(dir).pressured = true
+	k.mu.Unlock()
 }
 
 // mark applies set to dir's state under the lock, and runs say when it
@@ -145,9 +168,13 @@ func (k *Counter) Forget(dir string) {
 // failedWrites counts the coverage files, not yet checked and older than
 // settleAge, that a failed write leaves: the services' own files that end
 // anywhere but at the closing brace V8's JSON ends with, and files whose pid
-// left no start marker (the preload's marker write failed too). Cheap: names
-// and the last byte of each new file.
-func (k *Counter) failedWrites(dir string) int {
+// left no start marker (the preload's marker write failed too). A write only
+// fails for lack of space, so nothing counts unless a sweep saw the mount
+// nearly full: a file with no marker is also what a child process that
+// inherited NODE_V8_COVERAGE without the preload leaves, and an unfinished
+// one on a quiet mount is for the reader to skip. Cheap: names and the last
+// byte of each new file.
+func (k *Counter) failedWrites(dir string, log *slog.Logger) int {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0
@@ -175,12 +202,27 @@ func (k *Counter) failedWrites(dir string) int {
 		if err != nil || now.Sub(info.ModTime()) < settleAge {
 			continue // may be being written
 		}
-		if !starts[pidOf(n, "coverage-")] || !endsWithBrace(filepath.Join(dir, n), info.Size()) {
+		suspect := !starts[pidOf(n, "coverage-")] || !endsWithBrace(filepath.Join(dir, n), info.Size())
+		k.mu.Lock()
+		st := k.stateLocked(dir)
+		pressured := st.pressured
+		if suspect && !pressured {
+			// the mount may not be full yet: look again at the next sweep
+			// while it is young, then leave it to the reader
+			k.mu.Unlock()
+			if now.Sub(info.ModTime()) >= 5*settleAge && log != nil {
+				log.Debug("claim.coverage.unfinished_file", "file", n)
+				k.mu.Lock()
+				k.stateLocked(dir).seen[n] = true
+				k.mu.Unlock()
+			}
+			continue
+		}
+		st.seen[n] = true
+		k.mu.Unlock()
+		if suspect {
 			bad++
 		}
-		k.mu.Lock()
-		k.stateLocked(dir).seen[n] = true
-		k.mu.Unlock()
 	}
 	return bad
 }

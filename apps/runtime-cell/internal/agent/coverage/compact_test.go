@@ -376,6 +376,13 @@ func TestCompactNeverOverwritesAMergedFileItDidNotFold(t *testing.T) {
 // process with no start marker. The reader skips both, so the count would be
 // short: the sweep marks the claim's coverage lost.
 func TestASweepThatFindsAFailedWriteMarksTheCoverageLost(t *testing.T) {
+	t.Run("nearly full", func(t *testing.T) { failedWriteCase(t, fakeFill(100<<20, 128<<20, 1000)) })
+}
+
+// The mount's peak usage gates the verdict: a quiet mount cannot have run
+// out of space, so a file with no marker (a child process without the
+// preload) or still unfinished is not a failed write.
+func TestAQuietMountNeverReportsAFailedWrite(t *testing.T) {
 	for name, setup := range map[string]func(dir string){
 		"truncated": func(dir string) { writeProcess(t, dir, 5, `{"result":[{"scriptId":"1","url":"file:///app/src/pl`) },
 		"no marker": func(dir string) {
@@ -385,7 +392,33 @@ func TestASweepThatFindsAFailedWriteMarksTheCoverageLost(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var logs bytes.Buffer
 			c := claimWith(t, &logs)
-			withFill(t, func(string) (Fill, bool) { return Fill{}, false })
+			withFill(t, fakeFill(43<<20, 128<<20, 1000))
+			writeProcess(t, c.Dir, 1, string(fixture(t, "coverage-plain.json")))
+			setup(c.Dir)
+			k := &Counter{Clock: clock.NewFake(time.Unix(0, 0))}
+			k.Sweep(context.Background(), c)
+			if strings.Contains(logs.String(), "write_failed") || strings.Contains(logs.String(), `"alarm":true`) {
+				t.Fatalf("a quiet mount raised an alarm: %s", logs.String())
+			}
+			if k.lost(c.Dir) {
+				t.Fatal("coverage marked lost on a quiet mount")
+			}
+		})
+	}
+}
+
+func failedWriteCase(t *testing.T, fill func(string) (Fill, bool)) {
+	t.Helper()
+	for name, setup := range map[string]func(dir string){
+		"truncated": func(dir string) { writeProcess(t, dir, 5, `{"result":[{"scriptId":"1","url":"file:///app/src/pl`) },
+		"no marker": func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, "coverage-6-1-0.json"), fixture(t, "coverage-plain.json"), 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			c := claimWith(t, &logs)
+			withFill(t, fill)
 			writeProcess(t, c.Dir, 1, string(fixture(t, "coverage-plain.json")))
 			setup(c.Dir)
 			k := &Counter{Flusher: &writingFlusher{dir: c.Dir, coverage: fixture(t, "coverage-plain.json")}, Clock: clock.NewFake(time.Unix(0, 0))}

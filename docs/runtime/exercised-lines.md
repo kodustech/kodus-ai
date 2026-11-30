@@ -207,6 +207,9 @@ What the cell does (`internal/exercised`):
 - A coverage file counts only when a process the cell's preload started wrote it: the preload leaves a
   `started-<pid>-<ms>` marker per Node process (`StartMarkerPrefix`), and a file whose pid has none is skipped, so a
   file another writer drops can only lower the count.
+- A file with no marker, or one that does not end at its closing brace, is a failed write (`claim.coverage.write_failed`,
+  coverage lost) only after a sweep saw the mount at 75% or fuller, because a write only fails for lack of space.
+  On a quiet mount it is a child process without the preload or a file still being written: the reader skips it, no alarm.
 - Coverage no V8 writes (a negative or reversed range, a block outside its own function's range, `lineLengths` of a
   generated script that do not add up to the script's own length, JSON of another shape) fails closed (`Untrusted`): every JS file of the request is answered measured with 0 of its lines run, so a green Run is
   held back (`partly_tested`, "0 of N changed lines ran"), and the cell logs `claim.exercised.untrusted` with an alarm.
