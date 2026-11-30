@@ -387,6 +387,10 @@ func scriptSize(functions []Function) (int, error) {
 	return size, nil
 }
 
+// ScriptSize is scriptSize for a package that merges coverage files
+// (agent/coverage): the script's length, or ErrUntrusted.
+func ScriptSize(functions []Function) (int, error) { return scriptSize(functions) }
+
 // paintScript says, per UTF-16 unit of a script of size units (checked by
 // scriptSize), whether its innermost range ran: wider ranges first,
 // narrower ones over them. ErrBudget when the answer's paint budget is

@@ -55,8 +55,20 @@ func (a *Agent) releaseCoverage(c *claims.Claim, dir string) {
 	if !a.cfg.ExercisedLines {
 		return
 	}
+	a.coverage.Forget(filepath.Join(dir, coverage.DirName))
 	if err := coverage.Release(dir, a.cfg.CoverageCap); err != nil {
 		c.Log.Warn("claim.coverage.release_failed", "err", err, "alarm", true)
+	}
+}
+
+// sweepCoverage keeps every instrumented claim's coverage directory from
+// filling (coverage.Counter Sweep): the Run's processes each write a whole V8
+// file, and a many-process app fills the mount long before the Run ends.
+func (a *Agent) sweepCoverage(ctx context.Context) {
+	for _, c := range a.claims.All() {
+		if cov := a.coverageOf(c); cov.Dir != "" {
+			a.coverage.Sweep(ctx, coverage.Claim{Log: c.Log, Services: cov.Services, Dir: cov.Dir})
+		}
 	}
 }
 

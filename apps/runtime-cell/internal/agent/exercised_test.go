@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -307,5 +308,33 @@ func TestACellStartsByTakingOffTheCapsALostOneLeft(t *testing.T) {
 	})
 	if got := capped.Capped(); len(got) != 0 {
 		t.Fatalf("still capped at start: %v (left %s)", got, left)
+	}
+}
+
+// The Run's processes each write a whole V8 file; the agent's sweep folds
+// them while the Run goes on, so the claim's directory never fills with them.
+func TestTheSweepFoldsARunClaimsCoverageFiles(t *testing.T) {
+	h, cp, _ := exercisedHarness(t, true, true)
+	h.ready("claim-pr", func(b *protocol.ClaimAcquireBody) { b.Side = protocol.SidePr })
+	dir := cp.last().Coverage.Dir
+	raw := exercisedFixture(t, "coverage-plain.json")
+	for pid := 100; pid < 100+coverage.SweepFiles+2; pid++ {
+		n := strconv.Itoa(pid)
+		if err := os.WriteFile(filepath.Join(dir, exercised.StartMarkerPrefix+n+"-0"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "coverage-"+n+"-1-0.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		past := time.Now().Add(-time.Minute)
+		_ = os.Chtimes(filepath.Join(dir, "coverage-"+n+"-1-0.json"), past, past)
+	}
+	h.a.sweepCoverage(context.Background())
+	matches, _ := filepath.Glob(filepath.Join(dir, "coverage-*.json"))
+	if len(matches) != 1 {
+		t.Fatalf("%d coverage files after the sweep, want 1: %v", len(matches), matches)
+	}
+	if !strings.Contains(h.logs.String(), "claim.coverage.compacted") {
+		t.Fatalf("logs: %s", h.logs.String())
 	}
 }

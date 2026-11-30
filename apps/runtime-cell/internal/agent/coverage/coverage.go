@@ -43,7 +43,7 @@ const (
 	MaxMeasure = 30 * time.Second
 )
 
-// Prepare makes the claim's coverage directory, capped by c (DirBytes,
+// Prepare makes the claim's coverage directory, capped by c (dirBytesFor,
 // DirFiles; writable by any uid of its services), and the preload they
 // read. A directory c cannot cap is ErrUncapped: the claim is then not
 // instrumented. A second call (a reset's boot) keeps the directory's files.
@@ -95,6 +95,9 @@ type Counter struct {
 
 	once sync.Once
 	slot chan struct{} // one mapping at a time on the cell
+
+	mu   sync.Mutex
+	dirs map[string]dirState // by coverage directory (Sweep)
 }
 
 // measure maps the claim's coverage once the cell's one mapping slot is
@@ -111,6 +114,18 @@ func (k *Counter) measure(ctx context.Context, files []exercised.File, dir strin
 	ctx, cancel := context.WithTimeout(ctx, MaxMeasure)
 	defer cancel()
 	return exercised.Answer(ctx, files, dir, read)
+}
+
+// compactAndMeasure folds the claim's files, so a directory the sweep did not
+// reach is not past the reader's bounds, and maps what is left, with no
+// compaction in between (compactMu).
+func (k *Counter) compactAndMeasure(ctx context.Context, c Claim, files []exercised.File, read exercised.Source) ([]exercised.Result, error) {
+	compactMu.Lock()
+	defer compactMu.Unlock()
+	if _, err := compact(c.Dir, 0); err != nil {
+		c.Log.Warn("claim.coverage.compact_failed", "err", err)
+	}
+	return k.measure(ctx, files, c.Dir, read)
 }
 
 // Claim is what the counter needs of the claim: its workload, the services
@@ -165,7 +180,13 @@ func (k *Counter) Count(ctx context.Context, c Claim, req protocol.ClaimExercise
 		return answer(protocol.StepResultBodyExercisedLanguageNode, exercised.MeasureContext(ctx, files, nil, read))
 	}
 	n := k.settle(ctx, clk, c.Dir)
-	results, err := k.measure(ctx, files, c.Dir, read)
+	if k.lost(c.Dir) {
+		// The mount filled while the Run ran (claim.coverage.full): what the
+		// services could not write is not a line that did not run.
+		c.Log.Warn("claim.exercised.lost", "files", len(files), "alarm", true)
+		return answer(protocol.StepResultBodyExercisedLanguageNode, unknownResults(files, read))
+	}
+	results, err := k.compactAndMeasure(ctx, c, files, read)
 	if errors.Is(err, exercised.ErrUntrusted) {
 		// Written by the PR's own processes, and not what V8 writes: the
 		// answer fails closed (exercised.Untrusted). The rule names no file.
@@ -203,6 +224,12 @@ func (k *Counter) FlushBeforeReset(ctx context.Context, c Claim) {
 		c.Log.Warn("claim.coverage.reset_flush.failed", "services", len(c.Services))
 		return
 	}
+	// The reset ends the services: what they wrote is folded before it.
+	defer func() {
+		if _, err := Compact(c.Dir, 0); err != nil {
+			c.Log.Warn("claim.coverage.compact_failed", "err", err)
+		}
+	}()
 	deadline := clk.Now().Add(MaxWait)
 	prev := before
 	for clk.Now().Before(deadline) {

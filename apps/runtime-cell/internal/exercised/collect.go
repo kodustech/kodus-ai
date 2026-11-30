@@ -127,6 +127,10 @@ func pidOf(name, prefix string) string {
 	return pid
 }
 
+// ReadBounded reads one coverage file of a claim's directory with no link
+// followed, ErrCoverageTooLarge when it is longer than left bytes.
+func ReadBounded(p string, left int64) ([]byte, error) { return readBounded(p, left) }
+
 func readBounded(p string, left int64) ([]byte, error) {
 	f, err := os.OpenFile(p, os.O_RDONLY|noFollow, 0) //nolint:gosec // G304: a file of the claim's own coverage directory, never followed through a link
 	if err != nil {

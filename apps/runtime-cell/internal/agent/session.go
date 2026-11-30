@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/coverage"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubclient"
@@ -251,10 +252,18 @@ func (a *Agent) housekeeping(ctx context.Context, rc RunConfig) {
 	dm := time.NewTicker(rc.DeadManEvery)
 	defer sweep.Stop()
 	defer dm.Stop()
+	var covTick <-chan time.Time // nil: no coverage to keep
+	if a.cfg.ExercisedLines && a.cfg.Parts.Coverage != nil {
+		t := time.NewTicker(coverage.SweepEvery)
+		defer t.Stop()
+		covTick = t.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-covTick:
+			a.sweepCoverage(ctx)
 		case <-dm.C:
 			if a.deadman.Tick(ctx) != lease.Healthy {
 				a.ReapDeadClaims(ctx)
