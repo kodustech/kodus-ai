@@ -5,12 +5,7 @@ import type {
 } from '../business-validation.types';
 import { deriveStatus } from '../judge/validation-verdict';
 import type { CheckedCommit } from '../render';
-import {
-    matchOutOfScope,
-    matchPrevious,
-    matchRegrouped,
-    taskTextHash,
-} from '../carry-over';
+import { matchChanges, matchPrevious, taskTextHash } from '../carry-over';
 import type { Acceptance } from '../judge/validation.types';
 import type { RunAuthor, RunTask } from './validation-run.model';
 import type {
@@ -199,23 +194,18 @@ function sameTaskVerdict(
         );
     });
     // An out-of-scope change is the same one by the match a re-check uses to
-    // carry its acceptance (`matchOutOfScope`): on one commit the judge
-    // rewords it and the files it cites stay.
+    // carry its acceptance (`matchChanges`): on one commit the judge rewords
+    // it, or splits or merges it by file (QA of #2788), and the files stay.
+    // Each side's changes must all be accounted for.
     const wasChanges = before.outOfScope ?? [];
     const isChanges = now.outOfScope ?? [];
-    const matchedChanges = matchOutOfScope(isChanges, wasChanges, {
+    const matchedChanges = matchChanges(isChanges, wasChanges, {
         sameCommit,
     });
-    // On one commit the judge may also split a change into one per file, or
-    // merge two (QA of #2788): each side's changes must all be accounted for.
-    const regrouped = sameCommit
-        ? matchRegrouped(isChanges, wasChanges, matchedChanges)
-        : [];
     const accountedFor = new Set<number>();
     const sameChanges =
         isChanges.every((c, i) => {
-            const at = matchedChanges[i];
-            const earlier = at !== undefined ? [at] : (regrouped[i] ?? []);
+            const earlier = matchedChanges[i] ?? [];
             earlier.forEach((j) => accountedFor.add(j));
             return (
                 earlier.length > 0 &&

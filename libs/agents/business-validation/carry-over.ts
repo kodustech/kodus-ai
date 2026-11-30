@@ -72,21 +72,15 @@ function applyPrevious(
             .map((c) => [requirementKey(c.change), c.accepted!]),
     );
     const currentChanges = check.verdict.outOfScope ?? [];
-    const priorChanges = matchOutOfScope(currentChanges, before.outOfScope, {
+    const earlier = matchChanges(currentChanges, before.outOfScope, {
         sameCommit,
     });
-    const regrouped = sameCommit
-        ? matchRegrouped(currentChanges, before.outOfScope, priorChanges)
-        : [];
     const outOfScope = currentChanges.map((c, i) => {
-        const at = priorChanges[i];
         const accepted =
             acceptedChanges.get(requirementKey(c.change)) ??
-            (at !== undefined
-                ? before.outOfScope[at].accepted
-                : sharedAcceptance(
-                      (regrouped[i] ?? []).map((j) => before.outOfScope[j]),
-                  ));
+            sharedAcceptance(
+                (earlier[i] ?? []).map((j) => before.outOfScope[j]),
+            );
         return accepted ? { ...c, accepted } : c;
     });
     const verdict: ValidationResult = {
@@ -230,6 +224,67 @@ export function matchOutOfScope(
 }
 
 /**
+ * For each out-of-scope change of this run, the earlier changes it is: one,
+ * by `matchOutOfScope`, or several, when on one commit the judge split or
+ * merged them by file (`matchRegrouped`). A part of a split may keep the
+ * whole's exact text (QA of #2804): on one commit a text match whose files
+ * differ yields to a clean regrouping, and stands only when none takes its
+ * earlier change, so no earlier change is counted twice.
+ */
+export function matchChanges(
+    now: readonly OutOfScopeChange[],
+    before: readonly OutOfScopeChange[],
+    { sameCommit }: { sameCommit: boolean },
+): Array<number[] | undefined> {
+    const matched = matchOutOfScope(now, before, { sameCommit });
+    if (!sameCommit) {
+        return matched.map((j) => (j === undefined ? undefined : [j]));
+    }
+    const sameFiles = (i: number, j: number) =>
+        citedFiles(now[i]) === citedFiles(before[j]);
+    const firm = matched.map((j, i) =>
+        j !== undefined && sameFiles(i, j) ? j : undefined,
+    );
+    // A text match yields only to a regrouping that accounts for a change
+    // the text matching left over. One that only reshuffles text-matched
+    // changes is a file moved between them, and each stays the change with
+    // its text (#2819 review).
+    const tried = matchRegrouped(now, before, firm);
+    const textTaken = new Set(matched.filter((j) => j !== undefined));
+    const accountsForLeftover = (i: number) => {
+        const group = now
+            .map((_, k) => k)
+            .filter((k) => tried[k]?.some((j) => tried[i]!.includes(j)));
+        return group.some(
+            (k) =>
+                matched[k] === undefined ||
+                tried[k]!.some((j) => !textTaken.has(j)),
+        );
+    };
+    // The earlier changes such a regrouping takes. A text match yields only
+    // when its own earlier change is one of them: its change sitting in such
+    // a regrouping is not enough, the regrouping may take another earlier
+    // change (#2819 review, the accepted change reworded beside a moved file).
+    const claimed = new Set(
+        now.flatMap((_, i) =>
+            tried[i] && accountsForLeftover(i) ? tried[i] : [],
+        ),
+    );
+    const kept = matched.map((j, i) =>
+        firm[i] !== undefined || (j !== undefined && !claimed.has(j))
+            ? j
+            : undefined,
+    );
+    const regrouped = matchRegrouped(now, before, kept);
+    const regroupedBefore = new Set(regrouped.flatMap((r) => r ?? []));
+    return now.map((_, i) => {
+        if (regrouped[i]) return regrouped[i];
+        const j = matched[i];
+        return j === undefined || regroupedBefore.has(j) ? undefined : [j];
+    });
+}
+
+/**
  * On one commit, the out-of-scope changes the judge split or merged by file
  * since the last run: for each change of this run left unmatched by
  * `matchOutOfScope`, the earlier changes it regroups. One earlier change on
@@ -365,8 +420,16 @@ function signs(text: string): string {
  * the criterion's position, not part of what it asks, and counted as one it
  * kept "AC2: X" from ever matching "X" (QA of #2788). A number the
  * requirement itself starts with ("10 items per page", "1.5 s timeout")
- * has no label word and no separator after it, and stays; so does one of
- * three digits or more ("AC 220 volts"), which no criterion list reaches.
+ * has no label word and no separator after it, and stays.
+ *
+ * Joined to its word ("AC1", "AC-2", "RF#3", "R2"), one or two digits, or a
+ * zero-padded number ("RF001", "REQ-001", common in pt-BR specs, QA of
+ * #2804), are a position with or without a separator; three or four digits
+ * not padded are one only before a separator ("RF100:"). Apart from its word
+ * ("Requirement 4.", "Critério de aceite 1:") the number needs a separator,
+ * so "AC 12 volts", "AC 220 volts" and "RF 100 MHz" stay. Bare, it needs
+ * one too ("1.", "2)", "001."), and "100. Users" stays.
+ *
  * It may sit behind a bullet, a checkbox or a quote ("- [ ] AC1:", "> AC1:")
  * and be in pt-BR ("CA1:", "RF01:", "Critério de aceite 1:") or Gherkin
  * ("Scenario 1:", "Cenário 2:") (#2804 review).
@@ -374,8 +437,19 @@ function signs(text: string): string {
 // Each run of spaces sits after something it can't be (a bracket, a
 // separator): two optional runs side by side made a long run of spaces
 // take seconds to reject (CodeQL on #2804).
-const LABEL =
-    /^[\s•>-]*(?:\[[ xX]\]\s*)?(?:[[(]\s*)?(?:(?:(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio(?:\s+de\s+(?:aceita[çc][ãa]o|aceite))?|cen[aá]rio|scenario|requirement|requisito|req|ac|ca|rf|rnf|rn)\s*(?:[-#]\s*)?|r)\d{1,2}(?:\.\d{1,2})*(?:\s*[)\]])?(?:\s*[:.)\-–—])?|\d{1,2}(?:\.\d{1,2})*\s*(?:[)\]](?:\s*[:.\-–—])?|[:.]))\s+/iu;
+const LABEL_WORD = String.raw`(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio(?:\s+de\s+(?:aceita[çc][ãa]o|aceite))?|cen[aá]rio|scenario|requirement|requisito|req|ac|ca|rf|rnf|rn)`;
+const LABEL_SEPARATOR = String.raw`[:.)\-–—]`;
+const LABEL = new RegExp(
+    String.raw`^[\s•>-]*(?:\[[ xX]\]\s*)?(?:[[(]\s*)?(?:` +
+        // Joined: "AC1", "AC-001", "RF#3", "R2", "RF100:".
+        String.raw`(?:${LABEL_WORD}(?:\s*[-#]\s*)?|r)(?:(?:0\d{1,3}|\d{1,2})(?:\.\d{1,2})*(?:\s*[)\]])?(?:\s*${LABEL_SEPARATOR})?|\d{3,4}(?:\.\d{1,2})*(?:\s*[)\]])?\s*${LABEL_SEPARATOR})` +
+        // Apart: "Requirement 4.", "ac 3:", "[AC 1]".
+        String.raw`|${LABEL_WORD}\s+\d{1,4}(?:\.\d{1,2})*(?:\s*[)\]](?:\s*${LABEL_SEPARATOR})?|\s*${LABEL_SEPARATOR})` +
+        // Bare: "1.", "2)", "(1)", "001.".
+        String.raw`|(?:0\d{1,3}|\d{1,2})(?:\.\d{1,2})*\s*(?:[)\]](?:\s*[:.\-–—])?|[:.])` +
+        String.raw`)\s+`,
+    'iu',
+);
 
 /**
  * The requirement without its label, for matching only (never shown).

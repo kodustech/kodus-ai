@@ -1,6 +1,7 @@
 import type { BusinessValidationOutcome } from './business-validation.types';
 import {
     carryOver,
+    matchChanges,
     matchOutOfScope,
     matchPrevious,
     matchRegrouped,
@@ -594,6 +595,11 @@ describe('a criterion label the judge adds or drops', () => {
             'ac' + ' '.repeat(n) + 'x',
         );
         expect(withoutLabel('AC1' + ' '.repeat(n) + 'x')).toBe('x');
+        expect(withoutLabel('RF001' + ' '.repeat(n) + 'x')).toBe('x');
+        expect(withoutLabel('RF100' + ' '.repeat(n) + 'x')).toBe(
+            'RF100' + ' '.repeat(n) + 'x',
+        );
+        expect(withoutLabel('REQ-120' + ' '.repeat(n) + '- x')).toBe('x');
         expect(requirementKey('a' + '!'.repeat(n) + 'b')).toBe(
             'a' + '!'.repeat(n) + 'b',
         );
@@ -616,6 +622,8 @@ describe('a criterion label the judge adds or drops', () => {
         '1. Users can reload',
         '2) Users can reload',
         'R2 Users can reload',
+        'R2: Users can reload',
+        '[R3] Users can reload',
         'Requirement 4. Users can reload',
         '- AC1: Users can reload',
         // #2804 review: emphasis, checkboxes, quotes, pt-BR and Gherkin.
@@ -636,6 +644,27 @@ describe('a criterion label the judge adds or drops', () => {
         'Scenario 1: Users can reload',
         'Cenário 2: Users can reload',
         'Cenario 3: Users can reload',
+        // QA of #2804: zero-padded and 3-digit labels, common in pt-BR specs.
+        'RF001: Users can reload',
+        'REQ-001: Users can reload',
+        'AC-001: Users can reload',
+        'RNF003 - Users can reload',
+        'CA-0001 – Users can reload',
+        '[RF001] Users can reload',
+        '**RF001:** Users can reload',
+        'RF100: Users can reload',
+        'REQ-120 - Users can reload',
+        'REQ-1200: Users can reload',
+        'RF0001 Users can reload',
+        'Requirement 100: Users can reload',
+        'R001 Users can reload',
+        '001. Users can reload',
+        '01) Users can reload',
+        'ac 3: Users can reload',
+        '[AC 1] Users can reload',
+        'Acceptance criterion 3: Users can reload',
+        'AC1.2: Users can reload',
+        'Requirement 12 - Users can reload',
     ])('is not part of the requirement: %s', (text) => {
         expect(withoutLabel(text)).toBe('Users can reload');
         expect(requirementKey(text)).toBe(requirementKey('Users can reload'));
@@ -655,6 +684,17 @@ describe('a criterion label the judge adds or drops', () => {
         'Cancel 2 orders',
         'Scenarios 2 and 3 run in parallel',
         '> 10 items per page',
+        'RF 100 MHz band',
+        'REQ 500 requests per second',
+        'AC 220V input',
+        '100 users online',
+        '0.5 s timeout',
+        // QA of #2804 (probe): apart from its word, a number with no
+        // separator after it is the requirement's own.
+        'AC 12 volts input',
+        'RF 10 MHz band',
+        'REQ 50 per second',
+        'AC220 volts input',
     ])('leaves a number the requirement asks for: %s', (text) => {
         expect(withoutLabel(text)).toBe(text);
     });
@@ -695,6 +735,101 @@ describe('a criterion label the judge adds or drops', () => {
         ).toEqual([undefined]);
         expect(
             matchPrevious(['AC 220 volts input'], ['AC 110 volts input']),
+        ).toEqual([undefined]);
+        expect(
+            matchPrevious(['AC 12 volts input'], ['AC 24 volts input']),
+        ).toEqual([undefined]);
+    });
+
+    // QA of #2804: the previous run had "RF001: <text>" partial and accepted;
+    // the re-check on the same head dropped the label. The acceptance was lost
+    // and, across a push, the "was met" note.
+    describe.each(['RF001:', 'REQ-001:', 'AC-001:', 'RNF003 -'])(
+        'with a zero-padded label (%s)',
+        (label) => {
+            const text =
+                'the guardian receives an email that names the late fee and the new invoice total';
+            const previous = (
+                state: 'met' | 'partial',
+                accepted?: RunTask['requirements'][number]['accepted'],
+            ): RunTask[] => [
+                {
+                    ...before[0],
+                    requirements: [
+                        {
+                            requirement: `${label} ${text}`,
+                            state,
+                            evidence: [],
+                            confidence: 'high',
+                            ...(accepted ? { accepted } : {}),
+                        },
+                    ],
+                },
+            ];
+
+            it('carries the acceptance to the same requirement without it', () => {
+                const result = carryOver(
+                    now([
+                        {
+                            requirement: text,
+                            state: 'partial',
+                            evidence: [],
+                            confidence: 'high',
+                        },
+                    ]),
+                    previous('partial', {
+                        by: 'nina',
+                        at: '2026-10-05T11:00:00.000Z',
+                    }),
+                );
+                if (result.kind !== 'validated')
+                    throw new Error('expected validated');
+                expect(
+                    result.checks[0].verdict.requirements![0].accepted,
+                ).toMatchObject({ by: 'nina' });
+                expect(result.passed).toBe(true);
+            });
+
+            it('says the requirement was met at the last commit', () => {
+                const result = carryOver(
+                    now([
+                        {
+                            requirement: text,
+                            state: 'partial',
+                            evidence: [],
+                            confidence: 'high',
+                        },
+                    ]),
+                    previous('met'),
+                );
+                if (result.kind !== 'validated')
+                    throw new Error('expected validated');
+                expect(
+                    result.checks[0].verdict.requirements![0].previousState,
+                ).toBe('met');
+            });
+
+            it('matches in either direction', () => {
+                expect(
+                    matchPrevious([text], [`${label} ${text}`], {
+                        similar: false,
+                    }),
+                ).toEqual([0]);
+                expect(
+                    matchPrevious([`${label} ${text}`], [text], {
+                        similar: false,
+                    }),
+                ).toEqual([0]);
+            });
+        },
+    );
+
+    it('keeps apart padded labels whose requirement numbers differ', () => {
+        expect(
+            matchPrevious(
+                ['RF001: Lists at most 10 items'],
+                ['RF002: Lists at most 20 items'],
+            ),
         ).toEqual([undefined]);
     });
 
@@ -917,6 +1052,176 @@ describe('matchRegrouped', () => {
     });
 });
 
+// QA of #2804 (harness A2): the one match carryOver and sameResult share.
+describe('matchChanges', () => {
+    const change = (text: string, ...files: string[]) => ({
+        change: text,
+        evidence: files.map((file) => ({ file })),
+    });
+    const whole = change('Adds a fixture and its loader', 'a.json', 'b.ts');
+
+    it('across commits, matches by the exact text alone', () => {
+        expect(
+            matchChanges(
+                [
+                    change(whole.change, 'a.json'),
+                    change('Adds a loader', 'b.ts'),
+                ],
+                [whole],
+                { sameCommit: false },
+            ),
+        ).toEqual([[0], undefined]);
+    });
+
+    it('on one commit, matches a reworded change on the same files', () => {
+        expect(
+            matchChanges(
+                [change('Adds a JSON fixture with a loader', 'a.json', 'b.ts')],
+                [whole],
+                { sameCommit: true },
+            ),
+        ).toEqual([[0]]);
+    });
+
+    it('on one commit, a split whose part keeps the exact text of the whole', () => {
+        expect(
+            matchChanges(
+                [
+                    change(whole.change, 'a.json'),
+                    change('Adds a loader', 'b.ts'),
+                ],
+                [whole],
+                { sameCommit: true },
+            ),
+        ).toEqual([[0], [0]]);
+    });
+
+    it('on one commit, a merge whose whole keeps the exact text of a part', () => {
+        expect(
+            matchChanges(
+                [change('Adds a fixture', 'a.json', 'b.ts')],
+                [
+                    change('Adds a fixture', 'a.json'),
+                    change('Adds a loader', 'b.ts'),
+                ],
+                { sameCommit: true },
+            ),
+        ).toEqual([[0, 1]]);
+    });
+
+    it('keeps the text match when the judge cites one more file and nothing regroups', () => {
+        expect(
+            matchChanges([whole], [change(whole.change, 'a.json')], {
+                sameCommit: true,
+            }),
+        ).toEqual([[0]]);
+    });
+
+    it('on one commit, a split beside an unchanged change on one of its files', () => {
+        // Matched first, the unchanged change can't stand in for a part.
+        expect(
+            matchChanges(
+                [
+                    change('Adds a JSON fixture', 'a.json'),
+                    change('Adds a loader', 'b.ts'),
+                    change('Renames a field', 'a.json'),
+                ],
+                [whole, change('Renames a field', 'a.json')],
+                { sameCommit: true },
+            ),
+        ).toEqual([[0], [0], [1]]);
+    });
+
+    it('on one commit, leaves a new change unmatched', () => {
+        expect(
+            matchChanges(
+                [
+                    change(whole.change, 'a.json'),
+                    change('Adds a loader', 'b.ts'),
+                    change('Adds a Redis cache', 'cache.ts'),
+                ],
+                [whole],
+                { sameCommit: true },
+            ),
+        ).toEqual([[0], [0], undefined]);
+    });
+
+    it('never counts an earlier change twice: a clean split takes it from the text match', () => {
+        expect(
+            matchChanges(
+                [
+                    change(whole.change, 'a.json', 'new.ts'),
+                    change('Adds a JSON fixture', 'a.json'),
+                    change('Adds a loader', 'b.ts'),
+                ],
+                [whole],
+                { sameCommit: true },
+            ),
+        ).toEqual([undefined, [0], [0]]);
+    });
+
+    // #2819 review: the judge moved a file from one change to another and
+    // kept both texts. Every change is matched by its text, so nothing is
+    // left over for a regrouping to account for.
+    it('keeps the text matches when the judge only moves a file between two changes', () => {
+        expect(
+            matchChanges(
+                [
+                    change('Registers the module', 'app.ts', 'loader.ts'),
+                    change('Adds a fixture and its loader', 'a.json'),
+                ],
+                [
+                    change(
+                        'Adds a fixture and its loader',
+                        'a.json',
+                        'loader.ts',
+                        'app.ts',
+                    ),
+                    change('Registers the module', 'app.ts'),
+                ],
+                { sameCommit: true },
+            ),
+        ).toEqual([[1], [0]]);
+        expect(
+            matchChanges(
+                [
+                    change('Adds a view', 'b.ts'),
+                    change('Adds a fixture', 'a.json', 'b.ts', 'c.ts'),
+                ],
+                [
+                    change('Adds a fixture', 'a.json', 'b.ts'),
+                    change('Adds a view', 'c.ts'),
+                ],
+                { sameCommit: true },
+            ),
+        ).toEqual([[1], [0]]);
+    });
+
+    // #2819 review, round 2: the judge also reworded the accepted change.
+    // The split that takes the accepted change is not the one T's text
+    // match points to, so T keeps its own earlier change.
+    it('keeps a text match whose earlier change no regrouping takes', () => {
+        expect(
+            matchChanges(
+                [
+                    change('Registers the module', 'app.ts', 'loader.ts'),
+                    change('Adds a JSON fixture', 'a.json'),
+                ],
+                [
+                    change(
+                        'Adds a fixture and its loader',
+                        'a.json',
+                        'loader.ts',
+                        'app.ts',
+                    ),
+                    change('Registers the module', 'app.ts'),
+                ],
+                { sameCommit: true },
+            ),
+        ).toEqual([[1], undefined]);
+    });
+});
+
 describe('carryOver of a regrouped out-of-scope change', () => {
     const accepted = {
         by: 'nina',
@@ -961,6 +1266,91 @@ describe('carryOver of a regrouped out-of-scope change', () => {
     it('never after a push', () => {
         expect(
             acceptedOf(carryOver(check(parts), run([{ ...whole, accepted }]))),
+        ).toEqual([undefined, undefined]);
+    });
+
+    // QA of #2804 (harness A2): one part keeps the whole's exact text.
+    it('keeps it on every part when one part keeps the exact text of the whole', () => {
+        const kept = { ...parts[0], change: whole.change };
+        expect(
+            acceptedOf(
+                carryOver(
+                    check([kept, parts[1]]),
+                    run([{ ...whole, accepted }]),
+                    { sameCommit: true },
+                ),
+            ),
+        ).toEqual(['nina', 'nina']);
+    });
+
+    it('keeps it on a merge whose whole keeps the exact text of one part', () => {
+        const kept = { ...whole, change: parts[0].change };
+        expect(
+            acceptedOf(
+                carryOver(
+                    check([kept]),
+                    run(parts.map((p) => ({ ...p, accepted }))),
+                    { sameCommit: true },
+                ),
+            ),
+        ).toEqual(['nina']);
+    });
+
+    // #2819 review: a file moved between two changes that kept their texts
+    // is not a split: the acceptance stays on the change that was accepted.
+    it('never copies it to another change when the judge only moves a file', () => {
+        expect(
+            acceptedOf(
+                carryOver(
+                    check([
+                        {
+                            change: 'Registers the module',
+                            evidence: [{ file: 'app.ts' }, { file: 'b.ts' }],
+                        },
+                        { ...parts[0], change: whole.change },
+                    ]),
+                    run([
+                        {
+                            ...whole,
+                            evidence: [...whole.evidence, { file: 'app.ts' }],
+                            accepted,
+                        },
+                        {
+                            change: 'Registers the module',
+                            evidence: [{ file: 'app.ts' }],
+                        },
+                    ]),
+                    { sameCommit: true },
+                ),
+            ),
+        ).toEqual([undefined, 'nina']);
+    });
+
+    it('never copies it to a text match when the accepted change is also reworded', () => {
+        expect(
+            acceptedOf(
+                carryOver(
+                    check([
+                        {
+                            change: 'Registers the module',
+                            evidence: [{ file: 'app.ts' }, { file: 'b.ts' }],
+                        },
+                        { ...parts[0], change: 'Adds a JSON fixture' },
+                    ]),
+                    run([
+                        {
+                            ...whole,
+                            evidence: [...whole.evidence, { file: 'app.ts' }],
+                            accepted,
+                        },
+                        {
+                            change: 'Registers the module',
+                            evidence: [{ file: 'app.ts' }],
+                        },
+                    ]),
+                    { sameCommit: true },
+                ),
+            ),
         ).toEqual([undefined, undefined]);
     });
 
