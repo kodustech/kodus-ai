@@ -69,10 +69,10 @@ export function diffForRun(diff: PullRequestDiff): Pick<RuntimeRunRequested, 'di
 /** How long the linked tasks may take to read before the Run goes without them. */
 const LINKED_TASKS_BUDGET_MS = 15_000;
 
-@Injectable()
 /** The PR's author is a bot account, as the platform says or by GitHub's `[bot]` login suffix for an App. */
 export const botAuthored = (head: { authorLogin?: string; authorIsBot?: boolean }): boolean => head.authorIsBot === true || /\[bot\]$/i.test(head.authorLogin ?? '');
 
+@Injectable()
 export class RuntimeRunRequestBuilder {
     private readonly logger = createLogger(RuntimeRunRequestBuilder.name);
 
