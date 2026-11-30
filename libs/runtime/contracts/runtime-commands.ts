@@ -476,6 +476,8 @@ export const RuntimeSuiteRequestedSchema = z
         mode: z.enum(SUITE_MODES),
         prNumber: z.number().int().min(1).optional(),
         prSha: sha.optional(),
+        /** The PR's author is a bot account: its PR-side shards get no org secret and no approved egress host, as a fork's (RuntimeRunRequested.pullRequest.authorIsBot). */
+        prAuthorIsBot: z.boolean().optional(),
         mergeBase: sha.optional(),
         /**
          * How many commits main (`mainSha`) is ahead of `mergeBase`, counted by the platform's compare API and cut at 21 (one past

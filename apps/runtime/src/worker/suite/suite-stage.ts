@@ -33,6 +33,7 @@ export class SuiteRunStage implements SuiteStage {
             mode: 'run',
             prNumber: req.pullRequest.number,
             prSha: req.pullRequest.headSha,
+            ...(req.pullRequest.authorIsBot ? { prAuthorIsBot: true } : {}),
             // The true merge base when the product could say (the compare API), else the base the PR was opened against.
             mergeBase: s.mergeBase ?? req.pullRequest.baseSha,
             ...(s.mainBehind !== undefined ? { mainBehind: s.mainBehind } : {}),

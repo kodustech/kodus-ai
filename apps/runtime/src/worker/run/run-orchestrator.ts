@@ -235,8 +235,9 @@ export function acquireRequest(req: RuntimeRunRequested, side: 'base' | 'pr', re
         ...(canaries.length ? { canaries: canaries.map((c) => ({ slot: c.slot, value: c.value })) } : {}),
         // The Run's drawn hostname, seed user and domain (S-36): the same on both sides.
         identity: runIdentityOf(req),
-        // The PR side of a fork runs code nobody in the org wrote: the environment's approved egress hosts never reach it.
-        ...(side === 'pr' && req.pullRequest.fork ? { forkPullRequest: true } : {}),
+        // The PR side of a fork runs code nobody in the org wrote, and a bot's (Dependabot, Renovate, an App) code nobody in the
+        // org reviewed: neither gets the org's secrets or approved egress hosts. A bot's PR needs no maintainer approval to run.
+        ...(side === 'pr' && (req.pullRequest.fork || req.pullRequest.authorIsBot === true) ? { forkPullRequest: true } : {}),
     };
 }
 

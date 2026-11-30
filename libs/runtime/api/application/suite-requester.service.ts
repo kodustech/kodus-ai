@@ -25,6 +25,7 @@ import {
     type RuntimeRepoTokenIssuer,
 } from '../domain/ports';
 import { RUNTIME_PLATFORM_RESOLVER, type RuntimePlatformResolver } from './runtime-run-enqueuer.service';
+import { botAuthored } from './run-request-builder.service';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { suiteOfRecipeAt } from './suite-recipe';
 
@@ -122,6 +123,7 @@ export class RuntimeSuiteRequester {
                     suiteSource: suite.source,
                     prNumber: input.prNumber,
                     prSha: head.headSha,
+                    ...(botAuthored(head) ? { prAuthorIsBot: true } : {}),
                     mergeBase: standing.mergeBase ?? head.baseSha,
                     ...(standing.mainBehind !== undefined ? { mainBehind: standing.mainBehind } : {}),
                     mainSha,

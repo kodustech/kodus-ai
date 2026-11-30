@@ -379,8 +379,14 @@ describe('Runtime PR trigger (PR 2)', () => {
         // The author is the Git API's; the event saying "bot" or "human" decides nothing.
         const botHead = { headSha: SHA, baseSha: BASE_SHA, fork: false, state: 'open' as const, authorLogin: 'devin-ai-integration[bot]' };
         expect(await (await setup({ head: botHead })).useCase.execute(event())).toEqual({ action: 'skipped', reason: 'bot_author' });
-        expect(await (await setup({ head: botHead, settings: [rules({ runOnAgentPullRequests: true })] })).useCase.execute(event())).toMatchObject({ action: 'enqueued' });
-        expect(await (await setup()).useCase.execute(event({ author: { login: 'devin-ai-integration[bot]', isBot: true } }))).toMatchObject({ action: 'enqueued' });
+        const allowed = await setup({ head: botHead, settings: [rules({ runOnAgentPullRequests: true })] });
+        expect(await allowed.useCase.execute(event())).toMatchObject({ action: 'enqueued' });
+        // Its PR side runs as a fork's: no org secret, no approved egress host (the worker marks the claim).
+        expect(allowed.requested()[0].pullRequest.authorIsBot).toBe(true);
+        const human = await setup();
+        expect(await human.useCase.execute(event({ author: { login: 'devin-ai-integration[bot]', isBot: true } }))).toMatchObject({ action: 'enqueued' });
+        // The event's word is not the Git API's: a head a person authored keeps the org's secrets.
+        expect(human.requested()[0].pullRequest.authorIsBot).toBeUndefined();
     });
 
     it('@kody runtime runs on request whatever the rules, and only for someone allowed to ask', async () => {

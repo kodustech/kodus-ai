@@ -659,6 +659,8 @@ export class SuiteEngine {
             suiteRunId: req.suiteRunId,
             shard: shard.shard,
             ...(this.awaitsPrImage(ctx, ctx.side) ? { awaitPrImage: true } : {}),
+            // A bot's PR side runs as a fork's: no org secret, no approved egress host.
+            ...(ctx.side === 'pr' && req.prAuthorIsBot === true ? { forkPullRequest: true } : {}),
         }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side)));
         // A claim that boots for long (the PR build on its host) is not waited for once siblings have taken all of its specs.
         const drained = new Promise<'drained'>((resolve) => ctx.drained.set(shard.shard, () => resolve('drained')));

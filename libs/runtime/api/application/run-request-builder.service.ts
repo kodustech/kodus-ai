@@ -70,6 +70,9 @@ export function diffForRun(diff: PullRequestDiff): Pick<RuntimeRunRequested, 'di
 const LINKED_TASKS_BUDGET_MS = 15_000;
 
 @Injectable()
+/** The PR's author is a bot account, as the platform says or by GitHub's `[bot]` login suffix for an App. */
+export const botAuthored = (head: { authorLogin?: string; authorIsBot?: boolean }): boolean => head.authorIsBot === true || /\[bot\]$/i.test(head.authorLogin ?? '');
+
 export class RuntimeRunRequestBuilder {
     private readonly logger = createLogger(RuntimeRunRequestBuilder.name);
 
@@ -215,6 +218,8 @@ export class RuntimeRunRequestBuilder {
                 // Every path that starts a Run comes here: in an environment of several repositories a fork always waits for a maintainer.
                 ...(head.fork && input.forkApprovalRequired === false && forkMayRunUnheld(Math.max(1, members.length)) ? { forkApprovalRequired: false } : {}),
                 ...(head.authorId ? { authorId: head.authorId } : {}),
+                // A bot's PR side gets no org secret and no approved egress host, as a fork's (run-messages.ts).
+                ...(botAuthored(head) ? { authorIsBot: true } : {}),
                 // Untrusted: the intent classifier reads it as data, and the Run keeps one clean line of it for display.
                 ...(head.title ? { title: head.title } : {}),
                 // Untrusted: the intent author reads it as data, to write the checks of what the PR says it does.

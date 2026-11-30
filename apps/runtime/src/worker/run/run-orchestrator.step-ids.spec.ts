@@ -279,6 +279,17 @@ describe('the acquire of each side', () => {
             { side: 'pr', forkPullRequest: undefined },
         ]);
     });
+
+    it("marks the PR side of a bot's PR (Dependabot, an App) like a fork's: no org secret and no approved host reach code nobody in the org reviewed", async () => {
+        const h = inMemoryRunDeps();
+        const acquired = jest.spyOn(h.deps.env, 'acquire');
+        const base = shopRunRequest();
+        await runRuntimeRun({ ...base, pullRequest: { ...base.pullRequest, authorIsBot: true } }, h.deps);
+        expect(acquired.mock.calls.map(([r]) => ({ side: r.ref.side, forkPullRequest: r.forkPullRequest }))).toEqual([
+            { side: 'base', forkPullRequest: undefined },
+            { side: 'pr', forkPullRequest: true },
+        ]);
+    });
 });
 
 describe('round snapshots (RUNTIME_ROUND_SNAPSHOTS)', () => {

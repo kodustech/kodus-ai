@@ -72,3 +72,18 @@ describe('a Run-mode suite and the PR image its PR side publishes', () => {
         expect(stored.some((r) => r.status === 'infra')).toBe(false);
     });
 });
+
+// A bot's PR (Dependabot, Renovate, an App) is code nobody in the org reviewed: its PR-side shards get no org secret and no
+// approved egress host, as a fork's PR side never does (the hub reads forkPullRequest on the claim).
+describe("the PR-side shards of a bot's pull request", () => {
+    it('are marked like a fork, and a person\'s are not', async () => {
+        const bot = world(ok);
+        await bot.engine.run(request({ prAuthorIsBot: true }), bot.inputs());
+        expect(bot.cell.acquires.length).toBeGreaterThan(0);
+        expect(bot.cell.acquires.every((a) => a.forkPullRequest === true)).toBe(true);
+
+        const person = world(ok);
+        await person.engine.run(request(), person.inputs());
+        expect(person.cell.acquires.some((a) => a.forkPullRequest)).toBe(false);
+    });
+});

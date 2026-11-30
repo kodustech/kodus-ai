@@ -187,6 +187,12 @@ export const RuntimeRunRequestedSchema = z.strictObject({
          */
         forkApprovalRequired: z.boolean().optional(),
         authorId: z.string().max(128).optional(),
+        /**
+         * The PR's author is a bot account (a GitHub App: Dependabot, Renovate, a coding agent's `[bot]`): its PR side runs
+         * as a fork's does, with no org secret and no approved egress host (GitHub withholds secrets from Dependabot's PRs
+         * the same way), without the fork's maintainer approval. Absent: not a bot, or an older producer.
+         */
+        authorIsBot: z.boolean().optional(),
         /** Untrusted text, read as data by the intent classifier (§4) and the intent author (docs/runtime/intent-oracle.md). */
         title: z.string().max(1_024).optional(),
         description: z.string().max(65_536).optional(),

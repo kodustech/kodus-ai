@@ -89,8 +89,9 @@ export interface AcquireRequest {
      */
     identity?: ClaimRunIdentity;
     /**
-     * The PR side of a pull request from a fork: code nobody in the org wrote.
-     * The environment's approved egress hosts never reach its claim.
+     * The PR side of a pull request from a fork (code nobody in the org wrote) or
+     * from a bot account (code nobody in the org reviewed): the org's secrets and
+     * the environment's approved egress hosts never reach its claim.
      */
     forkPullRequest?: boolean;
     /**
