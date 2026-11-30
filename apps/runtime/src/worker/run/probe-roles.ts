@@ -40,6 +40,7 @@ const forms = (value: string): string[] => {
 export class RunRoles {
     private readonly cache = new Map<string, string>();
     private readonly values = new Set<string>();
+    private readonly envOf = new Map<string, string>();
 
     constructor(readonly roles: Record<string, RecipeRole>) {}
 
@@ -48,6 +49,17 @@ export class RunRoles {
         if (!this.values.size) return value;
         const needles = [...this.values].flatMap(forms).sort((a, b) => b.length - a.length);
         return this.mask(value, needles) as T;
+    }
+
+    /**
+     * The refusal for a text the model wrote (a command, a probe, a given request) that holds a role value in any form, or
+     * undefined when it holds none. The message names the variable to use and never the value.
+     */
+    refusal(text: string): string | undefined {
+        const hit = [...this.values].find((v) => forms(v).some((f) => f && text.includes(f)));
+        if (hit === undefined) return undefined;
+        const env = this.envOf.get(hit) ?? 'ENV';
+        return `refused, not run: the text holds the value of a probe role credential. Never write a credential value, even one you read in a repository file or an answer; write the header's value as the shell variable $${env} (or set the probe's "role") and the machine fills it.`;
     }
 
     /** The same for a text (an uploaded artifact). */
@@ -86,6 +98,7 @@ export class RunRoles {
         if (value.length < ROLE_VALUE_MIN_CHARS) return { failure: `${what} is shorter than ${ROLE_VALUE_MIN_CHARS} characters: too short to mask in an answer without damaging it` };
         // Known before anything else reads the value, so nothing after this can carry it unmasked.
         this.values.add(value);
+        this.envOf.set(value, role.env);
         this.cache.set(`${claimId}\0${name}`, value);
         return { value };
     }

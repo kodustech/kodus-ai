@@ -249,7 +249,8 @@ export class RuntimeAgent {
             if (first && res.status !== 'planned') return { ...first, usage, recon: { ...reconCount!, revised: false } };
             if (res.status === 'no_plan') return { ...empty(res.reason), rejected: [{ reason: noPlanReason(res.reason) }, ...res.rejected.map((reason) => ({ reason }))] };
             if (res.status === 'planned') {
-                const checked = checkPlanSubmission(res.plan, scope);
+                if (input.roles) await input.roles.prime(this.env, input.baseClaimId, (n) => stableStepId(input.runId, input.attempt, `agent:plan:roles:${n}`));
+                const checked = withoutRoleValues(checkPlanSubmission(res.plan, scope), input.roles);
                 const rejected = [...new Set([...res.rejected, ...checked.rejected.map((r) => r.reason)])].map((reason) => ({ reason }));
                 const plan: AgentPlan = {
                     probes: first ? keepFirstStatuses(checked.probes, first.probes) : checked.probes,
@@ -382,7 +383,8 @@ export class RuntimeAgent {
         if (out === undefined) {
             return { probes: [], tests: [], claims: [], rejected: [{ reason: noPlanReason('the answer was not JSON') }], cannotProve: [], explored: observations.length, exploration, usage };
         }
-        const checked = checkPlanSubmission(out, { mapped, unmappedFiles });
+        if (input.roles) await input.roles.prime(this.env, input.baseClaimId, (n) => stableStepId(input.runId, input.attempt, `agent:plan:roles:${n}`));
+        const checked = withoutRoleValues(checkPlanSubmission(out, { mapped, unmappedFiles }), input.roles);
         return {
             probes: checked.probes,
             tests: checked.tests,
@@ -410,11 +412,14 @@ export class RuntimeAgent {
         for (const [k, command] of commands.entries()) {
             const i = from + k;
             const stepId = stableStepId(input.runId, input.attempt, `agent:plan:explore:${i}`);
-            const raw = await this.env.exec(input.baseClaimId, { stepId, command, timeoutMs: EXPLORE_TIMEOUT_MS });
+            // A command holding a role value is not run: the model is told to use the variable, and nothing keeps the value.
+            const refusal = input.roles?.refusal(command);
+            const shown = input.roles ? input.roles.redact(command) : command;
+            const raw: StepResult | EnvError = refusal === undefined ? await this.env.exec(input.baseClaimId, { stepId, command, timeoutMs: EXPLORE_TIMEOUT_MS }) : ({ stepId, exitCode: 126, stdout: '', stderr: refusal, durationMs: 0, transport: 'ok' } as StepResult);
             const r = input.roles ? input.roles.redact(raw) : raw;
-            observations.push(observationOf(command, r));
-            exploration.push(exploredCommand(i, stepId, command, r, canaries));
-            if (input.evidence) await putStepOutput(input.evidence, { runId: input.runId, side: 'base', stepId }, explorationEvidence(i, stepId, command, r, canaries));
+            observations.push(observationOf(shown, r));
+            exploration.push(exploredCommand(i, stepId, shown, r, canaries));
+            if (input.evidence) await putStepOutput(input.evidence, { runId: input.runId, side: 'base', stepId }, explorationEvidence(i, stepId, shown, r, canaries));
         }
         return { observations, exploration };
     }
@@ -422,6 +427,19 @@ export class RuntimeAgent {
     private req(input: AgentInput) {
         return { runId: input.runId, organizationId: input.organizationId, runToken: input.runToken, task: 'runtime.plan' as const };
     }
+}
+
+/** The plan without the probes whose request (the probe or its given requests) holds a role value: rejected, naming the variable to use. */
+function withoutRoleValues<T extends { probes: Array<{ probe: { id: string } }>; rejected: Array<{ reason: string }> }>(checked: T, roles: RunRoles | undefined): T {
+    if (!roles) return checked;
+    const rejected = [...checked.rejected];
+    const probes = checked.probes.filter((p) => {
+        const refusal = roles.refusal(JSON.stringify(p));
+        if (refusal === undefined) return true;
+        rejected.push({ reason: `probe ${p.probe.id}: ${refusal}` });
+        return false;
+    });
+    return { ...checked, probes, rejected };
 }
 
 /** An observation as the planner's request carries it (its schema's bounds). */

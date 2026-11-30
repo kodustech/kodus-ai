@@ -99,6 +99,49 @@ describe('RuntimeAgent and probe roles', () => {
         expect(second).toContain('$ADMIN_TOKEN');
     });
 
+    describe('a role value the model wrote', () => {
+        const b64 = Buffer.from(SECRET).toString('base64');
+        const refused = async (command: string) => {
+            const p = planner([{ status: 'explore', commands: [command], usage, steps: 1 } as any, planned('admin')]);
+            const m = machine();
+            const plan = await new RuntimeAgent(noLlm, m, p.client).plan({ ...input, roles: runRolesOf(ROLES) });
+            return { p, m, plan };
+        };
+        const ran = (m: ReturnType<typeof machine>) => m.execs.filter((e: any) => !e.command.startsWith('printenv'));
+
+        it.each([
+            ['raw', `curl -H "X-Admin-Token: ${SECRET}" http://app:3000/admin/orders`],
+            ['base64', `echo ${b64} | base64 -d`],
+        ])('refuses a command holding the value (%s): it does not run, the model is told to use the variable, and nothing keeps the value', async (_n, command) => {
+            const { p, m, plan } = await refused(command);
+            expect(ran(m)).toHaveLength(0);
+            const second = JSON.stringify(p.calls[1].body);
+            expect(second).toContain('$ADMIN_TOKEN');
+            expect(second).toContain('refused');
+            expect(JSON.stringify(p.calls)).not.toContain(SECRET);
+            expect(JSON.stringify(p.calls)).not.toContain(b64);
+            expect(JSON.stringify(plan)).not.toContain(SECRET);
+            expect(JSON.stringify(plan)).not.toContain(b64);
+            expect(JSON.stringify(plan.exploration)).toContain('[redacted:role]');
+        });
+
+        it('runs the same command written with the variable', async () => {
+            const { m } = await refused('curl -s -H "X-Admin-Token: $ADMIN_TOKEN" http://app:3000/admin/orders');
+            expect(ran(m)).toHaveLength(1);
+        });
+
+        it('rejects a probe or a given request that holds the value, naming the variable and not the value', async () => {
+            const plan = planned('admin') as any;
+            plan.plan.probes[0].given = [{ method: 'POST', path: '/x', headers: { 'X-Admin-Token': SECRET } }];
+            const out = await new RuntimeAgent(noLlm, machine(), planner([plan]).client).plan({ ...input, roles: runRolesOf(ROLES) });
+            expect(out.probes).toHaveLength(0);
+            const reasons = out.rejected.map((r) => r.reason).join('\n');
+            expect(reasons).toContain('$ADMIN_TOKEN');
+            expect(reasons).not.toContain(SECRET);
+            expect(JSON.stringify(out)).not.toContain(SECRET);
+        });
+    });
+
     it('keeps a probe whose role is declared and refuses one whose role is not', async () => {
         const ok = await new RuntimeAgent(noLlm, machine(), planner([planned('admin')]).client).plan({ ...input, roles: runRolesOf(ROLES) });
         expect(ok.probes).toHaveLength(1);
