@@ -1196,6 +1196,30 @@ describe('matchChanges', () => {
             ),
         ).toEqual([[1], [0]]);
     });
+
+    // #2819 review, round 2: the judge also reworded the accepted change.
+    // The split that takes the accepted change is not the one T's text
+    // match points to, so T keeps its own earlier change.
+    it('keeps a text match whose earlier change no regrouping takes', () => {
+        expect(
+            matchChanges(
+                [
+                    change('Registers the module', 'app.ts', 'loader.ts'),
+                    change('Adds a JSON fixture', 'a.json'),
+                ],
+                [
+                    change(
+                        'Adds a fixture and its loader',
+                        'a.json',
+                        'loader.ts',
+                        'app.ts',
+                    ),
+                    change('Registers the module', 'app.ts'),
+                ],
+                { sameCommit: true },
+            ),
+        ).toEqual([[1], undefined]);
+    });
 });
 
 describe('carryOver of a regrouped out-of-scope change', () => {
@@ -1300,6 +1324,34 @@ describe('carryOver of a regrouped out-of-scope change', () => {
                 ),
             ),
         ).toEqual([undefined, 'nina']);
+    });
+
+    it('never copies it to a text match when the accepted change is also reworded', () => {
+        expect(
+            acceptedOf(
+                carryOver(
+                    check([
+                        {
+                            change: 'Registers the module',
+                            evidence: [{ file: 'app.ts' }, { file: 'b.ts' }],
+                        },
+                        { ...parts[0], change: 'Adds a JSON fixture' },
+                    ]),
+                    run([
+                        {
+                            ...whole,
+                            evidence: [...whole.evidence, { file: 'app.ts' }],
+                            accepted,
+                        },
+                        {
+                            change: 'Registers the module',
+                            evidence: [{ file: 'app.ts' }],
+                        },
+                    ]),
+                    { sameCommit: true },
+                ),
+            ),
+        ).toEqual([undefined, undefined]);
     });
 
     it('keeps it on a merge only when every part had the same one', () => {

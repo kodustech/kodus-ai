@@ -261,18 +261,17 @@ export function matchChanges(
                 tried[k]!.some((j) => !textTaken.has(j)),
         );
     };
-    // The earlier changes such a regrouping takes: a text match on one of
-    // them yields, wherever its own change is.
+    // The earlier changes such a regrouping takes. A text match yields only
+    // when its own earlier change is one of them: its change sitting in such
+    // a regrouping is not enough, the regrouping may take another earlier
+    // change (#2819 review, the accepted change reworded beside a moved file).
     const claimed = new Set(
         now.flatMap((_, i) =>
             tried[i] && accountsForLeftover(i) ? tried[i] : [],
         ),
     );
     const kept = matched.map((j, i) =>
-        firm[i] !== undefined ||
-        (j !== undefined &&
-            !claimed.has(j) &&
-            !(tried[i] && accountsForLeftover(i)))
+        firm[i] !== undefined || (j !== undefined && !claimed.has(j))
             ? j
             : undefined,
     );
