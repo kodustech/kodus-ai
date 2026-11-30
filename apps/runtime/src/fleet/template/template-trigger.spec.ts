@@ -536,3 +536,23 @@ describe("a Run's demand for an environment whose template build failed lately",
         expect(w.builds).toHaveLength(1);
     });
 });
+
+describe('the template build outcomes the trigger counts', () => {
+    it('counts a build that ended, ok or failed with its reason, and not one another build already held', async () => {
+        const built: Array<{ ok: boolean; reason?: string }> = [];
+        const results: any[] = [{ ok: false, reason: 'provider_blocked', cause: 'credit_required' }, { ok: false, reason: 'already_building' }, { ok: true, name: 'n', reused: false }];
+        for (const r of results) {
+            const trigger = new TemplateBuildTrigger({
+                store: new InMemoryTemplateStore(),
+                environmentSetups: { get: async () => record() },
+                poolOf: async (poolId) => ({ poolId, pool }),
+                boatPoolsOf: async () => [{ poolId: 'p', pool }],
+                build: async () => r,
+                metrics: { templateBuilt: (x) => void built.push({ ok: x.ok, ...(x.ok ? {} : { reason: (x as { reason: string }).reason }) }) },
+            });
+            await trigger.onDemand(demand);
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+        expect(built).toEqual([{ ok: false, reason: 'provider_blocked' }, { ok: true }]);
+    });
+});

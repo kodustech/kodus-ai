@@ -159,6 +159,14 @@ describe('the perRun host workflow', () => {
         expect(w.hub.retired).toEqual([w.hostId]);
     });
 
+    it("counts a host the provider refused for the account, so an alert pages instead of a log line nobody reads", async () => {
+        const w = world();
+        const failed: string[] = [];
+        w.provider.failNext('create', new ProviderError('unauthorized', 'credit_required', { status: 402 }));
+        await runPerRunHost(w.input, { ...w.deps, metrics: { hostFailed: (r) => void failed.push(r) } });
+        expect(failed).toEqual(['provider_refused']);
+    });
+
     it('a Run that keeps asking past maxRunMinutes loses its host: the dead-man bound holds even when the Run does not end', async () => {
         const w = world();
         w.runEndsAt(w.clock.t + 24 * 3_600_000);

@@ -62,8 +62,11 @@ describe('the fleet reconcile pass', () => {
         const w = world();
         for (let i = 0; i < 3; i++) await w.store.recordPoolOutcome(w.poolId, { ok: false, reason: 'registration_timeout' });
         w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-2', organizationId: 'org-a', environmentId: null, runId: 'r-2' });
-        await reconcileOnce(w.deps);
+        const seen: Array<Array<{ scalable: boolean; reason?: string }>> = [];
+        await reconcileOnce({ ...w.deps, metrics: { poolStatuses: (s) => void seen.push([...s]) } });
         expect(w.store.pools.get(w.poolId)!.status).toMatchObject({ scalable: false, reason: 'breaker_open' });
+        // What the pool-status gauge reports: an alert says which pools take no host and why.
+        expect(seen).toEqual([[expect.objectContaining({ scalable: false, reason: 'breaker_open' })]]);
         expect(w.started).toEqual([]);
         w.clock.t += 5 * 60_000 + 1;
         w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-2', organizationId: 'org-a', environmentId: null, runId: 'r-2' });

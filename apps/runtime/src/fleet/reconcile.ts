@@ -1,6 +1,7 @@
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import { cellBaseOf } from '@libs/runtime/fleet/pool';
 
+import type { FleetMetrics } from './fleet-metrics';
 import { fleetHostId, type FleetStore, type StoredPool } from './fleet-store';
 import type { PerRunHostInput } from './per-run-host';
 
@@ -23,6 +24,8 @@ export interface ReconcileDeps {
     log(msg: string, fields: Record<string, unknown>): void;
     /** The setup hosts of environment templates building now (runtime_env_templates): not in the host rows, never orphans. */
     templateSetupHosts?(): Promise<string[]>;
+    /** Absent: no metric. */
+    metrics?: Pick<FleetMetrics, 'poolStatuses'>;
 }
 
 export interface ReconcileResult {
@@ -34,8 +37,10 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
     const out: ReconcileResult = { started: [], destroyed: [] };
     const { pools, invalid } = await d.store.controlledPools();
     for (const poolId of invalid) d.log('fleet.pool.invalid_spec', { poolId });
+    const statuses: Array<{ scalable: boolean; reason?: string }> = [];
     for (const p of pools) {
         const status = await statusOf(p, d);
+        statuses.push(status);
         await d.store.setPoolStatus(p.poolId, status);
         if (!status.scalable) continue;
         for (const demand of await d.store.openDemand(p.poolId)) {
@@ -47,6 +52,8 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             out.started.push(hostId);
         }
     }
+    // Read only after every pool was judged: a pass cut short says nothing rather than half the fleet.
+    d.metrics?.poolStatuses(statuses);
     if (opts.orphans) out.destroyed = await destroyOrphans(pools, d);
     return out;
 }

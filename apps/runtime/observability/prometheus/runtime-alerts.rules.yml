@@ -153,3 +153,36 @@ groups:
           summary: "OpenBao is sealed or unreachable from the injector on {{ $labels.instance }}"
           description: No secret reaches a claim's hosts; requests that need one are refused.
           runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimeopenbaodown
+
+  - name: kody-runtime-fleet
+    rules:
+      - alert: RuntimeFleetProviderRefused
+        expr: sum(increase(runtime_fleet_host_failed_total{reason="provider_refused"}[15m])) > 0 or sum(increase(runtime_fleet_template_build_total{reason="provider_blocked"}[15m])) > 0
+        labels: { severity: page, component: kody-runtime }
+        annotations:
+          summary: The host provider refused the account
+          description: No Run host and no environment template can be made until the account's credit, quota or credentials are fixed; Runs on its pools end host_unavailable.
+          runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleetproviderrefused
+      - alert: RuntimeFleetPoolNotScaling
+        expr: max by (reason) (runtime_fleet_pool_unscalable{reason=~"breaker_open|base_missing|cannot_start|class_unavailable"}) > 0
+        for: 10m
+        labels: { severity: warning, component: kody-runtime }
+        annotations:
+          summary: "A host pool takes no new host ({{ $labels.reason }})"
+          description: Runs on that pool wait or end host_unavailable. The fleet's pool status names the pool and why.
+          runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleetpoolnotscaling
+      - alert: RuntimeFleetTemplateBuildsFailing
+        expr: sum(increase(runtime_fleet_template_build_total{outcome="failed"}[2h])) >= 3
+        labels: { severity: warning, component: kody-runtime }
+        annotations:
+          summary: Environment template builds keep failing
+          description: Run hosts boot cold from the cell base while no template is ready, and each failed build paid a setup host. The template.built log lines name the reason.
+          runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleettemplatebuildsfailing
+      - alert: RuntimeFleetSavedSnapshotsHigh
+        expr: max(runtime_fleet_saved_snapshots) >= 18
+        for: 10m
+        labels: { severity: warning, component: kody-runtime }
+        annotations:
+          summary: The environment templates hold 18 saved snapshots or more
+          description: The provider account holds a limited number of saved snapshots and bills each one per day past its plan; a save with no credit left fails and blocks template builds.
+          runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleetsavedsnapshotshigh

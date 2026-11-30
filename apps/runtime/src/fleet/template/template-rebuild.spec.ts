@@ -260,6 +260,7 @@ describe('the template rebuild pass, deleting the snapshots no template serves',
     function gcWorld(remove: (name: string) => Promise<void> = async () => undefined) {
         const templates = new InMemoryTemplateStore();
         const removed: string[] = [];
+        const saved: number[] = [];
         const logs: Array<[string, Record<string, unknown>]> = [];
         const locks = { withLock: async (_k: string, fn: () => Promise<any>) => fn(), tryWithLock: async (_k: string, fn: () => Promise<any>) => fn() };
         const pass = new TemplateRebuildPass(locks, {
@@ -268,10 +269,11 @@ describe('the template rebuild pass, deleting the snapshots no template serves',
             boatPools: async () => [{ poolId: 'p', pool }],
             trigger: { onSetupFinished: async () => undefined, onMainKept: async () => undefined },
             images: { remove: async (name) => (removed.push(name), remove(name)) },
+            metrics: { savedSnapshots: (n) => void saved.push(n) },
             now: () => Date.now(),
             log: (m, f) => void logs.push([m, f]),
         });
-        return { templates, removed, logs, pass };
+        return { templates, removed, logs, saved, pass };
     }
     const older = { ...tpl, fingerprint: 'a'.repeat(64), name: 'older' };
     const newer = { ...tpl, fingerprint: 'b'.repeat(64), name: 'newer' };
@@ -330,5 +332,7 @@ describe('the template rebuild pass, deleting the snapshots no template serves',
         await w.templates.promote(newer);
         await w.pass.tick();
         expect(w.logs.filter(([m]) => m === 'template.snapshots_saved').map(([, f]) => f.saved)).toEqual([1, 2]);
+        // The gauge gets every pass's count: it is reported only while fresh (fleet-metrics.ts).
+        expect(w.saved).toEqual([1, 1, 2]);
     });
 });

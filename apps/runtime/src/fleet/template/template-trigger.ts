@@ -9,6 +9,7 @@ import type { TemplateResolver } from '../per-run-host';
 import { bakeFingerprintOf, templateSetupCommandKey } from './bake-probe';
 import type { BuildTemplateRequest, BuildTemplateResult, SetupHostPort } from './build-template';
 import { refreshFingerprintOf } from './template-freshness';
+import type { FleetMetrics } from '../fleet-metrics';
 import { TEMPLATE_FAILURE_BACKOFF_MS, type TemplateStore } from './template-store';
 
 // When an environment's template gets built (docs/runtime/host-providers.md §8.2): (a) a perRun boat pool has
@@ -44,6 +45,8 @@ export interface TemplateTriggerDeps {
     log?(msg: string, fields: Record<string, unknown>): void;
     /** Absent: Date.now. */
     now?(): number;
+    /** Absent: no metric. */
+    metrics?: Pick<FleetMetrics, 'templateBuilt'>;
 }
 
 /** The environment's own recipe declares a suite whose baseline is not turned off (`suite.baseline: false`); a recipe that does not parse declares none. */
@@ -191,10 +194,13 @@ export class TemplateBuildTrigger {
             hold.state = (async () => {
                 try {
                     const r = await this.d.build({ organizationId, environmentId, poolId, pool, fingerprint, ...(refresh ? { inputKey } : {}) });
+                    // A build another one already holds (already_building, superseded) ended nothing of its own.
+                    if (r.ok === true || (r.reason !== 'already_building' && r.reason !== 'superseded')) this.d.metrics?.templateBuilt(r);
                     this.d.log?.('template.built', { environmentId, poolId, ok: r.ok, ...(refresh ? { refresh } : {}), ...(r.source ? { source: r.source } : {}), ...(r.ok === false ? { reason: r.reason, ...(r.cause ? { cause: r.cause } : {}) } : {}) });
                     // A template that turned ready now (not one that was already there) holds a main commit nobody ran the suite on.
                     if (r.ok && !r.reused && rec.sha && wantsBaseline(rec)) await this.requestBaseline({ organizationId, environmentId, repositoryId: rec.repositoryId, mainSha: rec.sha, fingerprint: inputKey });
                 } catch (e) {
+                    this.d.metrics?.templateBuilt({ ok: false, reason: 'build_error' });
                     this.d.log?.('template.build_error', { environmentId, poolId, error: (e as Error).message });
                 } finally {
                     this.release(key, hold);

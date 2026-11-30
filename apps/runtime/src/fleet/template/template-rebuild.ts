@@ -3,6 +3,7 @@ import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import type { DistributedLocks } from '../../shared/persistence/locks';
+import type { FleetMetrics } from '../fleet-metrics';
 import { bakeFingerprintOf } from './bake-probe';
 import type { SetupCandidatesReader } from './setup-candidates-store';
 import { TEMPLATE_FAILURE_BACKOFF_MS, type TemplateStore } from './template-store';
@@ -38,6 +39,8 @@ export interface TemplateRebuildDeps {
     trigger: Pick<TemplateBuildTrigger, 'onSetupFinished' | 'onMainKept'>;
     /** The boat provider's saved snapshots. Absent: stranded snapshots are left where they are. */
     images?: Pick<HostImagePort, 'remove'>;
+    /** Absent: no metric. */
+    metrics?: Pick<FleetMetrics, 'savedSnapshots'>;
     now(): number;
     log?(msg: string, fields: Record<string, unknown>): void;
 }
@@ -106,6 +109,7 @@ export class TemplateRebuildPass {
             }
         }
         const saved = await this.d.templates.savedSnapshots();
+        this.d.metrics?.savedSnapshots(saved);
         if (saved !== this.lastSaved) this.d.log?.('template.snapshots_saved', { saved });
         this.lastSaved = saved;
     }

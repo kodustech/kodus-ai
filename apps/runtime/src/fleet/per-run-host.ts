@@ -3,6 +3,7 @@ import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime
 import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
+import type { FleetMetrics } from './fleet-metrics';
 import type { FleetStore, HostFailure } from './fleet-store';
 
 // The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
@@ -95,6 +96,8 @@ export interface PerRunHostDeps {
     bootstrap: Omit<BootstrapPayload, 'token'>;
     sealKey: Buffer;
     timing?: Partial<PerRunTiming>;
+    /** Absent: no metric. */
+    metrics?: Pick<FleetMetrics, 'hostFailed'>;
 }
 
 export type PerRunOutcome = { outcome: 'served' | 'expired' } | { outcome: 'failed'; failure: HostFailure };
@@ -158,6 +161,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
 /** Says why the host failed: the Run (host_unavailable), the pool's breaker, the host row. Each is tried; the first error is thrown after all ran. */
 async function recordFailure(input: PerRunHostInput, failure: HostFailure, d: PerRunHostDeps) {
     const { hostId, poolId, boundKey } = input;
+    d.metrics?.hostFailed(failure);
     const writes: Array<[string, () => Promise<void>]> = [
         ['demand.fail', () => d.store.failDemand(poolId, boundKey, failure)],
         ['pool.failed', () => d.store.recordPoolOutcome(poolId, { ok: false, reason: failure })],

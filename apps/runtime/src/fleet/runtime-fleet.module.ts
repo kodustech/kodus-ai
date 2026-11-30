@@ -24,6 +24,7 @@ import { buildEnvironmentTemplate } from './template/build-template';
 import { fleetTemplateTrigger } from './template/fleet-template-trigger';
 import { RequestingSetupHost, type TemplateBuildTrigger, type TemplateSetupRequester, TriggeringTemplateResolver } from './template/template-trigger';
 import { PgSetupCandidates } from './template/setup-candidates-store';
+import { FleetMetrics } from './fleet-metrics';
 import { TemplateRebuildPass } from './template/template-rebuild';
 import { PgTemplateSetupRequester } from './template/pg-template-setup-requester';
 import { PgTemplateStore, StoreTemplateResolver } from './template/template-store';
@@ -56,6 +57,8 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
     private engine?: FleetEngine;
     private reconciler?: FleetReconciler;
     private rebuildTimer?: NodeJS.Timeout;
+    /** The fleet's own signals (fleet-metrics.ts): provider refusals, template builds, pools that take no host, saved snapshots. */
+    private readonly metrics = new FleetMetrics();
     /** Started by a Run's demand and by the rebuild pass (`TemplateRebuildPass`), which finds the setups that ended with a new fingerprint. */
     templateTrigger?: TemplateBuildTrigger;
 
@@ -108,6 +111,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                 boatPoolsOf,
                 build: (req) => buildEnvironmentTemplate(req, { store: templateStore, provider: boat, setupHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
                 log,
+                metrics: this.metrics,
             });
             templates = new TriggeringTemplateResolver(templates, trigger);
             this.templateTrigger = trigger;
@@ -121,7 +125,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                         return null;
                     }
                 },
-                trigger, images: boat.images, now: () => Date.now(), log });
+                trigger, images: boat.images, metrics: this.metrics, now: () => Date.now(), log });
             this.rebuildTimer = setInterval(() => void pass.tick(), TEMPLATE_REBUILD_INTERVAL_MS);
             this.rebuildTimer.unref?.();
         }
@@ -134,12 +138,13 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             installation: c.installation,
             bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa },
             sealKey: c.secretSealKey,
+            metrics: this.metrics,
         });
         await this.engine.launch();
         const engine = this.engine;
         this.reconciler = new FleetReconciler(
             new PgDistributedLocks(this.pool),
-            { store, start: (input) => engine.start(input), providerFor: (k) => this.providers.get(k), installation: c.installation, now: () => Date.now(), log, templateSetupHosts: () => templateStore.buildingSetupHosts() },
+            { store, start: (input) => engine.start(input), providerFor: (k) => this.providers.get(k), installation: c.installation, now: () => Date.now(), log, templateSetupHosts: () => templateStore.buildingSetupHosts(), metrics: this.metrics },
             c.reconcileIntervalMs,
             { prune: (now) => pruneFleetHistory(store, now) },
         );

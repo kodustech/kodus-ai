@@ -340,3 +340,113 @@ tests:
               summary: Kody Runtime cost more than the daily threshold in the last 24 h
               description: Machine time and LLM tokens of the last 24 h at the prices of runtime-settings.rules.yml. The Usage screen has the exact figure per org.
               runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimedailycosthigh
+
+  - name: a host the provider refused for the account pages at once; other host failures do not
+    interval: 1m
+    input_series:
+      - series: runtime_fleet_host_failed_total{reason="provider_refused",instance="f1"}
+        values: 0 0 0 1 1 1 1
+      - series: runtime_fleet_host_failed_total{reason="registration_timeout",instance="f1"}
+        values: 0+1x6
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RuntimeFleetProviderRefused
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: RuntimeFleetProviderRefused
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              component: kody-runtime
+            exp_annotations:
+              summary: "The host provider refused the account"
+              description: "No Run host and no environment template can be made until the account's credit, quota or credentials are fixed; Runs on its pools end host_unavailable."
+              runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleetproviderrefused
+  - name: a template save the provider refused for the account pages too
+    interval: 1m
+    input_series:
+      - series: runtime_fleet_template_build_total{outcome="failed",reason="provider_blocked",instance="f1"}
+        values: 0 0 1 1
+      - series: runtime_fleet_template_build_total{outcome="failed",reason="bake_failed",instance="f1"}
+        values: 0 1 1 1
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RuntimeFleetProviderRefused
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RuntimeFleetProviderRefused
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              component: kody-runtime
+            exp_annotations:
+              summary: "The host provider refused the account"
+              description: "No Run host and no environment template can be made until the account's credit, quota or credentials are fixed; Runs on its pools end host_unavailable."
+              runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleetproviderrefused
+  - name: a pool that takes no host for 10 minutes warns with its reason; one that recovers does not
+    interval: 1m
+    input_series:
+      - series: runtime_fleet_pool_unscalable{reason="breaker_open",instance="f1"}
+        values: 1x15
+      - series: runtime_fleet_pool_unscalable{reason="cannot_start",instance="f1"}
+        values: 1x4 _x11
+      - series: runtime_fleet_pool_unscalable{reason="rate_budget",instance="f1"}
+        values: 1x15
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RuntimeFleetPoolNotScaling
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RuntimeFleetPoolNotScaling
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: kody-runtime
+              reason: breaker_open
+            exp_annotations:
+              summary: "A host pool takes no new host (breaker_open)"
+              description: "Runs on that pool wait or end host_unavailable. The fleet's pool status names the pool and why."
+              runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleetpoolnotscaling
+  - name: three failed template builds in two hours warn; two do not
+    interval: 10m
+    input_series:
+      - series: runtime_fleet_template_build_total{outcome="failed",reason="bake_failed",instance="f1"}
+        values: 0 1 2 2 2 3 3
+      - series: runtime_fleet_template_build_total{outcome="ok",reason="none",instance="f1"}
+        values: 0+1x6
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: RuntimeFleetTemplateBuildsFailing
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: RuntimeFleetTemplateBuildsFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: kody-runtime
+            exp_annotations:
+              summary: "Environment template builds keep failing"
+              description: "Run hosts boot cold from the cell base while no template is ready, and each failed build paid a setup host. The template.built log lines name the reason."
+              runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleettemplatebuildsfailing
+  - name: 18 saved snapshots or more for 10 minutes warn; 17 do not
+    interval: 1m
+    input_series:
+      - series: runtime_fleet_saved_snapshots{instance="f1"}
+        values: 17x5 18x15
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RuntimeFleetSavedSnapshotsHigh
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RuntimeFleetSavedSnapshotsHigh
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: RuntimeFleetSavedSnapshotsHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: kody-runtime
+            exp_annotations:
+              summary: "The environment templates hold 18 saved snapshots or more"
+              description: "The provider account holds a limited number of saved snapshots and bills each one per day past its plan; a save with no credit left fails and blocks template builds."
+              runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimefleetsavedsnapshotshigh

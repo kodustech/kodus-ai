@@ -147,6 +147,36 @@ restore OpenBao through its own procedure; never copy unseal material into a tic
 the test planner when they run in the product; the Usage screen has the exact figure per org. Find the org with
 `topk(5, sum by (kodus_organization_id) (increase(runtime_machine_gb_minutes_total[1d])))`.
 
+### RuntimeFleetProviderRefused
+
+`runtime_fleet_host_failed_total{reason="provider_refused"}` or `runtime_fleet_template_build_total{reason="provider_blocked"}`
+rose: the host provider refused the account (a `ProviderError` of kind `quota_exceeded`, `unauthorized` or
+`invalid_class`; on boat a 402 `credit_required` when the wallet is empty, or a plan limit). Nothing the fleet retries
+fixes it: check the account's balance and limits (`boat limits --all`, `boat wallet`) and its API key. A refused template
+build is backed off for 6 hours (`provider_blocked`), so after the fix the next build waits for that window or a new
+setup fingerprint.
+
+### RuntimeFleetPoolNotScaling
+
+`runtime_fleet_pool_unscalable` by `reason` for 10 minutes: the reconciler judged a pool unable to take a host.
+`breaker_open`: 3 host failures in a row (the fleet's host failures name them; a hub restart can cause them);
+`base_missing`: the pool's cell base snapshot is gone or not ready; `cannot_start` / `class_unavailable`: the provider
+says no start or no such machine class now (plan, wallet, capacity). `rate_budget` is not alerted: it clears within the
+minute.
+
+### RuntimeFleetTemplateBuildsFailing
+
+Three or more template builds ended `failed` in two hours (`runtime_fleet_template_build_total{outcome="failed"}`, by
+`reason`). Each one paid a setup host; Run hosts boot cold from the cell base meanwhile. The `template.built` log line
+names the reason and cause; a key that failed is backed off for 30 minutes (6 hours for `provider_blocked`).
+
+### RuntimeFleetSavedSnapshotsHigh
+
+`runtime_fleet_saved_snapshots` at 18 or more for 10 minutes: the saved snapshots the environment templates hold
+(served, being built, or not yet seen deleted). The provider account holds a limited number and bills each one per day
+past its plan. The rebuild pass deletes the ones no template serves (`template.stranded_deleted`); if the count stays
+high, environments with no recent Runs hold templates nobody uses.
+
 ## Signal map
 
 OTel names become Prometheus names by `@opentelemetry/exporter-prometheus`: dots become underscores, counters gain
@@ -157,6 +187,7 @@ OTel names become Prometheus names by `@opentelemetry/exporter-prometheus`: dots
 | --- | --- | --- |
 | `runtime_run_state_total`, `runtime_run_verdict_total`, `runtime_run_duration`, `runtime_run_queue_wait` | runtime-worker | Runs by state, verdict and trigger; durations |
 | `runtime_setup_outcome_total`, `runtime_blocker_total` | runtime-worker | setup outcomes by recipe origin; blockers by kind and signature class |
+| `runtime_fleet_host_failed_total`, `runtime_fleet_template_build_total`, `runtime_fleet_pool_unscalable`, `runtime_fleet_saved_snapshots` | runtime-fleet | hosts and template builds the provider refused or that failed, pools that take no host, saved snapshots the templates hold |
 | `runtime_stuck_items`, `runtime_stuck_detected_total`, `runtime_claims_open`, `runtime_admission_queue_depth`, `runtime_admission_oldest_wait`, `runtime_maintenance_pass_total` | runtime-worker | the hang detector and the maintenance pass |
 | `runtime_llm_tokens_total`, `runtime_llm_budget_used` | runtime-worker | gateway tokens by task; budget used per call |
 | `runtime_claim_ready_wait`, `runtime_claim_boot_phase`, `runtime_build_export_duration`, `runtime_claim_start_total` | runtime-hub | boot, its phases, the export, pool and bake hits |
