@@ -916,6 +916,31 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         expect(call.user.toLowerCase()).toContain('portuguese');
     });
 
+    // #2831 review: a cancelled review stops its shard calls, including the
+    // rate-limit windows they wait.
+    it("hands the review's cancellation to the shard call", async () => {
+        const { provider } = makeProvider([{ violations: [] }]);
+        const review = new AbortController();
+        await provider.execute(
+            input({
+                parentSignal: review.signal,
+                kodyRules: [
+                    {
+                        uuid: 'no-any',
+                        title: 'no any',
+                        rule: 'do not use any',
+                        status: 'active',
+                        severity: 'high',
+                        path: '**/*.ts',
+                    },
+                ],
+            }) as any,
+        );
+        expect(mockRunStructuredReviewCall.mock.calls[0][0].signal).toBe(
+            review.signal,
+        );
+    });
+
     it('does NOT add a language instruction when languageResultPrompt is absent (no regression)', async () => {
         const { provider } = makeProvider([{ violations: [] }]);
         await provider.execute(

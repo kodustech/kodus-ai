@@ -1832,6 +1832,44 @@ describe('classifyLLMError: the address guard refusal is read from the error, no
     });
 });
 
+describe('providerRetryDelayMs — a window named only in a header (#2130 QA of #2792)', () => {
+    const headerOnly = (headers: Record<string, string>) =>
+        new APICallError({
+            message: 'Rate limit reached for requests',
+            url: 'https://api.openai.com/v1/chat/completions',
+            requestBodyValues: {},
+            statusCode: 429,
+            responseHeaders: headers,
+            responseBody: JSON.stringify({
+                error: { message: 'Rate limit reached for requests' },
+            }),
+        });
+
+    it.each([
+        ['retry-after in seconds', { 'retry-after': '6' }, 6_000],
+        ['retry-after-ms', { 'retry-after-ms': '1500' }, 1_500],
+        ['a zero: open now', { 'retry-after': '0' }, 0],
+        ['past a minute: not a window', { 'retry-after': '3600' }, undefined],
+        ['no number', { 'retry-after': 'soon' }, undefined],
+    ])('%s', (_, headers, expected) => {
+        expect(providerRetryDelayMs(headerOnly(headers))).toBe(expected);
+    });
+
+    it('an HTTP date', () => {
+        const at = new Date(Date.now() + 10_000).toUTCString();
+        const ms = providerRetryDelayMs(headerOnly({ 'retry-after': at }));
+        expect(ms).toBeGreaterThan(8_000);
+        expect(ms).toBeLessThanOrEqual(10_000);
+    });
+
+    it('the longest of a header and the body', () => {
+        const err = headerOnly({ 'retry-after': '2' });
+        (err as { responseBody?: string }).responseBody =
+            'Please retry in 17.32s.';
+        expect(providerRetryDelayMs(err)).toBe(17_320);
+    });
+});
+
 describe('providerRetryDelayMs (#2130 QA)', () => {
     const google429 = (message: string, retryDelay?: string) =>
         new APICallError({

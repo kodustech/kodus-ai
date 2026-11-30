@@ -738,6 +738,16 @@ describe('normalizeError → fromHttpStatus mapping (via AI SDK error facts)', (
         expect(normalize(sdkErr(400)).code).toBe('bad_request');
     });
 
+    // #2130 QA of #2792: the review called Google's wrong key an invalid key
+    // and the Test called it a bad request.
+    it('Google 400 "API key not valid" → auth, as the review reads it', () => {
+        const res = normalize(
+            sdkErr(400, 'API key not valid. Please pass a valid API key.'),
+        );
+        expect(res.code).toBe('auth');
+        expect(res.ok).toBe(false);
+    });
+
     it('402 → payment', () => {
         expect(normalize(sdkErr(402)).code).toBe('payment');
     });

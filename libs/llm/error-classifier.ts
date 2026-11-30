@@ -772,11 +772,33 @@ function googleRetryInfoSeconds(body: string): number | undefined {
     }
 }
 
+/** The delay a `retry-after-ms` or `retry-after` header names (seconds or
+ *  an HTTP date), in seconds. */
+function retryHeaderSeconds(headers: unknown): number | undefined {
+    if (!headers || typeof headers !== 'object') return undefined;
+    const read = (name: string): string | undefined => {
+        const value = (headers as Record<string, unknown>)[name];
+        return typeof value === 'string' && value.trim() ? value : undefined;
+    };
+    const ms = read('retry-after-ms');
+    if (ms !== undefined) {
+        const n = Number(ms);
+        if (Number.isFinite(n) && n >= 0) return n / 1000;
+    }
+    const after = read('retry-after');
+    if (after === undefined) return undefined;
+    const seconds = Number(after);
+    if (Number.isFinite(seconds)) return seconds >= 0 ? seconds : undefined;
+    const at = Date.parse(after);
+    return Number.isNaN(at) ? undefined : Math.max(0, (at - Date.now()) / 1000);
+}
+
 /**
  * The wait a rate-limited provider asked for, in ms, when it is a per-minute
- * window (at most 60 s): Google's RetryInfo, else "retry in N s" in the body
- * or the message. Undefined for anything that is not a RATE_LIMIT, or a delay
- * past a minute (a daily cap). The retries wait this instead of a fixed
+ * window (at most 60 s): Google's RetryInfo, "retry in N s" in the body or
+ * the message, or a `retry-after` header, whichever names the longest.
+ * Undefined for anything that is not a RATE_LIMIT, or a delay past a minute
+ * (a daily cap). The retries wait this instead of a fixed
  * backoff that gave up inside the window (#2130).
  * Pure — safe in any catch block.
  */
@@ -801,10 +823,14 @@ export function providerRetryDelayMs(
         }
     };
     for (const e of errorTree(err, 0, [], { attempts: false })) {
-        const { responseBody, message } = e as {
+        const { responseBody, message, responseHeaders } = e as {
             responseBody?: unknown;
             message?: unknown;
+            responseHeaders?: unknown;
         };
+        // OpenAI and Anthropic name the window only in a header; a one-shot
+        // call waited its fixed 2-4 s inside it (#2130 QA of #2792).
+        take(retryHeaderSeconds(responseHeaders));
         if (typeof responseBody === 'string') {
             take(googleRetryInfoSeconds(responseBody));
             take(retryDelaySecondsIn(responseBody));
