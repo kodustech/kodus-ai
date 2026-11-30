@@ -268,6 +268,12 @@ export interface VerdictInput {
     suiteNotRun?: boolean;
     /** Why the suite could not start, in the check's words (suiteVerdictParts). */
     suiteNotRunWhy?: string;
+    /**
+     * Specs of the suite no shard ran (a PR image that never came): not failures, so not in `suiteUnclassified`. They hold a green
+     * Run back and say so, but a Run held by nothing else stays neutral: no action is asked of the author for what the PR did not do.
+     */
+    suiteSpecsNotRun?: number;
+    suiteSpecsNotRunWhy?: string;
 }
 
 export interface VerdictOutcome {
@@ -286,6 +292,8 @@ export interface VerdictOutcome {
     forcedNeutral: string[];
     /** A partly tested Run with nothing to test: no entry point of the diff and no probe. Its check stays neutral. */
     nothingToTest?: true;
+    /** Every cause that holds the Run is that the suite's specs did not run: the check stays neutral, whatever the org's fallback. */
+    neutralHold?: true;
     /** Causes that hold the check at action_required whatever the org's fallback: a PR boot the egress proxy stopped. */
     actionRequired?: string[];
 }
@@ -320,7 +328,8 @@ export function decideRunVerdict(input: VerdictInput): VerdictOutcome {
     // A Run that would have been green and lost entry points to the seal says so, in a fixed phrase.
     const wouldBeGreen = decideSealed(input).verdictState === 'no_regressions';
     const forcedNeutral = wouldBeGreen && outcome.verdictState !== 'regression' && !outcome.forcedNeutral.includes(PROBES_NOT_PROVEN_PHRASE) ? [...outcome.forcedNeutral, PROBES_NOT_PROVEN_PHRASE] : outcome.forcedNeutral;
-    return { ...outcome, forcedNeutral, unproven };
+    const { neutralHold, ...rest } = outcome;
+    return { ...rest, forcedNeutral, unproven, ...(neutralHold && forcedNeutral.length === 1 ? { neutralHold } : {}) };
 }
 
 /** The fixed phrase of a Run that would have been green but for probes no pair of observed sides backs. The web reads it (run-facts.ts). */
@@ -368,6 +377,13 @@ function decideSealed(input: VerdictInput): VerdictOutcome {
         verdictState = 'partly_tested';
         forcedNeutral.push(`${suiteUndecided} e2e failure${suiteUndecided > 1 ? 's' : ''} not classified`);
     }
+    const specsNotRun = input.suiteSpecsNotRun ?? 0;
+    let heldBySpecsNotRun = false;
+    if (specsNotRun > 0 && verdictState !== 'regression') {
+        heldBySpecsNotRun = verdictState === 'no_regressions' && !forcedNeutral.length;
+        verdictState = 'partly_tested';
+        forcedNeutral.push(`${specsNotRun} e2e test${specsNotRun > 1 ? 's' : ''} did not run${input.suiteSpecsNotRunWhy ? ` (${input.suiteSpecsNotRunWhy})` : ''}`);
+    }
     if (input.suiteNotRun && verdictState !== 'regression') {
         verdictState = 'partly_tested';
         forcedNeutral.push(input.suiteNotRunWhy ? `the e2e suite could not run: ${input.suiteNotRunWhy}` : 'the e2e suite could not run');
@@ -396,6 +412,7 @@ function decideSealed(input: VerdictInput): VerdictOutcome {
         forcedNeutral,
         ...(nothingToTest ? { nothingToTest: true as const } : {}),
         ...(actionRequired.length ? { actionRequired } : {}),
+        ...(heldBySpecsNotRun && forcedNeutral.length === 1 && !actionRequired.length ? { neutralHold: true as const } : {}),
     };
 }
 
@@ -412,7 +429,7 @@ export interface CheckOutcome {
 
 type VerdictForCheck =
     | (Pick<VerdictOutcome, 'verdictState' | 'findings' | 'intendedFindings' | 'forcedNeutral'> &
-          Partial<Pick<VerdictOutcome, 'newEndpoints' | 'describedChanges' | 'intentMismatches' | 'nothingToTest' | 'actionRequired'>>)
+          Partial<Pick<VerdictOutcome, 'newEndpoints' | 'describedChanges' | 'intentMismatches' | 'nothingToTest' | 'actionRequired' | 'neutralHold'>>)
     | { verdictState: 'could_not_boot' };
 
 export interface CheckOptions {
@@ -484,6 +501,7 @@ export function checkConclusionFor(state: RunState, verdict?: VerdictForCheck, r
     const suffix = (v: typeof verdict) => (causes(v).length ? ` · ${causes(v).join(' · ')}` : '');
     const soft = (v: Exclude<NonNullable<typeof verdict>, { verdictState: 'could_not_boot' }>): CheckConclusion => {
         if (v.actionRequired?.length) return 'action_required';
+        if (v.neutralHold) return 'neutral';
         if (v.nothingToTest && !v.intendedFindings.length && !v.forcedNeutral.length) return 'neutral';
         return partlyTestedConclusion(opts);
     };

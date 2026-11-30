@@ -97,6 +97,8 @@ export interface SuiteReport {
     /** Why a `neutral` run is allowed to stay neutral; absent on any other state, and on a message built before this field existed. */
     neutralReason?: SuiteNeutralReason;
     /** Infrastructure reds no fresh host recovered: how many tests, the first specs, and the runner's error signature when it had one. */
+    /** Specs no shard ran, and what kept them from running when the engine knew (a PR image that never came). Not failures. */
+    notRun?: { count: number; cause?: string };
     infraFailures?: { count: number; specs: string[]; errorSignature?: string };
     /** The suite block came from the recipe the environment booted, not one committed in the repository: the check says so. */
     source?: 'environment';
@@ -120,6 +122,9 @@ export interface SuiteReportInput {
 
 const CONFIRMED_NOT: ReadonlySet<ClassifiedTest['class']> = new Set(['unclassified', 'failed_unconfirmed', 'regression_unconfirmed', 'regression_probable']);
 
+/** A spec no shard ran: no test of it failed, so it is reported as not run, never as a failure. */
+const isNotRun = (t: Pick<ClassifiedTest, 'class' | 'reason'>) => t.class === 'unclassified' && t.reason === 'not_run';
+
 const lastError = (tests: unknown[], title: string): string | undefined => {
     const t = (tests as TestResult[]).find((x) => x?.title === title && x.status === 'failed');
     return [...(t?.attempts ?? [])].reverse().find((a) => a.status === 'failed')?.error;
@@ -141,6 +146,7 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
         else if (t.class === 'pre_existing' || t.class === 'pre_existing_changed') classes.preExisting++;
         else if (t.class === 'flaky') classes.flaky++;
         else if (t.class === 'infra') classes.infra++;
+        else if (isNotRun(t)) continue;
         else if (CONFIRMED_NOT.has(t.class)) classes.unclassified++;
     }
     // Regressions first: they are what the author must read, and what survives the cap.
@@ -155,6 +161,8 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
             message: (error ?? '').slice(0, ANNOTATION_MESSAGE_MAX),
         };
     });
+    const notRunTests = tests.filter(isNotRun);
+    const notRunCause = notRunTests.find((t) => t.cause)?.cause;
     const infraTests = tests.filter(isInfraRed);
     const infraSpecs = [...new Set(infraTests.map((t) => t.spec))];
     const infraSignature = infraSpecs.map((spec) => infraTests.filter((t) => t.spec === spec).map((t) => errorSignature(lastError(first.get(spec)?.tests ?? [], t.title))).find((x) => !!x)).find((x) => !!x);
@@ -175,6 +183,7 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
         annotationsOmitted: Math.max(0, all.length - ANNOTATIONS_MAX),
         ...(i.unavailable ? { unavailable: i.unavailable } : {}),
         ...(neutralReason ? { neutralReason } : {}),
+        ...(notRunTests.length > 0 ? { notRun: { count: notRunTests.length, ...(notRunCause ? { cause: notRunCause } : {}) } } : {}),
         ...(infraTests.length > 0 ? { infraFailures: { count: infraTests.length, specs: infraSpecs.slice(0, INFRA_SPECS_SHOWN), ...(infraSignature ? { errorSignature: infraSignature } : {}) } } : {}),
         requestedAt: i.run.requestedAt,
     };

@@ -123,3 +123,25 @@ describe('annotation pages', () => {
         expect(pageAnnotations([])).toEqual([[]]);
     });
 });
+
+describe('specs that never ran in the report', () => {
+    const IMAGE = 'PR image unavailable: the build failed';
+    const notRunTest = (spec: string) => test(spec, 'unclassified', { reason: 'not_run', title: '', cause: IMAGE });
+
+    it('are not unclassified failures: they are counted apart, with the cause the classification stored', () => {
+        const r = buildSuiteReport(
+            input({
+                run: { ...input().run, state: 'neutral' },
+                results: [row('a.cy.ts', 'not_run'), row('b.cy.ts', 'not_run'), row('c.cy.ts', 'failed', 'boom')],
+                classification: classification(notRunTest('a.cy.ts'), notRunTest('b.cy.ts'), test('c.cy.ts', 'failed_unconfirmed')),
+            }),
+        );
+        expect(r.classes.unclassified).toBe(1);
+        expect(r.notRun).toEqual({ count: 2, cause: IMAGE });
+        expect(r.annotations.map((a) => a.path)).toEqual(['c.cy.ts']);
+    });
+
+    it('a report with none carries no notRun', () => {
+        expect(buildSuiteReport(input()).notRun).toBeUndefined();
+    });
+});

@@ -603,6 +603,7 @@ before its verdict stops the suite. Its output enters the Run as follows:
 - No regression and nothing unclassified: contributes to `no_regressions`. Unclassified with no regression: the Run
   becomes `partly_tested` (the existing state for "could not cover everything", `run-state.ts:36,307`), never
   `no_regressions` with part of the suite unknown.
+- Specs no shard ran (`unclassified/not_run`, e.g. the PR image never came) are not failures: they never count as "e2e failures not classified". The Run is `partly_tested` with the cause "N e2e tests did not run (cause)" (the engine's stored cause), and when that is the only thing holding it its check is `neutral`, whatever the org's partly tested fallback. The suite's own check titles them "N specs did not run (cause)".
 - The Kody comment/check of the Run shows the suite line; the suite's own check (10.1) is the detail.
 
 ### 10.3 CI mode

@@ -140,6 +140,10 @@ describe('classifyFailures, caps and mass failures (9.4)', () => {
         const out = classifyFailures({ failures: [], plan: planReruns({ specsRun: 10, failures: [] }), prRerun: {}, infraRerun: {}, main: { state: 'ran', results: {} }, baseDrift: 0, diffReachedSpecs: [], notRunSpecs: ['late.cy.ts'] });
         expect(out.tests).toEqual([expect.objectContaining({ spec: 'late.cy.ts', class: 'unclassified', reason: 'not_run', blocks: false })]);
     });
+    it('carries what kept the specs from running on each of them', () => {
+        const out = classifyFailures({ failures: [], plan: planReruns({ specsRun: 0, failures: [] }), prRerun: {}, infraRerun: {}, main: { state: 'ran', results: {} }, baseDrift: 0, diffReachedSpecs: [], notRunSpecs: ['a.cy.ts', 'b.cy.ts'], notRunCause: 'PR image unavailable: x' });
+        expect(out.tests.map((t) => t.cause)).toEqual(['PR image unavailable: x', 'PR image unavailable: x']);
+    });
 });
 
 describe('classifyFailures, base drift (8.2, D2)', () => {

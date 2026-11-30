@@ -2,7 +2,7 @@ import type { Classification, ClassifiedTest } from '@libs/runtime/suite';
 
 import { checkConclusionFor } from './run-state';
 import { decideProved } from './testing/proved-pair';
-import { suiteFindingsOf, suiteUnclassifiedCount, suiteVerdictParts } from './suite-verdict';
+import { suiteFindingsOf, suiteNotRunCount, suiteUnclassifiedCount, suiteVerdictParts } from './suite-verdict';
 
 // docs/runtime/e2e-suites.md section 10.2: in Run mode the suite is a stage of the Run. A regression becomes a finding of
 // kind e2e_regression and the verdict regression; flaky, pre-existing and the rest are no finding; an unclassified failure
@@ -67,5 +67,46 @@ describe('the Run verdict with a suite', () => {
     it('a regression stays a regression when other failures are unclassified', () => {
         const v = decideProved({ entryPoints: [], probes: suiteFindingsOf(classification(test('a.cy.ts', 'regression'))), suiteUnclassified: 3 });
         expect(v.verdictState).toBe('regression');
+    });
+});
+
+describe('specs that never ran', () => {
+    const IMAGE = 'PR image unavailable: the build failed';
+    const notRun = (n: number) => Array.from({ length: n }, (_, i) => test(`spec${i}.cy.ts`, 'unclassified', { reason: 'not_run', title: '', cause: IMAGE }));
+    const stage = (...tests: ClassifiedTest[]) => ({ status: 'ran' as const, state: 'neutral' as const, classification: classification(...tests) });
+
+    it('are not failures: they are counted apart from the unclassified ones', () => {
+        const c = classification(...notRun(3), test('x.cy.ts', 'unclassified', { reason: 'timeout' }), test('y.cy.ts', 'failed_unconfirmed'));
+        expect(suiteUnclassifiedCount(c)).toBe(2);
+        expect(suiteNotRunCount(c)).toBe(3);
+        expect(suiteNotRunCount(undefined)).toBe(0);
+    });
+
+    it('a suite whose specs all did not run names the cause and counts no failure', () => {
+        const parts = suiteVerdictParts(stage(...notRun(74)));
+        expect(parts).toMatchObject({ unclassified: 0, specsNotRun: 74, specsNotRunWhy: IMAGE });
+        const v = decideProved({ entryPoints: ['GET /orders'], probes: [settled], suiteSpecsNotRun: parts.specsNotRun, suiteSpecsNotRunWhy: parts.specsNotRunWhy });
+        expect(v.verdictState).toBe('partly_tested');
+        expect(v.forcedNeutral).toEqual(['74 e2e tests did not run (PR image unavailable: the build failed)']);
+        const check = checkConclusionFor('partly_tested', v);
+        expect(check.title).toBe('Partly tested · 74 e2e tests did not run (PR image unavailable: the build failed)');
+        expect(check.title).not.toMatch(/failure|not classified/);
+    });
+
+    it('do not by themselves ask the author for action, whatever the default of an unsettled Run', () => {
+        const v = decideProved({ entryPoints: ['GET /orders'], probes: [settled], suiteSpecsNotRun: 74, suiteSpecsNotRunWhy: IMAGE });
+        expect(checkConclusionFor('partly_tested', v).conclusion).toBe('neutral');
+        expect(checkConclusionFor('partly_tested', v, undefined, { partlyTestedCheck: 'action_required' }).conclusion).toBe('neutral');
+    });
+
+    it('a Run held for another reason keeps that reason conclusion', () => {
+        const v = decideProved({ entryPoints: ['GET /orders'], probes: [settled], suiteSpecsNotRun: 5, suiteUnclassified: 2 });
+        expect(v.forcedNeutral).toEqual(['2 e2e failures not classified', '5 e2e tests did not run']);
+        expect(checkConclusionFor('partly_tested', v, undefined, { partlyTestedCheck: 'action_required' }).conclusion).toBe('action_required');
+    });
+
+    it('real failures and not run specs are reported separately', () => {
+        const parts = suiteVerdictParts(stage(...notRun(4), test('x.cy.ts', 'failed_unconfirmed'), test('y.cy.ts', 'failed_unconfirmed')));
+        expect(parts).toMatchObject({ unclassified: 2, specsNotRun: 4 });
     });
 });
