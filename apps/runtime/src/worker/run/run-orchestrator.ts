@@ -237,9 +237,12 @@ export function acquireRequest(req: RuntimeRunRequested, side: 'base' | 'pr', re
         identity: runIdentityOf(req),
         // The PR side of a fork runs code nobody in the org wrote, and a bot's (Dependabot, Renovate, an App) code nobody in the
         // org reviewed: neither gets the org's secrets or approved egress hosts. A bot's PR needs no maintainer approval to run.
-        ...(side === 'pr' && (req.pullRequest.fork || req.pullRequest.authorIsBot === true) ? { forkPullRequest: true } : {}),
+        ...(side === 'pr' && unreviewedPullRequest(req) ? { forkPullRequest: true } : {}),
     };
 }
+
+/** A fork's PR (code nobody in the org wrote) or a bot's (code nobody in the org reviewed). */
+const unreviewedPullRequest = (req: RuntimeRunRequested): boolean => req.pullRequest.fork || req.pullRequest.authorIsBot === true;
 
 /** waitedMs: how long the side waited for room on a cell before its claim was answered. */
 /**
@@ -881,7 +884,12 @@ async function startRun(req: RuntimeRunRequested, deps: RunDeps, opts: RunOption
     // so the values never reach a DBOS checkpoint, the projection or the stream.
     await deps.step('canaries', async () => ({ slots: deps.canaries.forRun(req).map((c) => c.slot) }));
     const canaries = deps.canaries.forRun(req);
-    const roles = runRolesOf(rolesOfRecipe(req.environment.recipe?.content));
+    // A fork's or a bot's diff steers the planner, and what a probe answers reaches the Run's report, which the PR's author
+    // reads: such a Run lends no role, so no admin answer from the base side reaches them. Its probes run anonymous.
+    const declared = rolesOfRecipe(req.environment.recipe?.content);
+    const withheld = !!declared && Object.keys(declared).length > 0 && unreviewedPullRequest(req);
+    if (withheld) deps.log?.info({ msg: 'run.roles.withheld', runId: req.runId, reason: req.pullRequest.fork ? 'fork' : 'bot_author' });
+    const roles = withheld ? undefined : runRolesOf(declared);
     return { req, deps, opts, span, startedAt, canaries, ...(roles ? { roles } : {}), ctx: { steps: [] }, tally: newTally(), leases: new RunLeaseHolds(deps.leases) };
 }
 

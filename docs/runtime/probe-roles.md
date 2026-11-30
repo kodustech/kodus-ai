@@ -79,3 +79,12 @@ The value is never persisted, logged, put in a report, sent to the model, or kep
   seeded user's login or a token the app mints is not a role.
 - A value the app transforms before it echoes it (a hash, a different encoding) is not masked.
 - The hub that carries the probe to the cell sees the header, as it sees any probe header.
+
+## Not on a fork's or a bot's PR
+
+A Run whose PR comes from a fork, or whose author is a bot (Dependabot, Renovate, an App; `authorIsBot`),
+lends no role: `startRun` drops them, the planner is told of none, and every probe goes anonymous. Such a
+diff steers the planner, and what a probe answers reaches the Run's report, which the PR's author reads, so
+a role would hand them the base side's admin answers. A maintainer's approval to run a fork does not change
+this. The worker logs `run.roles.withheld` with `reason` `fork` or `bot_author` when the recipe declared roles.
+The PR side of such a Run already gets no org secret (`forkPullRequest`), so its own variables would not hold them anyway.
