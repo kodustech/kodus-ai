@@ -44,9 +44,11 @@ type prUse struct {
 	pushed  func(driver.PRPush)
 	secrets []string
 
-	mu      sync.Mutex
-	built   []builtImage // images this machine built (not reused), pushed once the builds end
-	started bool         // the push began (or nothing_built was told): a machine tells PRPushed once
+	mu    sync.Mutex
+	built []builtImage // images this machine built (not reused), pushed once the builds end
+	// done is closed when the push ends; nil while none runs. A release waits on it (removeBuilt).
+	done    chan struct{}
+	started bool // the push began (or nothing_built was told): a machine tells PRPushed once
 }
 
 // bindPRStore ties the request's store credential and digests to the machine for its builds.
@@ -143,6 +145,9 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 // (a test shortens it).
 const prPushAttempts = 3
 
+// prPushHoldMax bounds how long a machine's release holds its built images for a push still reading them.
+var prPushHoldMax = 20 * time.Minute
+
 var prPushBackoff = []time.Duration{2 * time.Second, 6 * time.Second}
 
 // prReasonMax bounds the reason image.pushed carries.
@@ -167,6 +172,7 @@ func (d *Driver) startPRPush(ref driver.MachineRef) {
 		return
 	}
 	pr.started = true
+	pr.done = make(chan struct{})
 	built := slices.Clone(pr.built)
 	pr.mu.Unlock()
 	if len(built) == 0 {
@@ -176,10 +182,12 @@ func (d *Driver) startPRPush(ref driver.MachineRef) {
 	d.transfers.pushes.Add(1)
 	if !d.bg.Go("pr image push", func(life context.Context) error {
 		defer d.transfers.pushes.Done()
+		defer close(pr.done)
 		pr.pushed(d.pushPRImages(life, ref, pr, repo, built))
 		return nil
 	}) {
 		d.transfers.pushes.Done()
+		close(pr.done)
 		pr.pushed(driver.PRPush{Reason: "cell_closing"})
 	}
 }

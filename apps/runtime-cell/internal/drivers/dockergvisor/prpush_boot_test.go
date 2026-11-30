@@ -22,6 +22,9 @@ type gatedDocker struct {
 	release chan error
 	smu     sync.Mutex
 	saves   []bool
+	// saveHold, when set, holds every docker save until it is closed; saving is told when one began.
+	saveHold chan struct{}
+	saving   chan struct{}
 }
 
 func (g *gatedDocker) ComposeUp(ctx context.Context, p dockercli.ComposeProject) error {
@@ -38,6 +41,13 @@ func (g *gatedDocker) SaveImage(ctx context.Context, ref, tarball string) error 
 	g.smu.Lock()
 	g.saves = append(g.saves, dockercli.LowPriority(ctx))
 	g.smu.Unlock()
+	if g.saveHold != nil {
+		select {
+		case g.saving <- struct{}{}:
+		default:
+		}
+		<-g.saveHold
+	}
 	return g.requestDocker.SaveImage(ctx, ref, tarball)
 }
 
@@ -162,4 +172,62 @@ func TestThePRImagePushSavesAtLowPriority(t *testing.T) {
 	if len(g.saves) != 1 || !g.saves[0] {
 		t.Fatalf("docker save low-priority flags %v, want [true]", g.saves)
 	}
+}
+
+// A release right after the boot waits for the push that is still reading the
+// built image: the image is not removed under it, and the push succeeds.
+func TestAReleaseRightAfterTheBootDoesNotBreakTheInFlightPush(t *testing.T) {
+	g, d, told, upErr := prSideUp(t)
+	g.saveHold, g.saving = make(chan struct{}), make(chan struct{}, 1)
+	<-g.entered
+	g.release <- nil
+	if err := <-upErr; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-g.saving:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the push never began")
+	}
+	ref := cellMachine("cell-1", "org-a", "pr-1")
+	ref.MachineID = prSideRef(t, d)
+	destroyed := make(chan error, 1)
+	go func() { destroyed <- d.Destroy(context.Background(), ref) }()
+	select {
+	case <-destroyed:
+		t.Fatal("the release ended while the push still read the image")
+	case <-time.After(300 * time.Millisecond):
+	}
+	g.mu.Lock()
+	kept := 0
+	for _, ok := range g.images {
+		if ok {
+			kept++
+		}
+	}
+	g.mu.Unlock()
+	if kept == 0 {
+		t.Fatal("the built image was removed under the push")
+	}
+	close(g.saveHold)
+	if err := <-destroyed; err != nil {
+		t.Fatal(err)
+	}
+	if p := <-told; !p.OK {
+		t.Fatalf("push %+v", p)
+	}
+}
+
+// prSideRef is the machine id of the only machine of d that has a PR use.
+func prSideRef(t *testing.T, d *Driver) string {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for id, m := range d.machines {
+		if m.output != nil && m.output.pr != nil {
+			return id
+		}
+	}
+	t.Fatal("no machine has a PR use")
+	return ""
 }

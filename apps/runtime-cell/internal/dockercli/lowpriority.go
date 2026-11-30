@@ -2,8 +2,11 @@ package dockercli
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -30,10 +33,13 @@ var warnMissing sync.Once
 // lowPriorityArgv is the command behind the launchers the host has: nice
 // then ionice (class 3, idle). A host without ionice runs under nice alone,
 // and one with neither runs the command as it is; either is logged once.
-func lowPriorityArgv(name string, args []string) (string, []string) {
+func lowPriorityArgv(name string, args []string, idleIO bool) (string, []string) {
 	_, errNice := lookPath("nice")
 	_, errIonice := lookPath("ionice")
-	if errNice != nil || errIonice != nil {
+	if !idleIO {
+		errIonice = errors.New("ionice failed to set the class")
+	}
+	if (errNice != nil || errIonice != nil) && idleIO {
 		warnMissing.Do(func() {
 			slog.Warn("dockercli.low_priority.degraded", "nice", errNice == nil, "ionice", errIonice == nil)
 		})
@@ -47,4 +53,19 @@ func lowPriorityArgv(name string, args []string) (string, []string) {
 		return "nice", argv
 	}
 	return argv[0], argv[1:]
+}
+
+// runLowPriority runs the command under the launchers. When ionice itself
+// fails (the host blocks ioprio_set) it runs the command again under nice
+// alone, logged: a background save is never lost to a missing privilege.
+func runLowPriority(ctx context.Context, r CommandRunner, stdin []byte, bin string, args []string) ([]byte, error) {
+	name, argv := lowPriorityArgv(bin, args, true)
+	out, err := r(ctx, stdin, name, argv...)
+	var exit *ExitError
+	if err != nil && errors.As(err, &exit) && strings.Contains(exit.Stderr, "ioprio_set") && slices.Contains(argv, "ionice") {
+		slog.Warn("dockercli.low_priority.ionice_failed", "err", err)
+		name, argv = lowPriorityArgv(bin, args, false)
+		return r(ctx, stdin, name, argv...)
+	}
+	return out, err
 }

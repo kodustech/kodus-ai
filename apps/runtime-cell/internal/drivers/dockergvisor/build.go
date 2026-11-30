@@ -1500,6 +1500,7 @@ func (d *Driver) machineOutput(machine string) *output {
 
 // removeBuilt drops the images a machine holds (none once a bake pinned them).
 func (d *Driver) removeBuilt(ctx context.Context, machine string) error {
+	d.holdForPush(ctx, machine)
 	d.mu.Lock()
 	var o *output
 	if m := d.machines[machine]; m != nil {
@@ -1510,6 +1511,30 @@ func (d *Driver) removeBuilt(ctx context.Context, machine string) error {
 		return nil
 	}
 	return d.removeImages(ctx, o.images)
+}
+
+// holdForPush waits, bounded, for the machine's PR image push when it is
+// still reading the built images the release is about to remove: it starts
+// when the boot ends and runs at idle priority, so it can outlive the release.
+func (d *Driver) holdForPush(ctx context.Context, machine string) {
+	pr := d.prUseOf(machine)
+	if pr == nil {
+		return
+	}
+	pr.mu.Lock()
+	done := pr.done
+	pr.mu.Unlock()
+	if done == nil {
+		return
+	}
+	t := time.NewTimer(prPushHoldMax)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		d.log().Warn("build.pr_image.hold_expired", "machine", machine)
+	case <-ctx.Done():
+	}
 }
 
 func (d *Driver) removeImages(ctx context.Context, imgs []builtImage) error {

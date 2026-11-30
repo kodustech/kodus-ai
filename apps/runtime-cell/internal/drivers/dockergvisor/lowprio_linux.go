@@ -18,7 +18,7 @@ func niceThread(fn func() error) error {
 		runtime.LockOSThread()
 		// Best effort: a failure leaves the work at normal priority.
 		_ = syscall.Setpriority(syscall.PRIO_PROCESS, syscall.Gettid(), 19)
-		done <- fn()
+		done <- recovered(fn)
 	}()
 	return <-done
 }
