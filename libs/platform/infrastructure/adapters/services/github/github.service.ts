@@ -6572,7 +6572,12 @@ This is an experimental feature that generates committable changes. Review the d
         }
     }
 
-    /** A review comment on a whole file; null when GitHub refuses it. */
+    /**
+     * A review comment on a whole file. Null sends the finding to the
+     * conversation: when the PR head cannot be read (nothing was written) or
+     * GitHub refuses the comment. A transient failure of the write throws
+     * instead, since the comment may exist and a fallback would duplicate it.
+     */
     private async createFileLevelComment(params: {
         octokit: Octokit;
         owner: string;
@@ -6582,28 +6587,46 @@ This is an experimental feature that generates committable changes. Review the d
         body: string;
     }): Promise<any | null> {
         const { octokit, owner, repo, prNumber, path, body } = params;
+        const metadata = { repo, prNumber, path };
+
+        let headSha: string;
         try {
             const { data: pullRequest } = await octokit.pulls.get({
                 owner,
                 repo,
                 pull_number: prNumber,
             });
+            headSha = pullRequest.head.sha;
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read the head of PR#${prNumber} for a file-level comment on ${path}; posting it in the conversation`,
+                context: GithubService.name,
+                error,
+                metadata: { ...metadata, status: error?.status },
+            });
+            return null;
+        }
+
+        try {
             const { data } = await octokit.pulls.createReviewComment({
                 owner,
                 repo,
                 pull_number: prNumber,
-                commit_id: pullRequest.head.sha,
+                commit_id: headSha,
                 path: path.replace(/^\/+/, ''),
                 subject_type: 'file',
                 body,
             });
             return data;
         } catch (error) {
+            if (isTransientProviderError(error)) {
+                throw error;
+            }
             this.logger.warn({
                 message: `GitHub refused a file-level comment on ${path} for PR#${prNumber}; posting it in the conversation`,
                 context: GithubService.name,
                 error,
-                metadata: { repo, prNumber, path, status: error?.status },
+                metadata: { ...metadata, status: error?.status },
             });
             return null;
         }

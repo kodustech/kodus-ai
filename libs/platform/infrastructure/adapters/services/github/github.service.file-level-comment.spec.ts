@@ -108,6 +108,39 @@ describe('GithubService.createIssueComment — line-less finding on its file', (
         expect(created).toEqual({ id: 7001 });
     });
 
+    it('posts in the conversation when the PR head cannot be read', async () => {
+        const { service, octokit } = makeService(jest.fn());
+        octokit.pulls.get.mockRejectedValue(
+            Object.assign(new Error('Bad Gateway'), { status: 502 }),
+        );
+
+        const created = await post(service, {
+            id: 'sug-E',
+            relevantFile: 'qa2420/MembershipBilling.cs',
+        });
+
+        // Nothing was written, so the conversation comment cannot duplicate.
+        expect(octokit.pulls.createReviewComment).not.toHaveBeenCalled();
+        expect(created).toEqual({ id: 7001 });
+    });
+
+    it('does not post a second comment when the file comment write may have landed', async () => {
+        const timedOut = Object.assign(new Error('Bad Gateway'), {
+            status: 502,
+        });
+        const { service, octokit } = makeService(
+            jest.fn().mockRejectedValue(timedOut),
+        );
+
+        const created = await post(service, {
+            id: 'sug-E',
+            relevantFile: 'qa2420/MembershipBilling.cs',
+        });
+
+        expect(octokit.issues.createComment).not.toHaveBeenCalled();
+        expect(created).toBeNull();
+    });
+
     it('keeps a finding that names no file in the conversation', async () => {
         const { service, octokit } = makeService(jest.fn());
 
