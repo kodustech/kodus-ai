@@ -40,6 +40,7 @@ import { buildDetectorCandidates } from '@libs/code-review/infrastructure/agents
 import { reviewUnitKey } from '@libs/common/utils/kody-rules/review-unit';
 import { checkClaims } from '@libs/code-review/infrastructure/agents/collaborators/claim-checker';
 import {
+    EVIDENCE_WALL_MS,
     kodyRuleEvidenceVerifier,
     ruleForCandidate,
 } from '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence';
@@ -348,6 +349,9 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                         system,
                         user,
                         runName: 'kodus-rules-review-agent.shard',
+                        // A cancelled review stops its shard, including the
+                        // rate-limit windows it waits.
+                        signal: input.parentSignal,
                         // Shards with the same rules open with the same head;
                         // marking it lets the provider serve it from cache.
                         ...(cachePrefix
@@ -363,6 +367,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                     });
                     const candidates = parsed?.violations ?? [];
                     const evidenceDeadline = evidenceClock.now() + 180_000;
+                    const evidenceWallDeadline = Date.now() + EVIDENCE_WALL_MS;
                     const evaluated = await Promise.all(
                         candidates.map(async (candidate: RawShardViolation) => {
                             const rule = ruleForCandidate(candidate, shard);
@@ -386,7 +391,11 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                                     shardRuleId: candidate.ruleId,
                                 };
                                 let reason: string;
-                                if (evidenceClock.now() >= evidenceDeadline) {
+                                if (
+                                    evidenceClock.now() >= evidenceDeadline ||
+                                    Date.now() >= evidenceWallDeadline ||
+                                    input.parentSignal?.aborted
+                                ) {
                                     evidenceSkipped++;
                                     reason = 'evidence_deadline';
                                 } else {
@@ -398,6 +407,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                                                 shard,
                                                 evidenceDeadline,
                                                 evidenceClock,
+                                                evidenceWallDeadline,
                                             ),
                                         );
                                         if (reason === 'verified')

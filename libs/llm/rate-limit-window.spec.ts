@@ -198,6 +198,69 @@ describe('retryThroughNamedWindows', () => {
         expect(retriesWereExhausted(error)).toBe(true);
     });
 
+    // #2831 review: a call that cannot be cancelled, or has a fallback,
+    // passes the 180 s budget; a busy queue does not hold it 15 minutes.
+    it('stops at the total it was given, however busy the queue', async () => {
+        const key = rateLimitKey(
+            { provider: 'openai_compatible', baseURL: 'https://q', model: 'm' },
+            'org-short',
+        );
+        const attempt = jest.fn(async () => {
+            noteAnswered(key);
+            throw limited('60s');
+        });
+
+        const { error } = await settle(
+            retryThroughNamedWindows(attempt, {
+                budget: newWindowBudget(key, 180_000),
+            }),
+            1_200_000,
+        );
+
+        expect(attempt).toHaveBeenCalledTimes(4);
+        expect(retriesWereExhausted(error)).toBe(true);
+    });
+
+    // #2831 review: the 429 the call was waiting out when it was cancelled
+    // is the one it ends on, so its held report is filed.
+    it('files the held 429 when the call is aborted during its window', async () => {
+        const report = jest.fn();
+        const controller = new AbortController();
+        const settled = retryThroughNamedWindows(
+            async () => {
+                const err = limited('20s');
+                holdRateLimitReport(err, report);
+                throw err;
+            },
+            { signal: controller.signal },
+        ).catch((e: unknown) => e as Error);
+
+        await jest.advanceTimersByTimeAsync(5_000);
+        controller.abort();
+        const error = await settled;
+
+        expect(error.name).toBe('AbortError');
+        expect(report).toHaveBeenCalledTimes(1);
+    });
+
+    it('tells two credentials on one provider, endpoint and model apart', () => {
+        const on = (credentialId?: string) =>
+            rateLimitKey(
+                {
+                    provider: 'openai_compatible',
+                    baseURL: 'https://a.example/v1',
+                    model: 'm',
+                    credentialId,
+                },
+                'org-1',
+            );
+        expect(on('cred-primary')).not.toBe(on('cred-fallback'));
+        expect(on('cred-primary')).toBe(
+            'org-1|openai_compatible|https://a.example/v1|m|cred-primary',
+        );
+        expect(on()).toBe('org-1|openai_compatible|https://a.example/v1|m');
+    });
+
     it('tells two endpoints of one provider apart', () => {
         const at = (baseURL: string) =>
             rateLimitKey(

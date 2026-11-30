@@ -1,6 +1,7 @@
 import {
     hasRuleEvidence,
     hasSourceRefutation,
+    EVIDENCE_WALL_MS,
     kodyRuleEvidenceVerifier,
 } from './kody-rule-evidence';
 import { LLM } from '@libs/llm/llm';
@@ -226,6 +227,108 @@ describe('Kody Rule evidence deadline', () => {
 
             await outcome;
             expect(judge).not.toHaveBeenCalled();
+        });
+
+        // #2831 review: the paused clocks bound the work, not the waiting.
+        // A cancelled review, and a check waiting past EVIDENCE_WALL_MS in
+        // real time, stop waiting and re-sending on the org's key.
+        const waitingForever = () =>
+            jest
+                .spyOn(AiSdkAgentRunner.prototype, 'run')
+                .mockImplementation(async (_spec: any, _i: any, ctx: any) => {
+                    for (;;) await waitRateLimitWindow(20_000, ctx.signal);
+                });
+
+        it('stops a waiting check when the review is cancelled', async () => {
+            waitingForever();
+            const judge = jest.spyOn(LLM, 'run');
+            const review = new AbortController();
+
+            const checked = kodyRuleEvidenceVerifier(
+                {
+                    changedFiles: [],
+                    prTitle: 'Update title',
+                    parentSignal: review.signal,
+                } as unknown as ReviewAgentInput,
+                undefined,
+                true,
+            )(candidate, shard, Date.now() + 180_000);
+            const outcome = expect(checked).rejects.toBeDefined();
+            await jest.advanceTimersByTimeAsync(30_000);
+            review.abort();
+            await jest.advanceTimersByTimeAsync(0);
+
+            await outcome;
+            expect(judge).not.toHaveBeenCalled();
+        });
+
+        it('stops a check that waits past its real-time ceiling', async () => {
+            waitingForever();
+            const judge = jest.spyOn(LLM, 'run');
+
+            const checked = kodyRuleEvidenceVerifier(
+                {
+                    changedFiles: [],
+                    prTitle: 'Update title',
+                } as unknown as ReviewAgentInput,
+                undefined,
+                true,
+            )(candidate, shard, Date.now() + 180_000);
+            const outcome = expect(checked).rejects.toBeDefined();
+            await jest.advanceTimersByTimeAsync(EVIDENCE_WALL_MS);
+
+            await outcome;
+            expect(judge).not.toHaveBeenCalled();
+        });
+
+        it("stops at the shard's real-time deadline, not after a fresh ceiling", async () => {
+            waitingForever();
+            const settled = jest.fn();
+
+            kodyRuleEvidenceVerifier(
+                {
+                    changedFiles: [],
+                    prTitle: 'Update title',
+                } as unknown as ReviewAgentInput,
+                undefined,
+                true,
+            )(
+                candidate,
+                shard,
+                Date.now() + 180_000,
+                new RateLimitPausedClock(),
+                Date.now() + 60_000,
+            ).catch(settled);
+            await jest.advanceTimersByTimeAsync(60_000);
+
+            expect(settled).toHaveBeenCalled();
+        });
+
+        it("hands the review's cancellation to the verdict call", async () => {
+            jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockResolvedValue({
+                status: 'completed',
+                steps: [],
+                artifacts: [],
+            } as never);
+            const judge = jest
+                .spyOn(LLM, 'run')
+                .mockResolvedValue({ verdict: 'satisfied' } as never);
+            const review = new AbortController();
+
+            await kodyRuleEvidenceVerifier(
+                {
+                    changedFiles: [],
+                    prTitle: 'Update title',
+                    parentSignal: review.signal,
+                } as unknown as ReviewAgentInput,
+                undefined,
+                true,
+            )(candidate, shard, Date.now() + 180_000);
+            const sent = (judge.mock.calls[0][0] as { signal?: AbortSignal })
+                .signal;
+            review.abort();
+
+            expect(sent?.aborted).toBe(true);
         });
 
         it("measures the shard's deadline on the review's evidence clock", async () => {

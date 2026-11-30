@@ -362,6 +362,7 @@ describe('LLM.run — slot resolution + request assembly [threading]', () => {
 
     it('strips routing/loop-only fields from the one-shot executor params', async () => {
         runTextReviewCall.mockResolvedValueOnce('ok');
+        const signal = new AbortController().signal;
         await LLM.run({
             byokConfig: bareSlot,
             user: 'u',
@@ -370,7 +371,7 @@ describe('LLM.run — slot resolution + request assembly [threading]', () => {
             task: 'code_review' as any,
             ctx: { repo: 'x' } as any,
             reporter: () => undefined,
-            signal: new AbortController().signal,
+            signal,
             temperature: 0.4,
             maxOutputTokens: 1024,
             providerOptions: { reasoning: { effort: 'high' } },
@@ -383,14 +384,16 @@ describe('LLM.run — slot resolution + request assembly [threading]', () => {
             'task',
             'ctx',
             'reporter',
-            'signal',
             'loop',
             'messages',
         ]) {
             expect(params).not.toHaveProperty(stripped);
         }
-        // Injected slot + fixed-tuning overrides DO pass through.
+        // Injected slot + fixed-tuning overrides DO pass through, and so does
+        // the signal: a cancelled review stops its one-shot calls and the
+        // rate-limit windows they wait (#2831 review).
         expect(params.byokConfig).toBe(bareSlot);
+        expect(params.signal).toBe(signal);
         expect(params.temperature).toBe(0.4);
         expect(params.maxOutputTokens).toBe(1024);
         expect(params.providerOptions).toEqual({

@@ -81,6 +81,7 @@ import {
 } from '@libs/llm/error-classifier';
 import {
     RATE_LIMIT_RETRY_DELAY_MS,
+    RATE_LIMIT_WINDOW_BUDGET_MS,
     RETRYABLE_CATEGORY,
     jitteredBackoffMs,
     sleep,
@@ -200,6 +201,10 @@ export interface BaseReviewCallParams {
      *  (one-shot-cache.ts). Marked with the provider's cache marker when it
      *  takes one; absent → the request is sent exactly as before. */
     promptCache?: OneShotPromptCache;
+    /** Cancels the call: each request, and the rate-limit windows it waits
+     *  between them. Without one the call waits at most 180 s of windows,
+     *  since nothing can stop it once its review is abandoned. */
+    signal?: AbortSignal;
 }
 
 export interface StructuredReviewCallParams<
@@ -462,6 +467,7 @@ async function runReviewCallOnce<T>(
         providerOptions: providerOptionsOverride,
         suppressReasoning: callerSuppressReasoning,
         promptCache,
+        signal: callSignal,
     } = params;
 
     const mainSlot = byokConfig;
@@ -604,7 +610,11 @@ async function runReviewCallOnce<T>(
         // Cap hung provider calls at `timeoutMs` (default 10min) instead of the
         // 30min agent-level fallback; also feeds the BYOK limiter cancellation.
         // Kept here so a span can tell an abort from any other failure (#2389).
-        const signal = timeoutSignal(timeoutMs ?? LLM_CALL_TIMEOUT_MS);
+        const ownTimeout = timeoutSignal(timeoutMs ?? LLM_CALL_TIMEOUT_MS);
+        const signal =
+            callSignal && ownTimeout
+                ? AbortSignal.any([ownTimeout, callSignal])
+                : (callSignal ?? ownTimeout);
         const cached = applyOneShotCache({
             system: systemOverride ?? system,
             prompt: override?.prompt ?? user,
@@ -717,11 +727,15 @@ async function runReviewCallOnce<T>(
     // timeout. A slot in its cooldown hands the 429 to the fallback at once
     // when there is one (the fallback is its own slot); with none, the call
     // waits: the limiter holds it until the cooldown ends.
-    const windowBudget = newWindowBudget(
-        rateLimitKey(mainSlot, organizationId),
-    );
+    // Waiting its turn in a busy queue (up to 15 minutes of windows) needs a
+    // way to stop: a call with no signal, or with a fallback to move to,
+    // keeps the 180 s budget.
     const hasFallback = !!(mainSlot as { fallback?: unknown } | undefined)
         ?.fallback;
+    const windowBudget = newWindowBudget(
+        rateLimitKey(mainSlot, organizationId),
+        callSignal && !hasFallback ? undefined : RATE_LIMIT_WINDOW_BUDGET_MS,
+    );
     const slotInCooldown = () =>
         !!getLimiterForSlot({
             slot: mainSlot,
@@ -733,6 +747,7 @@ async function runReviewCallOnce<T>(
             provider: mainSlot?.provider,
             budget: windowBudget,
             mayWait: () => !handToFallback(),
+            signal: callSignal,
         });
 
     // A 429 that reaches here either spent the call's window budget (it is
@@ -756,6 +771,8 @@ async function runReviewCallOnce<T>(
         }
         await waitRateLimitWindow(
             jitteredBackoffMs(1, RATE_LIMIT_RETRY_DELAY_MS),
+            callSignal,
+            err,
         );
         try {
             return await reissue();
@@ -1082,7 +1099,7 @@ async function runReviewCallOnce<T>(
         // still propagates, and a 429 on it goes to the fallback like the
         // other re-issues' do.
         if (category === RETRYABLE_CATEGORY) {
-            await sleep(jitteredBackoffMs(1));
+            await sleep(jitteredBackoffMs(1), callSignal);
             try {
                 return await call(mainModel, mainModelName, mainSystem);
             } catch (retryErr) {

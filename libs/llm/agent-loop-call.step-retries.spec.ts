@@ -33,6 +33,7 @@ import { APICallError } from '@ai-sdk/provider';
 import { runAgentLoopCall } from '@libs/llm/agent-loop-call';
 import { retriesWereExhausted } from '@libs/llm/error-classifier';
 import { resolveModelConfig } from '@libs/llm/model-invocation';
+import { noteAnswered, rateLimitKey } from '@libs/llm/rate-limit-window';
 
 const mockResolve = resolveModelConfig as unknown as jest.Mock;
 
@@ -228,6 +229,58 @@ describe('agent loop step retries', () => {
         expect(m.doGenerate).toHaveBeenCalledTimes(1);
         expect(error).toBe(bad);
     });
+
+    // #2831 review: the 15 minutes a busy queue may hold a step would hold
+    // back the failover too. With a fallback, a step keeps the 180 s budget.
+    it.each([
+        ['with a fallback', true, 4],
+        ['with no fallback', false, 16],
+    ])(
+        'a busy queue holds a step %s for at most its budget',
+        async (_, fallback, requests) => {
+            const slot = {
+                provider: 'openai_compatible',
+                model: 'gemini-3.8-flash',
+                ...(fallback
+                    ? { fallback: { provider: 'openai', model: 'other' } }
+                    : {}),
+            };
+            const organizationId = `org-busy-${requests}`;
+            const key = rateLimitKey(slot, organizationId);
+            const doGenerate = jest.fn(async () => {
+                noteAnswered(key); // the limit answers other calls meanwhile
+                throw perMinute(60);
+            });
+            mockResolve.mockReturnValue({
+                model: {
+                    specificationVersion: 'v4',
+                    provider: 'openai-compatible.chat',
+                    modelId: 'gemini-3.8-flash',
+                    supportedUrls: {},
+                    doGenerate,
+                    doStream: jest.fn(),
+                },
+                modelName: 'gemini-3.8-flash',
+                callOptions: {},
+                providerOptions: {},
+            });
+
+            const { error } = await settle(
+                () =>
+                    runAgentLoopCall({
+                        byokConfig: slot as any,
+                        messages: [{ role: 'user', content: 'review' }],
+                        loop: { tools: {}, maxSteps: 1 },
+                        runName: 'code-review-generalist',
+                        organizationId,
+                    }),
+                1_200_000,
+            );
+
+            expect(doGenerate).toHaveBeenCalledTimes(requests);
+            expect(retriesWereExhausted(error)).toBe(true);
+        },
+    );
 
     it('stops waiting when the caller aborts', async () => {
         const m = model(Array.from({ length: 5 }, () => () => perMinute(20)));

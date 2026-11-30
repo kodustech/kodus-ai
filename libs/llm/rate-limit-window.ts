@@ -48,11 +48,27 @@ const observers = new AsyncLocalStorage<readonly WindowWaitObserver[]>();
 export async function waitRateLimitWindow(
     ms: number,
     signal?: AbortSignal,
+    /** The 429 being waited out. An abort during the wait carries it as its
+     *  cause: the call ends on that 429, so its held report is filed. */
+    after?: unknown,
 ): Promise<void> {
     const watching = observers.getStore() ?? [];
     for (const clock of watching) clock.waitStarted();
     try {
         await sleep(ms, signal);
+    } catch (aborted) {
+        if (
+            after !== undefined &&
+            aborted &&
+            typeof aborted === 'object' &&
+            (aborted as { cause?: unknown }).cause === undefined
+        ) {
+            Object.defineProperty(aborted, 'cause', {
+                value: after,
+                configurable: true,
+            });
+        }
+        throw aborted;
     } finally {
         for (const clock of watching) clock.waitEnded();
     }
@@ -221,7 +237,14 @@ const ANSWERED_KEEP_MS = 30 * 60 * 1000;
  *  endpoint and model (Google counts tokens per model per project). Undefined
  *  without a slot (the managed model). No key material. */
 export function rateLimitKey(
-    slot: { provider?: string; baseURL?: string; model?: string } | undefined,
+    slot:
+        | {
+              provider?: string;
+              baseURL?: string;
+              model?: string;
+              credentialId?: string;
+          }
+        | undefined,
     organizationId: string | undefined,
 ): string | undefined {
     if (!slot?.provider) return undefined;
@@ -230,6 +253,9 @@ export function rateLimitKey(
         slot.provider,
         slot.baseURL ?? '',
         slot.model ?? '',
+        // Two keys are two limits: a primary and a fallback on the same
+        // provider, endpoint and model must not read as one queue.
+        ...(slot.credentialId ? [slot.credentialId] : []),
     ].join('|');
 }
 
@@ -255,16 +281,28 @@ export interface WindowBudget {
     waitedMs: number;
     /** Every named window this call waited. */
     totalWaitedMs: number;
+    /** The most named windows this call waits in all. */
+    totalMs: number;
     /** The limit this call's requests share, when known. */
     key?: string;
     /** The last answer on that limit this call has seen. */
     answeredAt: number;
 }
 
-export const newWindowBudget = (key?: string): WindowBudget => ({
+/**
+ * A call's window budget. `totalMs` caps the windows it waits in all, however
+ * busy the queue: 15 minutes by default. A call that cannot be cancelled, or
+ * that has a fallback to move to, passes the 180 s budget instead, so an
+ * abandoned review stops re-sending and the failover is not held back.
+ */
+export const newWindowBudget = (
+    key?: string,
+    totalMs: number = RATE_LIMIT_WINDOW_TOTAL_MS,
+): WindowBudget => ({
     reissues: 0,
     waitedMs: 0,
     totalWaitedMs: 0,
+    totalMs,
     key,
     answeredAt: answeredAt(key),
 });
@@ -313,8 +351,7 @@ export function retryThroughNamedWindows<T>(
                 if (
                     budget.reissues >= RATE_LIMIT_WINDOW_MAX_REISSUES ||
                     budget.waitedMs + window > RATE_LIMIT_WINDOW_BUDGET_MS ||
-                    budget.totalWaitedMs + window >
-                        RATE_LIMIT_WINDOW_TOTAL_MS ||
+                    budget.totalWaitedMs + window > budget.totalMs ||
                     options.mayWait?.() === false
                 ) {
                     throw markRetriesExhausted(err);
@@ -326,6 +363,7 @@ export function retryThroughNamedWindows<T>(
                     window +
                         Math.round(Math.random() * RATE_LIMIT_WINDOW_SPREAD_MS),
                     options.signal,
+                    err,
                 );
             }
         }

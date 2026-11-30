@@ -55,7 +55,7 @@ import {
     LlmErrorCategory,
     retriesWereExhausted,
 } from '@libs/llm/error-classifier';
-import { sleep } from '@libs/llm/retry-policy';
+import { RATE_LIMIT_WINDOW_BUDGET_MS, sleep } from '@libs/llm/retry-policy';
 import {
     newWindowBudget,
     rateLimitKey,
@@ -142,22 +142,30 @@ function requestWithStepRetries<T>(
     request: () => PromiseLike<T>,
     signal: AbortSignal | undefined,
     provider: string | undefined,
-    limitKey: string | undefined,
+    limit: StepLimit,
 ): Promise<T> {
     // A 429 the step recovered from is not an error to report to the org.
     return reportRateLimitOnlyIfFinal(() =>
-        stepRetries(request, signal, provider, limitKey),
+        stepRetries(request, signal, provider, limit),
     );
+}
+
+/** The limit a loop's requests share, and how long a step may wait its turn
+ *  in it: 180 s when the slot has a fallback to move to, so the failover is
+ *  not held back by a busy queue. */
+interface StepLimit {
+    key: string | undefined;
+    totalMs: number | undefined;
 }
 
 async function stepRetries<T>(
     request: () => PromiseLike<T>,
     signal: AbortSignal | undefined,
     provider: string | undefined,
-    limitKey: string | undefined,
+    limit: StepLimit,
 ): Promise<T> {
     const errors: unknown[] = [];
-    const budget = newWindowBudget(limitKey);
+    const budget = newWindowBudget(limit.key, limit.totalMs);
     let attempts = 0;
     let backoffs = 0;
     let backoffMs = AGENT_STEP_FIRST_BACKOFF_MS;
@@ -202,7 +210,7 @@ async function stepRetries<T>(
             const wait = retryHeaderDelayMs(err, backoffMs);
             backoffMs *= 2;
             if (category === LlmErrorCategory.RATE_LIMIT) {
-                await waitRateLimitWindow(wait, signal);
+                await waitRateLimitWindow(wait, signal, err);
             } else {
                 await sleep(wait, signal);
             }
@@ -214,7 +222,7 @@ async function stepRetries<T>(
 function withStepRetries(
     model: unknown,
     provider: string | undefined,
-    limitKey: string | undefined,
+    limit: StepLimit,
 ) {
     if (
         !model ||
@@ -232,7 +240,7 @@ function withStepRetries(
                     doGenerate,
                     params?.abortSignal,
                     provider,
-                    limitKey,
+                    limit,
                 ),
         } as any,
     });
@@ -451,7 +459,12 @@ export async function runAgentLoopCall(
     const retrying = withStepRetries(
         inv.model,
         params.provider ?? slot?.provider,
-        rateLimitKey(slot, organizationId),
+        {
+            key: rateLimitKey(slot, organizationId),
+            totalMs: (slot as { fallback?: unknown } | undefined)?.fallback
+                ? RATE_LIMIT_WINDOW_BUDGET_MS
+                : undefined,
+        },
     );
     const exec = () =>
         generateText({

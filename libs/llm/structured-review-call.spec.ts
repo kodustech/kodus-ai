@@ -67,6 +67,7 @@ import { buildProviderOptions } from '@libs/llm/reasoning-options';
 import { setLlmObservability } from '@libs/llm/llm-observability';
 import { retriesWereExhausted } from '@libs/llm/error-classifier';
 import { sleep } from '@libs/llm/retry-policy';
+import { noteAnswered, rateLimitKey } from '@libs/llm/rate-limit-window';
 import { runWithUsageMeter } from '@libs/llm/usage-meter';
 import {
     buildModelFromSlot,
@@ -1488,6 +1489,61 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         expect(mockGenerate).toHaveBeenCalledTimes(2);
         assertNoSecondModelBuilt();
     });
+
+    // #2831 review: a one-shot call is cancelled with its review. Each
+    // request carries the call's signal.
+    it('aborts its requests with the signal it was given', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        const controller = new AbortController();
+        mockGenerate.mockResolvedValueOnce(ok({ violations: [] }));
+
+        await runStructuredReviewCall({ ...base, signal: controller.signal });
+        const sent = mockGenerate.mock.calls[0][0].abortSignal as AbortSignal;
+        controller.abort();
+
+        expect(sent.aborted).toBe(true);
+    });
+
+    // #2831 review: waiting its turn in a busy queue (up to 15 minutes of
+    // windows) is only for a call its review can cancel; one with no signal
+    // keeps the 180 s budget.
+    it.each([
+        ['with no signal', undefined, 4],
+        ['with a signal', new AbortController().signal, 16],
+    ])(
+        'a busy queue holds a call %s for at most its budget',
+        async (_, signal, requests) => {
+            mockGetLimiter.mockReturnValue(null);
+            const slot = {
+                provider: 'openai_compatible',
+                baseURL: 'https://queue.example/v1',
+                model: `m-${requests}`,
+            };
+            const key = rateLimitKey(slot, 'org-busy');
+            // Waits are instant here; time still has to pass between answers.
+            let now = 1_000_000;
+            const clock = jest
+                .spyOn(Date, 'now')
+                .mockImplementation(() => (now += 1_000));
+            mockGenerate.mockImplementation(async () => {
+                noteAnswered(key); // the limit answers other calls meanwhile
+                throw Object.assign(new Error('Please retry in 60s.'), {
+                    status: 429,
+                });
+            });
+
+            const thrown = await runStructuredReviewCall({
+                ...base,
+                byokConfig: slot as any,
+                organizationId: 'org-busy',
+                signal,
+            }).catch((e) => e);
+
+            clock.mockRestore();
+            expect(retriesWereExhausted(thrown)).toBe(true);
+            expect(mockGenerate).toHaveBeenCalledTimes(requests);
+        },
+    );
 
     // #2130 QA of #2803, S8a: the re-issue loop met a 500 after two windows
     // and threw it; it gets the transient re-issue like any first failure.
