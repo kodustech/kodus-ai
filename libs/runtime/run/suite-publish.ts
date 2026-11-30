@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
-import { ANNOTATION_MESSAGE_MAX, ANNOTATION_TITLE_MAX, ANNOTATIONS_MAX, FULL_REASONS, SUITE_NEUTRAL_REASONS, SUITE_REPORT_STATES, SUITE_UNAVAILABLE_REASONS } from '@libs/runtime/suite';
+import { ANNOTATION_MESSAGE_MAX, ANNOTATION_TITLE_MAX, ANNOTATIONS_MAX, FULL_REASONS, NOT_RUN_CAUSES, SUITE_NEUTRAL_REASONS, SUITE_REPORT_STATES, SUITE_UNAVAILABLE_REASONS, type SuiteReport } from '@libs/runtime/suite';
 
 import { CHECK_CONCLUSIONS } from '@libs/runtime/contracts/enums';
 
@@ -43,10 +43,18 @@ export const SuiteReportSchema = z.strictObject({
     unavailable: z.enum(SUITE_UNAVAILABLE_REASONS).optional(),
     neutralReason: z.enum(SUITE_NEUTRAL_REASONS).optional(),
     infraFailures: z.strictObject({ count: count, specs: z.array(z.string().min(1).max(512)).max(5), errorSignature: z.string().max(400).optional() }).optional(),
+    notRun: z.strictObject({ count, cause: z.enum(NOT_RUN_CAUSES).optional() }).optional(),
     /** The suite block came from the recipe the environment booted, not one committed in the repository (RuntimeSuiteRequested.suiteSource). */
     source: z.literal('environment').optional(),
     requestedAt: z.iso.datetime(),
 });
+
+// Every field the report builder can emit is one the schema knows: a field added to SuiteReport alone fails the build here,
+// instead of every final publish of a run that carries it (dev 2026-11-30: `notRun` was added to the report and not to this
+// schema, the strict parse threw on each publish, and the retries held the Run's join until its 45 minutes ran out).
+type FieldsTheSchemaLacks = Exclude<keyof SuiteReport, keyof z.infer<typeof SuiteReportSchema>>;
+const everyReportFieldIsInTheSchema: [FieldsTheSchemaLacks] extends [never] ? true : FieldsTheSchemaLacks = true;
+void everyReportFieldIsInTheSchema;
 
 export const RuntimeSuitePublishRequestedSchema = z
     .strictObject({

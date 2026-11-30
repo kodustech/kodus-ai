@@ -1,3 +1,5 @@
+import { ZodError } from 'zod';
+
 import { FakeEnvironmentRuntime, type FakeEnvironment } from '@libs/runtime/environment';
 import { sealSecret, type RuntimeRunRequested, type SuiteStageResult } from '@libs/runtime/run';
 import type { Classification, ClassifiedTest } from '@libs/runtime/suite';
@@ -26,9 +28,10 @@ const classification = (...tests: ClassifiedTest[]): Classification => ({ tests,
 
 const withSuite = (req: RuntimeRunRequested): RuntimeRunRequested => ({ ...req, suite: { mainSha: 'c'.repeat(40), repoToken: sealSecret('ghs_s0', devSealKey(), req.runId), moreRepoTokens: [sealSecret('ghs_s1', devSealKey(), req.runId)], changedFiles: ['src/a.ts'] } });
 
-async function run(stage: SuiteStage | undefined, opts: { suite?: boolean; cancellationSignal?: () => AbortSignal | undefined } = {}) {
+async function run(stage: SuiteStage | undefined, opts: { suite?: boolean; cancellationSignal?: () => AbortSignal | undefined; sleep?: (ms: number) => Promise<void> } = {}) {
     const h = inMemoryRunDeps({ env: shop() });
     if (stage) h.deps.suite = stage;
+    if (opts.sleep) h.deps.sleep = opts.sleep;
     if (opts.cancellationSignal) h.deps.cancellationSignal = opts.cancellationSignal;
     const base = shopRunRequest();
     const req = opts.suite === false ? base : withSuite(base);
@@ -108,6 +111,28 @@ describe('the suite as a stage of the Run', () => {
         const { projection } = await run(stage);
         const [call] = stage.calls as Array<{ opts: { deadlineAt: string } }>;
         expect(Date.parse(call.opts.deadlineAt)).toBe(Date.parse(projection.startedAt!) + 40 * 60_000);
+    });
+
+    it('retries a publish the broker failed, but not one the schema refused: that is refused the same way every time', async () => {
+        const publishing = (error: () => Error) => {
+            let attempts = 0;
+            const stage: SuiteStage = {
+                run: async (_req, step) => {
+                    await step('publish:suite-final', async () => {
+                        attempts++;
+                        throw error();
+                    }).catch(() => undefined);
+                    return { status: 'ran', state: 'neutral', classification: classification() };
+                },
+            };
+            return { stage, attempts: () => attempts };
+        };
+        const broker = publishing(() => new Error('the broker is down'));
+        await run(broker.stage, { sleep: async () => undefined });
+        expect(broker.attempts()).toBe(8);
+        const refused = publishing(() => new ZodError([]));
+        await run(refused.stage, { sleep: async () => undefined });
+        expect(refused.attempts()).toBe(1);
     });
 
     it("hands the stage the Run's cancel signal, so stopping the Run (a newer push) stops the suite", async () => {

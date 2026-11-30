@@ -1,3 +1,5 @@
+import { ZodError } from 'zod';
+
 import type { EntryPoint } from '@libs/runtime/entry-points';
 import { analyzeDiff, type DiffAnalysis } from '@libs/runtime/entry-points/diff-analysis';
 import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT } from '@libs/runtime/contracts/limits';
@@ -1957,7 +1959,8 @@ function suiteInnerStep(deps: RunDeps): StepRunner {
             try {
                 return await fn();
             } catch (e) {
-                if (isCancellation(e) || n >= attempts) throw e;
+                // A message the schema refuses is refused the same way every time: retried, it only held the Run's join for ten minutes.
+                if (isCancellation(e) || e instanceof ZodError || n >= attempts) throw e;
                 const wait = 5_000 * 2 ** (n - 1);
                 await (deps.sleep ? deps.sleep(wait) : new Promise<void>((r) => setTimeout(r, wait)));
             }

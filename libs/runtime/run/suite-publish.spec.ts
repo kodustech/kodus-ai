@@ -1,4 +1,4 @@
-import type { SuiteReport } from '@libs/runtime/suite';
+import { buildSuiteReport, type SuiteReport } from '@libs/runtime/suite';
 
 import { RUNTIME_PUBLISH_ROUTING_KEY } from './run-messages';
 import { RuntimeSuitePublishRequestedSchema, SUITE_PUBLISH_EVENT, suitePublishEnvelope, suitePublishKey } from './suite-publish';
@@ -40,6 +40,23 @@ describe('the suite publication the Runtime asks of the product', () => {
         for (const bad of [{ comment: { body: 'hi' } }, { check: { status: 'completed' } }, { report: { ...report, selection: { mode: 'full', reason: 'free text', total: 1 } } }, { report: { ...report, selection: { ...report.selection, reachUnknown: 'free text' } } }, { report: { ...report, annotations: [{ ...report.annotations[0], level: 'info' }] } }, { report: { ...report, annotations: [{ ...report.annotations[0], line: 0 }] } }]) {
             expect(RuntimeSuitePublishRequestedSchema.safeParse(msg(bad)).success).toBe(false);
         }
+    });
+
+    it('carries the specs no shard ran, with the cause when the engine knew it, and refuses a cause that is not one', () => {
+        expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ report: { ...report, notRun: { count: 74 } } })).success).toBe(true);
+        expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ report: { ...report, notRun: { count: 3, cause: 'builder_ended' } } })).success).toBe(true);
+        expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ report: { ...report, notRun: { count: 3, cause: 'free text' } } })).success).toBe(false);
+    });
+
+    it('accepts the report the builder makes of a run whose specs never ran', () => {
+        const built = buildSuiteReport({
+            run: { state: 'neutral', mode: 'run', mainSha: 'a'.repeat(40), prSha: 'b'.repeat(40), requestedAt: '2026-11-30T21:53:38.000Z', finishedAt: '2026-11-30T22:33:48.000Z' },
+            results: [],
+            classification: { tests: [{ spec: 'cypress/e2e/a.cy.ts', title: '', class: 'unclassified', blocks: false, finding: false, reason: 'not_run', baseDrift: 0 }], massFailure: false, requestTemplateBuild: false },
+            selection: { mode: 'full', reason: 'map_missing', total: 1 },
+        });
+        expect(built.notRun?.count).toBe(1);
+        expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ check: { status: 'completed', conclusion: 'neutral' }, report: built })).success).toBe(true);
     });
 
     it('an open check carries no conclusion, and a completed one carries one', () => {
