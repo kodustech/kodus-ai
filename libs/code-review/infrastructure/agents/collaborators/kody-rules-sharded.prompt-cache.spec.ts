@@ -108,10 +108,11 @@ describe('judgeKodyRulesSharded — shared prompt prefix', () => {
         const sets = calls.map((c) => JSON.stringify(c.cachePrefixes));
         expect(new Set(sets).size).toBe(1);
         const [rules, head] = calls[0].cachePrefixes!;
+        const { user } = calls[0];
         expect(rules.startsWith('<Rules>')).toBe(true);
-        expect(rules).toContain('</Rules>');
-        // The rules part is shared across PRs: it stops before the PR intent.
-        expect(rules).not.toContain('<PR title=');
+        expect(rules.slice(-'</Rules>\n\n'.length)).toBe('</Rules>\n\n');
+        // The rules part is shared across PRs: it is everything before the PR intent.
+        expect(rules).toBe(user.slice(0, user.indexOf('<PR title=')));
         expect(head.startsWith(rules)).toBe(true);
         expect(
             head.slice(rules.length).startsWith('<PR title="Add things">'),
@@ -133,9 +134,13 @@ describe('judgeKodyRulesSharded — shared prompt prefix', () => {
             concurrency: 1,
         } as any);
         const [only, ...rest] = callFor(calls, 'b.ts').cachePrefixes!;
+        const { user } = callFor(calls, 'b.ts');
         expect(rest).toEqual([]);
-        expect(only).toContain('</Rules>');
-        expect(callFor(calls, 'b.ts').user.startsWith(only)).toBe(true);
+        expect(only.slice(-'</Rules>\n\n'.length)).toBe('</Rules>\n\n');
+        // With no intent, the one prefix is everything before the file.
+        expect(only).toBe(
+            user.slice(0, user.search(/<(File|FileContent) path="/)),
+        );
     });
 
     it('gives a shard alone with its rule set no prefix to mark', async () => {

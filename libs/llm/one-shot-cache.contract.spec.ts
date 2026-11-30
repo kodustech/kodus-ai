@@ -111,8 +111,11 @@ describe('Claude on Bedrock: the shared head gets a Converse cachePoint', () => 
         const result = await send(withCache(MODEL), 'amazon_bedrock', MODEL, {
             userPrefixes: [RULES, HEAD],
         });
-        expect(readAiSdkUsage(result.usage)).toMatchObject({
+        expect(readAiSdkUsage(result.usage)).toEqual({
             inputTokens: 1640,
+            outputTokens: 5,
+            totalTokens: 1645,
+            reasoningTokens: undefined,
             cacheReadTokens: 1200,
             cacheWriteTokens: 400,
         });
@@ -197,8 +200,11 @@ describe('native Claude: the shared head gets cache_control', () => {
         const result = await send(anthropic(MODEL), 'anthropic', MODEL, {
             userPrefixes: [RULES, HEAD],
         });
-        expect(readAiSdkUsage(result.usage)).toMatchObject({
+        expect(readAiSdkUsage(result.usage)).toEqual({
             inputTokens: 1640,
+            outputTokens: 5,
+            totalTokens: 1645,
+            reasoningTokens: undefined,
             cacheReadTokens: 1200,
             cacheWriteTokens: 400,
         });

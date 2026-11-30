@@ -380,8 +380,10 @@ export type RunJudge = (args: {
      */
     cachePrefixes?: string[];
     /**
-     * Call once the model has answered (or failed), before any follow-up work
-     * on its findings: the shard's siblings can read its cache from then on.
+     * Call once the model has answered, before any follow-up work on its
+     * findings: the shard's siblings can read its cache from then on. Never on
+     * a failed call, which cached nothing: when the runner throws instead, the
+     * lead passes to the group's next shard.
      */
     onAnswered?: () => void;
 }) => Promise<RawShardViolation[]>;

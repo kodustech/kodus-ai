@@ -221,14 +221,14 @@ describe('applyOneShotCache', () => {
             cache: { system: true, userPrefixes: parts },
             hint: { part: ANTHROPIC },
         });
-        const content = out.args.messages?.[0].content as Array<{
-            text: string;
-            providerOptions?: unknown;
-        }>;
-        expect(content.filter((p) => p.providerOptions)).toHaveLength(3);
-        expect(content.map((p) => p.text).join('')).toBe('abcdef');
-        // The longest prefixes are the ones kept: they cover the most.
-        expect(content[content.length - 1].text).toBe('f');
+        // The system prompt takes one breakpoint; of the user prefixes, the
+        // three longest are kept (`abc`, `abcd`, `abcde`): they cover the most.
+        expect(out.args.messages?.[0].content).toEqual([
+            { type: 'text', text: 'abc', providerOptions: ANTHROPIC },
+            { type: 'text', text: 'd', providerOptions: ANTHROPIC },
+            { type: 'text', text: 'e', providerOptions: ANTHROPIC },
+            { type: 'text', text: 'f' },
+        ]);
         expect(out.userBreakpoints).toBe(3);
     });
 

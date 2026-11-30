@@ -1773,9 +1773,10 @@ describe('KodyRulesAgentProvider — LLM.run request assembly (runJudge)', () =>
 
     it('does not tell the judge the model answered when the call failed: nothing was cached', async () => {
         const runJudge = await captureRunJudge('anthropic');
-        mockRunStructuredReviewCall.mockRejectedValueOnce(new Error('boom'));
+        const boom = new Error('boom');
+        mockRunStructuredReviewCall.mockRejectedValueOnce(boom);
         const onAnswered = jest.fn();
-        await expect(invoke(runJudge, { onAnswered })).rejects.toThrow('boom');
+        await expect(invoke(runJudge, { onAnswered })).rejects.toBe(boom);
         expect(onAnswered).not.toHaveBeenCalled();
     });
 
@@ -1804,10 +1805,9 @@ describe('KodyRulesAgentProvider — LLM.run request assembly (runJudge)', () =>
         const entry = log.mock.calls
             .map((c: any[]) => c[0])
             .find((e: any) => /prompt cache/.test(e.message));
-        expect(entry).toBeDefined();
-        expect(entry.message).toContain('2 of 3 sibling(s) read their leader');
-        expect(entry.message).toContain('1 sent early');
-        expect(entry.message).toContain('1 wait(s), 800 ms');
+        expect(entry.message).toBe(
+            "[kody-rules-shard] prompt cache: 5 file shard(s) in 2 head group(s), 1 shared; 2 of 3 sibling(s) read their leader, 1 sent early; 1 wait(s), 800 ms; 1 leader(s) released at the model's answer",
+        );
         expect(entry.metadata).toMatchObject({
             organizationAndTeamData: {
                 organizationId: 'org-xyz',
