@@ -31,7 +31,7 @@
 
 ## Module map
 
-Files (6, tests apart): `checks.go`, `clock_linux.go`, `clock_other.go`, `host.go`, `network.go`, `preflight.go`
+Files (7, tests apart): `checks.go`, `clock_linux.go`, `clock_other.go`, `host.go`, `network.go`, `preflight.go`, `runsc_args.go`
 
 Imports these Runtime modules:
 
