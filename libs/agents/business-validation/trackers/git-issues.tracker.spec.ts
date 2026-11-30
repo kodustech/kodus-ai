@@ -999,6 +999,25 @@ describe('GitIssuesTracker: acceptance criteria and artifacts', () => {
         },
     );
 
+    it('keeps a short criterion of two words that also links its artifact', async () => {
+        const { graded } = await criteria(
+            issue({
+                body: `- Returns 422 [qa.md](${own}/1)`,
+                artifacts: [
+                    artifact(
+                        1,
+                        'qa.md',
+                        '- AC1: When the form is empty, the API returns 422.',
+                    ),
+                ],
+            }),
+        );
+        expect(graded.acceptanceCriteria).toEqual([
+            `Returns 422 [qa.md](${own}/1)`,
+            '[artifact #1 qa.md] AC1: When the form is empty, the API returns 422.',
+        ]);
+    });
+
     it('keeps a substantive Portuguese criterion that also links its artifact', async () => {
         const line = `O formulário vazio retorna 422, ver [qa.md](${own}/1)`;
         const { graded } = await criteria(
