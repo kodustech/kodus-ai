@@ -9,7 +9,7 @@ transaction**。每次变更时,CI 都会通过 transaction 模式的 PgBouncer 
 Kodus 的协调锁以及 api 与 worker 之间的事件桥。
 
 <Warning>
-需要 2.2.12 之后的 Kodus 自托管版本。2.2.12 及更早版本会忽略直连配置,迁移、LISTEN 和协调锁
+需要 Kodus 自托管 2.2.13 或更高版本。2.2.12 及更早版本会忽略直连配置,迁移、LISTEN 和协调锁
 都会经过连接池,在 transaction 模式下无法工作。启用连接池之前,请检查 `IMAGE_TAG`(Docker Compose)
 或 `imageTag`(Helm)。
 </Warning>
