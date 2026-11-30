@@ -2,6 +2,7 @@ import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-clas
 import { RecordedJobFailure } from '@libs/core/workflow/domain/errors/recorded-job-failure.error';
 import { StaleGraphJobError } from '@libs/code-review/domain/graph-job-attempt';
 import { GraphJobSandbox } from './graph-job-sandbox';
+import { ShallowGitCheckouts } from '../../../test/fixtures/shallow-git-checkout';
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
         log: jest.fn(),
@@ -418,6 +419,86 @@ describe('AstGraphBuildJobProcessor — sandbox creation via lease manager', () 
                 processor.process('job-1', controller.signal),
             ).rejects.toThrow(/aborted before start/);
             expect(repositoryService.findById).not.toHaveBeenCalled();
+        });
+    });
+
+    // QA #2626: on E2B a merge missing from the build's checkout failed the
+    // job PERMANENT, with no catch-up and the deferred marker left set.
+    describe('deferred merge on a real shallow checkout', () => {
+        let git: ShallowGitCheckouts;
+        const e2bSandbox = (repoDir: string) => ({
+            ...sandbox,
+            repoDir,
+            run: git.e2bRun(),
+        });
+
+        beforeEach(() => {
+            git = new ShallowGitCheckouts();
+            git.commit('a');
+            git.commit('b');
+        });
+
+        afterEach(() => git.remove());
+
+        it('queues the catch-up and completes when the merge landed after the clone', async () => {
+            const built = e2bSandbox(git.clone(1));
+            const merge = git.commit('merged');
+            leaseManager.acquire.mockResolvedValueOnce({
+                sandbox: built,
+                leaseId: 'lease-1',
+                sandboxId: 'sbx-1',
+                wasCreated: true,
+            });
+            graphIndexer.fullBuild.mockResolvedValueOnce(merge);
+
+            await processor.process('job-1');
+
+            expect(jobQueue.enqueue).toHaveBeenCalledTimes(1);
+            expect(jobQueue.enqueue.mock.calls[0][0].payload.newSha).toBe(
+                merge,
+            );
+            expect(
+                repositoryService.clearMergeDeferredDuringBuild,
+            ).toHaveBeenCalledWith('repo-1', merge);
+            expect(
+                jobRepository.update.mock.calls.some(
+                    ([, data]) => data?.status === JobStatus.COMPLETED,
+                ),
+            ).toBe(true);
+        });
+
+        it('queues the catch-up for a merge in the checkout that the build does not contain', async () => {
+            const repo = git.clone(1);
+            const head = git.git(repo, 'rev-parse', 'HEAD');
+            const merge = git.commit('beside');
+            git.git(repo, 'fetch', '-q', '--depth=1', `file://${git.remote}`);
+
+            await processor.enqueueCatchUp(
+                job.payload,
+                e2bSandbox(repo) as any,
+                head,
+                merge,
+            );
+
+            expect(jobQueue.enqueue).toHaveBeenCalledTimes(1);
+        });
+
+        it('skips the catch-up when the build contains the merge', async () => {
+            const repo = git.clone(2);
+            const head = git.git(repo, 'rev-parse', 'HEAD');
+            const merge = git.git(repo, 'rev-parse', 'HEAD~1');
+
+            await processor.enqueueCatchUp(
+                job.payload,
+                e2bSandbox(repo) as any,
+                head,
+                merge,
+            );
+
+            expect(jobQueue.enqueue).not.toHaveBeenCalled();
+            expect(
+                repositoryService.clearMergeDeferredDuringBuild,
+            ).toHaveBeenCalledWith('repo-1', merge);
         });
     });
 });

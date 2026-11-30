@@ -273,7 +273,7 @@ export class SandboxLeaseRepository {
         prKey: string,
         sandboxId: string,
         opts: { idleKillAt: Date; busyKillAt: Date; ownHolds?: number },
-    ): Promise<void> {
+    ): Promise<string> {
         const detached = await this.leaseModel
             .findOneAndDelete({ _id: prKey, sandboxId })
             .select('leaseCount')
@@ -282,8 +282,9 @@ export class SandboxLeaseRepository {
         const killAt = otherHolders > 0 ? opts.busyKillAt : opts.idleKillAt;
 
         const orgSegment = prKey.split(':')[0];
+        const retiredId = `${orgSegment}:retired:${sandboxId}`;
         await this.leaseModel.updateOne(
-            { _id: `${orgSegment}:retired:${sandboxId}` },
+            { _id: retiredId },
             {
                 $setOnInsert: {
                     sandboxId,
@@ -297,6 +298,7 @@ export class SandboxLeaseRepository {
             },
             { upsert: true },
         );
+        return retiredId;
     }
 
     /**

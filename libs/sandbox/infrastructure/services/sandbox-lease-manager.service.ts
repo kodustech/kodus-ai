@@ -1535,10 +1535,46 @@ export class SandboxLeaseManager
         const now = new Date();
         // Detach this sandbox ID before a fresh checkout can occupy the key.
         // A dead worker's count must not postpone the retired sandbox's kill.
-        await this.leaseRepo.retire(prKey, sandboxId, {
+        const retiredId = await this.leaseRepo.retire(prKey, sandboxId, {
             idleKillAt: now,
             busyKillAt: now,
         });
+        // The idle-kill cron would stop it on its next tick (30 s).
+        const apiKey = this.configService.get<string>('API_E2B_KEY');
+        if (isLocalSandboxPath(sandboxId) || !apiKey) return;
+        const metadata = {
+            organizationId: prKey.split(':')[0],
+            prKey,
+            sandboxId,
+        };
+        try {
+            await Sandbox.kill(sandboxId, { apiKey });
+        } catch (err) {
+            // The retired doc keeps killAt, so the idle-kill cron retries.
+            this.logger.warn({
+                message: `SandboxLeaseManager: immediate kill of a retired sandbox failed, idle-kill cron retries sandboxId="${sandboxId}" prKey="${prKey}"`,
+                context: SandboxLeaseManager.name,
+                error: err as Error,
+                metadata,
+            });
+            return;
+        }
+        this.logger.log({
+            message: `SandboxLeaseManager: killed retired single-use sandbox immediately sandboxId="${sandboxId}" prKey="${prKey}"`,
+            context: SandboxLeaseManager.name,
+            metadata,
+        });
+        try {
+            await this.leaseRepo.delete(retiredId);
+        } catch (err) {
+            // The idle-kill cron finds the sandbox gone and removes the doc.
+            this.logger.warn({
+                message: `SandboxLeaseManager: retired lease record of a killed sandbox was not deleted, idle-kill cron removes it sandboxId="${sandboxId}" prKey="${prKey}"`,
+                context: SandboxLeaseManager.name,
+                error: err as Error,
+                metadata,
+            });
+        }
     }
 
     /**
