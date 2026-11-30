@@ -187,6 +187,12 @@ func checkRunsc(ctx context.Context, d Docker, g GVisor, info dockercli.CgroupDa
 	if !slices.Contains(names, g.Runtime) {
 		return fail(NameRunsc, fmt.Sprintf("Docker has no runtime named %s (it has %s)", g.Runtime, strings.Join(names, ", ")), fix)
 	}
+	if infoErr != nil {
+		return fail(NameRunsc, "the daemon's runtime arguments are unreadable, so they cannot be checked: "+oneLine(infoErr.Error()), "check `docker info`")
+	}
+	if msg := RunscArgsFinding(g.Runtime, info.Runtimes[g.Runtime].RuntimeArgs); msg != "" {
+		return fail(NameRunsc, msg, "remove it from the "+g.Runtime+" \"runtimeArgs\" in /etc/docker/daemon.json and reload Docker; register any runtime that needs more under a separate name")
+	}
 	reason := "runtime " + g.Runtime + " registered"
 	if rt, found := info.Runtimes[g.Runtime]; infoErr == nil && found && rt.Path != "" {
 		reason += " at " + rt.Path
