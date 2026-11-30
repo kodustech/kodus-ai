@@ -13,7 +13,8 @@ describe('the cause code of a hub refusal', () => {
     });
 
     it('only the platform causes are the platform\'s', () => {
-        expect(['builder_ended', 'wait_timeout', 'cell_closing', 'push_infra'].every((c) => isPlatformNotRunCause(c as never))).toBe(true);
+        expect(['builder_ended', 'wait_timeout', 'push_infra'].every((c) => isPlatformNotRunCause(c as never))).toBe(true);
+        expect(isPlatformNotRunCause('cell_closing')).toBe(false);
         expect(['no_pr_image', 'nothing_built', 'secret_in_image', 'push_failed', 'unknown', undefined].some((c) => isPlatformNotRunCause(c as never))).toBe(false);
     });
 });

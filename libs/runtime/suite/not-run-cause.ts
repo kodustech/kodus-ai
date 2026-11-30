@@ -23,7 +23,8 @@ export const NOT_RUN_CAUSE_PHRASE: Record<NotRunCause, string> = {
  * prstore.go pushErrClass). Everything else (no image, a scan, a digest or a 4xx the PR may have caused, an unknown reason)
  * can be the PR's, so it keeps the org's conclusion.
  */
-const PLATFORM: ReadonlySet<NotRunCause> = new Set(['builder_ended', 'wait_timeout', 'cell_closing', 'push_infra']);
+// cell_closing is not here: a PR that crashes its cell looks the same as a cell shutting down.
+const PLATFORM: ReadonlySet<NotRunCause> = new Set(['builder_ended', 'wait_timeout', 'push_infra']);
 export const isPlatformNotRunCause = (c: NotRunCause | undefined): boolean => !!c && PLATFORM.has(c);
 
 const DIRECT: ReadonlySet<string> = new Set(['builder_ended', 'wait_timeout', 'cell_closing', 'no_pr_image', 'nothing_built', 'secret_in_image']);
