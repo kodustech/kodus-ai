@@ -342,6 +342,9 @@ export class InMemoryImageStoreBook implements ImageStoreBook {
         for (const row of this.prImages.values()) if (row.builderClaim === builderClaim && row.state === 'pending') (Object.assign(row, { state: 'failed', reason }), n++);
         return n;
     }
+    async pendingBuilders() {
+        return [...this.prImages.values()].filter((r) => r.state === 'pending' && Date.parse(r.expiresAt) > this.now()).map((r) => r.builderClaim);
+    }
     async prPushAttempts(orgId: string, environmentId: string, prSha: string, since: string) {
         return [...this.grants.values()].filter((g) => g.orgId === orgId && g.environmentId === environmentId && g.sha === prSha && g.issuedAt >= since && g.repos.some((r) => r.scope === 'pr' && r.push)).length;
     }

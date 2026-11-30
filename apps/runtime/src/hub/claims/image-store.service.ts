@@ -64,6 +64,8 @@ export interface ImageStoreBook {
     finishPrImage(r: { orgId: string; environmentId: string; prSha: string; builderClaim: string; state: 'ready' | 'failed'; images: PrImage[]; reason?: string }): Promise<boolean>;
     /** The builder ended without a result: its pending rows are failed. */
     failPendingOf(builderClaim: string, reason: string): Promise<number>;
+    /** The builder claims of the rows still pending (a row of a builder that is gone is the sweep's to end). */
+    pendingBuilders(): Promise<string[]>;
     prImage(orgId: string, environmentId: string, prSha: string): Promise<PrImageRow | null>;
     /** How many claims were granted a push to this sha's PR repository since `since` (the audit's rows, no extra state). */
     prPushAttempts(orgId: string, environmentId: string, prSha: string, since: string): Promise<number>;
@@ -329,7 +331,11 @@ export class ImageStoreService {
             const provider = config ? this.deps.providerFor(config) : undefined;
             if (!config || !provider) return undefined;
             const now = this.deps.now();
-            const grant = await provider.grant(config, { claimId: rec.claimId, organizationId: rec.orgId, repos: rec.repos, ttlSeconds: config.tokenTtlSeconds }, now);
+            // A claim that may push its PR image is renewed for at least the hold after its release: the cell pushes after the
+            // release, and no renewal reaches it then (the pool's token life is 15 min at most).
+            const pusher = rec.repos.some((r) => r.scope === 'pr' && r.push);
+            const ttlSeconds = pusher ? Math.max(config.tokenTtlSeconds, PR_IMAGE_PUSH_HOLD_MS / 1000 + 300) : config.tokenTtlSeconds;
+            const grant = await provider.grant(config, { claimId: rec.claimId, organizationId: rec.orgId, repos: rec.repos, ttlSeconds }, now);
             if (!(await this.deps.book.renewGrant(rec.claimId, grant.expiresAt))) return undefined;
             this.deps.metrics.imageStoreGrant('renewed');
             return toWire(grant);
@@ -369,7 +375,30 @@ export class ImageStoreService {
         const rec = await this.deps.book.grantOf(claimId);
         if (!rec || !rec.repos.some((r) => r.scope === 'pr' && r.push)) return false;
         const since = Date.parse(claim.releasedAt ?? claim.stateChangedAt ?? '');
-        return Number.isNaN(since) || this.deps.now().getTime() - since < PR_IMAGE_PUSH_HOLD_MS;
+        // No end time to count the hold from: not held.
+        return !Number.isNaN(since) && this.deps.now().getTime() - since < PR_IMAGE_PUSH_HOLD_MS;
+    }
+
+    /**
+     * The end of every hold: a pending row whose builder claim is no longer live and not held (the hold passed, or it never was)
+     * is failed and its credential revoked. Read from the rows, so it survives a hub restart and needs no waiting shard.
+     * Returns the claims it ended.
+     */
+    async sweepHeldBuilders(): Promise<string[]> {
+        const ended: string[] = [];
+        for (const claimId of await this.deps.book.pendingBuilders()) {
+            const state = await this.deps.claimState(claimId);
+            if (state !== null && LIVE_CLAIM_STATES.includes(state)) continue;
+            if (await this.pushMayRun(claimId)) continue;
+            try {
+                await this.endBuilder(claimId);
+                ended.push(claimId);
+            } catch (e) {
+                degrade('image_store_revoke', e, { claimId });
+                this.deps.log('warn', 'image_store.revoke_failed', { claimId, error: (e as Error).message });
+            }
+        }
+        return ended;
     }
 
     /** The builder is done for good: its credential revoked and a PR image it never finished failed, so its shards stop waiting. */

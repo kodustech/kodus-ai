@@ -19,6 +19,7 @@ export { peerCert } from './gateway/peer-cert';
 const h = (s: string) => createHash('sha256').update(s).digest();
 const REVOCATION_TICK_MS = 5_000;
 export const SILENCE_TICK_MS = 5_000;
+const PR_IMAGE_SWEEP_TICK_MS = 60_000;
 
 /**
  * Accepts the cells' outbound WebSocket at /cells (ADR-051): no compression,
@@ -34,6 +35,7 @@ export class CellGatewayService implements OnModuleInit, OnApplicationShutdown {
     private wss?: WebSocketServer;
     private revocations?: NodeJS.Timeout;
     private silence?: NodeJS.Timeout;
+    private prImages?: NodeJS.Timeout;
 
     constructor(
         private readonly adapterHost: HttpAdapterHost,
@@ -100,6 +102,15 @@ export class CellGatewayService implements OnModuleInit, OnApplicationShutdown {
             SILENCE_TICK_MS,
         );
         this.silence.unref?.();
+        this.prImages = setInterval(
+            () =>
+                void this.hub.sweepHeldPrImages().catch((e) => {
+                    this.hub.hubMetrics.backgroundError('pr_image_sweep');
+                    this.logger.error({ msg: 'pr_image.sweep_failed', error: (e as Error).message });
+                }),
+            PR_IMAGE_SWEEP_TICK_MS,
+        );
+        this.prImages.unref?.();
     }
 
     private accept(req: IncomingMessage, socket: Duplex, head: Buffer, cred: CellCredential) {
@@ -118,6 +129,7 @@ export class CellGatewayService implements OnModuleInit, OnApplicationShutdown {
     onApplicationShutdown() {
         if (this.revocations) clearInterval(this.revocations);
         if (this.silence) clearInterval(this.silence);
+        if (this.prImages) clearInterval(this.prImages);
         for (const c of this.wss?.clients ?? []) c.close(1012, 'hub restarting');
         this.wss?.close();
     }

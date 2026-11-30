@@ -40,7 +40,7 @@ function setup(over: { waitMs?: number; start?: string } = {}) {
         },
     });
     const pending = () => book.startPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', expiresAt: '2099-01-01T00:00:00.000Z' });
-    return { service, book, claims, readyAt, releasedAt, now: () => now, outcomes, logs, pending, onPoll: (f: (n: number) => void) => void (onPoll = f), polls: () => polls };
+    return { service, book, claims, readyAt, releasedAt, now: () => now, advance: (ms: number) => void (now += ms), outcomes, logs, pending, onPoll: (f: (n: number) => void) => void (onPoll = f), polls: () => polls };
 }
 
 describe('a suite shard waiting for its PR image', () => {
@@ -328,6 +328,58 @@ describe('a builder claim that ends while its PR image push may still run', () =
     it('fails at once a builder whose claim failed, even one that had been ready', async () => {
         const ctx = await released();
         ctx.claims.set('builder', 'failed');
+        await ctx.service.onClaimEnded('builder');
+        expect((await ctx.book.prImage('org', 'env', SHA))?.state).toBe('failed');
+    });
+});
+
+describe('the hold of a released builder (review follow-ups)', () => {
+    const writer = { ...ask, consumer: 'runtime', ref: { side: 'pr' as const, sha: SHA } };
+    const bk = { ...session, boundKey: 'run:org/run-1' };
+    const releasedBuilder = async (stamp: { releasedAt: boolean } = { releasedAt: true }) => {
+        const ctx = setup({ start: FAR });
+        await ctx.service.prepare(bk, writer, { claimId: 'builder', cellId: 'cell-s' });
+        ctx.readyAt.set('builder', new Date(ctx.now()).toISOString());
+        ctx.claims.set('builder', 'released');
+        if (stamp.releasedAt) ctx.releasedAt.set('builder', new Date(ctx.now()).toISOString());
+        return ctx;
+    };
+
+    it('renews the PR pusher credential for at least the hold, whatever the pool token life is, so a push after the release is not refused', async () => {
+        const ctx = await releasedBuilder();
+        const grant = await ctx.service.renewal({ claimId: 'builder' }, bk);
+        expect((Date.parse(grant!.expiresAt) - ctx.now()) / 1000).toBeGreaterThanOrEqual(PR_IMAGE_PUSH_HOLD_MS / 1000);
+    });
+
+    it('keeps the short renewal for a claim that cannot push', async () => {
+        const ctx = setup({ start: FAR });
+        await ctx.service.prepare({ ...session, boundKey: 'run:org/run-1' }, { ...ask, consumer: 'runtime', ref: { side: 'base' as const, sha: SHA } }, { claimId: 'base', cellId: 'cell-s' });
+        const grant = await ctx.service.renewal({ claimId: 'base' }, bk);
+        expect((Date.parse(grant!.expiresAt) - ctx.now()) / 1000).toBeLessThan(PR_IMAGE_PUSH_HOLD_MS / 1000);
+    });
+
+    it('a sweep ends a held builder at the end of the hold with no shard waiting: grant revoked, row failed', async () => {
+        const ctx = await releasedBuilder();
+        await ctx.service.onClaimEnded('builder');
+        await ctx.service.sweepHeldBuilders();
+        expect((await ctx.book.prImage('org', 'env', SHA))?.state).toBe('pending');
+        expect(await ctx.book.grantOf('builder')).not.toBeNull();
+        ctx.advance(PR_IMAGE_PUSH_HOLD_MS + 1);
+        await ctx.service.sweepHeldBuilders();
+        expect((await ctx.book.prImage('org', 'env', SHA))).toMatchObject({ state: 'failed', reason: 'builder_ended' });
+        expect(await ctx.book.grantOf('builder')).toBeNull();
+    });
+
+    it('the sweep leaves a pending row whose builder is still live', async () => {
+        const ctx = setup({ start: FAR });
+        await ctx.pending();
+        ctx.advance(PR_IMAGE_PUSH_HOLD_MS * 4);
+        await ctx.service.sweepHeldBuilders();
+        expect((await ctx.book.prImage('org', 'env', SHA))?.state).toBe('pending');
+    });
+
+    it('a released builder with no release time is not held', async () => {
+        const ctx = await releasedBuilder({ releasedAt: false });
         await ctx.service.onClaimEnded('builder');
         expect((await ctx.book.prImage('org', 'env', SHA))?.state).toBe('failed');
     });

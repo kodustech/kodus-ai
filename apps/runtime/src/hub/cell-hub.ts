@@ -220,6 +220,11 @@ export class CellHub {
         return dropped;
     }
 
+    /** Ends the PR image rows of builders released long enough ago that their push can no longer report (see ImageStoreService.sweepHeldBuilders). */
+    async sweepHeldPrImages(): Promise<string[]> {
+        return (await this.imageStore?.sweepHeldBuilders()) ?? [];
+    }
+
     // ---- connections and frames ----
 
     isConnected(cellId: string) {

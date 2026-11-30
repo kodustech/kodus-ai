@@ -64,6 +64,11 @@ export class PgImageStoreBook implements ImageStoreBook {
         return q.rowCount ?? 0;
     }
 
+    async pendingBuilders(): Promise<string[]> {
+        const r = await this.pool.query(`SELECT builder_claim FROM runtime.runtime_pr_images WHERE state = 'pending' AND expires_at > now()`);
+        return r.rows.map((x) => x.builder_claim as string);
+    }
+
     async prPushAttempts(orgId: string, environmentId: string, prSha: string, since: string): Promise<number> {
         const r = await this.pool.query(
             `SELECT count(*)::int AS n FROM runtime.runtime_image_store_grants WHERE org_id = $1 AND environment_id = $2 AND sha = $3 AND issued_at >= $4 AND repos @> '[{"scope":"pr","push":true}]'::jsonb`,
