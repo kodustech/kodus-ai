@@ -80,8 +80,8 @@ const row = (overrides: Partial<Record<SideOutcomeKind, PairClass>>): Record<Sid
  * The one table both the Runtime (sealProbeVerdict) and the publisher (isProvedFinding) read. A kind added to SIDE_OUTCOME_KINDS
  * without a row is a compile error. machine_lost is never decisive in this wave: GateStep carries no record that the app itself
  * died (as against the host or the cell), so a lost machine cannot back a finding (follow-up: a cell-side app-died field).
- * The weak pair, a base that booted with no cold comparison and a PR that did not boot, is decisive only because proveBoot
- * gives boot_failed to a PR whose blocker is neither the hub's boot timeout, nor a cell fault, nor an egress denial.
+ * A base that booted and a PR that did not are decisive only because proveBoot gives boot_failed to a PR only when a base
+ * built the same way (cold, from the recipe) booted: a base from prepared images never ran the build or the cold start the PR did.
  */
 export const SIDE_PAIR_RULES: Record<SideOutcomeKind, Record<SideOutcomeKind, PairClass>> = {
     answered: row({ answered: 'may_regress' }),
@@ -154,6 +154,10 @@ export function proveBoot(side: ProbeSide, outcome: 'booted' | 'blocked', facts:
     if (facts.coldBase === 'fails') return unproved('boot_failed', 'boot_not_attributed');
     // A side that only ran out of time says how long a build took, not what the PR broke, unless a base built the same way booted in time.
     if (facts.timedOutOnly && facts.coldBase !== 'boots') return unproved('boot_timeout_only', 'boot_time_only');
+    // Any other failure is the PR's only next to a base built the same way that booted. Without one the PR's failure has
+    // nothing to be compared with: a cold start that only a fresh build pays (an emulator's load timeout on a cold disk)
+    // fails the PR and never the base from prepared images (dev 2026-11-30: published as "1 regression").
+    if (facts.coldBase !== 'boots') return unproved('boot_failed', 'boot_not_attributed');
     return proved({ ...record, kind: 'boot_failed', healthyRounds: 0 });
 }
 

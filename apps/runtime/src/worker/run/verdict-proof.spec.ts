@@ -99,11 +99,13 @@ describe('golden replay: the boot outcomes measured on the 2026-11-28 mirror, la
         expect((await runRuntimeRun(h.req, h.deps)).state).toBe('regression');
     });
 
-    it('a cold base that could not be tried leaves the weak pair (base booted, PR failed on a non-time, non-infra blocker): a regression, as before, proved by records', async () => {
+    // Dev 2026-11-30: the PR's app built, then one emulator function missed its 10 s load on a cold disk; the base came from
+    // prepared images and no cold base could be tried. Published as "1 regression" until a fair comparison was required.
+    it('a cold base that could not be tried leaves nothing to compare the PR boot with: not attributed, and no finding', async () => {
         const h = fixture({ pr: blockedWith('toolchain', 'compose_up'), cold: blockedWith('platform', 'cell_lost') });
         await seed(h.projection, h.req);
-        expect((await runRuntimeRun(h.req, h.deps)).state).toBe('regression');
-        expect((await h.projection.get(h.req.runId))!.findings![0].proof).toMatchObject({ base: { proof: { kind: 'booted' } }, pr: { proof: { kind: 'boot_failed' } } });
+        expect((await runRuntimeRun(h.req, h.deps)).state).toBe('partly_tested');
+        expect((await h.projection.get(h.req.runId))!.findings ?? []).toEqual([]);
     });
 });
 

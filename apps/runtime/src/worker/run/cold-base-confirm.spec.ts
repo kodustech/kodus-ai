@@ -76,20 +76,22 @@ describe('a PR boot failure confirmed against a base built cold', () => {
     it.each([
         ['a cell that cannot build without its bake', 'skip_bake_unsupported'],
         ['a cell lost while it built', 'cell_lost'],
-    ])('stands as a regression when the cold base could not be tried: %s', async (_label, signature) => {
+    ])('is not attributed to the PR when the cold base could not be tried: %s', async (_label, signature) => {
         const h = fixture(() => ({ status: 'blocked', blockers: [{ kind: 'platform', signature, message: 'x' }] }));
         const req = shopRunRequest();
         await seed(h.projection, req);
-        expect((await runRuntimeRun(req, h.deps)).state).toBe('regression');
+        expect((await runRuntimeRun(req, h.deps)).state).toBe('partly_tested');
+        expect((await h.projection.get(req.runId))!.findings ?? []).toEqual([]);
     });
 
-    it('stands as a regression when the cold acquire throws', async () => {
+    it('is not attributed to the PR when the cold acquire throws', async () => {
         const h = fixture(() => {
             throw new Error('hub unreachable');
         });
         const req = shopRunRequest();
         await seed(h.projection, req);
-        expect((await runRuntimeRun(req, h.deps)).state).toBe('regression');
+        expect((await runRuntimeRun(req, h.deps)).state).toBe('partly_tested');
+        expect((await h.projection.get(req.runId))!.findings ?? []).toEqual([]);
     });
 
     it('asks nothing of a base that was already built cold: its boot is the fair comparison', async () => {

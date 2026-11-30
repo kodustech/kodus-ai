@@ -1162,18 +1162,23 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
             const cold = await confirmedByColdBase(run);
             coldBase = cold;
             if (cold === 'fails') return { finished: await prBootNotAttributed(run, b, pr, 'the base fails to build here too; not attributed to the PR', kindOf(proveBoot('pr', 'blocked', sideFacts(pr, { coldBase: cold })))) };
-            // A side that only ran out of time says how long our build took, not what the PR broke: without a base built
-            // the same way that booted in time there is no comparison (dev 2026-11-28: published as "1 regression").
-            if (cold === 'unknown' && timedOutOnly(pr))
+            // Without a base built the same way that booted there is no comparison: a side that only ran out of time says
+            // how long our build took (dev 2026-11-28), and any other failure may be a cold start only a fresh build pays
+            // (dev 2026-11-30: an emulator's load timeout on a cold disk). Both were published as "1 regression".
+            if (cold === 'unknown') {
+                const slow = timedOutOnly(pr);
                 return {
                     finished: await prBootNotAttributed(
                         run,
                         b,
                         pr,
-                        "the PR's boot ran out of time and no base built the same way could be tried; not attributed to the PR",
-                        kindOf(proveBoot('pr', 'blocked', sideFacts(pr, { timedOutOnly: true, coldBase: cold }))),
+                        slow
+                            ? "the PR's boot ran out of time and no base built the same way could be tried; not attributed to the PR"
+                            : 'the PR did not start and no base built the same way could be tried to compare; not attributed to the PR',
+                        kindOf(proveBoot('pr', 'blocked', sideFacts(pr, { timedOutOnly: slow, coldBase: cold }))),
                     ),
                 };
+            }
         }
         const boot: ProbeVerdict = {
             probeId: 'boot',
