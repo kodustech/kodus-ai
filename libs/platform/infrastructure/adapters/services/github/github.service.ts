@@ -6530,6 +6530,25 @@ This is an experimental feature that generates committable changes. Review the d
 
             // Defensive: extract repo name in case fullName (owner/name) is passed
             const repoName = extractRepoName(repository.name);
+            const owner = this.ownerOf(repository, githubAuthDetail);
+
+            // A finding that names a file but no line (#2420) goes on that
+            // file: a conversation comment has no reply thread, so @kody could
+            // not be asked about it. GitHub refusing it keeps the old comment.
+            const file = params.suggestion?.relevantFile;
+            if (file) {
+                const fileComment = await this.createFileLevelComment({
+                    octokit,
+                    owner,
+                    repo: repoName,
+                    prNumber,
+                    path: file,
+                    body,
+                });
+                if (fileComment) {
+                    return fileComment;
+                }
+            }
 
             const response = await octokit.issues.createComment({
                 owner: this.ownerOf(repository, githubAuthDetail),
@@ -6548,6 +6567,43 @@ This is an experimental feature that generates committable changes. Review the d
                 metadata: {
                     ...params,
                 },
+            });
+            return null;
+        }
+    }
+
+    /** A review comment on a whole file; null when GitHub refuses it. */
+    private async createFileLevelComment(params: {
+        octokit: Octokit;
+        owner: string;
+        repo: string;
+        prNumber: number;
+        path: string;
+        body: string;
+    }): Promise<any | null> {
+        const { octokit, owner, repo, prNumber, path, body } = params;
+        try {
+            const { data: pullRequest } = await octokit.pulls.get({
+                owner,
+                repo,
+                pull_number: prNumber,
+            });
+            const { data } = await octokit.pulls.createReviewComment({
+                owner,
+                repo,
+                pull_number: prNumber,
+                commit_id: pullRequest.head.sha,
+                path: path.replace(/^\/+/, ''),
+                subject_type: 'file',
+                body,
+            });
+            return data;
+        } catch (error) {
+            this.logger.warn({
+                message: `GitHub refused a file-level comment on ${path} for PR#${prNumber}; posting it in the conversation`,
+                context: GithubService.name,
+                error,
+                metadata: { repo, prNumber, path, status: error?.status },
             });
             return null;
         }
