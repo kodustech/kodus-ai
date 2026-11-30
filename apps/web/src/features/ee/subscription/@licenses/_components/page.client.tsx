@@ -26,10 +26,12 @@ import { Switch } from "src/core/components/ui/switch";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { useSubscriptionStatus } from "src/features/ee/subscription/_hooks/use-subscription-status";
 
+import { ExportCsvButton } from "../../_components/export-csv-button";
 import { TableFilterContext } from "../../_providers/table-filter-context";
 import { refreshOrganizationMembers } from "../../_services/billing/fetch";
 import { AssignByGitIdButton } from "./assign-by-git-id-modal";
 import { columns, type LicenseTableRow } from "./columns";
+import { licenseRowsToCsv } from "./export-csv";
 import { PruneSeatsModal } from "./prune-seats-modal";
 
 const DEFAULT_REVOKE_GRACE_DAYS = 7;
@@ -285,6 +287,12 @@ export const LicensesPageClient = ({
                         onClick={handleRefreshMembers}>
                         Refresh members
                     </Button>
+                    <ExportCsvButton
+                        table="pr_licenses"
+                        rowCount={data.length}
+                        buildCsv={() => licenseRowsToCsv(data)}
+                        membersComplete={!membersUnavailable}
+                    />
                 </div>
             </div>
             <DataTable
