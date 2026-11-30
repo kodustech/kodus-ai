@@ -11,6 +11,7 @@ import { generateText } from 'ai';
 import { BYOKProvider } from '@libs/llm/model-providers';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { wrapByokModel } from './byok-model-wrapper';
+import { retryThroughNamedWindows } from './rate-limit-window';
 
 const googlePerMinute = (seconds: string) =>
     new APICallError({
@@ -142,5 +143,82 @@ describe('a per-minute 429 retried by the agent loop', () => {
             (thrown as { responseHeaders: Record<string, string> })
                 .responseHeaders['retry-after-ms'],
         ).toBeUndefined();
+    });
+});
+
+// #2130 QA of #2792: a review whose every call recovered from its 429s still
+// sent the org "returned 5 errors … Reviews may be impacted". The call holds
+// the reports of the 429s it meets and files only the one it gives up on.
+describe('the org error report of a rate-limited request', () => {
+    const params = {
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }],
+    } as never;
+    const reported = () => {
+        const reporter = jest.fn();
+        const failing = (n: number) => {
+            const at: number[] = [];
+            return {
+                specificationVersion: 'v4',
+                provider: 'test-provider',
+                modelId: 'gemini-3.8-flash',
+                supportedUrls: {},
+                doGenerate: jest.fn(async () => {
+                    at.push(Date.now());
+                    if (at.length <= n) throw googlePerMinute('0.01');
+                    return {
+                        content: [{ type: 'text', text: 'ok' }],
+                        finishReason: 'stop',
+                        usage: {
+                            inputTokens: 1,
+                            outputTokens: 1,
+                            totalTokens: 2,
+                        },
+                        warnings: [],
+                    };
+                }),
+                doStream: jest.fn(),
+            } as any;
+        };
+        const wrapped = (n: number) =>
+            wrapByokModel(failing(n), {
+                byokConfig: slot,
+                organizationId: 'org-retry-delay',
+                provider: 'google_gemini',
+                reporter,
+            });
+        return { reporter, wrapped };
+    };
+
+    beforeEach(() => jest.spyOn(Math, 'random').mockReturnValue(0));
+    afterEach(() => jest.restoreAllMocks());
+
+    it('is not filed when the call recovers from it', async () => {
+        const { reporter, wrapped } = reported();
+        const model = wrapped(3);
+
+        await retryThroughNamedWindows(async () => model.doGenerate(params));
+
+        expect(reporter).not.toHaveBeenCalled();
+    });
+
+    it('is filed once when the call gives up on it', async () => {
+        const { reporter, wrapped } = reported();
+        const model = wrapped(50);
+
+        await expect(
+            retryThroughNamedWindows(async () => model.doGenerate(params)),
+        ).rejects.toBeDefined();
+
+        expect(reporter).toHaveBeenCalledTimes(1);
+        expect(reporter.mock.calls[0][0].category).toBe('RATE_LIMIT');
+    });
+
+    it('is filed at once outside a call that holds reports, as before', async () => {
+        const { reporter, wrapped } = reported();
+        const model = wrapped(1);
+
+        await expect(model.doGenerate(params)).rejects.toBeDefined();
+
+        expect(reporter).toHaveBeenCalledTimes(1);
     });
 });

@@ -1118,20 +1118,23 @@ export class TestByokConnectionUseCase {
         const base = { latencyMs, httpStatus: status, providerMessage };
 
         // A spent key comes back as 429, 400 (Anthropic's credit balance and
-        // spend cap) or 403 (OpenRouter's key limit). The classifier the
-        // review uses tells it apart from a rate limit, a bad request or a
-        // wrong key, so the Test and the review comment never disagree about
-        // one key (QA of #2700, #2792 review).
-        if (
-            (status === 400 || status === 403 || status === 429) &&
-            classifyLLMError({
-                statusCode: status,
-                message: providerMessage ?? '',
-                // The body as the review's error carries it: Google names a
-                // per-minute window there, not always in the message.
-                responseBody: bodyText(responseBody),
-            }).category === LlmErrorCategory.QUOTA_EXCEEDED
-        ) {
+        // spend cap) or 403 (OpenRouter's key limit), and Google refuses a
+        // wrong key with a 400 ("API key not valid"). The classifier the
+        // review uses tells them apart from a rate limit or a bad request, so
+        // the Test and the review comment never disagree about one key (QA of
+        // #2700, #2792 review, #2130 QA of #2792).
+        const category =
+            status === 400 || status === 403 || status === 429
+                ? classifyLLMError({
+                      statusCode: status,
+                      message: providerMessage ?? '',
+                      // The body as the review's error carries it: Google
+                      // names a per-minute window there, not always in the
+                      // message.
+                      responseBody: bodyText(responseBody),
+                  }).category
+                : undefined;
+        if (category === LlmErrorCategory.QUOTA_EXCEEDED) {
             return {
                 ok: false,
                 code: 'payment',
@@ -1141,7 +1144,11 @@ export class TestByokConnectionUseCase {
             };
         }
 
-        if (status === 401 || status === 403) {
+        if (
+            status === 401 ||
+            status === 403 ||
+            (status === 400 && category === LlmErrorCategory.AUTH_INVALID)
+        ) {
             return {
                 ok: false,
                 code: 'auth',

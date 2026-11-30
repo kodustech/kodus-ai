@@ -39,6 +39,11 @@ import {
     type ClassifiedErrorInfo,
 } from '@libs/llm/error-classifier';
 import { extractProviderMessage } from '@libs/llm/review-error-diagnostics';
+import {
+    holdRateLimitReport,
+    noteAnswered,
+    rateLimitKey,
+} from '@libs/llm/rate-limit-window';
 import { createLogger } from '@libs/core/log/logger';
 import {
     MAX_REFUSAL_RETRIES,
@@ -245,7 +250,11 @@ export function wrapByokModel(
                 };
                 const run = async () => {
                     try {
-                        return await generate();
+                        const answer = await generate();
+                        // The limit this slot shares is admitting requests:
+                        // calls it holds back are in a queue, not refused.
+                        noteAnswered(rateLimitKey(slot, opts.organizationId));
+                        return answer;
                     } catch (err) {
                         // Classify (so downstream can read the canonical category)
                         // and report — never let the reporter mask the LLM error.
@@ -282,7 +291,7 @@ export function wrapByokModel(
                                 })?.armCooldown(cooldownMs);
                             }
                         }
-                        try {
+                        const report = () =>
                             opts.reporter?.({
                                 organizationId: opts.organizationId,
                                 provider:
@@ -301,6 +310,20 @@ export function wrapByokModel(
                                 httpStatus: classified?.httpStatus,
                                 routingRefusal: classified?.routingRefusal,
                             });
+                        try {
+                            // A 429 the call goes on to recover from (it
+                            // waits the window and is admitted) is not an
+                            // error of the org's model: the call holds its
+                            // report and files only the one it gives up on
+                            // (#2130 QA: "returned 5 errors … Reviews may be
+                            // impacted" after a review that succeeded).
+                            if (
+                                classified?.category !==
+                                    LlmErrorCategory.RATE_LIMIT ||
+                                !holdRateLimitReport(err, report)
+                            ) {
+                                report();
+                            }
                         } catch {
                             /* reporter failures must not surface */
                         }

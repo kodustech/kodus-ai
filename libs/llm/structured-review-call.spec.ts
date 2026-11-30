@@ -97,6 +97,12 @@ const base = {
 };
 
 const modelsUsed = () => mockGenerate.mock.calls.map((c) => c[0].model);
+/** The slot with an org fallback, as `resolveTaskSlot` stamps it. */
+const withFallback = (slot: object) =>
+    ({
+        ...slot,
+        fallback: { provider: 'openai', model: 'fallback-model' },
+    }) as any;
 
 /** No 2nd (fallback) model is ever built — the run resolves ONE model. The
  *  builder is only ever handed the resolved `main` slot, never a fallback slot. */
@@ -1150,9 +1156,9 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         assertNoSecondModelBuilt();
     });
 
-    it('RATE_LIMIT (429) while IN COOLDOWN → no re-issue, throws marked exhausted', async () => {
+    it('RATE_LIMIT (429) while IN COOLDOWN with a fallback → no re-issue, throws marked exhausted', async () => {
         // Slot in cooldown (arm-then-honor): a 429 never re-fires into it, and
-        // the error is left eligible for the fallback.
+        // the error is left eligible for the fallback, which is its own slot.
         mockGetLimiter.mockReturnValue({ isInCooldown: () => true });
         const rateErr: any = new Error('rate limit exceeded');
         rateErr.status = 429;
@@ -1160,7 +1166,7 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
 
         const thrown = await runStructuredReviewCall({
             ...base,
-            byokConfig: { main: { provider: 'openai' } } as any,
+            byokConfig: withFallback({ main: { provider: 'openai' } }),
         }).catch((e) => e);
 
         expect(thrown).toBe(rateErr);
@@ -1168,6 +1174,32 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         expect(mockGenerate).toHaveBeenCalledTimes(1);
         assertNoSecondModelBuilt();
     });
+
+    // #2130 QA of #2803 (S7): with cooldownMs set and no fallback, every
+    // one-shot call failed at once on the first 429, though nothing else
+    // could serve it. The limiter holds the re-issue until the cooldown ends.
+    it.each([
+        ['naming no window', 'rate limit exceeded'],
+        ['naming its window', 'Resource exhausted. Please retry in 20s.'],
+    ])(
+        'RATE_LIMIT (429) %s while IN COOLDOWN with no fallback → waits and re-issues',
+        async (_, message) => {
+            mockGetLimiter.mockReturnValue({ isInCooldown: () => true });
+            mockGenerate
+                .mockRejectedValueOnce(
+                    Object.assign(new Error(message), { status: 429 }),
+                )
+                .mockResolvedValueOnce(ok({ violations: ['after cooldown'] }));
+
+            const out = await runStructuredReviewCall({
+                ...base,
+                byokConfig: { main: { provider: 'openai' } } as any,
+            });
+
+            expect(out).toEqual({ violations: ['after cooldown'] });
+            expect(mockGenerate).toHaveBeenCalledTimes(2);
+        },
+    );
 
     it('RATE_LIMIT (429) with NO cooldown → one re-issue after a seconds-long wait', async () => {
         mockGetLimiter.mockReturnValue(null);
@@ -1370,7 +1402,7 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         expect(mockGenerate).toHaveBeenCalledTimes(2);
     });
 
-    it('a window, then the slot cools down → no more re-issues', async () => {
+    it('a window, then the slot cools down → no more re-issues when a fallback can serve', async () => {
         const limiter = { isInCooldown: jest.fn(() => false) };
         mockGetLimiter.mockReturnValue(limiter);
         const again = Object.assign(new Error('Please retry in 20s.'), {
@@ -1387,9 +1419,10 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
                 return Promise.reject(again);
             });
 
-        const thrown = await runStructuredReviewCall({ ...base }).catch(
-            (e) => e,
-        );
+        const thrown = await runStructuredReviewCall({
+            ...base,
+            byokConfig: withFallback({ provider: 'openai' }),
+        }).catch((e) => e);
 
         expect(thrown).toBe(again);
         expect(retriesWereExhausted(thrown)).toBe(true);
@@ -1454,6 +1487,68 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         expect(retriesWereExhausted(thrown)).toBe(true);
         expect(mockGenerate).toHaveBeenCalledTimes(2);
         assertNoSecondModelBuilt();
+    });
+
+    // #2130 QA of #2803, S8a: the re-issue loop met a 500 after two windows
+    // and threw it; it gets the transient re-issue like any first failure.
+    it('two windows, then a 500 → the transient re-issue still answers', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        const windowed = () =>
+            Object.assign(new Error('Please retry in 20s.'), { status: 429 });
+        mockGenerate
+            .mockRejectedValueOnce(windowed())
+            .mockRejectedValueOnce(windowed())
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Internal server error'), {
+                    status: 500,
+                }),
+            )
+            .mockResolvedValueOnce(ok({ violations: ['answered'] }));
+
+        const out = await runStructuredReviewCall({ ...base });
+
+        expect(out).toEqual({ violations: ['answered'] });
+        expect(mockGenerate).toHaveBeenCalledTimes(4);
+    });
+
+    // #2130 QA of #2803, S8b: an unparseable answer was re-asked, the re-ask
+    // met a per-minute 429 and the call gave up 7 ms later, without a fallback
+    // to take it. The re-ask waits the named window like any request.
+    it('a re-ask that meets a named window waits it, then answers', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        (sleep as jest.Mock).mockClear();
+        const parseFail = new NoObjectGeneratedError({
+            message: 'No object generated: could not parse the response',
+            text: 'Sorry, I am not able to produce that format right now.',
+            cause: new JSONParseError({ text: 'Sorry', cause: null }),
+            usage: undefined,
+            finishReason: 'stop',
+            response: undefined,
+        } as any);
+        mockGenerate
+            .mockRejectedValueOnce(parseFail)
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Please retry in 20s.'), {
+                    status: 429,
+                }),
+            )
+            .mockResolvedValueOnce(ok({ groups: [1] }));
+
+        const out = await runStructuredReviewCall({
+            ...base,
+            schema: z.object({ groups: z.array(z.number()) }),
+            byokConfig: {
+                provider: 'open_router',
+                model: 'z-ai/glm-5.3',
+                apiKey: 'enc',
+            } as any,
+        });
+
+        expect(out).toEqual({ groups: [1] });
+        expect(mockGenerate).toHaveBeenCalledTimes(3);
+        expect(
+            (sleep as jest.Mock).mock.calls.at(-1)[0],
+        ).toBeGreaterThanOrEqual(20_000);
     });
 
     it('transient failure NOT in cooldown → still exactly ONE same-model re-issue', async () => {
@@ -1757,7 +1852,7 @@ describe('reroute-json — a 429 is re-issued once, then handed to the fallback'
         expect(mockGenerate).toHaveBeenCalledTimes(2);
     });
 
-    it('429 while the slot is in cooldown → no re-issue, marked exhausted', async () => {
+    it('429 while the slot is in cooldown, with a fallback → no re-issue, marked exhausted', async () => {
         mockGetLimiter.mockReturnValue({ isInCooldown: () => true });
         const rateErr = rateLimited('too many requests');
         mockGenerate.mockRejectedValueOnce(rateErr);
@@ -1765,7 +1860,7 @@ describe('reroute-json — a 429 is re-issued once, then handed to the fallback'
         const thrown = await runStructuredReviewCall({
             ...base,
             schema: keepSchema,
-            byokConfig: rerouteSlot,
+            byokConfig: withFallback(rerouteSlot),
         }).catch((e) => e);
 
         expect(thrown).toBe(rateErr);

@@ -3,6 +3,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import { LLM } from '@libs/llm/llm';
 import { timeSync } from '@libs/core/infrastructure/activity/time-sync';
 import { LLM_ENVELOPE_TAG } from '@libs/llm/log-tags';
+import { RateLimitPausedClock } from '@libs/llm/rate-limit-window';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { ObservabilityService } from '@libs/core/log/observability.service';
 import { createLogger } from '@libs/core/log/logger';
@@ -311,6 +312,11 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 lookup.available && !!input.remoteCommands,
             );
             const scheduleEvidence = pLimit(4); // shared across all shards of this review
+            // The evidence time budget runs on a clock that stops while any
+            // check waits a window a per-minute 429 names: under a limit the
+            // whole review shares, those waits are the provider's queue, not
+            // evidence work, and the budget ran out on them (#2130).
+            const evidenceClock = new RateLimitPausedClock();
             let evidenceChecks = 0;
             let evidenceFailures = 0;
             let evidenceSkipped = 0;
@@ -356,7 +362,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                         },
                     });
                     const candidates = parsed?.violations ?? [];
-                    const evidenceDeadline = Date.now() + 180_000;
+                    const evidenceDeadline = evidenceClock.now() + 180_000;
                     const evaluated = await Promise.all(
                         candidates.map(async (candidate: RawShardViolation) => {
                             const rule = ruleForCandidate(candidate, shard);
@@ -380,16 +386,19 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                                     shardRuleId: candidate.ruleId,
                                 };
                                 let reason: string;
-                                if (Date.now() >= evidenceDeadline) {
+                                if (evidenceClock.now() >= evidenceDeadline) {
                                     evidenceSkipped++;
                                     reason = 'evidence_deadline';
                                 } else {
                                     evidenceChecks++;
                                     try {
-                                        reason = await verifyEvidence(
-                                            candidate,
-                                            shard,
-                                            evidenceDeadline,
+                                        reason = await evidenceClock.run(() =>
+                                            verifyEvidence(
+                                                candidate,
+                                                shard,
+                                                evidenceDeadline,
+                                                evidenceClock,
+                                            ),
                                         );
                                         if (reason === 'verified')
                                             return {

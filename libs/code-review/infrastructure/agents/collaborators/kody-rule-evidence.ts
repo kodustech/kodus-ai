@@ -10,6 +10,7 @@ import {
 import type { ReviewAgentInput } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { LLM } from '@libs/llm/llm';
+import { RateLimitPausedClock } from '@libs/llm/rate-limit-window';
 import { z } from 'zod';
 import {
     cutDescription,
@@ -193,9 +194,28 @@ export function kodyRuleEvidenceVerifier(
         violation: RawShardViolation,
         shard: RuleShard,
         deadline: number,
+        // The review's evidence time, which stops while any check waits a
+        // window a per-minute 429 names; `deadline` is on it.
+        reviewClock: RateLimitPausedClock = new RateLimitPausedClock(),
     ) => {
+        // This candidate's own 90 s stop only for its own waits: a shared
+        // per-minute limit held the check back past them and the abort cut
+        // the wait ("Delay was aborted", #2130 QA of #2803).
+        const ownClock = new RateLimitPausedClock();
+        return ownClock.run(() =>
+            checkCandidate(violation, shard, deadline, reviewClock, ownClock),
+        );
+    };
+
+    async function checkCandidate(
+        violation: RawShardViolation,
+        shard: RuleShard,
+        deadline: number,
+        reviewClock: RateLimitPausedClock,
+        ownClock: RateLimitPausedClock,
+    ) {
         const remainingMs = () =>
-            Math.max(1, Math.min(90_000, deadline - Date.now()));
+            Math.max(1, Math.min(90_000, deadline - reviewClock.now()));
         const rule = ruleForCandidate(violation, shard);
         if (!rule) return 'unknown_rule' as const;
         // A file shard sees the PR title and description too, and a rule
@@ -244,7 +264,7 @@ export function kodyRuleEvidenceVerifier(
                 },
                 {
                     runId: `kody-rule-verify:${input.prNumber}:${rule.uuid}`,
-                    signal: AbortSignal.timeout(remainingMs()),
+                    signal: ownClock.timeoutSignal(remainingMs()),
                     services: { readEvidence },
                 },
             );
@@ -279,7 +299,7 @@ export function kodyRuleEvidenceVerifier(
             })
             .join('\n')
             .slice(0, 8000);
-        if (Date.now() >= deadline)
+        if (reviewClock.now() >= deadline)
             throw new Error('Kody Rule evidence deadline reached');
         const verdict = await LLM.run({
             byokConfig: slot,
@@ -299,5 +319,5 @@ export function kodyRuleEvidenceVerifier(
         return verdict.verdict === 'violated'
             ? ('unsupported_citation' as const)
             : verdict.verdict;
-    };
+    }
 }
