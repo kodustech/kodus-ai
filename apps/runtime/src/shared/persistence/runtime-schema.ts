@@ -1429,6 +1429,14 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         CREATE INDEX IF NOT EXISTS runtime_suite_main_obs_sha_idx ON runtime.runtime_suite_main_observations (environment_id, main_sha, suite_digest, spec);
         CREATE INDEX IF NOT EXISTS runtime_suite_main_obs_spec_idx ON runtime.runtime_suite_main_observations (environment_id, spec, observed_at DESC);`,
     },
+    {
+        version: 67,
+        name: 'a template row records that its saved snapshot is gone at the provider',
+        // A replaced template's snapshot whose delete failed, and the snapshot a failed build may have saved, stayed at the
+        // provider with nothing to delete them: each one held a slot of the account's saved snapshots and a daily charge. The
+        // rebuild pass deletes them (template-rebuild.ts) and marks the row here, so it never asks again. Null: not known gone.
+        sql: `ALTER TABLE runtime.runtime_env_templates ADD COLUMN IF NOT EXISTS snapshot_gone_at timestamptz;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

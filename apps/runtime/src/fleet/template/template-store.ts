@@ -102,6 +102,16 @@ export interface TemplateStore {
      */
     lastFailure(organizationId: string, environmentId: string, poolId: string, cellBase: string): Promise<string | null>;
     /**
+     * The saved snapshots no template serves and none was seen deleted: a replaced template's whose delete failed, or one a
+     * failed build may have saved. Only rows untouched for an hour, and never a name a ready or building row of any pool names
+     * (a template's name has no pool in it), so a build that takes a row over is never cut under it. At most `limit`.
+     */
+    strandedSnapshots(limit: number): Promise<string[]>;
+    /** Records that the snapshot is gone at the provider, on every replaced or failed row that names it. */
+    markSnapshotGone(name: string): Promise<void>;
+    /** How many distinct snapshots the templates hold at the provider: served, being built, or not yet seen deleted. */
+    savedSnapshots(): Promise<number>;
+    /**
      * Whether this fingerprint needs no build now: a template ready or building on `cellBase` holds it, or its build failed after
      * `failedAfter`, or the provider's account refused it in the last PROVIDER_BLOCKED_BACKOFF_HOURS (a watchdog-ended build never backs off).
      */
@@ -127,7 +137,7 @@ export class PgTemplateStore implements TemplateStore {
     async begin(t: Omit<TemplateRow, 'state'> & { setupHostId?: string }) {
         const r = await this.db.query(
             `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, setup_host_id, cell_base, input_key) VALUES ($1, $2, $3, $4, $5, 'building', $6, $7, $8)
-             ON CONFLICT (org_id, environment_id, pool_id, fingerprint) DO UPDATE SET state = 'building', failure = NULL, setup_key = NULL, setup_requested_at = NULL, setup_host_id = EXCLUDED.setup_host_id,
+             ON CONFLICT (org_id, environment_id, pool_id, fingerprint) DO UPDATE SET state = 'building', failure = NULL, snapshot_gone_at = NULL, setup_key = NULL, setup_requested_at = NULL, setup_host_id = EXCLUDED.setup_host_id,
                  snapshot_name = EXCLUDED.snapshot_name, cell_base = EXCLUDED.cell_base, input_key = EXCLUDED.input_key,
                  retired_snapshot = CASE WHEN runtime_env_templates.state = 'ready' AND runtime_env_templates.snapshot_name <> EXCLUDED.snapshot_name THEN runtime_env_templates.snapshot_name ELSE runtime_env_templates.retired_snapshot END,
                  updated_at = now()
@@ -186,6 +196,28 @@ export class PgTemplateStore implements TemplateStore {
         );
         const row = r.rows[0] as { state: string; failure: string | null } | undefined;
         return row?.state === 'failed' ? (row.failure ?? '') : null;
+    }
+
+    async strandedSnapshots(limit: number) {
+        const r = await this.db.query(
+            `SELECT DISTINCT t.snapshot_name FROM runtime.runtime_env_templates t
+              WHERE t.state IN ('replaced', 'failed') AND t.snapshot_gone_at IS NULL AND t.updated_at < now() - interval '1 hour'
+                AND NOT EXISTS (SELECT 1 FROM runtime.runtime_env_templates o WHERE o.snapshot_name = t.snapshot_name AND o.state IN ('ready', 'building'))
+              LIMIT $1`,
+            [limit],
+        );
+        return r.rows.map((x: { snapshot_name: string }) => x.snapshot_name);
+    }
+
+    async markSnapshotGone(name: string) {
+        await this.db.query(`UPDATE runtime.runtime_env_templates SET snapshot_gone_at = now() WHERE snapshot_name = $1 AND state IN ('replaced', 'failed') AND snapshot_gone_at IS NULL`, [name]);
+    }
+
+    async savedSnapshots() {
+        const r = await this.db.query(
+            `SELECT count(DISTINCT snapshot_name)::int AS n FROM runtime.runtime_env_templates WHERE state IN ('ready', 'building') OR (state IN ('replaced', 'failed') AND snapshot_gone_at IS NULL)`,
+        );
+        return Number(r.rows[0]?.n ?? 0);
     }
 
     async holds(t: TemplateKey & { cellBase: string }, failedAfter: Date) {

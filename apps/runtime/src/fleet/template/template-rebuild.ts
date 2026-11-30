@@ -1,3 +1,4 @@
+import type { HostImagePort } from '@libs/runtime/fleet/host-provider';
 import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
@@ -19,13 +20,15 @@ export const REBUILD_WINDOW_MS = 24 * 3_600_000;
 /** A fingerprint whose build failed this recently is left alone, so a broken bake is not rebuilt on every pass (the trigger uses the same bound). */
 export const REBUILD_FAILURE_BACKOFF_MS = TEMPLATE_FAILURE_BACKOFF_MS;
 const BATCH = 200;
+/** Stranded snapshots deleted per pass: a backlog drains over a few minutes without a burst of provider calls. */
+export const STRANDED_PER_PASS = 5;
 
 /** A template build's own setup (bound key `template:`) is never a reason to build again; nor is a setup that is not active on the default branch. */
 const eligible = (rec: EnvironmentSetupRecord) => rec.state === 'active' && rec.refSource === 'default_branch' && !rec.key.startsWith('template:');
 
 export interface TemplateRebuildDeps {
     setups: SetupCandidatesReader;
-    templates: Pick<TemplateStore, 'holds' | 'building' | 'failStale' | 'readyOfKey' | 'noteMain' | 'refreshInFlight'>;
+    templates: Pick<TemplateStore, 'holds' | 'building' | 'failStale' | 'readyOfKey' | 'noteMain' | 'refreshInFlight' | 'strandedSnapshots' | 'markSnapshotGone' | 'savedSnapshots'>;
     /** When a ready template of an unchanged key is rebuilt anyway (host-providers.md §8.2.2). Absent: never. */
     freshness?: TemplateFreshnessPolicy;
     /** The setup host ids the provider lists as alive; null when it could not be asked. Absent: the watchdog never judges by the host. */
@@ -33,12 +36,16 @@ export interface TemplateRebuildDeps {
     /** The boat perRun pools of the fleet, with the orgs each admits. */
     boatPools(): Promise<Array<{ poolId: string; pool: HostPool }>>;
     trigger: Pick<TemplateBuildTrigger, 'onSetupFinished' | 'onMainKept'>;
+    /** The boat provider's saved snapshots. Absent: stranded snapshots are left where they are. */
+    images?: Pick<HostImagePort, 'remove'>;
     now(): number;
     log?(msg: string, fields: Record<string, unknown>): void;
 }
 
 export class TemplateRebuildPass {
     private running = false;
+    /** The count last logged, so `template.snapshots_saved` says each change once, not every minute. */
+    private lastSaved: number | null = null;
     constructor(
         private readonly locks: DistributedLocks,
         private readonly d: TemplateRebuildDeps,
@@ -61,6 +68,7 @@ export class TemplateRebuildPass {
         const pools = await this.d.boatPools();
         if (pools.length === 0) return 0;
         await this.reapStaleBuilds(pools);
+        await this.deleteStranded();
         const admitted = (p: { pool: HostPool }, org: string) => !p.pool.admission || p.pool.admission.allowOrgs.includes(org);
         const orgs = pools.some((p) => !p.pool.admission) ? null : [...new Set(pools.flatMap((p) => p.pool.admission?.allowOrgs ?? []))];
         const now = this.d.now();
@@ -78,6 +86,28 @@ export class TemplateRebuildPass {
             await this.d.trigger.onSetupFinished(rec, why === 'new' ? undefined : { refresh: why });
         }
         return triggered;
+    }
+
+    /**
+     * Deletes the saved snapshots no template serves (TemplateStore.strandedSnapshots): a replaced template's whose delete
+     * failed, or one a failed build saved. Each held a slot of the account's saved snapshots and a daily charge until now.
+     * A delete that fails is tried again on a later pass. Then says how many the templates hold, when that changed.
+     */
+    private async deleteStranded(): Promise<void> {
+        if (this.d.images) {
+            for (const name of await this.d.templates.strandedSnapshots(STRANDED_PER_PASS)) {
+                try {
+                    await this.d.images.remove(name);
+                    await this.d.templates.markSnapshotGone(name);
+                    this.d.log?.('template.stranded_deleted', { name });
+                } catch (e) {
+                    this.d.log?.('template.stranded_delete_failed', { name, error: (e as Error).message });
+                }
+            }
+        }
+        const saved = await this.d.templates.savedSnapshots();
+        if (saved !== this.lastSaved) this.d.log?.('template.snapshots_saved', { saved });
+        this.lastSaved = saved;
     }
 
     /**

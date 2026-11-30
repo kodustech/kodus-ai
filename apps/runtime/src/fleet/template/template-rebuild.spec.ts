@@ -250,3 +250,85 @@ describe('the template rebuild pass, keyed by build inputs', () => {
         expect(await w.templates.readyName('org-1', 'env-1', 'p', '')).toBe('refresh-1');
     });
 });
+
+// A replaced template whose delete failed, and the snapshot a failed build may have saved, stayed at boat with nothing left to
+// delete them: each held one of the account's saved snapshots and a daily charge (boat bills a saved snapshot per day).
+describe('the template rebuild pass, deleting the snapshots no template serves', () => {
+    beforeEach(() => jest.useFakeTimers({ now: new Date('2026-11-30T12:00:00Z'), doNotFake: ['setImmediate', 'nextTick'] }));
+    afterEach(() => jest.useRealTimers());
+
+    function gcWorld(remove: (name: string) => Promise<void> = async () => undefined) {
+        const templates = new InMemoryTemplateStore();
+        const removed: string[] = [];
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        const locks = { withLock: async (_k: string, fn: () => Promise<any>) => fn(), tryWithLock: async (_k: string, fn: () => Promise<any>) => fn() };
+        const pass = new TemplateRebuildPass(locks, {
+            setups: { activeSince: async () => [] },
+            templates,
+            boatPools: async () => [{ poolId: 'p', pool }],
+            trigger: { onSetupFinished: async () => undefined, onMainKept: async () => undefined },
+            images: { remove: async (name) => (removed.push(name), remove(name)) },
+            now: () => Date.now(),
+            log: (m, f) => void logs.push([m, f]),
+        });
+        return { templates, removed, logs, pass };
+    }
+    const older = { ...tpl, fingerprint: 'a'.repeat(64), name: 'older' };
+    const newer = { ...tpl, fingerprint: 'b'.repeat(64), name: 'newer' };
+
+    it("deletes a replaced template's snapshot an hour after it was replaced, marks it gone, and never asks for it again", async () => {
+        const w = gcWorld();
+        await w.templates.begin(older);
+        await w.templates.promote(older);
+        await w.templates.begin(newer);
+        await w.templates.promote(newer);
+        await w.pass.tick();
+        expect(w.removed).toEqual([]);
+        jest.setSystemTime(new Date('2026-11-30T13:01:00Z'));
+        await w.pass.tick();
+        await w.pass.tick();
+        expect(w.removed).toEqual(['older']);
+        expect(w.logs.map(([m]) => m)).toContain('template.stranded_deleted');
+    });
+
+    it('never deletes a name a ready template of another pool serves: a template name has no pool in it', async () => {
+        const w = gcWorld();
+        await w.templates.begin(older);
+        await w.templates.promote(older);
+        await w.templates.begin(newer);
+        await w.templates.promote(newer);
+        await w.templates.begin({ ...older, poolId: 'p2' });
+        await w.templates.promote({ ...older, poolId: 'p2' });
+        jest.setSystemTime(new Date('2026-11-30T13:01:00Z'));
+        await w.pass.tick();
+        expect(w.removed).toEqual([]);
+    });
+
+    it('tries a delete the provider refused again on a later pass', async () => {
+        let fail = true;
+        const w = gcWorld(async () => {
+            if (fail) throw new Error('throttled: rate_limited');
+        });
+        await w.templates.begin(older);
+        await w.templates.fail(older, 'save_failed');
+        jest.setSystemTime(new Date('2026-11-30T13:01:00Z'));
+        await w.pass.tick();
+        fail = false;
+        await w.pass.tick();
+        await w.pass.tick();
+        expect(w.removed).toEqual(['older', 'older']);
+        expect(w.logs.map(([m]) => m)).toEqual(expect.arrayContaining(['template.stranded_delete_failed', 'template.stranded_deleted']));
+    });
+
+    it('says how many snapshots the templates hold each time that changes, not every pass', async () => {
+        const w = gcWorld();
+        await w.templates.begin(older);
+        await w.templates.promote(older);
+        await w.pass.tick();
+        await w.pass.tick();
+        await w.templates.begin(newer);
+        await w.templates.promote(newer);
+        await w.pass.tick();
+        expect(w.logs.filter(([m]) => m === 'template.snapshots_saved').map(([, f]) => f.saved)).toEqual([1, 2]);
+    });
+});

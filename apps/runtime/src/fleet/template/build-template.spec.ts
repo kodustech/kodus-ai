@@ -78,6 +78,8 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', FP, BASE));
         expect(w.provider.savedImages.has(templateNameOf('org-kodus', 'env-shop', old, BASE))).toBe(false);
         expect(w.store.rows.find((t) => t.fingerprint === old)?.state).toBe('replaced');
+        // Deleted and said so: the rebuild pass's sweep of stranded snapshots never asks for it again.
+        expect(w.store.rows.find((t) => t.fingerprint === old)?.gone).toBe(true);
     });
 
     it('a pool moved to a new cell base builds the template again on it and deletes the old disk, which held the old cell', async () => {

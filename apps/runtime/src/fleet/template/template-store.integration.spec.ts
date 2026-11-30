@@ -285,6 +285,36 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(false);
     });
 
+    it("names the snapshots no template serves an hour after they stopped serving, never one a live row of another pool names, and counts what the templates hold", async () => {
+        const store = new PgTemplateStore(pool);
+        const base = { organizationId: 'org-g', environmentId: 'env-g', poolId: 'p', cellBase: 'v47' };
+        const a = { ...base, fingerprint: 'a1'.repeat(32), name: 'snap-g-a' };
+        const b = { ...base, fingerprint: 'b1'.repeat(32), name: 'snap-g-b' };
+        const failed = { ...base, fingerprint: 'f1'.repeat(32), name: 'snap-g-f' };
+        const shared = { ...base, poolId: 'p2', fingerprint: 'a1'.repeat(32), name: 'snap-g-a' };
+        await store.begin(a);
+        await store.promote(a);
+        await store.begin(b);
+        await store.promote(b);
+        await store.begin(failed);
+        await store.fail(failed, 'save_failed');
+        const mine = async () => (await store.strandedSnapshots(100)).filter((n) => n.startsWith('snap-g-')).sort();
+        expect(await mine()).toEqual([]);
+        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '2 hours' WHERE org_id = 'org-g'`);
+        expect(await mine()).toEqual(['snap-g-a', 'snap-g-f']);
+        const before = await store.savedSnapshots();
+        await store.markSnapshotGone('snap-g-f');
+        expect(await mine()).toEqual(['snap-g-a']);
+        expect(await store.savedSnapshots()).toBe(before - 1);
+        // Another pool serves the same name now: it is never deleted under it.
+        await store.begin(shared);
+        await store.promote(shared);
+        expect(await mine()).toEqual([]);
+        // A row taken over by a new build is not gone any more.
+        await store.begin(failed);
+        expect((await pool.query(`SELECT snapshot_gone_at FROM runtime.runtime_env_templates WHERE snapshot_name = 'snap-g-f'`)).rows[0].snapshot_gone_at).toBeNull();
+    });
+
     it('a failed freshness rebuild backs off, a watchdog-ended one does not, and the ready template keeps serving', async () => {
         const store = new PgTemplateStore(pool);
         const inputKey = '5'.repeat(64);

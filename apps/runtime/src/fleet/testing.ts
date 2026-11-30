@@ -212,7 +212,7 @@ const backsOff = (r: { state: string; failure?: string | null; failedAt?: number
     ((r.failedAt ?? 0) > failedAfter.getTime() || (!!r.failure?.startsWith(PROVIDER_BLOCKED_FAILURE) && (r.failedAt ?? 0) > Date.now() - PROVIDER_BLOCKED_BACKOFF_HOURS * 3_600_000));
 
 export class InMemoryTemplateStore implements TemplateStore {
-    readonly rows: Array<TemplateRow & { failure?: string; setupHostId?: string; failedAt?: number; retired?: string; seq?: number; touchedAt?: number; mainSha?: string; mainSeen?: string; behind?: number }> = [];
+    readonly rows: Array<TemplateRow & { failure?: string; setupHostId?: string; failedAt?: number; retired?: string; seq?: number; touchedAt?: number; mainSha?: string; mainSeen?: string; behind?: number; gone?: boolean }> = [];
     /** Milliseconds added to every ready template's age (a test's clock). */
     ageMs = 0;
     private at = 0;
@@ -234,7 +234,7 @@ export class InMemoryTemplateStore implements TemplateStore {
         const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
         if (!r) this.rows.push({ ...t, inputKey: t.inputKey ?? t.fingerprint, state: 'building', touchedAt: Date.now() });
         else if (r.state === 'failed' || r.state === 'replaced' || (r.state === 'ready' && r.cellBase !== t.cellBase))
-            Object.assign(r, { state: 'building', touchedAt: Date.now(), setupHostId: t.setupHostId, name: t.name, cellBase: t.cellBase, inputKey: t.inputKey ?? t.fingerprint, retired: r.state === 'ready' && r.name !== t.name ? r.name : r.retired });
+            Object.assign(r, { state: 'building', gone: false, touchedAt: Date.now(), setupHostId: t.setupHostId, name: t.name, cellBase: t.cellBase, inputKey: t.inputKey ?? t.fingerprint, retired: r.state === 'ready' && r.name !== t.name ? r.name : r.retired });
         else return false;
         return true;
     }
@@ -265,6 +265,21 @@ export class InMemoryTemplateStore implements TemplateStore {
     }
     private ofKey(o: string, e: string, p: string, key: string) {
         return this.rows.filter((t) => t.organizationId === o && t.environmentId === e && t.poolId === p && (t.inputKey ?? t.fingerprint) === key);
+    }
+    /** The rows' last touch, for strandedSnapshots' hour (failedAt for a failed row, else touchedAt). */
+    private touched(r: { failedAt?: number; touchedAt?: number }) {
+        return r.failedAt ?? r.touchedAt ?? 0;
+    }
+    async strandedSnapshots(limit: number) {
+        const live = new Set(this.rows.filter((r) => r.state === 'ready' || r.state === 'building').map((r) => r.name));
+        const names = this.rows.filter((r) => (r.state === 'replaced' || r.state === 'failed') && !r.gone && this.touched(r) < Date.now() - 3_600_000 && !live.has(r.name)).map((r) => r.name);
+        return [...new Set(names)].slice(0, limit);
+    }
+    async markSnapshotGone(name: string) {
+        for (const r of this.rows) if (r.name === name && (r.state === 'replaced' || r.state === 'failed')) r.gone = true;
+    }
+    async savedSnapshots() {
+        return new Set(this.rows.filter((r) => r.state === 'ready' || r.state === 'building' || ((r.state === 'replaced' || r.state === 'failed') && !r.gone)).map((r) => r.name)).size;
     }
     async holds(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint' | 'cellBase'>, failedAfter: Date) {
         return this.ofKey(t.organizationId, t.environmentId, t.poolId, t.fingerprint).some(

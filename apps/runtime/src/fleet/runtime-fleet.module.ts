@@ -121,7 +121,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                         return null;
                     }
                 },
-                trigger, now: () => Date.now(), log });
+                trigger, images: boat.images, now: () => Date.now(), log });
             this.rebuildTimer = setInterval(() => void pass.tick(), TEMPLATE_REBUILD_INTERVAL_MS);
             this.rebuildTimer.unref?.();
         }

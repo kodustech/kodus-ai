@@ -132,8 +132,12 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     } finally {
         await d.setupHosts.destroy(hostId);
     }
+    // A delete that fails leaves the row unmarked: the rebuild pass deletes it later (TemplateStore.strandedSnapshots).
     for (const older of retired)
-        await images.remove(older).catch((e) => d.log?.('template.retire_failed', { environmentId: req.environmentId, poolId: req.poolId, cause: causeOf(e) }));
+        await images
+            .remove(older)
+            .then(() => d.store.markSnapshotGone(older))
+            .catch((e) => d.log?.('template.retire_failed', { environmentId: req.environmentId, poolId: req.poolId, cause: causeOf(e) }));
     return result;
 
     async function build(providerId: string): Promise<BuildTemplateResult> {
