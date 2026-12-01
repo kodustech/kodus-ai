@@ -168,6 +168,7 @@ func run(log *slog.Logger, args []string) error {
 	cfg := agent.Config{
 		SealWithoutEnforcers: st.Dev && st.Driver == "fake",
 		MaxClaimSteps:        st.MaxClaimSteps,
+		Dev:                  st.Dev,
 		Owner:                protocol.CellOwner(st.Owner),
 		CellID:               cellID,
 		WorkDir:              st.WorkDir,

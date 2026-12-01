@@ -424,6 +424,11 @@ export const CELL_FEATURES = [
     // whose app dies shows it to the hub. Sent only to a hub whose hello ack accepts it. At the end, like the features
     // before it.
     'workloadWatch',
+    // The cell runs with -dev (unpinned images, personal git tokens kept, extraction without a netns). Cell to hub,
+    // a name and no field, so any hub reads the hello: an older hub ignores the unknown name, a newer one refuses the
+    // cell unless the hub runs in dev itself (RUNTIME_DEV_ALLOW_INSECURE_CELLS=1). A cell that does not name it counts
+    // as not dev, so current fleets keep working. At the end, like the features before it: an older hub's trim drops it first.
+    'devCell',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 

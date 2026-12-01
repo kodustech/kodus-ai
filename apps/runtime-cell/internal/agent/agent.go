@@ -323,6 +323,10 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 		if feature == protocol.FeatureBrowserExplore && a.cfg.BrowserExplore == nil {
 			continue
 		}
+		// Named only by a -dev cell: its absence is what says a cell is safe for customer code.
+		if feature == protocol.FeatureDevCell && !a.cfg.Dev {
+			continue
+		}
 		if feature == protocol.FeatureExercisedLines && !a.cfg.ExercisedLines {
 			continue
 		}

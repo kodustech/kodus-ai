@@ -154,6 +154,11 @@ type Config struct {
 	// coverage on a driver with Parts.Coverage; other drivers answer
 	// unsupported_driver. cmd/cell turns it on unless -exercised-lines=false.
 	ExercisedLines bool
+
+	// Dev: the cell runs with -dev (unpinned images, personal git tokens kept,
+	// extraction without a netns). It names the devCell feature so a hub that
+	// does not run in dev refuses it; a cell that is not dev names nothing.
+	Dev bool
 	// CoverageCap bounds each instrumented claim's coverage directory
 	// (coverage.DirBytes, coverage.DirFiles; folded by coverage.Compact); a claim it cannot cap is not
 	// instrumented. Nil: coverage.Tmpfs, a tmpfs mounted over it.

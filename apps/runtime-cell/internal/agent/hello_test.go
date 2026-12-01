@@ -158,3 +158,18 @@ func TestTrimForOlderHubFitsTheRealLimitWithEveryFeature(t *testing.T) {
 		t.Fatal("a hello within the limit changed")
 	}
 }
+
+// devCell is named only by a cell started with -dev: a hub refuses such a cell
+// unless it runs in dev itself, so a cell that is not dev must never name it.
+func TestHelloNamesDevCellOnlyForADevCell(t *testing.T) {
+	if got := newHarness(t).a.Hello().Features; slices.Contains(got, protocol.FeatureDevCell) {
+		t.Fatalf("named by a cell that is not dev: %v", got)
+	}
+	hello := newHarness(t, func(cfg *Config) { cfg.Dev = true }).a.Hello()
+	if !slices.Contains(hello.Features, protocol.FeatureDevCell) {
+		t.Fatalf("not named by a dev cell: %v", hello.Features)
+	}
+	if _, err := protocol.Encode(protocol.Header{ID: "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b", CellID: "cell-1"}, hello); err != nil {
+		t.Fatalf("the cell refuses to send its own hello: %v", err)
+	}
+}

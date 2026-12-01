@@ -781,6 +781,25 @@ describe('CellHub', () => {
         expect(on.logs.find((l) => l.msg === 'cell.insecure_isolation')).toMatchObject({ level: 'warn', cellId: 'cell-a' });
     });
 
+    it('refuses a cell that names devCell unless the hub runs in dev, and treats a cell that names nothing as not dev', async () => {
+        const dev = (id: string) => hello(id, 'kodus', { features: ['claimSize', 'devCell'] });
+        const off = setup();
+        const s1 = new FakeSocket();
+        await off.hub.attach(s1, CRED['cell-a']).onMessage(dev('cell-a'));
+        expect(s1.last()).toMatchObject({ type: 'nack', body: { code: 'dev_cell' } });
+        // An old cell (no devCell in its features, or none at all) is not dev: current fleets keep working.
+        for (const caps of [{}, { features: ['claimSize'] }]) {
+            const s = new FakeSocket();
+            await off.hub.attach(s, CRED['cell-a']).onMessage(hello('cell-a', 'kodus', caps));
+            expect(s.last()).toMatchObject({ type: 'ack' });
+        }
+        const on = setup({ allowInsecureCells: true });
+        const s2 = new FakeSocket();
+        await on.hub.attach(s2, CRED['cell-a']).onMessage(dev('cell-a'));
+        expect(s2.last()).toMatchObject({ type: 'ack', body: { version: PROTOCOL_VERSION } });
+        expect(on.logs.find((l) => l.msg === 'cell.dev')).toMatchObject({ level: 'warn', cellId: 'cell-a' });
+    });
+
     it('a claim is bound only on claim.ready, with the manifest the cell sent', async () => {
         const { hub, store, connect } = setup();
         const c = await connect('cell-a');

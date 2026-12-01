@@ -482,6 +482,12 @@ export class CellHub {
                 note: "isolation 'none' allowed only because RUNTIME_DEV_ALLOW_INSECURE_CELLS=1. Never in production.",
             });
         }
+        // A -dev cell (unpinned images, personal git tokens, extraction without a netns) never takes customer code on a hub that
+        // is not in dev. A cell that does not name devCell (an older build, or a hello trimmed for an older hub) counts as not dev.
+        if (body.features?.includes('devCell')) {
+            if (!this.opts.allowInsecureCells) return this.connections.nack(conn, msg.id, 'dev_cell', 'a cell started with -dev needs RUNTIME_DEV_ALLOW_INSECURE_CELLS=1 on the hub');
+            this.log('warn', 'cell.dev', { cellId: conn.cred.cellId, driver: body.driver, note: 'a -dev cell allowed only because RUNTIME_DEV_ALLOW_INSECURE_CELLS=1. Never in production.' });
+        }
         // What the claims sent to this cell may carry (cell-capabilities.ts).
         const caps = capabilitiesOfHello(body);
         await this.store.upsertSession({

@@ -50,6 +50,7 @@ const (
 	FeatureImageStore            = "imageStore"
 	FeatureLongSetup             = "longSetup"
 	FeatureWorkloadWatch         = "workloadWatch"
+	FeatureDevCell               = "devCell"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -99,6 +100,7 @@ var CellFeatures = []string{
 	FeatureImageStore,
 	FeatureLongSetup,
 	FeatureWorkloadWatch,
+	FeatureDevCell,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):

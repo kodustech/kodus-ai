@@ -60,7 +60,8 @@
         "authoredFilesFill",
         "imageStore",
         "longSetup",
-        "workloadWatch"
+        "workloadWatch",
+        "devCell"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,
