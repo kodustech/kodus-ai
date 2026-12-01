@@ -41,7 +41,7 @@ sequenceDiagram
 
 ### 2. Consumer and refusals
 
-- **Consumer.** `RuntimePublishRequestedConsumer` (`infrastructure/runtime-publish-requested.consumer.ts`) acks every refusal. On a thrown error, the shared RabbitMQ error handler retries through `workflow.exchange.delayed` and then dead-letters the message. Prefetch is 5 on `channel-runtime-publish`.
+- **Consumer.** `RuntimePublishRequestedConsumer` (`infrastructure/runtime-publish-requested.consumer.ts`) acks every refusal. On a thrown error, the shared RabbitMQ error handler retries through the shared retry wait queues (`kodus.retry`) and then dead-letters the message. Prefetch is 5 on `channel-runtime-publish`.
 - **Refusals.** Every refusal is a `RefusalReason` (`application/publication-outcome.ts`), decided in `application/publish-runtime-request.use-case.ts`. Those in `ALERT_REFUSALS` can only mean a bug or tampering on the Runtime side, so they log at error level with `metadata.alert = 'runtime_publish_refused'`:
   `invalid_message`, `key_mismatch`, `unstructured_body`, `attempt_mismatch`, `incomplete_record`, `repository_not_in_org`, `repository_mismatch`, `platform_mismatch`.
   The other refusals log at warn level.
@@ -112,7 +112,7 @@ Publication keys are per message, so on their own they cannot stop two phases of
 
 ### 7. A lost publication: the product re-drives it
 
-A failed delivery is retried by the broker through `workflow.exchange.delayed`. That retry can be lost: on RabbitMQ 4.2.2 with Khepri the delayed exchange delivers nothing, and a dead-lettered message never comes back. Without recovery, the check would stay open and the PR comment would stay at "Writing the report". The policy is in `domain/publication-redrive.ts`; the sweeper is in `application/redrive-runtime-publications.use-case.ts`.
+A failed delivery is retried by the broker through the shared retry wait queues (`kodus.retry`). That retry can be lost: a dead-lettered message never comes back. Without recovery, the check would stay open and the PR comment would stay at "Writing the report". The policy is in `domain/publication-redrive.ts`; the sweeper is in `application/redrive-runtime-publications.use-case.ts`.
 
 - **What is kept.** A final publication (the completed check, or the comment with the report) stores its validated request in its row (`request`), up to 256 KiB. If it does not fit, the Runtime's check summary is dropped first, since it is never rendered. Progress phases store nothing: the next phase replaces them.
 - **Stale.** A row that is failed, or `publishing` with an expired lease, untouched for `REDRIVE_AFTER_MS` (2 min), doubled per redrive up to an hour (`redriveBackoffMs`: 2, 2, 4, 8, 16, 32 min, about an hour from the first failure to the fallback), with a request, and not given up.

@@ -3,8 +3,8 @@ import { publishKey, type RuntimePublishRequested } from '@libs/runtime/run';
 import type { RuntimePublication } from './runtime-publication';
 
 // The product re-drives a final publication the broker lost. A failed
-// delivery is retried through workflow.exchange.delayed, and a retry that
-// never comes back (a broken delayed exchange, a dead-lettered message) would
+// delivery is retried through the shared retry wait queues, and a retry that
+// never comes back (a broken retry path, a dead-lettered message) would
 // otherwise leave the check open and the PR comment at "Writing the report"
 // forever. The sweeper publishes the stored request again through the same
 // use case: the idempotency key, the comment slot, the stale-comment order

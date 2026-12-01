@@ -23,7 +23,7 @@ export const RUNTIME_PUBLISH_CHANNEL = 'channel-runtime-publish';
  * job: no job row and no product inbox; idempotency is the publication key
  * and, for the PR comment, the PR's comment slot. A refusal returns (ack); a
  * failed publish throws and the shared error handler retries it through
- * workflow.exchange.delayed, then dead-letters it.
+ * the shared retry wait queues (kodus.retry), then dead-letters it.
  */
 @Injectable()
 export class RuntimePublishRequestedConsumer {

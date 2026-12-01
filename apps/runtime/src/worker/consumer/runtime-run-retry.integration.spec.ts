@@ -113,6 +113,9 @@ describe('Runtime retry source permission boundary', () => {
         expect(new RegExp(policy.write).test('workflow.exchange.delayed')).toBe(
             false,
         );
+        // The product's shared retry exchange is a headers exchange: no topic
+        // permission guards which base exchange a retry returns to.
+        expect(new RegExp(policy.write).test('kodus.retry')).toBe(false);
         const main = policy.topics[0];
         expect(
             new RegExp(main.write).test(

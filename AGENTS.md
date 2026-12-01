@@ -23,7 +23,7 @@ AI-powered code review platform. Monorepo with 4 NestJS/Next.js apps and 20 shar
 - Backend: NestJS with `@golevelup/nestjs-rabbitmq`
 - Frontend: Next.js 15 (App Router + Turbopack), Radix UI + TailwindCSS 4, React Query v5
 - Databases: PostgreSQL (TypeORM) + MongoDB (Mongoose)
-- Queue: RabbitMQ with delayed message exchange plugin (quorum queues)
+- Queue: RabbitMQ 4.3 (quorum queues); delayed retries wait in TTL quorum queues, no plugin
 - Auth: JWT + refresh tokens, OAuth (GitHub/GitLab), SAML SSO, Team CLI keys (`kodus_*` prefix)
 - Observability: OpenTelemetry, Pyroscope profiling, BetterStack heartbeats, Sentry
 - LLM Providers: Anthropic, OpenAI, Google Gemini, Vertex AI, Novita (with BYOK support)
@@ -74,6 +74,7 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 - Git integrations: GitHub, GitLab, Bitbucket, Azure Repos, Forgejo
 - Project management integrations: Jira, Linear, Azure Boards
 - "Dry Run" is a preview mode to test code review rules before enabling
+- "Business Logic" ("Delivered as asked") checks a PR against the task it names, beside the review; every view (Cockpit, PR page, settings card) reads its run records. How it flows, and where each definition lives, in `libs/agents/business-validation/README.md`
 - CLI reviews via team API keys (`x-team-key` header or `Bearer kodus_*`)
 
 ## Issues

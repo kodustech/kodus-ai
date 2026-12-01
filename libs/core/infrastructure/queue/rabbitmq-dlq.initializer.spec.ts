@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 
 import * as runMessages from '@libs/runtime/run/run-messages';
 
+import { isRetryTarget, RETRY_EXCHANGE } from './config/rabbitmq-retry-topology';
 import { RabbitMQDLQInitializer } from './rabbitmq-dlq.initializer';
 
 const ROOT = resolve(__dirname, '../../../..');
@@ -29,6 +30,7 @@ describe('RabbitMQDLQInitializer', () => {
             bindArgs,
             assertExchange: jest.fn(async () => undefined),
             assertQueue: jest.fn(async () => undefined),
+            bindExchange: jest.fn(async () => undefined),
             bindQueue: jest.fn(async (q: string, ex: string, key: string, args?: Record<string, unknown>) => {
                 binds.push([q, ex, key]);
                 bindArgs.push([q, ex, args]);
@@ -48,10 +50,8 @@ describe('RabbitMQDLQInitializer', () => {
             ]),
         );
         expect(main.every(([q]) => q.startsWith('workflow.jobs.runtime_'))).toBe(true);
-        // Every queue still gets its delayed-retry binding.
-        expect(ch.binds.filter(([, ex]) => ex === 'workflow.exchange.delayed').map(([q]) => q)).toEqual(
-            expect.arrayContaining(['workflow.jobs.code_review.queue', 'workflow.jobs.runtime_control.queue']),
-        );
+        // The product's shared retry path is still declared next to them.
+        expect(ch.assertExchange).toHaveBeenCalledWith(RETRY_EXCHANGE, 'headers', { durable: true });
     });
 
     /**
@@ -122,8 +122,9 @@ describe('RabbitMQDLQInitializer', () => {
             expect(c.createChannel).toHaveBeenCalledTimes(1);
             expect(c.runtimeErrors).toHaveLength(1);
             expect(touchesRuntimeRetry(c.product)).toBe(false);
-            expect(c.product.binds.filter(([, ex]) => ex === 'workflow.exchange.delayed').map(([q]) => q)).toEqual(
-                expect.arrayContaining(['workflow.jobs.code_review.queue']),
+            expect(c.product.assertExchange).toHaveBeenCalledWith(RETRY_EXCHANGE, 'headers', { durable: true });
+            expect(c.product.binds.map(([q]) => q)).toEqual(
+                expect.arrayContaining(['workflow.jobs.runtime_run.queue', 'workflow.jobs.runtime_control.queue']),
             );
         }),
     );
@@ -172,28 +173,23 @@ describe('RabbitMQDLQInitializer', () => {
         ]);
     });
 
-    // The shared error handler republishes a failed message on workflow.exchange.delayed with its own
-    // routing key; a Runtime queue missing there loses every retry in silence.
-    it('binds on the delayed exchange every Runtime queue consumed with the shared error handler', async () => {
-        const consumed = ['libs/runtime', 'libs/runtime-publish', 'apps/runtime/src']
+    // The shared error handler sends a failed message through the retry wait queues back to the
+    // exchange it came from; a Runtime consumer on an exchange that is not a retry target would
+    // have its failures dead-lettered instead of retried.
+    it('consumes every Runtime queue that uses the shared error handler from a retry target', () => {
+        const consumers = ['libs/runtime', 'libs/runtime-publish', 'apps/runtime/src']
             .flatMap((d) => runtimeSources(join(ROOT, d)))
             .map((f) => readFileSync(f, 'utf8'))
-            .filter((src) => src.includes('createRabbitMQErrorHandlerWithFallback('))
-            .flatMap((src) => [...src.matchAll(/queue:\s*(\w+)/g)].map((m) => m[1]));
-        const queues = consumed.map((name) => (runMessages as Record<string, unknown>)[name]);
-        expect(queues).toEqual(expect.arrayContaining([runMessages.RUNTIME_TRIGGER_QUEUE, runMessages.RUNTIME_PUBLISH_QUEUE]));
-        expect(queues.every((q) => typeof q === 'string')).toBe(true);
-
-        const ch = channel();
-        const init = new RabbitMQDLQInitializer({ channel: ch, managedChannel: { addSetup: jest.fn() } } as any);
-        await init.onApplicationBootstrap();
-        const delayed = ch.binds.filter(([, ex]) => ex === 'workflow.exchange.delayed');
-        const bindingOf: Record<string, string> = {
-            [runMessages.RUNTIME_TRIGGER_QUEUE]: runMessages.RUNTIME_TRIGGER_BINDING,
-            [runMessages.RUNTIME_PUBLISH_QUEUE]: runMessages.RUNTIME_PUBLISH_BINDING,
-        };
-        for (const q of queues as string[]) {
-            expect(delayed).toContainEqual([q, 'workflow.exchange.delayed', bindingOf[q]]);
+            .filter((src) => src.includes('createRabbitMQErrorHandlerWithFallback('));
+        const queues = consumers.flatMap((src) => [...src.matchAll(/queue:\s*(\w+)/g)].map((m) => m[1]));
+        const exchanges = consumers.flatMap((src) => [...src.matchAll(/exchange:\s*(\w+)/g)].map((m) => m[1]));
+        const value = (name: string) => (runMessages as Record<string, unknown>)[name];
+        expect(queues.map(value)).toEqual(
+            expect.arrayContaining([runMessages.RUNTIME_TRIGGER_QUEUE, runMessages.RUNTIME_PUBLISH_QUEUE]),
+        );
+        expect(exchanges.length).toBeGreaterThan(0);
+        for (const name of exchanges) {
+            expect(isRetryTarget(value(name))).toBe(true);
         }
     });
 });

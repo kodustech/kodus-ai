@@ -17,7 +17,7 @@ export const RUNTIME_TRIGGER_CHANNEL = 'channel-runtime-trigger';
  * the webhook handler. Not a workflow job: the trigger is idempotent by itself
  * (a live or finished Run on the same head is never started twice). A failure
  * throws and the shared error handler retries it through
- * workflow.exchange.delayed, then dead-letters it.
+ * the shared retry wait queues (kodus.retry), then dead-letters it.
  */
 @Injectable()
 export class RuntimeTriggerConsumer {

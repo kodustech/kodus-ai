@@ -24,6 +24,7 @@ import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
 import { isReleasedTo } from "src/core/config/feature-flags";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
+import { BusinessLogicCard } from "./business-logic-card";
 import { DiffViewer } from "./diff-viewer";
 import {
     effectiveReviewStatus,
@@ -666,6 +667,11 @@ function ReviewLayout({
                                         ? mainRunOf(prRuntime)?.regressions
                                         : undefined
                                 }
+                            />
+
+                            <BusinessLogicCard
+                                repositoryId={repositoryId}
+                                prNumber={prNumber}
                             />
 
                             {activeTab === "review" && (

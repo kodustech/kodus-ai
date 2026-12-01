@@ -78,6 +78,10 @@ export class BusinessValidationRunModel extends CoreDocument {
     @Prop({ type: Number, required: false })
     pullRequestNumber?: number;
 
+    /** The PR's title when it was checked, for the lists that name it. */
+    @Prop({ type: String, required: false })
+    pullRequestTitle?: string;
+
     @Prop({ type: String, required: false })
     platformType?: string;
 

@@ -22,6 +22,9 @@ describe('BusinessLogicController.tryRead', () => {
             {} as any,
             trigger as any,
             authorization as any,
+            {} as any,
+            {} as any,
+            {} as any,
         );
         return { controller, trigger };
     };

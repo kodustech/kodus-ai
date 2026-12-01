@@ -1,10 +1,9 @@
 name: "Kodus RabbitMQ: Build and Publish"
 
-# The RabbitMQ image packages the rabbitmq_delayed_message_exchange
-# plugin, which Kodus services need for workflow delayed retries.
-# Since the plugin + RabbitMQ version change rarely (and independently
-# of Kodus releases), this runs on its own cadence instead of piggybacking
-# on every self-hosted release.
+# The RabbitMQ image self-hosted installs run: a digest-pinned RabbitMQ with
+# Ubuntu security updates, the management/prometheus plugins and the Kodus
+# vhosts. It changes rarely (and independently of Kodus releases), so this
+# runs on its own cadence instead of piggybacking on every self-hosted release.
 
 on:
     # Rebuild when the Dockerfile or its config artifacts change.
@@ -14,11 +13,11 @@ on:
             - "docker/rabbitMQ/**"
             - ".github/workflows/rabbitmq-build-push.yml"
     # Or when someone manually bumps the tag (e.g., after updating the
-    # base image or plugin version in the Dockerfile).
+    # base image in the Dockerfile).
     workflow_dispatch:
         inputs:
             tag:
-                description: "New fixed tag to publish (e.g. '4.2.2-kodus.2'); refused if it already exists. :latest is always updated."
+                description: "New fixed tag to publish (e.g. '4.3.8-kodus.1'); refused if it already exists. :latest is always updated."
                 required: false
                 default: ""
 
@@ -107,6 +106,7 @@ jobs:
                   output: "trivy-rabbitmq.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Upload Trivy SARIF reports

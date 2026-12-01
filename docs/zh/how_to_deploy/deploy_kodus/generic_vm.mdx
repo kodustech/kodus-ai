@@ -126,7 +126,7 @@ API_RABBITMQ_URI=amqp://kodus:kodus@rabbitmq:5672/kodus-ai # RabbitMQ connection
 API_RABBITMQ_ENABLED=true                    # RabbitMQ is required
 ```
 
-虚拟主机必须是 `kodus-ai`。使用你自己的 broker 时，请设置 `USE_LOCAL_RABBITMQ=false`，启用 `rabbitmq_delayed_message_exchange` 插件，创建 `kodus-ai` 和 `kodus-ast` 虚拟主机，并在 `rabbitmq.conf` 中设置 `consumer_timeout = 7200000`。默认的 30 分钟会关闭运行时间更长的审查所使用的通道。
+虚拟主机必须是 `kodus-ai`。使用你自己的 broker 时，请设置 `USE_LOCAL_RABBITMQ=false`，创建 `kodus-ai` 和 `kodus-ast` 虚拟主机，并在 `rabbitmq.conf` 中设置 `consumer_timeout = 7200000`。默认的 30 分钟会关闭运行时间更长的审查所使用的通道。broker 无需任何插件；Kodus 2.2.19 及更早版本还需要 `rabbitmq_delayed_message_exchange` 插件。
 
 ### Worker 配置
 

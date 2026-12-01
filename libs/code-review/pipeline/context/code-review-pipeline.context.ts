@@ -259,10 +259,17 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      * which is NOT what we want when only this validation is skipped.
      */
     businessLogicOutcome?: {
-        kind: 'success' | 'gap_found' | 'skipped' | 'error';
+        /** `pending`: started beside the review, not ended yet (#2747). */
+        kind: 'pending' | 'success' | 'gap_found' | 'skipped' | 'error';
         message: string;
         reason?: string;
     };
+
+    /**
+     * The validation BusinessLogicValidationStage started beside the review;
+     * AwaitBusinessLogicValidationStage settles it (#2747).
+     */
+    businessLogicPendingId?: string;
 
     /**
      * Set by BusinessLogicValidationStage when a business-logic message was

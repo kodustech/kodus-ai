@@ -74,12 +74,27 @@ const FORMATTING_TERMS: RegExp[] = [
     /\btabs? (vs\.?|or) spaces?\b/i,
 ];
 
+const MAX_SUBJECT_SCAN = 2000;
+
 function hasFormattingSubject(text?: string): boolean {
     // A later example or a formatting term inside a security instruction
     // doesn't establish the rule's subject. Defer ambiguous prose to the model.
-    const instruction = (text ?? '')
-        .trim()
-        .split(/(?:[;!?]|(?<!\bvs)\.)+(?=\s|$)|\r?\n/i, 1)[0];
+    // The sentence split backtracks polynomially on a long run of punctuation,
+    // so it reads at most the first MAX_SUBJECT_SCAN characters. Only the first
+    // sentence matters; when it is still running at the cut, the subject is
+    // unknown and the rule goes to the model.
+    const full = (text ?? '').trim();
+    const head = full.slice(0, MAX_SUBJECT_SCAN);
+    const instruction = head.split(
+        /(?:[;!?]|(?<!\bvs)\.)+(?=\s|$)|\r?\n/i,
+        1,
+    )[0];
+    if (
+        full.length > MAX_SUBJECT_SCAN &&
+        /^[;!?.]*$/.test(head.slice(instruction.length))
+    ) {
+        return false;
+    }
     const subject = instruction
         .trim()
         .replace(FORMATTING_DIRECTIVE, '')

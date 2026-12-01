@@ -1,0 +1,142 @@
+import type { CodeLocation, RequirementState } from '../judge/validation.types';
+import { location } from '../render';
+import { notChecked, type NotCheckedReason } from './run-classification';
+import type { RunTask } from './validation-run.model';
+import type { ValidationRunRecord } from './validation-run.repository';
+
+/** A task as every Business Logic list names it. */
+export interface TaskRef {
+    tracker: string;
+    id: string;
+    title?: string;
+    url?: string;
+}
+
+export function taskRef(t: RunTask): TaskRef {
+    return {
+        tracker: t.tracker,
+        id: t.id,
+        ...(t.title ? { title: t.title } : {}),
+        ...(t.url ? { url: t.url } : {}),
+    };
+}
+
+/** One requirement as the PR page shows it. */
+export interface PullRequestRequirement {
+    requirement: string;
+    source?: string;
+    state: RequirementState;
+    /** What the code does or lacks. */
+    note?: string;
+    /** Where Kody saw it, e.g. `src/export.ts:47`. */
+    where?: string;
+    /** Who waived it. */
+    acceptedBy?: string;
+}
+
+/** The Business Logic result of one PR, as its page in Kodus shows it (#2763). */
+export interface PullRequestBusinessLogic {
+    status: 'met' | 'gaps' | 'not_checked';
+    checkedAt: string;
+    headSha?: string;
+    /** How many times Business Logic checked this PR. */
+    checks: number;
+    /** Why it wasn't checked, in the Cockpit's four reasons. */
+    notChecked?: NotCheckedReason;
+    /** The exact reason (a skip reason, or an outcome such as `task_too_thin`), for advice that fits it. */
+    notCheckedReason?: string;
+    tasks: Array<
+        TaskRef & {
+            requirements: PullRequestRequirement[];
+            outOfScope: Array<{
+                change: string;
+                where?: string;
+                acceptedBy?: string;
+            }>;
+        }
+    >;
+    /** What the check before this one had met, to show progress. */
+    previous?: { met: number; total: number };
+}
+
+/** The runs the PR page reads: the latest, the last validated one before it, and how many there were. */
+export interface PullRequestRuns {
+    latest?: ValidationRunRecord;
+    previousValidated?: ValidationRunRecord;
+    checks: number;
+}
+
+const firstPlace = (evidence: CodeLocation[] = []) =>
+    evidence[0] ? location(evidence[0]) : undefined;
+
+/**
+ * The PR's latest Business Logic result. Every round is a run, so this is
+ * always the current result, never the first comment's. `undefined` when
+ * Business Logic never ran on the PR.
+ */
+export function pullRequestView({
+    latest,
+    previousValidated,
+    checks,
+}: PullRequestRuns): PullRequestBusinessLogic | undefined {
+    if (!latest) {
+        return undefined;
+    }
+    const base = {
+        checkedAt: latest.createdAt.toISOString(),
+        ...(latest.headSha ? { headSha: latest.headSha } : {}),
+        checks,
+    };
+    if (latest.outcome !== 'validated') {
+        const why = notChecked(latest);
+        return {
+            ...base,
+            status: 'not_checked',
+            ...(why
+                ? { notChecked: why.group, notCheckedReason: why.reason }
+                : {}),
+            tasks: latest.tasks.map((t) => ({
+                ...taskRef(t),
+                requirements: [],
+                outOfScope: [],
+            })),
+        };
+    }
+    const previous = previousValidated?.tasks.flatMap(
+        (t) => t.requirements ?? [],
+    );
+    return {
+        ...base,
+        status: latest.passed ? 'met' : 'gaps',
+        tasks: latest.tasks.map((t) => ({
+            ...taskRef(t),
+            requirements: (t.requirements ?? []).map((r) => {
+                const where = firstPlace(r.evidence);
+                return {
+                    requirement: r.requirement,
+                    ...(r.source ? { source: r.source } : {}),
+                    state: r.state,
+                    ...(r.note ? { note: r.note } : {}),
+                    ...(where ? { where } : {}),
+                    ...(r.accepted ? { acceptedBy: r.accepted.by } : {}),
+                };
+            }),
+            outOfScope: (t.outOfScope ?? []).map((c) => {
+                const where = firstPlace(c.evidence);
+                return {
+                    change: c.change,
+                    ...(where ? { where } : {}),
+                    ...(c.accepted ? { acceptedBy: c.accepted.by } : {}),
+                };
+            }),
+        })),
+        ...(previous
+            ? {
+                  previous: {
+                      met: previous.filter((r) => r.state === 'met').length,
+                      total: previous.length,
+                  },
+              }
+            : {}),
+    };
+}

@@ -11,6 +11,17 @@
     }
   },
   {
+    "key": "businessLogic.controller.ts#intentPullRequestList",
+    "httpMethod": "GET",
+    "urlPath": "/business-logic/intent/pull-requests",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "businessLogic.controller.ts#postTest",
     "httpMethod": "POST",
     "urlPath": "/business-logic/test/post",
@@ -19,6 +30,17 @@
       "billing_manager": "deny",
       "repo_admin": "allow",
       "contributor": "deny"
+    }
+  },
+  {
+    "key": "businessLogic.controller.ts#pullRequest",
+    "httpMethod": "GET",
+    "urlPath": "/business-logic/pull-request",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
     }
   },
   {

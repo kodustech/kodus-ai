@@ -26,7 +26,7 @@ describe('SkillLoaderService', () => {
         expect(meta.version).toBe('1.0.0');
         // The runtime reads only these; nothing else is declared.
         expect(meta.executionPolicy).toEqual({
-            analyzerTimeoutMs: 120000,
+            analyzerTimeoutMs: 300000,
             analyzerMaxIterations: 1,
         });
         expect(meta.requiredMcps).toBeUndefined();
