@@ -11,10 +11,10 @@ const downloadUrl = `https://github.com/shadowsocks/shadowsocks-rust/releases/do
 //
 // x86_64 only, which is what E2B runs. The worker image builds both arches.
 
-const betterleaksVersion = '1.8.1';
+const betterleaksVersion = '1.10.1';
 const betterleaksUrl = `https://github.com/betterleaks/betterleaks/releases/download/v${betterleaksVersion}/betterleaks_${betterleaksVersion}_linux_x64.tar.gz`;
 
-const osvScannerVersion = '2.6.0';
+const osvScannerVersion = '2.7.1';
 const osvScannerUrl = `https://github.com/google/osv-scanner/releases/download/v${osvScannerVersion}/osv-scanner_linux_amd64`;
 
 // Structural search for custom review agents (the `astGrep` tool). Only the
