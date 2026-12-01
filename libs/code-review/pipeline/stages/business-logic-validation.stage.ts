@@ -239,7 +239,8 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
         for (const [id, entry] of this.running) {
             if (
                 entry.endedAt !== undefined &&
-                now - entry.endedAt > BusinessLogicValidationStage.FORGET_AFTER_MS
+                now - entry.endedAt >
+                    BusinessLogicValidationStage.FORGET_AFTER_MS
             ) {
                 this.running.delete(id);
             }
@@ -491,9 +492,7 @@ function authorIsBot(
 }
 
 /** How a started validation ended: the outcome it published, or why it failed. */
-type Settled =
-    | { published: BusinessValidationOutcome }
-    | { failed: Error };
+type Settled = { published: BusinessValidationOutcome } | { failed: Error };
 
 /**
  * Hands the review the outcome of the validation BusinessLogicValidationStage

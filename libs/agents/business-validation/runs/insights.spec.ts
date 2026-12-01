@@ -1,4 +1,9 @@
-import { pullRequestsIn, summarizeIntent, summarizeStatus } from './insights';
+import {
+    pullRequestView,
+    pullRequestsIn,
+    summarizeIntent,
+    summarizeStatus,
+} from './insights';
 import type { ValidationRunRecord } from './validation-run.repository';
 
 let seq = 0;
@@ -316,15 +321,33 @@ describe('summarizeIntent · what became of the gaps Kody flagged', () => {
                 tasks: [
                     task(
                         [
-                            requirement({ state: 'met', previousState: 'missing' }),
-                            requirement({ state: 'met', previousState: 'partial' }),
+                            requirement({
+                                state: 'met',
+                                previousState: 'missing',
+                            }),
+                            requirement({
+                                state: 'met',
+                                previousState: 'partial',
+                            }),
                             requirement({ state: 'missing' }),
-                            requirement({ state: 'partial', previousState: 'missing' }),
+                            requirement({
+                                state: 'partial',
+                                previousState: 'missing',
+                            }),
                             requirement({ state: 'missing', accepted }),
-                            requirement({ state: 'met', disputed: 'overturned' }),
+                            requirement({
+                                state: 'met',
+                                disputed: 'overturned',
+                            }),
                             requirement({ state: 'met' }),
                         ],
-                        [{ change: 'renames a column', evidence: [], accepted }],
+                        [
+                            {
+                                change: 'renames a column',
+                                evidence: [],
+                                accepted,
+                            },
+                        ],
                     ),
                 ],
             }),
@@ -350,7 +373,10 @@ describe('pullRequestsIn · the PRs behind a number', () => {
             createdAt: new Date('2026-10-06T12:00:00Z'),
             tasks: [
                 task([
-                    requirement({ requirement: 'Audit each export', topic: 'audit_and_logging' }),
+                    requirement({
+                        requirement: 'Audit each export',
+                        topic: 'audit_and_logging',
+                    }),
                     requirement({ requirement: 'Export button', state: 'met' }),
                 ]),
             ],
@@ -359,7 +385,9 @@ describe('pullRequestsIn · the PRs behind a number', () => {
             pullRequestNumber: 8,
             passed: true,
             createdAt: new Date('2026-10-07T12:00:00Z'),
-            tasks: [task([requirement({ state: 'met', previousState: 'missing' })])],
+            tasks: [
+                task([requirement({ state: 'met', previousState: 'missing' })]),
+            ],
         }),
         run({
             pullRequestNumber: 9,
@@ -407,5 +435,68 @@ describe('pullRequestsIn · the PRs behind a number', () => {
         expect(
             pullRequestsIn(runs, 'met').map((r) => r.pullRequestNumber),
         ).toEqual([8]);
+    });
+});
+
+describe('pullRequestView · what the PR page shows (#2763)', () => {
+    const at = (day: number) => new Date(`2026-10-0${day}T12:00:00Z`);
+
+    it("shows the PR's latest check, with how many requirements the previous check had met", () => {
+        const view = pullRequestView([
+            run({
+                pullRequestNumber: 4,
+                passed: false,
+                headSha: 'b2',
+                createdAt: at(6),
+                tasks: [
+                    task([
+                        requirement({ state: 'met', previousState: 'missing' }),
+                        requirement({ state: 'missing', requirement: 'Audit' }),
+                    ]),
+                ],
+            }),
+            run({
+                pullRequestNumber: 4,
+                passed: false,
+                headSha: 'a1',
+                createdAt: at(5),
+                tasks: [task([requirement({}), requirement({})])],
+            }),
+        ]);
+
+        expect(view).toMatchObject({
+            status: 'gaps',
+            headSha: 'b2',
+            checks: 2,
+            previous: { met: 0, total: 2 },
+            tasks: [
+                {
+                    id: 'SAA-96',
+                    requirements: [
+                        expect.objectContaining({ state: 'met' }),
+                        expect.objectContaining({
+                            state: 'missing',
+                            requirement: 'Audit',
+                        }),
+                    ],
+                },
+            ],
+        });
+    });
+
+    it('says why a PR was not checked, by the same four reasons the Cockpit uses', () => {
+        expect(
+            pullRequestView([
+                run({ outcome: 'skipped', skipReason: 'judge_timeout' }),
+            ]),
+        ).toMatchObject({
+            status: 'not_checked',
+            notChecked: 'couldnt_judge',
+            reason: 'judge_timeout',
+        });
+    });
+
+    it('shows nothing for a PR Business Logic never ran on', () => {
+        expect(pullRequestView([])).toBeUndefined();
     });
 });

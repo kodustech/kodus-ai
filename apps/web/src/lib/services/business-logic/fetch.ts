@@ -5,7 +5,10 @@ import type {
     BusinessLogicSettingsValue,
     BusinessLogicStatus,
     BusinessLogicTestResult,
+    IntentBucket,
     IntentCockpit,
+    IntentPullRequest,
+    PullRequestBusinessLogic,
     ReadTool,
     TaskSourceOption,
     TryReadResult,
@@ -22,6 +25,8 @@ export const BUSINESS_LOGIC_PATHS = {
     TEST: pathToApiUrl("/business-logic/test"),
     TEST_POST: pathToApiUrl("/business-logic/test/post"),
     INTENT: pathToApiUrl("/business-logic/intent"),
+    INTENT_PULL_REQUESTS: pathToApiUrl("/business-logic/intent/pull-requests"),
+    PULL_REQUEST: pathToApiUrl("/business-logic/pull-request"),
 };
 
 export const getBusinessLogicStatus = (params: {
@@ -84,3 +89,31 @@ export const getIntentCockpit = (params: {
     /** The Cockpit's repository picker: `owner/name`. */
     repository?: string;
 }) => authorizedFetch<IntentCockpit>(BUSINESS_LOGIC_PATHS.INTENT, { params });
+
+/** The pull requests behind one Cockpit number. */
+export const getIntentPullRequests = (params: {
+    startDate: string;
+    endDate: string;
+    bucket: IntentBucket;
+    teamId?: string;
+    repository?: string;
+}) =>
+    authorizedFetch<IntentPullRequest[]>(
+        BUSINESS_LOGIC_PATHS.INTENT_PULL_REQUESTS,
+        { params },
+    );
+
+/** A PR's current Business Logic result; `result` is null when it never ran. */
+export const getPullRequestBusinessLogic = (params: {
+    repositoryId: string;
+    prNumber: number;
+}) =>
+    authorizedFetch<{ result: PullRequestBusinessLogic | null }>(
+        BUSINESS_LOGIC_PATHS.PULL_REQUEST,
+        {
+            params: {
+                repositoryId: params.repositoryId,
+                prNumber: String(params.prNumber),
+            },
+        },
+    );

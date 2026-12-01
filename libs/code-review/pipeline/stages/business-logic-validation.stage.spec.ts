@@ -122,7 +122,8 @@ describe('BusinessLogicValidationStage', () => {
             { filename: 'a.ts', status: 'modified', patch: '+x' },
         ]);
 
-        await validateAlongside(stage, 
+        await validateAlongside(
+            stage,
             context({
                 lastExecution: { lastAnalyzedCommit: 'old1234' },
                 codeReviewConfig: {
@@ -151,7 +152,8 @@ describe('BusinessLogicValidationStage', () => {
             { filename: 'old.ts', status: 'removed', patch: '-old' },
         ]);
 
-        await validateAlongside(stage, 
+        await validateAlongside(
+            stage,
             context({
                 lastExecution: { lastAnalyzedCommit: 'old1234' },
                 codeReviewConfig: {
@@ -174,7 +176,8 @@ describe('BusinessLogicValidationStage', () => {
             { filename: 'a.ts', status: 'modified', patch: '+x' },
         ]);
 
-        await validateAlongside(stage, 
+        await validateAlongside(
+            stage,
             context({
                 // The orphaned-base path clears the commit and narrows the
                 // review to the lines the rebase changed.
@@ -208,7 +211,8 @@ describe('BusinessLogicValidationStage', () => {
     it('sends the PR, its diff, the model override and the settings to the service', async () => {
         const { stage, service } = build(validated(true));
 
-        await validateAlongside(stage, 
+        await validateAlongside(
+            stage,
             context({
                 codeReviewConfig: {
                     reviewOptions: { business_logic: true },
@@ -291,7 +295,10 @@ describe('BusinessLogicValidationStage', () => {
     ])('skips without calling the service: %s', async (reason, overrides) => {
         const { stage, service, publisher } = build(validated(true));
 
-        const result = await validateAlongside(stage, context(overrides as any));
+        const result = await validateAlongside(
+            stage,
+            context(overrides as any),
+        );
 
         expect(service.validate).not.toHaveBeenCalled();
         expect(publisher.publish).not.toHaveBeenCalled();
@@ -307,7 +314,8 @@ describe('BusinessLogicValidationStage', () => {
             lastVerdictFailed: true,
         });
 
-        const result = await validateAlongside(stage, 
+        const result = await validateAlongside(
+            stage,
             context({
                 pipelineMetadata: {
                     lastExecution: { businessLogicValidatedAt: 'x' },
@@ -330,7 +338,8 @@ describe('BusinessLogicValidationStage', () => {
             lastVerdictFailed: true,
         });
 
-        await validateAlongside(stage, 
+        await validateAlongside(
+            stage,
             context({
                 codeReviewConfig: {
                     reviewOptions: { business_logic: true },
@@ -402,7 +411,8 @@ describe('BusinessLogicValidationStage', () => {
     it('re-checks a PR already validated when the team turned on re-check on every push (UC-35)', async () => {
         const { stage, service, publisher } = build(validated(true));
 
-        await validateAlongside(stage, 
+        await validateAlongside(
+            stage,
             context({
                 codeReviewConfig: {
                     reviewOptions: { business_logic: true },
@@ -423,7 +433,8 @@ describe('BusinessLogicValidationStage', () => {
     it('revalidates on @kody review --force, with door "force"', async () => {
         const { stage, service, publisher } = build(validated(true));
 
-        await validateAlongside(stage, 
+        await validateAlongside(
+            stage,
             context({
                 origin: 'command-force',
                 pipelineMetadata: {

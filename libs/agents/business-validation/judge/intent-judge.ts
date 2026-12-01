@@ -207,6 +207,7 @@ export class IntentJudge {
                 reason: 'analyzer_timeout',
                 confidence: 'low',
                 missingInfo: `Analyzer timed out after ${this.policy.analyzerTimeoutMs}ms`,
+                summary: `⏱️ **The model didn't answer in time**\n\nIt had ${Math.round(this.policy.analyzerTimeoutMs / 1000)} seconds.`,
             };
         }
         return {

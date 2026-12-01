@@ -1,10 +1,16 @@
 import { IntentJudge } from './intent-judge';
 
 /** A judge whose model call does what `call` does, with a short analyzer limit. */
-function judgeWhose(call: () => Promise<unknown>, signal?: AbortSignal) {
+function judgeWhose(
+    call: () => Promise<unknown>,
+    {
+        signal,
+        timeoutMs = 40,
+    }: { signal?: AbortSignal; timeoutMs?: number } = {},
+) {
     const judge = new IntentJudge(
         undefined,
-        { analyzerTimeoutMs: 40, analyzerMaxIterations: 1 },
+        { analyzerTimeoutMs: timeoutMs, analyzerMaxIterations: 1 },
         { organizationId: 'org-1', signal },
     );
     (judge as any).runner = () => ({ run: call });
@@ -22,8 +28,10 @@ const input = {
 
 describe('IntentJudge · a model that does not answer in time (#2747)', () => {
     it('keeps a model that fails at once a failure', async () => {
-        const verdict = await judgeWhose(() =>
-            Promise.reject(new Error('invalid x-api-key')),
+        // A limit no busy test machine reaches before the failure lands.
+        const verdict = await judgeWhose(
+            () => Promise.reject(new Error('invalid x-api-key')),
+            { timeoutMs: 10_000 },
         ).judge(input);
 
         expect(verdict).toMatchObject({
@@ -40,7 +48,7 @@ describe('IntentJudge · a model that does not answer in time (#2747)', () => {
                     stop.abort();
                     setTimeout(() => reject(new Error('aborted')), 60);
                 }),
-            stop.signal,
+            { signal: stop.signal },
         );
 
         const verdict = await judge.judge(input);

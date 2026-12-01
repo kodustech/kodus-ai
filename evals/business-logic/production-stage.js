@@ -273,7 +273,7 @@ function observability() {
 // a deployment can change (SKILL.md, off by default).
 function buildStage({ verifyAnalyzerResult = false, storedConfig = null, codeHost, judgeFailures = [], outcomes = [] }) {
     const { JwtService } = require('@nestjs/jwt');
-    const { BusinessLogicValidationStage } = lib('code-review/pipeline/stages/business-logic-validation.stage.ts');
+    const { AwaitBusinessLogicValidationStage, BusinessLogicValidationStage } = lib('code-review/pipeline/stages/business-logic-validation.stage.ts');
     const { BusinessValidationService } = lib('agents/business-validation/business-validation.service.ts');
     const { BusinessLogicPublisher } = lib('platform/application/services/business-logic-publisher.service.ts');
     const { SkillLoaderService } = lib('agents/skills/skill-loader.service.ts');
@@ -318,7 +318,11 @@ function buildStage({ verifyAnalyzerResult = false, storedConfig = null, codeHos
         outcomes.push(input.result.outcome);
         return publish(input);
     };
-    return new BusinessLogicValidationStage(service, publisher);
+    // Production starts the validation beside the review and settles it
+    // before the PR-level comments (#2747): the eval does both.
+    const stage = new BusinessLogicValidationStage(service, publisher);
+    const settle = new AwaitBusinessLogicValidationStage(stage);
+    return { execute: async (context) => settle.execute(await stage.execute(context)) };
 }
 
 // The code host the publisher and the gap check talk to: the case's PR, no

@@ -43,7 +43,11 @@ const PR_MARKS: Array<{ name: string; body?: RegExp; branch?: RegExp }> = [
         branch: /^claude\//i,
     },
     { name: 'Codex', body: /chatgpt\.com\/codex\//i, branch: /^codex\//i },
-    { name: 'Cursor', body: /cursor\.com\/(?:agents|background-agent)/i, branch: /^cursor\//i },
+    {
+        name: 'Cursor',
+        body: /cursor\.com\/(?:agents|background-agent)/i,
+        branch: /^cursor\//i,
+    },
     { name: 'Copilot agent', branch: /^copilot\//i },
     { name: 'Devin', body: /app\.devin\.ai\/sessions\//i, branch: /^devin\//i },
 ];
