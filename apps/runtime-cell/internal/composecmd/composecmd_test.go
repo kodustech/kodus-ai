@@ -187,6 +187,7 @@ type exitedRunner struct {
 }
 
 func (r exitedRunner) ComposePs(context.Context, string) ([]byte, error) { return []byte(r.ps), nil }
+
 func (r exitedRunner) ComposeLogs(_ context.Context, _, service string, _ int) ([]byte, error) {
 	return []byte(r.logs[service]), nil
 }

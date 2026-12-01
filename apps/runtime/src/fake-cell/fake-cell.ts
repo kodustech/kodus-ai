@@ -34,7 +34,12 @@ export function allowedUploadOrigin(grant: string, extra: readonly string[] = []
     const u = new URL(grant);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     if (u.username || u.password) return null;
-    if (LOOPBACK_HOSTS.has(u.hostname)) return u.origin;
+    if (LOOPBACK_HOSTS.has(u.hostname)) {
+        // Rebuilt from constants and a number: no character of the message reaches the host.
+        const scheme = u.protocol === 'https:' ? 'https://' : 'http://';
+        const host = u.hostname === 'localhost' ? 'localhost' : u.hostname === '[::1]' ? '[::1]' : '127.0.0.1';
+        return u.port ? `${scheme}${host}:${Number(u.port)}` : `${scheme}${host}`;
+    }
     return extra.find((o) => o === u.origin) ?? null;
 }
 

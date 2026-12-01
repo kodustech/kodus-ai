@@ -35,23 +35,35 @@ func TestPlanInPlaceChoosesWhatItCovers(t *testing.T) {
 		firebase            *firebaseInPlace
 		why                 string
 	}{
-		{name: "a postgres image with POSTGRES_DB", data: "  services: [db]\n",
-			want: []pgInPlace{{service: "db", user: "shop", databases: []string{"shopdb"}}}},
-		{name: "the database defaults to the user", data: "  services: [db]\n",
+		{
+			name: "a postgres image with POSTGRES_DB", data: "  services: [db]\n",
+			want: []pgInPlace{{service: "db", user: "shop", databases: []string{"shopdb"}}},
+		},
+		{
+			name: "the database defaults to the user", data: "  services: [db]\n",
 			compose: `{"services":{"web":{"image":"x","build":{}},"db":{"image":"postgres:16"}}}`,
-			want:    []pgInPlace{{service: "db", user: "postgres", databases: []string{"postgres"}}}},
-		{name: "the seed's database beats POSTGRES_DB", data: "  services: [db]\n  seed: { service: db, sql: seed.sql, database: seeded }\n",
-			want: []pgInPlace{{service: "db", user: "shop", databases: []string{"seeded"}}}},
-		{name: "a hint beats everything and makes an unknown image a postgres", data: "  services: [db, audit]\n  in_place:\n    postgres: [{ service: audit, databases: [a1, a2] }]\n",
-			want: []pgInPlace{{service: "audit", user: "postgres", databases: []string{"a1", "a2"}}, {service: "db", user: "shop", databases: []string{"shopdb"}}}},
-		{name: "the emulators ride along", data: "  services: [db]\n  in_place:\n    firebase: { service: emu, import_dir: /fb, project: demo-x }\n",
+			want:    []pgInPlace{{service: "db", user: "postgres", databases: []string{"postgres"}}},
+		},
+		{
+			name: "the seed's database beats POSTGRES_DB", data: "  services: [db]\n  seed: { service: db, sql: seed.sql, database: seeded }\n",
+			want: []pgInPlace{{service: "db", user: "shop", databases: []string{"seeded"}}},
+		},
+		{
+			name: "a hint beats everything and makes an unknown image a postgres", data: "  services: [db, audit]\n  in_place:\n    postgres: [{ service: audit, databases: [a1, a2] }]\n",
+			want: []pgInPlace{{service: "audit", user: "postgres", databases: []string{"a1", "a2"}}, {service: "db", user: "shop", databases: []string{"shopdb"}}},
+		},
+		{
+			name: "the emulators ride along", data: "  services: [db]\n  in_place:\n    firebase: { service: emu, import_dir: /fb, project: demo-x }\n",
 			want:     []pgInPlace{{service: "db", user: "shop", databases: []string{"shopdb"}}},
-			firebase: &firebaseInPlace{service: "emu", importDir: "/fb", project: "demo-x"}},
+			firebase: &firebaseInPlace{service: "emu", importDir: "/fb", project: "demo-x"},
+		},
 		{name: "a redis next to the postgres keeps the volume restore", data: "  services: [db, cache]\n", why: "cache is not Postgres"},
 		{name: "a hint for a service that is not a data service", data: "  services: [db]\n  in_place:\n    postgres: [{ service: audit }]\n", why: "audit, which is not a data service"},
 		{name: "off", data: "  services: [db]\n  in_place: { off: true }\n", why: "data.in_place.off"},
-		{name: "a database name too long for its golden copy (the compose file's, which the recipe cannot bound)", data: "  services: [db]\n",
-			compose: `{"services":{"web":{"image":"x","build":{}},"db":{"image":"postgres:16","environment":{"POSTGRES_DB":"` + strings.Repeat("d", 51) + `"}}}}`, why: "too long"},
+		{
+			name: "a database name too long for its golden copy (the compose file's, which the recipe cannot bound)", data: "  services: [db]\n",
+			compose: `{"services":{"web":{"image":"x","build":{}},"db":{"image":"postgres:16","environment":{"POSTGRES_DB":"` + strings.Repeat("d", 51) + `"}}}}`, why: "too long",
+		},
 		{name: "emulators that are not in the project", data: "  services: [db]\n  in_place:\n    firebase: { service: nope, import_dir: /fb }\n", why: "not a service of the project"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,7 +123,8 @@ func inPlaceMachine(t *testing.T, data string) (*Driver, *memDocker, driver.Mach
 	d, docker, ref := dataMachineWith(t, "data: { reset: data-only"+data+" }")
 	cell := dockercli.LabelFromTag(driver.TagCell)
 	docker.plant(dockercli.Container{ID: "cemu", Name: ref.MachineID + "-emu", Labels: map[string]string{
-		cell: "cell-1", "com.docker.compose.project": ref.MachineID, "com.docker.compose.service": "emu"}})
+		cell: "cell-1", "com.docker.compose.project": ref.MachineID, "com.docker.compose.service": "emu",
+	}})
 	rec, err := recipe.Parse([]byte("version: 1\nservices: { compose: { public: app } }\ndata: { reset: data-only" + data + " }\n"))
 	if err != nil {
 		t.Fatal(err)

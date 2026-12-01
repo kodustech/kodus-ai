@@ -144,7 +144,10 @@ func (a *Agent) endStore(ctx context.Context, c *claims.Claim) {
 	if !ok {
 		return
 	}
-	st := v.(*claimStore)
+	st, isStore := v.(*claimStore)
+	if !isStore {
+		return
+	}
 	if st.pushed != nil {
 		wait := a.cfg.StorePushWait
 		if wait == 0 {

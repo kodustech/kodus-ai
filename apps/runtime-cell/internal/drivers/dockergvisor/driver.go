@@ -553,7 +553,7 @@ func New(ctx context.Context, d Docker, cfg Config) (*Driver, error) {
 			return nil, err
 		}
 		// No build runs yet.
-		dr.registries = dr.newRegistries()
+		dr.registries = dr.newRegistries() //nolint:contextcheck // newRegistries reads the driver's own settings at construction; no request ctx exists yet
 		if err := dr.registries.Clear(); err != nil {
 			return nil, err
 		}

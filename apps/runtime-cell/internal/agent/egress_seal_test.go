@@ -183,3 +183,16 @@ func TestACellWithNoEgressControlRefusesTheSeal(t *testing.T) {
 		t.Fatalf("no egress control: %q", code)
 	}
 }
+
+func TestADevFakeCellSealsWithNoEnforcersBecauseItsClaimHasNoNetwork(t *testing.T) {
+	h, _ := newSandboxHarness(t, 0)
+	h.sandboxReady("sbx-1", "org-a")
+	h.a.cfg.Egress = nil
+	h.a.cfg.SealWithoutEnforcers = true
+	if err := h.seal("sbx-1"); err != nil {
+		t.Fatalf("dev fake seal: %v", err)
+	}
+	if c, _ := h.a.claims.Get("sbx-1"); !c.Sealed() {
+		t.Fatal("the claim was not marked sealed")
+	}
+}

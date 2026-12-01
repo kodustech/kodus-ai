@@ -129,7 +129,7 @@ func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.I
 	}
 	defer func() { _ = os.RemoveAll(dir) }() //nolint:gosec // G703: scratch names a directory the cell makes under its own work dir (a nonce and an index), no claim input
 	tarball := dir + ".tar"
-	defer func() { _ = os.Remove(tarball) }()
+	defer func() { _ = os.Remove(tarball) }() //nolint:gosec // G703: tarball is dir (a directory the cell made under its own work dir) plus .tar, no claim input
 	if err := d.d.SaveImage(ctx, image, tarball); err != nil {
 		return "", none, err
 	}

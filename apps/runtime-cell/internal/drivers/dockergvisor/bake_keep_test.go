@@ -95,8 +95,10 @@ func TestAHostMadeFromATemplateLoadsTheBakeImagesTheTemplateKept(t *testing.T) {
 func TestKeepBakeImagesWritesTheOthersWhenOneImageFailsToSave(t *testing.T) {
 	d, docker := bakeDriver(t)
 	ctx := context.Background()
-	g := bakecatalog.Generation{Cell: "cell-1", Org: bakeOrg, Environment: bakeEnv, SHA: strings.Repeat("a", 40), RecipeSHA: "r", Nonce: strings.Repeat("1", 24),
-		Images: map[string]string{}, Volumes: map[string]string{}}
+	g := bakecatalog.Generation{
+		Cell: "cell-1", Org: bakeOrg, Environment: bakeEnv, SHA: strings.Repeat("a", 40), RecipeSHA: "r", Nonce: strings.Repeat("1", 24),
+		Images: map[string]string{}, Volumes: map[string]string{},
+	}
 	g.ID = generationID(g.Cell, g.Org, g.Environment, g.SHA, g.Nonce)
 	fps := map[string]string{"api": strings.Repeat("1", 64), "web": strings.Repeat("2", 64), "worker": strings.Repeat("3", 64)}
 	docker.mu.Lock()

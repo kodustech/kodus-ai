@@ -62,14 +62,22 @@ func TestServicesGetMemoryByRoleOnASharedClaim(t *testing.T) {
 		mem     string
 		want    map[string]string
 	}{
-		{"a data store takes its cap and the app takes the rest", stack, "8g",
-			map[string]string{"db": "512m", "cache": "512m", "mongo": "512m", "web": "5836m"}},
-		{"a small claim keeps data stores to half of what there is", stack, "2g",
-			map[string]string{"db": "298m", "cache": "298m", "mongo": "298m", "web": "898m"}},
-		{"declared values are kept and the rest goes to who declared none", declared, "8g",
-			map[string]string{"web": "4096m", "db": "1024m", "cache": "512m"}},
-		{"a lone service keeps the whole claim", "services:\n  only:\n    image: img\n", "4g",
-			map[string]string{"only": "4g"}},
+		{
+			"a data store takes its cap and the app takes the rest", stack, "8g",
+			map[string]string{"db": "512m", "cache": "512m", "mongo": "512m", "web": "5836m"},
+		},
+		{
+			"a small claim keeps data stores to half of what there is", stack, "2g",
+			map[string]string{"db": "298m", "cache": "298m", "mongo": "298m", "web": "898m"},
+		},
+		{
+			"declared values are kept and the rest goes to who declared none", declared, "8g",
+			map[string]string{"web": "4096m", "db": "1024m", "cache": "512m"},
+		},
+		{
+			"a lone service keeps the whole claim", "services:\n  only:\n    image: img\n", "4g",
+			map[string]string{"only": "4g"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

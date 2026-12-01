@@ -143,7 +143,7 @@ func (d *Driver) attachRemoteCache(ctx context.Context, ref driver.MachineRef, s
 		run.RemoteCacheTo = cref
 	}
 	// A build outlives a token (10 minutes by design): each renewal rewrites the file, atomically.
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background()) //nolint:contextcheck // a build outlives the claim step that granted it (10-minute tokens renewed in this goroutine): the grant ends with stop(), not the step ctx
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

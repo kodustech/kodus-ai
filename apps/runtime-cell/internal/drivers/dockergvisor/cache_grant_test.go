@@ -102,8 +102,10 @@ func TestASeedingSetupExportsOnlyWithThePushRight(t *testing.T) {
 // The goal: a claim whose grant has no cache repository, or none at all, uses no registry cache and no docker config.
 func TestAClaimWithoutACacheGrantUsesNoRegistryCache(t *testing.T) {
 	d, docker := bakeDriver(t)
-	prOnly := driver.NewStoreCreds(driver.StoreGrant{Endpoint: "https://s", Token: cacheToken, ExpiresAt: time.Now().Add(time.Minute),
-		Repos: []driver.StoreRepo{{Scope: "pr", Name: "kodus-ci/o-aaa/e-bbb/pr-ccc", Pull: true}}})
+	prOnly := driver.NewStoreCreds(driver.StoreGrant{
+		Endpoint: "https://s", Token: cacheToken, ExpiresAt: time.Now().Add(time.Minute),
+		Repos: []driver.StoreRepo{{Scope: "pr", Name: "kodus-ci/o-aaa/e-bbb/pr-ccc", Pull: true}},
+	})
 	for name, creds := range map[string]*driver.StoreCreds{"a grant with no cache scope": prOnly, "no grant": nil} {
 		got := bootWithGrant(t, d, docker, "claim-"+strings.ReplaceAll(name, " ", "-"), creds, false)
 		if got.RemoteCacheFrom != "" || got.RemoteCacheTo != "" || got.DockerConfig != "" {

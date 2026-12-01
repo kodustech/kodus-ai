@@ -329,6 +329,7 @@ func (m *memDocker) ComposeStart(context.Context, string) error { return nil }
 func (m *memDocker) ComposeStartServices(_ context.Context, project string, services ...string) error {
 	return m.serviceVerb("start", project, services, false)
 }
+
 func (m *memDocker) ComposeRestartServices(_ context.Context, project string, services ...string) error {
 	return m.serviceVerb("restart", project, services, false)
 }
@@ -355,6 +356,7 @@ func (m *memDocker) serviceVerb(verb, project string, services []string, stop bo
 	}
 	return nil
 }
+
 func (m *memDocker) ComposeKill(context.Context, string, string, ...string) error {
 	return nil
 }

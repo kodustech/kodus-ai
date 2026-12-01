@@ -166,12 +166,13 @@ func run(log *slog.Logger, args []string) error {
 
 	git := gitsource.GitHub{APIBase: st.GitAPI, KeepPersonalTokens: st.Dev}
 	cfg := agent.Config{
-		MaxClaimSteps: st.MaxClaimSteps,
-		Owner:         protocol.CellOwner(st.Owner),
-		CellID:        cellID,
-		WorkDir:       st.WorkDir,
-		Extractor:     tarball.NetNSExtractor{Command: []string{exe, "extract"}, AllowWithoutNetNS: st.Dev},
-		Revoker:       git,
+		SealWithoutEnforcers: st.Dev && st.Driver == "fake",
+		MaxClaimSteps:        st.MaxClaimSteps,
+		Owner:                protocol.CellOwner(st.Owner),
+		CellID:               cellID,
+		WorkDir:              st.WorkDir,
+		Extractor:            tarball.NetNSExtractor{Command: []string{exe, "extract"}, AllowWithoutNetNS: st.Dev},
+		Revoker:              git,
 		// claim.acquire names the repo; the cell builds the URL from
 		// validated parts, on the Git API it was configured with.
 		Repo:    func(acq protocol.ClaimAcquireBody) (string, error) { return git.TarballURL(acq.Repo, acq.Sha) },

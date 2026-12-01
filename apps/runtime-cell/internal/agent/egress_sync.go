@@ -97,6 +97,13 @@ func (a *Agent) sealEgress(c *claims.Claim) error {
 	if !isSandbox(c) {
 		return nack("not_supported", "only a sandbox claim's egress is sealed")
 	}
+	if a.cfg.Egress == nil && a.cfg.SealWithoutEnforcers {
+		if st := c.State(); st != claims.Ready {
+			return nack("claim_not_ready", "the claim is %s", st)
+		}
+		c.Seal()
+		return nil
+	}
 	if a.cfg.Egress == nil {
 		// A cell with no egress control pushes no policy: nothing here could close it.
 		return nack("egress_unavailable", "this cell has no egress control to seal with")

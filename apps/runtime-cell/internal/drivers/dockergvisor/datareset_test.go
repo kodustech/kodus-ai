@@ -71,46 +71,78 @@ func TestADataResetFollowsItsModesInOrder(t *testing.T) {
 		calls     []string
 		failedNum int
 	}{
-		{name: "a healthy app is left alone", from: driver.ResetModeData, want: driver.ResetModeData,
-			calls: join(data, []string{"app-healthy"})},
-		{name: "an app that lost its connections is restarted, and the mode stays data", from: driver.ResetModeData, ops: fakeDataOps{unhealthy: true}, want: driver.ResetModeData,
-			calls: join(data, []string{"app-healthy", "restart-app", "await-app"})},
-		{name: "a data service that does not start falls back to restart-app, which redoes the data steps", from: driver.ResetModeData, ops: fakeDataOps{failFirst: map[string]int{"await-data": 1}},
+		{
+			name: "a healthy app is left alone", from: driver.ResetModeData, want: driver.ResetModeData,
+			calls: join(data, []string{"app-healthy"}),
+		},
+		{
+			name: "an app that lost its connections is restarted, and the mode stays data", from: driver.ResetModeData, ops: fakeDataOps{unhealthy: true}, want: driver.ResetModeData,
+			calls: join(data, []string{"app-healthy", "restart-app", "await-app"}),
+		},
+		{
+			name: "a data service that does not start falls back to restart-app, which redoes the data steps", from: driver.ResetModeData, ops: fakeDataOps{failFirst: map[string]int{"await-data": 1}},
 			want: driver.ResetModeRestartApp, failedNum: 1,
-			calls: join(data, data, []string{"restart-app", "await-app"})},
-		{name: "a failed health check falls back to restart-app", from: driver.ResetModeData, ops: fakeDataOps{healthErr: errors.New("docker")},
+			calls: join(data, data, []string{"restart-app", "await-app"}),
+		},
+		{
+			name: "a failed health check falls back to restart-app", from: driver.ResetModeData, ops: fakeDataOps{healthErr: errors.New("docker")},
 			want: driver.ResetModeRestartApp, failedNum: 1,
-			calls: join(data, []string{"app-healthy"}, data, []string{"restart-app", "await-app"})},
-		{name: "an app that never comes back after its restart falls back to restart-app, then to recreate", from: driver.ResetModeData, ops: fakeDataOps{unhealthy: true, failFirst: map[string]int{"await-app": 2}},
+			calls: join(data, []string{"app-healthy"}, data, []string{"restart-app", "await-app"}),
+		},
+		{
+			name: "an app that never comes back after its restart falls back to restart-app, then to recreate", from: driver.ResetModeData, ops: fakeDataOps{unhealthy: true, failFirst: map[string]int{"await-app": 2}},
 			want: driver.ResetModeRecreate, failedNum: 2,
-			calls: join(data, []string{"app-healthy", "restart-app", "await-app"}, data, []string{"restart-app", "await-app"})},
-		{name: "a restore that always fails ends in recreate after two tries", from: driver.ResetModeData, ops: fakeDataOps{failFirst: map[string]int{"restore": 9}},
+			calls: join(data, []string{"app-healthy", "restart-app", "await-app"}, data, []string{"restart-app", "await-app"}),
+		},
+		{
+			name: "a restore that always fails ends in recreate after two tries", from: driver.ResetModeData, ops: fakeDataOps{failFirst: map[string]int{"restore": 9}},
 			want: driver.ResetModeRecreate, failedNum: 2,
-			calls: []string{"stop", "restore", "stop", "restore"}},
-		{name: "a stop that fails is not followed by a restore", from: driver.ResetModeData, ops: fakeDataOps{failFirst: map[string]int{"stop": 9}},
+			calls: []string{"stop", "restore", "stop", "restore"},
+		},
+		{
+			name: "a stop that fails is not followed by a restore", from: driver.ResetModeData, ops: fakeDataOps{failFirst: map[string]int{"stop": 9}},
 			want: driver.ResetModeRecreate, failedNum: 2,
-			calls: []string{"stop", "stop"}},
-		{name: "an environment known to need restart-app starts there and never asks the app", from: driver.ResetModeRestartApp, want: driver.ResetModeRestartApp,
-			calls: join(data, []string{"restart-app", "await-app"})},
-		{name: "restart-app failing is recreate", from: driver.ResetModeRestartApp, ops: fakeDataOps{failFirst: map[string]int{"restart-app": 1}}, want: driver.ResetModeRecreate, failedNum: 1,
-			calls: join(data, []string{"restart-app"})},
-		{name: "in place: the databases are swapped and the emulators reimported while the data services never stop, and a healthy app is left alone", from: driver.ResetModeInPlace, ops: fakeDataOps{golden: true}, want: driver.ResetModeInPlace,
-			calls: []string{"swap-postgres", "reimport-firebase", "app-healthy"}},
-		{name: "in place: an app that lost its connections is restarted and the mode stays in-place", from: driver.ResetModeInPlace, ops: fakeDataOps{golden: true, unhealthy: true}, want: driver.ResetModeInPlace,
-			calls: []string{"swap-postgres", "reimport-firebase", "app-healthy", "restart-app", "await-app"}},
-		{name: "in place: a swap that fails falls back to the volume restore, which stops the data services", from: driver.ResetModeInPlace, ops: fakeDataOps{golden: true, failFirst: map[string]int{"swap-postgres": 1}},
+			calls: []string{"stop", "stop"},
+		},
+		{
+			name: "an environment known to need restart-app starts there and never asks the app", from: driver.ResetModeRestartApp, want: driver.ResetModeRestartApp,
+			calls: join(data, []string{"restart-app", "await-app"}),
+		},
+		{
+			name: "restart-app failing is recreate", from: driver.ResetModeRestartApp, ops: fakeDataOps{failFirst: map[string]int{"restart-app": 1}}, want: driver.ResetModeRecreate, failedNum: 1,
+			calls: join(data, []string{"restart-app"}),
+		},
+		{
+			name: "in place: the databases are swapped and the emulators reimported while the data services never stop, and a healthy app is left alone", from: driver.ResetModeInPlace, ops: fakeDataOps{golden: true}, want: driver.ResetModeInPlace,
+			calls: []string{"swap-postgres", "reimport-firebase", "app-healthy"},
+		},
+		{
+			name: "in place: an app that lost its connections is restarted and the mode stays in-place", from: driver.ResetModeInPlace, ops: fakeDataOps{golden: true, unhealthy: true}, want: driver.ResetModeInPlace,
+			calls: []string{"swap-postgres", "reimport-firebase", "app-healthy", "restart-app", "await-app"},
+		},
+		{
+			name: "in place: a swap that fails falls back to the volume restore, which stops the data services", from: driver.ResetModeInPlace, ops: fakeDataOps{golden: true, failFirst: map[string]int{"swap-postgres": 1}},
 			want: driver.ResetModeData, failedNum: 1,
-			calls: join([]string{"swap-postgres"}, data, []string{"app-healthy"})},
-		{name: "in place: emulators that do not come back fall back to the volume restore", from: driver.ResetModeInPlace, ops: fakeDataOps{golden: true, failFirst: map[string]int{"reimport-firebase": 1}},
+			calls: join([]string{"swap-postgres"}, data, []string{"app-healthy"}),
+		},
+		{
+			name: "in place: emulators that do not come back fall back to the volume restore", from: driver.ResetModeInPlace, ops: fakeDataOps{golden: true, failFirst: map[string]int{"reimport-firebase": 1}},
 			want: driver.ResetModeData, failedNum: 1,
-			calls: join([]string{"swap-postgres", "reimport-firebase"}, data, []string{"app-healthy"})},
-		{name: "in place, then the volume restore, then restart-app, then recreate when each fails once more", from: driver.ResetModeInPlace, ops: fakeDataOps{golden: true, failFirst: map[string]int{"swap-postgres": 1, "restore": 2}},
+			calls: join([]string{"swap-postgres", "reimport-firebase"}, data, []string{"app-healthy"}),
+		},
+		{
+			name: "in place, then the volume restore, then restart-app, then recreate when each fails once more", from: driver.ResetModeInPlace, ops: fakeDataOps{golden: true, failFirst: map[string]int{"swap-postgres": 1, "restore": 2}},
 			want: driver.ResetModeRecreate, failedNum: 3,
-			calls: []string{"swap-postgres", "stop", "restore", "stop", "restore"}},
-		{name: "a machine without golden copies skips in-place whatever the environment learned", from: driver.ResetModeInPlace, want: driver.ResetModeData,
-			calls: join(data, []string{"app-healthy"})},
-		{name: "an environment that learned the volume restore does not try in-place", from: driver.ResetModeData, ops: fakeDataOps{golden: true}, want: driver.ResetModeData,
-			calls: join(data, []string{"app-healthy"})},
+			calls: []string{"swap-postgres", "stop", "restore", "stop", "restore"},
+		},
+		{
+			name: "a machine without golden copies skips in-place whatever the environment learned", from: driver.ResetModeInPlace, want: driver.ResetModeData,
+			calls: join(data, []string{"app-healthy"}),
+		},
+		{
+			name: "an environment that learned the volume restore does not try in-place", from: driver.ResetModeData, ops: fakeDataOps{golden: true}, want: driver.ResetModeData,
+			calls: join(data, []string{"app-healthy"}),
+		},
 		{name: "an environment known to need recreate tries nothing", from: driver.ResetModeRecreate, want: driver.ResetModeRecreate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,8 +192,10 @@ func TestPlanDataResetChoosesTheDataServices(t *testing.T) {
 		want                  []string
 		why                   string
 	}{
-		{name: "inferred from image-only services with a volume or a database image", recipe: head, compose: dataPlanCompose,
-			built: map[string]string{"worker": "kodus-built/worker"}, want: []string{"cache", "db", "minio"}},
+		{
+			name: "inferred from image-only services with a volume or a database image", recipe: head, compose: dataPlanCompose,
+			built: map[string]string{"worker": "kodus-built/worker"}, want: []string{"cache", "db", "minio"},
+		},
 		{name: "an image-only service with a volume is data unless the cell built it", recipe: head, compose: dataPlanCompose, want: []string{"cache", "db", "minio", "worker"}},
 		{name: "named by the recipe", recipe: head + "  services: [db, minio]\n", compose: dataPlanCompose, want: []string{"db", "minio"}},
 		{name: "a named service that is not in the project", recipe: head + "  services: [nope]\n", compose: dataPlanCompose, why: "not a service of the project"},
@@ -257,7 +291,8 @@ func dataMachineWith(t *testing.T, data string) (*Driver, *memDocker, driver.Mac
 	cell := dockercli.LabelFromTag(driver.TagCell)
 	plant := func(id, svc string, mounts ...dockercli.Mount) {
 		docker.plant(dockercli.Container{ID: id, Name: ref.MachineID + "-" + svc, Labels: map[string]string{
-			cell: "cell-1", "com.docker.compose.project": ref.MachineID, "com.docker.compose.service": svc}, Mounts: mounts})
+			cell: "cell-1", "com.docker.compose.project": ref.MachineID, "com.docker.compose.service": svc,
+		}, Mounts: mounts})
 	}
 	plant("cdb", "db", dockercli.Mount{Type: "volume", Name: "anon-1", Destination: "/var/lib/postgresql/data"})
 	plant("capp", "app")

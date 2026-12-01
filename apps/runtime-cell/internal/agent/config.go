@@ -136,15 +136,19 @@ type Config struct {
 	// as the build did. Nil: CI=true only.
 	ServiceEnv map[string]string
 
-	Driver       driver.MachineDriver
-	Transport    transport.Transport
-	Observers    ObserverFactory
-	Repo         RepoSource
-	Extractor    tarball.Extractor
-	Revoker      tarball.Revoker
-	Egress       EgressControl
-	RecipeEgress RecipeEgressValidator
-	FakeSupport  bool // this driver materializes the closed recipe fake services
+	Driver    driver.MachineDriver
+	Transport transport.Transport
+	Observers ObserverFactory
+	Repo      RepoSource
+	Extractor tarball.Extractor
+	Revoker   tarball.Revoker
+	Egress    EgressControl
+	// SealWithoutEnforcers: a sandbox claim's seal is accepted with no egress
+	// control. Only a dev cell on the fake driver sets it: that driver gives the
+	// claim no network, so there is nothing for an enforcer to close.
+	SealWithoutEnforcers bool
+	RecipeEgress         RecipeEgressValidator
+	FakeSupport          bool // this driver materializes the closed recipe fake services
 	// ExercisedLines: this cell names exercisedLines and answers
 	// claim.exercised (exercised.go): a Run's Node services write V8
 	// coverage on a driver with Parts.Coverage; other drivers answer

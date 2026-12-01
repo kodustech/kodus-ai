@@ -139,7 +139,7 @@ func (d *Driver) build(ctx context.Context, ref driver.MachineRef, builds []sand
 	var wg sync.WaitGroup
 	for i, u := range units {
 		wg.Add(1)
-		go func() {
+		go func() { //nolint:contextcheck // each unit builds under ctxs[i], derived from the build's ctx above; the closure takes it from the slice, not a parameter
 			defer wg.Done()
 			defer close(u.done)
 			u.err = d.buildUnit(ctxs[i], ref, u, selected, lanes, network, resolv, subnet, secrets, shared)
@@ -826,9 +826,11 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 	// cell's mode is registry and the registry was never seeded); registryAddedBytes what
 	// the build added to its registry (the layers it pushed), the measure of
 	// what the registry path saved.
-	timing := []any{"machine", ref.MachineID, "service", b.Service, "buildMs", built.Milliseconds(), "loadMs", loaded.Milliseconds(),
+	timing := []any{
+		"machine", ref.MachineID, "service", b.Service, "buildMs", built.Milliseconds(), "loadMs", loaded.Milliseconds(),
 		"outcome", outcome, "loadAttempted", loadAttempted, "imageTarBytes", imageBytes, "stateFallback", stateFallback,
-		"transfer", transfer, "registryAddedBytes", pushedBytes, "segfaultRetried", segfaultRetried, "phases", ran.Phases}
+		"transfer", transfer, "registryAddedBytes", pushedBytes, "segfaultRetried", segfaultRetried, "phases", ran.Phases,
+	}
 	facts := remoteCacheFactsOf(a.run, ran)
 	timing = append(timing, "cacheInput", a.cacheInput)
 	timing = append(timing, facts.layerAttrs()...)

@@ -175,7 +175,9 @@ export class StepDispatcher {
         // the timer sane whatever reaches it (Node fires a delay past 2^31-1 ms,
         // or a NaN, at once).
         // A NaN is no duration: it takes the ceiling, like a value above it; a negative one fires at once.
-        const delay = Number.isNaN(waitMs) ? MAX_STEP_WAIT_MS : Math.min(Math.max(waitMs, 0), MAX_STEP_WAIT_MS);
+        let delay = MAX_STEP_WAIT_MS;
+        if (waitMs >= 0 && waitMs < MAX_STEP_WAIT_MS) delay = waitMs;
+        else if (waitMs < 0) delay = 0;
         return new Promise<StepOutcome | 'timeout'>((resolve) => {
             const timer = setTimeout(() => {
                 conn.steps.delete(stepId);
