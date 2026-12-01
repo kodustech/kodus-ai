@@ -390,3 +390,21 @@ From the code (`image-store.service.ts`, `prstore.go`); unit-tested, not proven 
 - Two causes of a PR image that never reached the store, found on boat 2026-11-29 (unit-tested, not yet proven live on base v44):
   - The boat ingress in front of the store refuses a request body past 500 MiB with 413 (the registry itself logs nothing; the largest blob it ever took is 499.8 MiB). A built app's image had a larger layer, so the push failed on every try (`push_failed: registry_413`). A blob past `remotecache.DefaultChunkBytes` (64 MiB) now goes up as `PATCH` requests with `Content-Range` and a closing `PUT` with no body; the build cache and the bake share take the same path.
   - A reset of the PR side (the first round's) brought the machine up again, bound the store anew, built nothing (the machine's own image) and told the hub `nothing_built` while the first up's push still ran; the hub recorded that as the row's failure. The first binding now stands and a machine tells `image.pushed` once.
+
+## 16. A Run's PR claim reuses a ready image, and a fingerprint miss is visible (30/11)
+
+Built and unit-tested (hub spec, Go driver tests); not proven live.
+
+- **Why:** `planGrant` gave every Run PR claim `pr:rw` and `prepare` never read the row, so a second Run of a sha whose row was `ready` rebuilt (about 286 s) and
+  re-pushed 8.7 GB; `startPrImage` leaves a ready row alone and `finishPrImage` settles only a pending one, so the hub ignored the result (`image.pushed outcome=ignored`).
+- **Hub** (`image-store.service.ts`, `prepare`; `planGrant` stays pure): for a `run` key on side `pr`, before minting, the row for (org, env, sha) is read
+  (`prImage` already hides an expired row). Ready with images: the `pr` repository is granted `pr:r`, the row's images go out as `prImages` exactly as for a
+  suite shard, `startPrImage` is not called, and `image_store.pr_image_reused` is logged. Pending, failed or absent: unchanged (`pr:rw`, `startPrImage`).
+- **Cell, unchanged for this:** `prImagesOf` maps `prImages` for any claim; `bindPRStore` builds `pull[fingerprint]=digest`; `build.go` pulls when its own fingerprint is
+  offered; `startPRPush` returns at once without a push right on the `pr` repository and `claimStore.pushed` is only made for one, so no `image.pushed` is expected.
+- **Miss visibility** (no protocol change): a build offered PR images whose fingerprint is not among them logs `build.pr_image.miss` (service, computed fingerprint,
+  offered fingerprints, 12 characters each, Dockerfile path, target, build-arg names sorted, context path; never a value or file) and records the boot phase
+  `pr image miss`. An offered image that was not taken records `pr image not taken: <code>` (`not_granted`, `creds_expired`, `bad_input`, `registry`, `tmpdir`,
+  `digest_mismatch`, `pull`, `load`) next to the existing `build.pr_image.*` lines; a pull still records `pull pr image`. Phases are clamped to at least 1 ms because
+  `MergePhases` drops zero. They travel in the phases of `claim.ready` like any boot phase. The cause of Problem 2 (why every shard built) is still unknown: the
+  next shard run will show the computed against the offered fingerprints and the inputs.

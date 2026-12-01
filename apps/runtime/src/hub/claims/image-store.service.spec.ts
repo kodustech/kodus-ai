@@ -430,3 +430,44 @@ describe('the first credential of a claim that builds', () => {
     });
 });
 
+
+// A Run's PR claim for a sha whose image is already ready pulls it instead of rebuilding and re-pushing 8 GB the hub would ignore.
+describe('a Run PR claim for a sha whose PR image is already ready', () => {
+    const writer = { ...ask, consumer: 'runtime' };
+    const bk = { ...session, boundKey: 'run:org/run-1' };
+    const prRepo = (p: PreparedImageStore | undefined) => p?.grant.repos.find((r) => r.scope === 'pr');
+    const ready = async (ctx: ReturnType<typeof setup>) => {
+        await ctx.pending();
+        await ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'ready', images: [image] });
+    };
+
+    it('gets pr read only, the row\'s images, and does not restart the row', async () => {
+        const ctx = setup({ start: FAR });
+        await ready(ctx);
+        const start = jest.spyOn(ctx.book, 'startPrImage');
+        const prepared = (await ctx.service.prepare(bk, writer, { claimId: 'pr-claim', cellId: 'cell-s' })) as PreparedImageStore | undefined;
+        expect(prRepo(prepared)).toMatchObject({ pull: true, push: false });
+        expect(prepared?.prImages).toEqual([{ fingerprint: image.fingerprint, digest: image.digest }]);
+        expect(start).not.toHaveBeenCalled();
+        expect(await ctx.book.prImage('org', 'env', SHA)).toMatchObject({ state: 'ready', builderClaim: 'builder' });
+    });
+
+    it.each(['absent', 'pending', 'failed'])('keeps pr read-write and starts the row once when it is %s', async (kind) => {
+        const ctx = setup({ start: FAR });
+        if (kind !== 'absent') await ctx.pending();
+        if (kind === 'failed') await ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'failed', images: [], reason: 'push_failed' });
+        const start = jest.spyOn(ctx.book, 'startPrImage');
+        const prepared = (await ctx.service.prepare(bk, writer, { claimId: 'pr-claim', cellId: 'cell-s' })) as PreparedImageStore | undefined;
+        expect(prRepo(prepared)).toMatchObject({ pull: true, push: true });
+        expect(prepared?.prImages).toBeUndefined();
+        expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the suite shard path as it was: pr read, the row\'s images', async () => {
+        const ctx = setup({ start: FAR });
+        await ready(ctx);
+        const prepared = (await ctx.service.prepare(session, ask, { claimId: 'shard-0', cellId: 'cell-s' })) as PreparedImageStore | undefined;
+        expect(prRepo(prepared)).toMatchObject({ pull: true, push: false });
+        expect(prepared?.prImages).toEqual([{ fingerprint: image.fingerprint, digest: image.digest }]);
+    });
+});

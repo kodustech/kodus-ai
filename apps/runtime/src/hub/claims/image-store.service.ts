@@ -188,7 +188,7 @@ export class ImageStoreService {
                 this.deps.metrics.imageStoreGrant('no_provider');
                 return undefined;
             }
-            const repos = planGrant({ organizationId: req.organizationId, environmentId: req.environmentId, boundKey: session.boundKey, side: req.ref.side, sha: req.ref.sha }, provider.endpointFor(config).prefix);
+            let repos = planGrant({ organizationId: req.organizationId, environmentId: req.environmentId, boundKey: session.boundKey, side: req.ref.side, sha: req.ref.sha }, provider.endpointFor(config).prefix);
             if (!repos) return undefined;
             // A Run's shard waits for its PR side's image before anything is minted: a refusal leaves no credential behind.
             let prImages: PrImage[] | undefined;
@@ -196,6 +196,16 @@ export class ImageStoreService {
                 const waited = await this.awaitPrImages(req, ids.claimId, log);
                 if (waited && isPrImageUnavailable(waited)) return waited;
                 prImages = waited as PrImage[] | undefined;
+            } else if (kind === 'run' && req.ref.side === 'pr' && repos.some((r) => r.scope === 'pr' && r.push)) {
+                // A Run's PR claim for a sha whose image is already ready (an earlier Run pushed it, row not expired): it pulls that
+                // image instead of rebuilding and re-pushing it, which finishPrImage would ignore anyway (it settles only a pending row).
+                // No push right, so no startPrImage below; a pending, failed or absent row keeps today's pr:rw.
+                const ready = await this.deps.book.prImage(req.organizationId, req.environmentId, req.ref.sha);
+                if (ready?.state === 'ready' && ready.images.length > 0) {
+                    prImages = ready.images;
+                    repos = repos.map((r) => (r.scope === 'pr' ? { ...r, push: false } : r));
+                    log('info', 'image_store.pr_image_reused', { builderClaim: ready.builderClaim, images: ready.images.length });
+                }
             }
             const writes = repos.some((r) => r.push);
             const now = this.deps.now();

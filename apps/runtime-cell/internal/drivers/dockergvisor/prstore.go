@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/bakecatalog"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/drivers/dockergvisor/remotecache"
@@ -36,6 +37,13 @@ import (
 
 // PhasePullPRImage is the boot phase of a pull of the PR image (the hub's PHASE_PULL_PR_IMAGE).
 const PhasePullPRImage = "pull pr image"
+
+// PhasePRImageMiss is the boot phase of a build that was offered PR images and none had its fingerprint.
+// PhasePRImageSkipped plus a fixed code (takePR's reasons) is the one of an offered image that was not taken.
+const (
+	PhasePRImageMiss    = "pr image miss"
+	PhasePRImageSkipped = "pr image not taken: "
+)
 
 // prUse is what one machine's builds may do in the store.
 type prUse struct {
@@ -101,18 +109,25 @@ func registryOf(creds *driver.StoreCreds) (*remotecache.Registry, error) {
 }
 
 // takePR gives the claim's build of service the PR image of fingerprint fp, by the hub's digest,
-// loaded under the build's own tag. False on any failure, logged: the build runs.
-func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp, digest, tag string, pr *prUse) bool {
+// loaded under the build's own tag. Not taken on any failure, logged: the build runs. The second result is
+// the failure's fixed code (not_granted, creds_expired, bad_input, registry, tmpdir, digest_mismatch, pull, load), empty when taken.
+func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp, digest, tag string, pr *prUse) (bool, string) {
 	log := d.log().With("machine", ref.MachineID, "service", service, "fingerprint", short(fp))
 	repo, ok := pr.creds.Current().Repo("pr")
 	if !ok || !repo.Pull || !pr.creds.Live(d.clock.Now()) || !bakecatalog.IsHex(fp, 64) || !dockercli.ManifestDigest.MatchString(digest) {
 		log.Info("build.pr_image.skipped", "granted", ok)
-		return false
+		switch {
+		case !ok || !repo.Pull:
+			return false, "not_granted"
+		case !pr.creds.Live(d.clock.Now()):
+			return false, "creds_expired"
+		}
+		return false, "bad_input"
 	}
 	reg, err := registryOf(pr.creds)
 	if err != nil {
 		log.Warn("build.pr_image.failed", "err", err)
-		return false
+		return false, "registry"
 	}
 	org, env := ref.Tags[driver.TagOrg], ref.Tags[driver.TagEnv]
 	d.transfers.mu.Lock()
@@ -122,23 +137,41 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 	tarball := filepath.Join(d.workDir(), "share", "prpull-"+ref.MachineID+"-"+service+"-"+strconv.Itoa(n)+".tar")
 	if err := os.MkdirAll(filepath.Dir(tarball), 0o700); err != nil {
 		log.Warn("build.pr_image.failed", "err", err)
-		return false
+		return false, "tmpdir"
 	}
 	defer func() { _ = os.Remove(tarball) }()
 	pctx, cancel := context.WithTimeout(ctx, remotecache.DefaultPullTimeout)
 	defer cancel()
 	began := time.Now()
 	st, err := reg.PullImage(pctx, remotecache.ImageKey{Org: org, Env: env, Fingerprint: fp, Repo: repo.Name}, digest, tarball, tag)
+	why := "pull"
 	if err == nil {
-		err = d.d.LoadImage(ctx, dockercli.ImageLoad{Tarball: tarball, Tag: tag, MaxBytes: d.maxImageBytes()})
+		if err = d.d.LoadImage(ctx, dockercli.ImageLoad{Tarball: tarball, Tag: tag, MaxBytes: d.maxImageBytes()}); err != nil {
+			why = "load"
+		}
+	} else if errors.Is(err, remotecache.ErrDigestMismatch) {
+		why = "digest_mismatch"
 	}
 	if err != nil {
 		// A registry that serves other bytes than the hub's digest is an alarm; a missing one is not.
 		log.Warn("build.pr_image.failed", "digest", digest, "ms", time.Since(began).Milliseconds(), "alarm", errors.Is(err, remotecache.ErrDigestMismatch), "err", err)
-		return false
+		return false, why
 	}
 	log.Info("build.pr_image.pulled", "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes, "ms", time.Since(began).Milliseconds())
-	return true
+	return true, ""
+}
+
+// logPRMiss says that a build was offered PR images and none has its fingerprint. Only what feeds the fingerprint and is not a
+// secret: the Dockerfile path, the target, the context path and the build-arg names (never a value, a file or a secret id).
+func (d *Driver) logPRMiss(ref driver.MachineRef, b sandbox.Build, fp string, pr *prUse) {
+	offered := make([]string, 0, len(pr.pull))
+	for f := range pr.pull {
+		offered = append(offered, short(f))
+	}
+	slices.Sort(offered)
+	args := slices.Sorted(maps.Keys(b.Args))
+	d.log().Warn("build.pr_image.miss", "machine", ref.MachineID, "service", b.Service, "fingerprint", short(fp), "offered", offered,
+		"dockerfile", b.Dockerfile, "target", b.Target, "argNames", args, "context", b.Context)
 }
 
 // prPushAttempts is how many times one image's push is tried; prPushBackoff the wait before each retry

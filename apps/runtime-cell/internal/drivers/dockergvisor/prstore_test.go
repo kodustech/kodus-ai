@@ -1,13 +1,16 @@
 package dockergvisor
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/buildfingerprint"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/drivers/dockergvisor/remotecache"
@@ -344,5 +347,86 @@ func TestAResetOfThePRSideTellsThePushOnceAndKeepsWhatItBuilt(t *testing.T) {
 	}
 	if got := <-told; !got.OK || len(got.Images) != 1 {
 		t.Fatalf("push %+v, want the first up's image", got)
+	}
+}
+
+// shardBootSteps is shardBoot with the boot's phases and the log, for what a shard says about its PR image.
+func shardBootSteps(t *testing.T, d *Driver, creds *driver.StoreCreds, images []driver.SharedImage, b sandbox.Build) ([]driver.BootPhase, string) {
+	t.Helper()
+	var logs bytes.Buffer
+	d.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	ref := cellMachine(d.cfg.CellID, bakeOrg, "claim-shard-0")
+	d.bindPRStore(ref, driver.UpRequest{Ref: ref, ImageStore: creds, PRImages: images})
+	_, steps, err := d.build(context.Background(), ref, []sandbox.Build{b}, "net", "resolv", bakeSubnet, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps.Phases, logs.String()
+}
+
+func phaseNamed(phases []driver.BootPhase, name string) bool {
+	for _, p := range phases {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// An offered fingerprint that matches takes the pull path: the phase says so, nothing is built, and no miss is reported.
+func TestAShardWhoseFingerprintMatchesPullsAndSaysSo(t *testing.T) {
+	f := newPRFixture(t)
+	dir := project(t)
+	pr, _ := cell(t, "cell-pr", nil, nil)
+	pushed := builderPush(t, pr, f.creds(true, time.Now().Add(time.Hour)), dir)
+	shard, docker := cell(t, "cell-shard", nil, nil)
+	phases, logs := shardBootSteps(t, shard, f.creds(false, time.Now().Add(time.Hour)), asShared(pushed), sandbox.Build{Service: "api", Context: dir, Dockerfile: "Dockerfile"})
+	if len(docker.builds) != 0 || !phaseNamed(phases, PhasePullPRImage) || phaseNamed(phases, PhasePRImageMiss) || strings.Contains(logs, "build.pr_image.miss") {
+		t.Fatalf("builds %d, phases %v, log %s", len(docker.builds), phases, logs)
+	}
+}
+
+// A shard offered images none of which has its fingerprint builds, and says why it could not tell: the miss line names the
+// computed and offered fingerprints and the inputs (names of build args, never a value), and a phase carries it to the hub.
+func TestAShardOfferedOnlyOtherFingerprintsLogsTheMissRecordsThePhaseAndBuilds(t *testing.T) {
+	f := newPRFixture(t)
+	dir := project(t)
+	shard, docker := cell(t, "cell-shard", nil, nil)
+	other := []driver.SharedImage{{Fingerprint: strings.Repeat("9", 64), Digest: "sha256:" + strings.Repeat("8", 64)}}
+	b := sandbox.Build{Service: "api", Context: dir, Dockerfile: "Dockerfile", Target: "runtime", Args: map[string]string{"NPM_TOKEN": "s3cr3t-value", "A_FLAG": "on"}}
+	phases, logs := shardBootSteps(t, shard, f.creds(false, time.Now().Add(time.Hour)), other, b)
+	if len(docker.builds) != 1 || !phaseNamed(phases, PhasePRImageMiss) || phaseNamed(phases, PhasePullPRImage) {
+		t.Fatalf("builds %d, phases %v", len(docker.builds), phases)
+	}
+	fp, err := buildfingerprint.Of(b, shard.cfg.BuilderImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"msg":"build.pr_image.miss"`, `"service":"api"`, `"fingerprint":"` + fp[:12] + `"`, `"offered":["999999999999"]`, `"dockerfile":"Dockerfile"`, `"target":"runtime"`, `"argNames":["A_FLAG","NPM_TOKEN"]`, `"context":"` + dir + `"`} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("the miss line lacks %s: %s", want, logs)
+		}
+	}
+	if strings.Contains(logs, "s3cr3t-value") || strings.Contains(logs, fp[:13]) {
+		t.Fatalf("the log holds a build arg value or more than 12 characters of the fingerprint: %s", logs)
+	}
+}
+
+// A matched image that cannot be taken is told with a fixed code in the phase name, and the shard builds.
+func TestAShardThatCannotTakeTheOfferedImageNamesTheCodeInThePhase(t *testing.T) {
+	f := newPRFixture(t)
+	dir := project(t)
+	pr, _ := cell(t, "cell-pr", nil, nil)
+	pushed := builderPush(t, pr, f.creds(true, time.Now().Add(time.Hour)), dir)
+	f.reg.tamper = true
+	shard, docker := cell(t, "cell-shard", nil, nil)
+	phases, _ := shardBootSteps(t, shard, f.creds(false, time.Now().Add(time.Hour)), asShared(pushed), sandbox.Build{Service: "api", Context: dir, Dockerfile: "Dockerfile"})
+	if len(docker.builds) != 1 || !phaseNamed(phases, PhasePRImageSkipped+"digest_mismatch") {
+		t.Fatalf("builds %d, phases %v", len(docker.builds), phases)
+	}
+	shard2, _ := cell(t, "cell-shard2", nil, nil)
+	phases, _ = shardBootSteps(t, shard2, f.creds(false, time.Now().Add(-time.Minute)), asShared(pushed), sandbox.Build{Service: "api", Context: dir, Dockerfile: "Dockerfile"})
+	if !phaseNamed(phases, PhasePRImageSkipped+"creds_expired") {
+		t.Fatalf("phases %v", phases)
 	}
 }

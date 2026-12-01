@@ -243,13 +243,22 @@ func (d *Driver) buildUnit(ctx context.Context, ref driver.MachineRef, u *buildU
 	// The PR's own image, which its builder pushed to the store (UpRequest.PRImages): by the hub's
 	// digest, before any other source, since it is this commit's.
 	fromPR := false
-	if pr := d.prUseOf(ref.MachineID); !reused && fp != "" && pr != nil {
-		if digest := pr.pull[fp]; digest != "" {
-			at := d.clock.Now()
-			if fromPR = d.takePR(ctx, ref, b.Service, fp, digest, tag, pr); fromPR {
-				u.pulled = append(u.pulled, driver.BootPhase{Name: PhasePullPRImage, Ms: d.clock.Now().Sub(at).Milliseconds()})
+	if pr := d.prUseOf(ref.MachineID); !reused && pr != nil && len(pr.pull) > 0 {
+		at := d.clock.Now()
+		if digest := pr.pull[fp]; fp != "" && digest != "" {
+			var why string
+			if fromPR, why = d.takePR(ctx, ref, b.Service, fp, digest, tag, pr); fromPR {
+				u.pulled = append(u.pulled, driver.BootPhase{Name: PhasePullPRImage, Ms: max(1, d.clock.Now().Sub(at).Milliseconds())})
+			} else {
+				// A fixed code, never free text: the hub reads the phase's name.
+				u.pulled = append(u.pulled, driver.BootPhase{Name: PhasePRImageSkipped + why, Ms: max(1, d.clock.Now().Sub(at).Milliseconds())})
 			}
 			reused = fromPR
+		} else {
+			// Images were offered and none is this build's: said once, with what feeds the fingerprint (never a value), so a
+			// fingerprint that differs between the builder and the shard can be told apart. The phase reaches the hub with the claim.
+			d.logPRMiss(ref, b, fp, pr)
+			u.pulled = append(u.pulled, driver.BootPhase{Name: PhasePRImageMiss, Ms: max(1, d.clock.Now().Sub(at).Milliseconds())})
 		}
 	}
 	// Another cell of the org baked this build (UpRequest.SharedImages):
