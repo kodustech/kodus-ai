@@ -10,7 +10,7 @@ coordenação da Kodus e a ponte de eventos entre api e worker através do
 PgBouncer 1.26 em modo transaction a cada mudança.
 
 <Warning>
-Requer uma release self-hosted da Kodus posterior à 2.2.12. A 2.2.12 e as
+Requer a Kodus self-hosted 2.2.13 ou superior. A 2.2.12 e as
 anteriores ignoram a conexão direta, então migrations, LISTEN e os locks de
 coordenação passam pelo pooler e quebram em modo transaction. Confira o
 `IMAGE_TAG` (Docker Compose) ou o `imageTag` (Helm) antes de ligar o pooler.
