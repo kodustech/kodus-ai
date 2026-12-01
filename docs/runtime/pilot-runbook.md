@@ -34,7 +34,7 @@ The same statement is what `dev-boat-up.sh` runs (`scripts/runtime/dev-boat-up.s
 
 1. Connects GitHub with the Kodus GitHub App. A personal access token is refused (skip `pat_connection`, `libs/runtime-publish/domain/render-skipped-trigger.ts:38`); a removed or unreachable App is `repository_unreachable` (`:37`). GitHub is the only provider (section 7).
 2. Creates a Runtime environment containing the repository (otherwise `no_environment`, `:29`) and keeps "Run pull requests" on (`not_triggering`, `:30`). Needs Manage on every repository of the environment (`libs/runtime/api/application/use-cases/request-environment-setup.use-case.ts:35`).
-3. Clicks Set up: `POST runtime/environments/:id/setup` (`docs/runtime/environment-setup.md:40`). The worker boots the default branch, repairs the recipe, bakes (`run-path.md` S1-S4). Until the setup is `active` with an image a comment answers `environment_not_ready` (`render-skipped-trigger.ts:15-20`). A blocked setup is fixed on the environment's page.
+3. Clicks Set up: `POST runtime/environments/:id/setup` (`docs/runtime/environment-setup.md:41`). The worker boots the default branch, repairs the recipe, bakes (`run-path.md` S1-S4). Until the setup is `active` with an image a comment answers `environment_not_ready` (`render-skipped-trigger.ts:15-20`). A blocked setup is fixed on the environment's page.
 4. Turns the repository's Kody Runtime on in its settings (otherwise `off`, `:27`; environment `environment_off`, `:28`).
 5. Pushes to a PR or comments `@kody runtime`.
 
@@ -125,7 +125,7 @@ Silently degrades (starts, works worse; `knobs.md` rows):
 
 ## 7. Known limits to tell the pilot customer
 
-- GitHub only. `@kody runtime` is recognized only in the GitHub webhook handler (`run-path.md` section 5); setup resolves the default branch from GitHub only (`environment-setup.md:44`). GitLab, Bitbucket, Azure Repos and Forgejo do nothing. A PAT connection does not work (section 2.2).
+- GitHub only. `@kody runtime` is recognized only in the GitHub webhook handler (`run-path.md` section 5); setup resolves the default branch from GitHub only (`environment-setup.md:47`). GitLab, Bitbucket, Azure Repos and Forgejo do nothing. A PAT connection does not work (section 2.2).
 - A partly tested PR gets the check conclusion the org chose: `neutral` for the pilot (section 2.3); the default would be `action_required`. The PR comment still says what was not tested.
 - Partly tested is normal, not a failure: probes that reached no path, a boot the PR cannot be blamed for, an exercised-lines share under the threshold (default 50, `knobs.md:553`) (`run-path.md` terminal-state table).
 - The e2e suite stage: engine, queue, selection and publisher are built; per `run-path.md` section 3 the selection and re-runs (E2, E5) and the final suite check (E6) are unproven live, shard hosts are partial (E3, E4). Do not promise suite results in the pilot.
