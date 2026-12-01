@@ -704,6 +704,14 @@ describe('a criterion label the judge adds or drops', () => {
         'Acceptance criterion 3: Users can reload',
         'AC1.2: Users can reload',
         'Requirement 12 - Users can reload',
+        // #2821: user story, use case and test case labels.
+        'US-001: Users can reload',
+        'UC-001: Users can reload',
+        'HU-001: Users can reload',
+        'CT001: Users can reload',
+        'US1: Users can reload',
+        'Requisito Funcional 001: Users can reload',
+        'Requisito funcional 2 - Users can reload',
     ])('is not part of the requirement: %s', (text) => {
         expect(withoutLabel(text)).toBe('Users can reload');
         expect(requirementKey(text)).toBe(requirementKey('Users can reload'));
@@ -734,6 +742,8 @@ describe('a criterion label the judge adds or drops', () => {
         'RF 10 MHz band',
         'REQ 50 per second',
         'AC220 volts input',
+        'US 110 volts outlet',
+        'CT 64 slices per scan',
     ])('leaves a number the requirement asks for: %s', (text) => {
         expect(withoutLabel(text)).toBe(text);
     });
@@ -862,6 +872,23 @@ describe('a criterion label the judge adds or drops', () => {
             });
         },
     );
+
+    // #2821: the judge adds or drops a user story, use case or test case label.
+    it.each([
+        'US-001:',
+        'UC-001:',
+        'HU-001:',
+        'CT001:',
+        'Requisito Funcional 001:',
+    ])('matches a requirement with and without %s', (label) => {
+        const text = 'Exports the report as CSV';
+        expect(
+            matchPrevious([text], [`${label} ${text}`], { similar: false }),
+        ).toEqual([0]);
+        expect(
+            matchPrevious([`${label} ${text}`], [text], { similar: false }),
+        ).toEqual([0]);
+    });
 
     it('keeps apart padded labels whose requirement numbers differ', () => {
         expect(
