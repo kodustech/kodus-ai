@@ -658,6 +658,57 @@ describe('CodeReviewPipelineObserver', () => {
         );
     });
 
+    describe('business logic beside the review (#2747)', () => {
+        const start = 'BusinessLogicValidationStage';
+        const settle = 'AwaitBusinessLogicValidationStage';
+
+        it('keeps the business logic row running while the review goes on, and ends it with the outcome', async () => {
+            const ctx = context as CodeReviewPipelineContext;
+            await observer.onStageStart(start, ctx, observersContext);
+            await observer.onStageFinish(
+                start,
+                {
+                    ...ctx,
+                    businessLogicOutcome: {
+                        kind: 'pending',
+                        message: 'Checking the pull request against its task.',
+                    },
+                } as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.updateStageLog,
+            ).not.toHaveBeenCalled();
+
+            await observer.onStageStart(settle, ctx, observersContext);
+            await observer.onStageFinish(
+                settle,
+                {
+                    ...ctx,
+                    businessLogicOutcome: {
+                        kind: 'gap_found',
+                        message: 'Business logic gap detected',
+                    },
+                } as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.updateCodeReview,
+            ).toHaveBeenCalledTimes(1);
+            expect(
+                mockAutomationExecutionService.updateStageLog,
+            ).toHaveBeenCalledWith(
+                'stage-log-uuid',
+                expect.objectContaining({
+                    status: AutomationStatus.SUCCESS,
+                    message: 'Business logic gap detected',
+                }),
+            );
+        });
+    });
+
     it('should log stage start and store log ID in map', async () => {
         await observer.onStageStart(
             'TestStage',

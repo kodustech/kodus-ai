@@ -19,10 +19,12 @@ import {
 } from '@nestjs/swagger';
 
 import { BusinessValidationService } from '@libs/agents/business-validation/business-validation.service';
-import { summarizeIntent } from '@libs/agents/business-validation/runs/insights';
 import { BusinessLogicInsightsService } from '@libs/agents/business-validation/runs/insights.service';
 import { type BusinessLogicConfig } from '@libs/agents/business-validation/settings';
 import { TriggerBusinessValidationUseCase } from '@libs/platform/application/use-cases/codeManagement/trigger-business-validation.use-case';
+import { GetBusinessLogicIntentPullRequestsUseCase } from '@libs/platform/application/use-cases/codeManagement/get-business-logic-intent-pull-requests.use-case';
+import { GetBusinessLogicIntentUseCase } from '@libs/platform/application/use-cases/codeManagement/get-business-logic-intent.use-case';
+import { GetPullRequestBusinessLogicUseCase } from '@libs/platform/application/use-cases/codeManagement/get-pull-request-business-logic.use-case';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import {
     Action,
@@ -62,6 +64,13 @@ const canReadRepositoryRuns = checkRepoPermissions({
     repo: { key: { query: 'repositoryId' } },
 });
 
+// The PR page reads it: whoever may read the PR's repository's pull requests.
+const canReadPullRequest = checkRepoPermissions({
+    action: Action.Read,
+    resource: ResourceType.PullRequests,
+    repo: { key: { query: 'repositoryId' } },
+});
+
 const canReadCockpit = checkPermissions({
     action: Action.Read,
     resource: ResourceType.Cockpit,
@@ -83,6 +92,9 @@ export class BusinessLogicController {
         private readonly insights: BusinessLogicInsightsService,
         private readonly triggerBusinessValidation: TriggerBusinessValidationUseCase,
         private readonly authorization: AuthorizationService,
+        private readonly intentCockpit: GetBusinessLogicIntentUseCase,
+        private readonly intentPullRequests: GetBusinessLogicIntentPullRequestsUseCase,
+        private readonly pullRequestResult: GetPullRequestBusinessLogicUseCase,
     ) {}
 
     /**
@@ -343,39 +355,64 @@ export class BusinessLogicController {
     @UseGuards(PolicyGuard)
     @AppliesConnectionScope()
     @CheckPolicies(canReadCockpit)
-    async intent(
+    intent(
         @Query('startDate') startDate: string,
         @Query('endDate') endDate: string,
         @Query('teamId') teamId?: string,
         @Query('repository') repository?: string,
     ) {
-        const start = new Date(startDate);
-        const end = new Date(endDate);
-        if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-            throw new BadRequestException(
-                'startDate and endDate must be dates',
-            );
-        }
-        // The end date names a whole day.
-        end.setUTCHours(23, 59, 59, 999);
-        // Within the repositories the caller may read: all of them for an
-        // org-wide role, its own for a repository admin.
-        const readable = await this.authorization.getRepositoryScope({
-            user: this.request.user,
-            action: Action.Read,
-            resource: ResourceType.Cockpit,
-        });
-        if (readable !== null && !readable.length) {
-            return summarizeIntent([]);
-        }
-        return this.insights.intent(this.organizationId(), {
-            startDate: start,
-            endDate: end,
+        return this.intentCockpit.execute({
+            startDate,
+            endDate,
             teamId,
-            ...(readable ? { repositoryIds: readable } : {}),
-            ...(repository?.trim()
-                ? { repositoryName: repository.trim() }
-                : {}),
+            repository,
         });
+    }
+
+    @Get('intent/pull-requests')
+    @ApiOperation({
+        summary: 'The pull requests behind a Delivered as asked number',
+        description:
+            'The pull requests one Cockpit number counts, newest first, with what each missed or why it was not checked.',
+    })
+    @ApiQuery({ name: 'startDate', type: String, required: true })
+    @ApiQuery({ name: 'endDate', type: String, required: true })
+    @ApiQuery({ name: 'bucket', type: String, required: true })
+    @ApiQuery({ name: 'teamId', type: String, required: false })
+    @ApiQuery({ name: 'repository', type: String, required: false })
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(canReadCockpit)
+    intentPullRequestList(
+        @Query('startDate') startDate: string,
+        @Query('endDate') endDate: string,
+        @Query('bucket') bucket: string,
+        @Query('teamId') teamId?: string,
+        @Query('repository') repository?: string,
+    ) {
+        return this.intentPullRequests.execute({
+            startDate,
+            endDate,
+            bucket,
+            teamId,
+            repository,
+        });
+    }
+
+    @Get('pull-request')
+    @ApiOperation({
+        summary: "A pull request's Business Logic result",
+        description:
+            "The PR's current result: the task, each requirement's state and the changes not in the task, or why it was not checked. `result` is null when Business Logic never ran on it.",
+    })
+    @ApiQuery({ name: 'repositoryId', type: String, required: true })
+    @ApiQuery({ name: 'prNumber', type: Number, required: true })
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canReadPullRequest)
+    pullRequest(
+        @Query('repositoryId') repositoryId: string,
+        @Query('prNumber') prNumber: string,
+    ) {
+        return this.pullRequestResult.execute({ repositoryId, prNumber });
     }
 }

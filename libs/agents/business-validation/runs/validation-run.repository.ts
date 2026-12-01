@@ -11,6 +11,7 @@ import {
     type RunReference,
     type RunTask,
 } from './validation-run.model';
+import type { PullRequestRuns } from './pull-request-view';
 import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
 
 export interface ValidationRunRecord {
@@ -20,6 +21,7 @@ export interface ValidationRunRecord {
     repositoryId?: string;
     repositoryName?: string;
     pullRequestNumber?: number;
+    pullRequestTitle?: string;
     platformType?: string;
     door: string;
     trigger?: string;
@@ -82,6 +84,17 @@ function scope(organizationId: string, filter: RunFilter) {
             : {}),
     };
 }
+
+/** How a run found its task and where it wrote: what the card and support read, not the Cockpit. */
+const TRACKING_FIELDS_LEFT_OUT = {
+    references: 0,
+    attempts: 0,
+    trackers: 0,
+    unseenFiles: 0,
+    comment: 0,
+    checkRunId: 0,
+    previewId: 0,
+} as const;
 
 /** Reads and writes business-logic validation runs. Writes never fail a review. */
 @Injectable()
@@ -180,6 +193,55 @@ export class ValidationRunRepository {
     }
 
     /**
+     * What the PR page reads (#2763): the newest run, how many there were,
+     * and the last validated one before it, each on `idx_pull_request`.
+     */
+    async forPullRequestView(params: {
+        organizationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+    }): Promise<PullRequestRuns> {
+        const verdict = {
+            createdAt: 1,
+            headSha: 1,
+            outcome: 1,
+            skipReason: 1,
+            passed: 1,
+            tasks: 1,
+        };
+        const latest = await this.model
+            .findOne(params, verdict)
+            .sort({ createdAt: -1 })
+            .lean()
+            .exec();
+        if (!latest) {
+            return { checks: 0 };
+        }
+        const [checks, previousValidated] = await Promise.all([
+            this.model.countDocuments(params).exec(),
+            this.model
+                .findOne(
+                    {
+                        ...params,
+                        outcome: 'validated',
+                        createdAt: { $lt: latest.createdAt },
+                    },
+                    { createdAt: 1, tasks: 1 },
+                )
+                .sort({ createdAt: -1 })
+                .lean()
+                .exec(),
+        ]);
+        return {
+            latest: toRecord(latest),
+            ...(previousValidated
+                ? { previousValidated: toRecord(previousValidated) }
+                : {}),
+            checks,
+        };
+    }
+
+    /**
      * The newest run of each pull request in a range, grouped in Mongo: what
      * the card and the Cockpit count, one document per PR however many runs
      * it had. Each carries `firstAuthor`, the author its earliest run named.
@@ -188,6 +250,7 @@ export class ValidationRunRepository {
         organizationId: string,
         range: { from: Date; to?: Date },
         filter: RunFilter = {},
+        { verdictsOnly = false }: { verdictsOnly?: boolean } = {},
     ): Promise<ValidationRunRecord[]> {
         const docs = await this.model
             .aggregate([
@@ -202,6 +265,11 @@ export class ValidationRunRepository {
                         pullRequestNumber: { $exists: true, $ne: null },
                     },
                 },
+                // The Cockpit reads verdicts, not how the task was found:
+                // what it never reads stays in Mongo.
+                ...(verdictsOnly
+                    ? [{ $project: TRACKING_FIELDS_LEFT_OUT }]
+                    : []),
                 { $sort: { createdAt: -1, _id: -1 } },
                 {
                     $group: {

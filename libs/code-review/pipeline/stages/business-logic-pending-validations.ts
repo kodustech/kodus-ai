@@ -1,0 +1,69 @@
+import { randomUUID } from 'node:crypto';
+
+import type { BusinessValidationOutcome } from '@libs/agents/business-validation/business-validation.types';
+
+/** How a validation started beside a review ended: what it published, or why it failed. */
+export type SettledValidation =
+    { published: BusinessValidationOutcome } | { failed: Error };
+
+/** The two stages business logic spans, as the timeline and the logs name them (#2747). */
+export const BUSINESS_LOGIC_STAGE = 'BusinessLogicValidationStage';
+export const BUSINESS_LOGIC_SETTLE_STAGE = 'AwaitBusinessLogicValidationStage';
+
+/**
+ * Validations started beside a review, held until that review collects them
+ * (#2747). A review runs in one worker process from start to end, so memory is
+ * enough: the id travels in the pipeline context.
+ */
+export class PendingBusinessLogicValidations {
+    /**
+     * Longer than any review may run (WORKFLOW_QUEUE_CODE_REVIEW_PROCESS_TIMEOUT_MS,
+     * 2 h by default): only a validation whose review stopped before collecting
+     * it is dropped, never one a slow review is still on its way to.
+     */
+    static readonly FORGET_AFTER_MS = 3 * 60 * 60_000;
+
+    private readonly pending = new Map<
+        string,
+        { done: Promise<SettledValidation>; endedAt?: number }
+    >();
+
+    /** Holds a started validation; the id is what the review keeps to collect it. */
+    add(work: Promise<SettledValidation>): string {
+        this.forgetAbandoned();
+        const id = randomUUID();
+        const entry: { done: Promise<SettledValidation>; endedAt?: number } = {
+            done: work.finally(() => {
+                entry.endedAt = Date.now();
+            }),
+        };
+        this.pending.set(id, entry);
+        return id;
+    }
+
+    /** The validation's end, once; `undefined` for an id it doesn't hold. */
+    async take(id: string): Promise<SettledValidation | undefined> {
+        const entry = this.pending.get(id);
+        if (!entry) {
+            return undefined;
+        }
+        try {
+            return await entry.done;
+        } finally {
+            this.pending.delete(id);
+        }
+    }
+
+    private forgetAbandoned(): void {
+        const now = Date.now();
+        for (const [id, entry] of this.pending) {
+            if (
+                entry.endedAt !== undefined &&
+                now - entry.endedAt >
+                    PendingBusinessLogicValidations.FORGET_AFTER_MS
+            ) {
+                this.pending.delete(id);
+            }
+        }
+    }
+}

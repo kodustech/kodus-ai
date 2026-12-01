@@ -19,6 +19,7 @@ import { ArrowLeftIcon } from "lucide-react";
 import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
+import { BusinessLogicCard } from "./business-logic-card";
 import { DiffViewer } from "./diff-viewer";
 import {
     effectiveReviewStatus,
@@ -302,6 +303,7 @@ export function ReviewPageClient({
                 patchesLoading={filesLoading}
                 patchesError={filesError}
                 prNumber={prNumber}
+                repositoryId={repositoryId}
                 prUrl={prExecution?.url}
                 repositoryName={
                     suggestionsData?.data?.repositoryFullName ??
@@ -352,6 +354,7 @@ function ReviewLayout({
     patchesLoading,
     patchesError,
     prNumber,
+    repositoryId,
     prUrl,
     repositoryName,
 }: {
@@ -364,6 +367,7 @@ function ReviewLayout({
     patchesLoading: boolean;
     patchesError?: Error | null;
     prNumber: number;
+    repositoryId: string;
     prUrl?: string;
     repositoryName?: string;
 }) {
@@ -623,6 +627,11 @@ function ReviewLayout({
                                 activeTab={activeTab}
                                 onTabChange={setActiveTab}
                                 tabs={WEB_TABS}
+                            />
+
+                            <BusinessLogicCard
+                                repositoryId={repositoryId}
+                                prNumber={prNumber}
                             />
 
                             {activeTab === "review" && (
