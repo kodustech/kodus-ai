@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { BusinessValidationService } from '@libs/agents/business-validation/business-validation.service';
@@ -26,6 +24,12 @@ import {
 
 import { reviewsOnlyIgnoredFiles } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
+import {
+    BUSINESS_LOGIC_SETTLE_STAGE,
+    BUSINESS_LOGIC_STAGE,
+    PendingBusinessLogicValidations,
+    type SettledValidation,
+} from './business-logic-pending-validations';
 
 /**
  * Checks the PR against the task it references, through BusinessValidationService,
@@ -51,7 +55,7 @@ import { CodeReviewPipelineContext } from '../context/code-review-pipeline.conte
 @Injectable()
 export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPipelineContext> {
     private readonly logger = createLogger(BusinessLogicValidationStage.name);
-    readonly stageName = 'BusinessLogicValidationStage';
+    readonly stageName = BUSINESS_LOGIC_STAGE;
     readonly label = 'Validating Business Logic';
     readonly visibility = StageVisibility.PRIMARY;
     readonly errorSeverity = 'partial' as const;
@@ -59,22 +63,15 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
     // The whole validation: the judge alone may take 5 min (SKILL.md), and
     // the gap checks follow it. Beside the review, a long limit costs little.
     private static readonly TIMEOUT_MS = 600_000; // 10 min
-    // A validation whose review never came back for it (the pipeline stopped
-    // early) is forgotten this long after it ended.
-    private static readonly FORGET_AFTER_MS = 30 * 60_000;
-
-    /** Validations started for reviews still running, by the id their context carries. */
-    private readonly running = new Map<
-        string,
-        { done: Promise<Settled>; endedAt?: number }
-    >();
-
     constructor(
         private readonly businessValidationService: BusinessValidationService,
         private readonly publisher: BusinessLogicPublisher,
         @Optional()
         @Inject(PULL_REQUEST_MANAGER_SERVICE_TOKEN)
         private readonly pullRequests?: IPullRequestManagerService,
+        /** Validations this worker started beside its reviews (#2747). */
+        @Optional()
+        private readonly pending: PendingBusinessLogicValidations = new PendingBusinessLogicValidations(),
     ) {
         super();
     }
@@ -90,14 +87,7 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
             return this.skipped(context, skip.reason, skip.message);
         }
 
-        this.forgetAbandoned();
-        const id = randomUUID();
-        const entry: { done: Promise<Settled>; endedAt?: number } = {
-            done: this.validateAndPublish(context).finally(() => {
-                entry.endedAt = Date.now();
-            }),
-        };
-        this.running.set(id, entry);
+        const id = this.pending.add(this.validateAndPublish(context));
         return this.updateContext(context, (draft) => {
             draft.businessLogicPendingId = id;
             draft.businessLogicOutcome = {
@@ -118,15 +108,11 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
         if (!id) {
             return context;
         }
-        const entry = this.running.get(id);
-        const settled: Settled = entry
-            ? await entry.done
-            : {
-                  failed: new Error(
-                      'The business logic validation this review started was not found',
-                  ),
-              };
-        this.running.delete(id);
+        const settled: SettledValidation = (await this.pending.take(id)) ?? {
+            failed: new Error(
+                'The business logic validation this review started was not found',
+            ),
+        };
         if ('failed' in settled) {
             const message = settled.failed.message;
             const pipelineError: PipelineError = {
@@ -156,7 +142,7 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
     /** Validates the PR and puts the outcome on it. Never throws: a failure is returned. */
     private async validateAndPublish(
         context: CodeReviewPipelineContext,
-    ): Promise<Settled> {
+    ): Promise<SettledValidation> {
         const explicitRun = context.origin === 'command-force';
         const settings = this.settingsOf(context);
         const rerun = !explicitRun && this.wasAlreadyValidated(context);
@@ -230,20 +216,6 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
             return {
                 failed: error instanceof Error ? error : new Error(message),
             };
-        }
-    }
-
-    /** Drops validations that ended long ago and that no review came back for. */
-    private forgetAbandoned(): void {
-        const now = Date.now();
-        for (const [id, entry] of this.running) {
-            if (
-                entry.endedAt !== undefined &&
-                now - entry.endedAt >
-                    BusinessLogicValidationStage.FORGET_AFTER_MS
-            ) {
-                this.running.delete(id);
-            }
         }
     }
 
@@ -491,9 +463,6 @@ function authorIsBot(
     );
 }
 
-/** How a started validation ended: the outcome it published, or why it failed. */
-type Settled = { published: BusinessValidationOutcome } | { failed: Error };
-
 /**
  * Hands the review the outcome of the validation BusinessLogicValidationStage
  * started (#2747). It sits before the PR-level comments: by then the review's
@@ -503,7 +472,7 @@ type Settled = { published: BusinessValidationOutcome } | { failed: Error };
  */
 @Injectable()
 export class AwaitBusinessLogicValidationStage extends BasePipelineStage<CodeReviewPipelineContext> {
-    readonly stageName = 'AwaitBusinessLogicValidationStage';
+    readonly stageName = BUSINESS_LOGIC_SETTLE_STAGE;
     readonly label = 'Validating Business Logic';
     readonly visibility = StageVisibility.PRIMARY;
     readonly errorSeverity = 'partial' as const;

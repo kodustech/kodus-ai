@@ -2,15 +2,19 @@ import { Injectable } from '@nestjs/common';
 
 import {
     type BusinessLogicStatus,
-    type IntentBucket,
     type IntentCockpit,
-    type IntentPullRequest,
-    type PullRequestBusinessLogic,
-    pullRequestView,
-    pullRequestsIn,
     summarizeIntent,
     summarizeStatus,
 } from './insights';
+import {
+    type IntentBucket,
+    type IntentPullRequest,
+    pullRequestsIn,
+} from './intent-pull-requests';
+import {
+    type PullRequestBusinessLogic,
+    pullRequestView,
+} from './pull-request-view';
 import {
     type ValidationRunRecord,
     ValidationRunRepository,

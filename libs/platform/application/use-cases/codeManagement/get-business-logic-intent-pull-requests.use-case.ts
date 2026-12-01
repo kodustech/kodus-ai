@@ -4,7 +4,7 @@ import { REQUEST } from '@nestjs/core';
 import {
     type IntentPullRequest,
     parseIntentBucket,
-} from '@libs/agents/business-validation/runs/insights';
+} from '@libs/agents/business-validation/runs/intent-pull-requests';
 import { BusinessLogicInsightsService } from '@libs/agents/business-validation/runs/insights.service';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';

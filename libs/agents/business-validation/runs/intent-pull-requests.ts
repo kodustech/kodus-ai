@@ -1,0 +1,176 @@
+import {
+    REQUIREMENT_TOPICS,
+    type RequirementTopic,
+    type RequirementVerdict,
+} from '../judge/validation.types';
+import {
+    authorsByPr,
+    gapFate,
+    type GapFate,
+    latestPerPr,
+    newestFirst,
+    notChecked,
+    type NotCheckedReason,
+    prKey,
+    wasFlagged,
+} from './run-classification';
+import type { ValidationRunRecord } from './validation-run.repository';
+
+/** A number on the Cockpit whose pull requests a lead can open (UC-42). */
+export type IntentBucket =
+    | 'met'
+    | 'not_met'
+    | 'not_in_task'
+    | `gaps_${GapFate}`
+    | NotCheckedReason
+    | `topic:${RequirementTopic}`
+    | `author:${string}`;
+
+export interface IntentPullRequest {
+    repositoryId?: string;
+    repositoryName?: string;
+    pullRequestNumber: number;
+    pullRequestTitle?: string;
+    /** When its latest check ran. */
+    checkedAt: string;
+    tasks: Array<{ tracker: string; id: string; title?: string; url?: string }>;
+    /** Why it is in the list: the requirements or changes, or the reason it wasn't checked. */
+    details: Array<{ state?: string; text: string }>;
+}
+
+type Detail = IntentPullRequest['details'][number];
+
+/**
+ * What puts a PR's latest run in a list: the details to show, or `undefined`
+ * when it isn't in it. `author` names who wrote the PR.
+ */
+type Rule = (
+    run: ValidationRunRecord,
+    author: (run: ValidationRunRecord) => string,
+) => Detail[] | undefined;
+
+const requirementsWhere = (
+    run: ValidationRunRecord,
+    keep: (r: RequirementVerdict) => boolean,
+): Detail[] =>
+    run.tasks.flatMap((t) =>
+        (t.requirements ?? [])
+            .filter(keep)
+            .map((r) => ({ state: r.state, text: r.requirement })),
+    );
+
+/** Only checked runs; an empty list of details leaves the PR out. */
+const checked =
+    (details: (run: ValidationRunRecord) => Detail[]): Rule =>
+    (run) => {
+        if (run.outcome !== 'validated') {
+            return undefined;
+        }
+        const found = details(run);
+        return found.length ? found : undefined;
+    };
+
+const gaps = (fate: GapFate): Rule =>
+    checked((run) => requirementsWhere(run, (r) => gapFate(r) === fate));
+
+const notCheckedFor =
+    (group: NotCheckedReason): Rule =>
+    (run) => {
+        const why = notChecked(run);
+        return why?.group === group ? [{ text: why.reason }] : undefined;
+    };
+
+const RULES: Record<string, Rule> = {
+    met: (run) => (run.outcome === 'validated' && run.passed ? [] : undefined),
+    not_met: (run) =>
+        run.outcome === 'validated' && !run.passed
+            ? requirementsWhere(
+                  run,
+                  (r) =>
+                      (r.state === 'missing' || r.state === 'partial') &&
+                      !r.accepted,
+              )
+            : undefined,
+    not_in_task: checked((run) =>
+        run.tasks.flatMap((t) =>
+            (t.outOfScope ?? []).map((c) => ({
+                state: c.accepted ? 'accepted' : 'not_in_task',
+                text: c.change,
+            })),
+        ),
+    ),
+    gaps_fixed: gaps('fixed'),
+    gaps_open: gaps('open'),
+    gaps_waived: gaps('waived'),
+    no_task: notCheckedFor('no_task'),
+    couldnt_read: notCheckedFor('couldnt_read'),
+    too_thin: notCheckedFor('too_thin'),
+    couldnt_judge: notCheckedFor('couldnt_judge'),
+    ...Object.fromEntries(
+        REQUIREMENT_TOPICS.map((topic) => [
+            `topic:${topic}`,
+            checked((run) =>
+                requirementsWhere(
+                    run,
+                    (r) => r.topic === topic && wasFlagged(r),
+                ),
+            ),
+        ]),
+    ),
+};
+
+/** The rule for a bucket; authors are open-ended, so built on demand. */
+function ruleFor(bucket: string): Rule | undefined {
+    const author = bucket.match(/^author:(.{1,60})$/)?.[1];
+    if (author?.trim()) {
+        return (run, authorOf) =>
+            run.outcome === 'validated' && authorOf(run) === author
+                ? []
+                : undefined;
+    }
+    return RULES[bucket];
+}
+
+/** A bucket the Cockpit has, from a query string; `undefined` for anything else. */
+export function parseIntentBucket(value: unknown): IntentBucket | undefined {
+    return typeof value === 'string' && ruleFor(value)
+        ? (value as IntentBucket)
+        : undefined;
+}
+
+/** The pull requests behind one of the Cockpit's numbers, newest first. */
+export function pullRequestsIn(
+    runs: ValidationRunRecord[],
+    bucket: IntentBucket,
+): IntentPullRequest[] {
+    const rule = ruleFor(bucket);
+    if (!rule) {
+        return [];
+    }
+    const sorted = newestFirst(runs.filter((r) => prKey(r)));
+    const authorOf = authorsByPr(sorted);
+    const rows: IntentPullRequest[] = [];
+    for (const run of latestPerPr(sorted)) {
+        const details = rule(run, authorOf);
+        if (!details) {
+            continue;
+        }
+        rows.push({
+            repositoryId: run.repositoryId,
+            repositoryName: run.repositoryName,
+            pullRequestNumber: run.pullRequestNumber!,
+            ...(run.pullRequestTitle
+                ? { pullRequestTitle: run.pullRequestTitle }
+                : {}),
+            checkedAt: run.createdAt.toISOString(),
+            tasks: run.tasks.map((t) => ({
+                tracker: t.tracker,
+                id: t.id,
+                ...(t.title ? { title: t.title } : {}),
+                ...(t.url ? { url: t.url } : {}),
+            })),
+            details,
+        });
+    }
+    return rows;
+}

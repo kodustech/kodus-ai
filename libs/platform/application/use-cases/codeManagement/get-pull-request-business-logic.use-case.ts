@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 
-import type { PullRequestBusinessLogic } from '@libs/agents/business-validation/runs/insights';
+import type { PullRequestBusinessLogic } from '@libs/agents/business-validation/runs/pull-request-view';
 import { BusinessLogicInsightsService } from '@libs/agents/business-validation/runs/insights.service';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';

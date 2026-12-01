@@ -1,9 +1,6 @@
-import {
-    pullRequestView,
-    pullRequestsIn,
-    summarizeIntent,
-    summarizeStatus,
-} from './insights';
+import { summarizeIntent, summarizeStatus } from './insights';
+import { pullRequestsIn } from './intent-pull-requests';
+import { pullRequestView } from './pull-request-view';
 import type { ValidationRunRecord } from './validation-run.repository';
 
 let seq = 0;

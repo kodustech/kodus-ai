@@ -25,13 +25,10 @@ import { CheckStageNames } from '@libs/core/infrastructure/pipeline/services/pip
 import { LlmErrorCategory } from '@libs/llm/error-classifier';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { Inject, Injectable } from '@nestjs/common';
-
-/**
- * Business logic starts in one stage and ends in another, beside the review
- * (#2747). Both write the one row the PR's timeline shows for it.
- */
-const BUSINESS_LOGIC_STAGE = 'BusinessLogicValidationStage';
-const BUSINESS_LOGIC_SETTLE_STAGE = 'AwaitBusinessLogicValidationStage';
+import {
+    BUSINESS_LOGIC_SETTLE_STAGE,
+    BUSINESS_LOGIC_STAGE,
+} from '@libs/code-review/pipeline/stages/business-logic-pending-validations';
 
 @Injectable()
 export class CodeReviewPipelineObserver implements IPipelineObserver {
@@ -462,7 +459,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         // (it cannot use statusInfo without aborting the whole pipeline). Map it to the
         // per-stage log status here so the UI shows the correct badge.
         if (
-            stageName === 'BusinessLogicValidationStage' &&
+            stageName === BUSINESS_LOGIC_STAGE &&
             context.businessLogicOutcome
         ) {
             const outcome = context.businessLogicOutcome;
@@ -532,7 +529,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         // PR logs UI shows WHY (skipped reason, gap detected, alignment ok).
         if (
             !message &&
-            stageName === 'BusinessLogicValidationStage' &&
+            stageName === BUSINESS_LOGIC_STAGE &&
             context.businessLogicOutcome?.message
         ) {
             message = context.businessLogicOutcome.message;
