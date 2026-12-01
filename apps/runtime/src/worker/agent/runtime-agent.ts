@@ -69,6 +69,8 @@ export interface AgentInput {
     /** With runId, derives the stepId of each exploration exec (stable across step retries). */
     attempt: number;
     signal?: AbortSignal;
+    /** Epoch ms the Run cannot outlive; the planner's retries stop short of it (RunPlanCall.deadline). */
+    deadline?: number;
     organizationId: string;
     runToken: string;
     entryPoints: EntryPoint[];
@@ -242,7 +244,7 @@ export class RuntimeAgent {
                 ...(notes ? { notes } : {}),
                 ...(recon ? { recon } : {}),
             };
-            const res = await planner.plan({ runId: input.runId, attempt: input.attempt, signal: input.signal, organizationId: input.organizationId, runToken: input.runToken, body });
+            const res = await planner.plan({ runId: input.runId, attempt: input.attempt, signal: input.signal, ...(input.deadline !== undefined ? { deadline: input.deadline } : {}), organizationId: input.organizationId, runToken: input.runToken, body });
             asked.rounds += 1;
             usage = addUsage(usage, res.usage);
             // A revision round that does not plan leaves the plan it was asked to fix.

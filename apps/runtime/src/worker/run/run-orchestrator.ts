@@ -1418,8 +1418,11 @@ async function planOrReuse(run: RunScope, behavior: TestedRun['entryPoints'], ma
 /** What the agent plans from: the diff, the base machine it may explore, the Run's canaries and evidence. */
 function agentPlanInput(run: RunScope, base: Claim, behavior: TestedRun['entryPoints'], signal: AbortSignal | undefined): Parameters<RunDeps['agent']['plan']>[0] {
     const { deps, req, canaries } = run;
+    // The planner's retries stop before the Run's 45 minutes, and before the base machine's hard ceiling.
+    const deadline = Math.min(Date.parse(run.roomAt ?? run.startedAt.at) + RUN_TIMEOUT_MS, Date.parse(base.hardExpiresAt));
     return {
         signal,
+        ...(Number.isFinite(deadline) ? { deadline } : {}),
         runId: req.runId,
         attempt: req.attempt,
         organizationId: req.organizationId,

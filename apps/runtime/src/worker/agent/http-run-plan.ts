@@ -4,12 +4,14 @@ import { type CanaryVault, CanaryLeakError, containsCanary } from '../canary/can
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
 import { LlmBudgetExceededError, LlmUnavailableError } from './llm-gateway';
-import { failureName, postToProduct, unwrapProductBody } from './product-call';
+import { failureName, mayHaveReached, neverReached, postToProduct, unwrapProductBody } from './product-call';
 
 export interface RunPlanCall {
     runId: string;
     attempt?: number;
     signal?: AbortSignal;
+    /** Epoch ms the Run (or its claims' hard ceiling) cannot outlive: a round is never retried past it, less PLAN_RETRY_RESERVE_MS. */
+    deadline?: number;
     organizationId: string;
     /** Sealed to the Run. */
     runToken: string;
@@ -22,11 +24,18 @@ export interface RunPlanClient {
     plan(call: RunPlanCall): Promise<RunPlanResponse>;
 }
 
-/** Pauses before each new try of a round the model's provider refused as overloaded: 3 tries in all. */
-export const PLAN_OVERLOAD_RETRY_MS: readonly number[] = [10_000, 30_000];
-/** No single pause, nor all of them together, passes these: a Retry-After beyond them is cut. */
+/**
+ * How long a round the provider refused as transient (overloaded, bad gateway, timeout, reset) is asked again.
+ * By the time the planner runs, both environments are booted and paid for (~11 min of boot): a blip of the
+ * provider must not throw them away, so the wait is minutes, not the seconds a cold request would spend.
+ */
+export const PLAN_TRANSIENT_WINDOW_MS = 5 * 60_000;
+/** The pause before the first new try; it doubles on each try (with jitter) up to PLAN_OVERLOAD_MAX_PAUSE_MS. */
+export const PLAN_TRANSIENT_BASE_MS = 5_000;
+/** No single pause passes this: a Retry-After beyond it is cut. */
 export const PLAN_OVERLOAD_MAX_PAUSE_MS = 45_000;
-export const PLAN_OVERLOAD_MAX_TOTAL_MS = 90_000;
+/** Time the Run keeps for the tests after the plan: no pause is taken that would leave less than this before the deadline. */
+export const PLAN_RETRY_RESERVE_MS = 5 * 60_000;
 
 const SCOPE_SUBJECT: Record<string, [subject: string, resets: string]> = {
     run: ['this Run', 'a new Run starts with a fresh budget'],
@@ -59,11 +68,14 @@ export const budgetRefusal = (body: any): PlanBudgetExceededError => {
     return new PlanBudgetExceededError(typeof from?.scope === 'string' ? from.scope : typeof body?.scope === 'string' ? body.scope : 'run', num(from?.spent), num(from?.limit));
 };
 
-/** 429, 503 or 529 that is not the product's own budget refusal (llm_budget_exceeded). */
-const overloaded = (status: number, body: any): boolean => {
+/** 408, 429, 502, 503, 504 or 529 that is not the product's own budget refusal (llm_budget_exceeded). */
+const transientStatus = (status: number, body: any): boolean => {
     if (status === 429) return body?.code !== 'llm_budget_exceeded';
-    return status === 503 || status === 529;
+    return status === 408 || status === 502 || status === 503 || status === 504 || status === 529;
 };
+
+/** A failed send that is the network's or the clock's, not a bug: a reset, a refused connection, a timeout. */
+const transientFailure = (e: unknown): boolean => neverReached(e) || mayHaveReached(e) || (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError'));
 
 /** Retry-After as seconds or an HTTP date, in ms; undefined when absent, unreadable, zero, negative or already past (the try's own backoff then applies, never a 0 ms wait). */
 const retryAfterMs = (value: string | null | undefined, now: number): number | undefined => {
@@ -99,7 +111,7 @@ export class HttpRunPlanClient implements RunPlanClient {
 
     constructor(
         baseUrl: string,
-        private readonly opts: { secrets: SecretOpener; fetch?: FetchLike; timeoutMs?: number; connectRetryDelaysMs?: readonly number[]; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; overloadRetryDelaysMs?: readonly number[]; log?: { warn(o: object): void } },
+        private readonly opts: { secrets: SecretOpener; fetch?: FetchLike; timeoutMs?: number; connectRetryDelaysMs?: readonly number[]; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; transientWindowMs?: number; transientBaseMs?: number; now?: () => number; random?: () => number; log?: { warn(o: object): void } },
     ) {
         this.url = `${baseUrl.replace(/\/+$/, '')}/${RUN_PLAN_PATH}`;
     }
@@ -115,12 +127,23 @@ export class HttpRunPlanClient implements RunPlanClient {
         const doFetch = this.opts.fetch ?? (globalThis.fetch as unknown as FetchLike);
         // A round the product never received (it was restarting) is sent again after a pause; one that may
         // have reached it is not: the product does not deduplicate rounds, and may have run the planner's turn.
-        // A round the model's provider refused as overloaded (429, 503, 529) is sent again after a backoff:
-        // the refusal came before any answer, and the round holds no state here (the commands run and the
-        // observations gathered so far ride in its body), so asking again repeats nothing.
-        const delays = this.opts.overloadRetryDelaysMs ?? PLAN_OVERLOAD_RETRY_MS;
+        // A round the provider refused as transient (408, 429, 502, 503, 504, 529) or whose answer was lost
+        // (reset, timeout) is sent again after a capped exponential backoff with jitter, for a window (the
+        // environments are already paid for). The round holds no state here (the commands run and the
+        // observations gathered so far ride in its body), so asking again repeats nothing but the model's turn.
+        const windowMs = this.opts.transientWindowMs ?? PLAN_TRANSIENT_WINDOW_MS;
+        const baseMs = this.opts.transientBaseMs ?? PLAN_TRANSIENT_BASE_MS;
+        const now = this.opts.now ?? Date.now;
+        const random = this.opts.random ?? Math.random;
         const sleep = this.opts.sleep ?? abortableSleep;
-        let waited = 0;
+        let firstFailAt: number | undefined;
+        // Whether a pause of waitMs still fits the window and the Run's time; records the first failure's moment.
+        const fits = (waitMs: number): boolean => {
+            firstFailAt ??= now();
+            if (now() - firstFailAt + waitMs > windowMs) return false;
+            return call.deadline === undefined || now() + waitMs + PLAN_RETRY_RESERVE_MS <= call.deadline;
+        };
+        const backoff = (retry: number) => Math.min(baseMs * 2 ** retry, PLAN_OVERLOAD_MAX_PAUSE_MS) * (0.8 + 0.4 * random());
         for (let retry = 0; ; retry++) {
             let answer: Awaited<ReturnType<typeof postToProduct>>;
             try {
@@ -128,17 +151,25 @@ export class HttpRunPlanClient implements RunPlanClient {
                     timeoutMs: this.opts.timeoutMs ?? 300_000,
                     connectRetryDelaysMs: this.opts.connectRetryDelaysMs,
                     sleep: this.opts.sleep,
+                    ...(call.deadline !== undefined ? { deadline: call.deadline, now } : {}),
                 });
             } catch (e) {
+                if (call.signal?.aborted) throw call.signal.reason;
+                const waitMs = backoff(retry);
+                if (transientFailure(e) && fits(waitMs)) {
+                    this.opts.log?.warn({ msg: 'run.plan.retried', runId: call.runId, round: call.body.round, failure: failureName(e), waitMs, retry: retry + 1, elapsedMs: now() - firstFailAt! });
+                    await sleep(waitMs, call.signal);
+                    if (call.signal?.aborted) throw call.signal.reason;
+                    continue;
+                }
                 throw new LlmUnavailableError(`the test planner did not answer (${failureName(e)})`);
             }
             const { res, body } = answer;
             if (res.status === 429 && body?.code === 'llm_budget_exceeded') throw budgetRefusal(body);
-            if (!res.ok && overloaded(res.status, body) && retry < delays.length && !call.signal?.aborted) {
-                const waitMs = Math.min(retryAfterMs(res.headers?.get('retry-after'), Date.now()) ?? delays[retry], PLAN_OVERLOAD_MAX_PAUSE_MS);
-                if (waited + waitMs <= PLAN_OVERLOAD_MAX_TOTAL_MS) {
-                    this.opts.log?.warn({ msg: 'run.plan.retried', runId: call.runId, round: call.body.round, status: res.status, waitMs, retry: retry + 1 });
-                    waited += waitMs;
+            if (!res.ok && transientStatus(res.status, body) && !call.signal?.aborted) {
+                const waitMs = Math.min(retryAfterMs(res.headers?.get('retry-after'), Date.now()) ?? backoff(retry), PLAN_OVERLOAD_MAX_PAUSE_MS);
+                if (fits(waitMs)) {
+                    this.opts.log?.warn({ msg: 'run.plan.retried', runId: call.runId, round: call.body.round, status: res.status, waitMs, retry: retry + 1, elapsedMs: now() - firstFailAt! });
                     await sleep(waitMs, call.signal);
                     // Cancelled during the pause: no further round, the same error a cancelled call throws.
                     if (call.signal?.aborted) throw call.signal.reason;

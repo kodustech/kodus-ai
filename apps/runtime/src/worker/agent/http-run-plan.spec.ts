@@ -22,13 +22,13 @@ describe('HttpRunPlanClient', () => {
         await expect(new HttpRunPlanClient('http://api.test', { secrets, fetch: restarting, sleep, connectRetryDelaysMs: [1, 2, 3] }).plan(call)).resolves.toMatchObject({ status: 'no_plan' });
         expect(slept).toEqual([1, 2]);
 
-        // The product may have run the planner's model turn: it is not deduplicated, so it is not sent again.
+        // The round may have reached the product, which does not deduplicate it: only the window (here none) lets it be asked again, the same error ends it.
         let sent = 0;
         const timedOut: FetchLike = async () => {
             sent++;
             throw net('UND_ERR_HEADERS_TIMEOUT');
         };
-        const err = await new HttpRunPlanClient('http://api.test', { secrets, fetch: timedOut, sleep, connectRetryDelaysMs: [1, 2, 3] }).plan(call).catch((e) => e);
+        const err = await new HttpRunPlanClient('http://api.test', { secrets, fetch: timedOut, sleep, connectRetryDelaysMs: [1, 2, 3], transientWindowMs: 0 }).plan(call).catch((e) => e);
         expect(err).toBeInstanceOf(LlmUnavailableError);
         expect(err.message).toBe('the test planner did not answer (TypeError: UND_ERR_HEADERS_TIMEOUT)');
         expect(sent).toBe(1);
@@ -37,8 +37,11 @@ describe('HttpRunPlanClient', () => {
     describe('a round refused as overloaded', () => {
         const ok = { status: 200, ok: true, json: async () => ({ statusCode: 200, type: 'Object', data: PLANNED }) };
         const refused = (status: number, retryAfter?: string, body: unknown = {}) => ({ status, ok: false, headers: { get: (n: string) => (n.toLowerCase() === 'retry-after' ? (retryAfter ?? null) : null) }, json: async () => body });
-        const client = (fetch: FetchLike, slept: number[], log: object[] = []) =>
-            new HttpRunPlanClient('http://api.test', { secrets, fetch, sleep: async (ms) => void slept.push(ms), overloadRetryDelaysMs: [1_000, 2_000], log: { warn: (o: object) => void log.push(o) } });
+        // A fake clock the pauses advance; random 0.5 makes the jitter factor exactly 1.
+        const clock = { t: 1_000_000 };
+        const client = (fetch: FetchLike, slept: number[], log: object[] = [], extra: object = {}) =>
+            new HttpRunPlanClient('http://api.test', { secrets, fetch, sleep: async (ms) => void (slept.push(ms), (clock.t += ms)), now: () => clock.t, random: () => 0.5, transientBaseMs: 1_000, log: { warn: (o: object) => void log.push(o) }, ...extra });
+        beforeEach(() => void (clock.t = 1_000_000));
 
         it('is sent again after a backoff that honours Retry-After (capped), then planned', async () => {
             for (const status of [429, 503, 529]) {
@@ -53,15 +56,48 @@ describe('HttpRunPlanClient', () => {
             }
         });
 
-        it('uses its own backoff without Retry-After, and gives up as today when the tries are spent', async () => {
+        it('retries a 503 with a capped exponential backoff until it succeeds, within the window', async () => {
+            const slept: number[] = [];
+            const log: any[] = [];
+            let calls = 0;
+            const f: FetchLike = async () => (++calls <= 8 ? refused(503) : ok);
+            await expect(client(f, slept, log).plan(call)).resolves.toMatchObject({ status: 'no_plan' });
+            expect(slept).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 45_000, 45_000]);
+            expect(log.map((l) => l.elapsedMs)).toEqual([0, 1_000, 3_000, 7_000, 15_000, 31_000, 63_000, 108_000]);
+        });
+
+        it('gives up after the window with the reason it ends with today', async () => {
             const slept: number[] = [];
             let calls = 0;
-            const f: FetchLike = async () => (calls++, refused(429));
+            const f: FetchLike = async () => (calls++, refused(503));
             const err = await client(f, slept).plan(call).catch((e) => e);
             expect(err).toBeInstanceOf(LlmUnavailableError);
-            expect(err.message).toBe('the test planner answered 429');
-            expect(calls).toBe(3);
-            expect(slept).toEqual([1_000, 2_000]);
+            expect(err.message).toBe('the test planner answered 503');
+            expect(slept.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(300_000);
+            expect(slept.reduce((a, b) => a + b, 0)).toBeGreaterThan(255_000);
+            expect(calls).toBe(slept.length + 1);
+        });
+
+        it('retries 502, 504, 408 and a reset or timeout, not a 4xx the product answered', async () => {
+            for (const failure of [502, 504, 408, net('ECONNRESET'), Object.assign(new Error('t'), { name: 'TimeoutError' })]) {
+                let calls = 0;
+                const f: FetchLike = async () => {
+                    if (++calls > 1) return ok;
+                    if (typeof failure === 'number') return refused(failure);
+                    throw failure;
+                };
+                await expect(client(f, []).plan(call)).resolves.toMatchObject({ status: 'no_plan' });
+                expect(calls).toBe(2);
+            }
+        });
+
+        it('stops short of the Run deadline, keeping the reserve for the tests', async () => {
+            const slept: number[] = [];
+            const f: FetchLike = async () => refused(503);
+            const deadline = clock.t + 5 * 60_000 + 20_000;
+            const err = await client(f, slept).plan({ ...call, deadline }).catch((e) => e);
+            expect(err.message).toBe('the test planner answered 503');
+            expect(slept).toEqual([1_000, 2_000, 4_000, 8_000]);
         });
 
         it('names the budget that refused, as the filter shapes it (code and details under a message)', async () => {
@@ -90,6 +126,13 @@ describe('HttpRunPlanClient', () => {
             expect([err.scope, err.spent, err.limit]).toEqual(['run', 1, 2]);
         });
 
+        it('never retries a budget refusal, however much of the window is left', async () => {
+            let calls = 0;
+            const f: FetchLike = async () => (calls++, refused(429, '1', { code: 'llm_budget_exceeded', scope: 'run' }));
+            await expect(client(f, []).plan(call)).rejects.toBeInstanceOf(LlmBudgetExceededError);
+            expect(calls).toBe(1);
+        });
+
         it('never sends again a 4xx other than 429, nor the budget refusal', async () => {
             for (const [status, body] of [[400, {}], [401, {}], [404, {}], [429, { code: 'llm_budget_exceeded', scope: 'run' }]] as const) {
                 const slept: number[] = [];
@@ -101,11 +144,11 @@ describe('HttpRunPlanClient', () => {
             }
         });
 
-        it('keeps the total wait bounded', async () => {
+        it('keeps the total wait within the window even when Retry-After asks for more', async () => {
             const slept: number[] = [];
             const f: FetchLike = async () => refused(429, '60');
             await client(f, slept).plan(call).catch(() => undefined);
-            expect(slept.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(90_000);
+            expect(slept).toEqual([45_000, 45_000, 45_000, 45_000, 45_000, 45_000]);
         });
 
         it('never waits 0 ms: a Retry-After that is negative, zero, a past date or unreadable uses the backoff of that try', async () => {
@@ -123,7 +166,7 @@ describe('HttpRunPlanClient', () => {
             let calls = 0;
             const f: FetchLike = async () => (calls++, refused(429, '30'));
             // a sleep that only ends when the signal aborts
-            const c = new HttpRunPlanClient('http://api.test', { secrets, fetch: f, overloadRetryDelaysMs: [1_000, 2_000], sleep: (_ms, signal) => new Promise((_r, rej) => signal?.addEventListener('abort', () => rej(signal.reason))) });
+            const c = new HttpRunPlanClient('http://api.test', { secrets, fetch: f, sleep: (_ms, signal) => new Promise((_r, rej) => signal?.addEventListener('abort', () => rej(signal.reason))) });
             const p = c.plan({ ...call, signal: ctl.signal }).catch((e) => e);
             await new Promise((r) => setTimeout(r, 10));
             ctl.abort(new Error('cancelled'));
@@ -135,7 +178,7 @@ describe('HttpRunPlanClient', () => {
             const ctl = new AbortController();
             let calls = 0;
             const f: FetchLike = async () => (calls++, refused(429, '1'));
-            const c = new HttpRunPlanClient('http://api.test', { secrets, fetch: f, overloadRetryDelaysMs: [1_000, 2_000], sleep: async () => ctl.abort(new Error('cancelled')) });
+            const c = new HttpRunPlanClient('http://api.test', { secrets, fetch: f, sleep: async () => ctl.abort(new Error('cancelled')) });
             await expect(c.plan({ ...call, signal: ctl.signal })).rejects.toThrow('cancelled');
             expect(calls).toBe(1);
         });
