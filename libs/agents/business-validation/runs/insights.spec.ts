@@ -65,6 +65,19 @@ describe('summarizeStatus', () => {
         });
     });
 
+    it('counts a PR the model could not judge, so a slow model shows on the card (#2747)', () => {
+        const status = summarizeStatus([
+            run({ passed: true, tasks: [task()] }),
+            run({ outcome: 'skipped', skipReason: 'judge_timeout' }),
+            run({ outcome: 'skipped', skipReason: 'judge_failed' }),
+            run({ outcome: 'skipped', skipReason: 'no_reference' }),
+        ]);
+        expect(status.stats).toMatchObject({
+            couldntRead: 2,
+            couldntReadByReason: { judge_timeout: 1, judge_failed: 1 },
+        });
+    });
+
     it("says paused when the tracker stopped answering and hasn't answered since (UC-06)", () => {
         const status = summarizeStatus([
             run({

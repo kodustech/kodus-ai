@@ -23,6 +23,7 @@ import { ReceiveWebhookUseCase } from './receiveWebhook.use-case';
 import { SearchCodeManagementUsersUseCase } from './search-code-management-users.use-case';
 import { TriggerBusinessValidationUseCase } from './trigger-business-validation.use-case';
 import { GetBusinessLogicIntentPullRequestsUseCase } from './get-business-logic-intent-pull-requests.use-case';
+import { GetBusinessLogicIntentUseCase } from './get-business-logic-intent.use-case';
 import { GetPullRequestBusinessLogicUseCase } from './get-pull-request-business-logic.use-case';
 import { UpdateAutoLicenseAllowedUsersUseCase } from './update-auto-license-allowed-users.use-case';
 import {
@@ -60,6 +61,7 @@ export default [
     GetCurrentCodeManagementUserUseCase,
     TriggerBusinessValidationUseCase,
     GetBusinessLogicIntentPullRequestsUseCase,
+    GetBusinessLogicIntentUseCase,
     GetPullRequestBusinessLogicUseCase,
     UpdateAutoLicenseAllowedUsersUseCase,
     PruneRemovedLicenseSeatsUseCase,

@@ -29,6 +29,14 @@ import { analyzerRequestedTokens } from './model-window';
 /** Verify passes per validation; requirements past this keep the analyzer's state. */
 const MAX_VERIFIED_CLAIMS = 8;
 
+/** The analyzer used its whole time limit (#2747). */
+export class AnalyzerTimeoutError extends Error {
+    constructor(readonly timeoutMs: number) {
+        super(`Timeout after ${timeoutMs}ms in business-rules analyzer`);
+        this.name = 'AnalyzerTimeoutError';
+    }
+}
+
 export interface JudgePolicy {
     analyzerTimeoutMs: number;
     analyzerMaxIterations: number;
@@ -193,11 +201,15 @@ export class IntentJudge {
                 }
             } catch (error) {
                 lastError = error;
-                // The model used the whole limit. A validation stopped from
-                // outside (the stage's own limit) is not the model's fault.
+                // The model used the whole limit: our timer fired, or the
+                // call's own abort at the same deadline got there first. A
+                // validation stopped from outside (the stage's limit) is not
+                // the model's fault.
                 timedOut =
                     !this.telemetry.signal?.aborted &&
-                    Date.now() - startedAt >= this.policy.analyzerTimeoutMs;
+                    (error instanceof AnalyzerTimeoutError ||
+                        Date.now() - startedAt >=
+                            this.policy.analyzerTimeoutMs);
             }
         }
         if (timedOut) {
@@ -411,11 +423,7 @@ export class IntentJudge {
         let timer: NodeJS.Timeout | undefined;
         const timeout = new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
-                reject(
-                    new Error(
-                        `Timeout after ${timeoutMs}ms in business-rules analyzer`,
-                    ),
-                );
+                reject(new AnalyzerTimeoutError(timeoutMs));
             }, timeoutMs);
         });
         try {

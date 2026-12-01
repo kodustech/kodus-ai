@@ -53,7 +53,7 @@ const reasonsOf = (
 ) =>
     reasonsIn[reason]
         .filter((r) => byReason[r])
-        .map((r) => `${byReason[r]} ${REASON_LABEL[r] ?? r}`)
+        .map((r) => `${REASON_LABEL[r] ?? r} (${byReason[r]})`)
         .join(" · ");
 
 const REASONS_IN: Record<NotCheckedReason, string[]> = {
@@ -93,55 +93,51 @@ export const NotCheckedCard = ({
     }
     const widest = Math.max(1, ...Object.values(notChecked));
     return (
-                <Card color="lv1" className="flex flex-col gap-3 px-5 py-4">
-                    <span className="text-text-primary text-sm font-medium">
-                        Why {total} PRs weren&apos;t checked
-                    </span>
-                    <ul className="flex flex-col">
-                        {NOT_CHECKED.filter(
-                            (row) => notChecked[row.reason],
-                        ).map((row) => {
-                            const count = notChecked[row.reason];
-                            const why = reasonsOf(
-                                row.reason,
-                                byReason,
-                                REASONS_IN,
-                            );
-                            return (
-                                <li
-                                    key={row.reason}
-                                    className="border-card-lv3/60 grid grid-cols-1 items-center gap-2 border-t py-3 text-sm sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)_4.5rem_minmax(0,14rem)] sm:gap-4">
-                                    <button
-                                        type="button"
-                                        onClick={() =>
-                                            onOpen(row.reason, row.label)
-                                        }
-                                        className="flex flex-col items-start gap-0.5 text-left">
-                                        <span className="text-text-primary font-medium hover:underline">
-                                            {row.label}
-                                        </span>
-                                        <span className="text-text-tertiary text-xs">
-                                            {why || row.whose}
-                                        </span>
-                                    </button>
-                                    <span className="bg-card-lv3 relative hidden h-2 overflow-hidden rounded-full sm:block">
-                                        <span
-                                            className="bg-primary-light absolute inset-y-0 left-0 rounded-full"
-                                            style={{
-                                                width: `${Math.max(2, Math.round((count / widest) * 100))}%`,
-                                            }}
-                                        />
+        <Card color="lv1" className="flex flex-col gap-3 px-5 py-4">
+            <span className="text-text-primary text-sm font-medium">
+                Why {total} PRs weren&apos;t checked
+            </span>
+            <ul className="flex flex-col">
+                {NOT_CHECKED.filter((row) => notChecked[row.reason]).map(
+                    (row) => {
+                        const count = notChecked[row.reason];
+                        const why = reasonsOf(row.reason, byReason, REASONS_IN);
+                        return (
+                            <li
+                                key={row.reason}
+                                className="border-card-lv3/60 grid grid-cols-1 items-center gap-2 border-t py-3 text-sm sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)_4.5rem_minmax(0,14rem)] sm:gap-4">
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        onOpen(row.reason, row.label)
+                                    }
+                                    className="flex flex-col items-start gap-0.5 text-left">
+                                    <span className="text-text-primary font-medium hover:underline">
+                                        {row.label}
                                     </span>
-                                    <span className="text-text-primary tabular-nums sm:text-right">
-                                        {count} PRs
+                                    <span className="text-text-tertiary text-xs">
+                                        {why || row.whose}
                                     </span>
-                                    <Link href={row.href} className="text-xs">
-                                        {row.action}
-                                    </Link>
-                                </li>
-                            );
-                        })}
-                    </ul>
-                </Card>
+                                </button>
+                                <span className="bg-card-lv3 relative hidden h-2 overflow-hidden rounded-full sm:block">
+                                    <span
+                                        className="bg-primary-light absolute inset-y-0 left-0 rounded-full"
+                                        style={{
+                                            width: `${Math.max(2, Math.round((count / widest) * 100))}%`,
+                                        }}
+                                    />
+                                </span>
+                                <span className="text-text-primary tabular-nums sm:text-right">
+                                    {count} PRs
+                                </span>
+                                <Link href={row.href} className="text-xs">
+                                    {row.action}
+                                </Link>
+                            </li>
+                        );
+                    },
+                )}
+            </ul>
+        </Card>
     );
 };

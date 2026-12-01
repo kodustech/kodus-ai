@@ -19,11 +19,11 @@ import {
 } from '@nestjs/swagger';
 
 import { BusinessValidationService } from '@libs/agents/business-validation/business-validation.service';
-import { summarizeIntent } from '@libs/agents/business-validation/runs/insights';
 import { BusinessLogicInsightsService } from '@libs/agents/business-validation/runs/insights.service';
 import { type BusinessLogicConfig } from '@libs/agents/business-validation/settings';
 import { TriggerBusinessValidationUseCase } from '@libs/platform/application/use-cases/codeManagement/trigger-business-validation.use-case';
 import { GetBusinessLogicIntentPullRequestsUseCase } from '@libs/platform/application/use-cases/codeManagement/get-business-logic-intent-pull-requests.use-case';
+import { GetBusinessLogicIntentUseCase } from '@libs/platform/application/use-cases/codeManagement/get-business-logic-intent.use-case';
 import { GetPullRequestBusinessLogicUseCase } from '@libs/platform/application/use-cases/codeManagement/get-pull-request-business-logic.use-case';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import {
@@ -92,6 +92,7 @@ export class BusinessLogicController {
         private readonly insights: BusinessLogicInsightsService,
         private readonly triggerBusinessValidation: TriggerBusinessValidationUseCase,
         private readonly authorization: AuthorizationService,
+        private readonly intentCockpit: GetBusinessLogicIntentUseCase,
         private readonly intentPullRequests: GetBusinessLogicIntentPullRequestsUseCase,
         private readonly pullRequestResult: GetPullRequestBusinessLogicUseCase,
     ) {}
@@ -354,39 +355,17 @@ export class BusinessLogicController {
     @UseGuards(PolicyGuard)
     @AppliesConnectionScope()
     @CheckPolicies(canReadCockpit)
-    async intent(
+    intent(
         @Query('startDate') startDate: string,
         @Query('endDate') endDate: string,
         @Query('teamId') teamId?: string,
         @Query('repository') repository?: string,
     ) {
-        const start = new Date(startDate);
-        const end = new Date(endDate);
-        if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-            throw new BadRequestException(
-                'startDate and endDate must be dates',
-            );
-        }
-        // The end date names a whole day.
-        end.setUTCHours(23, 59, 59, 999);
-        // Within the repositories the caller may read: all of them for an
-        // org-wide role, its own for a repository admin.
-        const readable = await this.authorization.getRepositoryScope({
-            user: this.request.user,
-            action: Action.Read,
-            resource: ResourceType.Cockpit,
-        });
-        if (readable !== null && !readable.length) {
-            return summarizeIntent([]);
-        }
-        return this.insights.intent(this.organizationId(), {
-            startDate: start,
-            endDate: end,
+        return this.intentCockpit.execute({
+            startDate,
+            endDate,
             teamId,
-            ...(readable ? { repositoryIds: readable } : {}),
-            ...(repository?.trim()
-                ? { repositoryName: repository.trim() }
-                : {}),
+            repository,
         });
     }
 

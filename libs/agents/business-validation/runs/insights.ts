@@ -12,17 +12,6 @@ import {
 } from './run-classification';
 import type { ValidationRunRecord } from './validation-run.repository';
 
-/** Skip reasons that mean "we couldn't read a task", as the card counts them. */
-const COULDNT_READ = new Set([
-    'task_not_found',
-    'tracker_unavailable',
-    'no_capable_tracker',
-    'task_too_thin',
-    'task_missing',
-    // The PR, not the task, did not fit: nothing was checked either (#2233).
-    'too_large_for_model',
-]);
-
 export interface BusinessLogicStatus {
     /** `paused` when the task source stopped answering and hasn't answered since (UC-06). */
     state: 'working' | 'paused' | 'idle';
@@ -34,6 +23,7 @@ export interface BusinessLogicStatus {
         metRate?: number;
         /** Share of flagged requirements nobody waived or overturned. */
         agreedRate?: number;
+        /** PRs not checked for a reason the setup can fix: every one but "names no task". */
         couldntRead: number;
         couldntReadByReason: Record<string, number>;
     };
@@ -68,11 +58,14 @@ export function summarizeStatus(
         : undefined;
 
     const couldntReadByReason: Record<string, number> = {};
+    // Every PR Business Logic didn't check for a reason on its side (the
+    // task source, the task, the model), as the Cockpit sorts them. A PR
+    // that names no task is the team's process, not the setup's.
     for (const run of latest) {
-        const reason = run.outcome === 'skipped' ? run.skipReason : run.outcome;
-        if (reason && COULDNT_READ.has(reason)) {
-            couldntReadByReason[reason] =
-                (couldntReadByReason[reason] ?? 0) + 1;
+        const why = notChecked(run);
+        if (why && why.group !== 'no_task') {
+            couldntReadByReason[why.reason] =
+                (couldntReadByReason[why.reason] ?? 0) + 1;
         }
     }
 
