@@ -159,8 +159,10 @@ func TestAPullReportsTheLayersTheHostAlreadyHolds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, blobPath(sum(cfg))), cfg, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, _ := json.Marshal([]map[string]any{{"Config": blobPath(sum(cfg)), "RepoTags": []string{"kodus-bake/c/o/e:g1-fp"},
-		"Layers": []string{blobPath(sum([]byte("layer one"))), blobPath(sum([]byte("layer two")))}}})
+	m, _ := json.Marshal([]map[string]any{{
+		"Config": blobPath(sum(cfg)), "RepoTags": []string{"kodus-bake/c/o/e:g1-fp"},
+		"Layers": []string{blobPath(sum([]byte("layer one"))), blobPath(sum([]byte("layer two")))},
+	}})
 	if err := os.WriteFile(filepath.Join(src, "manifest.json"), m, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -191,8 +193,10 @@ func TestAPullDoesNotMeasureAConfigWhoseDiffIDsDoNotMatchTheLayers(t *testing.T)
 	if err := os.WriteFile(filepath.Join(src, blobPath(sum(cfg))), cfg, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, _ := json.Marshal([]map[string]any{{"Config": blobPath(sum(cfg)), "RepoTags": []string{"kodus-bake/c/o/e:g1-fp"},
-		"Layers": []string{blobPath(sum([]byte("layer one"))), blobPath(sum([]byte("layer two")))}}})
+	m, _ := json.Marshal([]map[string]any{{
+		"Config": blobPath(sum(cfg)), "RepoTags": []string{"kodus-bake/c/o/e:g1-fp"},
+		"Layers": []string{blobPath(sum([]byte("layer one"))), blobPath(sum([]byte("layer two")))},
+	}})
 	if err := os.WriteFile(filepath.Join(src, "manifest.json"), m, 0o600); err != nil {
 		t.Fatal(err)
 	}
