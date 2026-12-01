@@ -67,8 +67,9 @@ Cada store (`postgres`, `mongodb`, `rabbitmq`) tem um `mode` independente:
 
 Em produção, prefira `external` ou `operator`: eles entregam a operação do banco de dados para
 algo feito para isso. Um PostgreSQL externo precisa da extensão `vector`, e um
-RabbitMQ externo precisa do plugin de delayed message exchange, dos virtual hosts `kodus-ai` e
-`kodus-ast` e de `consumer_timeout = 7200000`. O README dos charts lista os
+RabbitMQ externo precisa dos virtual hosts `kodus-ai` e `kodus-ast` e de
+`consumer_timeout = 7200000` (o Kodus 2.2.19 e anteriores também precisam do plugin de
+delayed message exchange). O README dos charts lista os
 pré-requisitos de cada store.
 
 Para um PostgreSQL externo que exige TLS, defina `global.config.API_DATABASE_DISABLE_SSL` como `"false"`.

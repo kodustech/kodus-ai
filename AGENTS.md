@@ -17,7 +17,7 @@ AI-powered code review platform. Monorepo with 4 NestJS/Next.js apps and 20 shar
 - Backend: NestJS with `@golevelup/nestjs-rabbitmq`
 - Frontend: Next.js 15 (App Router + Turbopack), Radix UI + TailwindCSS 4, React Query v5
 - Databases: PostgreSQL (TypeORM) + MongoDB (Mongoose)
-- Queue: RabbitMQ with delayed message exchange plugin (quorum queues)
+- Queue: RabbitMQ 4.3 (quorum queues); delayed retries wait in TTL quorum queues, no plugin
 - Auth: JWT + refresh tokens, OAuth (GitHub/GitLab), SAML SSO, Team CLI keys (`kodus_*` prefix)
 - Observability: OpenTelemetry, Pyroscope profiling, BetterStack heartbeats, Sentry
 - LLM Providers: Anthropic, OpenAI, Google Gemini, Vertex AI, Novita (with BYOK support)
