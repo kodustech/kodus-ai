@@ -153,6 +153,8 @@ export interface ReplayArgs {
     firstBaseRound?: RoundOut;
     /** The claims whose app already answered under 500 in this replay: a 5xx after a later reset is that app's behavior, not a start under way. */
     answeredClaims?: Set<string>;
+    /** The 5xx each claim's ready check ended on in this replay (its steady state): the one gateway status a later reset may call stable. */
+    steadyErrors?: Map<string, number>;
     /** The Run's cancellation (read at each call): a stopped Run's round throws it before another call to the machine or a write of evidence. */
     cancellation?: () => AbortSignal | undefined;
     /** The rounds already recorded for earlier probes, in order: a side unreachable across probes stops the replay (unreachable.ts). */
@@ -160,7 +162,7 @@ export interface ReplayArgs {
 }
 
 /** What a round needs from the replay's arguments. */
-type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'cancellation'>;
+type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'steadyErrors' | 'cancellation'>;
 
 /** The step name of one round: the same whether the replay or playFirstBaseRound plays it, so its stepId and evidence are the same. */
 const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr', round: number) => `probe:${args.index}:${args.probe.id}:${side}:${round}`;
@@ -222,6 +224,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
             // A PR that breaks the health path itself still gets compared.
             acceptStableError: true,
             answeredBefore: args.answeredClaims?.has(claims[side]) === true,
+            ...(args.steadyErrors?.has(claims[side]) ? { steadyStatus: args.steadyErrors.get(claims[side]) } : {}),
             intervalMs: RUN_READY_INTERVAL_MS,
             now,
             sleep,
@@ -229,7 +232,13 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         });
         const last = readiness.last;
         if (last && !isEnvError(last) && last.http) readyStatus = last.http.status;
-        if (readiness.ready && readyStatus !== undefined && readyStatus < 500) args.answeredClaims?.add(claims[side]);
+        if (readiness.ready && readyStatus !== undefined && readyStatus < 500) {
+            args.answeredClaims?.add(claims[side]);
+            args.steadyErrors?.delete(claims[side]);
+        } else if (readyStatus !== undefined && readyStatus >= 500 && !readiness.exited) {
+            // It waited out its deadline on this 5xx, or accepted it as stable: that is what this app answers.
+            args.steadyErrors?.set(claims[side], readyStatus);
+        }
         // The app died: the probe would reach nothing. The round ends as a lost transport with what the cell read of the service.
         if (readiness.exited) {
             const lost = { code: 'transport_lost' as const, stepId, services: [readiness.exited] };
@@ -325,7 +334,7 @@ export function playFirstBaseRound(args: Omit<RoundArgs, 'claims'> & { baseClaim
 export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
     const { probe, step } = args;
     throwIfStopped(args.cancellation);
-    const roundArgs: RoundArgs = { ...args, answeredClaims: args.answeredClaims ?? new Set<string>() };
+    const roundArgs: RoundArgs = { ...args, answeredClaims: args.answeredClaims ?? new Set<string>(), steadyErrors: args.steadyErrors ?? new Map<string, number>() };
     const maxRounds = args.maxRoundsPerSide ?? 4;
     const steps: GateStep[] = [];
     const rounds = { base: 0, pr: 0 };

@@ -104,9 +104,8 @@ describe('a Run on a heavy pilot app', () => {
             expect(first.map((a) => [a.atSec, a.status])).toEqual([[500, 400], [500, 400]]);
         });
 
-        // Gap: after one answer under 500 (answeredBefore), waitUntilReady calls 6 equal 503s in a row "stable error" (~5 s) and
-        // sends the probe at an app still starting; the 503 becomes the round's answer. It should wait up to health_timeout.
-        it.failing('never sends a probe at an app that is still answering 503 after its reset (round 2 on)', async () => {
+        // After one answer under 500 (answeredBefore), a 503 is still a start under way: the ready check waits up to health_timeout.
+        it('never sends a probe at an app that is still answering 503 after its reset (round 2 on)', async () => {
             const out = await runHeavy({ base: slowReset, pr: slowReset });
             expect(out.tested.filter((a) => a.status === 503)).toEqual([]);
         });

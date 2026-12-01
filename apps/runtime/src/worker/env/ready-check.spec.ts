@@ -104,7 +104,7 @@ describe('ready check', () => {
     });
 
     describe('a stable 5xx after a reset', () => {
-        const run = (answers: Array<number | 'down'>, acceptStableError: boolean, waitSeconds = 600, intervalMs?: number, started: { answeredBefore?: boolean; bootMs?: number } = { answeredBefore: true }) => {
+        const run = (answers: Array<number | 'down'>, acceptStableError: boolean, waitSeconds = 600, intervalMs?: number, started: { answeredBefore?: boolean; bootMs?: number; steadyStatus?: number } = { answeredBefore: true, steadyStatus: 503 }) => {
             let clock = 0;
             let n = 0;
             const probe = jest.fn(async (_c: string, _p: unknown, stepId: string) => {
@@ -118,6 +118,7 @@ describe('ready check', () => {
                 who: { id: 'run-ready', purpose: 'p' },
                 stepIdOf: (i) => `s${i}`,
                 ...(started.answeredBefore ? { answeredBefore: true } : {}),
+                ...(started.steadyStatus ? { steadyStatus: started.steadyStatus } : {}),
                 now: () => clock,
                 sleep: async (ms) => {
                     clock += ms;
@@ -143,6 +144,31 @@ describe('ready check', () => {
             const r = await run(['down', 502, 502, 'down', 503, 503, 503, 503, 503, 503, 200], true);
             expect(r).toMatchObject({ ready: true, stableError: 503 });
             expect(r.tries).toBe(10);
+        });
+
+        // A reset takes the project down: a 502, 503 or 504 after it is a start under way, even for an app that answered before.
+        it('an app that answered before is not called stable on a 503 it never answered as its steady state', async () => {
+            const r = await run([503], true, 60, undefined, { answeredBefore: true });
+            expect(r.ready).toBe(false);
+            expect(r.stableError).toBeUndefined();
+            expect(r.waitedMs).toBeGreaterThanOrEqual(55_000);
+        });
+
+        it('a stable 500 after an earlier answer still counts as the answer: an app that always 500s is not waited for the whole timeout', async () => {
+            const r = await run([500], true, 600, undefined, { answeredBefore: true });
+            expect(r).toMatchObject({ ready: true, stableError: 500 });
+            expect(r.waitedMs).toBeLessThan(60_000);
+        });
+
+        it('a gateway status the claim answered as its steady state counts as stable without an earlier answer under 500', async () => {
+            const r = await run([503], true, 600, undefined, { steadyStatus: 503 });
+            expect(r).toMatchObject({ ready: true, stableError: 503 });
+        });
+
+        it('another gateway status than the steady one is a start under way', async () => {
+            const r = await run([502], true, 60, undefined, { answeredBefore: true, steadyStatus: 503 });
+            expect(r.ready).toBe(false);
+            expect(r.stableError).toBeUndefined();
         });
 
         it('a setup never accepts a 5xx as ready', async () => {

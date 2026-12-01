@@ -10,6 +10,8 @@ import { throwIfStopped } from '../../shared/errors';
 // every machine.reset, because the reset takes the project down and compose up
 // does not wait for the app to listen again.
 
+/** What an app that is still starting answers through its proxy or its framework: never judged stable on the strength of an earlier answer alone. */
+export const STARTING_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 /** The wait when the recipe sets no services.compose.health_timeout (as reproduction.ts). */
 export const DEFAULT_HEALTH_TIMEOUT_SECONDS = 120;
 /** Between two tries of the ready check. */
@@ -163,8 +165,18 @@ export async function waitUntilReady(args: {
      * wait runs to its deadline.
      */
     acceptStableError?: boolean;
-    /** The claim already answered under 500 since its last boot: it is the same app, so a 5xx now is its behavior. */
+    /**
+     * The claim already answered under 500 since its last boot: it is the same app, so a 5xx now is its behavior.
+     * Not a gateway or unavailable status (502, 503, 504): after a reset those are what a start under way answers,
+     * whatever the app answered before it (heavy pilot apps: 503 for minutes after every reset).
+     */
     answeredBefore?: boolean;
+    /**
+     * The 5xx this claim's ready check ended on in an earlier round of the replay (it waited to its deadline, or accepted it
+     * as stable): that app answers this status as its steady state. Only the same status counts as the app's behavior
+     * after a reset; this is what lets a gateway status be called stable (see answeredBefore).
+     */
+    steadyStatus?: number;
     /** Between two tries; HEALTH_RETRY_INTERVAL_SECONDS when unset. */
     intervalMs?: number;
     /** The Run's cancellation (read at each try): a stopped Run throws the cancellation instead of asking again. */
@@ -198,7 +210,10 @@ export async function waitUntilReady(args: {
         same = status !== undefined && status === previous ? same + 1 : status !== undefined ? 1 : 0;
         if (same === 1) sameSince = at;
         previous = status;
-        const started = args.answeredBefore === true || (target.bootMs !== undefined && at - startedAt >= target.bootMs);
+        const started =
+            (target.bootMs !== undefined && at - startedAt >= target.bootMs) ||
+            (status !== undefined && status === args.steadyStatus) ||
+            (args.answeredBefore === true && status !== undefined && !STARTING_STATUSES.has(status));
         if (args.acceptStableError && started && status !== undefined && same >= STABLE_ERROR_TRIES && at - sameSince >= STABLE_ERROR_WINDOW_MS) {
             stableError = status;
             break;
