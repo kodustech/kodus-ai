@@ -356,7 +356,7 @@ func startEgress(t *testing.T, addr string, extra ...string) pushedEgress {
 	cmd := exec.Command(bin, "-listen-tls", addr+":443", "-listen-http", addr+":80", "-dns-listen", addr+":53",
 		"-control", "127.0.0.1:19443", "-cert", filepath.Join(dir, "cert.pem"), "-key", filepath.Join(dir, "key.pem"),
 		"-ca", filepath.Join(dir, "ca.pem"), "-agent-pub", filepath.Join(dir, "agent.pub.pem"),
-		"-upstream-dns", "1.1.1.1:53", "-transparent=false")
+		"-upstream-dns", "1.1.1.1:53", "-transparent=false", "-agent-cn", "cell-fc-e2e")
 	cmd.Args = append(cmd.Args, extra...)
 	logf, _ := os.Create(filepath.Join(dir, "egress.log"))
 	cmd.Stdout, cmd.Stderr = logf, logf
