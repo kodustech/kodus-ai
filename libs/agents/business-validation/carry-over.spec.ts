@@ -580,6 +580,45 @@ describe('carryOver when the task changed', () => {
     });
 });
 
+describe('taskTextHash and artifact fences', () => {
+    const task = (description: string) => ({
+        tracker: 'github',
+        id: '#1',
+        title: 'T',
+        description,
+    });
+    const fenced = (name: string, line: string) =>
+        `Body.\n\n<artifact_data_${name}>\n> ${line}\n</artifact_data_${name}>`;
+
+    it('hashes the same issue the same way whatever the fence names', () => {
+        expect(
+            taskTextHash(task(fenced('aaaaaaaaaaaaaaaa', 'Returns 422.'))),
+        ).toBe(taskTextHash(task(fenced('bbbbbbbbbbbbbbbb', 'Returns 422.'))));
+    });
+
+    it('hashes content that differs inside an artifact_data token differently', () => {
+        expect(
+            taskTextHash(
+                task(
+                    fenced(
+                        'aaaaaaaaaaaaaaaa',
+                        'See artifact_data_1111111111111111',
+                    ),
+                ),
+            ),
+        ).not.toBe(
+            taskTextHash(
+                task(
+                    fenced(
+                        'aaaaaaaaaaaaaaaa',
+                        'See artifact_data_2222222222222222',
+                    ),
+                ),
+            ),
+        );
+    });
+});
+
 // QA of #2788: the judge added or dropped "AC1:" before the same criteria on
 // an unchanged re-check. Counted as a number, the label's digit kept "AC2: X"
 // from matching "X", so every requirement read as changed, and a "was met"
