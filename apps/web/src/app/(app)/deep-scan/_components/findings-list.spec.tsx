@@ -1,0 +1,57 @@
+/** @jest-environment jsdom */
+import { render, screen } from "@testing-library/react";
+
+import { FindingsList } from "./findings-list";
+
+jest.mock("nuqs", () => ({ useQueryState: () => [null, jest.fn()] }));
+jest.mock("../../issues/_components/copy-fix-prompt-button", () => ({
+    CopyFixPromptButton: ({ ids }: { ids: string[] }) => (
+        <button type="button">Copy {ids.join(",")}</button>
+    ),
+}));
+jest.mock("../../issues/_components/status-badge", () => ({
+    StatusBadge: () => null,
+}));
+jest.mock("@components/system/issue-severity-level-badge", () => ({
+    IssueSeverityLevelBadge: () => null,
+}));
+
+const finding = (uuid: string, repoId: string) =>
+    ({
+        uuid,
+        title: `Finding ${uuid}`,
+        severity: "high",
+        status: "open",
+        filePath: "src/a.ts",
+        repository: { id: repoId, name: `repo-${repoId}` },
+        createdAt: new Date().toISOString(),
+    }) as any;
+
+const renderList = (shown: any[]) =>
+    render(
+        <FindingsList
+            findings={shown}
+            shown={shown}
+            loading={false}
+            status="open"
+            onStatusChange={jest.fn()}
+            severity={null}
+        />,
+    );
+
+describe("FindingsList fix prompt", () => {
+    it("copies the findings of one repository", () => {
+        renderList([finding("1", "r1"), finding("2", "r1")]);
+
+        expect(screen.getByText("Copy 1,2")).toBeTruthy();
+    });
+
+    it("asks for one repository when the list spans several", () => {
+        renderList([finding("1", "r1"), finding("2", "r2")]);
+
+        expect(screen.queryByText(/^Copy/)).toBeNull();
+        expect(
+            screen.getByText("Pick a repository to copy a fix prompt"),
+        ).toBeTruthy();
+    });
+});

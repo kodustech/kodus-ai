@@ -24,13 +24,14 @@ const ago = (iso?: string) =>
     iso ? formatDistanceToNow(new Date(iso), { addSuffix: true }) : "";
 
 /**
- * Where the scanning stands, in one line: the scan running now with its
- * progress, or the last one and what it found. Above everything else, so a
- * team sees at a glance whether its repositories were looked at recently.
+ * Where the scanning stands: every scan running now, one line each with its
+ * repository and progress, or the last one and what it found. Above
+ * everything else, so a team sees at a glance whether its repositories were
+ * looked at recently.
  */
 export const ScanStatusBanner = ({ scans }: { scans: SecurityScan[] }) => {
-    const running = scans.find(isSecurityScanActive);
-    const last = running ?? scans[0];
+    const running = scans.filter(isSecurityScanActive);
+    const last = scans[0];
 
     if (!last) {
         return (
@@ -47,43 +48,19 @@ export const ScanStatusBanner = ({ scans }: { scans: SecurityScan[] }) => {
         );
     }
 
-    if (running) {
-        const total = running.coverage?.unitsTotal ?? 0;
-        const done =
-            (running.coverage?.unitsDone ?? 0) +
-            (running.coverage?.unitsFailed ?? 0);
+    if (running.length > 0) {
         return (
             <Banner tone="info" icon={<ShieldIcon />}>
-                <div className="flex items-start gap-3">
-                    <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                            <p className="text-text-primary text-sm font-medium">
-                                {/* Queued again between two jobs: already started. */}
-                                {running.status === "queued" &&
-                                !running.startedAt
-                                    ? `Starting a scan of ${running.repository.fullName}`
-                                    : `Scanning ${running.repository.fullName}`}
-                            </p>
-                            <span className="text-text-secondary text-xs">
-                                {[
-                                    total
-                                        ? `${done} of ${total} areas`
-                                        : "mapping the repository",
-                                    formatScanSpend(running),
-                                    formatScanOutcome(running.outcome),
-                                ]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                            </span>
-                        </div>
-                        <ScanProgressBar
-                            percent={
-                                total ? Math.round((done / total) * 100) : 0
-                            }
-                        />
-                    </div>
-                    <CancelScanButton scan={running} />
-                </div>
+                {running.length > 1 && (
+                    <p className="text-text-primary mb-1 text-sm font-medium">
+                        {running.length} scans running
+                    </p>
+                )}
+                <ul className="divide-info/15 flex flex-col divide-y">
+                    {running.map((scan) => (
+                        <RunningScan key={scan.uuid} scan={scan} />
+                    ))}
+                </ul>
             </Banner>
         );
     }
@@ -146,6 +123,43 @@ export const ScanStatusBanner = ({ scans }: { scans: SecurityScan[] }) => {
                 </p>
             )}
         </Banner>
+    );
+};
+
+const RunningScan = ({ scan }: { scan: SecurityScan }) => {
+    const total = scan.coverage?.unitsTotal ?? 0;
+    const done =
+        (scan.coverage?.unitsDone ?? 0) + (scan.coverage?.unitsFailed ?? 0);
+
+    return (
+        <li className="flex items-start gap-3 py-2 first:pt-0 last:pb-0">
+            <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <p className="text-text-primary text-sm font-medium">
+                        {/* Queued again between two jobs: already started. */}
+                        {scan.status === "queued" && !scan.startedAt
+                            ? `Starting a scan of ${scan.repository.fullName}`
+                            : `Scanning ${scan.repository.fullName}`}
+                    </p>
+                    <span className="text-text-secondary text-xs">
+                        {[
+                            total
+                                ? `${done} of ${total} areas`
+                                : "mapping the repository",
+                            formatScanSpend(scan),
+                            formatScanOutcome(scan.outcome),
+                            `started ${ago(scan.startedAt ?? scan.createdAt)}`,
+                        ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                    </span>
+                </div>
+                <ScanProgressBar
+                    percent={total ? Math.round((done / total) * 100) : 0}
+                />
+            </div>
+            <CancelScanButton scan={scan} />
+        </li>
     );
 };
 
