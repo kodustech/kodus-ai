@@ -13,6 +13,7 @@ const cellId = process.env.RUNTIME_CELL_ID ?? 'fake-cell';
 const token = process.env.RUNTIME_CELL_TOKEN ?? 'dev-cell-token';
 const owner = (process.env.RUNTIME_CELL_OWNER ?? 'kodus') as 'kodus' | 'customer';
 const blockedHosts = (process.env.RUNTIME_FAKE_BLOCKED_HOSTS ?? '').split(',').filter(Boolean);
+const uploadOrigins = (process.env.RUNTIME_FAKE_UPLOAD_ORIGINS ?? '').split(',').filter(Boolean);
 
 let attempt = 0;
 function connect() {
@@ -22,7 +23,7 @@ function connect() {
         : {};
     const headers = process.env.RUNTIME_CELL_CERT ? {} : { authorization: `Bearer ${token}`, 'x-kodus-cell-id': cellId };
     const ws = new WebSocket(url, { headers, perMessageDeflate: false, ...tls });
-    const cell = new FakeCell({ cellId, owner, scenarios: SCENARIOS, send: (f) => ws.send(f), blockedHosts, log: (m) => console.log(`[fake-cell] ${m}`) });
+    const cell = new FakeCell({ cellId, owner, scenarios: SCENARIOS, send: (f) => ws.send(f), blockedHosts, uploadOrigins, log: (m) => console.log(`[fake-cell] ${m}`) });
     let beat: NodeJS.Timeout | undefined;
     ws.on('open', () => {
         attempt = 0;

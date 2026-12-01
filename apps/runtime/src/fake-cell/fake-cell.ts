@@ -19,6 +19,23 @@ export interface FakeCellOptions {
     /** Hosts the fake proxy reports as blocked during the test phase. */
     blockedHosts?: string[];
     log?: (msg: string) => void;
+    /**
+     * Origins (scheme://host:port) the fake may read an upload grant from, besides loopback over http(s). The grant URL
+     * comes off the wire, so the fake never fetches an origin it was not given.
+     */
+    uploadOrigins?: string[];
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/** The origin the fake may read from for this grant, or null. The returned origin is the allowed one, not the message's. */
+export function allowedUploadOrigin(grant: string, extra: readonly string[] = []): string | null {
+    if (!URL.canParse(grant)) return null;
+    const u = new URL(grant);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (u.username || u.password) return null;
+    if (LOOPBACK_HOSTS.has(u.hostname)) return u.origin;
+    return extra.find((o) => o === u.origin) ?? null;
 }
 
 export class FakeCell {
@@ -138,7 +155,10 @@ export class FakeCell {
             );
         const read = new Map<string, { body: Buffer; mode?: number }>();
         for (const [i, f] of b.files.entries()) {
-            const res = await fetch(f.url).catch(() => null);
+            const origin = allowedUploadOrigin(f.url, this.o.uploadOrigins);
+            if (!origin) return done(1, `files[${i}]: the read grant is not on an origin this cell may read from`);
+            const grant = new URL(f.url);
+            const res = await fetch(`${origin}${grant.pathname}${grant.search}`, { redirect: 'error' }).catch(() => null);
             if (!res?.ok) return done(1, `files[${i}]: the read grant answered ${res?.status ?? 'nothing'}`);
             const body = Buffer.from(await res.arrayBuffer());
             if (f.sha256 && createHash('sha256').update(body).digest('hex') !== f.sha256) return done(1, `files[${i}]: the bytes do not match sha256`);

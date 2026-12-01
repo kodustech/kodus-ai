@@ -316,10 +316,14 @@ const Attempts = ({ attempts }: { attempts: readonly string[] }) => (
 const triesOf = (r: RuntimeSuiteSpec): string[] => {
     const failed = r.tests.filter((t) => t.attempts.includes("failed"));
     const pool = failed.length > 0 ? failed : r.tests;
-    return pool.reduce<string[]>(
-        (most, t) => (t.attempts.length > most.length ? t.attempts : most),
-        [],
-    );
+    let most: string[] = [];
+    for (const t of pool) {
+        // The tries come off the wire: take them only as a list of strings.
+        if (!Array.isArray(t.attempts)) continue;
+        const tries = t.attempts.map((a) => String(a));
+        if (tries.length > most.length) most = tries;
+    }
+    return most;
 };
 
 const FILTERS: Array<{ value: SpecFilter; label: string }> = [

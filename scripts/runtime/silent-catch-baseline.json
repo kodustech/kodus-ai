@@ -27,7 +27,7 @@
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },
     {
-      "fingerprint": "apps/runtime/src/fake-cell/fake-cell.ts | FakeCell.upload | R2 | fetch(f.url) | #0",
+      "fingerprint": "apps/runtime/src/fake-cell/fake-cell.ts | FakeCell.upload | R2 | fetch(`${origin}${grant.pathname}${grant.search}`, { redirect: 'error' }) | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },

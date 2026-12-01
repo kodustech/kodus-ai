@@ -174,10 +174,8 @@ export class StepDispatcher {
         // The callers' timeouts are bounded by the protocol schemas; this keeps
         // the timer sane whatever reaches it (Node fires a delay past 2^31-1 ms,
         // or a NaN, at once).
-        // Written as comparisons, not Math.min, so a NaN also falls to the ceiling.
-        let delay = waitMs;
-        if (!(delay <= MAX_STEP_WAIT_MS)) delay = MAX_STEP_WAIT_MS;
-        if (delay < 0) delay = 0;
+        // A NaN is no duration: it takes the ceiling, like a value above it; a negative one fires at once.
+        const delay = Number.isNaN(waitMs) ? MAX_STEP_WAIT_MS : Math.min(Math.max(waitMs, 0), MAX_STEP_WAIT_MS);
         return new Promise<StepOutcome | 'timeout'>((resolve) => {
             const timer = setTimeout(() => {
                 conn.steps.delete(stepId);

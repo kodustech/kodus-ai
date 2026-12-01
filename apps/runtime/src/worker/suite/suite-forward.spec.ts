@@ -1,7 +1,5 @@
 import { execFileSync } from 'child_process';
-import { mkdtempSync, writeFileSync } from 'fs';
 import { createServer } from 'net';
-import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
@@ -54,6 +52,9 @@ describe('the probe of the forwarded ports', () => {
     });
 });
 
+// A static module: it reads the forwarder path from the environment, so no script is assembled from a value.
+const FORWARDER_PRELOAD = join(__dirname, 'forwarder-installed.fixture.cjs');
+
 describe('the probe run in a suite container', () => {
     // A port nothing listens on: taken, then freed.
     const closedPort = async (): Promise<number> => {
@@ -79,10 +80,10 @@ describe('the probe run in a suite container', () => {
     const probe = (service: string, port: number, forwarder: boolean): string => {
         const args = ['-e', probeScriptOf(probeCommand([{ service, port }])), `${service}:${port}`];
         if (!forwarder) return execFileSync(process.execPath, args, { encoding: 'utf8' });
-        const dir = mkdtempSync(join(tmpdir(), 'kodus-forward-'));
-        const preload = join(dir, 'forwarder-installed.cjs');
-        writeFileSync(preload, `const fs = require('fs'); const real = fs.existsSync; fs.existsSync = (p) => p === ${JSON.stringify(LOCALHOST_FORWARD_PATH)} || real(p);`);
-        return execFileSync(process.execPath, ['--require', preload, ...args], { encoding: 'utf8' });
+        return execFileSync(process.execPath, ['--require', FORWARDER_PRELOAD, ...args], {
+            encoding: 'utf8',
+            env: { ...process.env, KODUS_TEST_FORWARDER_PATH: LOCALHOST_FORWARD_PATH },
+        });
     };
     const probeScriptOf = (command: string): string => {
         const quoted = command.slice('node -e '.length, command.lastIndexOf("' ") + 1);
