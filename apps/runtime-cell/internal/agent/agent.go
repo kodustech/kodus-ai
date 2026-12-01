@@ -293,11 +293,29 @@ func (a *Agent) observeClaims() {
 // older than the 64 limit knew none past the 32nd (exercisedLines,
 // bakeShare and any added after them), so dropping from the end loses only
 // what such a hub would never read, and the hello always fits.
-func trimForOlderHub(features []string, limit int) []string {
+//
+// keep names features that survive the cut: each is moved into the trimmed
+// list in place of the newest one that would have stayed, so a feature that
+// is a refusal (devCell) never vanishes from a hello that otherwise fits.
+func trimForOlderHub(features []string, limit int, keep ...string) []string {
 	if len(features) <= limit {
 		return features
 	}
-	return slices.Clone(features[:limit])
+	trimmed := slices.Clone(features[:limit])
+	for _, k := range keep {
+		if !slices.Contains(features, k) || slices.Contains(trimmed, k) || limit == 0 {
+			continue
+		}
+		// Drop the newest feature that is not itself kept.
+		for i := len(trimmed) - 1; i >= 0; i-- {
+			if !slices.Contains(keep, trimmed[i]) {
+				trimmed = slices.Delete(trimmed, i, i+1)
+				break
+			}
+		}
+		trimmed = append(trimmed, k)
+	}
+	return trimmed
 }
 
 // olderHubFeatureLimit is protocol.MaxHelloFeaturesOlderHub, a variable so
@@ -401,7 +419,13 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 	// A hub before the 64 limit refuses a hello of more than 32 features.
 	// After such a refusal (session.go) the next hello is trimmed to fit it.
 	if trim {
-		features = trimForOlderHub(features, olderHubFeatureLimit)
+		// A dev cell keeps devCell through the cut: dropping it would
+		// present the cell as safe for customer code to the hub.
+		var keep []string
+		if a.cfg.Dev {
+			keep = []string{protocol.FeatureDevCell}
+		}
+		features = trimForOlderHub(features, olderHubFeatureLimit, keep...)
 	}
 
 	return &protocol.HelloBody{

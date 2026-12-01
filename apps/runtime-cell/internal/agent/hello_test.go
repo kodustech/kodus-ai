@@ -173,3 +173,25 @@ func TestHelloNamesDevCellOnlyForADevCell(t *testing.T) {
 		t.Fatalf("the cell refuses to send its own hello: %v", err)
 	}
 }
+
+// A dev cell whose first hello timed out sends a trimmed one, and that hello
+// still names devCell: a trim never presents a dev cell as safe for customer
+// code, and still fits the limit. A trimmed hello of a cell that is not dev
+// names no devCell.
+func TestATrimmedHelloOfADevCellStillNamesDevCell(t *testing.T) {
+	for _, dev := range []bool{true, false} {
+		h := newHarness(t, func(cfg *Config) { cfg.Dev = dev })
+		full := h.a.Hello().Features
+		limit := olderHubFeatureLimit
+		// A limit that a plain cut of the oldest features would fill without devCell, the newest.
+		olderHubFeatureLimit = len(full) - 3
+		trimmed := h.a.hello(true).Features
+		olderHubFeatureLimit = limit
+		if len(trimmed) > len(full)-3 {
+			t.Fatalf("dev=%v: trimmed hello over the limit: %v", dev, trimmed)
+		}
+		if got := slices.Contains(trimmed, protocol.FeatureDevCell); got != dev {
+			t.Fatalf("dev=%v: trimmed hello names devCell=%v: %v", dev, got, trimmed)
+		}
+	}
+}
