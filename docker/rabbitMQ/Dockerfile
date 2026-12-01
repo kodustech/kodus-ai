@@ -1,8 +1,15 @@
 # Base pinned to the multi-arch index digest so reproducible builds
 # can't be invalidated by the upstream tag moving under us. Bump this
 # when cycling RabbitMQ versions.
-# rabbitmq:4.3.6-management (linux/amd64,arm64,arm/v7,ppc64le,s390x)
-FROM docker.io/library/rabbitmq:4.3.6-management@sha256:316ffd2a847e59112eee2c65f04bbd0989d93aaf1486c07b721f8d22d863b968
+# rabbitmq:4.3.8-management (linux/amd64,arm64,arm/v7,ppc64le,s390x)
+FROM docker.io/library/rabbitmq:4.3.8-management@sha256:92c85942f6ed6e17a7da56cb4f7b721ee708c472217a9b506717ac11314622a6
+
+# The digest pin also freezes the Ubuntu packages under RabbitMQ, so they never
+# get security fixes on their own: apply them at build time.
+RUN set -eux; \
+    apt-get update; \
+    apt-get upgrade -y --no-install-recommends; \
+    rm -rf /var/lib/apt/lists/*
 
 # No delayed-message plugin: it is unmaintained and cannot run on RabbitMQ
 # >= 4.3 (#1663). Kodus delays retries with TTL wait queues instead

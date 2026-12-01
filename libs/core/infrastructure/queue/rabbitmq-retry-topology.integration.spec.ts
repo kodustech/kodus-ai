@@ -3,7 +3,7 @@
  * (#1663). Run it against a stock broker of the version under test:
  *
  *   docker run -d -p 5679:5672 -e RABBITMQ_DEFAULT_USER=kodus \
- *     -e RABBITMQ_DEFAULT_PASS=kodus rabbitmq:4.3.6
+ *     -e RABBITMQ_DEFAULT_PASS=kodus rabbitmq:4.3.8
  *   TEST_RABBITMQ_URI=amqp://kodus:kodus@localhost:5679 \
  *     pnpm jest libs/core/infrastructure/queue/rabbitmq-retry-topology.integration.spec.ts
  *
