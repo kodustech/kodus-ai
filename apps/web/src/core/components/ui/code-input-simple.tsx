@@ -1,8 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { atomDark } from "react-syntax-highlighter/dist/cjs/styles/prism";
+
+// The deep-module typings are declared by the package-root types.
+import type {} from "react-syntax-highlighter";
+
+import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism";
+import atomDark from "react-syntax-highlighter/dist/esm/styles/prism/atom-dark";
 import { cn } from "src/core/utils/components";
 
 type CodeInputSimpleProps = {

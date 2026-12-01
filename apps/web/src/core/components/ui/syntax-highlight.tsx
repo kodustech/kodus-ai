@@ -1,5 +1,8 @@
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { atomDark } from "react-syntax-highlighter/dist/cjs/styles/prism";
+// The deep-module typings are declared by the package-root types.
+import type {} from "react-syntax-highlighter";
+
+import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism";
+import atomDark from "react-syntax-highlighter/dist/esm/styles/prism/atom-dark";
 import type { ProgrammingLanguage } from "src/core/enums/programming-language";
 import type { LiteralUnion } from "src/core/types";
 import { cn } from "src/core/utils/components";
