@@ -1257,6 +1257,20 @@ describe('BusinessValidationService · how long the judge may take (#2747)', () 
         expect(limitWith({})).toBe(300_000);
     });
 
+    it('lets the whole check run past the judge, for the gap checks', () => {
+        process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = '900000';
+        const service = new BusinessValidationService(
+            {} as any,
+            {} as any,
+            { findByKey: async () => undefined } as any,
+            {
+                loadSkillMetaFromFilesystem: () => ({ executionPolicy: {} }),
+            } as any,
+        );
+
+        expect(service.timeLimitMs()).toBe(1_200_000);
+    });
+
     it('ignores an operator value that is not a positive number', () => {
         process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = 'five minutes';
 

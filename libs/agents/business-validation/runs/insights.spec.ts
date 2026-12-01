@@ -316,9 +316,8 @@ describe("summarizeIntent · why PRs weren't checked", () => {
             couldnt_judge: 2,
         });
         expect(cockpit.notCheckedByReason).toMatchObject({
-            judge_timeout: 1,
-            too_large_for_model: 1,
-            task_not_found: 1,
+            couldnt_judge: { judge_timeout: 1, too_large_for_model: 1 },
+            couldnt_read: { task_not_found: 1, no_capable_tracker: 1 },
         });
     });
 });
@@ -408,8 +407,9 @@ describe('pullRequestsIn · the PRs behind a number', () => {
     ];
 
     it('lists the PRs with a gap still open and names what each still misses', () => {
-        const rows = pullRequestsIn(runs, 'gaps_open');
+        const { pullRequests: rows, total } = pullRequestsIn(runs, 'gaps_open');
 
+        expect(total).toBe(1);
         expect(rows).toEqual([
             expect.objectContaining({
                 pullRequestNumber: 7,
@@ -423,12 +423,14 @@ describe('pullRequestsIn · the PRs behind a number', () => {
 
     it('lists the PRs whose gaps were fixed after the flag', () => {
         expect(
-            pullRequestsIn(runs, 'gaps_fixed').map((r) => r.pullRequestNumber),
+            pullRequestsIn(runs, 'gaps_fixed').pullRequests.map(
+                (r) => r.pullRequestNumber,
+            ),
         ).toEqual([8]);
     });
 
     it('lists the PRs Kody could not judge, with why', () => {
-        expect(pullRequestsIn(runs, 'couldnt_judge')).toEqual([
+        expect(pullRequestsIn(runs, 'couldnt_judge').pullRequests).toEqual([
             expect.objectContaining({
                 pullRequestNumber: 9,
                 details: [{ text: 'judge_timeout' }],
@@ -436,14 +438,25 @@ describe('pullRequestsIn · the PRs behind a number', () => {
         ]);
     });
 
+    it('shows at most the list limit, and says how many there are', () => {
+        const many = Array.from({ length: 5 }, (_, i) =>
+            run({ pullRequestNumber: 100 + i, passed: true, tasks: [task()] }),
+        );
+        const { pullRequests, total } = pullRequestsIn(many, 'met', 2);
+        expect(pullRequests).toHaveLength(2);
+        expect(total).toBe(5);
+    });
+
     it('lists the PRs that missed a topic, newest first', () => {
         expect(
-            pullRequestsIn(runs, 'topic:audit_and_logging').map(
+            pullRequestsIn(runs, 'topic:audit_and_logging').pullRequests.map(
                 (r) => r.pullRequestNumber,
             ),
         ).toEqual([7]);
         expect(
-            pullRequestsIn(runs, 'met').map((r) => r.pullRequestNumber),
+            pullRequestsIn(runs, 'met').pullRequests.map(
+                (r) => r.pullRequestNumber,
+            ),
         ).toEqual([8]);
     });
 });
@@ -452,8 +465,8 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
     const at = (day: number) => new Date(`2026-10-0${day}T12:00:00Z`);
 
     it("shows the PR's latest check, with how many requirements the previous check had met", () => {
-        const view = pullRequestView([
-            run({
+        const view = pullRequestView({
+            latest: run({
                 pullRequestNumber: 4,
                 passed: false,
                 headSha: 'b2',
@@ -465,14 +478,15 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
                     ]),
                 ],
             }),
-            run({
+            previousValidated: run({
                 pullRequestNumber: 4,
                 passed: false,
                 headSha: 'a1',
                 createdAt: at(5),
                 tasks: [task([requirement({}), requirement({})])],
             }),
-        ]);
+            checks: 2,
+        });
 
         expect(view).toMatchObject({
             status: 'gaps',
@@ -496,17 +510,20 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
 
     it('says why a PR was not checked, by the same four reasons the Cockpit uses', () => {
         expect(
-            pullRequestView([
-                run({ outcome: 'skipped', skipReason: 'judge_timeout' }),
-            ]),
+            pullRequestView({
+                latest: run({
+                    outcome: 'skipped',
+                    skipReason: 'judge_timeout',
+                }),
+                checks: 1,
+            }),
         ).toMatchObject({
             status: 'not_checked',
             notChecked: 'couldnt_judge',
-            reason: 'judge_timeout',
         });
     });
 
     it('shows nothing for a PR Business Logic never ran on', () => {
-        expect(pullRequestView([])).toBeUndefined();
+        expect(pullRequestView({ checks: 0 })).toBeUndefined();
     });
 });

@@ -88,7 +88,6 @@ export type IntentCockpit = {
     metRate?: number;
     previousMetRate?: number;
     notInTaskRate?: number;
-    agreedRate?: number;
     withoutTaskRate?: number;
     byAuthor: Array<{ author: string; pullRequests: number; metRate: number }>;
     unidentifiedRate?: number;
@@ -96,8 +95,8 @@ export type IntentCockpit = {
     /** PRs Business Logic ran on in the range, checked or not. */
     ranOn: number;
     notChecked: Record<NotCheckedReason, number>;
-    /** The same PRs by the run's own reason (`judge_timeout`, `task_not_found`, …). */
-    notCheckedByReason: Record<string, number>;
+    /** The same PRs per reason, by the run's own reason (`judge_timeout`, `task_not_found`, …). */
+    notCheckedByReason: Record<NotCheckedReason, Record<string, number>>;
     gaps: { flagged: number; fixed: number; open: number; waived: number };
     notInTask: { pullRequests: number; accepted: number };
     byTeam: Array<{
@@ -196,7 +195,7 @@ export type IntentBucket =
     | `topic:${RequirementTopic}`
     | `author:${string}`;
 
-/** Mirrors `IntentPullRequest` in libs/agents/business-validation/runs/insights.ts. */
+/** Mirrors `IntentPullRequest` in libs/agents/business-validation/runs/intent-pull-requests.ts. */
 export type IntentPullRequest = {
     repositoryId?: string;
     repositoryName?: string;
@@ -207,27 +206,24 @@ export type IntentPullRequest = {
     details: Array<{ state?: string; text: string }>;
 };
 
-/** Mirrors `PullRequestBusinessLogic` in libs/agents/business-validation/runs/insights.ts. */
+/** Mirrors `PullRequestBusinessLogic` in libs/agents/business-validation/runs/pull-request-view.ts. */
 export type PullRequestBusinessLogic = {
     status: "met" | "gaps" | "not_checked";
     checkedAt: string;
     headSha?: string;
     checks: number;
     notChecked?: NotCheckedReason;
-    reason?: string;
     tasks: Array<{
         tracker: string;
         id: string;
         title?: string;
         url?: string;
-        passed: boolean;
         requirements: Array<{
             requirement: string;
             source?: string;
             state: RequirementState;
             note?: string;
             where?: string;
-            previousState?: RequirementState;
             acceptedBy?: string;
         }>;
         outOfScope: Array<{

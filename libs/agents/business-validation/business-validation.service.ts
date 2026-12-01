@@ -183,6 +183,8 @@ const DEFAULT_LANGUAGE = 'en-US';
  * runs beside the review (#2747), so a slow model no longer holds it up.
  */
 const DEFAULT_ANALYZER_TIMEOUT_MS = 300_000;
+/** After the judge: the gap checks across the repository, and the comment. */
+const GAP_CHECKS_AND_PUBLISH_MS = 300_000;
 
 /** The operator's limit on a self-hosted install, when it is a positive number. */
 function operatorAnalyzerTimeoutMs(): number | undefined {
@@ -1249,6 +1251,15 @@ export class BusinessValidationService {
                 ? (error) => void this.byokErrorCounter!.record(error)
                 : undefined,
         );
+    }
+
+    /**
+     * How long a whole check may take: the judge's limit, then room for the
+     * gap checks and the comment. The stage stops the check past it, so it
+     * follows the judge's limit wherever an operator sets it (#2747).
+     */
+    timeLimitMs(): number {
+        return this.policy().analyzerTimeoutMs + GAP_CHECKS_AND_PUBLISH_MS;
     }
 
     private policy(): JudgePolicy {

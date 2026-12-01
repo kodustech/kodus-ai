@@ -17,24 +17,19 @@ import type {
 } from "@services/business-logic/types";
 import { cn } from "src/core/utils/components";
 
-import { REASON_LABEL } from "./intent-labels";
+import {
+    NOT_CHECKED_REASON_LABEL,
+    REQUIREMENT_STATE_LABEL,
+} from "@services/business-logic/labels";
 
-const STATE: Record<string, { label: string; className: string }> = {
-    missing: { label: "Missing", className: "text-danger bg-danger/15" },
-    partial: { label: "Partial", className: "text-alert bg-alert/15" },
-    met: { label: "Met", className: "text-success bg-success/15" },
-    check_manually: {
-        label: "Check manually",
-        className: "text-text-secondary bg-card-lv3",
-    },
-    not_in_task: {
-        label: "Not in task",
-        className: "text-warning bg-warning/15",
-    },
-    accepted: {
-        label: "Accepted",
-        className: "text-text-secondary bg-card-lv3",
-    },
+/** How each state reads in the Cockpit's lists; the words are shared. */
+const STATE_TONE: Record<string, string> = {
+    missing: "text-danger bg-danger/15",
+    partial: "text-alert bg-alert/15",
+    met: "text-success bg-success/15",
+    check_manually: "text-text-secondary bg-card-lv3",
+    not_in_task: "text-warning bg-warning/15",
+    accepted: "text-text-secondary bg-card-lv3",
 };
 
 const GAP_TABS: Array<{
@@ -83,7 +78,9 @@ export const IntentPullRequestsSheet = ({
                     <SheetDescription className="text-text-secondary text-sm">
                         {isLoading
                             ? "Loading the pull requests…"
-                            : `${data?.length ?? 0} pull requests in this period`}
+                            : data && data.total > data.pullRequests.length
+                              ? `The latest ${data.pullRequests.length} of ${data.total} pull requests in this period`
+                              : `${data?.total ?? 0} pull requests in this period`}
                     </SheetDescription>
                 </SheetHeader>
 
@@ -118,14 +115,14 @@ export const IntentPullRequestsSheet = ({
                         moment.
                     </span>
                 )}
-                {!isLoading && !isError && !data?.length && (
+                {!isLoading && !isError && !data?.pullRequests.length && (
                     <span className="text-text-secondary text-sm">
                         No pull request here in this period.
                     </span>
                 )}
 
                 <ul className="flex flex-col gap-2">
-                    {data?.map((pr) => (
+                    {data?.pullRequests.map((pr) => (
                         <li
                             key={`${pr.repositoryId}#${pr.pullRequestNumber}`}
                             className="bg-card-lv2 flex flex-col gap-1.5 rounded-xl px-4 py-3">
@@ -156,7 +153,14 @@ export const IntentPullRequestsSheet = ({
                             )}
                             {pr.details.map((detail, index) => {
                                 const state = detail.state
-                                    ? STATE[detail.state]
+                                    ? {
+                                          label:
+                                              REQUIREMENT_STATE_LABEL[
+                                                  detail.state
+                                              ] ?? detail.state,
+                                          className:
+                                              STATE_TONE[detail.state] ?? "",
+                                      }
                                     : undefined;
                                 return (
                                     <span
@@ -173,7 +177,7 @@ export const IntentPullRequestsSheet = ({
                                         )}
                                         {state
                                             ? detail.text
-                                            : (REASON_LABEL[detail.text] ??
+                                            : (NOT_CHECKED_REASON_LABEL[detail.text] ??
                                               detail.text)}
                                     </span>
                                 );

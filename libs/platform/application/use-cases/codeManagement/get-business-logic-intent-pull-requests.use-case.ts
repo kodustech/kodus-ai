@@ -35,7 +35,7 @@ export class GetBusinessLogicIntentPullRequestsUseCase implements IUseCase {
 
     async execute(
         query: IntentPullRequestsQuery,
-    ): Promise<IntentPullRequest[]> {
+    ): Promise<{ pullRequests: IntentPullRequest[]; total: number }> {
         const bucket = parseIntentBucket(query.bucket);
         if (!bucket) {
             throw new BadRequestException(
@@ -48,7 +48,7 @@ export class GetBusinessLogicIntentPullRequestsUseCase implements IUseCase {
             query,
         );
         if (!scope) {
-            return [];
+            return { pullRequests: [], total: 0 };
         }
         const { organizationId, ...range } = scope;
         return this.insights.intentPullRequests(organizationId, range, bucket);

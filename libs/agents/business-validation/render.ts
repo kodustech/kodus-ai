@@ -326,7 +326,8 @@ function locations(evidence: CodeLocation[]): string {
         .join(', ');
 }
 
-function location(l: CodeLocation): string {
+/** `src/export.ts:47`: a place in the code, as the comment and the PR page show it. */
+export function location(l: CodeLocation): string {
     return `${l.file}${l.line ? `:${l.line}` : ''}`;
 }
 

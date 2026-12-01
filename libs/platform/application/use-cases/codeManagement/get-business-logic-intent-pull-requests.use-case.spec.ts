@@ -3,7 +3,12 @@ import { BadRequestException } from '@nestjs/common';
 import { GetBusinessLogicIntentPullRequestsUseCase } from './get-business-logic-intent-pull-requests.use-case';
 
 function build(readable: string[] | null) {
-    const insights = { intentPullRequests: jest.fn(async () => []) };
+    const insights = {
+        intentPullRequests: jest.fn(async () => ({
+            pullRequests: [],
+            total: 0,
+        })),
+    };
     const authorization = { getRepositoryScope: jest.fn(async () => readable) };
     const useCase = new GetBusinessLogicIntentPullRequestsUseCase(
         insights as any,
@@ -35,7 +40,10 @@ describe('GetBusinessLogicIntentPullRequestsUseCase · the PRs behind a Cockpit 
     it('lists nothing for a caller who may read no repository', async () => {
         const { useCase, insights } = build([]);
 
-        await expect(useCase.execute(query)).resolves.toEqual([]);
+        await expect(useCase.execute(query)).resolves.toEqual({
+            pullRequests: [],
+            total: 0,
+        });
         expect(insights.intentPullRequests).not.toHaveBeenCalled();
     });
 

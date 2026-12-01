@@ -13,5 +13,3 @@ export const TOPICS: Record<RequirementTopic, string> = {
     performance: "Performance",
     other: "Other",
 };
-
-export { NOT_CHECKED_REASON_LABEL as REASON_LABEL } from "@services/business-logic/labels";

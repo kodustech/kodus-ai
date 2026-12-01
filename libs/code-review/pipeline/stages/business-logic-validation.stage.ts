@@ -60,9 +60,9 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
     readonly visibility = StageVisibility.PRIMARY;
     readonly errorSeverity = 'partial' as const;
 
-    // The whole validation: the judge alone may take 5 min (SKILL.md), and
-    // the gap checks follow it. Beside the review, a long limit costs little.
-    private static readonly TIMEOUT_MS = 600_000; // 10 min
+    // The whole check, when the service can't say: the judge's 5 min, then
+    // the gap checks. Beside the review, a long limit costs little.
+    private static readonly DEFAULT_TIMEOUT_MS = 600_000;
     constructor(
         private readonly businessValidationService: BusinessValidationService,
         private readonly publisher: BusinessLogicPublisher,
@@ -440,7 +440,7 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
             timer = setTimeout(() => {
                 stop.abort();
                 reject(new Error('BusinessLogicValidation timeout'));
-            }, BusinessLogicValidationStage.TIMEOUT_MS);
+            }, this.businessValidationService.timeLimitMs?.() ?? BusinessLogicValidationStage.DEFAULT_TIMEOUT_MS);
         });
         try {
             return await Promise.race([promise, timeout]);

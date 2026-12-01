@@ -583,4 +583,30 @@ describe('BusinessLogicValidationStage', () => {
             reason: 'option_off',
         });
     });
+
+    it("gives the check as long as the judge's limit allows, plus the gap checks (#2747)", async () => {
+        jest.useFakeTimers();
+        try {
+            const { stage, service } = build(validated(true));
+            (service as any).timeLimitMs = () => 900_000;
+            let signal: AbortSignal | undefined;
+            (service.validate as jest.Mock).mockImplementationOnce(
+                (request: { signal?: AbortSignal }) => {
+                    signal = request.signal;
+                    return new Promise(() => undefined);
+                },
+            );
+            const started = await stage.execute(context());
+            const settled = new AwaitBusinessLogicValidationStage(
+                stage,
+            ).execute(started);
+            await jest.advanceTimersByTimeAsync(600_000);
+            expect(signal?.aborted).toBe(false);
+            await jest.advanceTimersByTimeAsync(300_000);
+            await settled;
+            expect(signal?.aborted).toBe(true);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
 });

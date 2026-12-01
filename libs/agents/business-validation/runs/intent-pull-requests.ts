@@ -14,6 +14,7 @@ import {
     prKey,
     wasFlagged,
 } from './run-classification';
+import { type TaskRef, taskRef } from './pull-request-view';
 import type { ValidationRunRecord } from './validation-run.repository';
 
 /** A number on the Cockpit whose pull requests a lead can open (UC-42). */
@@ -33,7 +34,7 @@ export interface IntentPullRequest {
     pullRequestTitle?: string;
     /** When its latest check ran. */
     checkedAt: string;
-    tasks: Array<{ tracker: string; id: string; title?: string; url?: string }>;
+    tasks: TaskRef[];
     /** Why it is in the list: the requirements or changes, or the reason it wasn't checked. */
     details: Array<{ state?: string; text: string }>;
 }
@@ -138,21 +139,30 @@ export function parseIntentBucket(value: unknown): IntentBucket | undefined {
         : undefined;
 }
 
-/** The pull requests behind one of the Cockpit's numbers, newest first. */
+/** The most PRs one list shows: past it, the number itself is the answer. */
+export const INTENT_LIST_LIMIT = 200;
+
+/** The pull requests behind one of the Cockpit's numbers, newest first, and how many there are. */
 export function pullRequestsIn(
     runs: ValidationRunRecord[],
     bucket: IntentBucket,
-): IntentPullRequest[] {
+    limit = INTENT_LIST_LIMIT,
+): { pullRequests: IntentPullRequest[]; total: number } {
     const rule = ruleFor(bucket);
     if (!rule) {
-        return [];
+        return { pullRequests: [], total: 0 };
     }
     const sorted = newestFirst(runs.filter((r) => prKey(r)));
     const authorOf = authorsByPr(sorted);
     const rows: IntentPullRequest[] = [];
+    let total = 0;
     for (const run of latestPerPr(sorted)) {
         const details = rule(run, authorOf);
         if (!details) {
+            continue;
+        }
+        total += 1;
+        if (rows.length >= limit) {
             continue;
         }
         rows.push({
@@ -163,14 +173,9 @@ export function pullRequestsIn(
                 ? { pullRequestTitle: run.pullRequestTitle }
                 : {}),
             checkedAt: run.createdAt.toISOString(),
-            tasks: run.tasks.map((t) => ({
-                tracker: t.tracker,
-                id: t.id,
-                ...(t.title ? { title: t.title } : {}),
-                ...(t.url ? { url: t.url } : {}),
-            })),
+            tasks: run.tasks.map(taskRef),
             details,
         });
     }
-    return rows;
+    return { pullRequests: rows, total };
 }

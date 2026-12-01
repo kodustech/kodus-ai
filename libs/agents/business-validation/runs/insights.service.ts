@@ -47,7 +47,7 @@ export class BusinessLogicInsightsService {
             ),
             this.runs.statusSignals(organizationId, since, scope),
         ]);
-        return summarizeStatus(newestFirst([...latest, ...signals]));
+        return summarizeStatus(uniqueNewestFirst([...latest, ...signals]));
     }
 
     async intent(
@@ -73,6 +73,7 @@ export class BusinessLogicInsightsService {
                 organizationId,
                 { from: range.startDate, to: range.endDate },
                 scope,
+                { verdictsOnly: true },
             ),
             this.runs.latestPerPullRequest(
                 organizationId,
@@ -81,6 +82,7 @@ export class BusinessLogicInsightsService {
                     to: new Date(range.startDate.getTime() - 1),
                 },
                 scope,
+                { verdictsOnly: true },
             ),
         ]);
         const summary = summarizeIntent(current);
@@ -104,7 +106,7 @@ export class BusinessLogicInsightsService {
             repositoryName?: string;
         },
         bucket: IntentBucket,
-    ): Promise<IntentPullRequest[]> {
+    ): Promise<{ pullRequests: IntentPullRequest[]; total: number }> {
         const runs = await this.runs.latestPerPullRequest(
             organizationId,
             { from: range.startDate, to: range.endDate },
@@ -113,6 +115,7 @@ export class BusinessLogicInsightsService {
                 repositoryIds: range.repositoryIds,
                 repositoryName: range.repositoryName,
             },
+            { verdictsOnly: true },
         );
         return pullRequestsIn(runs, bucket);
     }
@@ -123,7 +126,7 @@ export class BusinessLogicInsightsService {
         repositoryId: string;
         pullRequestNumber: number;
     }): Promise<PullRequestBusinessLogic | undefined> {
-        return pullRequestView(await this.runs.forPullRequest(params));
+        return pullRequestView(await this.runs.forPullRequestView(params));
     }
 
     /** A PR's runs, newest first: what support reads to answer "why didn't it validate?" (UC-43). */
@@ -136,8 +139,8 @@ export class BusinessLogicInsightsService {
     }
 }
 
-/** Runs once each, newest first, as the summaries read them. */
-function newestFirst(runs: ValidationRunRecord[]): ValidationRunRecord[] {
+/** Runs once each (the card reads two overlapping queries), newest first. */
+function uniqueNewestFirst(runs: ValidationRunRecord[]): ValidationRunRecord[] {
     const byId = new Map(runs.map((run) => [run.id, run]));
     return [...byId.values()].sort(
         (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),

@@ -199,7 +199,6 @@ export interface IntentCockpit {
     metRate?: number;
     /** Of PRs checked, the share with at least one change not in the task. */
     notInTaskRate?: number;
-    agreedRate?: number;
     /** Of PRs Business Logic ran on, the share with no readable task. */
     withoutTaskRate?: number;
     byAuthor: Array<{ author: string; pullRequests: number; metRate: number }>;
@@ -210,8 +209,8 @@ export interface IntentCockpit {
     ranOn: number;
     /** Of the PRs not checked against a task, why, in the four ways a lead acts on. */
     notChecked: Record<NotCheckedReason, number>;
-    /** The same PRs by the run's own reason (`judge_timeout`, `task_not_found`, …). */
-    notCheckedByReason: Record<string, number>;
+    /** The same PRs per reason, by the run's own reason (`judge_timeout`, `task_not_found`, …). */
+    notCheckedByReason: Record<NotCheckedReason, Record<string, number>>;
     /** What became of the requirements Kody flagged MISSING or PARTIAL. */
     gaps: { flagged: number; fixed: number; open: number; waived: number };
     /** Checked PRs with a change the task didn't ask for, and how many a reviewer accepted. */
@@ -255,7 +254,12 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
 
     const all = summarize(latest);
 
+    // One pass over the checked PRs: who wrote each, what it missed, what
+    // became of each gap, and the changes not in its task.
     const authors = new Map<string, ValidationRunRecord[]>();
+    const missed = new Map<RequirementTopic, Set<PrKey>>();
+    const gaps = { fixed: 0, open: 0, waived: 0 };
+    const notInTask = { pullRequests: 0, accepted: 0 };
     let unidentified = 0;
     for (const run of all.checked) {
         const name = authorOf(run);
@@ -263,54 +267,17 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
             unidentified += 1;
         }
         authors.set(name, [...(authors.get(name) ?? []), run]);
-    }
-
-    const missed = new Map<RequirementTopic, Set<PrKey>>();
-    for (const run of all.checked) {
-        for (const task of run.tasks) {
-            for (const r of task.requirements ?? []) {
-                if (wasFlagged(r) && r.topic && r.topic !== 'other') {
-                    const set = missed.get(r.topic) ?? new Set<PrKey>();
-                    set.add(prKey(run)!);
-                    missed.set(r.topic, set);
-                }
-            }
-        }
-    }
-
-    const teams = new Map<string, ValidationRunRecord[]>();
-    for (const run of latest) {
-        if (run.teamId) {
-            teams.set(run.teamId, [...(teams.get(run.teamId) ?? []), run]);
-        }
-    }
-
-    const notCheckedCounts: Record<NotCheckedReason, number> = {
-        no_task: 0,
-        couldnt_read: 0,
-        too_thin: 0,
-        couldnt_judge: 0,
-    };
-    const notCheckedByReason: Record<string, number> = {};
-    for (const run of latest) {
-        const why = notChecked(run);
-        if (why) {
-            notCheckedCounts[why.group] += 1;
-            notCheckedByReason[why.reason] =
-                (notCheckedByReason[why.reason] ?? 0) + 1;
-        }
-    }
-
-    const gaps = { flagged: 0, fixed: 0, open: 0, waived: 0 };
-    const notInTask = { pullRequests: 0, accepted: 0 };
-    for (const run of all.checked) {
         let changes = 0;
         for (const task of run.tasks) {
             for (const r of task.requirements ?? []) {
                 const fate = gapFate(r);
                 if (fate) {
-                    gaps.flagged += 1;
                     gaps[fate] += 1;
+                }
+                if (wasFlagged(r) && r.topic && r.topic !== 'other') {
+                    const set = missed.get(r.topic) ?? new Set<PrKey>();
+                    set.add(prKey(run)!);
+                    missed.set(r.topic, set);
                 }
             }
             for (const c of task.outOfScope ?? []) {
@@ -325,11 +292,40 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
         }
     }
 
+    const teams = new Map<string, ValidationRunRecord[]>();
+    for (const run of latest) {
+        if (run.teamId) {
+            teams.set(run.teamId, [...(teams.get(run.teamId) ?? []), run]);
+        }
+    }
+
+    const notCheckedCount: Record<NotCheckedReason, number> = {
+        no_task: 0,
+        couldnt_read: 0,
+        too_thin: 0,
+        couldnt_judge: 0,
+    };
+    const notCheckedByReason: Record<
+        NotCheckedReason,
+        Record<string, number>
+    > = { no_task: {}, couldnt_read: {}, too_thin: {}, couldnt_judge: {} };
+    for (const run of latest) {
+        const why = notChecked(run);
+        if (why) {
+            notCheckedCount[why.group] += 1;
+            const reasons = notCheckedByReason[why.group];
+            reasons[why.reason] = (reasons[why.reason] ?? 0) + 1;
+        }
+    }
+
     return {
         ranOn: latest.length,
-        notChecked: notCheckedCounts,
+        notChecked: notCheckedCount,
         notCheckedByReason,
-        gaps,
+        gaps: {
+            flagged: gaps.fixed + gaps.open + gaps.waived,
+            ...gaps,
+        },
         notInTask,
         pullRequests: all.checked.length,
         met: all.checked.filter((r) => r.passed).length,
@@ -337,7 +333,6 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
         ...(all.notInTaskRate !== undefined
             ? { notInTaskRate: all.notInTaskRate }
             : {}),
-        ...agreement(runs),
         ...(all.withoutTaskRate !== undefined
             ? { withoutTaskRate: all.withoutTaskRate }
             : {}),

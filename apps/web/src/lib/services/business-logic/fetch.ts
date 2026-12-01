@@ -98,7 +98,7 @@ export const getIntentPullRequests = (params: {
     teamId?: string;
     repository?: string;
 }) =>
-    authorizedFetch<IntentPullRequest[]>(
+    authorizedFetch<{ pullRequests: IntentPullRequest[]; total: number }>(
         BUSINESS_LOGIC_PATHS.INTENT_PULL_REQUESTS,
         { params },
     );

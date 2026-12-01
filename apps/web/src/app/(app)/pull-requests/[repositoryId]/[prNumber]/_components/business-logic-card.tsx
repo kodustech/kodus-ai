@@ -3,76 +3,49 @@
 import { formatDistanceToNow } from "date-fns";
 import { useState } from "react";
 import { usePullRequestBusinessLogic } from "@services/business-logic/hooks";
+import {
+    NOT_CHECKED_GROUP_LABEL,
+    REQUIREMENT_STATE_LABEL,
+} from "@services/business-logic/labels";
 import type { PullRequestBusinessLogic } from "@services/business-logic/types";
+
+import { CopyButton } from "./try-port/CopyButton";
 
 const RECHECK = "@kody -v business-logic";
 
-const STATE: Record<string, { label: string; className: string }> = {
-    met: {
-        label: "Met",
-        className: "bg-[var(--green)]/12 text-[var(--green)]",
-    },
-    partial: {
-        label: "Partial",
-        className: "bg-[var(--yellow)]/12 text-[var(--yellow)]",
-    },
-    missing: {
-        label: "Missing",
-        className: "bg-[var(--red)]/12 text-[var(--red)]",
-    },
-    check_manually: {
-        label: "Check manually",
-        className: "bg-[var(--bg-3)] text-[var(--text-muted)]",
-    },
+/** How each state reads on the PR page; the words are shared. */
+const STATE_TONE: Record<string, string> = {
+    met: "bg-[var(--green)]/12 text-[var(--green)]",
+    partial: "bg-[var(--yellow)]/12 text-[var(--yellow)]",
+    missing: "bg-[var(--red)]/12 text-[var(--red)]",
+    check_manually: "bg-[var(--bg-3)] text-[var(--text-muted)]",
+    accepted: "bg-[var(--bg-3)] text-[var(--text-muted)]",
 };
 
 /** Why it wasn't checked, in words that say what to do. */
 const NOT_CHECKED: Record<
     string,
-    { label: string; text: string; tone: string }
+    { text: string; tone: string }
 > = {
     no_task: {
-        label: "No task",
         text: "No task found in this PR. Mention one in the title, branch or description (KOD-123, #45 or a link) to check it.",
         tone: "bg-[var(--bg-3)] text-[var(--text-muted)]",
     },
     couldnt_read: {
-        label: "Task not read",
         text: "Kody couldn't read the task this PR names. Check the task sources in the Business Logic settings, then check again.",
         tone: "bg-[var(--bg-3)] text-[var(--text-muted)]",
     },
     too_thin: {
-        label: "Task too thin",
         text: 'The task says too little to check the PR against. Add what "done" means (acceptance criteria) and check again.',
         tone: "bg-[var(--yellow)]/12 text-[var(--yellow)]",
     },
     couldnt_judge: {
-        label: "Not checked",
         text: "The model couldn't judge this PR. If it ran out of time, pick a faster Business Rules model in Routing, then check again.",
         tone: "bg-[var(--bg-3)] text-[var(--text-muted)]",
     },
 };
 
 
-const CopyRecheck = () => {
-    const [copied, setCopied] = useState(false);
-    return (
-        <button
-            type="button"
-            onClick={async () => {
-                try {
-                    await navigator.clipboard?.writeText(RECHECK);
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1500);
-                } catch {
-                    // No clipboard access: the button just doesn't confirm.
-                }
-            }}
-            className="min-h-8 rounded-md border border-[var(--border)] bg-[var(--bg-3)] px-3 text-xs text-[var(--text)] transition-colors hover:bg-[var(--bg-2)]">
-            {copied ? "Copied" : "Copy re-check command"}
-        </button>
-    );
-};
 
 const Requirements = ({
     tasks,
@@ -82,13 +55,11 @@ const Requirements = ({
     <ul className="flex flex-col gap-2.5">
         {tasks.flatMap((task) =>
             task.requirements.map((r, index) => {
-                const state = r.acceptedBy
-                    ? {
-                          label: "Accepted",
-                          className:
-                              "bg-[var(--bg-3)] text-[var(--text-muted)]",
-                      }
-                    : STATE[r.state];
+                const key = r.acceptedBy ? "accepted" : r.state;
+                const state = {
+                    label: REQUIREMENT_STATE_LABEL[key] ?? key,
+                    className: STATE_TONE[key] ?? "",
+                };
                 const note = [
                     r.note,
                     r.where,
@@ -101,8 +72,8 @@ const Requirements = ({
                         key={`${task.id}-${index}`}
                         className="flex items-start gap-2.5">
                         <span
-                            className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${state?.className ?? ""}`}>
-                            {state?.label ?? r.state}
+                            className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${state.className}`}>
+                            {state.label}
                         </span>
                         <div className="flex min-w-0 flex-col gap-0.5">
                             <span className="text-sm text-[var(--text)]">
@@ -168,7 +139,9 @@ export function BusinessLogicCard({
                     className: "bg-[var(--red)]/12 text-[var(--red)]",
                 }
               : {
-                    label: notChecked?.label ?? "Not checked",
+                    label: result.notChecked
+                        ? NOT_CHECKED_GROUP_LABEL[result.notChecked]
+                        : "Not checked",
                     className:
                         notChecked?.tone ??
                         "bg-[var(--bg-3)] text-[var(--text-muted)]",
@@ -285,7 +258,10 @@ export function BusinessLogicCard({
                         ? ` · was ${result.previous.met} of ${result.previous.total}`
                         : ""}
                 </span>
-                <CopyRecheck />
+                <CopyButton
+                    getText={() => RECHECK}
+                    label="Copy re-check command"
+                />
             </div>
         </section>
     );

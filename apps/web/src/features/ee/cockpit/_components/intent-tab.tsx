@@ -173,11 +173,7 @@ export const IntentTab = ({
         data.metRate !== undefined && data.previousMetRate !== undefined
             ? Math.round((data.metRate - data.previousMetRate) * 100)
             : undefined;
-    const notCheckedTotal = Object.values(data.notChecked ?? {}).reduce(
-        (a, b) => a + b,
-        0,
-    );
-    const gaps = data.gaps ?? { flagged: 0, fixed: 0, open: 0, waived: 0 };
+    const { gaps } = data;
     const show = (bucket: IntentBucket, title: string) =>
         setOpen({ bucket, title });
 
@@ -219,14 +215,14 @@ export const IntentTab = ({
                 <Metric
                     label="Changes not in the task"
                     value={percent(data.notInTaskRate)}
-                    hint={`${data.notInTask?.pullRequests ?? 0} of ${data.pullRequests} PRs had one`}
+                    hint={`${data.notInTask.pullRequests} of ${data.pullRequests} PRs had one`}
                     detail={
-                        data.notInTask?.accepted
+                        data.notInTask.accepted
                             ? `${data.notInTask.accepted} accepted by a reviewer`
                             : undefined
                     }
                     onOpen={
-                        data.notInTask?.pullRequests
+                        data.notInTask.pullRequests
                             ? () =>
                                   show("not_in_task", "Changes not in the task")
                             : undefined
@@ -241,7 +237,7 @@ export const IntentTab = ({
                     }
                     hint={`${data.pullRequests} of ${data.ranOn} PRs`}
                     detail={
-                        notCheckedTotal
+                        data.ranOn > data.pullRequests
                             ? "Why the rest weren't: below"
                             : undefined
                     }
@@ -250,7 +246,7 @@ export const IntentTab = ({
 
             <NotCheckedCard
                 notChecked={data.notChecked}
-                byReason={data.notCheckedByReason ?? {}}
+                byReason={data.notCheckedByReason}
                 onOpen={show}
             />
 

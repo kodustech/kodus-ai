@@ -7,72 +7,43 @@ import type {
     NotCheckedReason,
 } from "@services/business-logic/types";
 
-import { REASON_LABEL } from "./intent-labels";
+import {
+    NOT_CHECKED_GROUP_LABEL,
+    NOT_CHECKED_REASON_LABEL,
+} from "@services/business-logic/labels";
 
 const NOT_CHECKED: Array<{
     reason: NotCheckedReason;
-    label: string;
     whose: string;
     action: string;
     href: string;
 }> = [
     {
         reason: "no_task",
-        label: "No task referenced",
         whose: "Team process: the PR names no task",
         action: "Require a task on PRs",
         href: "/settings/code-review/global/business-logic",
     },
     {
         reason: "couldnt_read",
-        label: "Task couldn't be read",
         whose: "Setup: the task source didn't give Kody the task",
         action: "Check task sources",
         href: "/settings/code-review/global/business-logic",
     },
     {
         reason: "too_thin",
-        label: "Task too thin to judge",
         whose: "Ticket quality: no acceptance criteria to check",
         action: "Tell Kody where criteria live",
         href: "/settings/code-review/global/business-logic",
     },
     {
         reason: "couldnt_judge",
-        label: "Couldn't judge",
         whose: "The model: it failed, ran out of time, or the PR didn't fit",
         action: "Business Rules model in Routing",
         href: "/settings/code-review/global/routing",
     },
 ];
 
-const reasonsOf = (
-    reason: NotCheckedReason,
-    byReason: Record<string, number>,
-    reasonsIn: Record<NotCheckedReason, string[]>,
-) =>
-    reasonsIn[reason]
-        .filter((r) => byReason[r])
-        .map((r) => `${REASON_LABEL[r] ?? r} (${byReason[r]})`)
-        .join(" · ");
-
-const REASONS_IN: Record<NotCheckedReason, string[]> = {
-    no_task: ["no_reference", "task_required", "too_many_references"],
-    couldnt_read: [
-        "task_not_found",
-        "task_missing",
-        "no_tracker",
-        "no_capable_tracker",
-        "tracker_unavailable",
-    ],
-    too_thin: ["task_too_thin"],
-    couldnt_judge: [
-        "judge_timeout",
-        "judge_failed",
-        "too_large_for_model",
-        "diff_unavailable",
-    ],
-};
 
 /**
  * Why the PRs Business Logic ran on weren't checked against a task, in the
@@ -84,7 +55,7 @@ export const NotCheckedCard = ({
     onOpen,
 }: {
     notChecked: Record<NotCheckedReason, number>;
-    byReason: Record<string, number>;
+    byReason: Record<NotCheckedReason, Record<string, number>>;
     onOpen: (bucket: IntentBucket, title: string) => void;
 }) => {
     const total = Object.values(notChecked).reduce((a, b) => a + b, 0);
@@ -101,7 +72,13 @@ export const NotCheckedCard = ({
                 {NOT_CHECKED.filter((row) => notChecked[row.reason]).map(
                     (row) => {
                         const count = notChecked[row.reason];
-                        const why = reasonsOf(row.reason, byReason, REASONS_IN);
+                        const why = Object.entries(byReason[row.reason] ?? {})
+                            .sort((a, b) => b[1] - a[1])
+                            .map(
+                                ([reason, count]) =>
+                                    `${NOT_CHECKED_REASON_LABEL[reason] ?? reason} (${count})`,
+                            )
+                            .join(" · ");
                         return (
                             <li
                                 key={row.reason}
@@ -109,11 +86,11 @@ export const NotCheckedCard = ({
                                 <button
                                     type="button"
                                     onClick={() =>
-                                        onOpen(row.reason, row.label)
+                                        onOpen(row.reason, NOT_CHECKED_GROUP_LABEL[row.reason])
                                     }
                                     className="flex flex-col items-start gap-0.5 text-left">
                                     <span className="text-text-primary font-medium hover:underline">
-                                        {row.label}
+                                        {NOT_CHECKED_GROUP_LABEL[row.reason]}
                                     </span>
                                     <span className="text-text-tertiary text-xs">
                                         {why || row.whose}
