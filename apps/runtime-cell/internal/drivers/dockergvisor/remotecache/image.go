@@ -244,8 +244,12 @@ func layerMediaType(root *os.Root, p string) (string, error) {
 // gives its generation, which dockercli.LoadImage then checks). The
 // manifest's bytes must hash to digest, and each blob to its descriptor;
 // either failing removes what was written.
-func (r *Registry) PullImage(ctx context.Context, k ImageKey, digest, tarball, tag string) (Stats, error) {
+func (r *Registry) PullImage(ctx context.Context, k ImageKey, digest, tarball, tag string, opts ...PullOption) (Stats, error) {
 	var st Stats
+	var po pullOpts
+	for _, o := range opts {
+		o(&po)
+	}
 	if !k.valid() || !digestRE.MatchString(digest) || tag == "" {
 		return st, errors.New("remotecache: a pull needs an image key, a sha256 digest and a name")
 	}
@@ -285,6 +289,9 @@ func (r *Registry) PullImage(ctx context.Context, k ImageKey, digest, tarball, t
 		if total += d.Size; total > r.maxBytes {
 			return st, fmt.Errorf("remotecache: the image passes %d bytes", r.maxBytes)
 		}
+	}
+	if po.host != nil {
+		r.measureHostLayers(ctx, repo, m, po.host, &st)
 	}
 	dir := tarball + ".d"
 	if err := os.MkdirAll(filepath.Join(dir, "blobs", "sha256"), 0o700); err != nil {
@@ -384,4 +391,41 @@ func addFile(tw *tar.Writer, path, name string) error {
 	}
 	_, err = io.Copy(tw, f)
 	return err
+}
+
+// PullOption tunes PullImage without changing what it moves.
+type PullOption func(*pullOpts)
+
+type pullOpts struct{ host map[string]struct{} }
+
+// WithHostLayers gives the diff ids (sha256 of each uncompressed layer) the host's Docker already
+// holds. The pull still moves every blob; it only reports in Stats how many layers and compressed
+// bytes of the image the host had (Stats.HostLayers, Stats.HostBytes), so a live Run shows what a
+// layer-aware pull could skip (docs/runtime/shared-image-store.md, section 5).
+func WithHostLayers(diffIDs map[string]struct{}) PullOption {
+	return func(o *pullOpts) { o.host = diffIDs }
+}
+
+// measureHostLayers reads the image config (its digest is checked by fetchBytes) and counts the
+// layers whose diff id the host holds. Measurement only: any failure leaves the counts at zero.
+func (r *Registry) measureHostLayers(ctx context.Context, repo string, m manifest, host map[string]struct{}, st *Stats) {
+	b, err := r.fetchBytes(ctx, repo, m.Config)
+	if err != nil {
+		return
+	}
+	var c struct {
+		RootFS struct {
+			DiffIDs []string `json:"diff_ids"`
+		} `json:"rootfs"`
+	}
+	if json.Unmarshal(b, &c) != nil || len(c.RootFS.DiffIDs) != len(m.Layers) {
+		return
+	}
+	st.Layers = len(m.Layers)
+	for i, id := range c.RootFS.DiffIDs {
+		if _, ok := host[id]; ok {
+			st.HostLayers++
+			st.HostBytes += m.Layers[i].Size
+		}
+	}
 }

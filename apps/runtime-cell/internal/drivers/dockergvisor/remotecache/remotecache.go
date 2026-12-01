@@ -85,6 +85,10 @@ type Stats struct {
 	Blobs, Moved int
 	Bytes        int64
 	MovedBytes   int64
+	// Of an image pull given WithHostLayers: the image's layers, and how many of them (and their
+	// compressed bytes) the host already held. Measurement; the pull moves them all.
+	Layers, HostLayers int
+	HostBytes          int64
 }
 
 // ErrNotFound is a pull of a cache nobody pushed.

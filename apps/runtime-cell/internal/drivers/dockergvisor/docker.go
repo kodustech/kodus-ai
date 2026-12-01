@@ -39,6 +39,9 @@ type buildPort interface {
 	// SaveImage writes a baked image for the org's registry (share.go).
 	SaveImage(ctx context.Context, ref, tarball string) error
 	TagImage(ctx context.Context, src, dst string) error
+	// HostLayerDiffIDs is the set of layer diff ids of every local image, read without pulling
+	// (prstore.go reports how much of a pulled PR image the host already had).
+	HostLayerDiffIDs(ctx context.Context) (map[string]struct{}, error)
 	RemoveImage(ctx context.Context, ref string) error
 }
 

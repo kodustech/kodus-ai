@@ -39,7 +39,7 @@ import (
 // remotecache.Registry implements it.
 type imageShare interface {
 	PushImage(ctx context.Context, k remotecache.ImageKey, dir string) (string, remotecache.Stats, error)
-	PullImage(ctx context.Context, k remotecache.ImageKey, digest, tarball, tag string) (remotecache.Stats, error)
+	PullImage(ctx context.Context, k remotecache.ImageKey, digest, tarball, tag string, opts ...remotecache.PullOption) (remotecache.Stats, error)
 }
 
 // maxSavedEntries bounds the archive docker save writes: a few blobs per layer.

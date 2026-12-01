@@ -413,3 +413,31 @@ Built and unit-tested (hub spec, Go driver tests); not proven live.
   wrong image (the cell takes only its own fingerprint). Invalidating the row on a reported miss or failed pull is not built.
 - **Telemetry:** `pull pr image`, `pr image miss` and `pr image not taken: <code>` are cell phase names (`CELL_PHASE_NAMES` and the code pattern in
   `libs/runtime/telemetry/catalog.ts`), so logs carry them by name instead of `build step`. A build with no computed fingerprint records neither.
+
+## 17. The PR image pull moves every layer; what is measured now (01/12)
+
+Observed (dev, Run 107549ae): "pull pr image" took 444 s for an 8.7 GB image, slower than a rebuild
+(~287 s with 5/18 cached steps) although the image shares most layers with the base image the host
+loaded from the env template.
+
+Confirmed in code: the push is per layer (HEAD check, `sentBytes` in `build.pr_image.pushed`), but the
+pull is not. `takePR` (`prstore.go`) calls `remotecache.PullImage` (`remotecache/image.go`), which GETs
+the manifest, then `fetchBlobs` GETs the config and every layer into `<tarball>.d`, packs them into one
+`docker load` archive (`writeLoadable`) and `LoadImage` loads it. Nothing asks the host which layers it
+has, so all 8.7 GB cross the network, are re-written to disk as a tar, and are re-read by `docker load`.
+
+Built, unit-tested, not proven live: visibility only. `takePR` asks the daemon for the diff ids of its
+local images (`dockercli.CLI.HostLayerDiffIDs`, no pull) and `PullImage(..., WithHostLayers(set))` matches
+them with the image config's `rootfs.diff_ids`. `build.pr_image.pulled` now carries `layers`,
+`hostLayers` and `hostBytes` next to `blobs` and `bytes`; `hostBytes` is what a layer-aware pull could
+skip. Behaviour, digest check and grant scope are unchanged.
+
+Why the skip itself is not built here: `docker load` needs the bytes of every layer in the archive, and
+the host's copy is addressed by diff id (uncompressed) while the store's blobs by compressed digest, so a
+layer cannot be left out of the archive. Design for the next step, to be decided with the measured
+`hostBytes`: (a) `docker pull <store>/<repo>@<digest>` through a dockerd that can authenticate to the
+store (needs a credential helper for the claim's short-lived token, a grant change); or (b) for each
+host-held layer, read it from the local daemon (`docker save` of the base image) and put the
+uncompressed tar in the archive instead of fetching the blob, checking the diff id from the config; the
+classic store accepts uncompressed layers, the containerd store needs the compressed digests to match
+the OCI index, so (b) needs a probe per store type first. Either keeps the fallback: any failure builds.

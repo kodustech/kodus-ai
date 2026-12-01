@@ -146,3 +146,38 @@ func TestASavedImageThatIsNotOneImageIsNotPushed(t *testing.T) {
 		t.Fatal("pushed a manifest naming a path outside the blobs")
 	}
 }
+
+// A pull given the host's layer diff ids reports how many of the image's layers (and compressed
+// bytes) the host already holds, still moves every blob and still produces a loadable tarball.
+// Without the option, or with a config that does not list one diff id per layer, it reports none.
+func TestAPullReportsTheLayersTheHostAlreadyHolds(t *testing.T) {
+	store := newStore(t, newFakeRegistry())
+	src := t.TempDir()
+	writeSaved(t, src, "layer one", "layer two")
+	// Rewrite the config with one diff id per layer, and point manifest.json at it.
+	cfg := []byte(`{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":["sha256:` + strings.Repeat("a", 64) + `","sha256:` + strings.Repeat("b", 64) + `"]}}`)
+	if err := os.WriteFile(filepath.Join(src, blobPath(sum(cfg))), cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := json.Marshal([]map[string]any{{"Config": blobPath(sum(cfg)), "RepoTags": []string{"kodus-bake/c/o/e:g1-fp"},
+		"Layers": []string{blobPath(sum([]byte("layer one"))), blobPath(sum([]byte("layer two")))}}})
+	if err := os.WriteFile(filepath.Join(src, "manifest.json"), m, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest, _, err := store.PushImage(context.Background(), imageA, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := map[string]struct{}{"sha256:" + strings.Repeat("a", 64): {}, "sha256:" + strings.Repeat("c", 64): {}}
+	st, err := store.PullImage(context.Background(), imageA, digest, filepath.Join(t.TempDir(), "i.tar"), "kodus-bake/c2/o/e:g9-fp", WithHostLayers(host))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Layers != 2 || st.HostLayers != 1 || st.HostBytes != int64(len("layer one")) || st.Blobs != 3 {
+		t.Fatalf("stats %+v", st)
+	}
+	st, err = store.PullImage(context.Background(), imageA, digest, filepath.Join(t.TempDir(), "i2.tar"), "kodus-bake/c2/o/e:g9-fp")
+	if err != nil || st.Layers != 0 || st.HostLayers != 0 {
+		t.Fatalf("without the option: %+v %v", st, err)
+	}
+}

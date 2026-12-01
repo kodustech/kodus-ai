@@ -838,3 +838,8 @@ func (m *memDocker) ContainerLogs(_ context.Context, name string, _ int) ([]byte
 	}
 	return []byte(m.registryLog), nil
 }
+
+// HostLayerDiffIDs: the in-memory daemon holds no layers.
+func (m *memDocker) HostLayerDiffIDs(context.Context) (map[string]struct{}, error) {
+	return map[string]struct{}{}, nil
+}

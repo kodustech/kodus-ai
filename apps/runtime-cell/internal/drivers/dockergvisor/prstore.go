@@ -143,7 +143,11 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 	pctx, cancel := context.WithTimeout(ctx, remotecache.DefaultPullTimeout)
 	defer cancel()
 	began := time.Now()
-	st, err := reg.PullImage(pctx, remotecache.ImageKey{Org: org, Env: env, Fingerprint: fp, Repo: repo.Name}, digest, tarball, tag)
+	var opts []remotecache.PullOption
+	if set, herr := d.d.HostLayerDiffIDs(ctx); herr == nil {
+		opts = append(opts, remotecache.WithHostLayers(set))
+	}
+	st, err := reg.PullImage(pctx, remotecache.ImageKey{Org: org, Env: env, Fingerprint: fp, Repo: repo.Name}, digest, tarball, tag, opts...)
 	why := "pull"
 	if err == nil {
 		if err = d.d.LoadImage(ctx, dockercli.ImageLoad{Tarball: tarball, Tag: tag, MaxBytes: d.maxImageBytes()}); err != nil {
@@ -157,7 +161,7 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 		log.Warn("build.pr_image.failed", "digest", digest, "ms", time.Since(began).Milliseconds(), "alarm", errors.Is(err, remotecache.ErrDigestMismatch), "err", err)
 		return false, why
 	}
-	log.Info("build.pr_image.pulled", "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes, "ms", time.Since(began).Milliseconds())
+	log.Info("build.pr_image.pulled", "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes, "layers", st.Layers, "hostLayers", st.HostLayers, "hostBytes", st.HostBytes, "ms", time.Since(began).Milliseconds())
 	return true, ""
 }
 

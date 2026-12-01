@@ -51,3 +51,31 @@ func (c CLI) ImageID(ctx context.Context, ref string) (string, error) {
 }
 
 var imageID = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
+// HostLayerDiffIDs is the set of layer diff ids (sha256 of each uncompressed layer) of every image
+// the daemon holds. It never pulls.
+func (c CLI) HostLayerDiffIDs(ctx context.Context) (map[string]struct{}, error) {
+	out, err := c.run(ctx, nil, "image", "ls", "--all", "--no-trunc", "--format", "{{.ID}}")
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(string(out))
+	set := map[string]struct{}{}
+	if len(ids) == 0 {
+		return set, nil
+	}
+	args := append([]string{"image", "inspect", "--format", "{{json .RootFS.Layers}}"}, ids...)
+	out, err = c.run(ctx, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		var layers []string
+		if json.Unmarshal([]byte(line), &layers) == nil {
+			for _, l := range layers {
+				set[l] = struct{}{}
+			}
+		}
+	}
+	return set, nil
+}
