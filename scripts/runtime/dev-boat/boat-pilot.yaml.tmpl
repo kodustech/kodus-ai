@@ -1,0 +1,28 @@
+# Pilot pool: Runs on boat hosts whose cell base was built WITHOUT -dev (docs/runtime/pilot-runbook.md "Pilot cells (no -dev)").
+# Not rendered by dev-boat-up.sh. Render by hand, replacing @@PILOT_CELL_BASE@@ (a saved cell base, kodus-cell-<release>-<backend>,
+# built without -dev, with every image flag pinned by digest and -local-ca set) and @@ORGS@@ (uuids, comma and space separated),
+# then `runtime-fleet apply -f` it. Same sizes and limits as boat-dev; only the class base and the pool name differ.
+kind: HostClass
+name: boat-large-cell-pilot
+provider: boat
+boat:
+  type: large
+  ttlSeconds: 7200
+  base: @@PILOT_CELL_BASE@@
+---
+kind: HostPool
+name: boat-pilot
+scope: kodus
+provider: boat
+hostClass: boat-large-cell-pilot
+lifecycle: perRun
+labels:
+  backend: docker-gvisor
+  isolation: sandboxed-container
+  arch: x86_64
+  tenancy: run
+weight: 100
+admission: { allowOrgs: [@@ORGS@@] }
+perRun: { registrationTimeoutSeconds: 600, maxRunMinutes: 120 }
+health: { maxConsecutiveFailures: 3 }
+price: { usdPerHostHour: 0.072, source: list }

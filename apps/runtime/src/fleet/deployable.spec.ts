@@ -39,6 +39,12 @@ describe('runtime-fleet is deployable', () => {
         expect(ca).toMatch(/RUNTIME_WORKER_TLS_CERT=\/certs\/fleet\.pem/);
     });
 
+    it('the dev hub accepts dev cells by default and a pilot stack turns that off from its env file, without editing the compose', () => {
+        const compose = yaml.load(read('docker-compose.dev.yml')) as { services: Record<string, any> };
+        // Compose interpolates `${NAME:-1}`: unset keeps the dev default ('1'), `0` makes the hub refuse -dev and isolation-none cells.
+        expect(compose.services['runtime-hub'].environment.RUNTIME_DEV_ALLOW_INSECURE_CELLS).toBe('${RUNTIME_DEV_ALLOW_INSECURE_CELLS:-1}');
+    });
+
     // Waits on the owner: package.json is theirs to change (build:runtime and build:apps gain
     // `nest build runtime-fleet`). Until then the image's runtime-fleet stage stops the build with that message.
     // When this test starts to pass, Jest fails it: turn `it.failing` into `it`.

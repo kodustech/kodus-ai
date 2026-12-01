@@ -759,8 +759,10 @@ services:
             # What the worker dials for this replica: its internal listener.
             RUNTIME_REPLICA_URL: https://runtime-hub:3411
             RUNTIME_METRICS_PORT: '9464'
-            # local-docker cells run with isolation none (dev only).
-            RUNTIME_DEV_ALLOW_INSECURE_CELLS: '1'
+            # local-docker cells run with isolation none, and -dev cells (devCell in their hello) are accepted (dev only).
+            # A pilot stack that runs customer code sets RUNTIME_DEV_ALLOW_INSECURE_CELLS=0 in .env.local: the hub then
+            # refuses both (docs/runtime/pilot-runbook.md "Pilot cells (no -dev)").
+            RUNTIME_DEV_ALLOW_INSECURE_CELLS: ${RUNTIME_DEV_ALLOW_INSECURE_CELLS:-1}
             # The org secrets' references (id, name, hosts) from the product database, as the
             # role that may read only those (dev-runtime-users.sh). Unset: claims get no secrets.
             RUNTIME_PRODUCT_SECRETS_READ_URL: ${RUNTIME_PRODUCT_SECRETS_READ_URL:-}

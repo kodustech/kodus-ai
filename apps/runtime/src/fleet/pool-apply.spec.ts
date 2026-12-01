@@ -1,3 +1,7 @@
+import * as fs from 'node:fs';
+
+import * as yaml from 'js-yaml';
+
 import { poolSpecHash } from '@libs/runtime/fleet/pool';
 
 import { resolvePoolDocuments } from './pool-apply';
@@ -93,5 +97,30 @@ describe('resolving pool files', () => {
 
     it('a file with no pool in it is refused', () => {
         expect(resolvePoolDocuments(docs(boatClass), { allowFake: false })).toEqual({ ok: false, errors: [expect.stringMatching(/no HostPool/)] });
+    });
+});
+
+describe('the dev-boat pool templates', () => {
+    // scripts/runtime/dev-boat/*.yaml.tmpl: the pilot pool is the dev pool with another class base and name, so Runs
+    // of the pilot org land on cells that were not built with -dev (docs/runtime/pilot-runbook.md "Pilot cells (no -dev)").
+    const render = (name: string, vars: Record<string, string>) => {
+        let text = fs.readFileSync(`${__dirname}/../../../../scripts/runtime/dev-boat/${name}`, 'utf8');
+        for (const [k, v] of Object.entries(vars)) text = text.split(`@@${k}@@`).join(v);
+        expect(text).not.toMatch(/@@[A-Z_]+@@/);
+        const r = resolvePoolDocuments(yaml.loadAll(text).map((doc, i) => ({ source: `${name}#${i + 1}`, doc })), { allowFake: false });
+        if (r.ok === false) throw new Error(r.errors.join('\n'));
+        return r.pools;
+    };
+    const org = '00000000-0000-0000-0000-000000000000';
+
+    it('the pilot pool has the dev pool\'s sizes, limits and admission, on its own class and the pilot cell base', () => {
+        const [dev] = render('boat-dev.yaml.tmpl', { BOAT_CELL_BASE: 'kodus-cell-dev-aaaa-gvisor-v1', ORGS: org, IMAGE_STORE: '' });
+        const [pilot] = render('boat-pilot.yaml.tmpl', { PILOT_CELL_BASE: 'kodus-cell-r1-gvisor', ORGS: org });
+        expect(pilot.poolId).toBe('boat-pilot');
+        expect(pilot.pool.hostClass).toMatchObject({ provider: 'boat', boat: { type: 'large', ttlSeconds: 7200, base: 'kodus-cell-r1-gvisor' } });
+        const { hostClass: devClass, ...devRest } = dev.pool as unknown as Record<string, unknown>;
+        const { hostClass: pilotClass, ...pilotRest } = pilot.pool as unknown as Record<string, unknown>;
+        expect({ ...pilotRest, name: undefined }).toEqual({ ...devRest, name: undefined });
+        expect((pilotClass as { boat: { type: string; ttlSeconds: number } }).boat).toMatchObject({ type: (devClass as { boat: { type: string } }).boat.type, ttlSeconds: 7200 });
     });
 });
