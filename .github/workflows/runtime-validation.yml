@@ -171,6 +171,11 @@ jobs:
                   go-version-file: apps/runtime-cell/go.mod
                   cache-dependency-path: apps/runtime-cell/go.sum
 
+            # The sandbox spec greps through the guest agent, which shells out to
+            # ripgrep as production does (docker/Dockerfile installs it).
+            - name: Install ripgrep
+              run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
+
             - name: Install locked workspace dependencies
               run: |
                   corepack enable

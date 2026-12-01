@@ -380,6 +380,11 @@ function regateRun(run, regate) {
                 return out;
             const d = intendedChange(decision, steps, {
                 diff: run.diff || [],
+                // The recorded run does not keep the file an entry point is declared
+                // in (the product reads it from the repository's entry points), so
+                // every changed file may explain: as the gate did before it asked
+                // for the route's files.
+                reachableFiles: (run.diff || []).map((f) => f.path),
                 ...(spec?.kind === 'browser'
                     ? {
                           browserStepKinds: spec.steps.map(
