@@ -67,6 +67,9 @@ jobs:
                   corepack enable
                   corepack prepare pnpm@11.9.0 --activate
                   pnpm install --frozen-lockfile --ignore-scripts
+                  # apps/web is its own pnpm project, so the root install never
+                  # reaches its node_modules; its component specs need them.
+                  (cd apps/web && pnpm install --frozen-lockfile --ignore-scripts)
 
             - name: Silent-catch baseline, watch list and ratchet against main
               # docs/runtime/degrade.md: the baseline may only shrink, return-only catches may not grow.
