@@ -4,7 +4,7 @@ import { type CanaryVault, CanaryLeakError, containsCanary } from '../canary/can
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
 import { LlmBudgetExceededError, LlmUnavailableError } from './llm-gateway';
-import { failureName, mayHaveReached, neverReached, postToProduct, unwrapProductBody } from './product-call';
+import { failureName, neverReached, postToProduct, unwrapProductBody } from './product-call';
 
 export interface RunPlanCall {
     runId: string;
@@ -74,8 +74,11 @@ const transientStatus = (status: number, body: any): boolean => {
     return status === 408 || status === 502 || status === 503 || status === 504 || status === 529;
 };
 
-/** A failed send that is the network's or the clock's, not a bug: a reset, a refused connection, a timeout. */
-const transientFailure = (e: unknown): boolean => neverReached(e) || mayHaveReached(e) || (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError'));
+/**
+ * A send that failed before the request left (refused, unresolved): the product never saw the round. A reset, a hang-up
+ * or a timeout may have come after it did, and the product does not deduplicate rounds: those are never sent again.
+ */
+const transientFailure = (e: unknown): boolean => neverReached(e);
 
 /** Retry-After as seconds or an HTTP date, in ms; undefined when absent, unreadable, zero, negative or already past (the try's own backoff then applies, never a 0 ms wait). */
 const retryAfterMs = (value: string | null | undefined, now: number): number | undefined => {
@@ -127,10 +130,10 @@ export class HttpRunPlanClient implements RunPlanClient {
         const doFetch = this.opts.fetch ?? (globalThis.fetch as unknown as FetchLike);
         // A round the product never received (it was restarting) is sent again after a pause; one that may
         // have reached it is not: the product does not deduplicate rounds, and may have run the planner's turn.
-        // A round the provider refused as transient (408, 429, 502, 503, 504, 529) or whose answer was lost
-        // (reset, timeout) is sent again after a capped exponential backoff with jitter, for a window (the
+        // A round the provider refused as transient (408, 429, 502, 503, 504, 529: the product
+        // answered, it did not run the round) or that never left (refused, unresolved) is sent again after a capped exponential backoff with jitter, for a window (the
         // environments are already paid for). The round holds no state here (the commands run and the
-        // observations gathered so far ride in its body), so asking again repeats nothing but the model's turn.
+        // observations gathered so far ride in its body), so asking again repeats nothing. A reset or timeout is never sent again.
         const windowMs = this.opts.transientWindowMs ?? PLAN_TRANSIENT_WINDOW_MS;
         const baseMs = this.opts.transientBaseMs ?? PLAN_TRANSIENT_BASE_MS;
         const now = this.opts.now ?? Date.now;

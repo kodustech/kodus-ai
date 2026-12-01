@@ -22,13 +22,13 @@ describe('HttpRunPlanClient', () => {
         await expect(new HttpRunPlanClient('http://api.test', { secrets, fetch: restarting, sleep, connectRetryDelaysMs: [1, 2, 3] }).plan(call)).resolves.toMatchObject({ status: 'no_plan' });
         expect(slept).toEqual([1, 2]);
 
-        // The round may have reached the product, which does not deduplicate it: only the window (here none) lets it be asked again, the same error ends it.
+        // The round may have reached the product, which does not deduplicate it: even with the whole window left, it ends with the same error.
         let sent = 0;
         const timedOut: FetchLike = async () => {
             sent++;
             throw net('UND_ERR_HEADERS_TIMEOUT');
         };
-        const err = await new HttpRunPlanClient('http://api.test', { secrets, fetch: timedOut, sleep, connectRetryDelaysMs: [1, 2, 3], transientWindowMs: 0 }).plan(call).catch((e) => e);
+        const err = await new HttpRunPlanClient('http://api.test', { secrets, fetch: timedOut, sleep, connectRetryDelaysMs: [1, 2, 3] }).plan(call).catch((e) => e);
         expect(err).toBeInstanceOf(LlmUnavailableError);
         expect(err.message).toBe('the test planner did not answer (TypeError: UND_ERR_HEADERS_TIMEOUT)');
         expect(sent).toBe(1);
@@ -78,16 +78,25 @@ describe('HttpRunPlanClient', () => {
             expect(calls).toBe(slept.length + 1);
         });
 
-        it('retries 502, 504, 408 and a reset or timeout, not a 4xx the product answered', async () => {
-            for (const failure of [502, 504, 408, net('ECONNRESET'), Object.assign(new Error('t'), { name: 'TimeoutError' })]) {
+        it('retries 502, 504 and 408, and a refused connection once the connect pauses are spent', async () => {
+            for (const failure of [502, 504, 408, net('ECONNREFUSED'), net('ENOTFOUND')]) {
                 let calls = 0;
                 const f: FetchLike = async () => {
                     if (++calls > 1) return ok;
                     if (typeof failure === 'number') return refused(failure);
                     throw failure;
                 };
-                await expect(client(f, []).plan(call)).resolves.toMatchObject({ status: 'no_plan' });
+                await expect(client(f, [], [], { connectRetryDelaysMs: [] }).plan(call)).resolves.toMatchObject({ status: 'no_plan' });
                 expect(calls).toBe(2);
+            }
+        });
+
+        it('never sends again a round after a reset or a timeout, which may have reached the product', async () => {
+            for (const failure of [net('ECONNRESET'), net('UND_ERR_SOCKET'), Object.assign(new Error('t'), { name: 'TimeoutError' })]) {
+                let calls = 0;
+                const f: FetchLike = async () => (calls++, Promise.reject(failure));
+                await expect(client(f, []).plan(call)).rejects.toBeInstanceOf(LlmUnavailableError);
+                expect(calls).toBe(1);
             }
         });
 
