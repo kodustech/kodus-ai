@@ -32,6 +32,25 @@ describe('SpecCompliantMCPClient.disconnect', () => {
         expect((client as any).sessionManager).toBeUndefined();
     });
 
+    // An SSE transport whose start failed re-dials on a 3 s timer until closed, which kept the process alive.
+    it('closes the transport of a connect that failed', async () => {
+        const client = newClient();
+        const close = jest.fn(async () => undefined);
+        (client as any).client = {
+            connect: jest.fn(async () => {
+                throw new Error('SSE error: 500');
+            }),
+            close: jest.fn(async () => undefined),
+        };
+        jest.spyOn(client as any, 'createTransport').mockReturnValue({ close });
+
+        await expect(client.connect()).rejects.toThrow('SSE error: 500');
+
+        expect(close).toHaveBeenCalledTimes(1);
+        expect((client as any).transport).toBeNull();
+        await client.disconnect();
+    });
+
     // The metrics timer starts in the constructor: a client whose connect failed must not keep it (and the process) alive.
     it('stops the metrics timer of a client that never connected', async () => {
         const client = new SpecCompliantMCPClient({

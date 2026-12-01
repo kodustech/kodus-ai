@@ -684,6 +684,16 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
         } catch (error) {
             this.metricsCollector.recordConnection(false);
 
+            // A transport whose start failed is still alive: the SSE one keeps
+            // re-dialing the server on a timer until it is closed.
+            const failedTransport = this.transport;
+            this.transport = null;
+            try {
+                await failedTransport?.close();
+            } catch {
+                /* best-effort: the connect error is the one to report */
+            }
+
             this.auditLogger.log({
                 event: 'connection_failed',
                 success: false,
