@@ -36,7 +36,8 @@ describe('HttpRunPlanClient', () => {
 
     describe('a round refused as overloaded', () => {
         const ok = { status: 200, ok: true, json: async () => ({ statusCode: 200, type: 'Object', data: PLANNED }) };
-        const refused = (status: number, retryAfter?: string, body: unknown = {}) => ({ status, ok: false, headers: { get: (n: string) => (n.toLowerCase() === 'retry-after' ? (retryAfter ?? null) : null) }, json: async () => body });
+        const OVERLOADED = { statusCode: 503, code: 'llm_overloaded', message: 'The model provider is overloaded; try again shortly' };
+        const refused = (status: number, retryAfter?: string, body: unknown = status === 503 ? OVERLOADED : {}) => ({ status, ok: false, headers: { get: (n: string) => (n.toLowerCase() === 'retry-after' ? (retryAfter ?? null) : null) }, json: async () => body });
         // A fake clock the pauses advance; random 0.5 makes the jitter factor exactly 1.
         const clock = { t: 1_000_000 };
         const client = (fetch: FetchLike, slept: number[], log: object[] = [], extra: object = {}) =>
@@ -44,11 +45,11 @@ describe('HttpRunPlanClient', () => {
         beforeEach(() => void (clock.t = 1_000_000));
 
         it('is sent again after a backoff that honours Retry-After (capped), then planned', async () => {
-            for (const status of [429, 503, 529]) {
+            for (const status of [429, 503]) {
                 const slept: number[] = [];
                 const log: any[] = [];
                 let calls = 0;
-                const f: FetchLike = async () => (++calls === 1 ? refused(status, '7') : calls === 2 ? refused(status, '9999') : ok);
+                const f: FetchLike = async () => (++calls === 1 ? refused(status, '7') : calls === 2 ? refused(status, '60') : ok);
                 await expect(client(f, slept, log).plan(call)).resolves.toMatchObject({ status: 'no_plan' });
                 expect(calls).toBe(3);
                 expect(slept).toEqual([7_000, 45_000]);
@@ -78,8 +79,29 @@ describe('HttpRunPlanClient', () => {
             expect(calls).toBe(slept.length + 1);
         });
 
-        it('retries 502, 504 and 408, and a refused connection once the connect pauses are spent', async () => {
-            for (const failure of [502, 504, 408, net('ECONNREFUSED'), net('ENOTFOUND')]) {
+        // The product's 502 llm_unavailable is thrown AFTER the model ran, and the product does not deduplicate rounds.
+        it('sends a round once when the product answers 502 llm_unavailable, whether the model failed or the planner timed out', async () => {
+            const slept: number[] = [];
+            let calls = 0;
+            const f: FetchLike = async () => (calls++, refused(502, undefined, { statusCode: 502, code: 'llm_unavailable', message: "Kody's model call failed" }));
+            const err = await client(f, slept).plan(call).catch((e) => e);
+            expect(err).toBeInstanceOf(LlmUnavailableError);
+            expect(err.message).toBe('the test planner answered 502');
+            expect(calls).toBe(1);
+            expect(slept).toEqual([]);
+        });
+
+        it('sends a round once when a gateway answers 502, 504 or 408 without the product\'s body, since the round may have reached it', async () => {
+            for (const status of [502, 504, 408]) {
+                let calls = 0;
+                const f: FetchLike = async () => (calls++, refused(status));
+                await expect(client(f, []).plan(call)).rejects.toThrow(`the test planner answered ${status}`);
+                expect(calls).toBe(1);
+            }
+        });
+
+        it('sends again after a bare 429 (a throttle in front of the planner: the round did not run), and after a refused connection once the connect pauses are spent', async () => {
+            for (const failure of [429, net('ECONNREFUSED'), net('ENOTFOUND')]) {
                 let calls = 0;
                 const f: FetchLike = async () => {
                     if (++calls > 1) return ok;
@@ -173,6 +195,29 @@ describe('HttpRunPlanClient', () => {
             const f: FetchLike = async () => refused(429, '60');
             await client(f, slept).plan(call).catch(() => undefined);
             expect(slept).toEqual([45_000, 45_000, 45_000, 45_000, 45_000, 45_000]);
+        });
+
+        it('never waits less than the backoff of that try, so a Retry-After of 1 ms cannot hot-loop', async () => {
+            const slept: number[] = [];
+            let calls = 0;
+            const f: FetchLike = async () => (++calls <= 2 ? refused(429, '0.001') : ok);
+            await client(f, slept).plan(call);
+            expect(slept).toEqual([1_000, 2_000]);
+        });
+
+        it('stops at once when Retry-After asks for more than the window or the Run time has left, instead of polling', async () => {
+            const slept: number[] = [];
+            let calls = 0;
+            const f: FetchLike = async () => (calls++, refused(429, '3600'));
+            await expect(client(f, slept).plan(call)).rejects.toThrow('the test planner answered 429');
+            expect(calls).toBe(1);
+            expect(slept).toEqual([]);
+
+            let again = 0;
+            const g: FetchLike = async () => (again++, refused(429, '40'));
+            const deadline = clock.t + 5 * 60_000 + 30_000;
+            await expect(client(g, slept).plan({ ...call, deadline })).rejects.toThrow('answered 429');
+            expect(again).toBe(1);
         });
 
         it('never waits 0 ms: a Retry-After that is negative, zero, a past date or unreadable uses the backoff of that try', async () => {

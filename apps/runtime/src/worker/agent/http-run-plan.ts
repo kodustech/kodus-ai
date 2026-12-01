@@ -75,10 +75,16 @@ export const quotaRefusal = (body: any): LlmProviderQuotaError => {
     return new LlmProviderQuotaError("the organization's model provider has run out of quota", at);
 };
 
-/** 408, 429, 502, 503, 504 or 529 that is not the product's own budget refusal (llm_budget_exceeded). */
+/**
+ * An answer that proves the round did not run, so asking again repeats nothing: the product's own 503 `llm_overloaded`
+ * (the provider refused before any work), or a 429 that is not the product's budget or quota refusal (a throttle in
+ * front of the planner; the product maps a provider's 429 to that 503). The product's 502 `llm_unavailable` is thrown
+ * AFTER the model ran (a runner error or the round's timeout), and a 502, 504 or 408 without the product's body is a
+ * gateway that may have forwarded the round: the product does not deduplicate rounds, so none of those is sent again.
+ */
 const transientStatus = (status: number, body: any): boolean => {
     if (status === 429) return body?.code !== 'llm_budget_exceeded' && body?.code !== 'llm_quota_exhausted';
-    return status === 408 || status === 502 || status === 503 || status === 504 || status === 529;
+    return status === 503 && body?.code === 'llm_overloaded';
 };
 
 /**
@@ -137,8 +143,8 @@ export class HttpRunPlanClient implements RunPlanClient {
         const doFetch = this.opts.fetch ?? (globalThis.fetch as unknown as FetchLike);
         // A round the product never received (it was restarting) is sent again after a pause; one that may
         // have reached it is not: the product does not deduplicate rounds, and may have run the planner's turn.
-        // A round the provider refused as transient (408, 429, 502, 503, 504, 529: the product
-        // answered, it did not run the round) or that never left (refused, unresolved) is sent again after a capped exponential backoff with jitter, for a window (the
+        // A round the provider refused as transient (a 503 llm_overloaded or a 429 the product
+        // answered before it ran the round) or that never left (refused, unresolved) is sent again after a capped exponential backoff with jitter, for a window (the
         // environments are already paid for). The round holds no state here (the commands run and the
         // observations gathered so far ride in its body), so asking again repeats nothing. A reset or timeout is never sent again.
         const windowMs = this.opts.transientWindowMs ?? PLAN_TRANSIENT_WINDOW_MS;
@@ -179,8 +185,11 @@ export class HttpRunPlanClient implements RunPlanClient {
             // A spent provider quota resets in hours or days: never asked again.
             if (res.status === 429 && body?.code === 'llm_quota_exhausted') throw quotaRefusal(body);
             if (!res.ok && transientStatus(res.status, body) && !call.signal?.aborted) {
-                const waitMs = Math.min(retryAfterMs(res.headers?.get('retry-after'), Date.now()) ?? backoff(retry), PLAN_OVERLOAD_MAX_PAUSE_MS);
-                if (fits(waitMs)) {
+                // The provider's Retry-After never shortens the backoff of this try (a 1 ms hint cannot hot-loop); one
+                // longer than the window or the Run's time has left ends the retries now, not after polling every pause.
+                const retryAfter = retryAfterMs(res.headers?.get('retry-after'), Date.now());
+                const waitMs = Math.min(Math.max(retryAfter ?? 0, backoff(retry)), PLAN_OVERLOAD_MAX_PAUSE_MS);
+                if (fits(waitMs) && (retryAfter === undefined || fits(retryAfter))) {
                     this.opts.log?.warn({ msg: 'run.plan.retried', runId: call.runId, round: call.body.round, status: res.status, waitMs, retry: retry + 1, elapsedMs: now() - firstFailAt! });
                     await sleep(waitMs, call.signal);
                     // Cancelled during the pause: no further round, the same error a cancelled call throws.
