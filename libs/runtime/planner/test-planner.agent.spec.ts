@@ -711,6 +711,35 @@ describe('a changed helper in a large monorepo (exploring, not giving up)', () =
         expect(r).toMatchObject({ status: 'planned', plan: { probes: [], cannotProve: [expect.stringContaining('only a job')] }, rejected: [] });
     });
 
+    // Behavior: a round that follows a command answering 404 (wrong method) is sent back too, with what to do with the 4xx; it is no longer only round 0.
+    it('sends a later round that declines after a 404 back to explore, naming the retry', async () => {
+        const decline = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: the tried GET answered 404 and no request shape was verified'] } };
+        const prompts = scripted([decline, { tool: EXEC_ON_BASE_TOOL, input: { commands: ["wget -qO- --post-data='{}' http://localhost:5001/demo/us-central1/orders/orders || true"], notes: 'POST, not GET' } }]);
+        const observations = [{ index: 0, stepId: 's0', command: 'wget -qO- http://localhost:5001/demo/us-central1/orders/orders', exitCode: 8, stdout: '', stderr: '404 Not Found', durationMs: 5, failed: true }] as unknown as RunPlanRequest['observations'];
+        const r = await runMono(monoRequest({ round: 1, execLeft: 4, observations, notes: 'tried GET' }));
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toContain('4 command(s) are still left');
+        expect(prompts[1]).toContain('A 404 or 405');
+        expect(prompts[1]).toContain('422 or 400');
+        expect(r).toMatchObject({ status: 'explore', commands: [expect.stringContaining('--post-data')] });
+    });
+
+    // Behavior: honesty stays: a later round that holds its empty plan after the nudge stands with its cannotProve, and a round with no command left is never nudged.
+    it('lets a later round decline stand after one nudge', async () => {
+        const decline = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: only a job reaches it'] } };
+        const prompts = scripted([decline, decline]);
+        const r = await runMono(monoRequest({ round: 1, execLeft: 4, observations: [], notes: 'x' }));
+        expect(prompts).toHaveLength(2);
+        expect(r).toMatchObject({ status: 'planned', plan: { probes: [], cannotProve: [expect.stringContaining('only a job')] } });
+    });
+
+    // Behavior: the system prompt treats a 422 as a reached route and a 404/401 as a retry, not a reason to decline.
+    it('tells the model a 422 is a reached route and a 404 or 401 is a retry', () => {
+        const system = testPlannerSystemPrompt(['packages/shared/src/total.ts']);
+        expect(system).toContain('answers a bare request with 422 or 400 is reached');
+        expect(system).toContain('retry with the method of the declaration');
+    });
+
     // Behavior: a round after commands ran, or one with none left, is never sent back: it plans with what it knows.
     it('does not send a plan back to explore when no command may run', async () => {
         const prompts = scripted([{ tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: no route found'] } }]);

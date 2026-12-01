@@ -330,3 +330,7 @@ The gate side of the same work: a probe refused on both sides with 401, 403, 404
 Planner HTTP: a round the provider refuses with 429 (not the budget), 503 or 529 is sent again, three tries, pauses 10 s and 30 s or `Retry-After` (cut at 45 s a pause, 90 s in all), and a stop aborts the wait. A spent LLM budget is never retried and names its scope in the Run's reason. Both from `apps/runtime/src/worker/agent/http-run-plan.ts`.
 
 Not measured: the effect of any row above on right Runs, probe precision or plan seconds. Rerun `run.js` on a week of Runs made on this version before quoting a number.
+
+## Planner changes of 2026-11-30 (planner-2026-11-30.1)
+
+A plan with no probe is sent back once per round while commands are left, not only in round 0 (`test-planner.agent.ts`, submit_plan). A Run that tried one wrong request (a GET on a POST route, 404) and declined in round 1 stood with no probe and four commands unused. The later-round nudge and the system prompt say: 404/405 is a wrong method or path, 401/403 a missing credential, 422/400 a reached route (a probe in itself). `cannotProve` stays for code no request reaches.
