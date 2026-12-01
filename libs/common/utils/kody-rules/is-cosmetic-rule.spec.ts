@@ -125,4 +125,11 @@ describe('isCosmeticRule', () => {
         expect(isCosmeticRule({ rule })).toBe(false);
         expect(Date.now() - started).toBeLessThan(200);
     });
+
+    it('leaves a rule too long to scan to the model, in linear time', () => {
+        const title = `Use tabs for indentation${';'.repeat(50_000)}x`;
+        const started = Date.now();
+        expect(isCosmeticRule({ title })).toBe(false);
+        expect(Date.now() - started).toBeLessThan(200);
+    });
 });

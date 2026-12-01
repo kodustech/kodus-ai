@@ -74,9 +74,17 @@ const FORMATTING_TERMS: RegExp[] = [
     /\btabs? (vs\.?|or) spaces?\b/i,
 ];
 
+const MAX_SUBJECT_SCAN = 2000;
+
 function hasFormattingSubject(text?: string): boolean {
     // A later example or a formatting term inside a security instruction
     // doesn't establish the rule's subject. Defer ambiguous prose to the model.
+    // The sentence split below backtracks polynomially on a long run of
+    // punctuation: text that long is not a one-line formatting rule anyway,
+    // so it goes to the model unread.
+    if ((text ?? '').length > MAX_SUBJECT_SCAN) {
+        return false;
+    }
     const instruction = (text ?? '')
         .trim()
         .split(/(?:[;!?]|(?<!\bvs)\.)+(?=\s|$)|\r?\n/i, 1)[0];
