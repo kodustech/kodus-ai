@@ -4,14 +4,15 @@
 #
 # Usage: scripts/runtime/dev-boat-up.sh --public-host <ip-or-dns> [--org <uuid>[,<uuid>]]
 #          [--boat-key-op <op://ref>] [--image-store <endpoint>] [--fleet-dir <dir>] [--no-billing]
-#          [--skip-llm-check] [--dry-run]
+#          [--skip-llm-check] [--cell-base <boat snapshot>] [--dry-run]
 # The boat key comes from BOAT_API_KEY in the environment, or from `op read <ref>`. It is never printed.
 # Never read it with `op document get` or cat boat.env: those put it in your terminal and logs.
 # This script never changes a cloud firewall: open TCP 3410 yourself (the last lines say so).
 set -euo pipefail
 
-# The cell image every boat host boots from. Bump it here when a new base is published.
-BOAT_CELL_BASE=kodus-cell-dev-0d8e68f43-gvisor-v33
+# The cell image every boat host boots from (a boat saved snapshot of the Kodus org). Bump it here when a new
+# base is published, or pass --cell-base; an older default that boat no longer holds leaves the pool with no host.
+BOAT_CELL_BASE=kodus-cell-dev-1c9857d97-gvisor-v54
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TPL="$ROOT/scripts/runtime/dev-boat"
@@ -30,6 +31,7 @@ while [[ $# -gt 0 ]]; do
     --fleet-dir) FLEET_DIR="${2:-}"; shift 2 ;;
     --no-billing) BILLING=0; shift ;;
     --skip-llm-check) SKIP_LLM=1; shift ;;
+    --cell-base) BOAT_CELL_BASE="${2:-}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) sed -n 2,10p "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
@@ -37,6 +39,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$PUBLIC_HOST" ]] || die "--public-host <ip-or-dns> is required"
+[[ "$BOAT_CELL_BASE" =~ ^kodus-cell-[a-z0-9-]+-v[0-9]+$ ]] || die "--cell-base must be a boat saved snapshot named kodus-cell-...-vN"
 [[ "$PUBLIC_HOST" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "--public-host must be an IP or a DNS name, no scheme or port"
 [[ -z "$IMAGE_STORE" || "$IMAGE_STORE" =~ ^https://[^[:space:]]+$ ]] || die "--image-store must be an https:// endpoint"
 UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
