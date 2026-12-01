@@ -194,6 +194,7 @@
             "apps/runtime/src/worker/run/run-boot-timing.spec.ts",
             "apps/runtime/src/worker/run/run-capacity-wait.spec.ts",
             "apps/runtime/src/worker/run/run-evidence.spec.ts",
+            "apps/runtime/src/worker/run/run-heavy-app.spec.ts",
             "apps/runtime/src/worker/run/run-identity.spec.ts",
             "apps/runtime/src/worker/run/run-intent.spec.ts",
             "apps/runtime/src/worker/run/run-leases.spec.ts",
