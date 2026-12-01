@@ -74,9 +74,10 @@ Order for an incident: org stop, check `runtime_runs` terminal, then the revert 
 | Global concurrency | 20 | `RUNTIME_GLOBAL_CONCURRENCY` (`:343`); worker replica `RUNTIME_WORKER_CONCURRENCY` (default min(10, global)) | worker | Runs queue |
 | Shared claims per org | 8 | `RUNTIME_ORG_SHARED_CLAIM_CAP` (`:344`) | hub, worker | `org_capacity` wait |
 | Machine minutes per org per UTC day | 10,000 | `RUNTIME_MACHINE_MINUTES_PER_ORG_DAY` (`:345`; 0 = unlimited, counted) | hub | claims refused `machine_minutes_exhausted`; org can lower via `PATCH /runtime/settings/machine-minutes` |
-| Queue wait | 30 min | `RUNTIME_QUEUE_TIMEOUT_MS` (5 min to 4 h, `:481`) | worker | `timed_out` "N min in the queue" |
-| Capacity wait | 30 min | `RUNTIME_CAPACITY_WAIT_MAX_MS` (0 to 30 min, `:523`; the upper bound is the default, so it cannot be raised) | worker | `timed_out` with `no_capacity` |
-| Run timeout (boot plus probes) | 45 min | none: constant `RUN_TIMEOUT_MS` (`apps/runtime/src/worker/run/run-orchestrator.ts:117`) | worker | `timed_out` "45 min" |
+| Queue wait | 30 min | `RUNTIME_QUEUE_TIMEOUT_MS` (5 min to 4 h, `:481`) | worker | Run state `timed_out` "N min in the queue"; the PR check is `neutral`, "No capacity to run in time" (nothing ran, not the PR's fault) |
+| Capacity wait | 30 min | `RUNTIME_CAPACITY_WAIT_MAX_MS` (0 to 30 min, `:523`; the upper bound is the default, so it cannot be raised) | worker | Run state `timed_out` with `no_capacity`; the PR check is `neutral`, "No capacity to run in time" |
+| Run timeout (boot plus probes) | 45 min | none: constant `RUN_TIMEOUT_MS` (`apps/runtime/src/worker/run/run-orchestrator.ts:117`) | worker | `timed_out` "45 min"; the PR check is `timed_out`, "Timed out" (a Run swept while still waiting for room reads as the capacity timeout above) |
+| Fork approval window | set when the fork Run is admitted | none | worker | Run state `timed_out` "fork approval expired"; the PR check is `neutral`, "Approval expired" (nothing ran) |
 | Boot wait | 15 / 30 / 74 min by consumer | none: constants `READY_TIMEOUT_MINUTES`, `PR_BUILD_READY_TIMEOUT_MINUTES` (`libs/runtime/environment/environment-runtime.ts:472,491`) | hub | `boot_timeout` |
 | Setups per environment per UTC day (push-triggered) | 12 | `RUNTIME_PUSH_SETUP_DAILY_LIMIT` (`runtime-api.config.ts:32`) | API | templates go stale |
 
@@ -132,3 +133,7 @@ Silently degrades (starts, works worse; `knobs.md` rows):
 - A manual Run is limited to 10 per PR per day; a first Run after a setup or a stale template can take much longer than a warm one (build cache, `build-cache.md`).
 - Fork PRs are skipped unless a maintainer allows them in the environment's settings (`render-skipped-trigger.ts:33`).
 - Kody Runtime is alpha; routes 404 for orgs not on the alpha track.
+
+## 8. Rollout order
+
+The Run report the worker sends the product (`RuntimeRunReport`, `libs/runtime/run/run-report.ts`, a strict object inside `RuntimePublishRequested`, `libs/runtime/run/run-messages.ts:483`) gained `budgetCause` and `timeoutCause` (and the `timeoutCause` value `approval_expired`). The consumer that validates it is the product worker, `PublishRuntimeRequestUseCase` (`libs/runtime-publish/application/publish-runtime-request.use-case.ts:167`, hosted by `apps/worker`): an older consumer refuses a message with an unknown field or enum value as `invalid_message`, and the Run's comment and check are never published. Deploy the consumer (`apps/worker`, which carries `libs/runtime-publish`) before, or together with, the Runtime worker that emits the new fields. The dev stack restarts all five services together, so it is safe there; a staged rollout (production later) must order it.

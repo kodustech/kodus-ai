@@ -33,6 +33,8 @@ Silent degradations first (nothing refuses to start; a core path just gets worse
 
 Fail fast (refused at start, so loud): cell `-driver`, `-gvisor-holder-image`, `-observer http` plus `-gvisor-observer-image` on docker-gvisor (`cmd/cell/drivers.go:gateDockerGVisor`), `-local-ca` with `-egress-control` outside `-dev`, tags instead of digests for image flags outside `-dev`, `-gvisor-toollayer` without `-gvisor-sandbox-image`, `-browser-explore` without `-gvisor-browser-image`; control plane `RUNTIME_SECRET_SEAL_KEY`, `RUNTIME_RELEASE_VERSION`, `RUNTIME_EXECUTOR_ID`, `RUNTIME_FLEET_INSTALLATION`, `RUNTIME_FLEET_HUB_PUBLIC_URL`, the TLS set and dev-only switches in the production image (`shared/config.ts:assertSafeForProduction`).
 
+Rollout order: the report in `RuntimePublishRequested` is a strict schema the product worker (`apps/worker`, `libs/runtime-publish`) validates, so a consumer that predates a new report field or enum value (`budgetCause`, `timeoutCause`, `approval_expired`) refuses the message as `invalid_message` and publishes nothing. Deploy `apps/worker` before or with the Runtime worker that emits it (`pilot-runbook.md` section 8).
+
 ## Cell (`apps/runtime-cell`)
 
 ### `cell` agent flags (`apps/runtime-cell/cmd/cell`)
@@ -346,7 +348,7 @@ Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub se
 | `RUNTIME_ORG_CONCURRENCY` | `apps/runtime/src/shared/config.ts:342` | worker | int >= 1, 2 | Runs of one org that run at once (also per-org executing admission) | tune (2 caps every org) |
 | `RUNTIME_GLOBAL_CONCURRENCY` | `apps/runtime/src/shared/config.ts:343` | worker | int >= 1, 20 | Runs across the app; upper bound of setup, suite and worker concurrency | tune |
 | `RUNTIME_PRODUCTION_IMAGE` | `apps/runtime/src/shared/config.ts:277` | hub, worker, fleet, edge, API | 1, unset (NODE_ENV=production also counts) | turns on production checks: refuses dev switches and dev secrets | yes (set NODE_ENV=production) |
-| `RUNTIME_DEV_ALLOW_INSECURE_CELLS` | `apps/runtime/src/shared/config.ts:288` | hub | 1, unset | dev only: accept cells without mTLS; refused in the production image | never in production |
+| `RUNTIME_DEV_ALLOW_INSECURE_CELLS` | `apps/runtime/src/shared/config.ts:288` | hub | 1, unset | dev only: accept cells whose driver has isolation `none` and cells started with `-dev` (the hub nacks `insecure_isolation` / `dev_cell` without it); mTLS is still required and verified (`hub-app.ts` requestCert, `cell-gateway.service.ts` authenticate); refused in the production image | never in production |
 | `RUNTIME_TEST_ONLY_PLAINTEXT` | `apps/runtime/src/shared/config.ts:287` | hub, worker | 1, unset | test only: plain HTTP with shared tokens; refused in the production image | never in production |
 | `RUNTIME_INTERNAL_TOKEN` | `apps/runtime/src/shared/config.ts:303` | hub, worker | string >= 16 (secret, never log) | bearer for the test-only plaintext mode | never in production |
 | `RUNTIME_FLEET_INTERNAL_TOKEN` | `apps/runtime/src/shared/config.ts:333` | hub, fleet | string >= 16 (secret, never log) | fleet bearer in the test-only plaintext mode | never in production |
