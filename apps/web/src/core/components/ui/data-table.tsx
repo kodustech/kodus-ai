@@ -26,6 +26,7 @@ import {
     rowPaginationFeature,
     rowSelectionFeature,
     rowSortingFeature,
+    Subscribe,
     tableFeatures,
     sortFn_text as textSortFn,
     useTable,
@@ -33,6 +34,8 @@ import {
     type Column,
     type ColumnDef,
     type RowData,
+    type SortingState,
+    type SubscribeSource,
     type TableFeatures,
     type TableOptions,
 } from "@tanstack/react-table";
@@ -386,7 +389,10 @@ export function DataTable<TData extends RowData>({
 type SortableColumn = Pick<
     Column<{ rowSortingFeature: typeof rowSortingFeature }, any, any>,
     "getCanSort" | "getIsSorted" | "toggleSorting"
->;
+> & {
+    /** Only the sorting atom, so any feature set's table is accepted. */
+    table: { atoms: { sorting: SubscribeSource<SortingState> } };
+};
 
 export function DataTableColumnHeader({
     column,
@@ -402,25 +408,35 @@ export function DataTableColumnHeader({
         );
     }
 
+    // `column` keeps its identity across sorting changes, so the React
+    // Compiler caches anything derived from `column.getIsSorted()` and the
+    // arrow goes stale. Subscribing to the sorting atom inside this component
+    // is the TanStack Table v9 fix (docs: framework/react/guide/react-compiler).
     return (
-        <div className={cn("flex items-center gap-2", className)}>
-            <Button
-                size="sm"
-                variant="cancel"
-                className="px-0"
-                onClick={() => column.toggleSorting()}
-                rightIcon={
-                    column.getIsSorted() === "desc" ? (
-                        <ArrowDown />
-                    ) : column.getIsSorted() === "asc" ? (
-                        <ArrowUp />
-                    ) : (
-                        <ChevronsUpDown />
-                    )
-                }>
-                {title}
-            </Button>
-        </div>
+        <Subscribe
+            source={column.table.atoms.sorting}
+            selector={() => column.getIsSorted()}>
+            {(sorted) => (
+                <div className={cn("flex items-center gap-2", className)}>
+                    <Button
+                        size="sm"
+                        variant="cancel"
+                        className="px-0"
+                        onClick={() => column.toggleSorting()}
+                        rightIcon={
+                            sorted === "desc" ? (
+                                <ArrowDown />
+                            ) : sorted === "asc" ? (
+                                <ArrowUp />
+                            ) : (
+                                <ChevronsUpDown />
+                            )
+                        }>
+                        {title}
+                    </Button>
+                </div>
+            )}
+        </Subscribe>
     );
 }
 
