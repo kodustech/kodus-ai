@@ -114,9 +114,17 @@ export function hasCommentMarker(body: unknown, marker: string = RUNTIME_COMMENT
 const FORK_WAITING_LINE =
     'This pull request comes from a fork. A fork Run needs a maintainer approval, which Kodus cannot take yet, so it does not start.';
 
-/** Untrusted text as an inline code span: one line, no backticks, cut. */
+/**
+ * Text the repository or the app chooses, made safe to sit in a comment:
+ * bidi and zero-width characters go (they make a span read as something it
+ * is not), and an HTML comment opener is broken so the text can never carry
+ * the comment's own marker.
+ */
+const withoutHiddenText = (value: string) => value.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/<!--/g, '< !--');
+
+/** Untrusted text as an inline code span: one line, no backticks, no hidden text, cut. */
 export function code(value: string): string {
-    const flat = value
+    const flat = withoutHiddenText(value)
         .replace(/[`\r\n\t]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -133,9 +141,7 @@ export function code(value: string): string {
  * can never carry the comment's own marker.
  */
 export function codeExcerpt(value: string): string {
-    const flat = value
-        .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
-        .replace(/<!--/g, '< !--')
+    const flat = withoutHiddenText(value)
         .replace(/[`\r\n\t]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -154,9 +160,7 @@ const MAX_QUOTE = 300;
  * broken, cut at the end.
  */
 function quoteSpan(value: string): string {
-    const flat = value
-        .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
-        .replace(/<!--/g, '< !--')
+    const flat = withoutHiddenText(value)
         .replace(/`/g, "'")
         .replace(/[\r\n\t]/g, ' ')
         .replace(/\s+/g, ' ')

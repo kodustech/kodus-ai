@@ -1,7 +1,7 @@
 import { type FullReason, NOT_RUN_CAUSE_PHRASE, INFRA_SPECS_SHOWN, type SuiteCheckConclusion, type SuiteReport, type SuiteUnavailableReason, suiteConclusionOf } from '@libs/runtime/suite';
 
 import type { PublishEnvironment } from './publish-environment';
-import type { RuntimeLinks } from './render-runtime-comment';
+import { codeExcerpt, type RuntimeLinks } from './render-runtime-comment';
 
 // The suite's own check (docs/runtime/e2e-suites.md section 10.1): `Kody Runtime e2e`, beside the Run's `Kody Runtime`. Every
 // sentence is the product's, written from the structured report; nothing of the Runtime's own text reaches the PR except the
@@ -101,8 +101,9 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
     if (r.infraFailures && !open) {
         const f = r.infraFailures;
         lines.push('', `${plural(f.count, 'test')} failed on infrastructure, not on the code under test. This fails the check whatever the gate.`);
-        lines.push(...f.specs.slice(0, INFRA_SPECS_SHOWN).map((s) => `- \`${s}\``));
-        if (f.errorSignature) lines.push('', `Error: \`${f.errorSignature}\``);
+        // Spec paths and the error line come from the PR's own code: the same sanitizing as the comment.
+        lines.push(...f.specs.slice(0, INFRA_SPECS_SHOWN).map((s) => `- ${codeExcerpt(s)}`));
+        if (f.errorSignature) lines.push('', `Error: ${codeExcerpt(f.errorSignature)}`);
         lines.push('', SUITE_INFRA_RERUN_INSTRUCTION);
     }
     if (r.state === 'failed' && !open && !r.infraFailures && r.classes.regression === 0 && r.totals.passed + r.totals.failed + r.totals.skipped === 0) lines.push('', 'No spec reported a result, so there is nothing to say the change is safe. Re-run this check once the infrastructure is available.');

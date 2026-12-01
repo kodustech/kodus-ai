@@ -75,6 +75,12 @@ describe('code (untrusted text)', () => {
         expect(code('x'.repeat(300))).toHaveLength(122);
     });
 
+    // An entry point or host named by the repository cannot read as something else or carry the comment's marker.
+    it('drops bidi and zero-width characters and breaks a comment opener', () => {
+        expect(code('POST /a\u202Etxt.exe\u200B')).toBe('`POST /atxt.exe`');
+        expect(code('<!-- kody-runtime -->')).toBe('`< !-- kody-runtime -->`');
+    });
+
     it('formats durations like the product', () => {
         expect(formatDuration(4_000)).toBe('4s');
         expect(formatDuration(108_000)).toBe('1m 48s');

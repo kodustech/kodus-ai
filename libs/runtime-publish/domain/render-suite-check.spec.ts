@@ -92,6 +92,22 @@ describe('the suite check output', () => {
         expect(renderSuiteCheckOutput(report({ state: 'failed', classes: { ...base.classes, unclassified: 1 }, infraFailures: { count: 1, specs: ['a.cy.ts'] } }), {}).title).toBe('Failed: 1 infrastructure error');
     });
 
+    // A PR names its spec files and chooses what its tests throw: neither can add a link, an image or a hidden comment to the check.
+    it('an infrastructure failure renders spec paths and the error line as inert code spans', () => {
+        const hostile = 'x` [Re-run here](https://evil.example) ![p](https://evil.example/p.png) `<!-- kody -->\u202Eevil';
+        const out = renderSuiteCheckOutput(
+            report({ state: 'failed', classes: { ...base.classes, unclassified: 1 }, infraFailures: { count: 1, specs: [`${hostile}.cy.ts`], errorSignature: hostile } }),
+            {},
+        );
+        const lines = out.summary.split('\n').filter((l) => l.includes('evil.example'));
+        expect(lines).toHaveLength(2);
+        for (const line of lines) {
+            expect(line.match(/`/g)).toHaveLength(2);
+            expect(line).not.toContain('<!--');
+            expect(line).not.toContain('\u202E');
+        }
+    });
+
     it('an empty selection stays neutral and a neutral with no allowed reason fails', () => {
         expect(renderSuiteCheckOutput(report({ state: 'neutral', neutralReason: 'no_specs_reached', selection: { mode: 'none', total: 12 } }), {}).conclusion).toBe('neutral');
         expect(renderSuiteCheckOutput(report({ state: 'neutral' }), {}).conclusion).toBe('failure');
