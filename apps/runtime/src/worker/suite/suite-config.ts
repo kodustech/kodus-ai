@@ -40,6 +40,7 @@ export function suiteConfigOf(recipe: Pick<Recipe, 'suite'>, opts: { origin?: Se
             env: s.env,
             resultsGlob: s.results?.junit ?? DEFAULT_RESULTS_GLOB,
             shardTimeoutMs: s.timeoutSeconds?.shard !== undefined ? s.timeoutSeconds.shard * 1000 : DEFAULT_SHARD_TIMEOUT_MS,
+            ...(s.timeoutSeconds?.spec !== undefined ? { specTimeoutMs: s.timeoutSeconds.spec * 1000 } : {}),
             maxShards: suiteShardCeiling(s.shards, opts.origin !== 'authored' && opts.origin !== 'inferred'),
             ...(s.results?.artifacts.length ? { artifacts: s.results.artifacts } : {}),
             gate: s.gate,

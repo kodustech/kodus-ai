@@ -276,6 +276,16 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   engine reports it `infra`, for the fresh host of 9.2 as before. A shard whose runner crashed twice or whose host was lost
   gives its unfinished specs back at once (no wait for the lease) and stops pulling: a host that failed is not trusted with the rest.
 - **Unrun specs keep their planned shard.** A spec no shard ever held (none could start) is recorded on the shard the plan gave it (`spreadOnto`, by stored durations, else size), not on shard 0, so the stored plan keeps the spread the run asked for.
+- **The spec cap** (`suite.timeout.spec`, recipe only; absent means no cap). A pull of n specs may run at most n times the cap
+  (`batchCapMs`). When that, and not the shard's cap or the deadline, ends it, the runner's first unreported spec is the one that
+  held the shard (`splitAtCap`; Cypress takes its list in order): it is `not_run` and gets no fresh host, the specs after it go
+  back to the queue (`release`) for any shard, and the shard pulls again. Playwright runs specs in parallel, so it names no
+  culprit: its unreported specs stay `not_run`. Measured on the dev VM (Run 0b0e9ada): a lone spec the stats put at 114 s held
+  shard 0 for 547 s (its result reported 163 s; its file landed only when the spec ended, found by the 30 s poll within 1 s), 14% of
+  the shard's window; with `timeout: { spec: 300 }` it is stopped at 300 s.
+- **Shard count is a ceiling, not a goal.** `suite.shards` (committed by the customer) and the command's tokens are hard
+  ceilings the engine never raises; under them N is `ceil(total / target)`. 74 specs at a stored 3,133 s (avg 43 s a spec, wall) need
+  three shards that are ready within ~6 min of the suite's start; shards ready at +10, +15 and +18 min left 63 shard-minutes for 52 of work.
 - **Unchanged.** Results are stored per spec and phase as before; the stored plan is rewritten to who ran what; the
   re-run, classifier, fail fast (the rest of the queue is `not_run`), artifacts, stats and caps do not know the queue exists.
   A baseline with coverage pulls one spec at a time (never two against a service). A workflow step that runs again reads
@@ -640,7 +650,7 @@ as one step group; CI mode and baseline start it from their own command (`Runtim
 
 | Cap | Default | Where |
 |---|---|---|
-| per spec | 5 min (recipe `timeout.spec`) | the runner's own, plus a host-side kill |
+| per spec | none unless the recipe sets `timeout.spec` | the runner's own, plus a host-side cap on each queue pull (6.2) |
 | per shard | 25 min, from the shard's own claim ready (a late shard gets the full cap, never past the Run's deadline) | engine kills the shard, `not_run` for the rest; an early finisher's second command (6.6) takes what is left of the cap |
 | first pass | 40 min | below the per-boot 45 min (`RUN_TIMEOUT_MS`, `run-orchestrator.ts:120`) and the host's `maxRunMinutes` 120 |
 | re-run phase | 12 min | 9.4 |

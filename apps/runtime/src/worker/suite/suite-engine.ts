@@ -22,6 +22,8 @@ import {
     perSpecOverheadMs,
     planReruns,
     QUEUE_IDLE_POLL_MS,
+    batchCapMs,
+    splitAtCap,
     queueEntries,
     type Rerun,
     shardCount,
@@ -76,6 +78,8 @@ export interface SuiteConfig {
     resultsGlob: string;
     /** The cap of one shard's command (the recipe's `timeout.shard`). */
     shardTimeoutMs: number;
+    /** The recipe's `timeout.spec`: a pull that runs longer than this for each of its specs is stopped and its stuck spec is `not_run`, so one spec never holds a shard past it. Absent: no such cap. */
+    specTimeoutMs?: number;
     /** `suite.shards`: a ceiling. */
     maxShards: number;
     /** `suite.results.artifacts`: the directories the runner writes screenshots, videos and traces to; the artifacts of failed specs are kept from them. */
@@ -834,14 +838,20 @@ export class SuiteEngine {
             shard.planned.push(...batch);
             const n = batchNo++;
             const ordered = orderBin(batch, { failedBefore: inputs.order?.failedBefore ?? [], diffCoverage: inputs.order?.diffCoverage ?? {}, durations: Object.fromEntries(durations ?? []) });
+            // The recipe's spec cap bounds the pull: one spec that hangs must not hold the shard up to its own cap.
+            const capMs = batchCapMs(batch.length, inputs.config.specTimeoutMs);
+            const budget = capMs !== undefined && capMs < left ? capMs : left;
+            const pulledAt = clock.now();
             const ran = this.collectsCoverage(ctx)
-                ? await this.runWithCoverage(ctx, claimId, shard.shard, ordered[0], `${req.suiteRunId}-${shard.shard}-c${n}`, left, beat)
-                : await this.runSpecs(ctx, { claimId, shard: shard.shard }, 'shard', ordered, `${req.suiteRunId}-${shard.shard}-q${n}`, { timeoutMs: left, crashRetries: 1, clear: false, beat });
+                ? await this.runWithCoverage(ctx, claimId, shard.shard, ordered[0], `${req.suiteRunId}-${shard.shard}-c${n}`, budget, beat)
+                : await this.runSpecs(ctx, { claimId, shard: shard.shard }, 'shard', ordered, `${req.suiteRunId}-${shard.shard}-q${n}`, { timeoutMs: budget, crashRetries: 1, clear: false, beat });
+            // The cap ended it (not the shard's cap or the deadline): what the runner had not started goes back to the others.
+            const returned = budget < left && clock.now() - pulledAt >= budget ? await this.giveBackAfterCap(ctx, shard, ran, ordered) : [];
             for (const [spec, r] of ran.done) shard.done.set(spec, r);
             for (const [spec, why] of ran.missing) shard.missing.set(spec, why);
             if (ran.cause) shard.cause = ran.cause;
             const lost = [...ran.missing].filter(([, why]) => why === 'infra').map(([spec]) => spec);
-            await q.complete(org, req.suiteRunId, batch.filter((s) => !lost.includes(s)), new Date(clock.now()));
+            await q.complete(org, req.suiteRunId, batch.filter((s) => !lost.includes(s) && !returned.includes(s)), new Date(clock.now()));
             if (lost.length === 0) continue;
             // The host or the runner failed: the specs go back to the others; what has no attempt left stays infra here, for the fresh host.
             const gone = await q.release(org, req.suiteRunId, shard.shard, new Date(clock.now()), lost);
@@ -851,6 +861,21 @@ export class SuiteEngine {
             }
             return;
         }
+    }
+
+    /** The specs a capped pull never started return to the queue (another shard runs them); the stuck one stays `not_run` and gets no fresh host. Returns the specs that went back. */
+    private async giveBackAfterCap(ctx: RunCtx, shard: ShardRun, ran: Ran, ordered: readonly string[]): Promise<string[]> {
+        const { stuck, giveBack } = splitAtCap(ordered, new Set(ran.done.keys()), { ordered: ctx.inputs.config.runner === 'cypress' });
+        // A spec that held a shard for its whole cap is not given a fresh host's whole window either.
+        for (const spec of stuck) if (ran.missing.get(spec) === 'not_run') ctx.skipped.add(spec);
+        const specs = giveBack.filter((s) => ran.missing.get(s) === 'not_run');
+        if (specs.length === 0) return [];
+        const back = await this.d.queue!.release(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, new Date(this.d.clock.now()), specs);
+        for (const spec of back.requeued) {
+            ran.missing.delete(spec);
+            shard.planned = shard.planned.filter((s) => s !== spec);
+        }
+        return back.requeued;
     }
 
     /**

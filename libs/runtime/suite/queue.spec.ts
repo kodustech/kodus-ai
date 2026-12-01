@@ -1,4 +1,4 @@
-import { afterLostClaim, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, queueEntries } from './queue';
+import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, queueEntries, splitAtCap } from './queue';
 
 const file = (path: string, sizeBytes = 100) => ({ path, sizeBytes });
 
@@ -80,5 +80,26 @@ describe('lost claims', () => {
     it('says a lease expired at its expiry and not before', () => {
         expect(leaseExpired(1_000, 999)).toBe(false);
         expect(leaseExpired(1_000, 1_000)).toBe(true);
+    });
+});
+
+describe('the spec cap of a pull', () => {
+    // The recipe caps a spec, not a batch: a pull of three may run three times the cap, never forever. No cap, no bound.
+    it('gives each spec of a batch the recipe cap and no bound without one', () => {
+        expect(batchCapMs(3, 120_000)).toBe(360_000);
+        expect(batchCapMs(0, 120_000)).toBe(120_000);
+        expect(batchCapMs(3, undefined)).toBeUndefined();
+        expect(batchCapMs(3, 0)).toBeUndefined();
+    });
+
+    // The runner takes the specs in order: the first it never reported is the one that held the shard, the rest never started.
+    it('names the first unreported spec as stuck and gives back the ones after it', () => {
+        expect(splitAtCap(['a', 'b', 'c', 'd'], new Set(['a']), { ordered: true })).toEqual({ stuck: ['b'], giveBack: ['c', 'd'] });
+        expect(splitAtCap(['a', 'b'], new Set(['a', 'b']), { ordered: true })).toEqual({ stuck: [], giveBack: [] });
+    });
+
+    // A runner that runs specs in parallel names no culprit: every unreported spec stays not_run, none is handed out again.
+    it('names every unreported spec as stuck when the runner does not take them in order', () => {
+        expect(splitAtCap(['a', 'b', 'c'], new Set(['a']), { ordered: false })).toEqual({ stuck: ['b', 'c'], giveBack: [] });
     });
 });

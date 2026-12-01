@@ -206,4 +206,34 @@ describe('the dynamic spec queue in the first pass', () => {
         expect(w.cell.maxConcurrentOnClaim).toBe(1);
         expect(Object.keys((await w.maps.newest(ORG, ENV))!.specs).sort()).toEqual(paths);
     });
+
+    // A spec that hangs holds its shard up to the shard's cap (25 min): the recipe's spec cap stops the pull, the hung spec is
+    // not_run (and not given a fresh host's window), and what the runner had not started goes back to the queue and runs.
+    describe('with the recipe spec cap (timeout.spec)', () => {
+        const names = ['a-hang.cy.ts', 'b.cy.ts', 'c.cy.ts'];
+        const specs = { 'a-hang.cy.ts': { ms: 20 * MIN }, 'b.cy.ts': { ms: 10_000 }, 'c.cy.ts': { ms: 10_000 } };
+        const withStats = async (w: ReturnType<typeof world>) => {
+            await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: 'a-hang.cy.ts', status: 'passed', durationMs: 30_000 }, { spec: 'b.cy.ts', status: 'passed', durationMs: 10_000 }, { spec: 'c.cy.ts', status: 'passed', durationMs: 10_000 }]);
+        };
+
+        it('stops the hung spec at the cap and still runs the specs that rode with it', async () => {
+            const w = world({ specs }, { queue: true, cfg: { maxShards: 1, specTimeoutMs: 2 * MIN } });
+            await withStats(w);
+            const t0 = w.clock.now();
+            const out = await w.engine.run(request(), w.inputs(names));
+            expect(statusOf(out)).toEqual({ 'a-hang.cy.ts': 'not_run', 'b.cy.ts': 'passed', 'c.cy.ts': 'passed' });
+            // 3 specs x 2 min for the pull, then the other two take 20 s: far from the hung spec's 20 minutes.
+            expect(w.clock.now() - t0).toBeLessThan(10 * MIN);
+            // The hung spec ran once: no fresh host started it again.
+            expect(w.cell.starts.filter((s) => s.specs.includes('a-hang.cy.ts'))).toHaveLength(1);
+            expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(false);
+        });
+
+        it('leaves the batch to its own cap when the recipe sets none', async () => {
+            const w = world({ specs }, { queue: true, cfg: { maxShards: 1 } });
+            await withStats(w);
+            const out = await w.engine.run(request(), w.inputs(names));
+            expect(Object.values(statusOf(out))).toEqual(Array(3).fill('passed'));
+        });
+    });
 });

@@ -66,3 +66,22 @@ export function afterLostClaim(attempts: number, maxAttempts: number = QUEUE_MAX
 
 /** Whether a claim's lease has run out at `now` (epoch ms). */
 export const leaseExpired = (leaseExpiresAt: number, now: number): boolean => leaseExpiresAt <= now;
+
+/**
+ * The most a pull may run when the recipe caps a spec (`timeout.spec`): that cap for each spec of the batch. Undefined without a
+ * cap, and the pull then runs until the shard's own cap or the suite's deadline, as before.
+ */
+export function batchCapMs(specCount: number, specTimeoutMs: number | undefined): number | undefined {
+    return specTimeoutMs === undefined || specTimeoutMs <= 0 ? undefined : Math.max(1, specCount) * specTimeoutMs;
+}
+
+/**
+ * A batch that ran out of its cap: the runner takes its specs in order, so the first one it never reported is the one that
+ * held the shard (`stuck`, recorded `not_run`), and the specs after it never started (`giveBack`, returned to the queue for the
+ * other shards). A runner that does not take them in order (`ordered: false`) names no culprit: every unreported spec is `stuck`.
+ */
+export function splitAtCap(batchInOrder: readonly string[], reported: ReadonlySet<string>, o: { ordered: boolean }): { stuck: string[]; giveBack: string[] } {
+    const left = batchInOrder.filter((s) => !reported.has(s));
+    if (!o.ordered || left.length === 0) return { stuck: left, giveBack: [] };
+    return { stuck: [left[0]], giveBack: left.slice(1) };
+}

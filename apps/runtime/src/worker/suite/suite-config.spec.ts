@@ -21,6 +21,13 @@ describe('the suite block of a recipe as the engine reads it', () => {
         expect(c.baseline).toBe(true);
     });
 
+    // The spec cap is the recipe's alone: without `timeout.spec` the engine bounds a pull by the shard's cap, as before.
+    it('carries timeout.spec as the spec cap and leaves it absent without one', () => {
+        const base = 'suite:\n  runner: cypress\n  command: npx cypress run --spec "{specs}"\n  specs: "cypress/e2e/**/*.cy.ts"\n';
+        expect(suiteConfigOf(recipeWith(`${base}  timeout: { spec: 5m }\n`))!.config.specTimeoutMs).toBe(5 * 60_000);
+        expect(suiteConfigOf(recipeWith(base))!.config.specTimeoutMs).toBeUndefined();
+    });
+
     it('takes what the recipe sets: directory, results, shard timeout, shard ceiling, gate, env, no baseline', () => {
         const c = suiteConfigOf(
             recipeWith(
