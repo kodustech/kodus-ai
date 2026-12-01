@@ -17,12 +17,23 @@ const maxLengthMessage = (maxLength: number) =>
  */
 export const validateTagMaxLength =
     (maxLength: number = DEFAULT_MAX_LENGTH) =>
-    (tags: string[] | undefined): true | string => {
-        const tooLong = tags?.find((tag) => tag.length > maxLength);
-        return tooLong === undefined
-            ? true
-            : `"${tooLong.slice(0, 20)}..." is too long. ${maxLengthMessage(maxLength)}`;
-    };
+    (tags: string[] | undefined): true | string =>
+        tagMaxLengthError(tags, maxLength) ?? true;
+
+/**
+ * The same message for display. A value stored over the limit makes the form
+ * invalid on load without recording a field error (that only happens on
+ * submit, which a disabled Save never runs), so the field shows this too.
+ */
+export const tagMaxLengthError = (
+    tags: string[] | undefined,
+    maxLength: number = DEFAULT_MAX_LENGTH,
+): string | null => {
+    const tooLong = tags?.find((tag) => tag.length > maxLength);
+    return tooLong === undefined
+        ? null
+        : `"${tooLong.slice(0, 20)}..." is too long. ${maxLengthMessage(maxLength)}`;
+};
 
 interface TagInputProps {
     tags: string[] | undefined;

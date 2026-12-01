@@ -103,3 +103,30 @@ describe("Base branches", () => {
         expect(valid).toBe(false);
     });
 });
+
+describe("a value stored over the limit", () => {
+    // The layout validates on mount, which marks the form invalid without a
+    // field error, and Save stays disabled, so the message must come from the
+    // stored value or the user never learns what blocks the save.
+    it("explains the keyword on load, before any submit", () => {
+        setup({ keywords: ["wip", LONG] });
+
+        expect(screen.getByText(/is too long/)).toBeInTheDocument();
+    });
+
+    it("explains the branch on load, before any submit", () => {
+        setup({ branches: ["main", LONG] });
+
+        expect(screen.getByText(/is too long/)).toBeInTheDocument();
+    });
+
+    it("clears the message once the long keyword is removed", () => {
+        const { getForm } = setup({ keywords: ["wip", LONG] });
+
+        act(() => {
+            getForm().setValue("ignoredTitleKeywords.value", ["wip"]);
+        });
+
+        expect(screen.queryByText(/is too long/)).not.toBeInTheDocument();
+    });
+});

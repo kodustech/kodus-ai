@@ -1,5 +1,8 @@
 import { FormControl } from "@components/ui/form-control";
-import TagInput, { validateTagMaxLength } from "@components/ui/tag-input";
+import TagInput, {
+    tagMaxLengthError,
+    validateTagMaxLength,
+} from "@components/ui/tag-input";
 import { Controller, useFormContext } from "react-hook-form";
 import { OverrideIndicatorForm } from "src/app/(app)/settings/code-review/_components/override";
 
@@ -42,7 +45,8 @@ export const IgnoredTitleKeywords = () => {
                     </FormControl.Helper>
 
                     <FormControl.Error>
-                        {fieldState.error?.message}
+                        {fieldState.error?.message ??
+                            tagMaxLengthError(field.value, 100)}
                     </FormControl.Error>
                 </FormControl.Root>
             )}

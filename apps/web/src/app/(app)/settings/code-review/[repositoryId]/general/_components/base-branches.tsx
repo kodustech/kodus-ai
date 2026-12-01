@@ -23,7 +23,10 @@ import {
     TableHeader,
     TableRow,
 } from "@components/ui/table";
-import { validateTagMaxLength } from "@components/ui/tag-input";
+import {
+    tagMaxLengthError,
+    validateTagMaxLength,
+} from "@components/ui/tag-input";
 import {
     Tooltip,
     TooltipContent,
@@ -341,7 +344,11 @@ export const BaseBranches = () => {
                         </FormControl.Helper>
 
                         <FormControl.Error>
-                            {fieldState.error?.message}
+                            {fieldState.error?.message ??
+                                tagMaxLengthError(
+                                    field.value,
+                                    MAX_BRANCH_LENGTH,
+                                )}
                         </FormControl.Error>
                     </FormControl.Root>
                 );
