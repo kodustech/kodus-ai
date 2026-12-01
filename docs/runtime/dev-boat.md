@@ -1,8 +1,18 @@
 # Run the Runtime dev stack on a VM with boat hosts
 
-> Status (checked against code 2026-11-28): implemented. `scripts/runtime/dev-boat-up.sh` and its templates exist with the flags described (`--public-host`, `--org`, `--boat-key-op`, `--image-store`, `--dry-run`, `--skip-llm-check`).
+> Status (checked against code 2026-12-01): implemented. `scripts/runtime/dev-boat-up.sh` and its templates exist with the flags described (`--public-host`, `--org`, `--boat-key-op`, `--image-store`, `--cell-base`, `--dry-run`, `--skip-llm-check`).
 
 One command starts the whole dev stack on your own VM (Docker, Linux) and points its Runs at boat hosts. It replaces the hand-made `~/fleet` files.
+
+## Quickstart for a teammate (checked 2026-12-01)
+
+Each item is yours to get with your own accounts; nothing below is shared in the repo.
+
+1. **Boat access.** Membership in the Kodus boat org (the cell bases are its saved snapshots) and the boat API key from the 1Password item "Kody Runtime dev - boat.env". Pass it with `--boat-key-op op://<vault>/<item>/<field>` (uses `op read`), never `op document get`.
+2. **A VM.** Linux with Docker and this branch checked out (a runo VM works: `runo up --here`). Open TCP 3410 to the boat hosts with a dedicated security group (see "Manual steps"); the UI, API and webhooks use 3000, 3001 and 3332.
+3. **An LLM with quota.** The dev OpenAI and OpenRouter keys are out of credit. Use the team's LiteLLM gateway (see "The LLM"); it is the only provider verified on 2026-12-01.
+4. **A GitHub token for the test repository** (see "Connect a repository"). Dev cells run with `-dev` and download the code with it.
+5. Run `scripts/runtime/dev-boat-up.sh --public-host <ip-or-dns> --org <org-uuid>` (start with `--dry-run`), then follow "Connect a repository" and "Check it".
 
 ## You need
 
@@ -33,7 +43,9 @@ Re-running is safe: it rewrites the files and applies the pool again.
 
 ## The cell base
 
-`BOAT_CELL_BASE` is one variable at the top of the script. Bump it when a new cell image is published, then re-run.
+`BOAT_CELL_BASE` is one variable at the top of the script (default `kodus-cell-dev-1c9857d97-gvisor-v54`). Pass `--cell-base <snapshot>` to use another one, or bump the default when a new cell image is published, then re-run. The name must be a saved snapshot boat still holds (`boat snapshots`): a default boat no longer holds leaves the pool with hosts that never boot.
+
+These dev bases start the cell with `-dev` (personal-token downloads), so the hub must accept dev cells: `RUNTIME_DEV_ALLOW_INSECURE_CELLS` defaults to `1` in `docker-compose.dev.yml`. Customer code runs only on the pilot base without `-dev` (`docs/runtime/pilot-runbook.md` sections 9 and 10).
 
 ## The LLM
 
@@ -41,6 +53,14 @@ The Runtime planner calls the product LLM gateway on `kodus-api`, which uses the
 
 - Dev LLM keys can be out of credit. The Runtime needs a provider that works, for example the team's LiteLLM gateway set up as the org's BYOK model in the UI.
 - If the org has a working BYOK model and the env has none, pass `--skip-llm-check`.
+- Verified on 2026-12-01: in the UI, **AI providers** → add an **OpenAI-compatible** provider with base URL `https://litellm.kodus.io/v1` and the LiteLLM dev key from the team vault, add the model **Deepseek V4.1 Flash** (`opencode_go/deepseek-v4.1-flash`), click **Test**, then in **Routing** make it the **Default model** and save. The `chatgpt/*` models of that gateway sit on a subscription with a weekly limit; when it is spent the Run ends with the provider-quota cause and the date it resets.
+
+## Connect a repository
+
+1. In the UI, connect GitHub with a personal access token that can read the test repository and write pull request comments (the stack sets `RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=true`, so the cell downloads the code with it). A PAT cannot write check runs: the Run publishes its comment and skips the check.
+2. **Kody Runtime** → create an environment with the repository, turn Runtime on for it, and click **Set up**. The setup reads `.kodus/workspace.yaml` (or `.kodus/workspace.runtime.yaml`) on the default branch, or writes one; it ends `active` (a first setup takes 10 to 40 minutes).
+3. Wait for the environment's template too before the first Run (`select state from runtime.runtime_env_templates order by updated_at desc limit 1` in `kodus_runtime` shows `ready`). A Run asked while it still builds ends `could_not_boot` with `platform:environment_not_prepared`; run it again once the template is ready.
+4. Comment `@kody runtime` on a pull request of that repository.
 
 ## Manual steps
 
