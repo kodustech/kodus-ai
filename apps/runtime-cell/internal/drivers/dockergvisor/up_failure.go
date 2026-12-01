@@ -90,7 +90,9 @@ wait:
 		case err = <-done:
 			break wait
 		case <-tick.C:
-			if s := d.failedService(upCtx, b.name, since); s != nil {
+			cs := projectContainers(upCtx, d, b.name)
+			b.observeServices(cs)
+			if s := failedIn(cs, since); s != nil {
 				sentinel = driver.ErrServiceExited
 				if s.State.OOMKilled {
 					sentinel = driver.ErrServiceOOM
@@ -134,7 +136,11 @@ func projectContainers(ctx context.Context, d *Driver, project string) []dockerc
 // from before a restart included) and one last started before `since` (an
 // earlier try's, which compose is about to recreate) are not.
 func (d *Driver) failedService(ctx context.Context, project string, since time.Time) *dockercli.Container {
-	cs := projectContainers(ctx, d, project)
+	return failedIn(projectContainers(ctx, d, project), since)
+}
+
+// failedIn is failedService over containers already read.
+func failedIn(cs []dockercli.Container, since time.Time) *dockercli.Container {
 	for i := range cs {
 		s := cs[i].State
 		if s.Restarting || s.Status == "restarting" {

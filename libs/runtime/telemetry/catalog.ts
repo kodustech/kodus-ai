@@ -282,8 +282,17 @@ export const CELL_PHASE_NAMES: ReadonlySet<string> = new Set([
 /** An offered PR image the cell did not take: this prefix and one of takePR's fixed codes (drivers/dockergvisor/prstore.go). */
 const PR_IMAGE_NOT_TAKEN = /^pr image not taken: [a-z_]{1,32}$/;
 
-/** A boot phase's name as telemetry may carry it: the cell's own names, else "build step". */
-export const telemetryPhaseName = (name: string): string => (CELL_PHASE_NAMES.has(name) || PR_IMAGE_NOT_TAKEN.test(name) ? name : 'build step');
+/**
+ * A service's start-to-healthy phase (drivers/dockergvisor/up.go: "service <name> healthy"). The name is a
+ * compose service name: the customer's text, so telemetry keeps the phase and drops the name.
+ */
+const SERVICE_HEALTHY = /^service [a-z0-9._-]{1,40} healthy$/;
+
+/** A boot phase's name as telemetry may carry it: the cell's own names, "service healthy", else "build step". */
+export const telemetryPhaseName = (name: string): string => {
+    if (CELL_PHASE_NAMES.has(name) || PR_IMAGE_NOT_TAKEN.test(name)) return name;
+    return SERVICE_HEALTHY.test(name) ? 'service healthy' : 'build step';
+};
 
 const WORD = /^[a-z][a-z0-9_]{0,63}$/;
 

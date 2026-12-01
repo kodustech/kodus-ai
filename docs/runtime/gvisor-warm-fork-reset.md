@@ -36,6 +36,7 @@ six-service figure (one container per service) instead of 97–122 s. **kodus-ai
 Where the time goes on kodus-ai: `downMs` and `restoreMs` are seconds. `seedMs` is compose waiting for each service's
 healthcheck in dependency order (postgres, mongo and rabbitmq start, then the API runs its migrations and seeds, then
 starts). That is 88–111 s, and no data trick removes it: the processes have to start.
+Each service with a healthcheck now shows as a boot phase, `service <name> healthy` (its container's start to the first healthy look, at most the four slowest), so the service that dominates this wait is a number on the Run (`up.go` `observeServices`). These overlap `compose up` and each other and are left out of the "not measured" sum.
 
 ## 2. The design
 

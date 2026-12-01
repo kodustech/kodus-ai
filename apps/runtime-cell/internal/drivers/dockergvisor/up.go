@@ -116,7 +116,71 @@ func (b *projectBoot) phases(t *driver.BootTiming) []driver.BootPhase {
 	}
 	// All of them, slowest first: the agent adds its own and bounds the list
 	// after it has measured what none of them cover (BootTiming.Phases).
-	return driver.MergePhases(-1, b.steps.Phases, b.own, own)
+	return driver.MergePhases(-1, b.steps.Phases, b.own, b.servicePhases(), own)
+}
+
+// maxServicePhases bounds how many services a boot names (the slowest): the
+// claim carries driver.MaxPhases phases in all, and the watch reads at most
+// maxServicesWatched.
+const (
+	maxServicePhases   = 4
+	maxServicesWatched = 16
+)
+
+// safeServiceName is a compose service name for a phase name: letters,
+// digits, dot, dash and underscore only (what compose allows), at most 40
+// characters. "" when nothing is left.
+func safeServiceName(name string) string {
+	var out []rune
+	for _, r := range strings.ToLower(name) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
+			out = append(out, r)
+		}
+		if len(out) == 40 {
+			break
+		}
+	}
+	return string(out)
+}
+
+// observeServices notes each service with a healthcheck the first time it is
+// seen healthy: ms from its container's start (not before compose up began)
+// to this look (the watch's cadence, upWatchEvery, late by at most that). A
+// service that compose held back for its dependencies starts after them, so
+// the number is its own warmup, not the wait. Services run side by side, so
+// these overlap each other and compose up.
+func (b *projectBoot) observeServices(cs []dockercli.Container) {
+	if b.upAt.IsZero() {
+		return
+	}
+	now := b.d.clock.Now()
+	for i := range cs {
+		c := &cs[i]
+		name := safeServiceName(serviceLabel(c))
+		if name == "" || c.State.Health != "healthy" {
+			continue
+		}
+		if _, seen := b.healthy[name]; seen || len(b.healthy) >= maxServicesWatched {
+			continue
+		}
+		if b.healthy == nil {
+			b.healthy = map[string]int64{}
+		}
+		from := c.StartedAt
+		if from.Before(b.upAt) {
+			from = b.upAt
+		}
+		b.healthy[name] = max(1, now.Sub(from).Milliseconds())
+	}
+}
+
+// servicePhases are the services seen healthy, as boot phases.
+func (b *projectBoot) servicePhases() []driver.BootPhase {
+	out := make([]driver.BootPhase, 0, len(b.healthy))
+	for name, ms := range b.healthy {
+		out = append(out, driver.BootPhase{Name: driver.ServicePhase(name), Ms: ms})
+	}
+	return driver.MergePhases(maxServicePhases, out)
 }
 
 // keepPhases records the boot's phases for the claim it booted for.
@@ -160,7 +224,10 @@ type projectBoot struct {
 	// pushPR: the builds ended, so the PR image is pushed once the boot does.
 	pushPR bool
 	// own are the boot's own steps' phases (timed).
-	own     []driver.BootPhase
+	own []driver.BootPhase
+	// healthy is, per service, the ms from its container's start to the first
+	// look that saw it healthy (observeServices).
+	healthy map[string]int64
 	steps   driver.BuildSteps
 	buildMs int64
 	// keys are the project's data volumes; abs its directory.
@@ -566,6 +633,9 @@ func (b *projectBoot) up() error {
 	if b.cs, err = d.d.Inspect(ctx, ids...); err != nil {
 		return err
 	}
+	// The services that turned healthy since the last look, the last ones
+	// included: compose returned because they had.
+	b.observeServices(b.cs)
 	return nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -148,6 +149,18 @@ type BootPhase struct {
 	Name    string
 	Ms      int64
 	Running bool
+}
+
+// ServicePhase is the phase of a compose service from its container's start
+// to its first healthy answer: "service <name> healthy". The name is a compose
+// service name already reduced to [a-z0-9._-].
+func ServicePhase(service string) string { return "service " + service + " healthy" }
+
+// IsServicePhase says whether a phase is a ServicePhase. Those run inside
+// "compose up" and beside each other, so they are not part of the sum of
+// what a claim's preparation measured.
+func IsServicePhase(name string) bool {
+	return strings.HasPrefix(name, "service ") && strings.HasSuffix(name, " healthy") && len(name) > len("service  healthy")
 }
 
 // MergePhases adds up phases of the same name (two services that both ran

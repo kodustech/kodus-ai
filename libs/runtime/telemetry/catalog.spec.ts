@@ -119,5 +119,8 @@ describe('the boot phase names a log may carry', () => {
         expect(telemetryPhaseName('pr image not taken: digest_mismatch')).toBe('pr image not taken: digest_mismatch');
         expect(telemetryPhaseName('pr image not taken: curl http://x')).toBe('build step');
         expect(telemetryPhaseName('RUN npm ci')).toBe('build step');
+        // a compose service's name is the customer's text: the phase stays, the name goes
+        expect(telemetryPhaseName('service acme-billing healthy')).toBe('service healthy');
+        expect(telemetryPhaseName('service Acme; curl x healthy')).toBe('build step');
     });
 });

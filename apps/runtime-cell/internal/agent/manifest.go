@@ -176,6 +176,9 @@ func (a *Agent) unmeasured(c *claims.Claim, phases []driver.BootPhase) driver.Bo
 	}
 	rest := end.Sub(c.AcquiredAt)
 	for _, p := range phases {
+		if driver.IsServicePhase(p.Name) {
+			continue // inside "compose up": counting it twice would hide a gap
+		}
 		rest -= time.Duration(p.Ms) * time.Millisecond
 	}
 	if rest < minUnmeasured {
