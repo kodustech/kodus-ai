@@ -408,3 +408,8 @@ Built and unit-tested (hub spec, Go driver tests); not proven live.
   `digest_mismatch`, `pull`, `load`) next to the existing `build.pr_image.*` lines; a pull still records `pull pr image`. Phases are clamped to at least 1 ms because
   `MergePhases` drops zero. They travel in the phases of `claim.ready` like any boot phase. The cause of Problem 2 (why every shard built) is still unknown: the
   next shard run will show the computed against the offered fingerprints and the inputs.
+- **Known limit:** a ready row whose images cannot serve (registry blobs collected, or built from another recipe) keeps being offered until it expires
+  (`PR_IMAGE_HARD_TTL_MS`): each Run of that sha pulls or misses, then builds, and never re-seeds the row. The cost is the build the reuse was meant to save, never a
+  wrong image (the cell takes only its own fingerprint). Invalidating the row on a reported miss or failed pull is not built.
+- **Telemetry:** `pull pr image`, `pr image miss` and `pr image not taken: <code>` are cell phase names (`CELL_PHASE_NAMES` and the code pattern in
+  `libs/runtime/telemetry/catalog.ts`), so logs carry them by name instead of `build step`. A build with no computed fingerprint records neither.

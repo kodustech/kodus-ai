@@ -254,7 +254,7 @@ func (d *Driver) buildUnit(ctx context.Context, ref driver.MachineRef, u *buildU
 				u.pulled = append(u.pulled, driver.BootPhase{Name: PhasePRImageSkipped + why, Ms: max(1, d.clock.Now().Sub(at).Milliseconds())})
 			}
 			reused = fromPR
-		} else {
+		} else if fp != "" {
 			// Images were offered and none is this build's: said once, with what feeds the fingerprint (never a value), so a
 			// fingerprint that differs between the builder and the shard can be told apart. The phase reaches the hub with the claim.
 			d.logPRMiss(ref, b, fp, pr)

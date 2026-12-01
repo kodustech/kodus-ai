@@ -276,10 +276,14 @@ export const promLabel = (key: string): string => key.replace(/[^a-zA-Z0-9_]/g, 
 export const CELL_PHASE_NAMES: ReadonlySet<string> = new Set([
     'export layers', 'send tarball', 'push layers', 'export cache', 'unpack image',
     'send context', 'import cache', 'compose down', 'compose up', 'first healthy',
+    'pull pr image', 'pr image miss',
 ]);
 
+/** An offered PR image the cell did not take: this prefix and one of takePR's fixed codes (drivers/dockergvisor/prstore.go). */
+const PR_IMAGE_NOT_TAKEN = /^pr image not taken: [a-z_]{1,32}$/;
+
 /** A boot phase's name as telemetry may carry it: the cell's own names, else "build step". */
-export const telemetryPhaseName = (name: string): string => (CELL_PHASE_NAMES.has(name) ? name : 'build step');
+export const telemetryPhaseName = (name: string): string => (CELL_PHASE_NAMES.has(name) || PR_IMAGE_NOT_TAKEN.test(name) ? name : 'build step');
 
 const WORD = /^[a-z][a-z0-9_]{0,63}$/;
 

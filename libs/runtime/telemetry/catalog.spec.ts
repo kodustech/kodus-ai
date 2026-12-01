@@ -6,7 +6,7 @@ import { PrometheusSerializer } from '@opentelemetry/exporter-prometheus';
 import { AggregationTemporality, MetricReader } from '@opentelemetry/sdk-metrics';
 
 import { CatalogMeter } from './instruments';
-import { blockerSignatureClass, canonicalKey, OTHER, promLabel, promMetricName, TAXONOMY } from './catalog';
+import { blockerSignatureClass, canonicalKey, OTHER, promLabel, promMetricName, TAXONOMY, telemetryPhaseName } from './catalog';
 
 const ROOT = join(__dirname, '../../..');
 
@@ -109,5 +109,15 @@ describe('the telemetry taxonomy', () => {
         const { resourceMetrics } = await reader.collect();
         const point = resourceMetrics.scopeMetrics[0].metrics[0].dataPoints[0].value as { buckets: { boundaries: number[] } };
         expect(point.buckets.boundaries).toEqual(TAXONOMY.metrics['runtime.claim.ready_wait'].buckets);
+    });
+});
+
+describe('the boot phase names a log may carry', () => {
+    it('names the PR image phases the cell chooses, and any other phase is a build step (repository text)', () => {
+        expect(telemetryPhaseName('pull pr image')).toBe('pull pr image');
+        expect(telemetryPhaseName('pr image miss')).toBe('pr image miss');
+        expect(telemetryPhaseName('pr image not taken: digest_mismatch')).toBe('pr image not taken: digest_mismatch');
+        expect(telemetryPhaseName('pr image not taken: curl http://x')).toBe('build step');
+        expect(telemetryPhaseName('RUN npm ci')).toBe('build step');
     });
 });
