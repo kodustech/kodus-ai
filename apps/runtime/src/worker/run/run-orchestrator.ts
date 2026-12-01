@@ -51,6 +51,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 import { ATTR, withRunSpan } from '@libs/runtime/telemetry';
 import { safeFailure } from '@libs/runtime/telemetry/failure';
 
+import { BUDGET_CAUSES, type BudgetCause, type TimeoutCause } from '@libs/runtime/contracts/enums';
 import { LlmBudgetExceededError, LlmUnavailableError } from '../agent/llm-gateway';
 import type { AgentPlan } from '../agent/runtime-agent';
 import { rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
@@ -124,6 +125,12 @@ export interface RunResult {
     conclusion?: string;
     title?: string;
 }
+
+/** The budget a refusal names, when it is one of the closed causes; anything else leaves the Run's generic error. */
+const budgetCauseOf = (e: unknown): BudgetCause | undefined => {
+    const scope = (e as { scope?: unknown }).scope;
+    return (BUDGET_CAUSES as readonly unknown[]).includes(scope) ? (scope as BudgetCause) : undefined;
+};
 
 class RunAbort extends Error {
     constructor(
@@ -450,6 +457,7 @@ function waitedPastBudget(deps: RunDeps, req: RuntimeRunRequested, side: 'base' 
     const canaries = deps.canaries.forRun(req);
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, canaries);
     const patch: Partial<RuntimeRunProjection> = {
+        timeoutCause: 'capacity',
         ...(first ? { bootFailure: bootFailureOf({ side, blocker: first, at: deps.now().toISOString(), clean }) } : {}),
         ...(capacity ? { capacity } : {}),
     };
@@ -603,7 +611,8 @@ export async function publish(
 ): Promise<string[]> {
     return deps.step('publish', async (): Promise<string[]> => {
         const at = deps.now().toISOString();
-        const computed = checkConclusionFor(state, verdict as any, reason, checkOptionsOf(req, ctx));
+        const stored = await deps.projection.get(req.runId);
+        const computed = checkConclusionFor(state, verdict as any, reason, { ...checkOptionsOf(req, ctx), ...(stored?.timeoutCause ? { timeoutCause: stored.timeoutCause } : {}) });
         const check = { ...computed, title: redactCanaries(computed.title, canaries) };
         await deps.projection.upsert(req.runId, { publishStartedAt: at, check });
         // Simulation and external verification have no publication authority or product target.
@@ -637,6 +646,8 @@ export async function publish(
                       bootFailure: current?.bootFailure,
                       noRuntimeEffect: current?.noRuntimeEffect,
                       coldBuild: current?.coldBuild,
+                      budgetCause: current?.budgetCause,
+                      timeoutCause: current?.timeoutCause,
                       exercised: current?.exercised,
                       keptChecks: current?.keptChecks,
                       intentChecks: current?.intentChecks,
@@ -929,7 +940,7 @@ async function finishRun(run: RunScope, state: RunState, verdict?: VerdictOutcom
         if (reportMs !== undefined) deps.log?.info(phaseLine(req, 'reporting', reportMs));
         deps.log?.info(finishedLine(req, { state, verdictState, totalMs: at - Date.parse(startedAt.at) }, { ...tally, reportMs }));
     });
-    const check = checkConclusionFor(state, verdict as any, reason, checkOptionsOf(req, ctx));
+    const check = checkConclusionFor(state, verdict as any, reason, { ...checkOptionsOf(req, ctx), ...(patch?.timeoutCause ? { timeoutCause: patch.timeoutCause } : {}) });
     return { state, verdictState, conclusion: check.conclusion, title: check.title };
 }
 
@@ -2012,7 +2023,7 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
     return span('runtime.run')(async () => {
         const run = await startRun(req, deps, opts, span);
         const queueTimeoutMs = runQueueTimeoutOf(run.startedAt, deps);
-        if (run.startedAt.waited > queueTimeoutMs) return finishRun(run, 'timed_out', undefined, `${Math.round(queueTimeoutMs / 60_000)} min in the queue`);
+        if (run.startedAt.waited > queueTimeoutMs) return finishRun(run, 'timed_out', undefined, `${Math.round(queueTimeoutMs / 60_000)} min in the queue`, { timeoutCause: 'capacity' });
 
         try {
             let providedPlan: AgentPlan | undefined;
@@ -2038,8 +2049,14 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
             await dropEarlyPlan(run);
             if (e instanceof RunAbort) return finishRun(run, e.state, undefined, e.reason, e.patch);
             // A spent budget is named as such (the planner's refusal carries its scope), not as an unreachable LLM.
-            if (e instanceof LlmBudgetExceededError && typeof (e as { reason?: unknown }).reason === 'string') return finishRun(run, 'errored', undefined, (e as unknown as { reason: string }).reason);
-            if (e instanceof LlmBudgetExceededError || e instanceof LlmUnavailableError) return finishRun(run, 'errored', undefined, `LLM unavailable: ${e.message}`);
+            // The closed cause (which budget) is what the comment and the page say; the free-text reason stays internal.
+            if (e instanceof LlmBudgetExceededError) {
+                const budgetCause = budgetCauseOf(e);
+                const patch = budgetCause ? { budgetCause } : undefined;
+                if (typeof (e as { reason?: unknown }).reason === 'string') return finishRun(run, 'errored', undefined, (e as unknown as { reason: string }).reason, patch);
+                return finishRun(run, 'errored', undefined, `LLM unavailable: ${e.message}`, patch);
+            }
+            if (e instanceof LlmUnavailableError) return finishRun(run, 'errored', undefined, `LLM unavailable: ${e.message}`);
             return finishRun(run, 'errored', undefined, (e as Error)?.message ?? 'unknown error');
         } finally {
             // A cancellation (or a throw past finish) ends the renewals too.
@@ -2094,11 +2111,13 @@ export async function finalizeStoppedRun(
     run: { runId: string; attempt: number; organizationId: string; correlationId: string; headSha: string },
     state: 'superseded' | 'cancelled' | 'timed_out' | 'errored',
     reason: string,
+    /** A timed_out Run: waited for capacity, or ran too long. Absent for any other stop (an expired fork approval). */
+    timeoutCause?: TimeoutCause,
 ): Promise<boolean> {
     const current = await deps.step('stopped:read', () => deps.projection.get(run.runId));
     if (!current || isTerminal(current.state) || current.publishStartedAt) return false;
     await releaseClaims(deps, run.organizationId, run.runId);
-    const moved = await transition(deps, run, state, { reason });
+    const moved = await transition(deps, run, state, { reason, ...(state === 'timed_out' && timeoutCause ? { timeoutCause } : {}) });
     if (!moved) return false;
     const published = (await publish(deps, run, state, undefined, reason)) ?? [];
     await deps.step('log:finished', async () => deps.log?.info(finishedLine(run, { state, verdictState: current.verdictState }, { ...newTally(), published })));

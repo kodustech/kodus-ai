@@ -53,7 +53,7 @@ export class PlanBudgetExceededError extends LlmBudgetExceededError {
 }
 
 /** The refusal's scope, spent and limit: the filter puts them under `details`; a body written straight has them at the top. */
-const budgetRefusal = (body: any): PlanBudgetExceededError => {
+export const budgetRefusal = (body: any): PlanBudgetExceededError => {
     const from = body?.details && typeof body.details === 'object' ? body.details : body;
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
     return new PlanBudgetExceededError(typeof from?.scope === 'string' ? from.scope : typeof body?.scope === 'string' ? body.scope : 'run', num(from?.spent), num(from?.limit));

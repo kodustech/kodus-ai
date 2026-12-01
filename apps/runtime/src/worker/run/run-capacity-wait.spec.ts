@@ -124,7 +124,7 @@ describe('waiting for room on a cell', () => {
         const req = shopRunRequest();
         await seed(projection, req);
         const result = await runRuntimeRun(req, deps);
-        expect(result).toMatchObject({ state: 'timed_out', conclusion: 'timed_out' });
+        expect(result).toMatchObject({ state: 'timed_out', conclusion: 'neutral' });
         const run = (await projection.get(req.runId))!;
         expect(run.reason).toMatch(/waited \d+ min for room on a cell/);
         expect(run.findings ?? []).toEqual([]);

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { BLOCKER_KINDS, FINDING_INTENTS, FINDING_KINDS, MAX_RECIPE_CHANGED_PATHS, PARTLY_TESTED_CHECKS, RECIPE_CHANGED_PATH, RUN_TRIGGERS, SECURITY_VIOLATION_SIGNATURE, VERDICTS } from '@libs/runtime/contracts/enums';
+import { BLOCKER_KINDS, BUDGET_CAUSES, TIMEOUT_CAUSES, FINDING_INTENTS, FINDING_KINDS, MAX_RECIPE_CHANGED_PATHS, PARTLY_TESTED_CHECKS, RECIPE_CHANGED_PATH, RUN_TRIGGERS, SECURITY_VIOLATION_SIGNATURE, VERDICTS } from '@libs/runtime/contracts/enums';
 import { KEPT_CHECK_SOURCE, KeptCheckOutcomeSchema, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
 import { RepositoryAliasSchema } from '@libs/runtime/contracts/workspace';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
@@ -277,6 +277,10 @@ export const RuntimeRunReportSchema = z.strictObject({
     /** The cell saw one side's code exfiltrate (blocked security_violation): which side and the alert kind, never the host. */
     securityViolation: z.strictObject({ side: z.enum(['base', 'pr']), signature: z.string().regex(SECURITY_VIOLATION_SIGNATURE) }).optional(),
     skipReason: z.enum(SKIP_REASONS).optional(),
+    /** errored: the LLM budget that was spent (contracts/enums.ts BUDGET_CAUSES). */
+    budgetCause: z.enum(BUDGET_CAUSES).optional(),
+    /** timed_out: waited for capacity or ran too long (contracts/enums.ts TIMEOUT_CAUSES); absent reads as ran too long. */
+    timeoutCause: z.enum(TIMEOUT_CAUSES).optional(),
     /** could_not_boot: the base fails too, and the kind of the first blocker. */
     /** needsSetup: nothing failed to boot; the cell holds no prepared image of the environment, and the setup has to run again. */
     /** alias: the repository of a multi-repository environment that did not boot, when the blocker names one. */

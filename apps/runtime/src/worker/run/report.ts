@@ -148,6 +148,10 @@ export function buildReport(args: {
     noRuntimeEffect?: { file: string }[];
     /** The projection's coldBuild: a side that built with no cache because the cell had evicted the environment's state. */
     coldBuild?: RuntimeRunReport['coldBuild'];
+    /** The projection's budgetCause: the LLM budget that stopped an errored Run. */
+    budgetCause?: RuntimeRunReport['budgetCause'];
+    /** The projection's timeoutCause: a timed_out Run that waited for capacity or ran too long. */
+    timeoutCause?: RuntimeRunReport['timeoutCause'];
     /** The projection's exercised: which changed lines the PR side ran (claim.exercised). */
     exercised?: RuntimeRunReport['exercised'];
     /** The projection's keptChecks: what the Run made of each kept check it carried. */
@@ -205,6 +209,8 @@ export function buildReport(args: {
         ...(args.coldBuild && !Number.isNaN(Date.parse(args.coldBuild.evictedAt))
             ? { coldBuild: { side: args.coldBuild.side, cause: 'build_state_evicted' as const, evictedAt: new Date(args.coldBuild.evictedAt).toISOString() } }
             : {}),
+        ...(args.state === 'errored' && args.budgetCause ? { budgetCause: args.budgetCause } : {}),
+        ...(args.state === 'timed_out' && args.timeoutCause ? { timeoutCause: args.timeoutCause } : {}),
         ...(args.exercised ? { exercised: args.exercised } : {}),
         ...(args.keptChecks?.length ? { keptChecks: keptChecksOf(args.keptChecks) } : {}),
         ...(args.state === 'nothing_to_test' && args.noRuntimeEffect?.length ? { noRuntimeEffect: args.noRuntimeEffect.slice(0, 20).map((f) => clip(f.file, 512)) } : {}),

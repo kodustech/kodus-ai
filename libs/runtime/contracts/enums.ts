@@ -174,6 +174,23 @@ export type ClaimConsumer = (typeof CLAIM_CONSUMERS)[number];
 export const RUN_TRIGGERS = ['pull_request', 'comment', 'run_again', 'simulate', 'external_finding'] as const;
 export type RunTrigger = (typeof RUN_TRIGGERS)[number];
 
+/**
+ * Which LLM budget stopped a Run: its own, the pull request's lifetime counter
+ * (it never resets), or the organization's UTC day. A closed set: the public
+ * text is chosen from it, never from the gateway's message.
+ */
+export const BUDGET_CAUSES = ['run', 'pull_request', 'org_day'] as const;
+export type BudgetCause = (typeof BUDGET_CAUSES)[number];
+
+/**
+ * Why a `timed_out` Run stopped: it waited for the queue or for room on a
+ * cell past its budget (Kodus's capacity, nothing to do with the PR), or it
+ * ran past its limit. Absent on Runs written before the field: read as a
+ * Run that ran too long.
+ */
+export const TIMEOUT_CAUSES = ['capacity', 'ran_too_long'] as const;
+export type TimeoutCause = (typeof TIMEOUT_CAUSES)[number];
+
 /** Conclusions of a Git check run. */
 export const CHECK_CONCLUSIONS = ['success', 'failure', 'neutral', 'skipped', 'action_required', 'cancelled', 'timed_out'] as const;
 export type CheckConclusion = (typeof CHECK_CONCLUSIONS)[number];

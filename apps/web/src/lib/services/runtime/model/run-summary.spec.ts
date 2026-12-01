@@ -791,6 +791,19 @@ describe("the verdict's one action", () => {
             );
             expect(s.todo?.action).toEqual({ kind: "run_again" });
         });
+        it("says Kody had no capacity when the Run timed out in the queue, without a host card", () => {
+            const s = summaryOf(partlyTestedRun({ state: "timed_out", timeoutCause: "capacity" }));
+            expect(s.headline).toBe("Kody had no capacity to run this in time");
+            expect(s.todo?.action).toEqual({ kind: "run_again" });
+        });
+        it("names the budget that stopped an errored Run, and offers Run again only where it helps", () => {
+            const of = (budgetCause: "run" | "pull_request" | "org_day") =>
+                summaryOf(partlyTestedRun({ state: "errored", budgetCause }));
+            expect(of("run").todo?.action).toEqual({ kind: "run_again" });
+            expect(of("pull_request").headline).toBe("This pull request used up its model budget");
+            expect(of("pull_request").todo?.action).toBeUndefined();
+            expect(plainText(of("org_day").todo!.text)).toContain("00:00 UTC");
+        });
         it("keeps an older timed out Run without a capacity card as before", () => {
             expect(summaryOf(partlyTestedRun({ state: "timed_out" })).headline).toBe(
                 "This Run hit its time limit before a verdict",

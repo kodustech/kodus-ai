@@ -30,6 +30,8 @@ export interface LlmResponse {
 
 export class LlmBudgetExceededError extends Error {
     readonly code = 'llm_budget_exceeded';
+    /** Which budget refused (contracts/enums.ts BUDGET_CAUSES), when the refusal says. */
+    declare readonly scope?: string;
 }
 
 export class LlmUnavailableError extends Error {
@@ -62,7 +64,7 @@ export class RecordedLlmGateway implements LlmGateway {
         const spent = this.used.get(req.runId) ?? 0;
         if (spent >= this.opts.maxTokensPerRun) {
             this.opts.metrics?.recordLlmBudget(spent / this.opts.maxTokensPerRun, { orgId: req.organizationId, state: 'exhausted' });
-            throw new LlmBudgetExceededError(`run ${req.runId} spent ${spent} tokens`);
+            throw Object.assign(new LlmBudgetExceededError(`run ${req.runId} spent ${spent} tokens`), { scope: 'run' });
         }
         const key = `${req.runId}:${req.task}`;
         const n = this.cursor.get(key) ?? 0;

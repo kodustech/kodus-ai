@@ -58,6 +58,34 @@ const setupFileLink = (environmentId: string) => ({
 
 const RUN_AGAIN = { kind: "run_again" } as const;
 
+/** What a Run stopped by a spent LLM budget says, per budget (the comment says the same, libs/runtime-publish). */
+const BUDGET_STOPS: Record<
+    NonNullable<RuntimeRun["budgetCause"]>,
+    { headline: string; explanation: string; todo: string; again: boolean }
+> = {
+    run: {
+        headline: "This Run used up its model budget",
+        explanation:
+            "Kody stopped before a verdict because this Run reached the model budget allowed for one Run.",
+        todo: "Run again starts with a fresh budget.",
+        again: true,
+    },
+    pull_request: {
+        headline: "This pull request used up its model budget",
+        explanation:
+            "Kody stopped before a verdict because this pull request reached its model budget, which does not reset by itself.",
+        todo: "Run again will not help until the limit is raised.",
+        again: false,
+    },
+    org_day: {
+        headline: "Your organization used up its model budget for the day",
+        explanation:
+            "Kody stopped before a verdict because the organization reached its daily model budget.",
+        todo: "The budget resets at 00:00 UTC; Run again after that.",
+        again: true,
+    },
+};
+
 const RUN_AGAIN_TODO: RichText = [
     "Run again. If it fails the same way, share this Run link with support.",
 ];
@@ -279,6 +307,23 @@ const summaryFor = (
                 ],
             ],
         };
+    if (
+        run.state === "timed_out" &&
+        run.timeoutCause === "capacity" &&
+        !timedOutForCapacity(run)
+    )
+        return {
+            headline: "Kody had no capacity to run this in time",
+            explanation: [
+                [
+                    "The Run waited in the queue or for a host and none had room in time. Nothing was booted or compared, and the pull request is not at fault.",
+                ],
+            ],
+            todo: {
+                text: ["Run again later."],
+                action: RUN_AGAIN,
+            },
+        };
     if (run.state === "timed_out" && timedOutForCapacity(run))
         return {
             headline: "No host had room for this Run",
@@ -404,6 +449,14 @@ const summaryFor = (
     const state = run.state;
     switch (state) {
         case "errored": {
+            if (run.budgetCause) {
+                const budget = BUDGET_STOPS[run.budgetCause];
+                return {
+                    headline: budget.headline,
+                    explanation: [[budget.explanation]],
+                    todo: { text: [budget.todo], ...(budget.again ? { action: RUN_AGAIN } : {}) },
+                };
+            }
             const hasRecordedVerdict =
                 findings.length > 0 ||
                 runPaths.testedCount > 0 ||

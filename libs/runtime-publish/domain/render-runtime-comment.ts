@@ -553,7 +553,7 @@ function checkOfView(report: RuntimeRunReport): CheckOutcome {
         report.state,
         verdict && 'findings' in verdict ? { ...verdict, ...(nothingToTest ? { nothingToTest: true as const } : {}), ...(actionRequired.length ? { actionRequired } : {}) } : (verdict as any),
         reason,
-        { securityViolation: !!report.securityViolation, ...(report.partlyTestedCheck ? { partlyTestedCheck: report.partlyTestedCheck } : {}) },
+        { securityViolation: !!report.securityViolation, ...(report.partlyTestedCheck ? { partlyTestedCheck: report.partlyTestedCheck } : {}), ...(report.timeoutCause ? { timeoutCause: report.timeoutCause } : {}) },
     );
 }
 
@@ -924,6 +924,22 @@ function footer(report: RuntimeRunReport, links: RuntimeLinks): string {
     return parts.join(' · ');
 }
 
+/**
+ * The Run stopped because an LLM budget was spent: which limit, whether Run again helps, and for the
+ * organization's day when it resets. Chosen from the closed cause; no ids and no token counts.
+ */
+function budgetLine(cause: NonNullable<RuntimeRunReport['budgetCause']>, links: RuntimeLinks): string {
+    const again = link('Run again', links.run && `${links.run}#run-again`);
+    switch (cause) {
+        case 'run':
+            return `Kody stopped this Run because it used up the model budget allowed for one Run, so it has no verdict. The review is not affected. ${again} starts with a fresh budget.`;
+        case 'pull_request':
+            return `Kody stopped this Run because this pull request has used up its model budget, which does not reset by itself. Run again will not help until the limit is raised. The review is not affected.`;
+        case 'org_day':
+            return `Kody stopped this Run because your organization used up its model budget for the day. The budget resets at 00:00 UTC; ${again} after that. The review is not affected.`;
+    }
+}
+
 /** One line under the title, per state (screen 9 wording; the review is never affected). */
 function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | undefined {
     switch (report.state) {
@@ -958,8 +974,11 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
         case 'awaiting_approval':
             return FORK_WAITING_LINE;
         case 'timed_out':
-            return `The Run took longer than the limit and was stopped. ${link('Run again', links.run && `${links.run}#run-again`)}`;
+            return report.timeoutCause === 'capacity'
+                ? `Kody had no capacity to run this in time, so nothing was tested. This is not a bug in the pull request and the review is not affected. ${link('Run again', links.run && `${links.run}#run-again`)} later.`
+                : `The Run took longer than the limit and was stopped. ${link('Run again', links.run && `${links.run}#run-again`)}`;
         case 'errored':
+            if (report.budgetCause) return budgetLine(report.budgetCause, links);
             return `Kody could not finish this Run. The review is not affected. ${link('Run again', links.run && `${links.run}#run-again`)}`;
         case 'cancelled':
         case 'superseded':

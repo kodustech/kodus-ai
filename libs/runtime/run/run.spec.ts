@@ -256,6 +256,9 @@ describe('decideRunVerdict and checkConclusionFor', () => {
         expect(checkConclusionFor('awaiting_approval').conclusion).toBe('action_required');
         expect(checkConclusionFor('superseded').conclusion).toBe('cancelled');
         expect(checkConclusionFor('timed_out').conclusion).toBe('timed_out');
+        // Waiting for capacity is Kodus's infrastructure: neutral. A Run that ran too long, or one from before the cause existed, stays timed_out.
+        expect(checkConclusionFor('timed_out', undefined, undefined, { timeoutCause: 'capacity' }).conclusion).toBe('neutral');
+        expect(checkConclusionFor('timed_out', undefined, undefined, { timeoutCause: 'ran_too_long' }).conclusion).toBe('timed_out');
         expect(checkConclusionFor('errored')).toEqual({ conclusion: 'neutral', title: 'Could not finish' });
         expect(checkConclusionFor('could_not_boot', { verdictState: 'could_not_boot' })).toEqual({ conclusion: 'neutral', title: 'Could not boot' });
     });

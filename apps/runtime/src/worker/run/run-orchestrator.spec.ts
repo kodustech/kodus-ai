@@ -575,6 +575,8 @@ describe('runRuntimeRun', () => {
         const result = await runRuntimeRun(req, deps);
         expect(result).toMatchObject({ state: 'errored', title: 'Could not finish' });
         expect((await projection.get(req.runId))!.reason).toContain('LLM');
+        // The closed cause the comment and the page speak from (the per-Run budget here).
+        expect((await projection.get(req.runId))!.budgetCause).toBe('run');
         expect([...claims.claims.values()].every((c) => c.released)).toBe(true);
     });
 
@@ -597,7 +599,17 @@ describe('runRuntimeRun', () => {
         const { deps, projection } = inMemoryRunDeps();
         const req = shopRunRequest({ requestedAt: new Date(Date.now() - 31 * 60_000).toISOString() });
         await seed(projection, req);
-        expect(await runRuntimeRun(req, deps)).toMatchObject({ state: 'timed_out', conclusion: 'timed_out' });
+        // The queue is Kodus's capacity, not the pull request: neutral, and the projection says why.
+        expect(await runRuntimeRun(req, deps)).toMatchObject({ state: 'timed_out', conclusion: 'neutral' });
+        expect((await projection.get(req.runId))!.timeoutCause).toBe('capacity');
+    });
+
+    it('a Run stopped as timed_out with no cause (it ran too long) keeps the timed_out check', async () => {
+        const { deps, projection } = inMemoryRunDeps();
+        const req = shopRunRequest();
+        await seed(projection, req);
+        await finalizeStoppedRun(deps, { runId: req.runId, attempt: req.attempt, organizationId: req.organizationId, correlationId: req.correlationId, headSha: req.pullRequest.headSha }, 'timed_out', '45 min', 'ran_too_long');
+        expect((await projection.get(req.runId))!).toMatchObject({ state: 'timed_out', timeoutCause: 'ran_too_long', check: { conclusion: 'timed_out' } });
     });
 
     it('waits in the queue as long as the worker allows (RUNTIME_QUEUE_TIMEOUT_MS), and says how long it waited when it times out', async () => {

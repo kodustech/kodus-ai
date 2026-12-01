@@ -12,6 +12,7 @@ import { COMMAND_STORE, RUNTIME_CONFIG, RUNTIME_RUN_PROJECTION_STORE, WorkerConf
 import type { DistributedLocks } from '../../shared/persistence/locks';
 import type { CommandStore } from '../../shared/persistence/pg-command-store';
 import { admissionWaitMs, type AdmissionReason, type AdmissionRecord, type AdmissionRef } from '../../shared/admission/admission-contract';
+import type { TimeoutCause } from '@libs/runtime/contracts/enums';
 import { awaitForkApproval, finalizeStoppedRun, QUEUE_TIMEOUT_MS, RUN_TIMEOUT_MS, RunOptions, runRuntimeRun } from '../run/run-orchestrator';
 import type { ForkApprovalMessage, RunDeps } from '../run/ports';
 import { ENVIRONMENT_SETUP_SERVICE, EnvironmentSetupService } from '../setup/environment-setup.service';
@@ -66,6 +67,8 @@ interface SetupWorkflowOptions {
 }
 const runRef = (req: Pick<RuntimeRunRequested, 'organizationId' | 'runId'>): AdmissionRef => ({ organizationId: req.organizationId, kind: 'run', key: req.runId });
 const terminalAdmission = (reason: AdmissionReason): StopState => reason === 'deadline' || reason === 'attempt_limit' ? 'timed_out' : reason === 'cancelled' ? 'cancelled' : 'errored';
+/** A Run the admission ended at its deadline or attempt limit never got room: Kodus's capacity, not a slow Run. */
+const admissionTimeoutCause = (state: StopState): TimeoutCause | undefined => (state === 'timed_out' ? 'capacity' : undefined);
 const admissionMessage = (reason: string) => `Runtime admission: ${reason}; Run again`;
 const stoppedRequest = (req: RuntimeRunRequested): StoppedRun => ({ runId: req.runId, organizationId: req.organizationId, attempt: req.attempt, correlationId: req.correlationId, headSha: req.pullRequest.headSha });
 export class AdmissionInputConflictError extends Error {
@@ -112,7 +115,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
     private readonly logger = new Logger('RunEngine');
     private runWorkflow!: (req: RuntimeRunRequested, opts: RunOptions) => Promise<unknown>;
     private forkGateWorkflow!: (req: RuntimeRunRequested) => Promise<unknown>;
-    private stopWorkflow!: (run: StoppedRun, state: StopState, reason: string) => Promise<unknown>;
+    private stopWorkflow!: (run: StoppedRun, state: StopState, reason: string, timeoutCause?: TimeoutCause) => Promise<unknown>;
     private setupWorkflow?: (cmd: RuntimeEnvironmentSetupRequested, opts?: SetupWorkflowOptions) => Promise<unknown>;
     private admissionWorkflow?: (ref: AdmissionRef, generation: number) => Promise<void>;
     private suiteWorkflow?: (cmd: RuntimeSuiteRequested) => Promise<unknown>;
@@ -186,7 +189,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             { name: FORK_GATE_WORKFLOW },
         );
         this.stopWorkflow = DBOS.registerWorkflow(
-            async (run: StoppedRun, state: StopState, reason: string) => finalizeStoppedRun({ ...factory.forStop(run), step: dbosStep }, run, state, reason),
+            async (run: StoppedRun, state: StopState, reason: string, timeoutCause?: TimeoutCause) => finalizeStoppedRun({ ...factory.forStop(run), step: dbosStep }, run, state, reason, timeoutCause),
             { name: STOP_WORKFLOW },
         );
         const setup = this.setup;
@@ -335,7 +338,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
      * workflow that releases, transitions and publishes, and returns at once:
      * a broker handler that stops many Runs never waits on any of them.
      */
-    async stop(run: StoppedRun, state: StopState, reason: string): Promise<string> {
+    async stop(run: StoppedRun, state: StopState, reason: string, timeoutCause?: TimeoutCause): Promise<string> {
         if (this.config.durableAdmission) {
             const cancelled = await this.admission!.store.cancel(runRef(run), state === 'timed_out' ? 'deadline' : state === 'errored' ? 'unavailable' : 'cancelled');
             if (cancelled.changed && cancelled.releasedTicket) {
@@ -345,12 +348,12 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         }
         await DBOS.cancelWorkflow(run.runId);
         if ((await DBOS.getWorkflowStatus(approvedRunWorkflowId(run.runId))) !== null) await DBOS.cancelWorkflow(approvedRunWorkflowId(run.runId));
-        return this.finalize(run, state, reason);
+        return this.finalize(run, state, reason, false, timeoutCause);
     }
 
-    private async finalize(run: StoppedRun, state: StopState, reason: string, bounded = false): Promise<string> {
+    private async finalize(run: StoppedRun, state: StopState, reason: string, bounded = false, timeoutCause?: TimeoutCause): Promise<string> {
         const input: StoppedRun = { runId: run.runId, organizationId: run.organizationId, attempt: run.attempt, correlationId: run.correlationId, headSha: run.headSha };
-        const handle = await DBOS.startWorkflow(this.stopWorkflow, { workflowID: `${input.runId}:stop`, ...(bounded ? { queueName: ADMISSION_FINALIZE_QUEUE, enqueueOptions: { queuePartitionKey: input.organizationId } } : {}) })(input, state, reason);
+        const handle = await DBOS.startWorkflow(this.stopWorkflow, { workflowID: `${input.runId}:stop`, ...(bounded ? { queueName: ADMISSION_FINALIZE_QUEUE, enqueueOptions: { queuePartitionKey: input.organizationId } } : {}) })(input, state, reason, timeoutCause);
         return handle.workflowID;
     }
 
@@ -372,7 +375,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         try {
             if (decision.status === 'refused') {
                 const state = terminalAdmission(decision.reason);
-                await finalizeStoppedRun({ ...this.depsFactory.forStop(req), step: dbosStep }, stoppedRequest(req), state, admissionMessage(decision.reason));
+                await finalizeStoppedRun({ ...this.depsFactory.forStop(req), step: dbosStep }, stoppedRequest(req), state, admissionMessage(decision.reason), admissionTimeoutCause(state));
                 completed = true;
                 return { state };
             }
@@ -535,7 +538,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
                     if (record.payload.kind === 'run' && workflow && workflow.status !== 'SUCCESS') {
                         const req = record.payload.request;
                         const projection = await this.projection.get(req.runId, { organizationId: req.organizationId });
-                        if (projection && !isTerminal(projection.state)) await this.finalize(stoppedRequest(req), workflow.status === 'CANCELLED' ? terminalAdmission(record.lastReason ?? 'cancelled') : 'errored', admissionMessage(record.lastReason ?? 'unavailable'));
+                        if (projection && !isTerminal(projection.state)) await this.finalize(stoppedRequest(req), workflow.status === 'CANCELLED' ? terminalAdmission(record.lastReason ?? 'cancelled') : 'errored', admissionMessage(record.lastReason ?? 'unavailable'), false, workflow.status === 'CANCELLED' ? admissionTimeoutCause(terminalAdmission(record.lastReason ?? 'cancelled')) : undefined);
                     }
                     await this.finishAdmission(record, record.executionId);
                     continue;
@@ -544,7 +547,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
                     if (workflow) await DBOS.cancelWorkflow(record.executionId);
                     if (record.payload.kind === 'run') {
                         const req = record.payload.request;
-                        await this.finalize(stoppedRequest(req), terminalAdmission(record.lastReason ?? 'cancelled'), admissionMessage(record.lastReason ?? 'cancelled'));
+                        await this.finalize(stoppedRequest(req), terminalAdmission(record.lastReason ?? 'cancelled'), admissionMessage(record.lastReason ?? 'cancelled'), false, admissionTimeoutCause(terminalAdmission(record.lastReason ?? 'cancelled')));
                     }
                     await this.finishAdmission(record, record.executionId);
                     continue;
@@ -632,7 +635,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             const state: StopState = wf.status === 'ERROR' ? 'errored' : 'timed_out';
             const reason = wf.status === 'ENQUEUED' ? `${Math.round(this.queueTimeoutMs / 60_000)} min in the queue` : wf.status === 'ERROR' ? 'workflow failed' : '45 min';
             this.logger.warn({ msg: 'sweep.finalize', runId, status: wf.status, state });
-            await this.stop(stoppedRun(run), state, reason);
+            await this.stop(stoppedRun(run), state, reason, state === 'timed_out' ? (wf.status === 'ENQUEUED' ? 'capacity' : 'ran_too_long') : undefined);
         }
         // 45 min from booting (§3), not counting a wait for room; the DBOS timeout is not used so a fork can wait for approval.
         for (const run of await this.projection.listLive()) {
@@ -644,7 +647,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
                 continue;
             }
             if (runPastLimit(run, now)) {
-                await this.stop(stoppedRun(run), 'timed_out', '45 min');
+                await this.stop(stoppedRun(run), 'timed_out', '45 min', 'ran_too_long');
             }
         }
     }

@@ -1,6 +1,7 @@
 // LLM budget of the Runtime gateway (ADR-057, §11): per Run, per PR and per
 // org per day. The Run limit is the lower of the gateway's and the ceiling the
 // product signed into the Run token.
+import type { BudgetCause } from '@libs/runtime/contracts/enums';
 
 export interface RuntimeLlmBudgetLimits {
     perRun: number;
@@ -20,7 +21,7 @@ export interface RuntimeLlmSpend {
     orgToday: number;
 }
 
-export type BudgetScope = 'run' | 'pull_request' | 'org_day';
+export type BudgetScope = BudgetCause;
 
 export type BudgetDecision =
     | { allowed: true; remaining: number }

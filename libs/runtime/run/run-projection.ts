@@ -1,3 +1,4 @@
+import type { BudgetCause, TimeoutCause } from '@libs/runtime/contracts/enums';
 import type { KeptCheckOutcome } from '@libs/runtime/contracts/kept-check';
 import type { SetupRecipeOrigin } from '@libs/runtime/contracts/runtime-commands';
 import type {
@@ -196,6 +197,10 @@ export interface RuntimeRunProjection {
     bootFailure?: RunBootFailure;
     /** A side whose builds ran with no cache: the cell had evicted the environment's build state (when). The comment and the page say so. */
     coldBuild?: { side: 'base' | 'pr'; cause: 'build_state_evicted'; evictedAt: string };
+    /** An errored Run stopped because an LLM budget was spent: which one. Shown as a specific line, never as the generic error. */
+    budgetCause?: BudgetCause;
+    /** A timed_out Run: waited for capacity (queue or a cell's room) or ran too long. Absent: ran too long. */
+    timeoutCause?: TimeoutCause;
     finishedAt?: string;
     updatedAt: string;
 }

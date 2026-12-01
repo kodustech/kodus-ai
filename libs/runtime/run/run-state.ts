@@ -1,4 +1,4 @@
-import { type BlockerKind, type CheckConclusion as SharedCheckConclusion, DEFAULT_PARTLY_TESTED_CHECK, type FindingIntent, type FindingKind, type PartlyTestedCheck, type Verdict } from '@libs/runtime/contracts/enums';
+import { type BlockerKind, type CheckConclusion as SharedCheckConclusion, DEFAULT_PARTLY_TESTED_CHECK, type FindingIntent, type FindingKind, type PartlyTestedCheck, type TimeoutCause, type Verdict } from '@libs/runtime/contracts/enums';
 
 import { type ExercisedSummary, exercisedShortfall } from './exercised-lines';
 import type { LeafChangeSet } from './leaf-changes';
@@ -459,6 +459,8 @@ export interface CheckOptions {
      * boot stays action_required, whatever it says.
      */
     partlyTestedCheck?: PartlyTestedCheck;
+    /** A timed_out Run that waited for the queue or a cell's room is neutral: Kodus's capacity, not the PR. */
+    timeoutCause?: TimeoutCause;
 }
 
 const SEVERITY: Record<CheckConclusion, number> = { success: 0, skipped: 1, neutral: 2, action_required: 3, cancelled: 3, timed_out: 3, failure: 4 };
@@ -577,7 +579,9 @@ export function checkConclusionFor(state: RunState, verdict?: VerdictForCheck, r
         case 'cancelled':
             return { conclusion: 'cancelled', title: state === 'superseded' ? 'Superseded by a newer push' : 'Cancelled' };
         case 'timed_out':
-            return { conclusion: 'timed_out', title: 'Timed out' };
+            return opts.timeoutCause === 'capacity'
+                ? { conclusion: 'neutral', title: 'No capacity to run in time' }
+                : { conclusion: 'timed_out', title: 'Timed out' };
         case 'errored':
             return { conclusion: 'neutral', title: 'Could not finish' };
         default:
