@@ -297,7 +297,8 @@ function buildStage({ verifyAnalyzerResult = false, storedConfig = null, codeHos
     const service = new BusinessValidationService(mcpManager, permission, parameters, skills);
     // A task the judge could not answer: the run records only `judge_failed`,
     // its reason and cause go to this warning (analyzer_failure: the call
-    // failed, a key, a quota or a timeout; parser_fallback: the answer).
+    // failed, a key or a quota; analyzer_timeout: it ran out of time;
+    // parser_fallback: the answer).
     const warn = service.logger.warn.bind(service.logger);
     service.logger.warn = (entry) => {
         const reason = String(entry?.message || '').match(/Could not judge \S+ \((\w+)\)/)?.[1];

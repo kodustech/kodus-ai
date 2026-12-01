@@ -37,7 +37,7 @@ const NOT_CHECKED: Record<string, { text: string; tone: string }> = {
         tone: "bg-[var(--yellow)]/12 text-[var(--yellow)]",
     },
     couldnt_judge: {
-        text: "The model couldn't judge this PR. If it ran out of time, pick a faster Business Rules model in Routing, then check again.",
+        text: "The model couldn't judge this PR. If it ran out of time, pick a faster Business Rules model in Routing (or in the repository's code review settings, when it sets its own model), then check again.",
         tone: "bg-[var(--bg-3)] text-[var(--text-muted)]",
     },
 };
@@ -46,7 +46,7 @@ const NOT_CHECKED: Record<string, { text: string; tone: string }> = {
 const NOT_CHECKED_BY_REASON: Record<string, string> = {
     too_many_references: `This PR names more than 3 tasks, which reads like a release, so nothing was checked. Comment "${RECHECK} KOD-123" with the one task id to check it against that task.`,
     too_large_for_model:
-        "This PR is too large for the Business Rules model to read at once. Split it, or pick a model with a larger context window in Routing, then check again.",
+        "This PR is too large for the Business Rules model to read at once. Split it, or pick a model with a larger context window in Routing (or in the repository's code review settings, when it sets its own model), then check again.",
     diff_unavailable:
         "Kody couldn't read this PR's changes from the Git provider. Check again in a moment.",
 };
