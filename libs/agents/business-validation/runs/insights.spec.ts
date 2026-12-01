@@ -1,4 +1,4 @@
-import { summarizeIntent, summarizeStatus } from './insights';
+import { pullRequestsIn, summarizeIntent, summarizeStatus } from './insights';
 import type { ValidationRunRecord } from './validation-run.repository';
 
 let seq = 0;
@@ -267,5 +267,145 @@ describe('summarizeIntent (UC-42)', () => {
             teamId: 'team-1',
             pullRequests: 2,
         });
+    });
+});
+
+const requirement = (overrides: Record<string, unknown>) => ({
+    requirement: 'Audit each export',
+    state: 'missing',
+    evidence: [],
+    confidence: 'high',
+    ...overrides,
+});
+const accepted = { by: 'dana', at: '2026-10-05T12:00:00Z' };
+
+describe("summarizeIntent · why PRs weren't checked", () => {
+    it('sorts them into no task, a task Kody could not read, a task too thin and a PR Kody could not judge', () => {
+        const cockpit = summarizeIntent([
+            run({ passed: true, tasks: [task()] }),
+            run({ outcome: 'skipped', skipReason: 'no_reference' }),
+            run({ outcome: 'task_required', passed: false }),
+            run({ outcome: 'skipped', skipReason: 'task_not_found' }),
+            run({ outcome: 'skipped', skipReason: 'no_capable_tracker' }),
+            run({ outcome: 'task_too_thin' }),
+            run({ outcome: 'skipped', skipReason: 'judge_timeout' }),
+            run({ outcome: 'skipped', skipReason: 'too_large_for_model' }),
+        ]);
+
+        expect(cockpit.ranOn).toBe(8);
+        expect(cockpit.pullRequests).toBe(1);
+        expect(cockpit.notChecked).toEqual({
+            no_task: 2,
+            couldnt_read: 2,
+            too_thin: 1,
+            couldnt_judge: 2,
+        });
+        expect(cockpit.notCheckedByReason).toMatchObject({
+            judge_timeout: 1,
+            too_large_for_model: 1,
+            task_not_found: 1,
+        });
+    });
+});
+
+describe('summarizeIntent · what became of the gaps Kody flagged', () => {
+    it('tells the gaps the team fixed after the flag from those still open and those waived', () => {
+        const cockpit = summarizeIntent([
+            run({
+                passed: false,
+                tasks: [
+                    task(
+                        [
+                            requirement({ state: 'met', previousState: 'missing' }),
+                            requirement({ state: 'met', previousState: 'partial' }),
+                            requirement({ state: 'missing' }),
+                            requirement({ state: 'partial', previousState: 'missing' }),
+                            requirement({ state: 'missing', accepted }),
+                            requirement({ state: 'met', disputed: 'overturned' }),
+                            requirement({ state: 'met' }),
+                        ],
+                        [{ change: 'renames a column', evidence: [], accepted }],
+                    ),
+                ],
+            }),
+        ]);
+
+        expect(cockpit.gaps).toEqual({
+            flagged: 6,
+            fixed: 2,
+            open: 2,
+            waived: 2,
+        });
+        expect(cockpit.notInTask).toEqual({ pullRequests: 1, accepted: 1 });
+    });
+});
+
+describe('pullRequestsIn · the PRs behind a number', () => {
+    const runs = [
+        run({
+            pullRequestNumber: 7,
+            pullRequestTitle: 'Export the report as CSV',
+            repositoryName: 'checkout',
+            passed: false,
+            createdAt: new Date('2026-10-06T12:00:00Z'),
+            tasks: [
+                task([
+                    requirement({ requirement: 'Audit each export', topic: 'audit_and_logging' }),
+                    requirement({ requirement: 'Export button', state: 'met' }),
+                ]),
+            ],
+        }),
+        run({
+            pullRequestNumber: 8,
+            passed: true,
+            createdAt: new Date('2026-10-07T12:00:00Z'),
+            tasks: [task([requirement({ state: 'met', previousState: 'missing' })])],
+        }),
+        run({
+            pullRequestNumber: 9,
+            outcome: 'skipped',
+            skipReason: 'judge_timeout',
+            createdAt: new Date('2026-10-08T12:00:00Z'),
+        }),
+    ];
+
+    it('lists the PRs with a gap still open and names what each still misses', () => {
+        const rows = pullRequestsIn(runs, 'gaps_open');
+
+        expect(rows).toEqual([
+            expect.objectContaining({
+                pullRequestNumber: 7,
+                pullRequestTitle: 'Export the report as CSV',
+                repositoryName: 'checkout',
+                tasks: [expect.objectContaining({ id: 'SAA-96' })],
+                details: [{ state: 'missing', text: 'Audit each export' }],
+            }),
+        ]);
+    });
+
+    it('lists the PRs whose gaps were fixed after the flag', () => {
+        expect(
+            pullRequestsIn(runs, 'gaps_fixed').map((r) => r.pullRequestNumber),
+        ).toEqual([8]);
+    });
+
+    it('lists the PRs Kody could not judge, with why', () => {
+        expect(pullRequestsIn(runs, 'couldnt_judge')).toEqual([
+            expect.objectContaining({
+                pullRequestNumber: 9,
+                details: [{ text: 'judge_timeout' }],
+            }),
+        ]);
+    });
+
+    it('lists the PRs that missed a topic, newest first', () => {
+        expect(
+            pullRequestsIn(runs, 'topic:audit_and_logging').map(
+                (r) => r.pullRequestNumber,
+            ),
+        ).toEqual([7]);
+        expect(
+            pullRequestsIn(runs, 'met').map((r) => r.pullRequestNumber),
+        ).toEqual([8]);
     });
 });

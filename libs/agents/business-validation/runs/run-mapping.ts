@@ -31,12 +31,32 @@ export interface CommitInfo {
 }
 
 /**
+ * What a coding agent leaves on the PR itself when its commits carry no
+ * trailer: the line it adds to the description, or its branch prefix. Only
+ * marks an agent writes, never its name in a sentence ("fixes the Claude
+ * provider").
+ */
+const PR_MARKS: Array<{ name: string; body?: RegExp; branch?: RegExp }> = [
+    {
+        name: 'Claude Code',
+        body: /generated with \[?claude code\b/i,
+        branch: /^claude\//i,
+    },
+    { name: 'Codex', body: /chatgpt\.com\/codex\//i, branch: /^codex\//i },
+    { name: 'Cursor', body: /cursor\.com\/(?:agents|background-agent)/i, branch: /^cursor\//i },
+    { name: 'Copilot agent', branch: /^copilot\//i },
+    { name: 'Devin', body: /app\.devin\.ai\/sessions\//i, branch: /^devin\//i },
+];
+
+/**
  * Who wrote the PR's code: a coding agent when its commits are authored or
- * co-authored by one, a person when they are not, unknown with no commits.
+ * co-authored by one, or the PR carries an agent's mark, a person when they
+ * are not, unknown with no commits.
  */
 export function detectAuthor(
     commits: CommitInfo[] | undefined,
     login?: string,
+    pullRequest: { body?: string; headRef?: string } = {},
 ): RunAuthor {
     if (!commits?.length) {
         return { kind: 'unknown', ...(login ? { login } : {}) };
@@ -56,6 +76,18 @@ export function detectAuthor(
                 ...(login ? { login } : {}),
             };
         }
+    }
+    const marked = PR_MARKS.find(
+        (mark) =>
+            (!!mark.body && mark.body.test(pullRequest.body ?? '')) ||
+            (!!mark.branch && mark.branch.test(pullRequest.headRef ?? '')),
+    );
+    if (marked) {
+        return {
+            kind: 'agent',
+            agent: marked.name,
+            ...(login ? { login } : {}),
+        };
     }
     return { kind: 'person', ...(login ? { login } : {}) };
 }
@@ -239,6 +271,9 @@ export function buildRun(
         repositoryId: request.repository?.id,
         repositoryName: request.repository?.name,
         pullRequestNumber: request.pullRequest?.number,
+        ...(request.pullRequest?.title
+            ? { pullRequestTitle: request.pullRequest.title }
+            : {}),
         platformType: request.platformType,
         door: request.door,
         ...(extra.trigger ? { trigger: extra.trigger } : {}),

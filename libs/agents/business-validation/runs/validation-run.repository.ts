@@ -20,6 +20,7 @@ export interface ValidationRunRecord {
     repositoryId?: string;
     repositoryName?: string;
     pullRequestNumber?: number;
+    pullRequestTitle?: string;
     platformType?: string;
     door: string;
     trigger?: string;

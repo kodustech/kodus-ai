@@ -222,6 +222,16 @@ export interface IntentCockpit {
     /** The share of checked PRs whose author couldn't be identified. */
     unidentifiedRate?: number;
     mostMissed: Array<{ topic: RequirementTopic; pullRequests: number }>;
+    /** PRs Business Logic ran on in the range, checked or not. */
+    ranOn: number;
+    /** Of the PRs not checked against a task, why, in the four ways a lead acts on. */
+    notChecked: Record<NotCheckedReason, number>;
+    /** The same PRs by the run's own reason (`judge_timeout`, `task_not_found`, …). */
+    notCheckedByReason: Record<string, number>;
+    /** What became of the requirements Kody flagged MISSING or PARTIAL. */
+    gaps: { flagged: number; fixed: number; open: number; waived: number };
+    /** Checked PRs with a change the task didn't ask for, and how many a reviewer accepted. */
+    notInTask: { pullRequests: number; accepted: number };
     byTeam: Array<{
         teamId: string;
         pullRequests: number;
@@ -229,6 +239,70 @@ export interface IntentCockpit {
         notInTaskRate?: number;
         withoutTaskRate?: number;
     }>;
+}
+
+/**
+ * Why a PR was not checked against a task, as a lead acts on it: the PR
+ * names no task (the team's process), Kody could not read the task (the
+ * setup), the task says too little (the ticket), or Kody could not judge it
+ * (the model, or a PR too large for it).
+ */
+export type NotCheckedReason =
+    | 'no_task'
+    | 'couldnt_read'
+    | 'too_thin'
+    | 'couldnt_judge';
+
+const NOT_CHECKED: Record<string, NotCheckedReason> = {
+    no_reference: 'no_task',
+    task_required: 'no_task',
+    too_many_references: 'no_task',
+    no_tracker: 'couldnt_read',
+    no_capable_tracker: 'couldnt_read',
+    task_not_found: 'couldnt_read',
+    tracker_unavailable: 'couldnt_read',
+    task_missing: 'couldnt_read',
+    task_too_thin: 'too_thin',
+    judge_failed: 'couldnt_judge',
+    judge_timeout: 'couldnt_judge',
+    diff_unavailable: 'couldnt_judge',
+    too_large_for_model: 'couldnt_judge',
+};
+
+/** The run's own reason it checked nothing: its skip reason, or its outcome. */
+function notCheckedReason(run: ValidationRunRecord): string | undefined {
+    if (run.outcome === 'validated') {
+        return undefined;
+    }
+    const reason =
+        run.outcome === 'skipped' ? (run.skipReason ?? '') : run.outcome;
+    return NOT_CHECKED[reason] ? reason : undefined;
+}
+
+type GapFate = 'fixed' | 'open' | 'waived';
+
+/**
+ * What became of a requirement Kody flagged: waived by a reviewer or
+ * overturned on dispute, fixed (MET after being flagged), or still open.
+ * `undefined` for one never flagged.
+ */
+function gapFate(r: RequirementVerdict): GapFate | undefined {
+    const raised =
+        r.state === 'missing' ||
+        r.state === 'partial' ||
+        r.previousState === 'missing' ||
+        r.previousState === 'partial' ||
+        r.disputed !== undefined;
+    if (!raised) {
+        return undefined;
+    }
+    if (r.accepted || r.disputed === 'overturned') {
+        return 'waived';
+    }
+    if (r.state === 'met') {
+        return 'fixed';
+    }
+    return r.state === 'missing' || r.state === 'partial' ? 'open' : undefined;
 }
 
 const WITHOUT_TASK = new Set([
@@ -322,7 +396,51 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
         }
     }
 
+    const notChecked: Record<NotCheckedReason, number> = {
+        no_task: 0,
+        couldnt_read: 0,
+        too_thin: 0,
+        couldnt_judge: 0,
+    };
+    const notCheckedByReason: Record<string, number> = {};
+    for (const run of latest) {
+        const reason = notCheckedReason(run);
+        if (reason) {
+            notChecked[NOT_CHECKED[reason]] += 1;
+            notCheckedByReason[reason] = (notCheckedByReason[reason] ?? 0) + 1;
+        }
+    }
+
+    const gaps = { flagged: 0, fixed: 0, open: 0, waived: 0 };
+    const notInTask = { pullRequests: 0, accepted: 0 };
+    for (const run of all.checked) {
+        let changes = 0;
+        for (const task of run.tasks) {
+            for (const r of task.requirements ?? []) {
+                const fate = gapFate(r);
+                if (fate) {
+                    gaps.flagged += 1;
+                    gaps[fate] += 1;
+                }
+            }
+            for (const c of task.outOfScope ?? []) {
+                changes += 1;
+                if (c.accepted) {
+                    notInTask.accepted += 1;
+                }
+            }
+        }
+        if (changes) {
+            notInTask.pullRequests += 1;
+        }
+    }
+
     return {
+        ranOn: latest.length,
+        notChecked,
+        notCheckedByReason,
+        gaps,
+        notInTask,
         pullRequests: all.checked.length,
         ...(all.metRate !== undefined ? { metRate: all.metRate } : {}),
         ...(all.notInTaskRate !== undefined
@@ -361,4 +479,152 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
             };
         }),
     };
+}
+
+/** A number on the Cockpit whose pull requests a lead can open (UC-42). */
+export type IntentBucket =
+    | 'met'
+    | 'not_met'
+    | 'not_in_task'
+    | `gaps_${GapFate}`
+    | NotCheckedReason
+    | `topic:${RequirementTopic}`
+    | `author:${string}`;
+
+export interface IntentPullRequest {
+    repositoryId?: string;
+    repositoryName?: string;
+    pullRequestNumber: number;
+    pullRequestTitle?: string;
+    /** When its latest check ran. */
+    checkedAt: string;
+    tasks: Array<{ tracker: string; id: string; title?: string; url?: string }>;
+    /** Why it is in the list: the requirements or changes, or the reason it wasn't checked. */
+    details: Array<{ state?: string; text: string }>;
+}
+
+/** The pull requests behind one of the Cockpit's numbers, newest first. */
+export function pullRequestsIn(
+    runs: ValidationRunRecord[],
+    bucket: IntentBucket,
+): IntentPullRequest[] {
+    const latest = latestPerPr(
+        [...runs]
+            .filter((r) => prKey(r))
+            .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
+    );
+    const firstAuthor = new Map<PrKey, ValidationRunRecord['author']>();
+    for (const run of [...runs].reverse()) {
+        const key = prKey(run);
+        if (key && run.author && !firstAuthor.has(key)) {
+            firstAuthor.set(key, run.author);
+        }
+    }
+    const authorName = (run: ValidationRunRecord) => {
+        const author =
+            run.firstAuthor ?? firstAuthor.get(prKey(run)!) ?? run.author;
+        return author?.kind === 'agent'
+            ? (author.agent ?? 'Agent')
+            : author?.kind === 'person'
+              ? 'People'
+              : 'Not identified';
+    };
+    const requirements = (
+        run: ValidationRunRecord,
+        keep: (r: RequirementVerdict) => boolean,
+    ) =>
+        run.tasks.flatMap((t) =>
+            (t.requirements ?? [])
+                .filter(keep)
+                .map((r) => ({ state: r.state, text: r.requirement })),
+        );
+
+    const details = (
+        run: ValidationRunRecord,
+    ): IntentPullRequest['details'] | undefined => {
+        const checked = run.outcome === 'validated';
+        if (bucket.startsWith('topic:')) {
+            const topic = bucket.slice('topic:'.length);
+            const missed = checked
+                ? requirements(
+                      run,
+                      (r) =>
+                          r.topic === topic &&
+                          (r.state === 'missing' ||
+                              r.state === 'partial' ||
+                              r.previousState === 'missing' ||
+                              r.previousState === 'partial'),
+                  )
+                : [];
+            return missed.length ? missed : undefined;
+        }
+        if (bucket.startsWith('author:')) {
+            return checked &&
+                authorName(run) === bucket.slice('author:'.length)
+                ? []
+                : undefined;
+        }
+        if (bucket.startsWith('gaps_')) {
+            const fate = bucket.slice('gaps_'.length);
+            const found = checked
+                ? requirements(run, (r) => gapFate(r) === fate)
+                : [];
+            return found.length ? found : undefined;
+        }
+        switch (bucket) {
+            case 'met':
+                return checked && run.passed ? [] : undefined;
+            case 'not_met':
+                return checked && !run.passed
+                    ? requirements(
+                          run,
+                          (r) =>
+                              (r.state === 'missing' || r.state === 'partial') &&
+                              !r.accepted,
+                      )
+                    : undefined;
+            case 'not_in_task': {
+                const changes = checked
+                    ? run.tasks.flatMap((t) =>
+                          (t.outOfScope ?? []).map((c) => ({
+                              state: c.accepted ? 'accepted' : 'not_in_task',
+                              text: c.change,
+                          })),
+                      )
+                    : [];
+                return changes.length ? changes : undefined;
+            }
+            default: {
+                const reason = notCheckedReason(run);
+                return reason && NOT_CHECKED[reason] === bucket
+                    ? [{ text: reason }]
+                    : undefined;
+            }
+        }
+    };
+
+    const rows: IntentPullRequest[] = [];
+    for (const run of latest) {
+        const found = details(run);
+        if (!found) {
+            continue;
+        }
+        rows.push({
+            repositoryId: run.repositoryId,
+            repositoryName: run.repositoryName,
+            pullRequestNumber: run.pullRequestNumber!,
+            ...(run.pullRequestTitle
+                ? { pullRequestTitle: run.pullRequestTitle }
+                : {}),
+            checkedAt: run.createdAt.toISOString(),
+            tasks: run.tasks.map((t) => ({
+                tracker: t.tracker,
+                id: t.id,
+                ...(t.title ? { title: t.title } : {}),
+                ...(t.url ? { url: t.url } : {}),
+            })),
+            details: found,
+        });
+    }
+    return rows;
 }
