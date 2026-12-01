@@ -206,7 +206,7 @@ export type BootBlockerCause = (typeof BOOT_BLOCKER_CAUSES)[number];
  * plan_failed: it produced no valid plan; planner_declined: it listed the entry point as one no request reaches;
  * explored_no_probe: it explored the base machine and still submitted no probe for it; no_probe_submitted: it
  * submitted a plan with no probe for it and explored nothing; validation_only: its probes were answered with the
- * same 4xx on both sides, so none got past validation to the changed code.
+ * same 4xx on both sides, so none got past validation to the changed code, and the Run has no measurement showing the changed lines ran.
  */
 export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only'] as const;
 export type NoProbeCause = (typeof NO_PROBE_CAUSES)[number];

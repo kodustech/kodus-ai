@@ -182,7 +182,7 @@ export interface ProbeVerdict {
     statusChange?: { base: number; pr: number };
     /**
      * Both sides answered this same 4xx (response-diff.ts agreedClientErrorOf): the request was refused before it
-     * reached the changed code. A not_reproduced probe with it settles nothing (validation_only, decideSealed).
+     * reached the changed code. A not_reproduced probe with it settles nothing unless the Run measured the changed lines running (changedLinesRan, decideSealed).
      */
     sameClientError?: number;
     /**
@@ -316,6 +316,9 @@ const SETTLES: ReadonlySet<Verdict> = new Set<Verdict>(['not_reproduced', 'new_e
 /** A probe both sides answered with the same 4xx: the same refusal says nothing of the changed code, so it settles no entry point. */
 export const validationOnly = (p: Pick<ProbeVerdict, 'verdict' | 'sameClientError'>) => p.verdict === 'not_reproduced' && p.sameClientError !== undefined;
 
+/** The Run measured its changed lines and some ran, with no shortfall against the org's threshold: evidence the changed code executed. */
+export const changedLinesRan = (s: ExercisedSummary | undefined): boolean => !!s?.measured && s.changed > 0 && s.exercised > 0 && !exercisedShortfall(s);
+
 /** A probe whose answer on the PR breaks an assertion quoted from the PR's text. */
 export const breaksStatedIntent = (p: Pick<ProbeVerdict, 'statedIntents'>) => !!p.statedIntents?.some((s) => s.failures.length > 0);
 
@@ -356,7 +359,11 @@ function decideSealed(input: VerdictInput): VerdictOutcome {
     const unintended = findings.filter((p) => p.intent !== 'intended');
     const intended = findings.filter((p) => p.intent === 'intended');
 
-    const settled = new Set(input.probes.filter((p) => SETTLES.has(p.verdict) && !validationOnly(p)).map((p) => p.entryPoint));
+    // The same refusal on both sides settles an entry point only when the Run measured that the changed lines ran:
+    // the measurement is per Run (exercised-lines.ts), not per file, so it is the Run's own signal. Unmeasured, or
+    // measured with none (or too few) of the changed lines run, it settles nothing.
+    const changedCodeRan = changedLinesRan(input.exercised);
+    const settled = new Set(input.probes.filter((p) => SETTLES.has(p.verdict) && (changedCodeRan || !validationOnly(p))).map((p) => p.entryPoint));
     // An intent probe the gate could not decide holds nothing back: the oracle is advisory until measured.
     const undecided = new Set(input.probes.filter((p) => p.verdict !== 'finding' && !DECIDED_WITHOUT_FINDING.has(p.verdict) && p.source !== 'intent').map((p) => p.entryPoint));
     const uncovered = input.entryPoints.filter(

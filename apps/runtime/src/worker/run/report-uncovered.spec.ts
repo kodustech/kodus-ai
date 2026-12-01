@@ -37,6 +37,26 @@ describe('uncoveredOf', () => {
         expect(renderReportComment(report, {})).toContain('refused the same way on both sides');
     });
 
+    // Behavior: the same 4xx on both sides is real coverage of a validator the PR changed, but only with evidence the changed lines ran.
+    it('settles a same-4xx probe when the Run measured the changed lines running, and keeps it uncovered otherwise', () => {
+        const refused = { ...probe('POST /orders', 'not_reproduced'), sameClientError: 422 };
+        const run = (exercised: any) => decideRunVerdict({ entryPoints: ['POST /orders'], probes: [refused], ...(exercised ? { exercised } : {}) });
+        // measured, changed lines ran above the threshold: settles as before
+        expect(run({ exercised: 3, changed: 4, threshold: 0.5, measured: true, language: 'typescript' }).verdictState).toBe('no_regressions');
+        // unmeasured (unsupported language, no source map, no answer): conservative
+        for (const exercised of [undefined, { exercised: 0, changed: 0, threshold: 0.5, measured: false }, { exercised: 0, changed: 0, threshold: 0.5, measured: false, reason: 'no_source_map' }]) {
+            const out = run(exercised);
+            expect(out.verdictState).toBe('partly_tested');
+            expect(out.uncoveredEntryPoints).toEqual(['POST /orders']);
+        }
+        // measured but the changed lines did not run (even with threshold 0): validation only
+        for (const threshold of [0.5, 0]) {
+            expect(run({ exercised: 0, changed: 4, threshold, measured: true, language: 'typescript' }).uncoveredEntryPoints).toEqual(['POST /orders']);
+        }
+        // measured, some ran but below the threshold: still not settled by the refusal
+        expect(run({ exercised: 1, changed: 4, threshold: 0.5, measured: true, language: 'typescript' }).uncoveredEntryPoints).toEqual(['POST /orders']);
+    });
+
     // Behavior: another probe that really ran the change settles the entry point as before; a 200 on both sides settles as before.
     it('settles an entry point a second probe covered, and one answered 200 on both sides', () => {
         const refused = { ...probe('POST /orders', 'not_reproduced'), sameClientError: 422 };
