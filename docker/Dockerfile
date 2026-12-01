@@ -89,7 +89,7 @@ RUN sed -e "s/__CLOUD_MODE__/${API_CLOUD_MODE}/g" \
 # rebuild → seconds. sharing=private because build:apps runs the 6 nest builds in
 # parallel against one shared cache dir.
 RUN --mount=type=cache,target=/usr/src/app/node_modules/.cache,sharing=locked \
-    pnpm run build:apps && pnpm run build:migrations
+    pnpm run build:apps && pnpm exec nest build runtime-fleet && pnpm run build:migrations
 
 # Install production dependencies only
 FROM base AS prod-deps
@@ -256,7 +256,8 @@ CMD ["node", "dist/apps/runtime/edge/main.js"]
 # runs `apply -f <dir>` from the deploy pipeline to write the pools (§5.2):
 #   docker run --rm -e RUNTIME_DATABASE_URL -v ./pools:/pools:ro <image> \
 #     node dist/apps/runtime/fleet/main.js apply -f /pools
-# Stops here, with the reason, until build:apps builds runtime-fleet (package.json).
+# The build stage compiles it with its own `nest build runtime-fleet` (build:apps in
+# package.json does not include it); the check below stops the image if that ever drifts.
 FROM runtime-control-plane AS runtime-fleet
 RUN test -s dist/apps/runtime/fleet/main.js \
  || { echo "dist/apps/runtime/fleet/main.js is missing: build:apps must run 'nest build runtime-fleet'" >&2; exit 1; }
