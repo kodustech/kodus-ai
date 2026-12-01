@@ -537,6 +537,7 @@
             "libs/runtime/api/application/recipe-author/suite-block.spec.ts",
             "libs/runtime/api/application/recipe-author/workspace-authoring.spec.ts",
             "libs/runtime/api/application/recipe-author/workspace-repo-reader.spec.ts",
+            "libs/runtime/api/application/run-public-view.spec.ts",
             "libs/runtime/api/infrastructure/a2a/__tests__/a2a-body-parser.spec.ts",
             "libs/runtime/api/infrastructure/local-git-repo.reader.spec.ts",
             "libs/runtime/api/infrastructure/runtime-pool-scheduler.cron.spec.ts",
