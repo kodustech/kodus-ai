@@ -1,6 +1,7 @@
 import { type ClaimState, isClaimStateIn, isFinalClaimState, LIVE_CLAIM_STATES, MACHINE_HOLDING_CLAIM_STATES, OPEN_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { type AcquireRequest, type Blocked, type Claim, claimCeilingSeconds, isolationUnavailable, machineMinutesExhausted, prImageUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
+import { LATEST_IMAGE } from '@libs/runtime/gate/gate';
 import { type BootPhases, type ClaimRepo, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
 import { bootOutputOf } from '@libs/runtime/run/boot-failure';
@@ -636,7 +637,9 @@ export class ClaimService {
         const { cellId, claimId } = ids;
         const siblingKeys = siblingKeysOf(req.runId, req.idempotencyKey);
         const sizeMb = this.sizeMbOf(session, req);
-        const memoryClaim = { claimId, runId: req.runId, side: req.ref.side, consumer: req.consumer, sizeMb, ...(siblingKeys.length ? { siblingClaimIds: siblingKeys.map((k) => claimIdFor(req.organizationId, k)) } : {}) };
+        // A Run whose image is pinned to a bake (not `latest`) boots its base from it, unless the base is built cold or spans repositories (the bake holds one commit of one repository).
+        const bootsBake = req.consumer === 'runtime' && !!req.imageId && req.imageId !== LATEST_IMAGE && !req.skipBake && !req.repos?.length;
+        const memoryClaim = { claimId, runId: req.runId, side: req.ref.side, consumer: req.consumer, sizeMb, ...(bootsBake ? { bootsBake } : {}), ...(siblingKeys.length ? { siblingClaimIds: siblingKeys.map((k) => claimIdFor(req.organizationId, k)) } : {}) };
         // A host bound to this side alone (a pair split across hosts): the other side boots on its own host, so nothing is set aside for it here.
         const side = req.ref.side;
         // A base built cold has its own key beside the sides' (placement side 'cold').
@@ -665,7 +668,7 @@ export class ClaimService {
             return noCapacity(cellId, `${why}; nothing was started, ${then}`, fit);
         }
         if (fit.kind === 'admitted') this.log('info', 'claim.memory_admitted', { ...ids, side: req.ref.side, needMb: fit.needMb, siblingMb: fit.siblingMb });
-        const sizes = fit.kind === 'admitted' ? this.memory.sizesOf(cellId, { side: req.ref.side, consumer: req.consumer, sizeMb }) : null;
+        const sizes = fit.kind === 'admitted' ? this.memory.sizesOf(cellId, { side: req.ref.side, consumer: req.consumer, sizeMb, bootsBake }) : null;
         if (sizes && req.admission) sizes.bootMb = this.memory.ticketOf(req.admission)?.bootMb ?? sizes.bootMb;
         // The vCPUs the claim runs with (the usage report's vCPU·min): its size's, else (a sandbox)
         // the cell's sandbox size's, else the cell's default size's when its hello says it; none

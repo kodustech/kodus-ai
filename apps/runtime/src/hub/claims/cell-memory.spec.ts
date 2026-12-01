@@ -2,7 +2,8 @@ import { CellMemoryBook, siblingKeysOf, WAITER_TTL_MS } from './cell-memory';
 
 // the dev cell (ADR-070): 15 GB less the reserve, claims at -gvisor-mem-limit 12g, ready at 2g.
 const report = (committedMb: number) => ({ allocatableMb: 14_745, committedMb, bootMb: 12_288, readyMb: 2_048 });
-const claim = (run: string, side: 'base' | 'pr') => ({ claimId: `${run}:${side}`, runId: run, side, consumer: 'runtime' as const });
+// The Run's image is pinned to a bake: its base boots from it, at the ready size (bootsBake).
+const claim = (run: string, side: 'base' | 'pr') => ({ claimId: `${run}:${side}`, runId: run, side, consumer: 'runtime' as const, bootsBake: true });
 
 describe('CellMemoryBook', () => {
     it('a cell that sends no memory is admitted by slots, as before', () => {
@@ -158,6 +159,33 @@ describe('CellMemoryBook', () => {
             const book = new CellMemoryBook();
             book.report('cell', report(0), [], 0);
             expect(book.sizesOf('cell', { side: 'pr', consumer: 'sandbox', sizeMb: 8_192 })).toEqual({ bootMb: 8_192, readyMb: 8_192, allocatableMb: 14_745 });
+        });
+    });
+
+    describe('a base the hub cannot tell from a cold build', () => {
+        const cold = (run: string, side: 'base' | 'pr', sizeMb: number) => ({ claimId: `${run}:${side}`, runId: run, side, consumer: 'runtime' as const, sizeMb });
+        const big = (committedMb: number) => ({ allocatableMb: 20_000, committedMb, bootMb: 12_288, readyMb: 4_096 });
+
+        it('is admitted at the size it asked, not the cell default ready size (a 7168 MB base was counted 4096 MB while it built cold)', () => {
+            const book = new CellMemoryBook();
+            book.report('cell', big(0), [], 0);
+            expect(book.admit('cell', cold('r1', 'base', 7_168), 1)).toEqual({ kind: 'admitted', needMb: 7_168, siblingMb: 7_168 });
+            expect(book.sizesOf('cell', cold('r1', 'base', 7_168))).toEqual({ bootMb: 7_168, readyMb: 4_096, allocatableMb: 20_000 });
+        });
+
+        it('keeps both sides of a Run on one host when they fit at the asked size, and waits when they do not', () => {
+            const book = new CellMemoryBook();
+            book.report('cell', big(0), [], 0);
+            expect(book.admit('cell', cold('r1', 'base', 7_168), 1).kind).toBe('admitted');
+            expect(book.admit('cell', cold('r1', 'pr', 7_168), 2)).toEqual({ kind: 'admitted', needMb: 7_168, siblingMb: 0 });
+            // 14336 held: a second Run's pair (14336) does not fit the 5664 MB left.
+            expect(book.admit('cell', cold('r2', 'base', 7_168), 3)).toMatchObject({ kind: 'wait', needMb: 14_336 });
+        });
+
+        it('counts a base that boots from a bake at the ready size (bootsBake)', () => {
+            const book = new CellMemoryBook();
+            book.report('cell', big(0), [], 0);
+            expect(book.admit('cell', { ...cold('r1', 'base', 7_168), bootsBake: true }, 1)).toEqual({ kind: 'admitted', needMb: 4_096, siblingMb: 7_168 });
         });
     });
 

@@ -45,6 +45,14 @@ export interface MemoryClaim {
     /** The machine size the claim asks (MB); absent: the cell's default. A sandbox always has one (ClaimService.sizeMbOf). */
     sizeMb?: number;
     /**
+     * The hub knows the Run boots its base from a bake of its environment: the claim names a bake's image id (not `latest`), is not
+     * built cold (skipBake) and spans no other repository. The base is then counted at the cell's ready size while it boots; a PR
+     * claim of the Run carries it too, so the base set aside for it is sized the same. Absent: counted at its requested size, since
+     * the hub cannot tell a bake boot from a cold build (the cell settles it: a warm pool machine or a bake made on that cell counts
+     * at ready, claimMemoryNeed in apps/runtime-cell/internal/agent/memory.go; any other claim at build size, countBoot).
+     */
+    bootsBake?: boolean;
+    /**
      * The ids the Run's other claim may have (siblingKeysOf). A cell that lists
      * one holds that side already: after a hub restart or a new session the
      * book has no record of admitting it, and would make this side wait for it.
@@ -166,10 +174,14 @@ export class CellMemoryBook {
         if (h.runId && ![...s.held.values()].some((x) => x.runId === h.runId)) s.setAside = s.setAside.filter((x) => x.runId !== h.runId);
     }
 
-    /** What a claim is counted for while it boots, by the cell's report: the base of a Run at its ready size (it boots from the bake). */
-    private needOf(r: HeartbeatMemory, c: Pick<MemoryClaim, 'side' | 'consumer' | 'sizeMb'>): number {
+    /**
+     * What a claim is counted for while it boots, by the cell's report: its requested size, and the base of a Run that boots from a
+     * bake (`bootsBake`) at the smaller ready size. A base the hub cannot tell from a cold build is admitted at what it asked: at
+     * the ready size a base that then built cold held 4096 MB of a 7168 MB claim until the cell corrected it.
+     */
+    private needOf(r: HeartbeatMemory, c: Pick<MemoryClaim, 'side' | 'consumer' | 'sizeMb' | 'bootsBake'>): number {
         const boot = c.sizeMb && c.sizeMb > 0 ? c.sizeMb : r.bootMb;
-        return c.consumer === 'runtime' && c.side === 'base' ? Math.min(boot, r.readyMb) : boot;
+        return c.consumer === 'runtime' && c.side === 'base' && c.bootsBake ? Math.min(boot, r.readyMb) : boot;
     }
 
     /** Admits the claim on the cell if it fits now and nobody who asked first still waits (see the file comment). */
@@ -261,7 +273,7 @@ export class CellMemoryBook {
      * smaller of its size and readyMb once ready (HeartbeatMemorySchema).
      * Null when the cell sends no memory.
      */
-    sizesOf(cellId: string, c: Pick<MemoryClaim, 'side' | 'consumer' | 'sizeMb'>): { bootMb: number; readyMb: number; allocatableMb: number } | null {
+    sizesOf(cellId: string, c: Pick<MemoryClaim, 'side' | 'consumer' | 'sizeMb' | 'bootsBake'>): { bootMb: number; readyMb: number; allocatableMb: number } | null {
         const r = this.cells.get(cellId)?.report;
         if (!r) return null;
         const bootMb = this.needOf(r, c);
