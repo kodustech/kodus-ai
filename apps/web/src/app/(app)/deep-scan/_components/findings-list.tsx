@@ -70,7 +70,11 @@ export const FindingsList = ({
     severity: SeverityLevel | null;
 }) => {
     const [peek, setPeek] = useQueryState("peek");
-    const shownRepositories = new Set(shown.map((f) => f.repository.id)).size;
+    // Id and name: findings carry no platform, and the same id can be a
+    // GitHub repository and a GitLab project.
+    const shownRepositories = new Set(
+        shown.map((f) => `${f.repository.id}:${f.repository.name}`),
+    ).size;
 
     // Counted under the same severity filter the list shows.
     const countOf = (value: FindingsStatusFilter) =>

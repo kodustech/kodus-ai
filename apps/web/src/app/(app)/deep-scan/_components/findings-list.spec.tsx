@@ -16,14 +16,14 @@ jest.mock("@components/system/issue-severity-level-badge", () => ({
     IssueSeverityLevelBadge: () => null,
 }));
 
-const finding = (uuid: string, repoId: string) =>
+const finding = (uuid: string, repoId: string, name = `repo-${repoId}`) =>
     ({
         uuid,
         title: `Finding ${uuid}`,
         severity: "high",
         status: "open",
         filePath: "src/a.ts",
-        repository: { id: repoId, name: `repo-${repoId}` },
+        repository: { id: repoId, name },
         createdAt: new Date().toISOString(),
     }) as any;
 
@@ -53,5 +53,14 @@ describe("FindingsList fix prompt", () => {
         expect(
             screen.getByText("Pick a repository to copy a fix prompt"),
         ).toBeTruthy();
+    });
+
+    it("tells apart two repositories that share an id", () => {
+        renderList([
+            finding("1", "7", "gh-repo"),
+            finding("2", "7", "gl-repo"),
+        ]);
+
+        expect(screen.queryByText(/^Copy/)).toBeNull();
     });
 });

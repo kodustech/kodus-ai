@@ -63,3 +63,14 @@ describe("ScanStatusBanner", () => {
         expect(screen.getByText(/acme\/old was scanned/)).toBeTruthy();
     });
 });
+
+describe("ScanStatusBanner filtered to a repository", () => {
+    it("does not claim a repository was never scanned", () => {
+        render(<ScanStatusBanner scans={[]} filtered />);
+
+        expect(
+            screen.getByText("No recent scan of this repository"),
+        ).toBeTruthy();
+        expect(screen.queryByText("No repository scanned yet")).toBeNull();
+    });
+});

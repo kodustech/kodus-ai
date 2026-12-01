@@ -29,9 +29,32 @@ const ago = (iso?: string) =>
  * everything else, so a team sees at a glance whether its repositories were
  * looked at recently.
  */
-export const ScanStatusBanner = ({ scans }: { scans: SecurityScan[] }) => {
+export const ScanStatusBanner = ({
+    scans,
+    filtered = false,
+}: {
+    scans: SecurityScan[];
+    /** `scans` holds one repository's share of the recent scans only. */
+    filtered?: boolean;
+}) => {
     const running = scans.filter(isSecurityScanActive);
     const last = scans[0];
+
+    // The list holds the most recent scans only: an older scan of this
+    // repository may exist, so it is not "never scanned".
+    if (!last && filtered) {
+        return (
+            <Banner tone="neutral" icon={<ShieldIcon />}>
+                <p className="text-text-primary text-sm font-medium">
+                    No recent scan of this repository
+                </p>
+                <p className="text-text-secondary text-sm">
+                    Its findings are listed below. Run a deep scan to look at it
+                    again.
+                </p>
+            </Banner>
+        );
+    }
 
     if (!last) {
         return (

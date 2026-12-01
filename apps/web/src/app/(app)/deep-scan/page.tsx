@@ -86,10 +86,18 @@ export default function DeepScanPage() {
                 });
             }
         }
+        // A shared link can name one outside the recent scans with no
+        // finding: still listed, so the filter stays visible and clearable.
+        if (repositoryId && !byId.has(repositoryId)) {
+            byId.set(repositoryId, {
+                id: repositoryId,
+                fullName: repositoryId,
+            });
+        }
         return [...byId.values()].sort((a, b) =>
             a.fullName.localeCompare(b.fullName),
         );
-    }, [allScans, allFindings]);
+    }, [allScans, allFindings, repositoryId]);
 
     // The whole page reads one repository once it is picked: the scans
     // running on it, its open findings per severity, the list.
@@ -145,7 +153,7 @@ export default function DeepScanPage() {
             </Page.Header>
 
             <Page.Content>
-                {repositories.length > 1 && (
+                {(repositories.length > 1 || repositoryId) && (
                     <RepositoryCombobox
                         options={repositories}
                         value={repositoryId}
@@ -158,7 +166,7 @@ export default function DeepScanPage() {
                     />
                 )}
 
-                <ScanStatusBanner scans={scans} />
+                <ScanStatusBanner scans={scans} filtered={!!repositoryId} />
 
                 <SeveritySummary
                     findings={findings}
