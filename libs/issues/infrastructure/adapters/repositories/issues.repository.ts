@@ -116,6 +116,10 @@ export class IssuesRepository implements IIssuesRepository {
                 'status': 1,
                 'repository.id': 1,
                 'repository.name': 1,
+                // An id is unique only on its platform and instance: the deep
+                // scan list tells repositories apart by all three.
+                'repository.platform': 1,
+                'repository.host': 1,
                 'contributingSuggestions': 1,
                 'createdAt': 1,
                 '_id': 1,

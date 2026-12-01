@@ -6,6 +6,8 @@ import { Page } from "@components/ui/page";
 import { useIssues } from "@services/issues/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useSecurityScans } from "@services/security-scans/hooks";
+import { FolderIcon } from "lucide-react";
+import { useQueryState } from "nuqs";
 import { useAuth } from "src/core/providers/auth.provider";
 import { usePermissions } from "src/core/providers/permissions.provider";
 import type { SeverityLevel } from "src/core/types";
@@ -20,6 +22,10 @@ import {
     selectShownFindings,
     type FindingsStatusFilter,
 } from "./_components/findings-list";
+import {
+    RepositoryCombobox,
+    type RepositoryOption,
+} from "./_components/repository-combobox";
 import { ScanHistoryButton } from "./_components/scan-history";
 import { ScanStatusBanner } from "./_components/scan-status-banner";
 import { SchedulesButton } from "./_components/schedules-dialog";
@@ -35,13 +41,18 @@ export default function DeepScanPage() {
     const permissions = usePermissions();
     const { organizationId } = useAuth();
     const { data: issues, isLoading } = useIssues();
-    const { data: scans, isFetched } = useSecurityScans();
-    useRefreshIssuesAsScansProgress(scans, isFetched);
+    const { data: allScans, isFetched } = useSecurityScans();
+    useRefreshIssuesAsScansProgress(allScans, isFetched);
 
     const [status, setStatus] = useState<FindingsStatusFilter>("open");
     const [severity, setSeverity] = useState<SeverityLevel | null>(null);
 
-    const findings = useMemo(
+    const [repositoryId, setRepositoryId] = useQueryState("repository", {
+        defaultValue: "",
+        clearOnDefault: true,
+    });
+
+    const allFindings = useMemo(
         () =>
             safeArray(issues).filter(
                 (issue) =>
@@ -55,6 +66,54 @@ export default function DeepScanPage() {
                     }),
             ),
         [issues, permissions, organizationId],
+    );
+
+    // Every repository a scan ran on or a finding is in, so two scans of
+    // different repositories can be told apart.
+    const repositories = useMemo(() => {
+        const byId = new Map<string, RepositoryOption>();
+        for (const scan of allScans) {
+            byId.set(scan.repository.id, {
+                id: scan.repository.id,
+                fullName: scan.repository.fullName,
+            });
+        }
+        for (const finding of allFindings) {
+            if (!byId.has(finding.repository.id)) {
+                byId.set(finding.repository.id, {
+                    id: finding.repository.id,
+                    fullName: finding.repository.name,
+                });
+            }
+        }
+        // A shared link can name one outside the recent scans with no
+        // finding: still listed, so the filter stays visible and clearable.
+        if (repositoryId && !byId.has(repositoryId)) {
+            byId.set(repositoryId, {
+                id: repositoryId,
+                fullName: repositoryId,
+            });
+        }
+        return [...byId.values()].sort((a, b) =>
+            a.fullName.localeCompare(b.fullName),
+        );
+    }, [allScans, allFindings, repositoryId]);
+
+    // The whole page reads one repository once it is picked: the scans
+    // running on it, its open findings per severity, the list.
+    const scans = useMemo(
+        () =>
+            repositoryId
+                ? allScans.filter((s) => s.repository.id === repositoryId)
+                : allScans,
+        [allScans, repositoryId],
+    );
+    const findings = useMemo(
+        () =>
+            repositoryId
+                ? allFindings.filter((f) => f.repository.id === repositoryId)
+                : allFindings,
+        [allFindings, repositoryId],
     );
 
     // The list and the issue sheet's next/previous walk the same findings,
@@ -87,14 +146,27 @@ export default function DeepScanPage() {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                    <ScanHistoryButton scans={scans} />
+                    <ScanHistoryButton scans={allScans} />
                     <SchedulesButton />
                     <RunSecurityScanButton />
                 </div>
             </Page.Header>
 
             <Page.Content>
-                <ScanStatusBanner scans={scans} />
+                {(repositories.length > 1 || repositoryId) && (
+                    <RepositoryCombobox
+                        options={repositories}
+                        value={repositoryId}
+                        onChange={(next) => setRepositoryId(next || null)}
+                        placeholder="Repository"
+                        allLabel="All repositories"
+                        size="sm"
+                        icon={<FolderIcon />}
+                        className="w-72 max-w-full"
+                    />
+                )}
+
+                <ScanStatusBanner scans={scans} filtered={!!repositoryId} />
 
                 <SeveritySummary
                     findings={findings}
