@@ -139,7 +139,7 @@ function ruleFor(bucket: string): Rule | undefined {
 
 /** A bucket the Cockpit has, from a query string; `undefined` for anything else. */
 export function parseIntentBucket(value: unknown): IntentBucket | undefined {
-    return typeof value === 'string' && ruleFor(value)
+    return typeof value === 'string' && typeof ruleFor(value) === 'function'
         ? (value as IntentBucket)
         : undefined;
 }
@@ -154,7 +154,8 @@ export function pullRequestsIn(
     limit = INTENT_LIST_LIMIT,
 ): { pullRequests: IntentPullRequest[]; total: number } {
     const rule = ruleFor(bucket);
-    if (!rule) {
+    // The bucket comes from a query string: call only a rule this module made.
+    if (typeof rule !== 'function') {
         return { pullRequests: [], total: 0 };
     }
     const sorted = newestFirst(runs.filter((r) => prKey(r)));
