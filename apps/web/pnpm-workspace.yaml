@@ -36,7 +36,6 @@ overrides:
   qs: '>=6.14.2'
   markdown-it: ^14.1.1
   minimatch: ^10.2.4
-  '@eslint/eslintrc>minimatch': ^3.1.3
   '@types/react': 19.3.3
   '@types/react-dom': 19.3.0
   # Security (Dependabot): patch the transitive postcss 8.x line only; the

@@ -81,6 +81,10 @@ const nextConfig = {
     // so it stays off until the analyzer moves off webpack.
     reactCompiler: true,
     experimental: {
+        // TypeScript 7 ships no JS compiler API (only the `tsc` binary), so
+        // Next must read tsconfig and type-check through the CLI. Without this
+        // `next build` fails with "TypeScript API missing".
+        useTypeScriptCli: true,
         // Tree-shake barrel-heavy packages: import only the icons/helpers a
         // module actually uses instead of pulling the whole package into the
         // chunk. lucide-react is imported in ~223 files; date-fns in ~18;
