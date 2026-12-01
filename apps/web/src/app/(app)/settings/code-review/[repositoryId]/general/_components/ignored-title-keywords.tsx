@@ -1,5 +1,5 @@
 import { FormControl } from "@components/ui/form-control";
-import TagInput from "@components/ui/tag-input";
+import TagInput, { validateTagMaxLength } from "@components/ui/tag-input";
 import { Controller, useFormContext } from "react-hook-form";
 import { OverrideIndicatorForm } from "src/app/(app)/settings/code-review/_components/override";
 
@@ -12,7 +12,8 @@ export const IgnoredTitleKeywords = () => {
         <Controller
             name="ignoredTitleKeywords.value"
             control={form.control}
-            render={({ field }) => (
+            rules={{ validate: validateTagMaxLength(100) }}
+            render={({ field, fieldState }) => (
                 <FormControl.Root>
                     <div className="mb-2 flex flex-row items-center gap-2">
                         <FormControl.Label htmlFor={field.name}>
@@ -27,6 +28,8 @@ export const IgnoredTitleKeywords = () => {
                             id={field.name}
                             disabled={field.disabled}
                             tags={field.value}
+                            maxLength={100}
+                            caseInsensitive
                             placeholder="Press Enter to add a title"
                             onTagsChange={field.onChange}
                         />
@@ -37,6 +40,10 @@ export const IgnoredTitleKeywords = () => {
                         of these keywords (case-insensitive). 100 characters
                         maximum per keyword.
                     </FormControl.Helper>
+
+                    <FormControl.Error>
+                        {fieldState.error?.message}
+                    </FormControl.Error>
                 </FormControl.Root>
             )}
         />

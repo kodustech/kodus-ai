@@ -5,11 +5,34 @@ import { Badge } from "./badge";
 import { Button } from "./button";
 import { Input } from "./input";
 
+const DEFAULT_MAX_LENGTH = 100;
+
+const maxLengthMessage = (maxLength: number) =>
+    `${maxLength} characters maximum per item.`;
+
+/**
+ * react-hook-form `validate` rule for a tag list: the input only stops new
+ * tags, so a value that is already stored (or set some other way) over the
+ * limit still has to block the save.
+ */
+export const validateTagMaxLength =
+    (maxLength: number = DEFAULT_MAX_LENGTH) =>
+    (tags: string[] | undefined): true | string => {
+        const tooLong = tags?.find((tag) => tag.length > maxLength);
+        return tooLong === undefined
+            ? true
+            : `"${tooLong.slice(0, 20)}..." is too long. ${maxLengthMessage(maxLength)}`;
+    };
+
 interface TagInputProps {
     tags: string[] | undefined;
     disabled?: boolean;
     id?: string;
     maxTags?: number;
+    /** Characters allowed per tag. Defaults to 100. */
+    maxLength?: number;
+    /** Treat "WIP" as a duplicate of "wip", for fields matched without case. */
+    caseInsensitive?: boolean;
     onTagsChange: (tags: string[]) => void;
     placeholder?: string;
 }
@@ -20,16 +43,40 @@ const TagInput: React.FC<TagInputProps> = ({
     disabled,
     id,
     maxTags,
+    maxLength = DEFAULT_MAX_LENGTH,
+    caseInsensitive = false,
     placeholder = "Press Enter to add a new value",
 }) => {
     const [inputValue, setInputValue] = useState("");
+    const [error, setError] = useState<string | null>(null);
     const isAtLimit = maxTags !== undefined && tags.length >= maxTags;
 
+    const normalize = (value: string) =>
+        caseInsensitive ? value.toLowerCase() : value;
+
     const addTag = (tag: string) => {
-        if (!isAtLimit && tag.trim() !== "" && !tags.includes(tag.trim())) {
-            onTagsChange([...tags, tag.trim()]);
-            setInputValue("");
+        const trimmed = tag.trim();
+        if (isAtLimit || trimmed === "") return;
+
+        if (trimmed.length > maxLength) {
+            // Keep the text so it can be shortened instead of retyped.
+            setError(maxLengthMessage(maxLength));
+            return;
         }
+
+        if (
+            tags.some((existing) => normalize(existing) === normalize(trimmed))
+        ) {
+            // Nothing is lost by clearing: the value is already in the list.
+            // Leaving it there made the next keystrokes append to it.
+            setInputValue("");
+            setError(`"${trimmed}" is already in the list.`);
+            return;
+        }
+
+        onTagsChange([...tags, trimmed]);
+        setInputValue("");
+        setError(null);
     };
 
     const removeTag = (tagToRemove: string) => {
@@ -44,9 +91,15 @@ const TagInput: React.FC<TagInputProps> = ({
                     type="text"
                     disabled={disabled || isAtLimit}
                     value={inputValue}
-                    maxLength={100}
+                    maxLength={maxLength}
                     placeholder={placeholder}
-                    onChange={(e) => setInputValue(e.target.value)}
+                    error={error ?? undefined}
+                    aria-invalid={!!error}
+                    aria-describedby={error && id ? `${id}-error` : undefined}
+                    onChange={(e) => {
+                        setInputValue(e.target.value);
+                        setError(null);
+                    }}
                     onKeyDown={(e) => {
                         if (e.key === "Enter") {
                             e.preventDefault();
@@ -66,6 +119,15 @@ const TagInput: React.FC<TagInputProps> = ({
                     </Badge>
                 )}
             </div>
+
+            {error && (
+                <span
+                    id={id ? `${id}-error` : undefined}
+                    role="alert"
+                    className="text-danger text-[13px] leading-none">
+                    {error}
+                </span>
+            )}
 
             {tags.length > 0 && (
                 <div className="flex flex-wrap gap-2">
