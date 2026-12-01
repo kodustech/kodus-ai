@@ -128,8 +128,8 @@ FROM docker.io/oven/bun:${BUN_VERSION}-debian AS bun-source
 # no QEMU — only the fetched binary is target-arch.
 FROM --platform=$BUILDPLATFORM docker.io/library/debian:bookworm-slim AS analyzer-source
 ARG TARGETARCH
-ARG BETTERLEAKS_VERSION=1.8.1
-ARG OSV_SCANNER_VERSION=2.6.0
+ARG BETTERLEAKS_VERSION=1.10.1
+ARG OSV_SCANNER_VERSION=2.7.1
 ARG AST_GREP_VERSION=0.45.3
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl unzip \
