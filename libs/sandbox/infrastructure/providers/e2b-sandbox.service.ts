@@ -738,7 +738,10 @@ export async function syncE2BSandboxRepo(
     const safeCloneUrl = shSingleQuote(cloneUrl);
     const safeRefspec = shSingleQuote(refspec);
 
-    const fetchCmd = `git fetch --depth=1 ${safeCloneUrl} ${safeRefspec}`;
+    // The create's depth: a depth-1 fetch marks the tip shallow and cuts off
+    // the parent a graph incremental diffs against, even one already there.
+    const depth = params.includeParentCommit ? 2 : 1;
+    const fetchCmd = `git fetch --depth=${depth} ${safeCloneUrl} ${safeRefspec}`;
 
     // `git checkout -f` only overwrites TRACKED files — a file the previous
     // round's agent left in the working tree (scratch output, an untracked

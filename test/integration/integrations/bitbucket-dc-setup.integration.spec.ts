@@ -6,6 +6,7 @@ import { DataSource, QueryFailedError } from 'typeorm';
 
 import { decrypt, encrypt } from '@libs/common/utils/crypto';
 import { IntegrationConfigKey } from '@libs/core/domain/enums';
+import { AmbiguousConnectionException } from '@libs/integrations/domain/integrations/errors/ambiguous-connection.exception';
 import { ENTITIES } from '@libs/core/infrastructure/database/typeorm/entities';
 import { AuthIntegrationRepository } from '@libs/integrations/infrastructure/adapters/repositories/authIntegration.repository';
 import { IntegrationRepository } from '@libs/integrations/infrastructure/adapters/repositories/integration.repository';
@@ -55,12 +56,22 @@ describePostgres('Bitbucket Data Center setup on Postgres', () => {
     let cloud: BitbucketCloudService;
     let bitbucket: BitbucketService;
 
-    const connect = (token = 'first-token') =>
+    const connect = (
+        token = 'first-token',
+        intent: {
+            integrationId?: string;
+            newConnection?: boolean;
+            host?: string;
+        } = {},
+    ) =>
         dc.createAuthIntegration({
-            organizationAndTeamData: tenant,
+            organizationAndTeamData: intent.integrationId
+                ? { ...tenant, integrationId: intent.integrationId }
+                : tenant,
             token,
             authMode: AuthMode.TOKEN,
-            host: 'https://bitbucket.example.test',
+            host: intent.host ?? 'https://bitbucket.example.test',
+            ...(intent.newConnection ? { newConnection: true } : {}),
         });
     const counts = async () => ({
         integrations: await db
@@ -258,13 +269,18 @@ describePostgres('Bitbucket Data Center setup on Postgres', () => {
             await submissions;
         }
         expect(waiting).toBe(2);
+        const results = await submissions;
+        const first = await readPair();
         const connected = {
             status: 'fulfilled',
-            value: { success: true, status: 'SUCCESS' },
+            value: {
+                success: true,
+                status: 'SUCCESS',
+                integrationId: first.uuid,
+            },
         };
-        expect(await submissions).toEqual([connected, connected]);
+        expect(results).toEqual([connected, connected]);
         expect(await counts()).toEqual({ integrations: 1, credentials: 1 });
-        const first = await readPair();
         await connect('rotated-token');
         const rotated = await readPair();
         expect(rotated.uuid).toBe(first.uuid);
@@ -314,9 +330,10 @@ describePostgres('Bitbucket Data Center setup on Postgres', () => {
         expect(await counts()).toEqual({ integrations: 1, credentials: 1 });
     });
 
-    it('keeps the pair its repository selection was saved against when the earlier race left duplicates', async () => {
-        // Before reads had an order, Postgres returned the lowest id, and the
-        // team's selection was saved against that pair.
+    it('treats the pairs an earlier race left as connections of their own: reads and connects name the one they mean', async () => {
+        // The team's selection was saved against one of them. Each pair is a
+        // connection now, so a call names it, as review calls do from the
+        // repository they are about.
         const disabled = await seedPair({
             host: 'https://disabled.example.test',
             token: 'disabled-token',
@@ -349,34 +366,112 @@ describePostgres('Bitbucket Data Center setup on Postgres', () => {
             ],
         );
 
-        await expect(dc.getAuthDetails(tenant)).resolves.toMatchObject({
+        const keptConnection = { ...tenant, integrationId: kept.integration };
+        await expect(dc.getAuthDetails(keptConnection)).resolves.toMatchObject({
             integrationId: kept.integration,
             host: 'https://bitbucket.example.test',
         });
         await expect(
-            bitbucket.verifyConnection({ organizationAndTeamData: tenant }),
+            bitbucket.verifyConnection({
+                organizationAndTeamData: keptConnection,
+            }),
         ).resolves.toMatchObject({
             hasConnection: true,
             isSetupComplete: true,
         });
 
-        await expect(connect('rotated-token')).resolves.toEqual({
-            success: true,
-            status: 'SUCCESS',
-        });
-        expect({
+        const tokens = async () => ({
             disabled: await tokenOf(disabled.auth),
             kept: await tokenOf(kept.auth),
             newer: await tokenOf(newer.auth),
-        }).toEqual({
+        });
+        // Two active connections and none named: which one the user meant
+        // is theirs to say, so nothing is rewritten.
+        await expect(connect('rotated-token')).rejects.toBeInstanceOf(
+            AmbiguousConnectionException,
+        );
+        expect(await tokens()).toEqual({
+            disabled: 'disabled-token',
+            kept: 'kept-token',
+            newer: 'newer-token',
+        });
+        await expect(
+            connect('rotated-token', { integrationId: kept.integration }),
+        ).resolves.toEqual({
+            success: true,
+            status: 'SUCCESS',
+            integrationId: kept.integration,
+        });
+        expect(await tokens()).toEqual({
             disabled: 'disabled-token',
             kept: 'rotated-token',
             newer: 'newer-token',
         });
         await expect(
-            bitbucket.verifyConnection({ organizationAndTeamData: tenant }),
+            bitbucket.verifyConnection({
+                organizationAndTeamData: keptConnection,
+            }),
         ).resolves.toMatchObject({ isSetupComplete: true });
         expect(await counts()).toEqual({ integrations: 3, credentials: 3 });
+    });
+
+    it('adds a connection beside the first when asked for a new one, leaving the first as it was', async () => {
+        const first = await connect();
+        await selectRepositories(['7']);
+
+        const second = await connect('second-token', {
+            newConnection: true,
+            host: 'https://other.example.test',
+        });
+
+        expect(second.integrationId).not.toBe(first.integrationId);
+        expect(await counts()).toEqual({ integrations: 2, credentials: 2 });
+        const firstPair = await db
+            .getRepository(IntegrationModel)
+            .findOneOrFail({
+                where: { uuid: first.integrationId },
+                relations: { authIntegration: true },
+            });
+        expect(decrypt(firstPair.authIntegration.authDetails.appPassword)).toBe(
+            'first-token',
+        );
+        expect(await selection()).toEqual([['7']]);
+    });
+
+    it("drops only the switched connection's repository selection, not another connection's", async () => {
+        const cloudPair = await seedPair({
+            token: 'cloud-token',
+            status: true,
+            minutesAgo: 10,
+            rank: '1',
+        });
+        const otherServer = await seedPair({
+            host: 'https://other.example.test',
+            token: 'other-token',
+            status: true,
+            minutesAgo: 5,
+            rank: '2',
+        });
+        for (const [integration, ids] of [
+            [cloudPair.integration, ['{cloud-uuid}']],
+            [otherServer.integration, ['9']],
+        ] as const) {
+            await db.query(
+                `INSERT INTO integration_configs ("configKey", "configValue", integration_id, team_id)
+                 VALUES ($1, $2, $3, $4)`,
+                [
+                    IntegrationConfigKey.REPOSITORIES,
+                    JSON.stringify(ids.map((id) => ({ id, name: id }))),
+                    integration,
+                    teamId,
+                ],
+            );
+        }
+
+        await connect('dc-token', { integrationId: cloudPair.integration });
+
+        expect(await selectionOf(cloudPair.integration)).toEqual([]);
+        expect(await selectionOf(otherServer.integration)).toEqual(['9']);
     });
 
     it('shows the connection only to the team that made it', async () => {
@@ -423,6 +518,16 @@ describePostgres('Bitbucket Data Center setup on Postgres', () => {
             configValue: ids.map((id) => ({ id, name: `repo-${id}` })),
             deferWebhooks: true,
         });
+    const selectionOf = async (integrationId: string) =>
+        (
+            await db.query(
+                `SELECT "configValue" FROM integration_configs
+                 WHERE integration_id = $1 AND "configKey" = $2`,
+                [integrationId, IntegrationConfigKey.REPOSITORIES],
+            )
+        ).flatMap((row: { configValue: { id: string }[] }) =>
+            row.configValue.map((repo) => repo.id),
+        );
     const selection = async () =>
         (
             await db.query(

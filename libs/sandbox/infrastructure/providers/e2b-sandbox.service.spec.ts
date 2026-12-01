@@ -52,6 +52,7 @@ import {
 import { FixedEgressIpUnavailableError } from '@libs/sandbox/domain/egress-plan';
 import type { CreateSandboxParams } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import { readWithinRootCommand } from './read-within-root';
+import { ShallowGitCheckouts } from '../../../../test/fixtures/shallow-git-checkout';
 
 const REPO_DIR = '/home/user/repo';
 
@@ -1193,6 +1194,44 @@ describe('syncE2BSandboxRepo', () => {
             GIT_CONFIG_KEY_1: 'core.hooksPath',
             GIT_CONFIG_VALUE_1: '/dev/null',
         });
+    });
+
+    // QA #2626: a graph retry that reconnected to its own checkout found
+    // the parent gone and discarded the sandbox.
+    it('keeps the parent of a graph incremental checkout it syncs', async () => {
+        const git = new ShallowGitCheckouts();
+        try {
+            const parent = git.commit('a');
+            git.commit('b');
+            const repo = git.clone(2);
+            const run = jest.fn(async (command: string) => ({
+                stdout: execFileSync(
+                    'sh',
+                    ['-c', command.replace(`cd ${REPO_DIR}`, `cd ${repo}`)],
+                    { encoding: 'utf8' },
+                ),
+                stderr: '',
+                exitCode: 0,
+            }));
+
+            await syncE2BSandboxRepo(makeSandbox(run), {
+                ...baseParams,
+                cloneUrl: `file://${git.remote}`,
+                authToken: '',
+                branch: 'main',
+                prNumber: undefined,
+                includeParentCommit: true,
+            });
+
+            expect(run.mock.calls[0][0]).toBe(
+                `cd ${REPO_DIR} && git fetch --depth=2 'file://${git.remote}' 'refs/heads/main' && git checkout -f FETCH_HEAD && git clean -fd`,
+            );
+            expect(() =>
+                git.git(repo, 'merge-base', '--is-ancestor', parent, 'HEAD'),
+            ).not.toThrow();
+        } finally {
+            git.remove();
+        }
     });
 
     it('gives the reuse sync 5 min, not the 2-min create fetch budget', async () => {

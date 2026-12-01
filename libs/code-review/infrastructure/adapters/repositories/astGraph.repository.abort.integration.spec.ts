@@ -10,7 +10,6 @@ import {
     SandboxLeaseSchema,
 } from '@libs/sandbox/infrastructure/repositories/schemas/sandbox-lease.model';
 import { SandboxLeaseManager } from '@libs/sandbox/infrastructure/services/sandbox-lease-manager.service';
-import { SandboxLeaseReaperService } from '@libs/sandbox/infrastructure/services/sandbox-lease-reaper.service';
 import { resolveMongoTestGate } from '../../../../../test/integration/mongo-test-uri';
 import { waitForSandboxRelease } from '../../../../../test/integration/sandbox/wait-for-sandbox-release';
 import { execFileSync } from 'node:child_process';
@@ -713,25 +712,16 @@ const run =
                     expect(
                         provider.createSandboxWithRepo,
                     ).toHaveBeenCalledTimes(2);
-                    const retiredKey = `${orgId}:retired:${staleId}`;
-                    expect(
-                        (
-                            await leaseRepo.findByPrKey(retiredKey)
-                        ).killAt.getTime(),
-                    ).toBeLessThanOrEqual(Date.now());
-                    const reaper = new SandboxLeaseReaperService(
-                        leaseRepo,
-                        {
-                            acquire: async () => ({ release: async () => {} }),
-                            release: async () => {},
-                        } as never,
-                        config,
-                    );
-                    await reaper.killIdleSandboxes();
+                    // Retirement kills the dead worker's checkout at once,
+                    // leaving no retired lease for the idle-kill cron.
                     expect(Sandbox.kill).toHaveBeenCalledWith(staleId, {
                         apiKey: 'fixture-api-key',
                     });
-                    expect(await leaseRepo.findByPrKey(retiredKey)).toBeNull();
+                    expect(
+                        await leaseRepo.findByPrKey(
+                            `${orgId}:retired:${staleId}`,
+                        ),
+                    ).toBeNull();
                     await waitForSandboxRelease(async () => {
                         expect(await leaseRepo.findByPrKey(prKey)).toBeNull();
                     });

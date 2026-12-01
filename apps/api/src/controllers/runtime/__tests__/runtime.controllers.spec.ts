@@ -11,6 +11,7 @@ import { OUTBOX_MESSAGE_REPOSITORY_TOKEN } from '@libs/core/workflow/domain/cont
 import { PERMISSIONS_SERVICE_TOKEN } from '@libs/identity/domain/permissions/contracts/permissions.service.contract';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
+import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 import { PermissionsAbilityFactory } from '@libs/identity/infrastructure/adapters/services/permissions/permissionsAbility.factory';
 import { PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { TEAM_CLI_KEY_SERVICE_TOKEN } from '@libs/organization/domain/team-cli-key/contracts/team-cli-key.service.contract';
@@ -273,6 +274,8 @@ describe('Runtime controllers over HTTP', () => {
                 PermissionsAbilityFactory,
                 AuthorizationService,
                 { provide: PERMISSIONS_SERVICE_TOKEN, useValue: { findOne: async () => ({ permissions: { assignedRepositoryIds: [REPO] } }) } },
+                // Every member reads every Git connection here (main's connection-scoped reads, ConnectionAccessService).
+                { provide: ConnectionAccessService, useValue: { readScopeFor: async () => ({ kind: 'all' }) } },
                 { provide: APP_GUARD, useClass: InjectUserGuard },
                 { provide: RUNTIME_RUN_PROJECTION_STORE, useValue: store },
                 { provide: RUNTIME_RUN_STREAM_STORE, useValue: streams },

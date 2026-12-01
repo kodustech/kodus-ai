@@ -10,7 +10,7 @@ Kodus の協調ロックと api・worker 間のイベントブリッジを、tra
 PgBouncer 1.26 経由で実行しています。
 
 <Warning>
-2.2.12 より後の Kodus セルフホストリリースが必要です。2.2.12 以前は直接接続を無視するため、
+Kodus セルフホスト 2.2.13 以降が必要です。2.2.12 以前は直接接続を無視するため、
 マイグレーション、LISTEN、協調ロックがプーラーを経由し、transaction モードでは動作しません。
 プーラーを有効にする前に `IMAGE_TAG` (Docker Compose) または `imageTag` (Helm) を確認してください。
 </Warning>

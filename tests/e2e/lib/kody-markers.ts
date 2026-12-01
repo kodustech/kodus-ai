@@ -19,3 +19,12 @@ export function isKodyFinding(body: string): boolean {
         isKodyReviewOutput(body) && !body.includes('kody-codereview-completed')
     );
 }
+
+// The notice Kody posts when it skips a PR whose author has no seat (#2594,
+// libs/code-review/pipeline/stages/validate-prerequisites.stage.ts). On Azure
+// Repos and Bitbucket it replaced the 👎 comment that used to be the only
+// block signal, and on Bitbucket it carries the `kody|code-review` chip rather
+// than the HTML marker, so there it reads like review output.
+export function isKodyLicenseNotice(body: string): boolean {
+    return body.includes('Kodus license not found');
+}

@@ -2,6 +2,7 @@ import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-clas
 import { RecordedJobFailure } from '@libs/core/workflow/domain/errors/recorded-job-failure.error';
 import { StaleGraphJobError } from '@libs/code-review/domain/graph-job-attempt';
 import { GraphJobSandbox } from './graph-job-sandbox';
+import { ShallowGitCheckouts } from '../../../test/fixtures/shallow-git-checkout';
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
         log: jest.fn(),
@@ -288,6 +289,65 @@ describe('AstGraphIncrementalJobProcessor — sandbox creation via lease manager
             'lease-2',
         ]);
         expect(graphIndexer.incrementalUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    // QA #2626: a retry that joined its abandoned attempt's clone always
+    // discarded it, because a fresh incremental checkout is never at the
+    // baseline, and cold-created a second sandbox.
+    describe('joined checkout on a real shallow clone', () => {
+        let git: ShallowGitCheckouts;
+        const joinCheckout = (repoDir: string) =>
+            leaseManager.acquire.mockResolvedValueOnce({
+                sandbox: { ...sandbox, repoDir, run: git.e2bRun() },
+                leaseId: 'reused',
+                sandboxId: 'existing',
+                wasCreated: false,
+            });
+        const graphAt = (astGraphSha: string) =>
+            repositoryService.findById.mockResolvedValueOnce({
+                externalId: 'ext-1',
+                defaultBranch: 'main',
+                fullName: 'org/repo',
+                astGraphSha,
+            });
+
+        beforeEach(() => {
+            git = new ShallowGitCheckouts();
+            git.commit('a');
+        });
+
+        afterEach(() => git.remove());
+
+        it('keeps a checkout that descends from the baseline', async () => {
+            graphAt(git.commit('b'));
+            const merge = git.commit('merged');
+            joinCheckout(git.clone(2));
+
+            await processor.process('job-2');
+
+            expect(leaseManager.acquire).toHaveBeenCalledTimes(1);
+            expect(leaseManager.retireSingleUseCheckout).not.toHaveBeenCalled();
+            expect(graphIndexer.incrementalUpdate).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    newSha: merge,
+                    changedFiles: ['merged.ts'],
+                }),
+            );
+        });
+
+        it('replaces a checkout that predates the baseline', async () => {
+            const older = git.clone(2);
+            graphAt(git.commit('b'));
+            joinCheckout(older);
+
+            await processor.process('job-2');
+
+            expect(leaseManager.retireSingleUseCheckout).toHaveBeenCalledWith(
+                'org-uuid:repo-1:graph:job-2',
+                'existing',
+            );
+            expect(leaseManager.acquire).toHaveBeenCalledTimes(2);
+        });
     });
 
     it('bounds stale checkout replacements per delivery', async () => {
