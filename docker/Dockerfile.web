@@ -10,7 +10,9 @@
 # standalone output uses repo-relative paths.
 
 # 1) Builder stage: install all deps and build
-FROM docker.io/library/node:22.23.4-slim AS builder
+# Both stages Alpine: the standalone bundle carries native modules traced in
+# the builder (sharp), so the builder's libc must match the runtime's.
+FROM docker.io/library/node:24.23.0-alpine3.24 AS builder
 WORKDIR /usr/src/app
 
 ARG RELEASE_VERSION=local
@@ -89,13 +91,11 @@ RUN --mount=type=cache,target=/usr/src/app/apps/web/.next/cache,sharing=private 
     pnpm build
 
 # 2) Production stage: only the final artifacts
-FROM docker.io/library/node:22.23.4-slim AS production
+FROM docker.io/library/node:24.23.0-alpine3.24 AS production
 
-RUN --mount=type=cache,target=/var/cache/apt,sharing=private \
-    --mount=type=cache,target=/var/lib/apt,sharing=private \
-    rm -f /etc/apt/apt.conf.d/docker-clean \
-  && apt-get update \
-  && apt-get install -y --no-install-recommends curl
+# `apk upgrade` takes the distro's security fixes released after the base
+# image was built.
+RUN apk upgrade --no-cache && apk add --no-cache curl
 
 WORKDIR /usr/src/app
 
