@@ -336,6 +336,13 @@ export class CellHub {
             case 'claim.progress': {
                 const claim = msg.claimId ? await this.store.claim(msg.claimId) : null;
                 if (!claim || claim.cellId !== conn.cred.cellId) return this.connections.nack(conn, msg.id, 'unknown_claim', 'claim is not held by this cell');
+                const progress = msg.body as MessageBody<'claim.progress'>;
+                // A change in a ready claim's workload is a fact for the Run trace, not a step of its preparation.
+                if (progress.phase === 'workload_state') {
+                    await this.claims.recordWorkloadState(claim, progress.lines);
+                    this.connections.ack(conn, msg.id);
+                    return;
+                }
                 this.progress.record(claim.claimId, claim.orgId, msg.body as MessageBody<'claim.progress'>, this.opts.now?.() ?? new Date());
                 this.connections.ack(conn, msg.id);
                 return;

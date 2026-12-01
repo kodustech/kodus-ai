@@ -44,3 +44,27 @@ func (d *Driver) ExitedServices(ctx context.Context, ref driver.MachineRef, tail
 }
 
 var _ driver.ExitedServiceReader = (*Driver)(nil)
+
+// ServiceStates is driver.ServiceStateReader: the state of each service
+// container of the claim's compose project. Only this cell's workloads.
+func (d *Driver) ServiceStates(ctx context.Context, ref driver.MachineRef) ([]driver.ServiceState, error) {
+	if driver.Role(ref.Tags[driver.TagRole]) != driver.RoleWorkload {
+		return nil, fmt.Errorf("dockergvisor: %s is not a workload", ref.MachineID)
+	}
+	if _, err := d.owned(ctx, ref.MachineID); err != nil {
+		return nil, err
+	}
+	project, _ := d.projectOf(ref.MachineID)
+	var out []driver.ServiceState
+	for _, c := range projectContainers(ctx, d, project) {
+		name := serviceLabel(&c)
+		if name == "" {
+			continue
+		}
+		s := c.State
+		out = append(out, driver.ServiceState{Name: name, Status: s.Status, ExitCode: s.ExitCode, OOMKilled: s.OOMKilled, RestartCount: s.RestartCount})
+	}
+	return out, nil
+}
+
+var _ driver.ServiceStateReader = (*Driver)(nil)

@@ -419,6 +419,11 @@ export const CELL_FEATURES = [
     // setup the longer ceiling only on a cell that names this, and the older 45 elsewhere, so hub and cells upgrade in
     // any order. At the end, like the features before it.
     'longSetup',
+    // claim.progress phase 'workload_state' (cell to hub): while a claim is ready the cell watches its compose services
+    // (OOM kill, exit code, restarts) and the claim's cgroup oom_kill count, and sends one frame per change, so a shard
+    // whose app dies shows it to the hub. Sent only to a hub whose hello ack accepts it. At the end, like the features
+    // before it.
+    'workloadWatch',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -491,7 +496,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */

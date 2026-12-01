@@ -109,6 +109,8 @@ select claim_id, side, state, reason, reason_detail, ready_at, released_at
 select side, kind, signature, message from runtime.runtime_claim_blockers where run_id = '<run id>';
 ```
 
+`runtime_claim_blockers` also holds `kind = 'workload_state'` rows (built, unit-tested, not proven live): while a claim is ready the cell watches its compose services every 20 s and the claim's cgroup `oom_kill` count (`workload_watch.go`, feature `workloadWatch`, sent as `claim.progress` phase `workload_state`), and each change is one row. Signature `<service>:<oom_killed|exited|restarting|restarted>:<exit code>:<restarts>` or `cgroup:oom_kill:<count>`; names, codes and counts only. The claim and the Run are not moved by it: it says why a shard's app stopped answering. `run-trace.sh` prints it under "Blockers the cell reported".
+
 Then grep the runtime-worker log for `runId`: `run.enqueued`, `run.phase`, `run.finished`, and the hub log for the `claimId` (`claim.*`, `step.*`).
 
 ### Terminal states and their reasons

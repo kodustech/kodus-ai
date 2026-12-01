@@ -817,6 +817,23 @@ type ExitedService struct {
 	Log      []string
 }
 
+// ServiceStateReader reads what each service container of a ready claim is
+// doing now, so the agent can tell the hub a service died after ready (killed
+// for memory, exited, restarting). Facts only: no log text.
+type ServiceStateReader interface {
+	ServiceStates(ctx context.Context, ref MachineRef) ([]ServiceState, error)
+}
+
+// ServiceState is one service container's state as the daemon reports it.
+type ServiceState struct {
+	Name string
+	// Status is created, running, restarting, paused, exited or dead.
+	Status       string
+	ExitCode     int
+	OOMKilled    bool
+	RestartCount int
+}
+
 // BuildCachePruner drops the host's build cache that no live build holds
 // (BuildKit never removes a record a running build uses), the records not used
 // for olderThan or longer; zero drops all of them. It returns the bytes freed.

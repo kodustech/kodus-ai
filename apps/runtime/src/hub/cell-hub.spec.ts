@@ -570,6 +570,32 @@ describe('CellHub', () => {
         expect(violations).toContain('unknown_claim');
     });
 
+    it("keeps a ready claim's workload change as one blocker row, once per signature, and out of its setup progress", async () => {
+        const { hub, store, violations, connect, acquireOn } = setup();
+        const a = await connect('cell-a');
+        const claim: any = await acquireOn(a, 'cell-a');
+        const at = new Date().toISOString();
+        const oom = { phase: 'workload_state', state: 'done', at, lines: ['web:oom_killed:137:2', 'service web oom killed (status exited, exit code 137, 2 restarts) token=ghp_' + 'a'.repeat(36)] };
+        await a.onMessage(frame('cell-a', 'claim.progress', oom, { claimId: claim.claimId }));
+        await a.onMessage(frame('cell-a', 'claim.progress', oom, { claimId: claim.claimId }));
+        await a.onMessage(frame('cell-a', 'claim.progress', { ...oom, lines: ['cgroup:oom_kill:1', 'the kernel OOM-killed 1 process(es) in the claim memory budget'] }, { claimId: claim.claimId }));
+        const rows = store.blockers.filter((b) => b.claimId === claim.claimId);
+        expect(rows.map((b) => [b.kind, b.signature, b.side])).toEqual([
+            ['workload_state', 'web:oom_killed:137:2', rows[0].side],
+            ['workload_state', 'cgroup:oom_kill:1', rows[0].side],
+        ]);
+        expect(rows[0].message).not.toContain('ghp_');
+        // The claim is still ready and its setup view shows nothing of it.
+        expect((await store.claim(claim.claimId))?.state).toBe('bound');
+        expect(hub.claimProgress(claim.claimId, 'org-a')).toBeNull();
+        // A frame whose first line is no signature, and another cell's claim, record nothing.
+        await a.onMessage(frame('cell-a', 'claim.progress', { ...oom, lines: ['not a signature at all', 'x'] }, { claimId: claim.claimId }));
+        const b = await connect('cell-b', 'customer');
+        await b.onMessage(frame('cell-b', 'claim.progress', { ...oom, lines: ['web:exited:1:0', 'x'] }, { claimId: claim.claimId }));
+        expect(store.blockers.filter((x) => x.claimId === claim.claimId)).toHaveLength(2);
+        expect(violations).toContain('unknown_claim');
+    });
+
     it('handles the frames of one connection in order (hello is done before the next frame)', async () => {
         const { hub, violations } = setup();
         const sock = new FakeSocket();

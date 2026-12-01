@@ -59,7 +59,8 @@
         "serviceStates",
         "authoredFilesFill",
         "imageStore",
-        "longSetup"
+        "longSetup",
+        "workloadWatch"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

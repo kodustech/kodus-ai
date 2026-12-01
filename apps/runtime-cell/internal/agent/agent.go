@@ -99,6 +99,9 @@ type Agent struct {
 	sourceHealth alertSourceHealth
 	// alertSources are the alert feeds watched (alertSources).
 	alertSources []AlertSource
+	// workloadSeen is what the workload watcher sent per claim (workload_watch.go).
+	workloadMu   sync.Mutex
+	workloadSeen map[string]*workloadSeen
 
 	// guests are the sandbox claims' streams to their guest agents
 	// (sandbox.go); sandboxPool the blank sandboxes (sandbox_pool.go), nil
@@ -373,6 +376,10 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 		}
 		// Only a driver that reads which of the project's services exited can say it.
 		if feature == protocol.FeatureServiceStates && a.cfg.Parts.ExitedServices == nil {
+			continue
+		}
+		// Only a driver that reads the services' state, and the claim's memory events, can watch a workload.
+		if feature == protocol.FeatureWorkloadWatch && (a.cfg.Parts.ServiceStates == nil || a.cfg.Parts.Health == nil) {
 			continue
 		}
 		// Only a driver that runs the project's own containers can target one.

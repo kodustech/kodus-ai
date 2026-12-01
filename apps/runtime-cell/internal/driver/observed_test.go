@@ -114,6 +114,7 @@ type everyPart struct {
 	driver.BuildCachePruner
 	driver.DiskReclaimer
 	driver.ExitedServiceReader
+	driver.ServiceStateReader
 	driver.BakeImageKeeper
 }
 

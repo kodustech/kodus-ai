@@ -40,6 +40,11 @@ const SETTLED_MAX = 10_000;
 
 
 /** Claim ids are scoped by org: the same idempotency key in two orgs is two claims. */
+/** The blocker kind of a workload change a ready claim reported (not a failure of the boot, not a violation). */
+export const WORKLOAD_STATE_KIND = 'workload_state';
+/** A workload signature: service:state:exit:restarts or cgroup:oom_kill:count, one token. */
+const WORKLOAD_SIGNATURE = /^[A-Za-z0-9._:-]{1,200}$/;
+
 export { claimIdFor };
 
 /**
@@ -371,6 +376,36 @@ export class ClaimService {
         } catch (e) {
             this.log('warn', 'claim.blocker_unrecorded', { ...ids, kind: b.kind, signature: b.signature, error: (e as Error).message });
         }
+    }
+
+    /**
+     * A change in a ready claim's workload (claim.progress phase workload_state, feature workloadWatch): a service the
+     * kernel killed for memory, exited or restarted, or the claim's cgroup oom_kill count moved. Lines are the
+     * signature, then a one-line message. Kept as a blocker row of kind workload_state, once per signature, where the
+     * Run trace reads it; it moves nothing: the claim stays ready and the Run decides on its own checks. Best effort.
+     */
+    async recordWorkloadState(claim: ClaimRow, lines: readonly string[] | undefined): Promise<boolean> {
+        const [signature, message] = lines ?? [];
+        if (!signature || !WORKLOAD_SIGNATURE.test(signature) || !isClaimStateIn(LIVE_CLAIM_STATES, claim.state)) return false;
+        const clean = redactPatterns(message ?? '').text.slice(0, 1_024);
+        try {
+            await this.store.recordClaimBlocker({
+                claimId: claim.claimId,
+                orgId: claim.orgId,
+                runId: claim.runId,
+                cellId: claim.cellId,
+                side: claim.side,
+                kind: WORKLOAD_STATE_KIND,
+                signature,
+                message: clean,
+                at: this.now().toISOString(),
+            });
+        } catch (e) {
+            this.log('warn', 'claim.workload_state_unrecorded', { claimId: claim.claimId, signature, error: (e as Error).message });
+            return false;
+        }
+        this.log('warn', 'claim.workload_state', { cellId: claim.cellId, claimId: claim.claimId, runId: claim.runId ?? undefined, side: claim.side, signature });
+        return true;
     }
 
     /** The violation recorded on a compromised claim (its signature), for a step that asks for it later. */
