@@ -52,7 +52,7 @@ const comparedBody = (r: { headers: Record<string, string>; body: string }) => {
 const requestOf = (p: PlannedProbe) => (p.probe.spec.kind === 'http' ? `${p.probe.spec.method} ${p.probe.spec.path}`.slice(0, 1_100) : p.probe.spec.kind);
 
 /** The doubts one answer raises about its probe; empty when the probe reached the app and its fields can show a change. */
-export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, entryPoints: Pick<EntryPoint, 'id' | 'added'>[]): string[] {
+export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, entryPoints: Pick<EntryPoint, 'id' | 'added'>[], roleNames: readonly string[] = []): string[] {
     if (a.error) return [`base gave no answer (${a.error}): the request may not reach the app`];
     const doubts: string[] = [];
     // A route the PR adds is absent on base by design; anything else answering 404 or 405 is a path or a method the app does not serve.
@@ -61,7 +61,11 @@ export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, ent
     // Refused before the handler: the replay would compare two refusals and learn nothing about the change.
     if (a.status === 401 || a.status === 403)
         doubts.push(
-            `base answered ${a.status}: the request was refused before the handler, so it reaches none of the changed code; send the credential the app expects (the probe's "role", or the header the route's middleware reads, with the value the environment holds) and expect the status the handler answers`,
+            `base answered ${a.status}: the request was refused before the handler, so it reaches none of the changed code; send the credential the app expects (the probe's "role", or the header the route's middleware reads, with the value the environment holds) and expect the status the handler answers; ${
+                roleNames.length
+                    ? `the recipe declares these roles: ${roleNames.join(', ')} (if none fits this route, choose another route that reaches the same changed code, or put it in cannotProve)`
+                    : 'the recipe declares no role, so no credential can be sent by name: choose another route that reaches the same changed code without one, or put it in cannotProve and say the route needs a credential'
+            }`,
         );
     const html = !!a.contentType && HTML.test(a.contentType);
     const json = !!a.contentType && JSON_TYPE.test(a.contentType);
@@ -160,7 +164,7 @@ export async function reconOnBase(args: {
             }
         }
         if (bodies.length === 2) answer = { ...answer, varies: comparedBody(bodies[0]) !== comparedBody(bodies[1]) };
-        answers.push({ ...answer, doubts: reconDoubts(p, answer, args.entryPoints) });
+        answers.push({ ...answer, doubts: reconDoubts(p, answer, args.entryPoints, Object.keys(args.roles?.roles ?? {})) });
     }
     return { answers };
 }

@@ -3,6 +3,7 @@ import { BLOCKER_KINDS, type BlockerKind } from '@libs/runtime/contracts/enums';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import type { GateStep } from '@libs/runtime/gate';
 import { PIXEL_CHANGE_THRESHOLD } from '@libs/runtime/gate/probe-fields';
+import { HANDLER_NOT_REACHED } from '@libs/runtime/gate/gate';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
 import { isSuiteFinding, reportProofOf, sealProbe } from '@libs/runtime/run';
 import type { Observed, ProbeVerdict, ReportBrowserStep, ReportPath, RunState, RuntimeRunReport, RuntimeRunRequested, Uncovered, VerdictState } from '@libs/runtime/run';
@@ -304,7 +305,9 @@ export function uncoveredOf(probes: ProbeVerdict[], entryPoints: string[], stopp
         const blocker = reason === 'blocker' ? validBlocker(probe?.blocker) : undefined;
         const refusedOnly = reason === 'no_probe' && probes.some((p) => p.entryPoint === entryPoint && validationOnly(p));
         const cause = refusedOnly ? ('validation_only' as const) : reason === 'no_probe' ? noProbeCause?.(entryPoint) : undefined;
-        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(blocker ? { blocker } : {}) };
+        // The gate's own refusal reason (a closed string it writes), never the planner's text: 401 or 403 on every round of both sides.
+        const unauthenticated = reason === 'inconclusive' && !!probe && probe.reason.startsWith(`${HANDLER_NOT_REACHED} (status 40`) && /^\(status 40[13]\)/.test(probe.reason.slice(HANDLER_NOT_REACHED.length + 1));
+        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const } : {}), ...(blocker ? { blocker } : {}) };
     });
 }
 

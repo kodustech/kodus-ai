@@ -211,12 +211,22 @@ export type BootBlockerCause = (typeof BOOT_BLOCKER_CAUSES)[number];
 export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only'] as const;
 export type NoProbeCause = (typeof NO_PROBE_CAUSES)[number];
 
+/**
+ * Why a probe stayed inconclusive (reason inconclusive), when the cause is one the developer can fix: a closed set,
+ * never the gate's text. not_authenticated: base and the PR both answered 401 or 403 to every round, so the request
+ * never reached the handler and needs a credential (a probe role in the setup file).
+ */
+export const INCONCLUSIVE_CAUSES = ['not_authenticated'] as const;
+export type InconclusiveCause = (typeof INCONCLUSIVE_CAUSES)[number];
+
 /** An entry point without sufficient evidence for success, and why. */
 export const UncoveredSchema = z.strictObject({
     entryPoint: label,
     reason: z.enum(['no_probe', 'inconclusive', 'blocker', 'unverified', 'not_reached', 'pre_existing']),
     /** For no_probe: why the planner left it without one (NO_PROBE_CAUSES). */
     noProbeCause: z.enum(NO_PROBE_CAUSES).optional(),
+    /** For inconclusive: the cause the developer can act on (INCONCLUSIVE_CAUSES). */
+    inconclusiveCause: z.enum(INCONCLUSIVE_CAUSES).optional(),
     /** For a blocker: its kind and, for missing_env, the variable name (never a value). */
     blocker: z
         .strictObject({

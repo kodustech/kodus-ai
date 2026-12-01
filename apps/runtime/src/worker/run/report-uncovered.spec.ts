@@ -37,6 +37,29 @@ describe('uncoveredOf', () => {
         expect(renderReportComment(report, {})).toContain('refused the same way on both sides');
     });
 
+    // Behavior: a probe the gate left inconclusive because both sides refused it with 401 or 403 says it could not authenticate, so the user knows what to add.
+    it('names the missing credential when both sides refused every round with 401 or 403, and not for other inconclusive reasons', () => {
+        const refused = { ...probe('PATCH /order/:orderId', 'inconclusive'), reason: 'the request was refused before the handler on both sides (status 401): the probe needs a credential' };
+        const varied = { ...probe('POST /order', 'inconclusive'), reason: 'PR rounds keep disagreeing' };
+        const missingPath = { ...probe('GET /x', 'inconclusive'), reason: 'the request was refused before the handler on both sides (status 404): the probe needs the served path' };
+        const out = uncoveredOf([refused, varied, missingPath], ['PATCH /order/:orderId', 'POST /order', 'GET /x']);
+        expect(out).toEqual([
+            { entryPoint: 'PATCH /order/:orderId', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' },
+            { entryPoint: 'POST /order', reason: 'inconclusive' },
+            { entryPoint: 'GET /x', reason: 'inconclusive' },
+        ]);
+        const outcome = decideRunVerdict({ entryPoints: ['PATCH /order/:orderId'], probes: [refused] });
+        expect(outcome.verdictState).toBe('partly_tested');
+        const built = buildReport({ req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: outcome.verdictState, verdictState: outcome.verdictState, probes: [refused], steps: [], uncovered: outcome.uncoveredEntryPoints });
+        const report = { ...built, uncovered: [out[0]] };
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        const comment = renderReportComment(report, {});
+        expect(comment).toContain('could not authenticate');
+        expect(comment).toContain('Add a role');
+        expect(comment).not.toContain('could not establish a reliable comparison');
+        expect(renderCheckOutput(report, {}).summary).toContain('not authenticated');
+    });
+
     // Behavior: the same 4xx on both sides is real coverage of a validator the PR changed, but only with evidence the changed lines ran.
     it('settles a same-4xx probe when the Run measured the changed lines running, and keeps it uncovered otherwise', () => {
         const refused = { ...probe('POST /orders', 'not_reproduced'), sameClientError: 422 };

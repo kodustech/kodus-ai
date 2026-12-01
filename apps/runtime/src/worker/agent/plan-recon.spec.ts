@@ -24,6 +24,13 @@ describe('reconDoubts', () => {
         expect(reconDoubts(planned('/x'), answer({ status: 404, contentType: 'text/plain' }), [{ id: 'GET /x', added: true }])).toEqual([]);
     });
 
+    // Behavior: the planner is told which roles exist, or that none does, so its second round picks a role or another route.
+    it('a 401 doubt names the roles the recipe declares, or says none exists', () => {
+        const a = answer({ status: 401, contentType: 'application/json', bodyStart: '{}' });
+        expect(reconDoubts(planned('/orders'), a, [], ['admin'])[0]).toContain('declares these roles: admin');
+        expect(reconDoubts(planned('/orders'), a, [], [])[0]).toContain('declares no role');
+    });
+
     // Behavior: a request refused before the handler reaches none of the changed code, so the planner gets a round to authenticate it.
     it('a 401 or 403 on base is a doubt that asks for the credential the app expects', () => {
         for (const status of [401, 403]) {

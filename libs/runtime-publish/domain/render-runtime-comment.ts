@@ -336,7 +336,11 @@ const NO_PROBE_CAUSE_LABEL: Record<NonNullable<RuntimeRunReport['uncovered'][num
 };
 
 const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
-    u.reason === 'no_probe' && u.noProbeCause ? NO_PROBE_CAUSE_LABEL[u.noProbeCause] : UNCOVERED_LABEL[u.reason];
+    u.reason === 'no_probe' && u.noProbeCause
+        ? NO_PROBE_CAUSE_LABEL[u.noProbeCause]
+        : u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated'
+          ? 'the probe could not authenticate (main and this PR both refused it with 401 or 403); add a role for these routes in the setup file'
+          : UNCOVERED_LABEL[u.reason];
 
 /** "main" and "this PR" for the side whose first round was set aside as cold. */
 function coldStartLine(p: RuntimeRunReport['paths'][number], cell: (s: string) => string): string | undefined {
@@ -803,7 +807,7 @@ function couldNotTest(report: RuntimeRunReport, links: RuntimeLinks): string[] {
 // ---------------------------------------------------------------------------
 
 /** Why an entry point could not be cleared. Blockers have their own section. */
-type UncoveredGroup = 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'unverified' | 'not_reached' | 'pre_existing';
+type UncoveredGroup = 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'unverified' | 'not_reached' | 'pre_existing';
 
 const UNMAPPED_PREFIX = 'unmapped:';
 /** The entry point the extractor adds for a cut diff (entry-points/extract.ts). */
@@ -815,6 +819,7 @@ function uncoveredGroupOf(u: Uncovered): UncoveredGroup | undefined {
     if (u.reason === 'blocker') return undefined;
     if (u.entryPoint === DIFF_TRUNCATED_ENTRY_POINT) return 'diff_truncated';
     if (u.reason === 'no_probe') return u.entryPoint.startsWith(UNMAPPED_PREFIX) ? 'unmapped_file' : 'no_probe';
+    if (u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated') return 'not_authenticated';
     return u.reason;
 }
 
@@ -841,12 +846,14 @@ const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: 
         `No request Kody sent reached ${list} in the running app, so ${many ? 'their' : 'its'} behavior on this pull request is unknown. ${many ? 'They' : 'It'} may need data, a login or a flag the environment does not have.`,
     inconclusive: (list) =>
         `Kody could not establish a reliable comparison for ${list}. Check the Run details before trying again.`,
+    not_authenticated: (list, many) =>
+        `The probe${many ? 's' : ''} for ${list} could not authenticate: main and this PR both refused ${many ? 'them' : 'it'} with 401 or 403, so the changed code never ran and nothing was compared. Add a role for ${many ? 'these routes' : 'this route'} in the setup file (the header the route reads and the variable that holds its value), or describe the credential in the repository's runtime notes, then run again.`,
     unverified: (list, many) => `${list} ${many ? 'were' : 'was'} reported as tested without a probe to back it, so ${many ? 'they do' : 'it does'} not count.`,
     not_reached: (list, many, links) =>
         `The Run stopped before it tested ${list}. ${link('Run again', links.run && `${links.run}#run-again`)} to test ${many ? 'them' : 'it'}.`,
 };
 
-const GROUP_ORDER: UncoveredGroup[] = ['unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'unverified', 'not_reached', 'pre_existing'];
+const GROUP_ORDER: UncoveredGroup[] = ['unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'unverified', 'not_reached', 'pre_existing'];
 
 function groupedUncovered(report: RuntimeRunReport): Map<UncoveredGroup, string[]> {
     const groups = new Map<UncoveredGroup, string[]>();
@@ -891,6 +898,7 @@ const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
     diff_truncated: () => 'the diff was too large to test whole',
     no_probe: (n) => `${n} not reached by any request`,
     inconclusive: (n) => `${n} inconclusive`,
+    not_authenticated: (n) => `${n} not authenticated`,
     unverified: (n) => `${n} not verified`,
     not_reached: (n) => `${n} not reached before the Run stopped`,
 };

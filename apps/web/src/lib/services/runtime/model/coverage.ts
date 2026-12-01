@@ -96,6 +96,12 @@ export const untestedReason = (
 ): Pick<CoverageRow, "detail" | "action"> => {
     if (!uncovered) return { detail: [UNCOVERED_REASON.no_probe] };
     const blocker = uncovered.blocker;
+    if (uncovered.reason === "inconclusive" && uncovered.inconclusiveCause === "not_authenticated")
+        return {
+            detail: [
+                "Not tested: the probe could not authenticate (both versions refused it with 401 or 403). Add a role for these routes in the setup file.",
+            ],
+        };
     if (uncovered.reason === "no_probe" && uncovered.noProbeCause)
         return { detail: [NO_PROBE_CAUSE_REASON[uncovered.noProbeCause]] };
     if (uncovered.reason !== "blocker" || !blocker)
