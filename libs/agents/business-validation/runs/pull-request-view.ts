@@ -43,6 +43,8 @@ export interface PullRequestBusinessLogic {
     checks: number;
     /** Why it wasn't checked, in the Cockpit's four reasons. */
     notChecked?: NotCheckedReason;
+    /** The exact reason (a skip reason, or an outcome such as `task_too_thin`), for advice that fits it. */
+    notCheckedReason?: string;
     tasks: Array<
         TaskRef & {
             requirements: PullRequestRequirement[];
@@ -90,7 +92,9 @@ export function pullRequestView({
         return {
             ...base,
             status: 'not_checked',
-            ...(why ? { notChecked: why.group } : {}),
+            ...(why
+                ? { notChecked: why.group, notCheckedReason: why.reason }
+                : {}),
             tasks: latest.tasks.map((t) => ({
                 ...taskRef(t),
                 requirements: [],

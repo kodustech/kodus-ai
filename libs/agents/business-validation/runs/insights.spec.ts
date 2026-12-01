@@ -520,6 +520,22 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
         ).toMatchObject({
             status: 'not_checked',
             notChecked: 'couldnt_judge',
+            notCheckedReason: 'judge_timeout',
+        });
+    });
+
+    it('keeps the exact reason, so a PR naming too many tasks is not told it names none', () => {
+        expect(
+            pullRequestView({
+                latest: run({
+                    outcome: 'skipped',
+                    skipReason: 'too_many_references',
+                }),
+                checks: 1,
+            }),
+        ).toMatchObject({
+            notChecked: 'no_task',
+            notCheckedReason: 'too_many_references',
         });
     });
 

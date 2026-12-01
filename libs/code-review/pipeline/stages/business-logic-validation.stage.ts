@@ -119,6 +119,9 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
                 stage: this.stageName,
                 substage: 'BusinessValidationService',
                 error: settled.failed,
+                // A side check failing leaves the review complete: partial,
+                // never critical (a missing severity reads as critical).
+                severity: 'partial',
                 metadata: { prNumber: context.pullRequest?.number },
             };
             return this.updateContext(context, (draft) => {

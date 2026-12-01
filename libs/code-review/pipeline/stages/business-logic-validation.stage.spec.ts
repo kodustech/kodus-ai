@@ -505,6 +505,8 @@ describe('BusinessLogicValidationStage', () => {
 
         expect(result.businessLogicOutcome).toMatchObject({ kind: 'error' });
         expect(result.errors).toHaveLength(1);
+        // A side check failing leaves a complete review partial, not failed.
+        expect(result.errors[0].severity).toBe('partial');
     });
 
     it('stops the validation it gave up on, so a timeout also ends the spend', async () => {

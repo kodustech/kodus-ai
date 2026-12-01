@@ -1,6 +1,5 @@
 "use client";
 
-import { formatDistanceToNow } from "date-fns";
 import { useState } from "react";
 import { usePullRequestBusinessLogic } from "@services/business-logic/hooks";
 import {
@@ -8,6 +7,7 @@ import {
     REQUIREMENT_STATE_LABEL,
 } from "@services/business-logic/labels";
 import type { PullRequestBusinessLogic } from "@services/business-logic/types";
+import { formatDistanceToNow } from "date-fns";
 
 import { CopyButton } from "./try-port/CopyButton";
 
@@ -23,10 +23,7 @@ const STATE_TONE: Record<string, string> = {
 };
 
 /** Why it wasn't checked, in words that say what to do. */
-const NOT_CHECKED: Record<
-    string,
-    { text: string; tone: string }
-> = {
+const NOT_CHECKED: Record<string, { text: string; tone: string }> = {
     no_task: {
         text: "No task found in this PR. Mention one in the title, branch or description (KOD-123, #45 or a link) to check it.",
         tone: "bg-[var(--bg-3)] text-[var(--text-muted)]",
@@ -45,7 +42,14 @@ const NOT_CHECKED: Record<
     },
 };
 
-
+/** Advice for a reason the group's text would get wrong; checked first. */
+const NOT_CHECKED_BY_REASON: Record<string, string> = {
+    too_many_references: `This PR names more than 3 tasks, which reads like a release, so nothing was checked. Comment "${RECHECK} KOD-123" with the one task id to check it against that task.`,
+    too_large_for_model:
+        "This PR is too large for the Business Rules model to read at once. Split it, or pick a model with a larger context window in Routing, then check again.",
+    diff_unavailable:
+        "Kody couldn't read this PR's changes from the Git provider. Check again in a moment.",
+};
 
 const Requirements = ({
     tasks,
@@ -188,14 +192,18 @@ export function BusinessLogicCard({
                     })}
                     <span className="text-xs text-[var(--text-muted)]">
                         {result.tasks[0].tracker} · checked{" "}
-                        {formatDistanceToNow(new Date(result.checkedAt), { addSuffix: true })}
+                        {formatDistanceToNow(new Date(result.checkedAt), {
+                            addSuffix: true,
+                        })}
                     </span>
                 </div>
             )}
 
             {result.status === "not_checked" ? (
                 <p className="text-sm text-[var(--text)]">
-                    {notChecked?.text ??
+                    {(result.notCheckedReason &&
+                        NOT_CHECKED_BY_REASON[result.notCheckedReason]) ??
+                        notChecked?.text ??
                         "This PR wasn't checked against its task."}
                 </p>
             ) : (

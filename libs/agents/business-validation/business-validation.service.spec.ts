@@ -1160,7 +1160,10 @@ describe('BusinessValidationService · a judge that runs out of time (#2747)', (
         acceptanceCriteria: ['Refund only the returned items'],
     };
 
-    async function outcomeWhenTheJudgeTimesOut(modelSlot?: object) {
+    async function outcomeWhenTheJudgeTimesOut(
+        modelSlot?: object,
+        override: { byokModelId?: string; byokModel?: string } = {},
+    ) {
         const service = new BusinessValidationService(
             {} as any,
             {} as any,
@@ -1188,6 +1191,7 @@ describe('BusinessValidationService · a judge that runs out of time (#2747)', (
                 organizationAndTeamData: { organizationId: 'org-1' },
                 pullRequest: { number: 3, body: 'Closes KOD-2' },
                 diff: '## src/refund.ts\n+export const refund = () => 1;',
+                ...override,
             },
             resolveBusinessLogicSettings({}),
             { kind: 'found', attempts: [], tasks: [{ task }] },
@@ -1211,6 +1215,17 @@ describe('BusinessValidationService · a judge that runs out of time (#2747)', (
         expect(outcome.message).toContain('glm-5.3-flash');
         expect(outcome.message).toContain('300 seconds');
         expect(outcome.message).toContain('faster model');
+    });
+
+    it("points at the repository's model setting when it overrides Routing", async () => {
+        const outcome = await outcomeWhenTheJudgeTimesOut(
+            { provider: 'openai', model: 'gpt-5.5', apiKey: '' },
+            { byokModelId: 'model-1' },
+        );
+
+        expect(outcome.message).toContain('gpt-5.5');
+        expect(outcome.message).toContain("repository's (or directory's)");
+        expect(outcome.message).not.toContain('Routing).');
     });
 
     it('asks for a re-check when the model is the one Kodus runs', async () => {

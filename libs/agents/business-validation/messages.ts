@@ -184,13 +184,24 @@ export interface JudgeTimeout {
     /** The team's own model; absent when Kodus runs the judge. */
     model?: string;
     seconds: number;
+    /** The repository or directory sets its own model, which wins over Routing. */
+    overridden?: boolean;
 }
 
-export function judgeTimeoutMessage({ model, seconds }: JudgeTimeout): string {
+export function judgeTimeoutMessage({
+    model,
+    seconds,
+    overridden,
+}: JudgeTimeout): string {
     if (!model) {
         return `## ⏱️ The model didn't answer in time
 
 The model that checks business logic didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. This is usually temporary: run \`${RERUN_COMMAND}\` to check it again.`;
+    }
+    if (overridden) {
+        return `## ⏱️ The model didn't answer in time
+
+\`${model}\`, the model this repository's code review settings use, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. That model wins over Routing, so pick a faster one in the repository's (or directory's) code review settings. Then run \`${RERUN_COMMAND}\`.`;
     }
     return `## ⏱️ The model didn't answer in time
 

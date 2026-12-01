@@ -684,6 +684,12 @@ export class BusinessValidationService {
                             seconds: Math.round(
                                 this.policy().analyzerTimeoutMs / 1000,
                             ),
+                            // A repository or directory model wins over the
+                            // Business Rules routing: point there instead.
+                            overridden: !!(
+                                request.byokModelId?.trim() ||
+                                request.byokModel?.trim()
+                            ),
                         },
                     };
                 }

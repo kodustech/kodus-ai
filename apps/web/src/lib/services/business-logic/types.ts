@@ -213,6 +213,8 @@ export type PullRequestBusinessLogic = {
     headSha?: string;
     checks: number;
     notChecked?: NotCheckedReason;
+    /** The exact reason, for advice that fits it; older APIs leave it out. */
+    notCheckedReason?: string;
     tasks: Array<{
         tracker: string;
         id: string;
