@@ -605,6 +605,8 @@ sequenceDiagram
 
 ### 8.2 Host images and environment templates
 
+A Run asked while its environment's template is `building` does not boot a host from the cell base (two cold cells ended `environment_not_prepared`): the Run's perRun host waits for the build (`apps/runtime/src/fleet/per-run-host.ts` `waitForTemplate`), the Run's acquire keeps answering `no_capacity` with the text "waiting for the environment to be prepared", and the host starts from the template once it is `ready`. A build that ends `failed` fails the demand `template_failed`. A suite shard's host never waits, and a Run with no template building keeps the cold boot.
+
 On boat, the host image and the environment's warm state are one artifact: a **saved snapshot per environment**.
 
 | Artifact | What it is | Built by |

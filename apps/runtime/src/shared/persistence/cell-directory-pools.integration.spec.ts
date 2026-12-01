@@ -116,6 +116,21 @@ const BOAT = 'boat-eu-perrun';
             expect(await freeSlots(db, otherRun)).toBe(4);
         }));
 
+    it("a Run waiting for its host says so when the environment's template is still being built", () =>
+        isolated(async (db) => {
+            const org = `org-${randomUUID()}`;
+            await boatPool(db, [org]);
+            const cells = directory(db);
+            const want = { claimId: claimIdFor(org, 'r-t:base:1'), consumer: 'runtime', runId: 'r-t', environmentId: 'env-t' } as const;
+            await db.query(
+                `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, cell_base) VALUES ($1, 'env-t', $2, 'fp', 'snap', 'building', '')`,
+                [org, BOAT],
+            );
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true, awaitingTemplate: true });
+            await db.query(`UPDATE runtime.runtime_env_templates SET state = 'ready' WHERE org_id = $1`, [org]);
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
+        }));
+
     it("once the Run's host registered, both sides land on it, in its pool", () =>
         isolated(async (db, s) => {
             const org = `org-${randomUUID()}`;

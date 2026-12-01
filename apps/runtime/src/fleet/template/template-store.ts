@@ -102,6 +102,11 @@ export interface TemplateStore {
      */
     lastFailure(organizationId: string, environmentId: string, poolId: string, cellBase: string): Promise<string | null>;
     /**
+     * Whether a build of the environment on this pool and cell base is under way: a `building` row touched within the takeover
+     * bound (`begin`'s three hours; the watchdog ends an older one). A Run host waits for it (per-run-host.ts).
+     */
+    isBuilding(organizationId: string, environmentId: string, poolId: string, cellBase: string): Promise<boolean>;
+    /**
      * The saved snapshots no template serves and none was seen deleted: a replaced template's whose delete failed, or one a
      * failed build may have saved. Only rows untouched for an hour, and never a name a ready or building row of any pool names
      * (a template's name has no pool in it), so a build that takes a row over is never cut under it. At most `limit`.
@@ -200,6 +205,14 @@ export class PgTemplateStore implements TemplateStore {
         return row?.state === 'failed' ? (row.failure ?? '') : null;
     }
 
+    async isBuilding(organizationId: string, environmentId: string, poolId: string, cellBase: string) {
+        const r = await this.db.query(
+            `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND cell_base = $4 AND state = 'building' AND updated_at > now() - interval '3 hours' LIMIT 1`,
+            [organizationId, environmentId, poolId, cellBase],
+        );
+        return (r.rowCount ?? 0) > 0;
+    }
+
     async strandedSnapshots(limit: number) {
         const r = await this.db.query(
             `SELECT DISTINCT t.snapshot_name FROM runtime.runtime_env_templates t
@@ -288,9 +301,17 @@ export class PgTemplateStore implements TemplateStore {
 
 /** What a Run host starts from: the environment's ready template on that pool. */
 export class StoreTemplateResolver implements TemplateResolver {
-    constructor(private readonly store: Pick<TemplateStore, 'readyName'>) {}
+    constructor(private readonly store: Pick<TemplateStore, 'readyName' | 'isBuilding' | 'lastFailure'>) {}
 
     async resolve(req: { organizationId: string; environmentId: string | null; poolId: string; cellBase?: string }) {
         return req.environmentId ? this.store.readyName(req.organizationId, req.environmentId, req.poolId, req.cellBase ?? '') : null;
+    }
+
+    async build(req: { organizationId: string; environmentId: string | null; poolId: string; cellBase?: string }) {
+        if (!req.environmentId) return null;
+        const cellBase = req.cellBase ?? '';
+        if (await this.store.isBuilding(req.organizationId, req.environmentId, req.poolId, cellBase)) return 'building' as const;
+        const failure = await this.store.lastFailure(req.organizationId, req.environmentId, req.poolId, cellBase);
+        return failure === null ? null : { failed: failure };
     }
 }

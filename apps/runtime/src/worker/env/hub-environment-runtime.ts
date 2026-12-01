@@ -18,6 +18,7 @@ import { describeMachineSize, type MachineSize } from '@libs/runtime/contracts/m
 import { boundKeyOfRunSide, boundKeyOfSuite, type RunSide } from '@libs/runtime/placement/candidate-pools';
 import { repositoryAliasOf } from '@libs/runtime/contracts/workspace';
 
+import { SETUP_FAILED_PREFIX } from '@libs/runtime/blockers/catalog';
 import { type CellDirectory, type CellLocation, type CellRefusal, type CellWant, isCellRefusal } from '../../shared/persistence/cell-directory';
 import { claimIdFor, isSetupChildSuffix } from '../../shared/claim-id';
 import { CellUnavailableError, HubRefused, HubUnreachableError, MemberCleanupPendingError, NoCellConnectedError } from '../../shared/errors';
@@ -300,6 +301,13 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                 message: `this organization already holds ${r.open} machines on shared Kodus cells, the most it may hold at once (cap ${r.cap}); the claim was not started`,
             };
         case 'no_capacity':
+            if (r.awaitingTemplate) {
+                return {
+                    kind: 'resources',
+                    signature: 'no_capacity',
+                    message: `waiting for the environment to be prepared: its template is still being built, and the Run's host starts from it; the claim was not started yet`,
+                };
+            }
             if (r.hostStarting) {
                 return {
                     kind: 'resources',
@@ -319,7 +327,9 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                 message:
                     r.reason === 'template_host_replaced'
                         ? 'a later template build holds this environment\'s setup host; this build\'s setup ends without a host'
-                        : `the host of pool ${r.pool} for this Run could not be started (${r.reason}); run it again`,
+                        : r.reason === 'template_failed'
+                          ? `${SETUP_FAILED_PREFIX}: the template this Run waited for ended failed, so no host was started; fix the setup, then run it again`
+                          : `the host of pool ${r.pool} for this Run could not be started (${r.reason}); run it again`,
             };
         case 'isolation_unavailable':
             return isolationUnavailable(r.isolation).blockers[0];

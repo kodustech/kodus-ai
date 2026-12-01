@@ -66,6 +66,8 @@ async function setup(opts: {
     suiteCi?: { onPullRequest: jest.Mock };
     /** The PR author's descriptions, shared across setups to replay events before and after the review replaced the body. */
     descriptions?: RuntimePullRequestDescriptions;
+    /** The environment's setup is active but names no baked image to pin. */
+    noImage?: boolean;
 } = {}) {
     const head = opts.head === undefined ? { headSha: SHA, baseSha: BASE_SHA, fork: false, state: 'open' as const } : opts.head;
     const git = {
@@ -87,7 +89,7 @@ async function setup(opts: {
     const builder = new RuntimeRunRequestBuilder(
         git,
         opts.issuer ?? { issue: async () => 'repo-token' },
-        { get: async () => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, imageId: 'img-1', expose: [] }) },
+        { get: async () => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, ...(opts.noImage ? {} : { imageId: 'img-1' }), expose: [] }) },
         config({ runTokenSecret: SECRET }),
         clock,
         undefined,
@@ -513,6 +515,8 @@ describe('Runtime PR trigger (PR 2)', () => {
             ['fork_pull_requests_skipped', { head: { headSha: SHA, baseSha: BASE_SHA, fork: true, state: 'open' }, forkPullRequests: 'skip' }, 'does not run pull requests from forks'],
             ['already_running', { runs: [run({ state: 'testing', headSha: SHA })] }, 'already running on this commit'],
             ['environment_not_ready', { setupState: null }, 'has not been set up yet'],
+            // Not "could not pin every repository" (workspace_unresolved): the environment's own image is what is missing.
+            ['environment_not_prepared', { noImage: true }, 'no prepared image yet'],
         ] satisfies Array<[string, Parameters<typeof setup>[0], string]>)('%s: the comment is answered with why and what to do', async (reason, opts, words) => {
             const s = await setup({ canWrite: true, ...opts });
             expect(await s.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason });

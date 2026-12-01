@@ -34,7 +34,7 @@ import {
     type RuntimeRepositorySettingsRecord,
     type RuntimeSettingsStore,
 } from '../../domain/ports';
-import { RuntimeRunRequestBuilder } from '../run-request-builder.service';
+import { EnvironmentNotPreparedException, RuntimeRunRequestBuilder } from '../run-request-builder.service';
 import { RuntimeSuiteCiTrigger } from '../suite-ci-trigger.service';
 import { RuntimePullRequestDescriptions } from '../pr-author-description.service';
 import { RuntimeRunEnqueuer } from '../runtime-run-enqueuer.service';
@@ -476,6 +476,8 @@ export class RuntimePullRequestTriggerUseCase {
                 ...(ev.traceparent ? { traceparent: ev.traceparent } : {}),
             });
         } catch (e) {
+            // Not a pinning problem: the environment's own image is not there yet (it can be, on the next comment).
+            if (e instanceof EnvironmentNotPreparedException) return { action: 'skipped', reason: 'environment_not_prepared', detail: e.message };
             // A repository of the environment Kodus cannot pin never becomes valid on a retry of this event.
             if (e instanceof ConflictException) return { action: 'skipped', reason: 'workspace_unresolved', detail: e.message };
             // Nor does a Git connection that cannot give the Runtime its download token (a PAT, no App installation).

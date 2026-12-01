@@ -36,7 +36,9 @@ export const SKIPPED_TRIGGER_REPLIES = {
     // The Git connection itself (libs/runtime/api/domain/ports.ts RepositoryAccessProblem): only an admin fixes it.
     repository_unreachable: `Kody Runtime did not run because Kodus cannot reach this repository on the Git provider. An admin must reconnect it in the Git settings in Kodus, or reinstall the Kodus GitHub App if it was removed, then ${AGAIN}.`,
     pat_connection: `Kody Runtime did not run because this organization connects to GitHub with a personal access token, which Kody Runtime cannot use. An admin must connect GitHub with the Kodus GitHub App in the Git settings in Kodus, then ${AGAIN}.`,
+    // Any other ConflictException of the request builder: a repository of the environment that cannot be pinned.
     workspace_unresolved: `Kody Runtime did not run because Kodus could not pin every repository of this environment to a commit. Check the environment's repositories in Kodus, then ${AGAIN}.`,
+    environment_not_prepared: `Kody Runtime did not run because the environment has no prepared image yet, and its setup may still be preparing one. Wait a few minutes, then ${AGAIN}, or run the environment's setup again in Kodus if it stays this way.`,
     // Not reachable from a comment today (a comment runs on a draft and on a head that already ran); worded for when it is.
     draft: `Kody Runtime did not run because this pull request is a draft. Mark it ready for review, then ${AGAIN}.`,
     already_ran_on_head: 'Kody Runtime already ran on this commit. Its result is in the Kody Runtime comment on this pull request.',
@@ -74,6 +76,7 @@ const LINKED_PHRASE: Partial<Record<string, readonly [phrase: string, link: keyo
     no_environment: ['Create one in Kodus', 'environments'],
     environment_off: ['Kody Runtime settings', 'environments'],
     environment_not_ready: ['in Kodus', 'environments'],
+    environment_not_prepared: ['in Kodus', 'environments'],
     repository_unreachable: ['the Git settings in Kodus', 'git'],
     pat_connection: ['the Git settings in Kodus', 'git'],
 };

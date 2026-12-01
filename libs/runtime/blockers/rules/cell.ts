@@ -225,22 +225,40 @@ export const backendUnavailableRule = bySignature('backend_unavailable', ({ inpu
     ],
 }));
 
+/** What the refusal's text starts with when the fleet ended the Run's demand `template_failed` (the worker's hub-environment-runtime.ts says it). */
+export const SETUP_FAILED_PREFIX = "the environment's setup failed";
+
 /**
  * The Run's own host (a perRun pool, docs/runtime/host-providers.md §7.0) could not be made: the fleet
  * destroyed it and marked the Run's demand failed. Nothing booted; a new Run asks for a new host.
  */
-export const hostUnavailableRule = bySignature('host_unavailable', ({ input }) => ({
-    kind: 'capacity',
-    signature: 'host_unavailable',
-    title: 'The host for this Run could not be started',
-    evidence: evidenceOf({ text: input.message }),
-    fixes: [
-        {
-            ...retry,
-            detail: 'Nothing booted and your repository is not the cause: the machine this Run asked for did not start or did not connect in time. Run it again: a new Run asks for a new host.',
-        },
-    ],
-}));
+export const hostUnavailableRule = bySignature('host_unavailable', ({ input }) =>
+    input.message.startsWith(SETUP_FAILED_PREFIX)
+        ? {
+              kind: 'capacity',
+              signature: 'host_unavailable',
+              title: "The environment's setup failed, so this Run had nothing to start from",
+              evidence: evidenceOf({ text: input.message }),
+              fixes: [
+                  {
+                      ...retry,
+                      detail: "Nothing booted and your repository's code is not the cause. This Run waited for the environment to be prepared and its setup ended failed. Fix the setup (the environment's page shows why), run it again, then run this pull request again.",
+                  },
+              ],
+          }
+        : {
+              kind: 'capacity',
+              signature: 'host_unavailable',
+              title: 'The host for this Run could not be started',
+              evidence: evidenceOf({ text: input.message }),
+              fixes: [
+                  {
+                      ...retry,
+                      detail: 'Nothing booted and your repository is not the cause: the machine this Run asked for did not start or did not connect in time. Run it again: a new Run asks for a new host.',
+                  },
+              ],
+          },
+);
 
 /**
  * Kody's recipe needs the build files it wrote, and the cell's build cannot write them:

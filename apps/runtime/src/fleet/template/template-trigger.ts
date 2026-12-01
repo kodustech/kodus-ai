@@ -212,7 +212,7 @@ export class TemplateBuildTrigger {
     }
 }
 
-/** What a Run host starts from, and the build trigger on a miss: the Run never waits for the template. */
+/** What a Run host starts from, and the build trigger on a miss. The trigger itself never waits for the build; a Run host does, once a build is under way (`build`, per-run-host.ts). */
 export class TriggeringTemplateResolver implements TemplateResolver {
     constructor(
         private readonly inner: TemplateResolver,
@@ -223,6 +223,10 @@ export class TriggeringTemplateResolver implements TemplateResolver {
         const name = await this.inner.resolve(req);
         if (!name) void this.trigger.onDemand(req);
         return name;
+    }
+
+    build(req: Parameters<NonNullable<TemplateResolver['build']>>[0]) {
+        return this.inner.build?.(req) ?? Promise.resolve(null);
     }
 }
 

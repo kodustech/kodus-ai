@@ -19,6 +19,8 @@ import {
     orgCapacityRule,
     sizeUnavailableRule,
 } from './rules/cell';
+
+export { SETUP_FAILED_PREFIX } from './rules/cell';
 import { noRecipeRule, platformStepRule, recipeNeedsRule, recipeOutdatedRule, securityViolationRule } from './rules/declared';
 import { buildEgressRule, credentialRule, egressRule, platformDeniedRule } from './rules/egress';
 import { LOG_BLOCKER_RULES } from './rules/log';

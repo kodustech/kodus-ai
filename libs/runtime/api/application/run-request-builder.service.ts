@@ -76,6 +76,16 @@ const LINKED_TASKS_BUDGET_MS = 15_000;
  */
 export const botAuthored = (head: { authorLogin?: string; authorIsBot?: boolean }): boolean => isAgentAuthor(head);
 
+/**
+ * The environment's setup is active but names no baked image to pin: its template or bake is not there yet. Not a
+ * repository that could not be pinned, so the trigger answers it with its own reason (`environment_not_prepared`).
+ */
+export class EnvironmentNotPreparedException extends ConflictException {
+    constructor() {
+        super('The environment has no image yet; run its setup first');
+    }
+}
+
 @Injectable()
 export class RuntimeRunRequestBuilder {
     private readonly logger = createLogger(RuntimeRunRequestBuilder.name);
@@ -177,7 +187,7 @@ export class RuntimeRunRequestBuilder {
         const environment = await this.environmentReader.get(env.organizationId, env.environmentId);
         // The gate pins the image the setup baked; without one there is nothing to pin, so no Run.
         if (!environment?.imageId) {
-            throw new ConflictException('The environment has no image yet; run its setup first');
+            throw new EnvironmentNotPreparedException();
         }
         const members = await this.membersOf(env, own.repositoryId);
         const diff = input.diff ?? (await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber, headSha: head.headSha }));

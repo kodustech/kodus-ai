@@ -44,3 +44,16 @@ describe('the answer to a skipped @kody runtime', () => {
         }
     });
 });
+
+// An environment whose setup is active but has no baked image used to be answered as "could not pin every
+// repository": it has its own reason and its own words (run-request-builder.service.ts EnvironmentNotPreparedException).
+describe('the answer when the environment has no prepared image', () => {
+    it('says the environment is still being prepared, not that repositories could not be pinned', () => {
+        const line = renderSkippedTriggerReply('environment_not_prepared')!;
+        expect(line).toMatch(/no prepared image yet/);
+        expect(line).toMatch(/still be preparing/);
+        expect(line).not.toMatch(/pin/i);
+        expect(renderSkippedTriggerReply('workspace_unresolved')).toMatch(/pin every repository/);
+        expect(renderSkippedTriggerReply('environment_not_prepared', undefined, { environments: 'https://app.test/runtime/environments' })).toContain('(https://app.test/runtime/environments)');
+    });
+});

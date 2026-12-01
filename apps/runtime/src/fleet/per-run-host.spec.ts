@@ -5,7 +5,8 @@ import { devSealKey } from '../testing/dev-seal-key';
 
 import { fleetHostId } from './fleet-store';
 import { runPerRunHost, type PerRunHostDeps } from './per-run-host';
-import { FakeClock, FakeHubFleet, FixedTemplates, InMemoryFleetStore, RecordingSteps } from './testing';
+import { FakeClock, FakeHubFleet, FixedTemplates, InMemoryFleetStore, InMemoryTemplateStore, RecordingSteps } from './testing';
+import { StoreTemplateResolver } from './template/template-store';
 
 const pool = (provider: 'fake' | 'boat' = 'fake', base?: string) =>
     parseHostPool({
@@ -138,6 +139,89 @@ describe('the perRun host workflow', () => {
         w.runEndsAt(w.clock.t + 60_000);
         await runPerRunHost(w.input, w.deps);
         expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-env-a1-b2-c3']);
+    });
+
+    // A Run asked while its environment's template is still being built used to boot a second host from the cell base
+    // and fail `environment_not_prepared` (two cells, neither with a prepared image): now its host waits for the template.
+    describe('a Run asked while the environment template is being built', () => {
+        const BASE = 'kodus-cell-r42-gvisor';
+        const key = { organizationId: 'org-a', environmentId: 'env-1', poolId: 'boat-eu-perrun', fingerprint: 'f'.repeat(64), cellBase: BASE };
+        const building = async (w: ReturnType<typeof world>) => {
+            const templates = new InMemoryTemplateStore();
+            await templates.begin({ ...key, name: 'kodus-env-built-1', setupHostId: 'setup-1' });
+            w.deps.templates = new StoreTemplateResolver(templates);
+            return templates;
+        };
+
+        it('waits for it without creating a host, then starts the host from the ready template', async () => {
+            const w = world({ provider: 'boat', base: BASE, template: null });
+            const templates = await building(w);
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const sleep = w.deps.sleep;
+            const asked = w.clock.t;
+            let createdBeforeReady: number | undefined;
+            w.deps.sleep = async (ms) => {
+                await sleep(ms);
+                // The build finishes 10 minutes after the Run asked.
+                if (createdBeforeReady === undefined && w.clock.t - asked >= 10 * 60_000) {
+                    createdBeforeReady = w.provider.calls.filter((c) => c.op === 'create').length;
+                    await templates.promote(key);
+                }
+            };
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-env-built-1']);
+            expect(w.clock.t - asked).toBeGreaterThanOrEqual(10 * 60_000);
+            // No host existed while it waited: the one create came after the template was ready.
+            expect(createdBeforeReady).toBe(0);
+        });
+
+        it("ends the Run's demand `template_failed` when the build ends failed, with no host made", async () => {
+            const w = world({ provider: 'boat', base: BASE, template: null });
+            const templates = await building(w);
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const sleep = w.deps.sleep;
+            const asked = w.clock.t;
+            w.deps.sleep = async (ms) => {
+                await sleep(ms);
+                if (w.clock.t - asked >= 5 * 60_000) await templates.fail(key, 'build_error', 'setup-1');
+            };
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_failed' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)?.failure).toBe('template_failed');
+        });
+
+        it('stops waiting when the Run stops asking, and makes no host', async () => {
+            const w = world({ provider: 'boat', base: BASE, template: null });
+            await building(w);
+            w.runEndsAt(w.clock.t + 3 * 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+        });
+
+        it('a ready template is used at once, and a failure from before this Run (nothing building) keeps the cold boot', async () => {
+            const ready = world({ provider: 'boat', base: BASE });
+            ready.runEndsAt(ready.clock.t + 60_000);
+            const before = ready.clock.t;
+            await runPerRunHost(ready.input, ready.deps);
+            expect([...ready.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-env-a1-b2-c3']);
+            expect(ready.clock.t - before).toBeLessThan(5 * 60_000);
+
+            const w = world({ provider: 'boat', base: BASE, template: null });
+            const templates = await building(w);
+            await templates.fail(key, 'build_error', 'setup-1');
+            w.runEndsAt(w.clock.t + 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual([BASE]);
+        });
+
+        it("a suite shard's host does not wait for the template", async () => {
+            const w = world({ provider: 'boat', base: BASE, template: null, boundKey: 'suite:org-a/sr-1/0' });
+            await building(w);
+            w.runEndsAt(w.clock.t + 60_000);
+            await runPerRunHost(w.input, w.deps);
+            expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual([BASE]);
+        });
     });
 
     it('a throttled create waits what the provider asked and retries with the same client token: one host', async () => {

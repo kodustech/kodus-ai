@@ -38,6 +38,12 @@ export interface HubFleetPort {
 export interface TemplateResolver {
     /** `cellBase`: the pool's base now; a template built from another base is not returned (its disk holds the old cell). */
     resolve(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string; cellBase?: string }): Promise<string | null>;
+    /**
+     * Where the environment's build stands when `resolve` found no ready template: `building` (a Run host waits for it),
+     * `{ failed }` (the newest build on this base failed, with its failure code), or null (none under way, none failed).
+     * Absent: a Run host never waits for a template.
+     */
+    build?(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string; cellBase?: string }): Promise<'building' | { failed: string } | null>;
 }
 
 export interface PerRunTiming {
@@ -121,7 +127,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
     }
     const pool = stored.pool;
     const provider = d.providerFor(pool.provider);
-    const startedAt = await d.step('clock.start', async () => d.now());
+    let startedAt = await d.step('clock.start', async () => d.now());
     await d.step('host.insert', () => d.store.insertHost({ hostId, poolId, provider: pool.provider, boundKey, organizationId: input.organizationId, usdPerHour: pool.price?.usdPerHostHour }), FLEET_STEP_RETRY);
     let providerId: string | null = (await d.step('host.read', () => d.store.host(hostId), FLEET_STEP_RETRY))?.providerId ?? null;
     let outcome: PerRunOutcome;
@@ -129,11 +135,15 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
         try {
             if (!provider) throw new HostFailed('provider_unavailable');
             // The environment's own template, else the class's cell base (the Run then builds its environment cold).
-            const template = await d.step(
-                'template',
-                () => d.templates.resolve({ organizationId: input.organizationId, environmentId: input.environmentId, poolId, provider: pool.provider, cellBase: cellBaseOf(pool.hostClass) ?? '' }),
-                FLEET_STEP_RETRY,
-            );
+            const templateReq = { organizationId: input.organizationId, environmentId: input.environmentId, poolId, provider: pool.provider, cellBase: cellBaseOf(pool.hostClass) ?? '' };
+            let template = await d.step('template', () => d.templates.resolve(templateReq), FLEET_STEP_RETRY);
+            // A Run asked while its environment's template is being built waits for it instead of building cold on a second host.
+            if (!template && NEEDS_TEMPLATE.has(pool.provider) && input.boundKey.startsWith(RUN_BOUND_PREFIX) && d.templates.build) {
+                const waited = await waitForTemplate(input, pool, startedAt, templateReq, d, t);
+                template = waited.template;
+                // The host's own deadlines (create, registration) count from when it is made, not from the wait.
+                if (waited.waitedMs > 0) startedAt = await d.step('clock.after_template', async () => d.now(), FLEET_STEP_RETRY);
+            }
             const from = template ?? cellBaseOf(pool.hostClass) ?? null;
             if (!from && NEEDS_TEMPLATE.has(pool.provider)) throw new HostFailed('template_missing');
             if (!providerId) {
@@ -147,15 +157,62 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             await d.step('pool.ok', () => d.store.recordPoolOutcome(poolId, { ok: true }), FLEET_STEP_RETRY);
             outcome = await serve(input, pool, provider, providerId, startedAt, d, t);
         } catch (e) {
-            const failure: HostFailure = e instanceof HostFailed ? e.failure : 'host_lost';
-            outcome = { outcome: 'failed', failure };
-            await recordFailure(input, failure, d);
+            if (e instanceof RunNoLongerAsks) {
+                outcome = { outcome: 'served' };
+            } else {
+                const failure: HostFailure = e instanceof HostFailed ? e.failure : 'host_lost';
+                outcome = { outcome: 'failed', failure };
+                await recordFailure(input, failure, d);
+            }
         }
     } finally {
         // Whatever happened above, including a failure record that did not go through.
         await teardown(hostId, providerId, provider, d);
     }
     return outcome;
+}
+
+/** A Run's bound key (`run:<org>/<run>`); a suite shard's host never waits for a template (e2e-suites.md section 5). */
+const RUN_BOUND_PREFIX = 'run:';
+
+/** The Run stopped asking for its host while the host waited for the template: nothing was made, nothing failed. */
+class RunNoLongerAsks extends Error {}
+
+/**
+ * The environment's template is being built (the Run that triggered it, or an earlier one, started it): the host is not
+ * made yet. The Run's demand stays unmet, so its acquire keeps getting `no_capacity` (hostStarting) and waits within the
+ * Run's own budget; checked every `serveCheckMs`, durable. When the build ends ready the host starts from it; when it ends
+ * failed the demand fails `template_failed` (the Run says the environment's setup failed); when the Run stops asking,
+ * or `maxRunMinutes` pass, nothing more is waited for (the host then builds cold, as before).
+ */
+async function waitForTemplate(
+    input: PerRunHostInput,
+    pool: HostPool,
+    startedAt: number,
+    req: Parameters<TemplateResolver['resolve']>[0],
+    d: PerRunHostDeps,
+    t: PerRunTiming,
+): Promise<{ template: string | null; waitedMs: number }> {
+    let waitedMs = 0;
+    for (let i = 0; ; i++) {
+        const s = await d.step(
+            `template.build:${i}`,
+            async () => ({ build: await d.templates.build!(req), asked: await d.store.demandLive(input.poolId, input.boundKey), now: d.now() }),
+            FLEET_STEP_RETRY,
+        );
+        if (s.build !== 'building') {
+            // Nothing was waited for: a template that is simply absent, or a failure from before this Run, keeps the cold boot.
+            if (!waitedMs) return { template: null, waitedMs };
+            const ready = await d.step('template.after', () => d.templates.resolve(req), FLEET_STEP_RETRY);
+            if (ready) return { template: ready, waitedMs };
+            if (s.build) throw new HostFailed('template_failed');
+            return { template: null, waitedMs };
+        }
+        if (!s.asked) throw new RunNoLongerAsks();
+        if (s.now - startedAt >= pool.perRun.maxRunMinutes * 60_000) return { template: null, waitedMs };
+        await d.sleep(t.serveCheckMs);
+        waitedMs = s.now - startedAt + t.serveCheckMs;
+    }
 }
 
 /** Says why the host failed: the Run (host_unavailable), the pool's breaker, the host row. Each is tried; the first error is thrown after all ran. */

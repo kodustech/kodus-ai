@@ -59,7 +59,7 @@ The Runtime planner calls the product LLM gateway on `kodus-api`, which uses the
 
 1. In the UI, connect GitHub with a personal access token that can read the test repository and write pull request comments (the stack sets `RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=true`, so the cell downloads the code with it). A PAT cannot write check runs: the Run publishes its comment and skips the check.
 2. **Kody Runtime** → create an environment with the repository, turn Runtime on for it, and click **Set up**. The setup reads `.kodus/workspace.yaml` (or `.kodus/workspace.runtime.yaml`) on the default branch, or writes one; it ends `active` (a first setup takes 10 to 40 minutes).
-3. Wait for the environment's template too before the first Run (`select state from runtime.runtime_env_templates order by updated_at desc limit 1` in `kodus_runtime` shows `ready`). A Run asked while it still builds ends `could_not_boot` with `platform:environment_not_prepared`; run it again once the template is ready.
+3. The environment's template builds after the setup (`select state from runtime.runtime_env_templates order by updated_at desc limit 1` in `kodus_runtime` shows `building`, then `ready`). You do not have to wait for it: a Run asked meanwhile waits for the template, within its own deadline, and its page says "waiting for the environment to be prepared". If the build ends `failed`, the Run ends `could_not_boot` with a blocker that says the environment's setup failed; fix the setup and run it again.
 4. Comment `@kody runtime` on a pull request of that repository.
 
 ## Manual steps

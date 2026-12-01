@@ -114,6 +114,54 @@ describe('waiting for room on a cell', () => {
         expect(capacity[0].data).toMatchObject({ needMb: 14_336, freeMb: 409, ahead: 1, cellId: 'cell-dev-1' });
     });
 
+    // The environment's template is still being built (apps/runtime/src/fleet/per-run-host.ts waitForTemplate): the fleet
+    // holds the Run's host back, the directory answers no_capacity with `awaitingTemplate`, and the Run waits for it.
+    const preparing: Blocked = {
+        status: 'blocked',
+        blockers: [{ kind: 'resources', signature: 'no_capacity', message: "waiting for the environment to be prepared: its template is still being built, and the Run's host starts from it; the claim was not started yet" }],
+    };
+
+    it('a Run asked while the environment is still being prepared says so while it waits, then runs as if it had not waited', async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
+        const real = env.acquire.bind(env);
+        const refusals: Record<string, number> = { base: 4, pr: 4 };
+        env.acquire = async (req: AcquireRequest) => (refusals[req.ref.side]-- > 0 ? preparing : real(req));
+        const { deps, projection } = inMemoryRunDeps({ env });
+        let clock = Date.now();
+        deps.now = () => new Date(clock);
+        deps.sleep = async (ms) => void (clock += ms);
+        const waits: string[] = [];
+        const upsert = projection.upsert.bind(projection);
+        projection.upsert = async (runId, patch) => {
+            if (patch.capacityWait) waits.push(patch.capacityWait.message);
+            return upsert(runId, patch);
+        };
+        const req = shopRunRequest();
+        await seed(projection, req);
+        const result = await runRuntimeRun(req, deps);
+        expect(result.state).toBe('regression');
+        expect(waits.length).toBeGreaterThan(0);
+        expect(waits.every((m) => m.startsWith('waiting for the environment to be prepared'))).toBe(true);
+        expect((await projection.get(req.runId))!.capacityWait).toBeNull();
+    });
+
+    it('a Run whose environment setup failed while it waited ends could_not_boot with a blocker that names the failed setup', async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
+        const failed: Blocked = {
+            status: 'blocked',
+            blockers: [{ kind: 'capacity', signature: 'host_unavailable', message: "the environment's setup failed: the template this Run waited for ended failed, so no host was started; fix the setup, then run it again" }],
+        };
+        env.acquire = async () => failed;
+        const { deps, projection } = inMemoryRunDeps({ env });
+        const req = shopRunRequest();
+        await seed(projection, req);
+        const result = await runRuntimeRun(req, deps);
+        expect(result.state).toBe('could_not_boot');
+        const run = (await projection.get(req.runId))!;
+        expect(run.reason).toContain('capacity:host_unavailable');
+        expect(JSON.stringify(run.bootFailure)).toContain("the environment's setup failed");
+    });
+
     it('a Run that waits past its queue budget times out, never fails, and boots nothing', async () => {
         const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
         env.acquire = async () => noRoom();

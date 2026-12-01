@@ -19,7 +19,7 @@ export const HOST_REASONS = ['demand', 'created', 'running', 'registered', 'serv
 export type HostReason = (typeof HOST_REASONS)[number];
 
 /** Why a host could not serve its Run: what the Run's blocker names (host_unavailable). */
-export const HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost'] as const;
+export const HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost', 'template_failed'] as const;
 export type HostFailure = (typeof HOST_FAILURES)[number];
 
 export interface StoredPool {

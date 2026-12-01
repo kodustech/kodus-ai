@@ -264,6 +264,9 @@ export class InMemoryTemplateStore implements TemplateStore {
         rows.sort((a, b) => b.seq! - a.seq!);
         return rows[0]?.state === 'failed' ? (rows[0].failure ?? '') : null;
     }
+    async isBuilding(o: string, e: string, p: string, cellBase: string) {
+        return this.rows.some((t) => t.organizationId === o && t.environmentId === e && t.poolId === p && t.cellBase === cellBase && t.state === 'building');
+    }
     private ofKey(o: string, e: string, p: string, key: string) {
         return this.rows.filter((t) => t.organizationId === o && t.environmentId === e && t.poolId === p && (t.inputKey ?? t.fingerprint) === key);
     }

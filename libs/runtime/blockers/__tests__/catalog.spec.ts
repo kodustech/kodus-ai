@@ -341,6 +341,19 @@ describe('a cell with no prepared image of the environment', () => {
     });
 });
 
+describe("a Run whose host never started because the environment's setup failed", () => {
+    it('says the setup failed, not that the machine did not start', () => {
+        const r = classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: "the environment's setup failed: the template this Run waited for ended failed, so no host was started; fix the setup, then run it again" });
+        expect(r).toMatchObject({ kind: 'capacity', signature: 'host_unavailable', title: "The environment's setup failed, so this Run had nothing to start from" });
+        expect(r.fixes.map((f) => f.action)).toEqual(['retry_setup']);
+        expect(r.fixes[0].detail).toMatch(/setup ended failed/);
+    });
+    it('keeps the host card for a host that did not start', () => {
+        const r = classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: 'the host of pool p for this Run could not be started (registration_timeout); run it again' });
+        expect(r.title).toBe('The host for this Run could not be started');
+    });
+});
+
 describe("a PR not started because its cell evicted the environment's build cache", () => {
     // Behavior: the Run page says the cache is gone and that a setup restores it, never that the repository failed.
     it('asks for the setup again and blames nothing in the repository', () => {
