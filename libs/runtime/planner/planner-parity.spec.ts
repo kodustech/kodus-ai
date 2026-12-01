@@ -40,7 +40,9 @@ async function scriptedPlan(p: typeof planner) {
     const base = reader({ 'src/orders.ts': 'return orders(400);\n', '.env': 'API_KEY=fixture-secret\n' });
     const head = reader({ 'src/orders.ts': 'return orders(500);\n' });
     const result = await p.planTests({ runner, base, head }, { runId: request.runId, repositoryName: 'acme/shop', baseSha: 'a'.repeat(40), request });
-    return { result, answers };
+    // The finder's wall time is a measurement, not behavior: two runs of the same plan differ by a millisecond under load.
+    const finder = (result as { finder?: { ms?: number } }).finder;
+    return { result: finder ? { ...result, finder: { ...finder, ms: 0 } } : result, answers };
 }
 
 describe('planner extraction behavior and compatibility', () => {
