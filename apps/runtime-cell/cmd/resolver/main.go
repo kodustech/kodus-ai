@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -52,8 +53,9 @@ func run(log *slog.Logger) error {
 	cert := flag.String("cert", "/etc/kodus/resolver/cert.pem", "control certificate")
 	key := flag.String("key", "/etc/kodus/resolver/key.pem", "control key")
 	ca := flag.String("ca", "/etc/kodus/resolver/ca.pem", "CA of the cell agent certificate")
-	agentCN := flag.String("agent-cn", "", "the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca; empty answers any")
+	agentCN := flag.String("agent-cn", "", "the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca; with no pin (-agent-spki too) the resolver refuses to start unless -dev")
 	agentSPKI := flag.String("agent-spki", "", "hex SHA-256 of the agent certificate's public key, pinned with or instead of -agent-cn")
+	dev := flag.Bool("dev", false, "development only: start the control port with no pinned agent (any certificate of -ca is answered); never on a host that runs customer code")
 	opts := registerResolverOptions(flag.CommandLine)
 	flag.Parse()
 	log.Info("resolver.start", "version", version.Get())
@@ -86,7 +88,7 @@ func run(log *slog.Logger) error {
 		})
 
 		peer := tlsutil.Peer{CN: *agentCN, SPKI: *agentSPKI}
-		if peer.IsZero() {
+		if peer.IsZero() && *dev {
 			log.Warn("control.peer.unpinned", "alarm", true, "why", "any certificate of -ca reaches the control port; set -agent-cn")
 		}
 		mux := http.NewServeMux()
@@ -97,7 +99,7 @@ func run(log *slog.Logger) error {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(qlog.ForClaim(r.URL.Query().Get("claim")))
 		})))
-		tlsCfg, err := tlsutil.ControlServer(*cert, *key, *ca, peer, true)
+		tlsCfg, err := controlTLS(*cert, *key, *ca, peer, *dev)
 		if err != nil {
 			return fmt.Errorf("control tls: %w", err)
 		}
@@ -156,4 +158,10 @@ func newResolverPlane(o *resolverOptions, log *slog.Logger) (*resolverPlane, err
 	// The cell compares the fingerprint with the proxy's on every push.
 	p.control = &control.Server{Policies: p.store, AgentKey: pub, OnDelete: p.dns.ForgetClaim, DenyFingerprint: deny.Fingerprint()}
 	return p, nil
+}
+
+// controlTLS is the control port's TLS: pinned to the agent, or, with no pin,
+// refused unless dev (then answered for any certificate of -ca).
+func controlTLS(cert, key, ca string, peer tlsutil.Peer, dev bool) (*tls.Config, error) {
+	return tlsutil.ControlServer(cert, key, ca, peer, dev)
 }

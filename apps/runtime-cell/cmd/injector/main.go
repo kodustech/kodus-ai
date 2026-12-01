@@ -63,8 +63,9 @@ func run(log *slog.Logger) (err error) {
 	vaultOptions := registerVaultOptions(flag.CommandLine)
 	secretOptions := registerSecretStoreOptions(flag.CommandLine)
 	agentPub := flag.String("agent-pub", "/etc/kodus/injector/agent.pub.pem", "the agent's ed25519 policy key")
-	agentCN := flag.String("agent-cn", "", "the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca; empty answers any")
+	agentCN := flag.String("agent-cn", "", "the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca; with no pin (-agent-spki too) the injector refuses to start unless -dev")
 	agentSPKI := flag.String("agent-spki", "", "hex SHA-256 of the agent certificate's public key, pinned with or instead of -agent-cn")
+	dev := flag.Bool("dev", false, "development only: start the control port with no pinned agent (any certificate of -ca is answered); never on a host that runs customer code")
 	maxInspected := flag.Int64("max-inspected-response-gb", 16, "largest response a read on the inspected tier (a download: an image layer, a toolchain) may have, in GiB, 1 to 1024; past it the machine sees a broken response")
 	metricsAddr := flag.String("metrics-addr", "off", "address of /metrics (Prometheus text format: swaps, alerts, cell_openbao_up), e.g. 127.0.0.1:9467; off disables it")
 	flag.Parse()
@@ -160,11 +161,7 @@ func run(log *slog.Logger) (err error) {
 		}
 	})
 
-	peer := tlsutil.Peer{CN: *agentCN, SPKI: *agentSPKI}
-	if peer.IsZero() {
-		log.Warn("control.peer.unpinned", "alarm", true, "why", "any certificate of -ca reaches the control port; set -agent-cn")
-	}
-	tlsCfg, err := tlsutil.ControlServer(*cert, *key, *ca, peer, true)
+	tlsCfg, err := controlTLS(log, *cert, *key, *ca, tlsutil.Peer{CN: *agentCN, SPKI: *agentSPKI}, *dev)
 	if err != nil {
 		return fmt.Errorf("control tls: %w", err)
 	}
@@ -210,4 +207,13 @@ func serveMetrics(ctx context.Context, g *lifecycle.Group, log *slog.Logger, add
 	})
 	log.Info("metrics.listening", "addr", l.Addr().String())
 	return nil
+}
+
+// controlTLS is the control port's TLS: pinned to the agent, or, with no pin,
+// refused unless dev (then answered for any certificate of -ca, with an alarm).
+func controlTLS(log *slog.Logger, cert, key, ca string, peer tlsutil.Peer, dev bool) (*tls.Config, error) {
+	if peer.IsZero() && dev {
+		log.Warn("control.peer.unpinned", "alarm", true, "why", "any certificate of -ca reaches the control port; set -agent-cn")
+	}
+	return tlsutil.ControlServer(cert, key, ca, peer, dev)
 }

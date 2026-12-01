@@ -45,7 +45,7 @@ Control side (the agent and what it talks to):
 - `metrics`: counters and gauges in the Prometheus text format.
 - `clock`: the time source; `clock.Fake` makes retries and expiries instant in tests.
 - `lifecycle`: who owns a process's long-lived work. Each `cmd/*` runs its servers and loops in a `lifecycle.Group`; on SIGTERM or SIGINT they stop and the process waits for them within a deadline, then closes what they used (the cell's driver last). `ExitCode` maps a run's error to the exit code (a `Usage` error exits 2).
-- `tlsutil`: loading PEM keys and pools, and the control ports' TLS: with `-agent-cn` (the cell id) or `-agent-spki`, the proxy, resolver and injector answer only the agent's certificate, not every certificate of their CA. Without a pin they log `control.peer.unpinned` (alarm), and `GET /v1/queries` answers no one.
+- `tlsutil`: loading PEM keys and pools, and the control ports' TLS: with `-agent-cn` (the cell id) or `-agent-spki`, the proxy, resolver and injector answer only the agent's certificate, not every certificate of their CA. Without a pin they refuse to start unless `-dev`, where they log `control.peer.unpinned` (alarm), and `GET /v1/queries` answers no one.
 - `testpki`: throwaway CAs for tests. `testing/hubstub`: a minimal hub for tests.
 
 Data plane (what enforces a claim's network and secrets):

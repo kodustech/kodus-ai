@@ -229,10 +229,11 @@ Read by the injector (org secrets, cell CA). 24 flags. Key files and the vault k
 | `-key` | `cmd/injector/main.go:61` | string `/etc/kodus/injector/key.pem` | control key | yes |
 | `-ca` | `cmd/injector/main.go:62` | string `/etc/kodus/injector/ca.pem` | CA of the cell agent certificate | yes |
 | `-agent-pub` | `cmd/injector/main.go:65` | string `/etc/kodus/injector/agent.pub.pem` | the agent's ed25519 policy key | yes |
-| `-agent-cn` | `cmd/injector/main.go:66` | string `(empty)` | the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca | yes (empty accepts any cert of -ca) |
+| `-agent-cn` | `cmd/injector/main.go:66` | string `(empty)` | the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca; with no pin (and no `-agent-spki`) the process refuses to start unless `-dev` | yes (pin it) |
 | `-agent-spki` | `cmd/injector/main.go:67` | string `(empty)` | hex SHA-256 of the agent certificate's public key, pinned with or instead of -agent-cn | no |
-| `-max-inspected-response-gb` | `cmd/injector/main.go:68` | int64 `16` | largest response a read on the inspected tier (a download: an image layer, a toolchain) may have, in GiB, 1 to 1024 | tune (16) |
-| `-metrics-addr` | `cmd/injector/main.go:69` | string `off` | address of /metrics (Prometheus text format: swaps, alerts, cell_openbao_up) | no (off) |
+| `-dev` | `cmd/injector/main.go:68` | bool `false` | development only: start the control port with no pinned agent (any certificate of -ca is answered); never on a host that runs customer code | no |
+| `-max-inspected-response-gb` | `cmd/injector/main.go:69` | int64 `16` | largest response a read on the inspected tier (a download: an image layer, a toolchain) may have, in GiB, 1 to 1024 | tune (16) |
+| `-metrics-addr` | `cmd/injector/main.go:70` | string `off` | address of /metrics (Prometheus text format: swaps, alerts, cell_openbao_up) | no (off) |
 | `-openbao-addr` | `cmd/injector/secrets.go:17` | string `(empty)` | OpenBao origin (https://host:8200) holding the org secrets | yes if org secrets are used (empty: no store) |
 | `-openbao-mount` | `cmd/injector/secrets.go:18` | string `runtime-kv` | KV v2 mount of the org secrets | no |
 | `-openbao-ca` | `cmd/injector/secrets.go:19` | string `(empty)` | CA that signs OpenBao's certificate | no |
@@ -254,8 +255,9 @@ Read by the cell DNS resolver. 13 flags.
 | `-cert` | `cmd/resolver/main.go:52` | string `/etc/kodus/resolver/cert.pem` | control certificate | yes |
 | `-key` | `cmd/resolver/main.go:53` | string `/etc/kodus/resolver/key.pem` | control key | yes |
 | `-ca` | `cmd/resolver/main.go:54` | string `/etc/kodus/resolver/ca.pem` | CA of the cell agent certificate | yes |
-| `-agent-cn` | `cmd/resolver/main.go:55` | string `(empty)` | the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca | yes (empty accepts any cert of -ca) |
+| `-agent-cn` | `cmd/resolver/main.go:55` | string `(empty)` | the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca; with no pin (and no `-agent-spki`) the process refuses to start unless `-dev` | yes (pin it) |
 | `-agent-spki` | `cmd/resolver/main.go:56` | string `(empty)` | hex SHA-256 of the agent certificate's public key, pinned with or instead of -agent-cn | no |
+| `-dev` | `cmd/resolver/main.go:57` | bool `false` | development only: start the control port with no pinned agent (any certificate of -ca is answered); never on a host that runs customer code | no |
 | `-agent-pub` | `cmd/resolver/main.go:121` | string `/etc/kodus/resolver/agent.pub.pem` | the agent's ed25519 policy key | yes |
 | `-upstream` | `cmd/resolver/main.go:122` | string the AWS VPC resolver (:53) | recursive resolver for allowed names | if not on AWS (default is the AWS resolver) |
 | `-claim-subnets` | `cmd/resolver/main.go:123` | string `netguard default pool` | comma-separated pool the claim networks take their subnets from | no |
