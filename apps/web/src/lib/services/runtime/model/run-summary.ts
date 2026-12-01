@@ -324,6 +324,19 @@ const summaryFor = (
                 action: RUN_AGAIN,
             },
         };
+    if (run.state === "timed_out" && run.timeoutCause === "approval_expired")
+        return {
+            headline: "Nobody approved this fork Run in time",
+            explanation: [
+                [
+                    "The pull request comes from a fork and waited for a maintainer's approval until it expired. Nothing was booted or compared, and the pull request is not at fault.",
+                ],
+            ],
+            todo: {
+                text: ["Run again once a maintainer can approve it."],
+                action: RUN_AGAIN,
+            },
+        };
     if (run.state === "timed_out" && timedOutForCapacity(run))
         return {
             headline: "No host had room for this Run",

@@ -526,7 +526,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
                     if (record.payload.kind !== 'run') continue;
                     if (record.approvalDeadlineAt && Date.parse(record.approvalDeadlineAt) <= now.getTime()) {
                         const req = record.payload.request;
-                        await this.stop(stoppedRequest(req), 'timed_out', 'fork approval expired');
+                        await this.stop(stoppedRequest(req), 'timed_out', 'fork approval expired', 'approval_expired');
                     } else {
                         await DBOS.startWorkflow(this.forkGateWorkflow, { workflowID: record.payload.request.runId })(record.payload.request);
                     }
@@ -555,7 +555,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
                 // A fork that never received approval has no approved execution row to create.
                 if (!record.deadlineAt && record.payload.kind === 'run') {
                     const req = record.payload.request;
-                    await this.stop(stoppedRequest(req), 'timed_out', 'fork approval expired');
+                    await this.stop(stoppedRequest(req), 'timed_out', 'fork approval expired', 'approval_expired');
                     await this.finishAdmission(record, record.executionId);
                     continue;
                 }
@@ -632,10 +632,9 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             const run = await this.projection.get(runId);
             if (!run || isTerminal(run.state)) continue;
             if (wf.status === 'ENQUEUED' && now.getTime() - wf.createdAt <= this.queueTimeoutMs) continue;
-            const state: StopState = wf.status === 'ERROR' ? 'errored' : 'timed_out';
-            const reason = wf.status === 'ENQUEUED' ? `${Math.round(this.queueTimeoutMs / 60_000)} min in the queue` : wf.status === 'ERROR' ? 'workflow failed' : '45 min';
+            const { state, reason, timeoutCause } = stopOfStuckWorkflow(wf.status, this.queueTimeoutMs);
             this.logger.warn({ msg: 'sweep.finalize', runId, status: wf.status, state });
-            await this.stop(stoppedRun(run), state, reason, state === 'timed_out' ? (wf.status === 'ENQUEUED' ? 'capacity' : 'ran_too_long') : undefined);
+            await this.stop(stoppedRun(run), state, reason, timeoutCause);
         }
         // 45 min from booting (§3), not counting a wait for room; the DBOS timeout is not used so a fork can wait for approval.
         for (const run of await this.projection.listLive()) {
@@ -647,10 +646,33 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
                 continue;
             }
             if (runPastLimit(run, now)) {
-                await this.stop(stoppedRun(run), 'timed_out', '45 min', 'ran_too_long');
+                await this.stop(stoppedRun(run), 'timed_out', '45 min', sweptTimeoutCause(run));
             }
         }
     }
+}
+
+/**
+ * What the sweep stops a Run for when only its workflow's status is known.
+ * Only the queue limit is a timeout: a workflow that errored is an error,
+ * and one that was cancelled (stop() cancels it before it finalizes the
+ * Run, for a user stop, a newer push or a deadline alike) is a cancellation:
+ * the intent is not recorded here, so the sweep claims only what it knows,
+ * never that the Run ran past a limit.
+ */
+export function stopOfStuckWorkflow(status: string, queueTimeoutMs: number): { state: StopState; reason: string; timeoutCause?: TimeoutCause } {
+    if (status === 'ENQUEUED') return { state: 'timed_out', reason: `${Math.round(queueTimeoutMs / 60_000)} min in the queue`, timeoutCause: 'capacity' };
+    if (status === 'ERROR') return { state: 'errored', reason: 'workflow failed' };
+    return { state: 'cancelled', reason: 'workflow cancelled' };
+}
+
+/**
+ * Why a Run past the 45 min of booting and testing timed out: one whose last
+ * word is still a wait for room (phase `capacity`, a capacityWait kept, so
+ * its worker died mid-wait) never ran, and Kodus's capacity is the cause.
+ */
+export function sweptTimeoutCause(run: Pick<RuntimeRunProjection, 'phase' | 'capacityWait'>): TimeoutCause {
+    return run.phase === 'capacity' && run.capacityWait ? 'capacity' : 'ran_too_long';
 }
 
 /**

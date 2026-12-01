@@ -256,7 +256,7 @@ export type RuntimeRun = {
     /** An errored Run stopped by a spent LLM budget: which one (libs/runtime/contracts/enums.ts BUDGET_CAUSES). */
     budgetCause?: "run" | "pull_request" | "org_day";
     /** A timed out Run: waited for capacity or ran too long (TIMEOUT_CAUSES); absent reads as ran too long. */
-    timeoutCause?: "capacity" | "ran_too_long";
+    timeoutCause?: "capacity" | "approval_expired" | "ran_too_long";
     check?: { conclusion: CheckConclusion; title: string };
     findings?: ProbeVerdict[];
     probes?: ProbeVerdict[];

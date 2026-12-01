@@ -1,7 +1,7 @@
 import { QUEUE_TIMEOUT_MS } from '../run/run-orchestrator';
 import { DBOS } from '@dbos-inc/dbos-sdk';
 
-import { approvedRunWorkflowId, queuedPastLimit, RUN_WORKFLOW, RunEngineService, runPastLimit, SWEEP_BATCH } from './run-engine.service';
+import { approvedRunWorkflowId, queuedPastLimit, RUN_WORKFLOW, RunEngineService, runPastLimit, stopOfStuckWorkflow, SWEEP_BATCH, sweptTimeoutCause } from './run-engine.service';
 
 describe('sweep: a queued Run with no workflow', () => {
     const now = new Date('2026-10-31T12:00:00Z');
@@ -68,5 +68,51 @@ describe('sweep: the workflows of the live Runs, not a window of DBOS history', 
         expect(asked.flat()).toEqual(expect.arrayContaining(['run-0', approvedRunWorkflowId('run-0'), 'run-249']));
         expect(stop).toHaveBeenCalledTimes(1);
         expect(stop.mock.calls[0][1]).toBe('errored');
+    });
+});
+
+describe('sweep: what a stopped Run is labelled', () => {
+    afterEach(() => jest.restoreAllMocks());
+    const MIN = 60_000;
+
+    // A Run swept at the 45 min while its last word was a wait for room never ran: the PR must not read "took longer than the limit".
+    it('a Run swept while still waiting for room timed out for capacity, one that booted past the wait ran too long', () => {
+        const wait = { side: 'pr' as const, since: 'x', at: 'y', signature: 'no_capacity', message: 'no room' };
+        expect(sweptTimeoutCause({ phase: 'capacity', capacityWait: wait })).toBe('capacity');
+        expect(sweptTimeoutCause({ phase: 'booting', capacityWait: null })).toBe('ran_too_long');
+        expect(sweptTimeoutCause({ phase: 'testing' })).toBe('ran_too_long');
+    });
+
+    // stop() cancels the workflow for a user stop, a newer push or a deadline: a swept CANCELLED workflow says nothing of a time limit.
+    it('a cancelled workflow is swept as cancelled, never as one that ran too long', () => {
+        expect(stopOfStuckWorkflow('CANCELLED', 30 * MIN)).toEqual({ state: 'cancelled', reason: 'workflow cancelled' });
+        expect(stopOfStuckWorkflow('ERROR', 30 * MIN)).toEqual({ state: 'errored', reason: 'workflow failed' });
+        expect(stopOfStuckWorkflow('ENQUEUED', 30 * MIN)).toEqual({ state: 'timed_out', reason: '30 min in the queue', timeoutCause: 'capacity' });
+    });
+
+    it('the sweep stops a live Run whose workflow was cancelled as cancelled', async () => {
+        const now = new Date('2026-11-16T12:00:00Z');
+        const live = [{ runId: 'run-1', organizationId: 'org-a', state: 'testing', requestedAt: now.toISOString(), bootingAt: now.toISOString() }];
+        jest.spyOn(DBOS, 'listWorkflows').mockResolvedValue([{ workflowID: 'run-1', workflowName: RUN_WORKFLOW, status: 'CANCELLED', createdAt: now.getTime() }] as any);
+        jest.spyOn(DBOS, 'getWorkflowStatus').mockResolvedValue({} as any);
+        const projection = { listLive: async () => live, get: async (id: string) => live.find((r) => r.runId === id) ?? null };
+        const engine = new RunEngineService({ sweeper: false } as any, {} as any, projection as any, {} as any, {} as any, {} as any);
+        const stop = jest.spyOn(engine, 'stop').mockResolvedValue(undefined as any);
+        await engine.sweep(now);
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(stop.mock.calls[0].slice(1)).toEqual(['cancelled', 'workflow cancelled', undefined]);
+    });
+
+    // Nothing ran for a fork nobody approved: the cause says so, and the PR check is not "took longer than the limit".
+    it('a fork whose approval expired is stopped with the approval_expired cause', async () => {
+        const now = new Date('2026-11-16T12:00:00Z');
+        const request = { runId: 'run-1', organizationId: 'org-a', attempt: 1, correlationId: 'c', pullRequest: { headSha: 'abc' } };
+        const record = { state: 'awaiting_approval', payload: { kind: 'run', request }, approvalDeadlineAt: new Date(now.getTime() - 1000).toISOString() };
+        const engine = new RunEngineService({ sweeper: false, durableAdmission: true } as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+        (engine as any).admission = { store: { due: async () => [{ organizationId: 'org-a', kind: 'run', key: 'run-1' }], get: async () => record } };
+        const stop = jest.spyOn(engine, 'stop').mockResolvedValue(undefined as any);
+        await engine.repairAdmission(now);
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(stop.mock.calls[0].slice(1)).toEqual(['timed_out', 'fork approval expired', 'approval_expired']);
     });
 });

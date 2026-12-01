@@ -116,9 +116,11 @@ const FORK_WAITING_LINE =
 
 /**
  * Text the repository or the app chooses, made safe to sit in a comment:
- * bidi and zero-width characters go (they make a span read as something it
- * is not), and an HTML comment opener is broken so the text can never carry
- * the comment's own marker.
+ * bidi, zero-width and other invisible format characters go (soft hyphen,
+ * Arabic letter mark, Mongolian vowel separator, word joiner and the
+ * invisible operators: they make a span read as something it is not), and an
+ * HTML comment opener is broken so the text can never carry the comment's
+ * own marker.
  */
 const withoutHiddenText = (value: string) => value.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/<!--/g, '< !--');
 
@@ -974,6 +976,8 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
         case 'awaiting_approval':
             return FORK_WAITING_LINE;
         case 'timed_out':
+            if (report.timeoutCause === 'approval_expired')
+                return `Nobody approved this fork Run in time, so nothing was run. The review is not affected. ${link('Run again', links.run && `${links.run}#run-again`)} once a maintainer can approve it.`;
             return report.timeoutCause === 'capacity'
                 ? `Kody had no capacity to run this in time, so nothing was tested. This is not a bug in the pull request and the review is not affected. ${link('Run again', links.run && `${links.run}#run-again`)} later.`
                 : `The Run took longer than the limit and was stopped. ${link('Run again', links.run && `${links.run}#run-again`)}`;

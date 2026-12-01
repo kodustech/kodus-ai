@@ -184,11 +184,11 @@ export type BudgetCause = (typeof BUDGET_CAUSES)[number];
 
 /**
  * Why a `timed_out` Run stopped: it waited for the queue or for room on a
- * cell past its budget (Kodus's capacity, nothing to do with the PR), or it
- * ran past its limit. Absent on Runs written before the field: read as a
- * Run that ran too long.
+ * cell past its budget (Kodus's capacity, nothing to do with the PR), nobody
+ * approved its fork in time (nothing ran), or it ran past its limit. Absent
+ * on Runs written before the field: read as a Run that ran too long.
  */
-export const TIMEOUT_CAUSES = ['capacity', 'ran_too_long'] as const;
+export const TIMEOUT_CAUSES = ['capacity', 'approval_expired', 'ran_too_long'] as const;
 export type TimeoutCause = (typeof TIMEOUT_CAUSES)[number];
 
 /** Conclusions of a Git check run. */

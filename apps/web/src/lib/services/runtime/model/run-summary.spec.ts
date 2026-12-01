@@ -796,6 +796,11 @@ describe("the verdict's one action", () => {
             expect(s.headline).toBe("Kody had no capacity to run this in time");
             expect(s.todo?.action).toEqual({ kind: "run_again" });
         });
+        it("says nobody approved the fork when its approval expired, without a host card", () => {
+            const s = summaryOf(partlyTestedRun({ state: "timed_out", timeoutCause: "approval_expired" }));
+            expect(s.headline).toBe("Nobody approved this fork Run in time");
+            expect(s.todo?.action).toEqual({ kind: "run_again" });
+        });
         it("names the budget that stopped an errored Run, and offers Run again only where it helps", () => {
             const of = (budgetCause: "run" | "pull_request" | "org_day") =>
                 summaryOf(partlyTestedRun({ state: "errored", budgetCause }));

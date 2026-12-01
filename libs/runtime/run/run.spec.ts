@@ -259,6 +259,8 @@ describe('decideRunVerdict and checkConclusionFor', () => {
         // Waiting for capacity is Kodus's infrastructure: neutral. A Run that ran too long, or one from before the cause existed, stays timed_out.
         expect(checkConclusionFor('timed_out', undefined, undefined, { timeoutCause: 'capacity' }).conclusion).toBe('neutral');
         expect(checkConclusionFor('timed_out', undefined, undefined, { timeoutCause: 'ran_too_long' }).conclusion).toBe('timed_out');
+        // Nobody approved the fork in time: nothing ran, so it is not a timeout of the PR's.
+        expect(checkConclusionFor('timed_out', undefined, undefined, { timeoutCause: 'approval_expired' })).toEqual({ conclusion: 'neutral', title: 'Approval expired' });
         expect(checkConclusionFor('errored')).toEqual({ conclusion: 'neutral', title: 'Could not finish' });
         expect(checkConclusionFor('could_not_boot', { verdictState: 'could_not_boot' })).toEqual({ conclusion: 'neutral', title: 'Could not boot' });
     });

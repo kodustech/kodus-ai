@@ -579,9 +579,9 @@ export function checkConclusionFor(state: RunState, verdict?: VerdictForCheck, r
         case 'cancelled':
             return { conclusion: 'cancelled', title: state === 'superseded' ? 'Superseded by a newer push' : 'Cancelled' };
         case 'timed_out':
-            return opts.timeoutCause === 'capacity'
-                ? { conclusion: 'neutral', title: 'No capacity to run in time' }
-                : { conclusion: 'timed_out', title: 'Timed out' };
+            if (opts.timeoutCause === 'capacity') return { conclusion: 'neutral', title: 'No capacity to run in time' };
+            if (opts.timeoutCause === 'approval_expired') return { conclusion: 'neutral', title: 'Approval expired' };
+            return { conclusion: 'timed_out', title: 'Timed out' };
         case 'errored':
             return { conclusion: 'neutral', title: 'Could not finish' };
         default:

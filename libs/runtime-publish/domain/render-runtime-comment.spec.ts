@@ -727,6 +727,13 @@ describe('renderCheckOutput (screen 9: the check is never mute)', () => {
             `Kody had no capacity to run this in time, so nothing was tested. This is not a bug in the pull request and the review is not affected. [Run again](${RUN_URL}#run-again) later.`,
         ],
         [
+            'timed out waiting for a fork approval (neutral, nothing ran)',
+            { state: 'timed_out', verdictState: undefined, paths: [], uncovered: [], timeoutCause: 'approval_expired' },
+            'neutral',
+            'Approval expired',
+            `Nobody approved this fork Run in time, so nothing was run. The review is not affected. [Run again](${RUN_URL}#run-again) once a maintainer can approve it.`,
+        ],
+        [
             'timed out after running too long stays a timeout',
             { state: 'timed_out', verdictState: undefined, paths: [], uncovered: [], timeoutCause: 'ran_too_long' },
             'timed_out',
