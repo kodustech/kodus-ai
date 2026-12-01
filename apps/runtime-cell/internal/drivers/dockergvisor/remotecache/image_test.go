@@ -181,3 +181,28 @@ func TestAPullReportsTheLayersTheHostAlreadyHolds(t *testing.T) {
 		t.Fatalf("without the option: %+v %v", st, err)
 	}
 }
+
+// A config with a number of diff ids other than the layers' is not measured: zero held, not a guess.
+func TestAPullDoesNotMeasureAConfigWhoseDiffIDsDoNotMatchTheLayers(t *testing.T) {
+	store := newStore(t, newFakeRegistry())
+	src := t.TempDir()
+	writeSaved(t, src, "layer one", "layer two")
+	cfg := []byte(`{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":["sha256:` + strings.Repeat("a", 64) + `"]}}`)
+	if err := os.WriteFile(filepath.Join(src, blobPath(sum(cfg))), cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := json.Marshal([]map[string]any{{"Config": blobPath(sum(cfg)), "RepoTags": []string{"kodus-bake/c/o/e:g1-fp"},
+		"Layers": []string{blobPath(sum([]byte("layer one"))), blobPath(sum([]byte("layer two")))}}})
+	if err := os.WriteFile(filepath.Join(src, "manifest.json"), m, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest, _, err := store.PushImage(context.Background(), imageA, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := map[string]struct{}{"sha256:" + strings.Repeat("a", 64): {}}
+	st, err := store.PullImage(context.Background(), imageA, digest, filepath.Join(t.TempDir(), "i.tar"), "kodus-bake/c2/o/e:g9-fp", WithHostLayers(host))
+	if err != nil || st.Measured || st.HostLayers != 0 {
+		t.Fatalf("%+v %v", st, err)
+	}
+}

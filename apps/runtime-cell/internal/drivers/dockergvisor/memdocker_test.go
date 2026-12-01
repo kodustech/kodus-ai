@@ -35,6 +35,9 @@ type memDocker struct {
 	// (an OOM-killed registry); registryLog is what its logs print.
 	registryState *dockercli.ContainerState
 	registryLog   string
+	// hostLayersErr is what HostLayerDiffIDs fails with; hostLayersHang makes it wait for its context.
+	hostLayersErr  error
+	hostLayersHang bool
 	// buildErr, when set, is what every RunBuild fails with.
 	buildErr error
 	// buildOutput is what every RunBuild prints, line by line, to the
@@ -840,6 +843,13 @@ func (m *memDocker) ContainerLogs(_ context.Context, name string, _ int) ([]byte
 }
 
 // HostLayerDiffIDs: the in-memory daemon holds no layers.
-func (m *memDocker) HostLayerDiffIDs(context.Context) (map[string]struct{}, error) {
+func (m *memDocker) HostLayerDiffIDs(ctx context.Context) (map[string]struct{}, error) {
+	if m.hostLayersHang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if m.hostLayersErr != nil {
+		return nil, m.hostLayersErr
+	}
 	return map[string]struct{}{}, nil
 }

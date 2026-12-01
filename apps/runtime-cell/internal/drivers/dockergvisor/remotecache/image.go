@@ -409,6 +409,9 @@ func WithHostLayers(diffIDs map[string]struct{}) PullOption {
 // measureHostLayers reads the image config (its digest is checked by fetchBytes) and counts the
 // layers whose diff id the host holds. Measurement only: any failure leaves the counts at zero.
 func (r *Registry) measureHostLayers(ctx context.Context, repo string, m manifest, host map[string]struct{}, st *Stats) {
+	if m.Config.Size > maxManifestBytes {
+		return
+	}
 	b, err := r.fetchBytes(ctx, repo, m.Config)
 	if err != nil {
 		return
@@ -421,6 +424,7 @@ func (r *Registry) measureHostLayers(ctx context.Context, repo string, m manifes
 	if json.Unmarshal(b, &c) != nil || len(c.RootFS.DiffIDs) != len(m.Layers) {
 		return
 	}
+	st.Measured = true
 	st.Layers = len(m.Layers)
 	for i, id := range c.RootFS.DiffIDs {
 		if _, ok := host[id]; ok {

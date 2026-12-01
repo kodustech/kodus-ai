@@ -35,6 +35,9 @@ import (
 // renewal reaches a push in flight. The builder runs the code under test and gets neither the
 // credential nor a route to the store: the cell moves the files.
 
+// hostLayersTimeout bounds the daemon query that measures the layers the host holds.
+var hostLayersTimeout = 15 * time.Second
+
 // PhasePullPRImage is the boot phase of a pull of the PR image (the hub's PHASE_PULL_PR_IMAGE).
 const PhasePullPRImage = "pull pr image"
 
@@ -144,8 +147,14 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 	defer cancel()
 	began := time.Now()
 	var opts []remotecache.PullOption
-	if set, herr := d.d.HostLayerDiffIDs(ctx); herr == nil {
+	// Measurement only, under its own short deadline: a wedged daemon listing never holds the pull.
+	hctx, hcancel := context.WithTimeout(pctx, hostLayersTimeout)
+	set, herr := d.d.HostLayerDiffIDs(hctx)
+	hcancel()
+	if herr == nil {
 		opts = append(opts, remotecache.WithHostLayers(set))
+	} else {
+		log.Warn("build.pr_image.hostlayers_failed", "err", herr)
 	}
 	st, err := reg.PullImage(pctx, remotecache.ImageKey{Org: org, Env: env, Fingerprint: fp, Repo: repo.Name}, digest, tarball, tag, opts...)
 	why := "pull"
@@ -161,7 +170,7 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 		log.Warn("build.pr_image.failed", "digest", digest, "ms", time.Since(began).Milliseconds(), "alarm", errors.Is(err, remotecache.ErrDigestMismatch), "err", err)
 		return false, why
 	}
-	log.Info("build.pr_image.pulled", "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes, "layers", st.Layers, "hostLayers", st.HostLayers, "hostBytes", st.HostBytes, "ms", time.Since(began).Milliseconds())
+	log.Info("build.pr_image.pulled", "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes, "measured", st.Measured, "layers", st.Layers, "hostLayers", st.HostLayers, "hostBytes", st.HostBytes, "ms", time.Since(began).Milliseconds())
 	return true, ""
 }
 

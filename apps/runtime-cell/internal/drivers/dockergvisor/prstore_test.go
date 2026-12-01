@@ -3,6 +3,7 @@ package dockergvisor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -428,5 +429,45 @@ func TestAShardThatCannotTakeTheOfferedImageNamesTheCodeInThePhase(t *testing.T)
 	phases, _ = shardBootSteps(t, shard2, f.creds(false, time.Now().Add(-time.Minute)), asShared(pushed), sandbox.Build{Service: "api", Context: dir, Dockerfile: "Dockerfile"})
 	if !phaseNamed(phases, PhasePRImageSkipped+"creds_expired") {
 		t.Fatalf("phases %v", phases)
+	}
+}
+
+// The host-layer measurement never decides the pull: a daemon query that fails, or hangs past its own
+// deadline, leaves the pull taken, unmeasured, and says so in the log.
+func TestAPullIsTakenWhenTheHostLayerQueryFailsOrHangs(t *testing.T) {
+	for name, set := range map[string]func(*memDocker){
+		"error": func(m *memDocker) { m.hostLayersErr = errors.New("docker wedged") },
+		"hang":  func(m *memDocker) { m.hostLayersHang = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := hostLayersTimeout
+			hostLayersTimeout = 50 * time.Millisecond
+			t.Cleanup(func() { hostLayersTimeout = old })
+			f := newPRFixture(t)
+			dir := project(t)
+			pr, _ := cell(t, "cell-pr", nil, nil)
+			pushed := builderPush(t, pr, f.creds(true, time.Now().Add(time.Hour)), dir)
+			shard, docker := cell(t, "cell-shard", nil, nil)
+			set(docker)
+			phases, logs := shardBootSteps(t, shard, f.creds(false, time.Now().Add(time.Hour)), asShared(pushed), sandbox.Build{Service: "api", Context: dir, Dockerfile: "Dockerfile"})
+			if len(docker.builds) != 0 || !phaseNamed(phases, PhasePullPRImage) || !strings.Contains(logs, "build.pr_image.hostlayers_failed") || !strings.Contains(logs, `"measured":false`) {
+				t.Fatalf("builds %d, phases %v, log %s", len(docker.builds), phases, logs)
+			}
+		})
+	}
+}
+
+// A taken pull logs the measurement fields next to blobs and bytes.
+func TestATakenPullLogsTheHostLayerFields(t *testing.T) {
+	f := newPRFixture(t)
+	dir := project(t)
+	pr, _ := cell(t, "cell-pr", nil, nil)
+	pushed := builderPush(t, pr, f.creds(true, time.Now().Add(time.Hour)), dir)
+	shard, _ := cell(t, "cell-shard", nil, nil)
+	_, logs := shardBootSteps(t, shard, f.creds(false, time.Now().Add(time.Hour)), asShared(pushed), sandbox.Build{Service: "api", Context: dir, Dockerfile: "Dockerfile"})
+	for _, k := range []string{"build.pr_image.pulled", `"measured"`, `"layers"`, `"hostLayers"`, `"hostBytes"`} {
+		if !strings.Contains(logs, k) {
+			t.Fatalf("log lacks %s: %s", k, logs)
+		}
 	}
 }

@@ -87,6 +87,8 @@ type Stats struct {
 	MovedBytes   int64
 	// Of an image pull given WithHostLayers: the image's layers, and how many of them (and their
 	// compressed bytes) the host already held. Measurement; the pull moves them all.
+	// Measured says the host's layers were compared; false is "not known", not "none held".
+	Measured           bool
 	Layers, HostLayers int
 	HostBytes          int64
 }
