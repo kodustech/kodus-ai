@@ -1,3 +1,4 @@
+import { readFileSync } from 'fs';
 import * as dotenv from 'dotenv';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { DataSource, DataSourceOptions } from 'typeorm';
@@ -31,7 +32,15 @@ const disableSSL = process.env.API_DATABASE_DISABLE_SSL === 'true';
 
 const useSSL = isProduction && !disableSSL;
 
-const sslConfig = useSSL ? { rejectUnauthorized: false } : false;
+// With a CA bundle (e.g. the AWS RDS global bundle) the server certificate
+// is verified; without one the connection is encrypted but unverified.
+const sslCaPath = process.env.API_DATABASE_SSL_CA_PATH;
+
+const sslConfig = useSSL
+    ? sslCaPath
+        ? { ca: readFileSync(sslCaPath, 'utf8'), rejectUnauthorized: true }
+        : { rejectUnauthorized: false }
+    : false;
 
 const dataSourceConfig: DataSourceOptions = {
     type: 'postgres',
