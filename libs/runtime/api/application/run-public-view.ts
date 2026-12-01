@@ -28,11 +28,16 @@ export function publicRunReason(
 
 /** Keep what Git was told; an internal failure changes the public title, not its recorded conclusion. */
 export function publicRunCheck(
-    run: Pick<RuntimeRunProjection, 'state' | 'reason' | 'check'>,
+    run: Pick<RuntimeRunProjection, 'state' | 'reason' | 'check' | 'timeoutCause'>,
 ): CheckOutcome {
     if (run.state !== 'errored')
         return (
-            run.check ?? checkConclusionFor(run.state, undefined, run.reason)
+            run.check ??
+            checkConclusionFor(run.state, undefined, run.reason, {
+                ...(run.timeoutCause
+                    ? { timeoutCause: run.timeoutCause }
+                    : {}),
+            })
         );
     const fallback = checkConclusionFor('errored');
     const conclusion = run.check?.conclusion;
