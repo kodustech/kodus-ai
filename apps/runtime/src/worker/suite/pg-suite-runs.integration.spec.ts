@@ -67,6 +67,18 @@ const run: SuiteRunRecord = {
         expect(r.rows).toEqual([{ state: 'finished', started_at: new Date('2026-11-24T10:00:00Z'), finished_at: new Date('2026-11-24T10:05:00Z') }]);
     });
 
+    it('appends the memory facts of each service a shard found down, only for its own organization, and reads them back with the shard', async () => {
+        await store.create(run);
+        await store.savePlan('org-a', run.suiteRunId, [{ shard: 0, specs: ['a.cy.ts'] }, { shard: 1, specs: ['b.cy.ts'] }]);
+        const app = { service: 'app', memoryCurrent: 100, memoryMax: null, oomKill: 2, top: [{ pid: 4, rssKb: 9, elapsedSec: 10, name: 'java' }] };
+        await store.recordShardDiagnostics('org-a', run.suiteRunId, 0, app);
+        await store.recordShardDiagnostics('org-a', run.suiteRunId, 0, { service: 'db', top: [] });
+        await store.recordShardDiagnostics('org-b', run.suiteRunId, 1, app);
+        const [s0, s1] = await store.shards('org-a', run.suiteRunId);
+        expect(s0.diagnostics).toEqual([app, { service: 'db', top: [] }]);
+        expect(s1.diagnostics).toBeUndefined();
+    });
+
     it('keeps one result per spec and phase however often a shard reports it, and a rerun is its own phase', async () => {
         await store.create(run);
         const failed = { spec: 'a.cy.ts', status: 'failed' as const, durationMs: 900, errorSignature: 'timeout', tests: [] };

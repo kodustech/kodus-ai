@@ -73,7 +73,7 @@ export interface SuiteServiceDeps {
     demand(scope: { organizationId: string; suiteRunId: string }): SuiteHostDemand;
     /** The claims the hub holds for a suite run (`PgRunClaims`): what the run gives back when it ends, beyond the ones the engine knows. */
     claims?: Pick<RunClaims, 'forRun'>;
-    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts' | 'latestForPr'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results'>>;
+    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts' | 'latestForPr'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results' | 'recordShardDiagnostics'>>;
     /** The spec queue of a run (section 6): the shards pull their specs from it. Absent: the plan is fixed per shard. */
     queue?: Pick<PgSuiteQueue, 'seed' | 'claimNext' | 'renew' | 'complete' | 'release' | 'requeueExpired' | 'counts' | 'leftovers'>;
     stats: Pick<PgSuiteSpecStats, 'read' | 'record'>;
@@ -96,6 +96,8 @@ export interface SuiteServiceDeps {
      */
     diffSince?(req: { organizationId: string; environmentId: string; repositoryId: string; base: string; head: string }): Promise<readonly string[] | undefined>;
     headroom?(): Promise<number>;
+    /** Where the engine's one structured line per confirmed-down service goes (numbers and process names only). */
+    log?: (line: Record<string, unknown>) => void;
     /** The baseline request a baseline run answers: marked started once the workflow holds it, so the product does not issue it again. */
     baselineRequests?: Pick<PgSuiteBaselineRequests, 'markStarted'> & Partial<Pick<PgSuiteBaselineRequests, 'markLazy'>>;
     /**
@@ -263,6 +265,7 @@ export class SuiteService {
             ...(this.d.evidence ? { artifacts: new SuiteArtifactKeeper({ source: new ExecArtifactSource(execInService(env, s.suite.config.service), `art-${cmd.suiteRunId}`), store: this.d.evidence }) } : {}),
             ...(this.d.templates ? { templates: this.d.templates } : {}),
             ...(this.d.headroom ? { headroom: this.d.headroom } : {}),
+            ...(this.d.log ? { log: this.d.log } : {}),
         });
         const out = await engine.run(cmd, {
             config: { ...s.suite.config, maxShards: shardsTokensAllow(cmd.mode, tokens.length, s.suite.config.maxShards) },

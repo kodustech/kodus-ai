@@ -30,15 +30,16 @@ export function forwardTargetsOf(expose: Claim['manifest']['expose'], suiteServi
 }
 
 /**
- * Run in the suite container with each `service:port`: connects to 127.0.0.1:<port> (the forwarder) and to the service itself
- * (what the forwarder pipes to), and prints `down <where>` for each that does not accept within 3 s. The forwarder accepts
- * even when the service is down, so the service is asked directly. A container without Kodus's forwarder prints nothing: its
- * suite service answers localhost its own way (dev 2026-11-30: a recipe whose runner forwards four ports with socat had every
- * spec of a baseline left `infra` because 4400 and 5432, which no test reaches on localhost, did not answer there). Always
- * exits 0: the caller reads the lines.
+ * Run in the suite container with each `service:port`. Where Kodus's forwarder is installed it connects to 127.0.0.1:<port> (the
+ * forwarder) and then to the service itself (what the forwarder pipes to), since the forwarder accepts even when the service is
+ * down. Where it is not installed (a recipe whose suite service forwards its own ports, for instance with socat) it never touches
+ * 127.0.0.1, which only forwards the ports that recipe chose, and asks the service directly. It prints `down <where>` for each
+ * connection that is not accepted within 3 s. Always exits 0: the caller reads the lines.
+ * (dev 2026-11-30: probing 127.0.0.1 there left every spec of a baseline `infra` on 4400 and 5432, which no test reaches on localhost;
+ * probing nothing instead let the app's emulators die mid-suite with the specs counted as test failures.)
  */
 const PROBE_SCRIPT = String.raw`const net = require('net');
-if (!require('fs').existsSync(${JSON.stringify(LOCALHOST_FORWARD_PATH)})) process.exit(0);
+const forwarder = require('fs').existsSync(${JSON.stringify(LOCALHOST_FORWARD_PATH)});
 const check = (host, port) => new Promise((resolve) => {
   const s = net.connect({ host, port });
   const done = (ok) => { s.destroy(); resolve(ok); };
@@ -50,7 +51,7 @@ Promise.all(process.argv.slice(1).map(async (arg) => {
   const at = arg.lastIndexOf(':');
   const host = arg.slice(0, at);
   const port = Number(arg.slice(at + 1));
-  if (!(await check('127.0.0.1', port))) return 'down 127.0.0.1:' + port;
+  if (forwarder && !(await check('127.0.0.1', port))) return 'down 127.0.0.1:' + port;
   if (!(await check(host, port))) return 'down ' + arg;
   return '';
 })).then((lines) => { for (const l of lines) if (l) console.log(l); process.exit(0); });`;
@@ -85,4 +86,70 @@ export function isForwardReset(r: SpecResult): boolean {
         const error = [...t.attempts].reverse().find((a) => a.status === 'failed')?.error ?? '';
         return LOOPBACK_REQUEST.test(error) && RESET.test(error);
     });
+}
+
+/** The services a probe's down lines name: `<service>:<port>` as is, `127.0.0.1:<port>` as the service that owns the port. Each once. */
+export function downServicesOf(down: readonly string[], targets: readonly ForwardTarget[]): string[] {
+    const out = new Set<string>();
+    for (const d of down) {
+        const at = d.lastIndexOf(':');
+        const host = d.slice(0, at);
+        const port = Number(d.slice(at + 1));
+        const owner = host === '127.0.0.1' ? targets.find((t) => t.port === port)?.service : targets.find((t) => t.service === host && t.port === port)?.service;
+        if (owner) out.add(owner);
+    }
+    return [...out];
+}
+
+// ---- what a confirmed-down service says about itself
+
+/**
+ * One read-only command run in the down service's container: cgroup v2 memory facts and the five biggest processes by RSS (pid,
+ * rss in KiB, elapsed time, command name). Nothing else is printed: no command lines, no environment, no file contents.
+ */
+export const DIAGNOSTICS_COMMAND = [
+    'echo "current $(cat /sys/fs/cgroup/memory.current 2>/dev/null)"',
+    'echo "max $(cat /sys/fs/cgroup/memory.max 2>/dev/null)"',
+    "grep -E '^(oom|oom_kill) [0-9]+$' /sys/fs/cgroup/memory.events 2>/dev/null",
+    'ps -eo pid,rss,etime,comm 2>/dev/null | tail -n +2 | sort -k2 -n -r | head -n 5 | sed "s/^/proc /"',
+].join('; ');
+
+export interface ServiceProcess {
+    pid: number;
+    rssKb: number;
+    elapsedSec: number;
+    name: string;
+}
+
+/** What the bounded diagnostics of a down service recorded: numbers and process names only. */
+export interface ServiceDiagnostics {
+    service: string;
+    /** Bytes in use / the cgroup's limit (null: no limit, `max`). Absent: not readable. */
+    memoryCurrent?: number;
+    memoryMax?: number | null;
+    oom?: number;
+    oomKill?: number;
+    top: ServiceProcess[];
+}
+
+/** `[[dd-]hh:]mm:ss` as seconds. */
+function elapsedOf(s: string): number {
+    const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(s);
+    if (!m) return 0;
+    return Number(m[1] ?? 0) * 86_400 + Number(m[2] ?? 0) * 3600 + Number(m[3]) * 60 + Number(m[4]);
+}
+
+/** Parses the command's output; lines it does not recognise are dropped, and the process name keeps only plain characters. */
+export function parseServiceDiagnostics(service: string, stdout: string): ServiceDiagnostics {
+    const d: ServiceDiagnostics = { service, top: [] };
+    for (const line of stdout.split('\n')) {
+        const t = line.trim();
+        let m: RegExpExecArray | null;
+        if ((m = /^current (\d+)$/.exec(t))) d.memoryCurrent = Number(m[1]);
+        else if ((m = /^max (\d+|max)$/.exec(t))) d.memoryMax = m[1] === 'max' ? null : Number(m[1]);
+        else if ((m = /^oom (\d+)$/.exec(t))) d.oom = Number(m[1]);
+        else if ((m = /^oom_kill (\d+)$/.exec(t))) d.oomKill = Number(m[1]);
+        else if ((m = /^proc\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)/.exec(t)) && d.top.length < 5) d.top.push({ pid: Number(m[1]), rssKb: Number(m[2]), elapsedSec: elapsedOf(m[3]), name: m[4].replace(/[^A-Za-z0-9_.+-]/g, '').slice(0, 32) });
+    }
+    return d;
 }

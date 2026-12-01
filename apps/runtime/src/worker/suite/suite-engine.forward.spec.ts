@@ -73,6 +73,62 @@ describe('a suite whose forwarded services are down', () => {
     });
 });
 
+describe('a suite service that forwards its own ports, without Kodus\'s forwarder', () => {
+    // The probe asks the service itself there (`firebase:5001`), never 127.0.0.1: that is what the container reports when the emulators died.
+    const serviceDiesAt25s = (claimId: string, ageMs: number) => (claimId.endsWith(':0') && ageMs >= 25_000 ? ['firebase:5001'] : []);
+    const MEMORY = ['current 2147483648', 'max 2147483648', 'oom 3', 'oom_kill 2', 'proc 41 1800000 00:20:11 java', 'proc 90 3000 00:21:00 node'].join('\n');
+    const diagExecs = (w: ReturnType<typeof world>) => w.cell.execServices.filter((e) => e.stepId.includes(':diag:'));
+
+    it('leaves the spec that reset on 127.0.0.1 and the rest infra with the forward_down cause when the service probe says it is down, and records its memory facts once', async () => {
+        const reset = { fail: RESET };
+        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': { main: [reset] }, 'c.cy.ts': { main: [reset] }, 'd.cy.ts': { main: [reset] } }, forwardDown: serviceDiesAt25s, diagnostics: (svc) => (svc === 'firebase' ? MEMORY : '') });
+        await w.engine.run(baselineRequest(), w.inputs());
+        const status = await statusOf(w, 'sr-b');
+        expect(status['a.cy.ts']).toBe('passed');
+        expect(Object.values(status).filter((x) => x === 'failed')).toEqual([]);
+        expect(status['b.cy.ts']).toBe('infra');
+        expect((await w.runs.results(ORG, 'sr-b')).find((r) => r.spec === 'b.cy.ts')?.errorSignature).toBe('forward_down: firebase:5001 did not answer from the suite container');
+        // Once per claim: the shard's host and the fresh host the lost specs were given (it dies the same way).
+        expect(diagExecs(w).map((e) => e.stepId)).toEqual(['sr-b-0:diag:firebase', 'sr-b-62:diag:firebase']);
+        const shard0 = (await w.runs.shards(ORG, 'sr-b')).find((x) => x.shard === 0)!;
+        expect(shard0.diagnostics).toEqual([{ service: 'firebase', memoryCurrent: 2147483648, memoryMax: 2147483648, oom: 3, oomKill: 2, top: [{ pid: 41, rssKb: 1800000, elapsedSec: 1211, name: 'java' }, { pid: 90, rssKb: 3000, elapsedSec: 1260, name: 'node' }] }]);
+    });
+
+    it('logs one line with the memory numbers and the oom_kill count of the service found down', async () => {
+        const lines: Array<Record<string, unknown>> = [];
+        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': {} }, forwardDown: () => ['firebase:5001'], diagnostics: () => MEMORY });
+        const engine = new SuiteEngine({ ...(w.engine as unknown as { d: ConstructorParameters<typeof SuiteEngine>[0] }).d, log: (l) => lines.push(l) });
+        await engine.run(baselineRequest(), w.inputs());
+        expect(lines.filter((l) => l.service === 'firebase' && l.shard === 0)).toEqual([expect.objectContaining({ msg: 'suite.service_down', memoryCurrent: 2147483648, memoryMax: 2147483648, oomKill: 2 })]);
+    });
+
+    it('starts no command and records the diagnostics once when the service never answers', async () => {
+        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': {} }, forwardDown: () => ['firebase:5001'], diagnostics: () => MEMORY });
+        await w.engine.run(baselineRequest(), w.inputs());
+        expect(w.cell.starts).toEqual([]);
+        expect(await statusOf(w, 'sr-b')).toEqual({ 'a.cy.ts': 'infra', 'b.cy.ts': 'infra' });
+        expect(diagExecs(w).length).toBeGreaterThan(0);
+        const perClaim = new Map<string, number>();
+        for (const e of diagExecs(w)) perClaim.set(e.stepId.split(':')[0], (perClaim.get(e.stepId.split(':')[0]) ?? 0) + 1);
+        expect([...perClaim.values()].every((n) => n === 1)).toBe(true);
+    });
+
+    it('keeps the spec a plain failure and reads nothing from the service when it answers', async () => {
+        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': { main: [{ fail: RESET }] } }, diagnostics: () => MEMORY });
+        await w.engine.run(baselineRequest(), w.inputs());
+        expect(await statusOf(w, 'sr-b')).toEqual({ 'a.cy.ts': 'passed', 'b.cy.ts': 'failed' });
+        expect(diagExecs(w)).toEqual([]);
+    });
+
+    it('still runs the verdict when the diagnostics cannot be read', async () => {
+        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': {} }, forwardDown: () => ['firebase:5001'] });
+        await w.engine.run(baselineRequest(), w.inputs());
+        expect(await statusOf(w, 'sr-b')).toEqual({ 'a.cy.ts': 'infra', 'b.cy.ts': 'infra' });
+        const shard0 = (await w.runs.shards(ORG, 'sr-b')).find((x) => x.shard === 0)!;
+        expect(shard0.diagnostics?.[0]).toEqual({ service: 'firebase', top: [] });
+    });
+});
+
 describe('a baseline that lost specs to the environment', () => {
     it('runs them once more on a fresh host on main and records the baseline complete', async () => {
         const reset = { fail: RESET };

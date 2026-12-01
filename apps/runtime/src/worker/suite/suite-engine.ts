@@ -49,7 +49,7 @@ import type { PgSuiteSpecStats } from './pg-suite-spec-stats';
 import type { SuiteArtifactKeeper } from './suite-artifacts';
 import { cleanSpecResult } from './result-hygiene';
 import { execInService } from './suite-environment';
-import { downTargetsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, probeCommand } from './suite-forward';
+import { DIAGNOSTICS_COMMAND, downServicesOf, downTargetsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
 import type { Canary } from '../canary/canary';
 import type { SuiteShardHost } from '../../shared/persistence/suite-demand';
 import type { RunClaims } from '../run/ports';
@@ -141,7 +141,7 @@ export interface SuiteHostDemand {
 
 export interface SuiteEngineDeps {
     env: Pick<EnvironmentRuntime, 'acquire' | 'exec' | 'release'>;
-    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results' | 'closeShards'>>;
+    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results' | 'closeShards' | 'recordShardDiagnostics'>>;
     /**
      * The claims the hub still holds for the run (`runtime_claims` by run id, the suite run id): what the run gives back when it
      * ends, beyond the ones this engine knows. A restarted process lost its list, and an acquire in flight when the run ended has
@@ -178,6 +178,8 @@ export interface SuiteEngineDeps {
     maps?: { record(m: CoverageMapRecord): Promise<{ stored: boolean }> };
     /** Keeps the artifacts of failed specs as evidence; absent: none are kept. */
     artifacts?: Pick<SuiteArtifactKeeper, 'keep'>;
+    /** Where the one structured line of a confirmed-down service's diagnostics goes (numbers and process names only); absent: not logged. */
+    log?: (line: Record<string, unknown>) => void;
 }
 
 /** How long the engine waits for the hosts it asked for before it goes on with the ones that came (design section 5). */
@@ -364,6 +366,8 @@ interface RunCtx {
     /** The ports each claim's suite container forwards to localhost (the recipe's expose list), and the claims where one was found not answering, with the cause. */
     forwards: Map<string, ForwardTarget[]>;
     forwardDown: Map<string, string>;
+    /** The `<claim>|<service>` pairs whose diagnostics were already read: once per claim per service. */
+    diagnosed: Set<string>;
     /** Set when a Run's shard was refused because its PR image is not there ("PR image unavailable: <cause>"): those specs are `not_run`, never retried on a cold host. */
     prImageCause?: string;
     /** The time the run's hosts were held, summed over hosts (a baseline and a first pass count as `firstPass`). */
@@ -433,6 +437,7 @@ export class SuiteEngine {
             cleaned: false,
             forwards: new Map(),
             forwardDown: new Map(),
+            diagnosed: new Set(),
             hostMs: { firstPass: 0, rerun: 0 },
         };
     }
@@ -1007,6 +1012,7 @@ export class SuiteEngine {
             if (this.d.clock.now() + FORWARD_POLL_MS > until || this.cancelled(ctx)) {
                 const cause = forwardDownCause(down);
                 ctx.forwardDown.set(col.claimId, cause);
+                await this.diagnoseDown(ctx, col, targets, down, key);
                 return cause;
             }
             await this.d.clock.sleep(FORWARD_POLL_MS);
@@ -1099,7 +1105,27 @@ export class SuiteEngine {
         if (!down || down.length === 0) return false;
         col.forwardDown = forwardDownCause(down);
         col.abort?.abort();
+        await this.diagnoseDown(ctx, col, targets, down, key);
         return true;
+    }
+
+    /**
+     * One bounded, read-only exec in each service the probe confirmed down (once per claim and service): cgroup memory numbers and the
+     * biggest processes by name, stored with the shard and logged as one line. Only numbers and process names leave the container.
+     * A failure of the read or the write degrades; it never changes the verdict.
+     */
+    private async diagnoseDown(ctx: RunCtx, col: Collector, targets: readonly ForwardTarget[], down: readonly string[], key: string): Promise<void> {
+        for (const service of downServicesOf(down, targets)) {
+            const once = `${col.claimId}|${service}`;
+            if (ctx.diagnosed.has(once)) continue;
+            ctx.diagnosed.add(once);
+            const r = await settled(this.d.env.exec(col.claimId, { stepId: `${key}:diag:${service}`, command: DIAGNOSTICS_COMMAND, service, timeoutMs: READ_TIMEOUT_MS }), 'suite_forward_diagnostics', { claimId: col.claimId });
+            if (!r || !answered(r) || r.exitCode !== 0) continue;
+            const diagnostics = parseServiceDiagnostics(service, r.stdout);
+            this.d.log?.({ msg: 'suite.service_down', claimId: col.claimId, shard: col.shard, service, memoryCurrent: diagnostics.memoryCurrent, memoryMax: diagnostics.memoryMax, oom: diagnostics.oom, oomKill: diagnostics.oomKill, top: diagnostics.top });
+            const stored = this.d.runs.recordShardDiagnostics?.(ctx.req.organizationId, ctx.req.suiteRunId, col.shard, diagnostics);
+            if (stored) await settled(stored, 'suite_forward_diagnostics', { claimId: col.claimId });
+        }
     }
 
     private cancelled(ctx: RunCtx): boolean {

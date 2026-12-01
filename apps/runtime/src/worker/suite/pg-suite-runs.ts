@@ -3,6 +3,8 @@ import type { Pool } from 'pg';
 import type { SuiteMode } from '@libs/runtime/contracts/runtime-commands';
 import type { Classification, SuiteSelectionReport } from '@libs/runtime/suite';
 
+import type { ServiceDiagnostics } from './suite-forward';
+
 /**
  * The suite run, its shards and its per-spec results (docs/runtime/e2e-suites.md section 7): runtime_suite_runs,
  * runtime_suite_shards, runtime_suite_results. Every read names the organization. A request delivered twice finds
@@ -60,6 +62,8 @@ export interface SuiteShardPlan {
 
 export interface StoredSuiteShard extends SuiteShardPlan {
     state: string;
+    /** What the bounded diagnostics of each service the shard found down recorded (numbers and process names only). Absent: none. */
+    diagnostics?: ServiceDiagnostics[];
 }
 
 /** What a spec ended as: a runner's verdict, or `not_run` (the shard stopped first) and `infra` (the host or the runner, never the PR). */
@@ -185,8 +189,16 @@ export class PgSuiteRuns {
     }
 
     async shards(organizationId: string, suiteRunId: string): Promise<StoredSuiteShard[]> {
-        const r = await this.pool.query(`SELECT shard, state, specs FROM runtime.runtime_suite_shards WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY shard`, [organizationId, suiteRunId]);
-        return r.rows.map((x) => ({ shard: x.shard, state: x.state, specs: x.specs }));
+        const r = await this.pool.query(`SELECT shard, state, specs, diagnostics FROM runtime.runtime_suite_shards WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY shard`, [organizationId, suiteRunId]);
+        return r.rows.map((x) => ({ shard: x.shard, state: x.state, specs: x.specs, ...(x.diagnostics ? { diagnostics: x.diagnostics } : {}) }));
+    }
+
+    /** Appends the diagnostics of a service the shard found down (a shard with no row is left alone). */
+    async recordShardDiagnostics(organizationId: string, suiteRunId: string, shard: number, diagnostics: ServiceDiagnostics): Promise<void> {
+        await this.pool.query(
+            `UPDATE runtime.runtime_suite_shards SET diagnostics = COALESCE(diagnostics, '[]'::jsonb) || $4::jsonb, updated_at = now() WHERE organization_id = $1 AND suite_run_id = $2 AND shard = $3`,
+            [organizationId, suiteRunId, shard, JSON.stringify([diagnostics])],
+        );
     }
 
     /** One row per spec and phase: a result reported again replaces the earlier one. */

@@ -6,7 +6,7 @@ import { join } from 'path';
 
 import { LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
 
-import { downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, probeCommand } from './suite-forward';
+import { DIAGNOSTICS_COMMAND, downServicesOf, downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
 
 const reset = (url: string, code = 'ECONNRESET') => `\`cy.request()\` failed trying to load:\n\n${url}\n\nWe received this error at the network level:\n\n  > Error: read ${code}`;
 const spec = (errors: Array<string | undefined>, status: 'failed' | 'passed' = 'failed'): SpecResult => ({
@@ -63,9 +63,21 @@ describe('the probe run in a suite container', () => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         return port;
     };
+    // A service name nothing resolves: the only address the probe can reach is the one it is told, never 127.0.0.1.
+    const NOWHERE = 'service-that-does-not-exist.invalid';
+    // An open port on 127.0.0.1 (where Kodus's forwarder would listen), kept open while `fn` runs.
+    const withOpenPort = async <T>(fn: (port: number) => T): Promise<T> => {
+        const server = createServer((c) => c.destroy());
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        try {
+            return fn((server.address() as { port: number }).port);
+        } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+    };
     // Runs the probe as the engine does (`node -e <script> targets`); `forwarder` makes the container look like one Kodus wrote.
-    const probe = (port: number, forwarder: boolean): string => {
-        const args = ['-e', probeScriptOf(probeCommand([{ service: '127.0.0.1', port }])), `127.0.0.1:${port}`];
+    const probe = (service: string, port: number, forwarder: boolean): string => {
+        const args = ['-e', probeScriptOf(probeCommand([{ service, port }])), `${service}:${port}`];
         if (!forwarder) return execFileSync(process.execPath, args, { encoding: 'utf8' });
         const dir = mkdtempSync(join(tmpdir(), 'kodus-forward-'));
         const preload = join(dir, 'forwarder-installed.cjs');
@@ -79,12 +91,56 @@ describe('the probe run in a suite container', () => {
 
     it('reports a port that does not answer on localhost when Kodus forwards there', async () => {
         const port = await closedPort();
-        expect(downTargetsOf(probe(port, true))).toEqual([`127.0.0.1:${port}`]);
+        expect(downTargetsOf(probe('127.0.0.1', port, true))).toEqual([`127.0.0.1:${port}`]);
     });
 
-    it('reports nothing in a container without Kodus\'s forwarder, whose suite service answers localhost its own way', async () => {
+    it('asks the service after localhost when Kodus forwards there: the forwarder accepts, the service does not', async () => {
+        await withOpenPort((port) => expect(downTargetsOf(probe(NOWHERE, port, true))).toEqual([`${NOWHERE}:${port}`]));
+    });
+
+    it('reports a service that does not accept as `down <service>:<port>` in a container without Kodus\'s forwarder, never as 127.0.0.1', async () => {
         const port = await closedPort();
-        expect(downTargetsOf(probe(port, false))).toEqual([]);
+        expect(downTargetsOf(probe(NOWHERE, port, false))).toEqual([`${NOWHERE}:${port}`]);
+        expect(probe(NOWHERE, port, false)).not.toContain('127.0.0.1');
+    });
+
+    it('reports nothing for a service that accepts, with or without Kodus\'s forwarder', async () => {
+        await withOpenPort((port) => {
+            expect(downTargetsOf(probe('127.0.0.1', port, false))).toEqual([]);
+            expect(downTargetsOf(probe('127.0.0.1', port, true))).toEqual([]);
+        });
+    });
+});
+
+describe('the services a down probe names', () => {
+    const targets = [{ service: 'app', port: 5001 }, { service: 'app', port: 9099 }, { service: 'db', port: 5432 }];
+    it('are the owners of the ports named on localhost and the services named directly, each once', () => {
+        expect(downServicesOf(['127.0.0.1:5001', 'app:9099', 'db:5432'], targets)).toEqual(['app', 'db']);
+    });
+    it('leave out what no target owns', () => {
+        expect(downServicesOf(['127.0.0.1:1', 'other:5001'], targets)).toEqual([]);
+    });
+});
+
+describe('the diagnostics of a service found down', () => {
+    it('read cgroup memory numbers and process names and nothing else: the command asks for no command line, environment or file', () => {
+        expect(DIAGNOSTICS_COMMAND).toContain('/sys/fs/cgroup/memory.events');
+        expect(DIAGNOSTICS_COMMAND).toContain('ps -eo pid,rss,etime,comm');
+        expect(DIAGNOSTICS_COMMAND).not.toMatch(/args|cmdline|environ|\/proc\//);
+    });
+
+    it('are parsed into numbers and bare process names, keeping the five biggest and dropping lines it does not know', () => {
+        const out = ['current 1073741824', 'max max', 'oom 2', 'oom_kill 1', 'proc 12 900000 01:02:03 java', 'proc 7 1200 1-00:00:10 node', 'secret=abc', ...[1, 2, 3, 4].map((n) => `proc ${n} 1 00:05 sh`)].join('\n');
+        const d = parseServiceDiagnostics('app', out);
+        expect(d).toMatchObject({ service: 'app', memoryCurrent: 1073741824, memoryMax: null, oom: 2, oomKill: 1 });
+        expect(d.top).toHaveLength(5);
+        expect(d.top[0]).toEqual({ pid: 12, rssKb: 900000, elapsedSec: 3723, name: 'java' });
+        expect(d.top[1]).toEqual({ pid: 7, rssKb: 1200, elapsedSec: 86410, name: 'node' });
+        expect(JSON.stringify(d)).not.toContain('abc');
+    });
+
+    it('are empty facts, not an error, when the container shows no cgroup or ps', () => {
+        expect(parseServiceDiagnostics('app', '')).toEqual({ service: 'app', top: [] });
     });
 });
 

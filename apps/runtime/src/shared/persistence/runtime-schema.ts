@@ -1437,6 +1437,14 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         // rebuild pass deletes them (template-rebuild.ts) and marks the row here, so it never asks again. Null: not known gone.
         sql: `ALTER TABLE runtime.runtime_env_templates ADD COLUMN IF NOT EXISTS snapshot_gone_at timestamptz;`,
     },
+    {
+        version: 68,
+        name: 'the memory facts of a service a suite shard found down',
+        // docs/runtime/e2e-suites.md section 4: when the forward gate confirms a service is down, one bounded read-only exec in its
+        // container records cgroup memory numbers and the five biggest processes (pid, rss, elapsed, command name; no arguments, no
+        // environment). A list of those records per shard, appended once per claim and service.
+        sql: `ALTER TABLE runtime.runtime_suite_shards ADD COLUMN IF NOT EXISTS diagnostics jsonb;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

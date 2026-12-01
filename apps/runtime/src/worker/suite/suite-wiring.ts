@@ -69,6 +69,7 @@ export function buildSuiteService(d: {
         },
         templates: { hasReady: (organizationId, environmentId) => templates.hasReady(organizationId, environmentId) },
         headroom: async () => d.maxHosts,
+        log: (line) => logger.log(line),
         baselineRequests: new PgSuiteBaselineRequests(d.pool),
         // The suite's own check goes to the product on the Runtime's publish route.
         publisher: new SuitePublisher(d.runs, new AmqpSuitePublishRequester(d.amqp)),

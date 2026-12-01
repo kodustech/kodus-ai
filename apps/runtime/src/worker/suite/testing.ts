@@ -5,6 +5,7 @@ import type { CoverageMapRecord } from './coverage-collector';
 import { POLL_STATES } from './detached-exec';
 import type { BaselineRecord, PgSuiteBaselines } from './pg-suite-baselines';
 import type { PgSuiteRuns, StoredSuiteResult, SuiteArtifactRef, SuiteRunEnd, StoredSuiteRun, StoredSuiteShard, SuitePhase, SuiteResultRow, SuiteRunRecord, SuiteRunState, SuiteShardPlan } from './pg-suite-runs';
+import type { ServiceDiagnostics } from './suite-forward';
 import type { MainRecord, PgSuiteMainResults, StoredMainResult } from './pg-suite-main-results';
 import type { LostClaims, PgSuiteQueue, QueueCounts, QueueLeftover } from './pg-suite-queue';
 import type { PgSuiteSelectionState, PgSuiteShadows, SelectionState, ShadowRequest, StoredShadow } from './pg-suite-shadows';
@@ -85,7 +86,7 @@ const ok = (stepId: string, stdout: string): StepResult => ({ stepId, exitCode: 
 
 // ---- in-memory twins of the stores (the same public methods, the same rules the integration specs hold the Postgres ones to)
 
-export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | 'latestForPr' | 'finish' | 'savePlan' | 'markShard' | 'closeShards' | 'shards' | 'recordResults' | 'recordArtifacts' | 'results'> {
+export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | 'latestForPr' | 'finish' | 'savePlan' | 'markShard' | 'closeShards' | 'shards' | 'recordShardDiagnostics' | 'recordResults' | 'recordArtifacts' | 'results'> {
     /** Each shard's moments as markShard wrote them, by `<suiteRunId>|<shard>`. */
     readonly moments = new Map<string, { running?: number; finished?: number }>();
     readonly runs = new Map<string, StoredSuiteRun>();
@@ -130,6 +131,10 @@ export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | '
             const key = `${suiteRunId}|${shard}`;
             this.moments.set(key, { ...this.moments.get(key), finished: at.getTime() });
         }
+    }
+    async recordShardDiagnostics(organizationId: string, suiteRunId: string, shard: number, diagnostics: ServiceDiagnostics) {
+        const row = this.runs.get(suiteRunId)?.organizationId === organizationId ? this.plans.get(suiteRunId)?.get(shard) : undefined;
+        if (row) row.diagnostics = [...(row.diagnostics ?? []), diagnostics];
     }
     async shards(organizationId: string, suiteRunId: string) {
         if (this.runs.get(suiteRunId)?.organizationId !== organizationId) return [];
@@ -439,6 +444,8 @@ export interface FakeSuiteWorld {
     expose?: Claim['manifest']['expose'];
     /** What the probe of the forwarded ports finds down on a claim, `ageMs` after it was acquired (`127.0.0.1:5001`, `firebase:9099`). Default: all answer. */
     forwardDown?: (claimId: string, ageMs: number) => string[];
+    /** What the diagnostics exec prints in a service's container (`service` is the exec's named service). Default: nothing readable. */
+    diagnostics?: (service: string | undefined) => string;
 }
 
 interface FakeProcess {
@@ -516,6 +523,7 @@ export class FakeSuiteCell {
         if (req.service !== undefined && this.world.refusesService) return { code: 'exec_service_unavailable' };
         const ok = (stdout: string): StepResult => ({ stepId: req.stepId, exitCode: 0, stdout, stderr: '', truncated: false, durationMs: 1, transport: 'ok' });
         if (req.stepId.includes(':probe:')) return ok((this.world.forwardDown?.(claimId, this.clock.now() - claim.acquiredAt) ?? []).map((d) => `down ${d}`).join('\n'));
+        if (req.stepId.includes(':diag:')) return ok(this.world.diagnostics?.(req.service) ?? '');
         if (req.stepId.endsWith(':start')) return ok(this.start(claim, req));
         const key = req.stepId.split(':')[0];
         const proc = this.procs.get(`${claimId}|${key}`);
