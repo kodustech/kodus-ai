@@ -121,13 +121,17 @@ func (a *Agent) countSandbox(c *claims.Claim) {
 // docker-gvisor under claim limits, which counts a ready claim at its whole
 // ceiling otherwise). The driver lowers the ceiling before it answers: the
 // count never drops below what the claim may use. A sandbox builds nothing:
-// it stays at its size (countSandbox).
+// it stays at its size (countSandbox). A suite shard is never lowered: its
+// heaviest work, the test runner and its browser beside the app, starts
+// after ready, so what it holds at ready says nothing of what it needs (dev
+// 2026-11-30: shards settled at 4 GiB lost the app's emulators to memory
+// some ten minutes into the run, on every host).
 func (a *Agent) countReady(ctx context.Context, c *claims.Claim) {
 	if a.mem == nil || isSandbox(c) {
 		return
 	}
 	ready := a.budget.ClaimMemory(claimSize(c.Acquire)).ReadyMB
-	if s := a.cfg.Parts.ReadyMemory; s != nil {
+	if s := a.cfg.Parts.ReadyMemory; s != nil && c.Acquire.Consumer != protocol.ConsumerSuite {
 		mb, err := s.SettleReady(ctx, c.Machines().Workload)
 		switch {
 		case err != nil:

@@ -86,3 +86,21 @@ func TestASettlerWithNothingToLowerLeavesTheReadySize(t *testing.T) {
 		t.Fatalf("counted at %d MB", got)
 	}
 }
+
+// A suite shard runs its test runner and browser after ready: its ceiling
+// is never lowered to what it held at ready, and it stays counted whole.
+func TestASuiteShardKeepsItsCeilingOnceReady(t *testing.T) {
+	s := &settler{mb: 2_560}
+	h := newHarness(t, withCeiling(s))
+	h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureCellMemory}})
+	h.ready("claim-shard", func(b *protocol.ClaimAcquireBody) {
+		b.Side = protocol.SidePr
+		b.Consumer = protocol.ConsumerSuite
+	})
+	if len(s.asked) != 0 {
+		t.Fatalf("the driver was asked to lower a suite shard: %v", s.asked)
+	}
+	if got := h.a.mem.Count("claim-shard"); got != 12_288 {
+		t.Fatalf("a ready suite shard is counted at %d MB, want its whole ceiling", got)
+	}
+}
