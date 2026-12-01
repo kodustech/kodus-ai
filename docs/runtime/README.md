@@ -71,6 +71,7 @@ To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-i
 | [usage-report.md](usage-report.md) | Monthly usage per org | implemented | pricing, usage questions |
 | [cost-metering.md](cost-metering.md) | Exact cost ledger and price book | partial (only Phase 1) | touching cost numbers |
 | [dev-boat.md](dev-boat.md) | Dev stack on a VM with boat hosts | implemented | testing the Runtime on boat |
+| [pilot-runbook.md](pilot-runbook.md) | Enable an org, stop switches, limits, investigation, known limits | implemented | running a closed customer pilot |
 | [module-docs.md](module-docs.md) | The per-module `AGENTS.md` convention | implemented | adding a module |
 
 ### CI & e2e
