@@ -70,10 +70,14 @@ export const FindingsList = ({
     severity: SeverityLevel | null;
 }) => {
     const [peek, setPeek] = useQueryState("peek");
-    // Id and name: findings carry no platform, and the same id can be a
-    // GitHub repository and a GitLab project.
+    // An id is unique only on its platform and instance (a GitHub repository
+    // and a GitLab project can share one); the name is not stable, a renamed
+    // repository keeps its old name on findings stored before.
     const shownRepositories = new Set(
-        shown.map((f) => `${f.repository.id}:${f.repository.name}`),
+        shown.map(
+            (f) =>
+                `${f.repository.platform ?? ""}|${f.repository.host ?? ""}|${f.repository.id}`,
+        ),
     ).size;
 
     // Counted under the same severity filter the list shows.

@@ -16,14 +16,18 @@ jest.mock("@components/system/issue-severity-level-badge", () => ({
     IssueSeverityLevelBadge: () => null,
 }));
 
-const finding = (uuid: string, repoId: string, name = `repo-${repoId}`) =>
+const finding = (
+    uuid: string,
+    repoId: string,
+    { name = `repo-${repoId}`, platform = "github", host = "github.com" } = {},
+) =>
     ({
         uuid,
         title: `Finding ${uuid}`,
         severity: "high",
         status: "open",
         filePath: "src/a.ts",
-        repository: { id: repoId, name },
+        repository: { id: repoId, name, platform, host },
         createdAt: new Date().toISOString(),
     }) as any;
 
@@ -57,10 +61,19 @@ describe("FindingsList fix prompt", () => {
 
     it("tells apart two repositories that share an id", () => {
         renderList([
-            finding("1", "7", "gh-repo"),
-            finding("2", "7", "gl-repo"),
+            finding("1", "7"),
+            finding("2", "7", { platform: "gitlab", host: "gitlab.com" }),
         ]);
 
         expect(screen.queryByText(/^Copy/)).toBeNull();
+    });
+
+    it("keeps a renamed repository as one", () => {
+        renderList([
+            finding("1", "42", { name: "shop" }),
+            finding("2", "42", { name: "storefront" }),
+        ]);
+
+        expect(screen.getByText("Copy 1,2")).toBeTruthy();
     });
 });
