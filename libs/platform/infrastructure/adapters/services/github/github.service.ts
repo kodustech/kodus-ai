@@ -3986,7 +3986,12 @@ export class GithubService
     async getIssue(
         params: GetIssueParams,
     ): Promise<CodeManagementIssue | null> {
-        const { organizationAndTeamData, repository, issueNumber } = params;
+        const {
+            organizationAndTeamData,
+            repository,
+            issueNumber,
+            includeArtifacts,
+        } = params;
 
         const octokit = await this.getAuthenticatedOctokit(
             organizationAndTeamData,
@@ -4014,6 +4019,13 @@ export class GithubService
                         sub_issues_summary?: { total?: number };
                     },
                 )),
+                ...(includeArtifacts
+                    ? await this.issueArtifacts(
+                          octokit,
+                          repository,
+                          issueNumber,
+                      )
+                    : {}),
             };
         } catch (error) {
             if ((error as { status?: number })?.status === 404) {
@@ -4021,6 +4033,135 @@ export class GithubService
             }
             throw error;
         }
+    }
+
+    /**
+     * HTTP 429, or 403 with no quota left or a `retry-after` header (GitHub's
+     * secondary rate limit). Structured fields only: message text is
+     * attacker-influenced and never decides anything.
+     */
+    private isRateLimitError(error: unknown): boolean {
+        const { status, response } = (error ?? {}) as {
+            status?: unknown;
+            response?: { headers?: Record<string, unknown> };
+        };
+        if (status === 429) {
+            return true;
+        }
+        if (status !== 403) {
+            return false;
+        }
+        const headers = response?.headers ?? {};
+        return (
+            String(headers['x-ratelimit-remaining']) === '0' ||
+            headers['retry-after'] !== undefined
+        );
+    }
+
+    /**
+     * The artifacts GitHub attaches to an issue (public preview), from the
+     * List endpoint alone: each item carries its name and current body. Read
+     * through the issue's own repository only. What could not be read is named
+     * in `unreadArtifacts`, so the review can say its Business Logic coverage
+     * is incomplete. Skipped on GitHub Enterprise Server, where the endpoint
+     * is not documented; a 404 on github.com means no artifacts. Only a rate
+     * limit throws, as `getIssue` does for the
+     * issue itself.
+     */
+    private async issueArtifacts(
+        octokit: Awaited<ReturnType<typeof this.getAuthenticatedOctokit>>,
+        repository: { owner: string; name: string },
+        issueNumber: number,
+    ): Promise<{
+        artifacts?: NonNullable<CodeManagementIssue['artifacts']>;
+        unreadArtifacts?: NonNullable<CodeManagementIssue['unreadArtifacts']>;
+    }> {
+        const API_VERSION = '2026-03-10';
+        const PER_PAGE = 100;
+        const TIMEOUT_MS = 10_000;
+        if (this.graphqlBaseUrlOf(octokit) !== 'https://api.github.com') {
+            // The artifacts endpoint is not documented on GitHub Enterprise
+            // Server: do not call it there.
+            return {};
+        }
+        let list: unknown;
+        try {
+            list = (
+                await (
+                    octokit.request as unknown as (
+                        route: string,
+                        params: Record<string, unknown>,
+                    ) => Promise<{ data: unknown }>
+                )('GET /repos/{owner}/{repo}/issues/{issue_number}/artifacts', {
+                    owner: repository.owner,
+                    repo: repository.name,
+                    issue_number: issueNumber,
+                    per_page: PER_PAGE,
+                    headers: { 'X-GitHub-Api-Version': API_VERSION },
+                    request: { signal: AbortSignal.timeout(TIMEOUT_MS) },
+                })
+            ).data;
+        } catch (error) {
+            const status = (error as { status?: unknown })?.status;
+            if (this.isRateLimitError(error)) {
+                // Not an artifact problem: the review cannot go on as if it were.
+                throw error;
+            }
+            if (status === 404) {
+                // On github.com a 404 on the list means the issue has no
+                // artifacts.
+                this.logger.debug({
+                    message:
+                        'GitHub issue has no artifacts (list returned 404)',
+                    context: GithubService.name,
+                    metadata: { issueNumber },
+                });
+                return {};
+            }
+            return {
+                unreadArtifacts: [
+                    {
+                        reason: 'list_failed',
+                        ...(typeof status === 'number' ? { status } : {}),
+                    },
+                ],
+            };
+        }
+        if (!Array.isArray(list)) {
+            return { unreadArtifacts: [{ reason: 'invalid_payload' }] };
+        }
+
+        const artifacts: NonNullable<CodeManagementIssue['artifacts']> = [];
+        const unread: NonNullable<CodeManagementIssue['unreadArtifacts']> = [];
+        for (const item of list as Array<Record<string, unknown>>) {
+            const number = item?.number;
+            const name = typeof item?.name === 'string' ? item.name : undefined;
+            if (
+                typeof number !== 'number' ||
+                !Number.isInteger(number) ||
+                number < 1 ||
+                !name?.trim() ||
+                typeof item.body !== 'string' ||
+                !item.body.trim()
+            ) {
+                unread.push({
+                    ...(typeof number === 'number' ? { number } : {}),
+                    ...(name ? { name } : {}),
+                    reason: 'invalid_payload',
+                });
+            } else {
+                artifacts.push({ number, name, content: item.body });
+            }
+        }
+        if (list.length >= PER_PAGE) {
+            // A full page: there may be more artifacts than were listed.
+            unread.push({ reason: 'may_have_more' });
+        }
+
+        return {
+            ...(artifacts.length ? { artifacts } : {}),
+            ...(unread.length ? { unreadArtifacts: unread } : {}),
+        };
     }
 
     /**

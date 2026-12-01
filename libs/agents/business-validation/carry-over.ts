@@ -432,12 +432,14 @@ function signs(text: string): string {
  *
  * It may sit behind a bullet, a checkbox or a quote ("- [ ] AC1:", "> AC1:")
  * and be in pt-BR ("CA1:", "RF01:", "Critério de aceite 1:") or Gherkin
- * ("Scenario 1:", "Cenário 2:") (#2804 review).
+ * ("Scenario 1:", "Cenário 2:") (#2804 review), or name a user story, use
+ * case or test case ("US-001:", "UC-001:", "HU-001:", "CT001:",
+ * "Requisito Funcional 001:") (#2821).
  */
 // Each run of spaces sits after something it can't be (a bracket, a
 // separator): two optional runs side by side made a long run of spaces
 // take seconds to reject (CodeQL on #2804).
-const LABEL_WORD = String.raw`(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio(?:\s+de\s+(?:aceita[çc][ãa]o|aceite))?|cen[aá]rio|scenario|requirement|requisito|req|ac|ca|rf|rnf|rn)`;
+const LABEL_WORD = String.raw`(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio(?:\s+de\s+(?:aceita[çc][ãa]o|aceite))?|cen[aá]rio|scenario|requirement|requisito(?:\s+funcional)?|req|ac|ca|rf|rnf|rn|us|uc|hu|ct)`;
 const LABEL_SEPARATOR = String.raw`[:.)\-–—]`;
 const LABEL = new RegExp(
     String.raw`^[\s•>-]*(?:\[[ xX]\]\s*)?(?:[[(]\s*)?(?:` +
@@ -522,7 +524,12 @@ export function taskTextHash(task: Task): string | undefined {
         .update(
             JSON.stringify([
                 task.title ?? '',
-                task.description ?? '',
+                // Only the fence delimiter lines carry the random name; content lines
+                // are always quoted, so they never match.
+                (task.description ?? '').replace(
+                    /^<(\/?)artifact_data_[0-9a-f]{16}>$/gm,
+                    '<$1artifact_data>',
+                ),
                 task.fields ?? {},
             ]),
         )
