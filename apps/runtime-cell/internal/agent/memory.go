@@ -125,14 +125,17 @@ func (a *Agent) countSandbox(c *claims.Claim) {
 // heaviest work, the test runner and its browser beside the app, starts
 // after ready, so what it holds at ready says nothing of what it needs (dev
 // 2026-11-30: shards settled at 4 GiB lost the app's emulators to memory
-// some ten minutes into the run, on every host).
+// some ten minutes into the run, on every host). A Run that asked a size
+// above the cell's default is lowered no further than that size
+// (askedFloorMB): an app still starting at ready holds little of what it
+// will need (a heavy monorepo with no healthcheck to wait on).
 func (a *Agent) countReady(ctx context.Context, c *claims.Claim) {
 	if a.mem == nil || isSandbox(c) {
 		return
 	}
 	ready := a.budget.ClaimMemory(claimSize(c.Acquire)).ReadyMB
 	if s := a.cfg.Parts.ReadyMemory; s != nil && c.Acquire.Consumer != protocol.ConsumerSuite {
-		mb, err := s.SettleReady(ctx, c.Machines().Workload)
+		mb, err := s.SettleReady(ctx, c.Machines().Workload, a.askedFloorMB(c))
 		switch {
 		case err != nil:
 			c.Log.Warn("claim.memory.settle_failed", "readyMb", ready, "err", err)
@@ -163,4 +166,18 @@ func (a *Agent) countBoot(c *claims.Claim) {
 		c.Log.Warn("claim.memory_over", "bootMb", boot, "committedMb", a.mem.Committed(), "allocatableMb", a.mem.Allocatable())
 	}
 	a.nudgeHeartbeat()
+}
+
+// askedFloorMB is the size a Run claim asked above the cell's default claim
+// size, which its ceiling never settles under; 0 for a claim that asked none
+// or no more than the default (those keep settling to what they hold).
+func (a *Agent) askedFloorMB(c *claims.Claim) int {
+	if c.Acquire.Consumer != protocol.ConsumerRuntime {
+		return 0
+	}
+	asked := claimSize(c.Acquire).MemoryMB
+	if asked <= a.budget.ClaimMemory(driver.ClaimSize{}).BootMB {
+		return 0
+	}
+	return asked
 }

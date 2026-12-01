@@ -982,9 +982,11 @@ type Pooler interface {
 // it holds plus room and returns that, in MB, for admission to count from
 // then on (0: nothing lowered, count ClaimMemory's ReadyMB). The enforced
 // ceiling is lowered before it returns, never after; on an error the claim
-// stays counted as it was.
+// stays counted as it was. floorMB, when above 0, is a size the claim asked
+// that the ceiling never comes down under (a Run that asked more than the
+// cell's default size); the driver's own floors still apply.
 type ReadySettler interface {
-	SettleReady(ctx context.Context, ref MachineRef) (mb int, err error)
+	SettleReady(ctx context.Context, ref MachineRef, floorMB int) (mb int, err error)
 }
 
 // ClaimMemory is what one claim is counted for on a cell that shares its

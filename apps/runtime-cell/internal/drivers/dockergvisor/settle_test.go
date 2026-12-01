@@ -72,7 +72,7 @@ func TestAReadyClaimRunsUnderTheCeilingAdmissionCountsIt(t *testing.T) {
 	s, w := readyWorkload(t, d)
 	// 1 GiB held, plus file cache the kernel can drop.
 	limits.usage = claimlimits.Usage{CurrentBytes: 3 << 30, FileBytes: 2 << 30, ShmemBytes: 0}
-	mb, err := d.SettleReady(context.Background(), w)
+	mb, err := d.SettleReady(context.Background(), w, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestAClaimThatUsesItsWholeSizeIsNotLowered(t *testing.T) {
 	d, _, limits := resizingDriver(t)
 	_, w := readyWorkload(t, d)
 	limits.usage = claimlimits.Usage{CurrentBytes: 4 << 30}
-	mb, err := d.SettleReady(context.Background(), w)
+	mb, err := d.SettleReady(context.Background(), w, 0)
 	if err != nil || mb != 4096 || len(limits.lowered) != 0 {
 		t.Fatalf("mb=%d err=%v lowered=%v", mb, err, limits.lowered)
 	}
@@ -129,7 +129,7 @@ func TestACeilingTheKernelDidNotTakeIsNotCounted(t *testing.T) {
 	_, w := readyWorkload(t, d)
 	limits.usage = claimlimits.Usage{CurrentBytes: 1 << 30}
 	limits.lowerErr = errors.New("write refused")
-	if mb, err := d.SettleReady(context.Background(), w); err == nil || mb != 0 {
+	if mb, err := d.SettleReady(context.Background(), w, 0); err == nil || mb != 0 {
 		t.Fatalf("mb=%d err=%v", mb, err)
 	}
 }
@@ -137,7 +137,7 @@ func TestACeilingTheKernelDidNotTakeIsNotCounted(t *testing.T) {
 func TestWithoutAResizerNothingSettles(t *testing.T) {
 	d, _, _ := limitedDriver(t)
 	_, w := readyWorkload(t, d)
-	if mb, err := d.SettleReady(context.Background(), w); err != nil || mb != 0 {
+	if mb, err := d.SettleReady(context.Background(), w, 0); err != nil || mb != 0 {
 		t.Fatalf("mb=%d err=%v", mb, err)
 	}
 	if p := d.Parts(); p.Health != nil || p.ReadyMemory != nil {
@@ -187,7 +187,7 @@ func TestSettleNeverLowersTheCeilingUnderWhatServicesDeclared(t *testing.T) {
 			d.machineLocked(w.MachineID).memFloorMB = c.declaredMB
 			d.mu.Unlock()
 			limits.usage = claimlimits.Usage{CurrentBytes: c.working}
-			mb, err := d.SettleReady(context.Background(), w)
+			mb, err := d.SettleReady(context.Background(), w, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -201,5 +201,44 @@ func TestSettleNeverLowersTheCeilingUnderWhatServicesDeclared(t *testing.T) {
 				t.Fatalf("lowered=%v, want %v", limits.lowered, c.lowered)
 			}
 		})
+	}
+}
+
+// A Run that asked 7168 MB on a cell whose default is 4096, settled while its
+// app is still starting (a tiny working set): the asked size is a floor, so
+// the ceiling stays where it was and is counted whole.
+func TestARunThatAskedMoreThanTheDefaultIsNotSettledUnderItsAskedSize(t *testing.T) {
+	docker := newMemDocker()
+	limits := &resizingClaimLimits{}
+	d, err := New(context.Background(), docker, Config{CellID: "cell-1", HolderImage: "holder", WorkDir: t.TempDir(), ClaimLimits: limits, ClaimBudgets: limits, MemMax: "8g"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := spec()
+	s.ClaimSize = driver.ClaimSize{MemoryMB: 7168}
+	n, err := d.PrepareClaim(context.Background(), driver.ClaimNetworkSpec{CellID: s.CellID, OrgID: s.OrgID, ClaimID: s.ClaimID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ClaimGroupID = n.WorkloadGroupID
+	w, err := d.Create(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits.usage = claimlimits.Usage{CurrentBytes: 300 << 20}
+	mb, err := d.SettleReady(context.Background(), w, 7168)
+	if err != nil || mb != 7168 || len(limits.lowered) != 0 {
+		t.Fatalf("mb=%d err=%v lowered=%v, want 7168 and nothing lowered", mb, err, limits.lowered)
+	}
+	// Without the floor the same claim settles down to the 2 GiB floor.
+	if mb, err = d.SettleReady(context.Background(), w, 0); err != nil || mb != 2048 {
+		t.Fatalf("unfloored mb=%d err=%v", mb, err)
+	}
+	// A floor between what it holds and its size is the ceiling it keeps.
+	d2, _, limits2 := resizingDriver(t)
+	_, w2 := readyWorkload(t, d2)
+	limits2.usage = claimlimits.Usage{CurrentBytes: 300 << 20}
+	if mb, err = d2.SettleReady(context.Background(), w2, 3072); err != nil || mb != 3072 {
+		t.Fatalf("floored mb=%d err=%v", mb, err)
 	}
 }

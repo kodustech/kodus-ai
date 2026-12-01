@@ -110,7 +110,7 @@ Read by the cell agent. Every flag can also be set in the `-config` file (JSON, 
 | `-gvisor-toollayer-org-gb` | `cmd/cell/config.go:435` | int `2` | docker-gvisor with -gvisor-toollayer: the most one org's layers may hold on the cell, in GB (the least recently mounted goes first) | no |
 | `-gvisor-toollayer-budget-gb` | `cmd/cell/config.go:436` | int `20` | docker-gvisor with -gvisor-toollayer: the most every org's layers may hold on the cell, in GB | no |
 | `-gvisor-health-start-interval` | `cmd/cell/config.go:437` | duration `0` | how often a starting service's healthcheck runs until it first passes, on every boot and round reset | no |
-| `-gvisor-mem-ready` | `cmd/cell/config.go:438` | string `(empty)` | docker-gvisor under -gvisor-claim-limits: the least ceiling a ready claim keeps once its ceiling settles, as docker takes it (2g when empty, never above the claim's own memory) | no |
+| `-gvisor-mem-ready` | `cmd/cell/config.go:438` | string `(empty)` | docker-gvisor under -gvisor-claim-limits: the least ceiling a ready claim keeps once its ceiling settles, as docker takes it (2g when empty, never above the claim's own memory); a Run that asked a size above the default is never settled under the size it asked | no |
 | `-memory-admission` | `cmd/cell/config.go:439` | bool `true` | take a claim only when its memory fits what the cell may commit | no (on) |
 | `-memory-reserve-mb` | `cmd/cell/config.go:440` | int `1024` | memory the admission leaves to the host (Docker, the cell, the egress and mirror containers), in MB, from the host's MemTotal | no |
 | `-memory-allocatable-mb` | `cmd/cell/config.go:441` | int `0` | memory the cell may commit to claims, in MB | no |

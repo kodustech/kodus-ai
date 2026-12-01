@@ -49,7 +49,7 @@ func (d *Driver) resizer() (claimlimits.Resizer, bool) {
 // cell has no budget it can lower (count ClaimMemory's ReadyMB). An error
 // leaves the ceiling where it was, or lower; the caller keeps counting the
 // claim at its size.
-func (d *Driver) SettleReady(ctx context.Context, ref driver.MachineRef) (int, error) {
+func (d *Driver) SettleReady(ctx context.Context, ref driver.MachineRef, askedFloorMB int) (int, error) {
 	r, ok := d.resizer()
 	if !ok || ref.MachineID == "" {
 		return 0, nil
@@ -65,7 +65,9 @@ func (d *Driver) SettleReady(ctx context.Context, ref driver.MachineRef) (int, e
 	size := int(g.limits.MemoryBytes >> 20)
 	// A service that declared a limit may grow to it: the ceiling never
 	// comes down under what the file declares together.
-	floor := max(d.readyMB, d.peek(ref.MachineID).memFloorMB)
+	// A size the claim asked above the default is a floor too: what it holds
+	// at ready says nothing of what its app needs once it has started.
+	floor := max(d.readyMB, d.peek(ref.MachineID).memFloorMB, askedFloorMB)
 	mb := settledMB(u.WorkingSetBytes(), floor, size)
 	if mb >= size {
 		return size, nil
