@@ -30,7 +30,7 @@ export const jestConfigFor = (layer) =>
 // One Jest process runs at most this many suites. --runInBand keeps every
 // suite's modules in one heap, and the whole unit layer in one process ran
 // out of the 768 MB the child gets (NODE_OPTIONS below).
-export const JEST_BATCH_SIZE = 40;
+export const JEST_BATCH_SIZE = 16;
 const TEST_FILE = /(?:\.spec\.tsx?|\.e2e-spec\.ts|\.test\.[cm]?[jt]s)$/;
 export class ValidationError extends Error {
     constructor(code) {
