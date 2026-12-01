@@ -6,7 +6,7 @@ import { join } from 'path';
 
 import { LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
 
-import { DIAGNOSTICS_COMMAND, downServicesOf, downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
+import { DIAGNOSTICS_COMMAND, directModeOf, downServicesOf, loopbackPortsOf, downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
 
 const reset = (url: string, code = 'ECONNRESET') => `\`cy.request()\` failed trying to load:\n\n${url}\n\nWe received this error at the network level:\n\n  > Error: read ${code}`;
 const spec = (errors: Array<string | undefined>, status: 'failed' | 'passed' = 'failed'): SpecResult => ({
@@ -85,7 +85,7 @@ describe('the probe run in a suite container', () => {
         return execFileSync(process.execPath, ['--require', preload, ...args], { encoding: 'utf8' });
     };
     const probeScriptOf = (command: string): string => {
-        const quoted = command.slice('node -e '.length, command.lastIndexOf(' '));
+        const quoted = command.slice('node -e '.length, command.lastIndexOf("' ") + 1);
         return quoted.slice(1, -1).replace(/'\\''/g, "'");
     };
 
@@ -104,11 +104,33 @@ describe('the probe run in a suite container', () => {
         expect(probe(NOWHERE, port, false)).not.toContain('127.0.0.1');
     });
 
+    it('probes nothing at the pre-shard gate in a container without Kodus\'s forwarder, and says so', async () => {
+        const port = await closedPort();
+        const args = ['-e', probeScriptOf(probeCommand([{ service: NOWHERE, port }], { gate: true })), 'gate', `${NOWHERE}:${port}`];
+        const out = execFileSync(process.execPath, args, { encoding: 'utf8' });
+        expect(directModeOf(out)).toBe(true);
+        expect(downTargetsOf(out)).toEqual([]);
+    });
+
     it('reports nothing for a service that accepts, with or without Kodus\'s forwarder', async () => {
         await withOpenPort((port) => {
             expect(downTargetsOf(probe('127.0.0.1', port, false))).toEqual([]);
             expect(downTargetsOf(probe('127.0.0.1', port, true))).toEqual([]);
         });
+    });
+});
+
+describe('the probe command and its mode', () => {
+    it('asks `gate` first only for the pre-shard gate, and reads the mode line the script prints', () => {
+        expect(probeCommand([{ service: 'a', port: 1 }], { gate: true }).endsWith(' gate a:1')).toBe(true);
+        expect(probeCommand([{ service: 'a', port: 1 }]).endsWith(' a:1')).toBe(true);
+        expect(directModeOf('mode direct\n')).toBe(true);
+        expect(directModeOf('mode forwarder\ndown a:1')).toBe(false);
+        expect(directModeOf('')).toBe(false);
+    });
+
+    it('reads the ports a spec tried on 127.0.0.1 from its failed tests', () => {
+        expect(loopbackPortsOf(spec([reset('http://127.0.0.1:5001/x'), reset('http://127.0.0.1:9099/y')])).sort()).toEqual([5001, 9099]);
     });
 });
 
@@ -137,6 +159,13 @@ describe('the diagnostics of a service found down', () => {
         expect(d.top[0]).toEqual({ pid: 12, rssKb: 900000, elapsedSec: 3723, name: 'java' });
         expect(d.top[1]).toEqual({ pid: 7, rssKb: 1200, elapsedSec: 86410, name: 'node' });
         expect(JSON.stringify(d)).not.toContain('abc');
+    });
+
+    it('keep a bounded safe process name from an adversarial ps line, and drop a line whose columns do not parse', () => {
+        const long = 'x'.repeat(200);
+        const d = parseServiceDiagnostics('app', [`proc 1 10 00:01 ${long}`, 'proc 2 20 00:02 ev\u0007il\u001b[31m', 'proc 3 30 00:03 with space tail', 'proc a b c d', 'proc 4 40 bad-elapsed java'].join('\n'));
+        expect(d.top.map((p) => p.name)).toEqual(['x'.repeat(32), 'evil31m', 'with', 'java']);
+        expect(d.top[3].elapsedSec).toBe(0);
     });
 
     it('are empty facts, not an error, when the container shows no cgroup or ps', () => {

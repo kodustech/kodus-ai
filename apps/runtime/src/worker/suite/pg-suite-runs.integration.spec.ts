@@ -70,13 +70,17 @@ const run: SuiteRunRecord = {
     it('appends the memory facts of each service a shard found down, only for its own organization, and reads them back with the shard', async () => {
         await store.create(run);
         await store.savePlan('org-a', run.suiteRunId, [{ shard: 0, specs: ['a.cy.ts'] }, { shard: 1, specs: ['b.cy.ts'] }]);
-        const app = { service: 'app', memoryCurrent: 100, memoryMax: null, oomKill: 2, top: [{ pid: 4, rssKb: 9, elapsedSec: 10, name: 'java' }] };
+        const app = { service: 'app', claimId: 'c1', memoryCurrent: 100, memoryMax: null, oomKill: 2, top: [{ pid: 4, rssKb: 9, elapsedSec: 10, name: 'java' }] };
         await store.recordShardDiagnostics('org-a', run.suiteRunId, 0, app);
-        await store.recordShardDiagnostics('org-a', run.suiteRunId, 0, { service: 'db', top: [] });
+        await store.recordShardDiagnostics('org-a', run.suiteRunId, 0, { service: 'db', claimId: 'c1', top: [] });
+        // A replay of the same claim and service appends nothing; another claim does.
+        await store.recordShardDiagnostics('org-a', run.suiteRunId, 0, { ...app, memoryCurrent: 999 });
         await store.recordShardDiagnostics('org-b', run.suiteRunId, 1, app);
         const [s0, s1] = await store.shards('org-a', run.suiteRunId);
-        expect(s0.diagnostics).toEqual([app, { service: 'db', top: [] }]);
+        expect(s0.diagnostics).toEqual([app, { service: 'db', claimId: 'c1', top: [] }]);
         expect(s1.diagnostics).toBeUndefined();
+        await store.recordShardDiagnostics('org-a', run.suiteRunId, 0, { ...app, claimId: 'c2' });
+        expect((await store.shards('org-a', run.suiteRunId))[0].diagnostics).toHaveLength(3);
     });
 
     it('keeps one result per spec and phase however often a shard reports it, and a rerun is its own phase', async () => {

@@ -193,11 +193,13 @@ export class PgSuiteRuns {
         return r.rows.map((x) => ({ shard: x.shard, state: x.state, specs: x.specs, ...(x.diagnostics ? { diagnostics: x.diagnostics } : {}) }));
     }
 
-    /** Appends the diagnostics of a service the shard found down (a shard with no row is left alone). */
+    /** Appends the diagnostics of a service the shard found down (a shard with no row is left alone; the same claim and service twice is appended once). */
     async recordShardDiagnostics(organizationId: string, suiteRunId: string, shard: number, diagnostics: ServiceDiagnostics): Promise<void> {
         await this.pool.query(
-            `UPDATE runtime.runtime_suite_shards SET diagnostics = COALESCE(diagnostics, '[]'::jsonb) || $4::jsonb, updated_at = now() WHERE organization_id = $1 AND suite_run_id = $2 AND shard = $3`,
-            [organizationId, suiteRunId, shard, JSON.stringify([diagnostics])],
+            `UPDATE runtime.runtime_suite_shards SET diagnostics = COALESCE(diagnostics, '[]'::jsonb) || $4::jsonb, updated_at = now()
+              WHERE organization_id = $1 AND suite_run_id = $2 AND shard = $3
+                AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(diagnostics, '[]'::jsonb)) e WHERE e->>'claimId' IS NOT DISTINCT FROM $5::text AND e->>'service' = $6)`,
+            [organizationId, suiteRunId, shard, JSON.stringify([diagnostics]), diagnostics.claimId ?? null, diagnostics.service],
         );
     }
 

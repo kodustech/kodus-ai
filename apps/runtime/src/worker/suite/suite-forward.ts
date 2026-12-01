@@ -34,12 +34,19 @@ export function forwardTargetsOf(expose: Claim['manifest']['expose'], suiteServi
  * forwarder) and then to the service itself (what the forwarder pipes to), since the forwarder accepts even when the service is
  * down. Where it is not installed (a recipe whose suite service forwards its own ports, for instance with socat) it never touches
  * 127.0.0.1, which only forwards the ports that recipe chose, and asks the service directly. It prints `down <where>` for each
- * connection that is not accepted within 3 s. Always exits 0: the caller reads the lines.
+ * connection that is not accepted within 3 s. The first line is `mode forwarder|direct`. With `gate` first (not `--gate`: node would read it as its own option) (the pre-shard gate) a
+ * container without the forwarder probes nothing: a service may bind a port only inside its own container, so the ports no test
+ * reaches on localhost must not gate the shard. Always exits 0: the caller reads the lines.
  * (dev 2026-11-30: probing 127.0.0.1 there left every spec of a baseline `infra` on 4400 and 5432, which no test reaches on localhost;
  * probing nothing instead let the app's emulators die mid-suite with the specs counted as test failures.)
  */
 const PROBE_SCRIPT = String.raw`const net = require('net');
 const forwarder = require('fs').existsSync(${JSON.stringify(LOCALHOST_FORWARD_PATH)});
+const args = process.argv.slice(1);
+const gate = args[0] === 'gate';
+if (gate) args.shift();
+console.log('mode ' + (forwarder ? 'forwarder' : 'direct'));
+if (gate && !forwarder) process.exit(0);
 const check = (host, port) => new Promise((resolve) => {
   const s = net.connect({ host, port });
   const done = (ok) => { s.destroy(); resolve(ok); };
@@ -47,7 +54,7 @@ const check = (host, port) => new Promise((resolve) => {
   s.on('connect', () => done(true));
   s.on('error', () => done(false));
 });
-Promise.all(process.argv.slice(1).map(async (arg) => {
+Promise.all(args.map(async (arg) => {
   const at = arg.lastIndexOf(':');
   const host = arg.slice(0, at);
   const port = Number(arg.slice(at + 1));
@@ -59,8 +66,22 @@ Promise.all(process.argv.slice(1).map(async (arg) => {
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** The command that probes `targets` from the suite container. */
-export function probeCommand(targets: readonly ForwardTarget[]): string {
-    return `node -e ${quote(PROBE_SCRIPT)} ${targets.map((t) => `${t.service}:${t.port}`).join(' ')}`;
+export function probeCommand(targets: readonly ForwardTarget[], o: { gate?: boolean } = {}): string {
+    return `node -e ${quote(PROBE_SCRIPT)} ${o.gate ? 'gate ' : ''}${targets.map((t) => `${t.service}:${t.port}`).join(' ')}`;
+}
+
+/** True when the probe ran in a container without Kodus's forwarder (absent line: the forwarder is taken to be there, as before). */
+export const directModeOf = (stdout: string): boolean => stdout.split('\n').some((l) => l.trim() === 'mode direct');
+
+/** The ports a spec's failed tests tried on 127.0.0.1, from the errors `isForwardReset` matched. */
+export function loopbackPortsOf(r: SpecResult): number[] {
+    const ports = new Set<number>();
+    for (const t of r.tests) {
+        if (t.status !== 'failed') continue;
+        const error = [...t.attempts].reverse().find((a) => a.status === 'failed')?.error ?? '';
+        for (const m of error.matchAll(/https?:\/\/127\.0\.0\.1:(\d+)/g)) ports.add(Number(m[1]));
+    }
+    return [...ports];
 }
 
 /** The targets the probe reported as not answering (`127.0.0.1:<port>` or `<service>:<port>`). */
@@ -124,6 +145,8 @@ export interface ServiceProcess {
 /** What the bounded diagnostics of a down service recorded: numbers and process names only. */
 export interface ServiceDiagnostics {
     service: string;
+    /** The claim it was read in: a replayed write finds its own record. */
+    claimId?: string;
     /** Bytes in use / the cgroup's limit (null: no limit, `max`). Absent: not readable. */
     memoryCurrent?: number;
     memoryMax?: number | null;

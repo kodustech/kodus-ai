@@ -134,7 +134,7 @@ export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | '
     }
     async recordShardDiagnostics(organizationId: string, suiteRunId: string, shard: number, diagnostics: ServiceDiagnostics) {
         const row = this.runs.get(suiteRunId)?.organizationId === organizationId ? this.plans.get(suiteRunId)?.get(shard) : undefined;
-        if (row) row.diagnostics = [...(row.diagnostics ?? []), diagnostics];
+        if (row && !(row.diagnostics ?? []).some((d) => d.claimId === diagnostics.claimId && d.service === diagnostics.service)) row.diagnostics = [...(row.diagnostics ?? []), diagnostics];
     }
     async shards(organizationId: string, suiteRunId: string) {
         if (this.runs.get(suiteRunId)?.organizationId !== organizationId) return [];
@@ -446,6 +446,8 @@ export interface FakeSuiteWorld {
     forwardDown?: (claimId: string, ageMs: number) => string[];
     /** What the diagnostics exec prints in a service's container (`service` is the exec's named service). Default: nothing readable. */
     diagnostics?: (service: string | undefined) => string;
+    /** False: the suite container has no Kodus localhost forwarder (the probe answers `mode direct`, probes nothing at the gate and only the services it is given). Default: true. */
+    forwarder?: boolean;
 }
 
 interface FakeProcess {
@@ -476,6 +478,8 @@ export class FakeSuiteCell {
     /** The coverage collector's reads: the directory it was asked about. */
     readonly coverageReads: string[] = [];
     /** The service each exec named, in order (undefined: the public service). */
+    /** The commands of every probe of the forwarded ports. */
+    readonly probes: string[] = [];
     readonly execServices: Array<{ stepId: string; service?: string }> = [];
     private readonly coverageDirs = new Map<string, string>();
     readonly released: string[] = [];
@@ -522,7 +526,15 @@ export class FakeSuiteCell {
         this.execServices.push({ stepId: req.stepId, ...(req.service !== undefined ? { service: req.service } : {}) });
         if (req.service !== undefined && this.world.refusesService) return { code: 'exec_service_unavailable' };
         const ok = (stdout: string): StepResult => ({ stepId: req.stepId, exitCode: 0, stdout, stderr: '', truncated: false, durationMs: 1, transport: 'ok' });
-        if (req.stepId.includes(':probe:')) return ok((this.world.forwardDown?.(claimId, this.clock.now() - claim.acquiredAt) ?? []).map((d) => `down ${d}`).join('\n'));
+        if (req.stepId.includes(':probe:')) {
+            this.probes.push(req.command);
+            const down = (this.world.forwardDown?.(claimId, this.clock.now() - claim.acquiredAt) ?? []).map((d) => `down ${d}`);
+            if (this.world.forwarder !== false) return ok(down.join('\n'));
+            const tail = req.command.slice(req.command.lastIndexOf("' ") + 2);
+            if (tail.startsWith('gate ')) return ok('mode direct');
+            const asked = tail.split(' ');
+            return ok(['mode direct', ...down.filter((d) => asked.some((t) => d === `down ${t}`))].join('\n'));
+        }
         if (req.stepId.includes(':diag:')) return ok(this.world.diagnostics?.(req.service) ?? '');
         if (req.stepId.endsWith(':start')) return ok(this.start(claim, req));
         const key = req.stepId.split(':')[0];

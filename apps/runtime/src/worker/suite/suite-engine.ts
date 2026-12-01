@@ -49,7 +49,7 @@ import type { PgSuiteSpecStats } from './pg-suite-spec-stats';
 import type { SuiteArtifactKeeper } from './suite-artifacts';
 import { cleanSpecResult } from './result-hygiene';
 import { execInService } from './suite-environment';
-import { DIAGNOSTICS_COMMAND, downServicesOf, downTargetsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
+import { DIAGNOSTICS_COMMAND, directModeOf, downServicesOf, downTargetsOf, loopbackPortsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
 import type { Canary } from '../canary/canary';
 import type { SuiteShardHost } from '../../shared/persistence/suite-demand';
 import type { RunClaims } from '../run/ports';
@@ -222,6 +222,8 @@ export const PR_IMAGE_WAIT_MS = 30 * 60_000;
 /** The demand row lives 120 s unless asked again; the engine asks again at this pace while the run lives. */
 const DEMAND_REFRESH_MS = 45_000;
 const READ_TIMEOUT_MS = 60_000;
+/** The read of a down service's memory facts is short: the service may be hung. */
+const DIAGNOSTICS_TIMEOUT_MS = 10_000;
 /** How long a shard's command waits for the services the suite container forwards to localhost to answer, and the pause between two probes. */
 export const FORWARD_WAIT_MS = 90_000;
 const FORWARD_POLL_MS = 5_000;
@@ -368,6 +370,8 @@ interface RunCtx {
     forwardDown: Map<string, string>;
     /** The `<claim>|<service>` pairs whose diagnostics were already read: once per claim per service. */
     diagnosed: Set<string>;
+    /** The claims whose suite container has no Kodus forwarder: no pre-shard gate, and the mid-run probe asks only the ports the failing tests hit. */
+    direct: Set<string>;
     /** Set when a Run's shard was refused because its PR image is not there ("PR image unavailable: <cause>"): those specs are `not_run`, never retried on a cold host. */
     prImageCause?: string;
     /** The time the run's hosts were held, summed over hosts (a baseline and a first pass count as `firstPass`). */
@@ -438,6 +442,7 @@ export class SuiteEngine {
             forwards: new Map(),
             forwardDown: new Map(),
             diagnosed: new Set(),
+            direct: new Set(),
             hostMs: { firstPass: 0, rerun: 0 },
         };
     }
@@ -992,10 +997,11 @@ export class SuiteEngine {
     }
 
     /** Asks the suite container which forwarded services do not answer. Undefined when it cannot tell (no node, no answer): the suite then runs as before. */
-    private async probeForwards(ctx: RunCtx, col: Collector, targets: readonly ForwardTarget[], key: string): Promise<string[] | undefined> {
-        const r = await this.execIn(ctx.inputs.config).exec(col.claimId, { stepId: `${key}:probe:${col.probes ?? 0}`, command: probeCommand(targets), ...(ctx.inputs.config.cwd ? { cwd: ctx.inputs.config.cwd } : {}), timeoutMs: READ_TIMEOUT_MS });
+    private async probeForwards(ctx: RunCtx, col: Collector, targets: readonly ForwardTarget[], key: string, gate = false): Promise<string[] | undefined> {
+        const r = await this.execIn(ctx.inputs.config).exec(col.claimId, { stepId: `${key}:probe:${col.probes ?? 0}`, command: probeCommand(targets, { gate }), ...(ctx.inputs.config.cwd ? { cwd: ctx.inputs.config.cwd } : {}), timeoutMs: READ_TIMEOUT_MS });
         col.probes = (col.probes ?? 0) + 1;
         if (!answered(r) || r.exitCode !== 0) return undefined;
+        if (directModeOf(r.stdout)) ctx.direct.add(col.claimId);
         return downTargetsOf(r.stdout);
     }
 
@@ -1003,11 +1009,12 @@ export class SuiteEngine {
     private async forwardGate(ctx: RunCtx, col: Collector, key: string): Promise<string | undefined> {
         const targets = ctx.forwards.get(col.claimId);
         if (!targets) return undefined;
+        if (ctx.direct.has(col.claimId)) return undefined;
         const known = ctx.forwardDown.get(col.claimId);
         if (known) return known;
         const until = Math.min(this.d.clock.now() + FORWARD_WAIT_MS, ctx.inputs.deadlineAt ?? Infinity);
         for (;;) {
-            const down = await this.probeForwards(ctx, col, targets, key);
+            const down = await this.probeForwards(ctx, col, targets, key, true);
             if (!down || down.length === 0) return undefined;
             if (this.d.clock.now() + FORWARD_POLL_MS > until || this.cancelled(ctx)) {
                 const cause = forwardDownCause(down);
@@ -1099,8 +1106,12 @@ export class SuiteEngine {
 
     /** True when `p` looks like a dead forward and the probe confirms it: the command is then stopped and the spec is left for `infra`. */
     private async forwardLost(ctx: RunCtx, col: Collector, p: SpecResult, key: string): Promise<boolean> {
-        const targets = ctx.forwards.get(col.claimId);
-        if (!targets || !isForwardReset(p)) return false;
+        const all = ctx.forwards.get(col.claimId);
+        if (!all || !isForwardReset(p)) return false;
+        // Without Kodus's forwarder only the ports the failing tests reached on 127.0.0.1 are asked: no other port was ever meant to answer there.
+        const hit = loopbackPortsOf(p);
+        const targets = ctx.direct.has(col.claimId) ? all.filter((t) => hit.includes(t.port)) : all;
+        if (targets.length === 0) return false;
         const down = await this.probeForwards(ctx, col, targets, key);
         if (!down || down.length === 0) return false;
         col.forwardDown = forwardDownCause(down);
@@ -1115,17 +1126,18 @@ export class SuiteEngine {
      * A failure of the read or the write degrades; it never changes the verdict.
      */
     private async diagnoseDown(ctx: RunCtx, col: Collector, targets: readonly ForwardTarget[], down: readonly string[], key: string): Promise<void> {
-        for (const service of downServicesOf(down, targets)) {
-            const once = `${col.claimId}|${service}`;
-            if (ctx.diagnosed.has(once)) continue;
-            ctx.diagnosed.add(once);
-            const r = await settled(this.d.env.exec(col.claimId, { stepId: `${key}:diag:${service}`, command: DIAGNOSTICS_COMMAND, service, timeoutMs: READ_TIMEOUT_MS }), 'suite_forward_diagnostics', { claimId: col.claimId });
-            if (!r || !answered(r) || r.exitCode !== 0) continue;
-            const diagnostics = parseServiceDiagnostics(service, r.stdout);
+        const services = downServicesOf(down, targets).filter((service) => !ctx.diagnosed.has(`${col.claimId}|${service}`));
+        for (const service of services) ctx.diagnosed.add(`${col.claimId}|${service}`);
+        await Promise.all(services.map((service) => this.diagnoseService(ctx, col, service, key)));
+    }
+
+    private async diagnoseService(ctx: RunCtx, col: Collector, service: string, key: string): Promise<void> {
+            const r = await settled(this.d.env.exec(col.claimId, { stepId: `${key}:diag:${service}`, command: DIAGNOSTICS_COMMAND, service, timeoutMs: DIAGNOSTICS_TIMEOUT_MS }), 'suite_forward_diagnostics', { claimId: col.claimId });
+            if (!r || !answered(r) || r.exitCode !== 0) return;
+            const diagnostics = { ...parseServiceDiagnostics(service, r.stdout), claimId: col.claimId };
             this.d.log?.({ msg: 'suite.service_down', claimId: col.claimId, shard: col.shard, service, memoryCurrent: diagnostics.memoryCurrent, memoryMax: diagnostics.memoryMax, oom: diagnostics.oom, oomKill: diagnostics.oomKill, top: diagnostics.top });
             const stored = this.d.runs.recordShardDiagnostics?.(ctx.req.organizationId, ctx.req.suiteRunId, col.shard, diagnostics);
             if (stored) await settled(stored, 'suite_forward_diagnostics', { claimId: col.claimId });
-        }
     }
 
     private cancelled(ctx: RunCtx): boolean {

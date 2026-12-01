@@ -91,7 +91,7 @@ describe('a suite service that forwards its own ports, without Kodus\'s forwarde
         // Once per claim: the shard's host and the fresh host the lost specs were given (it dies the same way).
         expect(diagExecs(w).map((e) => e.stepId)).toEqual(['sr-b-0:diag:firebase', 'sr-b-62:diag:firebase']);
         const shard0 = (await w.runs.shards(ORG, 'sr-b')).find((x) => x.shard === 0)!;
-        expect(shard0.diagnostics).toEqual([{ service: 'firebase', memoryCurrent: 2147483648, memoryMax: 2147483648, oom: 3, oomKill: 2, top: [{ pid: 41, rssKb: 1800000, elapsedSec: 1211, name: 'java' }, { pid: 90, rssKb: 3000, elapsedSec: 1260, name: 'node' }] }]);
+        expect(shard0.diagnostics).toEqual([{ service: 'firebase', claimId: expect.any(String), memoryCurrent: 2147483648, memoryMax: 2147483648, oom: 3, oomKill: 2, top: [{ pid: 41, rssKb: 1800000, elapsedSec: 1211, name: 'java' }, { pid: 90, rssKb: 3000, elapsedSec: 1260, name: 'node' }] }]);
     });
 
     it('logs one line with the memory numbers and the oom_kill count of the service found down', async () => {
@@ -125,7 +125,51 @@ describe('a suite service that forwards its own ports, without Kodus\'s forwarde
         await w.engine.run(baselineRequest(), w.inputs());
         expect(await statusOf(w, 'sr-b')).toEqual({ 'a.cy.ts': 'infra', 'b.cy.ts': 'infra' });
         const shard0 = (await w.runs.shards(ORG, 'sr-b')).find((x) => x.shard === 0)!;
-        expect(shard0.diagnostics?.[0]).toEqual({ service: 'firebase', top: [] });
+        expect(shard0.diagnostics?.[0]).toEqual({ service: 'firebase', claimId: expect.any(String), top: [] });
+    });
+});
+
+describe('a suite container without Kodus\'s forwarder', () => {
+    const EXPOSE2 = [...EXPOSE, { service: 'app', port: 4400, kind: 'http' as const }, { service: 'app', port: 9099, kind: 'http' as const }];
+    const RESET_9099 = RESET.replace('127.0.0.1:5001/shop/us-central1/iam-api/healthz', '127.0.0.1:9099/identitytoolkit');
+    const probesOf = (w: ReturnType<typeof world>) => w.cell.probes.map((c) => c.slice(c.lastIndexOf("' ") + 2));
+
+    it('runs its specs even when a service port no test reaches on localhost (4400) never answers: no pre-shard gate', async () => {
+        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': {} }, expose: EXPOSE2, forwarder: false, forwardDown: () => ['app:4400'] });
+        const out = await w.engine.run(baselineRequest(), w.inputs());
+        expect(w.cell.starts).toHaveLength(1);
+        expect(out.state).toBe('passed');
+        expect(probesOf(w).every((p) => p.startsWith('gate '))).toBe(true);
+    });
+
+    it('leaves a spec that reset on 127.0.0.1:5001 and the rest infra when firebase:5001 is down, probing only that port', async () => {
+        const reset = { fail: RESET };
+        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': { main: [reset] }, 'c.cy.ts': { main: [reset] }, 'd.cy.ts': { main: [reset] } }, expose: EXPOSE2, forwarder: false, forwardDown: (c, age) => (c.endsWith(':0') && age >= 25_000 ? ['firebase:5001', 'app:4400'] : []) });
+        await w.engine.run(baselineRequest(), w.inputs());
+        const status = await statusOf(w, 'sr-b');
+        expect(status['b.cy.ts']).toBe('infra');
+        expect((await w.runs.results(ORG, 'sr-b')).find((r) => r.spec === 'b.cy.ts')?.errorSignature).toBe('forward_down: firebase:5001 did not answer from the suite container');
+        expect(probesOf(w).filter((p) => !p.startsWith('gate '))[0]).toBe('firebase:5001');
+    });
+
+    it('keeps a spec that reset on 127.0.0.1:9099 a plain failure when 9099 is not a forward target, and probes nothing', async () => {
+        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': { main: [{ fail: RESET_9099 }] } }, expose: [{ service: 'firebase', port: 5001, kind: 'http' as const }], forwarder: false, forwardDown: () => ['firebase:5001'] });
+        await w.engine.run(baselineRequest(), w.inputs());
+        expect(await statusOf(w, 'sr-b')).toEqual({ 'a.cy.ts': 'passed', 'b.cy.ts': 'failed' });
+        expect(probesOf(w).filter((p) => !p.startsWith('gate '))).toEqual([]);
+    });
+
+    it('keeps the spec a plain failure when the reset service answers', async () => {
+        const w = world({ specs: { 'a.cy.ts': {}, 'b.cy.ts': { main: [{ fail: RESET }] } }, forwarder: false });
+        await w.engine.run(baselineRequest(), w.inputs());
+        expect(await statusOf(w, 'sr-b')).toEqual({ 'a.cy.ts': 'passed', 'b.cy.ts': 'failed' });
+    });
+
+    it('still gates the shard when Kodus\'s forwarder is there and a port never answers', async () => {
+        const w = world({ specs: { 'a.cy.ts': {} }, expose: EXPOSE2, forwardDown: () => ['app:4400'] });
+        await w.engine.run(baselineRequest(), w.inputs());
+        expect(w.cell.starts).toEqual([]);
+        expect(await statusOf(w, 'sr-b')).toEqual({ 'a.cy.ts': 'infra' });
     });
 });
 
