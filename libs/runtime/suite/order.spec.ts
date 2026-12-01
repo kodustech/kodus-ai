@@ -98,6 +98,17 @@ describe('fail fast does not judge the environment', () => {
         expect(isEnvironmentFailure(failedWith(noAnswer))).toBe(true);
         expect(isEnvironmentFailure(failedWith(noAnswer.replace('The request failed without a response', 'Error: connect ECONNREFUSED 127.0.0.1:5001')))).toBe(true);
     });
+    it('matches the other loopback spellings: [::1] and localhost with or without a port', () => {
+        for (const url of ['http://[::1]:5001/x', 'http://localhost:5001/x', 'http://localhost/x']) expect(isEnvironmentFailure(failedWith(noAnswer.replace('http://127.0.0.1:5001/p/us-central1/iam-api/x', url)))).toBe(true);
+    });
+    it('stops with cause environment_down when over half of at least 10 finished specs failed on the environment', () => {
+        const env = (n: number, f: number) => Array.from({ length: f }, (_, i) => ({ spec: `s${i}`, failed: true, ignored: true, environment: true })).concat(Array.from({ length: n - f }, (_, i) => ({ spec: `s${f + i}`, failed: false, ignored: undefined, environment: undefined } as never)));
+        const r = failFast({ allSpecs: ids(74), finished: env(10, 8) });
+        expect(r).toMatchObject({ stop: true, cause: 'environment_down' });
+        expect(r.notRun).toHaveLength(64);
+        expect(failFast({ allSpecs: ids(74), finished: env(10, 3) }).stop).toBe(false);
+        expect(failFast({ allSpecs: ids(74), finished: env(9, 9) }).stop).toBe(false);
+    });
     it('does not classify a real assertion, a mixed spec, a remote host or a pass', () => {
         expect(isEnvironmentFailure(failedWith('AssertionError: expected 3 to equal 4'))).toBe(false);
         expect(isEnvironmentFailure(failedWith(noAnswer, 'AssertionError: expected 3 to equal 4'))).toBe(false);

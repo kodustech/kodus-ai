@@ -41,10 +41,10 @@ export const FAIL_FAST_RATIO = 0.25;
 export interface FailFastInput {
     allSpecs: readonly string[];
     /** Finished specs in the order they finished, across shards. */
-    finished: ReadonlyArray<{ spec: string; failed: boolean; /** Not judged: an environment failure, or a spec of a shard's warm-up. It is neither a failure nor a pass for the batch. */ ignored?: boolean }>;
+    finished: ReadonlyArray<{ spec: string; failed: boolean; /** Not judged: an environment failure. It is neither a failure nor a pass for the batch. */ ignored?: boolean; /** The spec failed only because a local service did not answer. Always ignored by the batch; counted by the environment stop. */ environment?: boolean }>;
 }
 
-const LOOPBACK_FAILED_REQUEST = /failed trying to load:\s*https?:\/\/(?:127\.0\.0\.1|localhost):\d+/;
+const LOOPBACK_FAILED_REQUEST = /failed trying to load:\s*https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|::1)(?::\d+)?/;
 const NO_ANSWER = /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up)\b|without a response/;
 
 /**
@@ -65,7 +65,13 @@ export interface FailFastDecision {
     stop: boolean;
     /** The specs that never ran when the first pass stopped; empty when it goes on. */
     notRun: string[];
+    /** Why it stopped when the cause is the environment, not the tests. */
+    cause?: 'environment_down';
 }
+
+/** The environment stop looks at no fewer than this many finished specs, and at more than this share of them. */
+export const ENV_DOWN_MIN_FINISHED = 10;
+export const ENV_DOWN_RATIO = 0.5;
 
 /**
  * When more than 25% of the first batch failed, stop the first pass and mark
@@ -80,9 +86,13 @@ export function failFast(i: FailFastInput): FailFastDecision {
     const total = i.allSpecs.length;
     const batch = Math.min(total, Math.max(FAIL_FAST_MIN_BATCH, Math.ceil(total * FAIL_FAST_BATCH_SHARE)));
     if (batch === 0) return { stop: false, notRun: [] };
+    const done = new Set(i.finished.map((r) => r.spec));
+    // A PR that really breaks the app fails every spec on a dead local service: nothing is judged, so this second stop ends the pass.
+    if (i.finished.length >= ENV_DOWN_MIN_FINISHED && i.finished.filter((r) => r.environment).length / i.finished.length > ENV_DOWN_RATIO) {
+        return { stop: true, notRun: i.allSpecs.filter((s) => !done.has(s)), cause: 'environment_down' };
+    }
     // The batch is the first specs judged, in finish order: the ignored ones (environment noise, warm-up) are not in it.
     const failed = i.finished.filter((r) => !r.ignored).slice(0, batch).filter((r) => r.failed).length;
     if (failed / batch <= FAIL_FAST_RATIO) return { stop: false, notRun: [] };
-    const done = new Set(i.finished.map((r) => r.spec));
     return { stop: true, notRun: i.allSpecs.filter((s) => !done.has(s)) };
 }

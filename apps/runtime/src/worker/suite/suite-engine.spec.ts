@@ -217,12 +217,12 @@ describe('the first pass of a suite run', () => {
         const spec = (failing: string[]) => Object.fromEntries(names.map((n) => [n, failing.includes(n) ? red : { ms: MIN }]));
 
         it('stops the first pass when more than 25% of the first batch failed: the command is stopped, the rest is not_run, nothing re-runs and the classifier sees a mass failure', async () => {
-            const w = world({ specs: spec(['s1.cy.ts', 's2.cy.ts']) }, { maxShards: 1 });
+            const w = world({ specs: spec(['s0.cy.ts', 's1.cy.ts']) }, { maxShards: 1 });
             const started = w.clock.now();
             const out = await w.engine.run(request(), w.inputs(names));
-            expect(statusOf(out)).toEqual({ ...Object.fromEntries(names.map((n) => [n, 'not_run'])), 's0.cy.ts': 'passed', 's1.cy.ts': 'failed', 's2.cy.ts': 'failed' });
-            // Three minutes of work and a poll, not ten.
-            expect(w.clock.now() - started).toBeLessThan(5 * MIN);
+            expect(statusOf(out)).toEqual({ ...Object.fromEntries(names.map((n) => [n, 'not_run'])), 's0.cy.ts': 'failed', 's1.cy.ts': 'failed' });
+            // Two minutes of work and a poll, not ten.
+            expect(w.clock.now() - started).toBeLessThan(4 * MIN);
             // No re-run on the PR or main, and the not-run specs are not given a fresh host either.
             expect(w.cell.starts).toHaveLength(1);
             expect(out.classification?.massFailure).toBe(true);
@@ -230,7 +230,7 @@ describe('the first pass of a suite run', () => {
         });
 
         it('across shards: one shard seeing the failures stops the others too', async () => {
-            const w = world({ specs: spec(['s0.cy.ts', 's1.cy.ts', 's2.cy.ts', 's3.cy.ts', 's4.cy.ts']) }, { maxShards: 2 });
+            const w = world({ specs: spec(['s0.cy.ts', 's1.cy.ts', 's2.cy.ts']) }, { maxShards: 2 });
             const started = w.clock.now();
             const out = await w.engine.run(request(), w.inputs(names));
             expect(Object.values(statusOf(out)).filter((s) => s === 'not_run').length).toBeGreaterThanOrEqual(4);
@@ -255,8 +255,23 @@ describe('the first pass of a suite run', () => {
             expect(Object.values(statusOf(out)).filter((s) => s === 'not_run')).toHaveLength(0);
         });
 
-        it('does not judge the first spec of a shard (the app may still be warming up): of 2 reds at the start, the first is warm-up', async () => {
+        it('a real failure in the first spec of a shard still counts: 2 assertion failures at the start stop', async () => {
             const w = world({ specs: Object.fromEntries(names.map((n, i) => [n, { ms: MIN, ...(i <= 1 ? { pr: [assertion] } : {}) }])) }, { maxShards: 1 });
+            const out = await w.engine.run(request(), w.inputs(names));
+            expect(Object.values(statusOf(out)).filter((s) => s === 'not_run').length).toBeGreaterThan(0);
+        });
+
+        it('stops when most specs fail on a dead local service: 8 of 8 environment failures with 10 finished, the rest not_run with cause environment_down', async () => {
+            const many = Array.from({ length: 14 }, (_, i) => `e${String(i).padStart(2, '0')}.cy.ts`);
+            const w = world({ specs: Object.fromEntries(many.map((n) => [n, { ms: MIN, pr: [noAnswer] }])) }, { maxShards: 1 });
+            const out = await w.engine.run(request(), w.inputs(many));
+            const notRun = out.classification?.tests.filter((t) => t.reason === 'not_run') ?? [];
+            expect(notRun.length).toBeGreaterThan(0);
+            expect(notRun.every((t) => t.causeCode === 'environment_down')).toBe(true);
+        });
+
+        it('does not stop on 3 environment failures in 10', async () => {
+            const w = world({ specs: Object.fromEntries(names.map((n, i) => [n, { ms: MIN, ...(i < 3 ? { pr: [noAnswer] } : {}) }])) }, { maxShards: 1 });
             const out = await w.engine.run(request(), w.inputs(names));
             expect(Object.values(statusOf(out)).filter((s) => s === 'not_run')).toHaveLength(0);
         });

@@ -1,7 +1,7 @@
 // Why a Run's suite specs never ran, as a code the engine derives from the hub's refusal ("PR image unavailable: <reason>").
 // The reason is free text, some of it supplied by the cell: only the code and its fixed phrase reach a check.
 
-export const NOT_RUN_CAUSES = ['builder_ended', 'wait_timeout', 'cell_closing', 'push_infra', 'no_pr_image', 'nothing_built', 'secret_in_image', 'push_failed', 'spec_timeout', 'unknown'] as const;
+export const NOT_RUN_CAUSES = ['builder_ended', 'wait_timeout', 'cell_closing', 'push_infra', 'no_pr_image', 'nothing_built', 'secret_in_image', 'push_failed', 'spec_timeout', 'environment_down', 'unknown'] as const;
 export type NotRunCause = (typeof NOT_RUN_CAUSES)[number];
 
 /** What a check says, never the cell's text. */
@@ -15,6 +15,7 @@ export const NOT_RUN_CAUSE_PHRASE: Record<NotRunCause, string> = {
     secret_in_image: 'the PR image was held back by the secret scan',
     push_failed: 'the PR image push failed',
     spec_timeout: 'a spec ran past its time cap and was stopped',
+    environment_down: 'most specs failed because a local service did not answer, so the rest were not run',
     unknown: 'the PR image was unavailable',
 };
 
@@ -25,6 +26,7 @@ export const NOT_RUN_CAUSE_PHRASE: Record<NotRunCause, string> = {
  * can be the PR's, so it keeps the org's conclusion.
  */
 // spec_timeout is not here: a spec that hangs may be the PR's own (a loop, a lock), so it keeps the org's conclusion.
+// environment_down is not here: a PR that crashes its own services looks the same as a cold environment.
 // cell_closing is not here: a PR that crashes its cell looks the same as a cell shutting down.
 const PLATFORM: ReadonlySet<NotRunCause> = new Set(['builder_ended', 'wait_timeout', 'push_infra']);
 export const isPlatformNotRunCause = (c: NotRunCause | undefined): boolean => !!c && PLATFORM.has(c);

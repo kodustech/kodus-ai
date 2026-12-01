@@ -353,8 +353,8 @@ interface RunCtx {
     lastDemandAt: number;
     /** Specs in the order they finished in the first pass, across shards: what fail fast reads (6.1). */
     finished: Array<{ spec: string; failed: boolean; ignored?: boolean }>;
-    /** Shards whose first finished spec (the warm-up one) fail fast has already passed over. */
-    warmedUp: Set<number>;
+    /** Specs the environment stop of fail fast left unrun. */
+    environmentDown: Set<string>;
     /** Aborted when fail fast stops the first pass: every shard's command is stopped. */
     stop: AbortController;
     /** The specs fail fast left unrun: they are `not_run` and are not given a fresh host either. */
@@ -443,7 +443,7 @@ export class SuiteEngine {
             demandShards: new Set(),
             lastDemandAt: clock.now(),
             finished: [],
-            warmedUp: new Set(),
+            environmentDown: new Set(),
             stop: new AbortController(),
             skipped: new Set(),
             specTimedOut: new Set(),
@@ -1143,10 +1143,9 @@ export class SuiteEngine {
                 col.done.set(spec, result);
                 fresh.push(result);
                 if (this.failsFast(ctx, col)) {
-                    // Not judged: the first spec each shard finishes (the app may still be warming up) and a red that only says a local service did not answer.
-                    const warmup = !ctx.warmedUp.has(col.shard);
-                    ctx.warmedUp.add(col.shard);
-                    ctx.finished.push({ spec, failed: result.status === 'failed', ...(warmup || isEnvironmentFailure(result) ? { ignored: true } : {}) });
+                    // Not judged: a red that only says a local service did not answer (the app may still be warming up, or the PR took it down).
+                    const environment = isEnvironmentFailure(result);
+                    ctx.finished.push({ spec, failed: result.status === 'failed', ...(environment ? { ignored: true, environment: true } : {}) });
                 }
             }
         }
@@ -1213,7 +1212,10 @@ export class SuiteEngine {
         if (!this.failsFast(ctx, col) || ctx.stop.signal.aborted) return;
         const decision = failFast({ allSpecs: ctx.inputs.specs.map((s) => s.path), finished: ctx.finished });
         if (!decision.stop) return;
-        for (const spec of decision.notRun) ctx.skipped.add(spec);
+        for (const spec of decision.notRun) {
+            ctx.skipped.add(spec);
+            if (decision.cause === 'environment_down') ctx.environmentDown.add(spec);
+        }
         ctx.stop.abort();
     }
 
@@ -1226,7 +1228,7 @@ export class SuiteEngine {
                 ctx.req.organizationId,
                 ctx.req.suiteRunId,
                 { phase, shard: shard.shard },
-                [...shard.missing].map(([spec, status]) => ({ spec, status, durationMs: 0, tests: [], ...(status === 'infra' && cause ? { errorSignature: cause } : status === 'not_run' && ctx.specTimedOut.has(spec) ? { errorSignature: 'spec_timeout' } : ctx.prImageCause && status === 'not_run' ? { errorSignature: ctx.prImageCause } : {}) })),
+                [...shard.missing].map(([spec, status]) => ({ spec, status, durationMs: 0, tests: [], ...(status === 'infra' && cause ? { errorSignature: cause } : status === 'not_run' && ctx.specTimedOut.has(spec) ? { errorSignature: 'spec_timeout' } : status === 'not_run' && ctx.environmentDown.has(spec) ? { errorSignature: 'environment_down' } : ctx.prImageCause && status === 'not_run' ? { errorSignature: ctx.prImageCause } : {}) })),
             );
         }
     }
@@ -1320,7 +1322,7 @@ export class SuiteEngine {
             ...(baseline ? { baseline } : {}),
             notRunSpecs,
             ...(ctx.prImageCause ? { notRunCause: notRunCauseOf(ctx.prImageCause) ?? 'unknown' } : {}),
-            ...(ctx.specTimedOut.size > 0 ? { notRunCauseBySpec: Object.fromEntries([...ctx.specTimedOut].map((s) => [s, 'spec_timeout' as const])) } : {}),
+            ...(ctx.specTimedOut.size + ctx.environmentDown.size > 0 ? { notRunCauseBySpec: { ...Object.fromEntries([...ctx.environmentDown].map((s) => [s, 'environment_down' as const])), ...Object.fromEntries([...ctx.specTimedOut].map((s) => [s, 'spec_timeout' as const])) } } : {}),
         });
         const requested = classification.requestTemplateBuild ? this.d.templates?.requestBuild?.(req.organizationId, req.environmentId) : undefined;
         if (requested) await settled(requested, 'template_build_request');

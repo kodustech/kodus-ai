@@ -379,12 +379,15 @@ full. A push that changes the merge base (a rebase) resets to a normal selection
 changed files covered first), then the rest by duration. Balancing (6) still decides which shard a spec goes to; the
 order only applies inside the bin. If the first spec batch (the first `max(5, 10%)` specs of the run) already fails over
 25%, the engine stops the first pass, marks the remaining as `not_run`, and the classifier sees a mass failure (9.4)
-instead of paying the full wall time. Fail fast judges only specs that failed or passed for their own reasons: (a) a
-spec whose every failed test failed on a request to 127.0.0.1 that got no answer (reset, refused, timed out, "failed
-without a response") is environment noise and takes no place in the batch; (b) the first spec each shard finishes is
-warm-up (the app's emulator may still be cold) and is not judged either. The batch is the first `max(5, 10%)` judged
-specs in finish order; ignored specs still ran, so they are never `not_run`. Reason: dev Run 107549ae cut a 74-spec
-suite after 8 on two cold-emulator `cy.request()` failures and one real failure. Built and unit-tested (engine test
+instead of paying the full wall time. Fail fast judges only specs that failed or passed for their own reasons: a spec whose every failed test failed on a
+request to loopback (127.0.0.1, localhost, [::1]) that got no answer (reset, refused, timed out, "failed without a
+response") is environment noise and takes no place in the batch (a cold emulator at the start of a shard is the case);
+a real failure, even in a shard's first spec, still counts. The batch is the first `max(5, 10%)` judged specs in finish
+order; ignored specs still ran, so they are never `not_run`. Cost trade-off: noise never stops the pass, so a PR that
+really breaks the app would run the whole suite; a second stop covers it: once at least 10 specs finished and over 50%
+of them are environment failures, the pass stops and the rest is `not_run` with the cause `environment_down` (not a
+platform cause: a PR can take its own services down). Reason: dev Run 107549ae cut a 74-spec suite after 8 on two
+cold-emulator `cy.request()` failures and one real failure. Built and unit-tested (engine test
 with the fake env); not proven live.
 
 **The classifier is unchanged**: it runs on whatever failed (a re-run only of what failed, on the PR and on main).
