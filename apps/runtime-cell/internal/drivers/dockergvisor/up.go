@@ -120,11 +120,12 @@ func (b *projectBoot) phases(t *driver.BootTiming) []driver.BootPhase {
 }
 
 // maxServicePhases bounds how many services a boot names (the slowest): the
-// claim carries driver.MaxPhases phases in all, and the watch reads at most
-// maxServicesWatched.
+// claim carries driver.MaxPhases phases in all. The watch records at most
+// maxServicesWatched, a bound on memory only: wide enough that the slowest
+// services of any real project are among them before the report picks four.
 const (
 	maxServicePhases   = 4
-	maxServicesWatched = 16
+	maxServicesWatched = 64
 )
 
 // safeServiceName is a compose service name for a phase name: letters,

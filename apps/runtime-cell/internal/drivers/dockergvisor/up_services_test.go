@@ -99,7 +99,7 @@ func safeServicePhase(name string) bool {
 func TestServicePhasesAreBounded(t *testing.T) {
 	b := &projectBoot{d: &Driver{clock: ticking()}, upAt: time.Date(2026, 11, 22, 11, 59, 0, 0, time.UTC)}
 	var cs []dockercli.Container
-	for i := 0; i < 30; i++ {
+	for i := 0; i < maxServicesWatched+6; i++ {
 		cs = append(cs, svc("s"+string(rune('a'+i%26))+string(rune('a'+i/26)), "running", func(s *dockercli.ContainerState) { s.Health = "healthy" }))
 	}
 	b.observeServices(cs)
