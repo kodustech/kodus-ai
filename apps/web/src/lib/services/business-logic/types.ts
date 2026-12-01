@@ -81,7 +81,10 @@ export type RequirementTopic =
 
 /** Mirrors `IntentCockpit` in libs/agents/business-validation/runs/insights.ts. */
 export type IntentCockpit = {
+    /** PRs checked against a task. */
     pullRequests: number;
+    /** Of those, how many met it. */
+    met: number;
     metRate?: number;
     previousMetRate?: number;
     notInTaskRate?: number;

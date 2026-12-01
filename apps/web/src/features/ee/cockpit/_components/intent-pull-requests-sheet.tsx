@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDistanceToNow } from "date-fns";
 import { Link } from "@components/ui/link";
 import {
     Sheet,
@@ -46,12 +47,6 @@ const GAP_TABS: Array<{
     { bucket: "gaps_waived", label: "Waived", count: "waived" },
 ];
 
-const ago = (iso: string) => {
-    const days = Math.floor(
-        (Date.now() - new Date(iso).getTime()) / 86_400_000,
-    );
-    return days <= 0 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`;
-};
 
 /** The pull requests behind one "Delivered as asked" number (UC-42). */
 export const IntentPullRequestsSheet = ({
@@ -145,7 +140,7 @@ export const IntentPullRequestsSheet = ({
                                         : ""}
                                 </Link>
                                 <span className="text-text-tertiary shrink-0 text-xs">
-                                    {ago(pr.checkedAt)}
+                                    {formatDistanceToNow(new Date(pr.checkedAt), { addSuffix: true })}
                                 </span>
                             </div>
                             {pr.tasks.length > 0 && (

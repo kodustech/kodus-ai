@@ -16,7 +16,8 @@ import { useAllTeams } from "src/core/providers/all-teams-context";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { COCKPIT_PARAM } from "../_constants";
-import { REASON_LABEL, TOPICS } from "./intent-labels";
+import { TOPICS } from "./intent-labels";
+import { NotCheckedCard } from "./intent-not-checked-card";
 import { IntentPullRequestsSheet } from "./intent-pull-requests-sheet";
 
 const percent = (value?: number) =>
@@ -104,70 +105,6 @@ const repositoryFrom = (
     }
 };
 
-const NOT_CHECKED: Array<{
-    reason: NotCheckedReason;
-    label: string;
-    whose: string;
-    action: string;
-    href: string;
-}> = [
-    {
-        reason: "no_task",
-        label: "No task referenced",
-        whose: "Team process: the PR names no task",
-        action: "Require a task on PRs",
-        href: "/settings/code-review/global/business-logic",
-    },
-    {
-        reason: "couldnt_read",
-        label: "Task couldn't be read",
-        whose: "Setup: the task source didn't give Kody the task",
-        action: "Check task sources",
-        href: "/settings/code-review/global/business-logic",
-    },
-    {
-        reason: "too_thin",
-        label: "Task too thin to judge",
-        whose: "Ticket quality: no acceptance criteria to check",
-        action: "Tell Kody where criteria live",
-        href: "/settings/code-review/global/business-logic",
-    },
-    {
-        reason: "couldnt_judge",
-        label: "Couldn't judge",
-        whose: "The model: it failed, ran out of time, or the PR didn't fit",
-        action: "Business Rules model in Routing",
-        href: "/settings/code-review/global/routing",
-    },
-];
-
-const reasonsOf = (
-    reason: NotCheckedReason,
-    byReason: Record<string, number>,
-    reasonsIn: Record<NotCheckedReason, string[]>,
-) =>
-    reasonsIn[reason]
-        .filter((r) => byReason[r])
-        .map((r) => `${byReason[r]} ${REASON_LABEL[r] ?? r}`)
-        .join(" · ");
-
-const REASONS_IN: Record<NotCheckedReason, string[]> = {
-    no_task: ["no_reference", "task_required", "too_many_references"],
-    couldnt_read: [
-        "task_not_found",
-        "task_missing",
-        "no_tracker",
-        "no_capable_tracker",
-        "tracker_unavailable",
-    ],
-    too_thin: ["task_too_thin"],
-    couldnt_judge: [
-        "judge_timeout",
-        "judge_failed",
-        "too_large_for_model",
-        "diff_unavailable",
-    ],
-};
 
 /**
  * Delivered as asked: pull requests checked against their task, by who
@@ -240,7 +177,6 @@ export const IntentTab = ({
         (a, b) => a + b,
         0,
     );
-    const widest = Math.max(1, ...Object.values(data.notChecked ?? {}));
     const gaps = data.gaps ?? { flagged: 0, fixed: 0, open: 0, waived: 0 };
     const show = (bucket: IntentBucket, title: string) =>
         setOpen({ bucket, title });
@@ -251,7 +187,7 @@ export const IntentTab = ({
                 <Metric
                     label="Met their task"
                     value={percent(data.metRate)}
-                    hint={`${Math.round((data.metRate ?? 0) * data.pullRequests)} of ${data.pullRequests} PRs checked`}
+                    hint={`${data.met} of ${data.pullRequests} PRs checked`}
                     detail={
                         delta === undefined
                             ? undefined
@@ -312,58 +248,11 @@ export const IntentTab = ({
                 />
             </div>
 
-            {notCheckedTotal > 0 && (
-                <Card color="lv1" className="flex flex-col gap-3 px-5 py-4">
-                    <span className="text-text-primary text-sm font-medium">
-                        Why {notCheckedTotal} PRs weren&apos;t checked
-                    </span>
-                    <ul className="flex flex-col">
-                        {NOT_CHECKED.filter(
-                            (row) => data.notChecked[row.reason],
-                        ).map((row) => {
-                            const count = data.notChecked[row.reason];
-                            const why = reasonsOf(
-                                row.reason,
-                                data.notCheckedByReason ?? {},
-                                REASONS_IN,
-                            );
-                            return (
-                                <li
-                                    key={row.reason}
-                                    className="border-card-lv3/60 grid grid-cols-1 items-center gap-2 border-t py-3 text-sm sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)_4.5rem_minmax(0,14rem)] sm:gap-4">
-                                    <button
-                                        type="button"
-                                        onClick={() =>
-                                            show(row.reason, row.label)
-                                        }
-                                        className="flex flex-col items-start gap-0.5 text-left">
-                                        <span className="text-text-primary font-medium hover:underline">
-                                            {row.label}
-                                        </span>
-                                        <span className="text-text-tertiary text-xs">
-                                            {why || row.whose}
-                                        </span>
-                                    </button>
-                                    <span className="bg-card-lv3 relative hidden h-2 overflow-hidden rounded-full sm:block">
-                                        <span
-                                            className="bg-primary-light absolute inset-y-0 left-0 rounded-full"
-                                            style={{
-                                                width: `${Math.max(2, Math.round((count / widest) * 100))}%`,
-                                            }}
-                                        />
-                                    </span>
-                                    <span className="text-text-primary tabular-nums sm:text-right">
-                                        {count} PRs
-                                    </span>
-                                    <Link href={row.href} className="text-xs">
-                                        {row.action}
-                                    </Link>
-                                </li>
-                            );
-                        })}
-                    </ul>
-                </Card>
-            )}
+            <NotCheckedCard
+                notChecked={data.notChecked}
+                byReason={data.notCheckedByReason ?? {}}
+                onOpen={show}
+            />
 
             <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
                 <Card color="lv1" className="flex flex-col gap-3 px-5 py-4">

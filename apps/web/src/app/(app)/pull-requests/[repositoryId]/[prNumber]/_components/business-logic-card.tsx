@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDistanceToNow } from "date-fns";
 import { useState } from "react";
 import { usePullRequestBusinessLogic } from "@services/business-logic/hooks";
 import type { PullRequestBusinessLogic } from "@services/business-logic/types";
@@ -52,14 +53,6 @@ const NOT_CHECKED: Record<
     },
 };
 
-const ago = (iso: string) => {
-    const minutes = Math.floor((Date.now() - new Date(iso).getTime()) / 60_000);
-    if (minutes < 60) return minutes <= 1 ? "just now" : `${minutes} min ago`;
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours} h ago`;
-    const days = Math.floor(hours / 24);
-    return days === 1 ? "1 day ago" : `${days} days ago`;
-};
 
 const CopyRecheck = () => {
     const [copied, setCopied] = useState(false);
@@ -222,7 +215,7 @@ export function BusinessLogicCard({
                     })}
                     <span className="text-xs text-[var(--text-muted)]">
                         {result.tasks[0].tracker} · checked{" "}
-                        {ago(result.checkedAt)}
+                        {formatDistanceToNow(new Date(result.checkedAt), { addSuffix: true })}
                     </span>
                 </div>
             )}
