@@ -11,7 +11,7 @@ import { parseStrictJson } from '@libs/runtime/protocol/strict-json';
 import { containsCanary, type CanaryVault } from '../canary/canary';
 import { CanaryLeakError } from '../canary/canary';
 import type { SecretOpener } from '../secrets/sealed-tokens';
-import { budgetRefusal } from './http-run-plan';
+import { budgetRefusal, quotaRefusal } from './http-run-plan';
 import { LlmUnavailableError } from './llm-gateway';
 
 export type RuntimeRpcFetch = (
@@ -124,6 +124,8 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
         const error = body as { code?: string };
         if (response.status === 429 && error?.code === 'llm_budget_exceeded')
             throw budgetRefusal(error);
+        if (response.status === 429 && error?.code === 'llm_quota_exhausted')
+            throw quotaRefusal(error);
         if (response.status === 403 && error?.code === 'canary_leak')
             throw new CanaryLeakError('llm_prompt');
         if (!response.ok)

@@ -150,6 +150,8 @@ export function buildReport(args: {
     coldBuild?: RuntimeRunReport['coldBuild'];
     /** The projection's budgetCause: the LLM budget that stopped an errored Run. */
     budgetCause?: RuntimeRunReport['budgetCause'];
+    /** The projection's providerQuota: the organization's model provider ran out of quota. */
+    providerQuota?: RuntimeRunReport['providerQuota'];
     /** The projection's timeoutCause: a timed_out Run that waited for capacity or ran too long. */
     timeoutCause?: RuntimeRunReport['timeoutCause'];
     /** The projection's exercised: which changed lines the PR side ran (claim.exercised). */
@@ -210,6 +212,7 @@ export function buildReport(args: {
             ? { coldBuild: { side: args.coldBuild.side, cause: 'build_state_evicted' as const, evictedAt: new Date(args.coldBuild.evictedAt).toISOString() } }
             : {}),
         ...(args.state === 'errored' && args.budgetCause ? { budgetCause: args.budgetCause } : {}),
+        ...(args.state === 'errored' && args.providerQuota ? { providerQuota: args.providerQuota } : {}),
         ...(args.state === 'timed_out' && args.timeoutCause ? { timeoutCause: args.timeoutCause } : {}),
         ...(args.exercised ? { exercised: args.exercised } : {}),
         ...(args.keptChecks?.length ? { keptChecks: keptChecksOf(args.keptChecks) } : {}),

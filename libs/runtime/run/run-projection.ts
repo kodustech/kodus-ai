@@ -199,6 +199,8 @@ export interface RuntimeRunProjection {
     coldBuild?: { side: 'base' | 'pr'; cause: 'build_state_evicted'; evictedAt: string };
     /** An errored Run stopped because an LLM budget was spent: which one. Shown as a specific line, never as the generic error. */
     budgetCause?: BudgetCause;
+    /** An errored Run stopped because the organization's model provider ran out of quota (not Kodus's budget): when it comes back, ISO, if the provider said. */
+    providerQuota?: { resetsAt?: string };
     /** A timed_out Run: waited for capacity (queue or a cell's room) or ran too long. Absent: ran too long. */
     timeoutCause?: TimeoutCause;
     finishedAt?: string;

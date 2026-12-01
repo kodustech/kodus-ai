@@ -2,7 +2,7 @@ import { devSealKey } from '../../testing/dev-seal-key';
 import { SealedSecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
 import { HttpRunPlanClient } from './http-run-plan';
-import { LlmBudgetExceededError, LlmUnavailableError } from './llm-gateway';
+import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
 
 const TOKEN = 'krt1.fake-run-token.sig';
 const secrets = new SealedSecretOpener(devSealKey());
@@ -140,6 +140,21 @@ describe('HttpRunPlanClient', () => {
             const f: FetchLike = async () => (calls++, refused(429, '1', { code: 'llm_budget_exceeded', scope: 'run' }));
             await expect(client(f, []).plan(call)).rejects.toBeInstanceOf(LlmBudgetExceededError);
             expect(calls).toBe(1);
+        });
+
+        it('never retries a spent provider quota, and carries when it returns', async () => {
+            let calls = 0;
+            const f: FetchLike = async () => (calls++, refused(429, '1', { statusCode: 429, code: 'llm_quota_exhausted', message: 'x', resetsAt: '2026-12-03T14:30:45.000Z' }));
+            const err = await client(f, []).plan(call).catch((e) => e);
+            expect(err).toBeInstanceOf(LlmProviderQuotaError);
+            expect(err).not.toBeInstanceOf(LlmBudgetExceededError);
+            expect(err.resetsAt).toBe('2026-12-03T14:30:45.000Z');
+            expect(calls).toBe(1);
+        });
+
+        it('ignores a reset time that is not a time', async () => {
+            const f: FetchLike = async () => refused(429, undefined, { code: 'llm_quota_exhausted', resetsAt: 'soon' });
+            expect((await client(f, []).plan(call).catch((e) => e)).resetsAt).toBeUndefined();
         });
 
         it('never sends again a 4xx other than 429, nor the budget refusal', async () => {

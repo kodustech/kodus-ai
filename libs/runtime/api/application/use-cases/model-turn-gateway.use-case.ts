@@ -49,6 +49,7 @@ import {
     type RuntimeSettingsStore,
     LlmBudgetBusyError,
 } from '../../domain/ports';
+import { providerQuotaExhaustion } from '../../domain/provider-quota';
 import type { RunTokenClaims } from '../../domain/run-token';
 import type { ModelCallBudget } from '@libs/llm/agent-loop-call';
 import {
@@ -56,6 +57,7 @@ import {
     type LlmCallScope,
     type LlmReservation,
     llmBudgetExceeded,
+    llmQuotaExhausted,
     orgLlmBudget,
     reservationFor,
     withReservation,
@@ -481,6 +483,14 @@ export class RuntimeModelTurnGatewayUseCase {
                     organizationId: run.organizationId,
                 });
             if (e instanceof HttpException && e.getStatus() === 429) throw e;
+            // A spent provider quota is its own, non-retryable answer.
+            const quota = providerQuotaExhaustion(e);
+            if (quota)
+                throw withFailureContext(
+                    llmQuotaExhausted(quota, { runId: run.runId, organizationId: run.organizationId }),
+                    { runId: run.runId, organizationId: run.organizationId },
+                    e,
+                );
             const failed = new BadGatewayException({
                 code: 'llm_unavailable',
                 message: "Kody's model call failed",

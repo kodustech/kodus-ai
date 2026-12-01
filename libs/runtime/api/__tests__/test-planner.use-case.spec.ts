@@ -52,13 +52,13 @@ const probe = {
     },
 };
 
-function scripted(turns: Array<{ tool: string; input: unknown } | 'throw' | { throwStatus: number }>) {
+function scripted(turns: Array<{ tool: string; input: unknown } | 'throw' | { throwStatus: number; body?: string }>) {
     let i = 0;
     const model = new MockLanguageModelV3({
         doGenerate: (async () => {
             const t = turns[Math.min(i++, turns.length - 1)];
             if (t === 'throw') throw new Error('provider down');
-            if ('throwStatus' in t) throw Object.assign(new Error('provider refused'), { statusCode: t.throwStatus });
+            if ('throwStatus' in t) throw Object.assign(new Error('provider refused'), { statusCode: t.throwStatus, ...(t.body ? { responseBody: t.body } : {}) });
             return {
                 content: [{ type: 'tool-call', toolCallId: `c${i}`, toolName: t.tool, input: JSON.stringify(t.input) }],
                 finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
@@ -169,6 +169,26 @@ describe('POST /internal/runtime/plan', () => {
         expect(err.getStatus()).toBe(503);
         expect(err.getResponse()).toMatchObject({ statusCode: 503, code: 'llm_overloaded' });
         expect(t.usage.rows.every((row) => !row.pending)).toBe(true);
+    });
+
+    it('answers a non-retryable 429 llm_quota_exhausted with the reset time when the provider says its usage limit is reached', async () => {
+        const resetsAtSeconds = Math.floor(NOW.getTime() / 1000) + 164_000;
+        const provider = JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'plus', resets_at: resetsAtSeconds, limit_window_minutes: 10_080, resets_in_seconds: 164_000 } });
+        scripted([{ throwStatus: 429, body: provider }]);
+        const t = await make();
+        const err = await t.uc.execute({ authorization: tokenFor(t.r), body: body(t.r.runId) }).catch((e) => e);
+        expect(err).toBeInstanceOf(HttpException);
+        expect(err.getStatus()).toBe(429);
+        expect(err.getResponse()).toEqual({ statusCode: 429, code: 'llm_quota_exhausted', message: "The organization's model provider has run out of quota", resetsAt: new Date(resetsAtSeconds * 1000).toISOString() });
+        expect(JSON.stringify(err.getResponse())).not.toContain('plus');
+        expect(t.usage.rows.every((row) => !row.pending)).toBe(true);
+    });
+
+    it('keeps a short 429 rate limit on the retryable 503 path', async () => {
+        scripted([{ throwStatus: 429, body: JSON.stringify({ error: { type: 'rate_limit_error', message: 'Slow down' } }) }]);
+        const t = await make();
+        const err = await t.uc.execute({ authorization: tokenFor(t.r), body: body(t.r.runId) }).catch((e) => e);
+        expect(err.getResponse()).toMatchObject({ statusCode: 503, code: 'llm_overloaded' });
     });
 
     it.each([400, 401, 500])('keeps the generic 502 when the provider answers %i', async (status) => {

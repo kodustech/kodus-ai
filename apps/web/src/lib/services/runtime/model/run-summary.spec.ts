@@ -809,6 +809,18 @@ describe("the verdict's one action", () => {
             expect(of("pull_request").todo?.action).toBeUndefined();
             expect(plainText(of("org_day").todo!.text)).toContain("00:00 UTC");
         });
+        it("says the provider ran out of quota, when it returns in UTC, and that the model can be switched", () => {
+            const s = summaryOf(
+                partlyTestedRun({
+                    state: "errored",
+                    providerQuota: { resetsAt: "2026-12-03T14:30:45.000Z" },
+                }),
+            );
+            expect(s.headline).toBe("Your organization's model provider ran out of quota");
+            expect(plainText(s.todo!.text)).toContain("after 2026-12-03 14:30 UTC");
+            expect(plainText(s.todo!.text)).toContain("switch the organization's model");
+            expect(s.todo?.action).toEqual({ kind: "run_again" });
+        });
         it("keeps an older timed out Run without a capacity card as before", () => {
             expect(summaryOf(partlyTestedRun({ state: "timed_out" })).headline).toBe(
                 "This Run hit its time limit before a verdict",

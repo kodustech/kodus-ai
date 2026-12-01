@@ -20,7 +20,8 @@ import { setupLearnScopeId } from '@libs/runtime/run';
 import { type CallPlan, estimateInputTokens, planLlmCall, setupBudgetLimits } from '../../domain/budget';
 import { InvalidRunTokenError, isSetupToken, verifyRunToken, verifySetupToken } from '../../domain/run-token';
 import { withFailureContext } from '../failure-context';
-import { liveRunFor, llmBudgetExceeded, orgLlmBudget, reservationFor, type ReservationRequest, withReservation } from '../llm-run-budget';
+import { providerQuotaExhaustion } from '../../domain/provider-quota';
+import { liveRunFor, llmBudgetExceeded, llmQuotaExhausted, orgLlmBudget, reservationFor, type ReservationRequest, withReservation } from '../llm-run-budget';
 import {
     RUNTIME_API_CONFIG,
     RUNTIME_CLOCK,
@@ -236,6 +237,9 @@ export class RuntimeLlmGatewayUseCase {
             });
         } catch (e) {
             if (e instanceof LlmProviderUnavailableError) throw new ServiceUnavailableException(e.message);
+            // A spent provider quota is its own, non-retryable answer.
+            const quota = providerQuotaExhaustion(e);
+            if (quota) throw withFailureContext(llmQuotaExhausted(quota, { runId: run.runId, organizationId: run.organizationId }), { runId: run.runId, organizationId: run.organizationId });
             // Logged once, by the API's exception filter: the 502 carries the ids and the provider's error as its cause.
             throw withFailureContext(
                 new BadGatewayException({ code: 'llm_unavailable', message: 'The LLM provider call failed' }),

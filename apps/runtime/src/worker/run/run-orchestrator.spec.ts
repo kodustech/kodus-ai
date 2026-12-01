@@ -6,6 +6,7 @@ import { awaitForkApproval, finalizeStoppedRun, runRuntimeRun } from './run-orch
 import { HmacCanaryVault } from '../canary/canary';
 import { inMemoryRunDeps } from './testing';
 import shopTurns from '../agent/fixtures/shop-orders.json';
+import { LlmProviderQuotaError } from '../agent/llm-gateway';
 import { RuntimeAgent } from '../agent/runtime-agent';
 
 const seed = async (projection: any, req: ReturnType<typeof shopRunRequest>) =>
@@ -578,6 +579,20 @@ describe('runRuntimeRun', () => {
         // The closed cause the comment and the page speak from (the per-Run budget here).
         expect((await projection.get(req.runId))!.budgetCause).toBe('run');
         expect([...claims.claims.values()].every((c) => c.released)).toBe(true);
+    });
+
+    it('errored with the provider quota as its cause, and when it returns, when the organization model has no quota left', async () => {
+        const h = inMemoryRunDeps();
+        jest.spyOn(h.llm, 'complete').mockRejectedValue(new LlmProviderQuotaError('quota', '2026-12-03T14:30:45.000Z'));
+        const req = shopRunRequest();
+        await seed(h.projection, req);
+        const result = await runRuntimeRun(req, h.deps);
+        expect(result).toMatchObject({ state: 'errored', title: 'Could not finish' });
+        const run = (await h.projection.get(req.runId))!;
+        expect(run.providerQuota).toEqual({ resetsAt: '2026-12-03T14:30:45.000Z' });
+        expect(run.budgetCause).toBeUndefined();
+        expect(run.reason).toContain('quota');
+        expect([...h.claims.claims.values()].every((c) => c.released)).toBe(true);
     });
 
     it('errored when the cell is lost twice while acquiring', async () => {

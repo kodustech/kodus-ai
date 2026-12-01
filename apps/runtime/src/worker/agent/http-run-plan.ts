@@ -3,7 +3,7 @@ import { RUN_PLAN_PATH, type RunPlanRequest, type RunPlanResponse, RunPlanRespon
 import { type CanaryVault, CanaryLeakError, containsCanary } from '../canary/canary';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
-import { LlmBudgetExceededError, LlmUnavailableError } from './llm-gateway';
+import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
 import { failureName, neverReached, postToProduct, unwrapProductBody } from './product-call';
 
 export interface RunPlanCall {
@@ -20,7 +20,7 @@ export interface RunPlanCall {
 
 /** One round of the product's test planner (ADR-069). */
 export interface RunPlanClient {
-    /** Throws LlmBudgetExceededError, LlmUnavailableError or CanaryLeakError: the Run handles them as any LLM call's. */
+    /** Throws LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError or CanaryLeakError: the Run handles them as any LLM call's. */
     plan(call: RunPlanCall): Promise<RunPlanResponse>;
 }
 
@@ -68,9 +68,16 @@ export const budgetRefusal = (body: any): PlanBudgetExceededError => {
     return new PlanBudgetExceededError(typeof from?.scope === 'string' ? from.scope : typeof body?.scope === 'string' ? body.scope : 'run', num(from?.spent), num(from?.limit));
 };
 
+/** The product's answer that the organization's model provider has run out of quota: `resetsAt` only when it is a valid time. */
+export const quotaRefusal = (body: any): LlmProviderQuotaError => {
+    const from = body?.details && typeof body.details === 'object' ? body.details : body;
+    const at = typeof from?.resetsAt === 'string' && !Number.isNaN(Date.parse(from.resetsAt)) ? new Date(from.resetsAt).toISOString() : undefined;
+    return new LlmProviderQuotaError("the organization's model provider has run out of quota", at);
+};
+
 /** 408, 429, 502, 503, 504 or 529 that is not the product's own budget refusal (llm_budget_exceeded). */
 const transientStatus = (status: number, body: any): boolean => {
-    if (status === 429) return body?.code !== 'llm_budget_exceeded';
+    if (status === 429) return body?.code !== 'llm_budget_exceeded' && body?.code !== 'llm_quota_exhausted';
     return status === 408 || status === 502 || status === 503 || status === 504 || status === 529;
 };
 
@@ -169,6 +176,8 @@ export class HttpRunPlanClient implements RunPlanClient {
             }
             const { res, body } = answer;
             if (res.status === 429 && body?.code === 'llm_budget_exceeded') throw budgetRefusal(body);
+            // A spent provider quota resets in hours or days: never asked again.
+            if (res.status === 429 && body?.code === 'llm_quota_exhausted') throw quotaRefusal(body);
             if (!res.ok && transientStatus(res.status, body) && !call.signal?.aborted) {
                 const waitMs = Math.min(retryAfterMs(res.headers?.get('retry-after'), Date.now()) ?? backoff(retry), PLAN_OVERLOAD_MAX_PAUSE_MS);
                 if (fits(waitMs)) {

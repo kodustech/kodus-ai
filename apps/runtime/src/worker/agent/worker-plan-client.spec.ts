@@ -32,7 +32,7 @@ import { WorkerRunPlanClient } from './worker-plan-client';
 import { HttpModelTurnClient } from './http-model-turn';
 import { CanaryLeakError } from '../canary/canary';
 import { RuntimeAgent } from './runtime-agent';
-import { LlmBudgetExceededError, LlmUnavailableError } from './llm-gateway';
+import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
 
 const plan = {
     probes: [
@@ -334,6 +334,7 @@ describe('worker-hosted planner through production gateway', () => {
     it.each([
         ['canary', new CanaryLeakError('llm_prompt')],
         ['budget', new LlmBudgetExceededError('fixture budget')],
+        ['provider quota', new LlmProviderQuotaError('fixture quota', '2026-12-03T14:30:45.000Z')],
     ] as const)(
         'preserves fatal %s through the real harness and RuntimeAgent rather than downgrading it to no_plan',
         async (_label, fatal) => {

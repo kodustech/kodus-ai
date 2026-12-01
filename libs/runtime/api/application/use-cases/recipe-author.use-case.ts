@@ -60,7 +60,8 @@ import {
 } from '../../domain/ports';
 import type { SetupTokenClaims } from '../../domain/run-token';
 import { RUNTIME_RECIPE_AUTHOR_RECEIPTS, type RecipeAuthorOutcome, type RecipeAuthorReceipts, type RecipeAuthorReservation } from '../../domain/setup-calls';
-import { llmBudgetExceeded } from '../llm-run-budget';
+import { providerQuotaExhaustion } from '../../domain/provider-quota';
+import { llmBudgetExceeded, llmQuotaExhausted } from '../llm-run-budget';
 import { openSetupToken } from '../setup-token';
 import { type AuthoredFile, checkAuthoredSubmission } from '../recipe-author/authored-files-policy';
 import { GitRepoReader } from '../recipe-author/git-repo-reader';
@@ -546,6 +547,9 @@ export class RuntimeRecipeAuthorUseCase {
                     (err: unknown) => err,
                 );
             await settledOnReceipt();
+            // A spent provider quota is its own, non-retryable answer; the reservation stays counted as for any failed run.
+            const quota = providerQuotaExhaustion(e);
+            if (quota) throw withFailureContext(llmQuotaExhausted(quota, { organizationId: claims.organizationId }), { organizationId: claims.organizationId, environmentId: claims.environmentId, failure: 'quota' }, e);
             // Logged once, by the API's exception filter: the run's error is the 502's cause, the settle's rides beside it.
             throw withFailureContext(
                 new BadGatewayException(RECIPE_AUTHOR_UNAVAILABLE),

@@ -3,6 +3,7 @@ import { ConflictException, ForbiddenException, HttpException, HttpStatus, NotFo
 import { createLogger } from '@libs/core/log/logger';
 import { isTerminal } from '@libs/runtime/run';
 
+import type { ProviderQuotaExhaustion } from '../domain/provider-quota';
 import { startOfUtcDay, withOrgBudget, type RuntimeLlmBudgetLimits } from '../domain/budget';
 import {
     LlmBudgetBusyError,
@@ -160,6 +161,27 @@ export const llmBudgetExceeded = (refused: BudgetRefusal, context: { runId?: str
             spent: refused.spent,
             limit: refused.limit,
             details: { scope: refused.exhausted, spent: refused.spent, limit: refused.limit },
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+    );
+};
+
+/**
+ * The organization's model provider has run out of quota (a plan's usage limit, a spent balance): a 429 of its own, which the
+ * worker never retries, with when the quota returns when the provider said. The provider's body, plan and ids stay in the log.
+ */
+export const llmQuotaExhausted = (quota: ProviderQuotaExhaustion, context: { runId?: string; organizationId?: string } = {}) => {
+    logger.warn({
+        message: 'The organization model provider has run out of quota',
+        context: 'RuntimeLlmBudget',
+        metadata: { ...context, resetsAt: quota.resetsAt },
+    });
+    return new HttpException(
+        {
+            statusCode: HttpStatus.TOO_MANY_REQUESTS,
+            code: 'llm_quota_exhausted',
+            message: "The organization's model provider has run out of quota",
+            ...(quota.resetsAt ? { resetsAt: quota.resetsAt } : {}),
         },
         HttpStatus.TOO_MANY_REQUESTS,
     );

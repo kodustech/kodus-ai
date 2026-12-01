@@ -942,6 +942,20 @@ function budgetLine(cause: NonNullable<RuntimeRunReport['budgetCause']>, links: 
     }
 }
 
+/** An ISO time as `2026-12-03 14:30 UTC`; undefined when it is not a time. */
+function utcMoment(iso: string | undefined): string | undefined {
+    const at = iso ? Date.parse(iso) : NaN;
+    return Number.isNaN(at) ? undefined : `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+/** The organization's model provider ran out of quota: said plainly, with when it returns and the other way out. No ids, no provider text. */
+function providerQuotaLine(quota: NonNullable<RuntimeRunReport['providerQuota']>, links: RuntimeLinks): string {
+    const when = utcMoment(quota.resetsAt);
+    const again = link('Run again', links.run && `${links.run}#run-again`);
+    const after = when ? `${again} after ${when}` : `${again} once the quota is back`;
+    return `Your organization's model provider has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. ${after}, or switch the organization's model in its settings.`;
+}
+
 /** One line under the title, per state (screen 9 wording; the review is never affected). */
 function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | undefined {
     switch (report.state) {
@@ -983,6 +997,7 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
                 : `The Run took longer than the limit and was stopped. ${link('Run again', links.run && `${links.run}#run-again`)}`;
         case 'errored':
             if (report.budgetCause) return budgetLine(report.budgetCause, links);
+            if (report.providerQuota) return providerQuotaLine(report.providerQuota, links);
             return `Kody could not finish this Run. The review is not affected. ${link('Run again', links.run && `${links.run}#run-again`)}`;
         case 'cancelled':
         case 'superseded':

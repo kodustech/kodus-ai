@@ -23,7 +23,7 @@ import {
 import { stableStepId } from '../run/step-id';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { RunPlanCall, RunPlanClient } from './http-run-plan';
-import { LlmBudgetExceededError, LlmUnavailableError } from './llm-gateway';
+import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
 import { toModelTurnRequest, toSdkModelTurnResult } from './model-turn-frames';
 import {
     HttpModelTurnClient,
@@ -278,6 +278,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
                     if (
                         error instanceof CanaryLeakError ||
                         error instanceof LlmBudgetExceededError ||
+                        error instanceof LlmProviderQuotaError ||
                         signal.aborted
                     )
                         fatal = signal.aborted ? signal.reason : error;
@@ -290,7 +291,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
             { organizationId: call.organizationId },
             workerPlannerInvoker(call, observedModel),
         );
-        const { runStatus, finder: _finder, ...answer } = await planTests(
+        const { runStatus, finder: _finder, providerFailure: _failure, ...answer } = await planTests(
             { runner, base: reader('base'), head: reader('head') },
             {
                 runId: call.runId,

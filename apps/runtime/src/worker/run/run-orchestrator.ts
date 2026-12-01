@@ -52,7 +52,7 @@ import { ATTR, withRunSpan } from '@libs/runtime/telemetry';
 import { safeFailure } from '@libs/runtime/telemetry/failure';
 
 import { BUDGET_CAUSES, type BudgetCause, type TimeoutCause } from '@libs/runtime/contracts/enums';
-import { LlmBudgetExceededError, LlmUnavailableError } from '../agent/llm-gateway';
+import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from '../agent/llm-gateway';
 import type { AgentPlan } from '../agent/runtime-agent';
 import { rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
 import { Canary, canaryLeakSite, containsCanary, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
@@ -647,6 +647,7 @@ export async function publish(
                       noRuntimeEffect: current?.noRuntimeEffect,
                       coldBuild: current?.coldBuild,
                       budgetCause: current?.budgetCause,
+                      providerQuota: current?.providerQuota,
                       timeoutCause: current?.timeoutCause,
                       exercised: current?.exercised,
                       keptChecks: current?.keptChecks,
@@ -2059,6 +2060,8 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
                 if (typeof (e as { reason?: unknown }).reason === 'string') return finishRun(run, 'errored', undefined, (e as unknown as { reason: string }).reason, patch);
                 return finishRun(run, 'errored', undefined, `LLM unavailable: ${e.message}`, patch);
             }
+            // The organization's provider has no quota left: its own cause (and when it returns), not an unreachable LLM.
+            if (e instanceof LlmProviderQuotaError) return finishRun(run, 'errored', undefined, `LLM provider quota exhausted${e.resetsAt ? ` until ${e.resetsAt}` : ''}`, { providerQuota: e.resetsAt ? { resetsAt: e.resetsAt } : {} });
             if (e instanceof LlmUnavailableError) return finishRun(run, 'errored', undefined, `LLM unavailable: ${e.message}`);
             return finishRun(run, 'errored', undefined, (e as Error)?.message ?? 'unknown error');
         } finally {

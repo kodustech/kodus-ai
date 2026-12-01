@@ -688,7 +688,7 @@ export interface FinderOutcome {
 export async function planTests(
     deps: { runner: AgentRunner; base: RepoReader; head: RepoReader },
     input: TestPlannerInput,
-): Promise<RunPlanResponse & { runStatus: string; providerStatus?: number; finder: FinderOutcome }> {
+): Promise<RunPlanResponse & { runStatus: string; providerStatus?: number; providerFailure?: { status?: number; responseBody?: string; message?: string }; finder: FinderOutcome }> {
     const state = plannerState();
     const tools = testPlannerTools(deps, input.request, state).map((t) => counted(t, state));
     const maxTokens = Math.min(plannerRoundTokens(input.request.round), input.maxTokens ?? Infinity);
@@ -732,7 +732,15 @@ export async function planTests(
     // The HTTP status the provider answered, when the runner recorded it on its error event (detail.status): the caller tells an overload from a refusal.
     const failure = run.status === 'error' ? run.trace.find((e) => e.kind === 'error') : undefined;
     const providerStatus = typeof failure?.detail?.status === 'number' ? failure.detail.status : undefined;
-    const base = { usage: usageFrom(run.usage), steps: run.steps.length, runStatus: run.status, finder, ...(providerStatus !== undefined ? { providerStatus } : {}) };
+    // What the provider said, for the caller to tell a spent quota from an overload; never part of the answer to the worker.
+    const providerFailure = failure
+        ? {
+              ...(providerStatus !== undefined ? { status: providerStatus } : {}),
+              ...(typeof failure.detail?.responseBody === 'string' ? { responseBody: failure.detail.responseBody } : {}),
+              ...(typeof failure.detail?.message === 'string' ? { message: failure.detail.message } : {}),
+          }
+        : undefined;
+    const base = { usage: usageFrom(run.usage), steps: run.steps.length, runStatus: run.status, finder, ...(providerStatus !== undefined ? { providerStatus } : {}), ...(providerFailure ? { providerFailure } : {}) };
     const candidates = state.candidates && Object.keys(state.candidates).length ? { candidates: state.candidates } : {};
     if (state.accepted) return { status: 'planned', plan: shown(state.accepted), ...candidates, rejected: [], ...base };
     // Commands asked for after a refused submission: the next round plans again with their output.

@@ -279,6 +279,8 @@ export const RuntimeRunReportSchema = z.strictObject({
     skipReason: z.enum(SKIP_REASONS).optional(),
     /** errored: the LLM budget that was spent (contracts/enums.ts BUDGET_CAUSES). */
     budgetCause: z.enum(BUDGET_CAUSES).optional(),
+    /** errored: the organization's model provider ran out of quota; `resetsAt` (ISO) is when it returns, when known. */
+    providerQuota: z.strictObject({ resetsAt: z.string().datetime().optional() }).optional(),
     /** timed_out: waited for capacity or ran too long (contracts/enums.ts TIMEOUT_CAUSES); absent reads as ran too long. */
     timeoutCause: z.enum(TIMEOUT_CAUSES).optional(),
     /** could_not_boot: the base fails too, and the kind of the first blocker. */

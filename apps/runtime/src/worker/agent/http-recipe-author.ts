@@ -160,6 +160,7 @@ export class HttpRecipeAuthorClient implements RecipeAuthorClient {
         if (inProgress(answer)) return unavailable('Kody was still writing this recipe when the wait ran out');
         const { res, body } = answer;
         if (res.status === 429 && body?.code === 'llm_budget_exceeded') return unavailable(spentBudget(body), 'llm_budget_exceeded');
+        if (res.status === 429 && body?.code === 'llm_quota_exhausted') return unavailable("the organization's model provider has run out of quota");
         // The product ran Kody and the model (or the run) failed: no verdict on the repository.
         if (res.status === 502 && body?.code === 'llm_unavailable') return unavailable('the model call failed');
         if (!res.ok) return unavailable(`the product answered ${res.status}`);

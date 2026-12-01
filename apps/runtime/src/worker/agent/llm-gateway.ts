@@ -34,6 +34,20 @@ export class LlmBudgetExceededError extends Error {
     declare readonly scope?: string;
 }
 
+/**
+ * The organization's model provider has run out of quota (the product's 429 llm_quota_exhausted). Not retryable and not
+ * the product's own budget: the Run ends with it as its cause, and `resetsAt` (ISO) says when the provider's quota returns.
+ */
+export class LlmProviderQuotaError extends Error {
+    readonly code = 'llm_quota_exhausted';
+    constructor(
+        message: string,
+        readonly resetsAt?: string,
+    ) {
+        super(message);
+    }
+}
+
 export class LlmUnavailableError extends Error {
     readonly code = 'llm_unavailable';
 }

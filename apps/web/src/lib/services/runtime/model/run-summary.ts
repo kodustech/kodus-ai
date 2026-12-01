@@ -470,6 +470,26 @@ const summaryFor = (
                     todo: { text: [budget.todo], ...(budget.again ? { action: RUN_AGAIN } : {}) },
                 };
             }
+            if (run.providerQuota) {
+                const at = Date.parse(run.providerQuota.resetsAt ?? "");
+                const when = Number.isNaN(at)
+                    ? undefined
+                    : `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+                return {
+                    headline: "Your organization's model provider ran out of quota",
+                    explanation: [
+                        [
+                            "Kody could not plan the tests, so this Run has no verdict. The review is not affected.",
+                        ],
+                    ],
+                    todo: {
+                        text: [
+                            `${when ? `Run again after ${when}` : "Run again once the quota is back"}, or switch the organization's model in its settings.`,
+                        ],
+                        action: RUN_AGAIN,
+                    },
+                };
+            }
             const hasRecordedVerdict =
                 findings.length > 0 ||
                 runPaths.testedCount > 0 ||

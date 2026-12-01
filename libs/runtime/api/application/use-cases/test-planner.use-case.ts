@@ -32,7 +32,8 @@ import {
 import { InvalidRunTokenError, isSetupToken, verifyRunToken } from '../../domain/run-token';
 import { withFailureContext } from '../failure-context';
 import { GitRepoReader } from '../recipe-author/git-repo-reader';
-import { type BudgetRefusal, liveRunFor, llmBudgetExceeded, orgLlmBudget, reservationFor, type ReservationRequest, withReservation } from '../llm-run-budget';
+import { providerQuotaExhaustion } from '../../domain/provider-quota';
+import { type BudgetRefusal, liveRunFor, llmBudgetExceeded, llmQuotaExhausted, orgLlmBudget, reservationFor, type ReservationRequest, withReservation } from '../llm-run-budget';
 import { planWithoutModel } from '@libs/runtime/planner/plan-without-model';
 import { planTests, plannerRoundTokens } from '@libs/runtime/planner/test-planner.agent';
 
@@ -186,10 +187,13 @@ export class RuntimeTestPlannerUseCase {
                 }),
             );
 
-        const { runStatus, providerStatus, finder, ...answer } = result;
+        const { runStatus, providerStatus, providerFailure, finder, ...answer } = result;
         // The model failed before Kody submitted anything: no plan of Kody's, the Run errors as on any LLM failure,
         // except a provider overload, which is retryable. (Our own budget refusal never gets here: it is the 429 above.)
         if (answer.status === 'no_plan' && runStatus === 'error') {
+            // A spent quota is not an overload: it comes back in hours or days, so it gets its own answer, which the worker never retries.
+            const quota = providerQuotaExhaustion(providerFailure, this.now());
+            if (quota) throw withFailureContext(llmQuotaExhausted(quota, { runId: run.runId, organizationId: run.organizationId }), { runId: run.runId, organizationId: run.organizationId, round: req.round });
             if (providerStatus !== undefined && PROVIDER_OVERLOAD_STATUSES.has(providerStatus)) {
                 throw withFailureContext(new ServiceUnavailableException(TEST_PLANNER_OVERLOADED), { runId: run.runId, organizationId: run.organizationId, round: req.round });
             }
