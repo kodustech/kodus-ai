@@ -888,8 +888,8 @@ func TestAHostMadeFromATemplateReadsTheTemplatesBuildCache(t *testing.T) {
 	if _, err := d.Bake(ctx, bakeSpec(setup)); err != nil {
 		t.Fatal(err)
 	}
-	templateCache := d.envCacheDir(bakeOrg, bakeEnv, "api")
-	templateKey := d.envKey(bakeOrg, bakeEnv)
+	templateCache := d.envCacheDir(t.Context(), bakeOrg, bakeEnv, "api")
+	templateKey := d.envKey(t.Context(), bakeOrg, bakeEnv)
 	if err := d.Destroy(ctx, setup); err != nil {
 		t.Fatal(err)
 	}
@@ -903,14 +903,14 @@ func TestAHostMadeFromATemplateReadsTheTemplatesBuildCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer host.Close()
-	if got := host.envCacheDir(bakeOrg, bakeEnv, "api"); got != templateCache {
+	if got := host.envCacheDir(t.Context(), bakeOrg, bakeEnv, "api"); got != templateCache {
 		t.Fatalf("build cache of the host: %s, the template's: %s", got, templateCache)
 	}
-	if got := host.envKey(bakeOrg, bakeEnv); got != templateKey {
+	if got := host.envKey(t.Context(), bakeOrg, bakeEnv); got != templateKey {
 		t.Fatalf("environment key of the host: %s, the template's: %s", got, templateKey)
 	}
 	// Another org on the same host never shares a key with the template's.
-	if host.envKey("other-org", bakeEnv) == templateKey {
+	if host.envKey(t.Context(), "other-org", bakeEnv) == templateKey {
 		t.Fatal("another org got the template's key")
 	}
 }
@@ -918,7 +918,7 @@ func TestAHostMadeFromATemplateReadsTheTemplatesBuildCache(t *testing.T) {
 // A host that adopts nothing keeps its own id.
 func TestAHostThatAdoptsNothingKeysItsCacheByItsOwnCell(t *testing.T) {
 	d, _ := bakeDriver(t)
-	if got, want := d.envKey(bakeOrg, bakeEnv), buildstate.EnvKey(d.cfg.CellID, bakeOrg, bakeEnv); got != want {
+	if got, want := d.envKey(t.Context(), bakeOrg, bakeEnv), buildstate.EnvKey(d.cfg.CellID, bakeOrg, bakeEnv); got != want {
 		t.Fatalf("key %s, want %s", got, want)
 	}
 }
@@ -955,7 +955,7 @@ func TestASetupOnAnAdoptedTemplateStartsItsDataFromScratchAndReplacesTheOldSeed(
 	if _, err := host.RecoverBakes(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := host.envKey(bakeOrg, bakeEnv), buildstate.EnvKey("cell-1", bakeOrg, bakeEnv); got != want {
+	if got, want := host.envKey(t.Context(), bakeOrg, bakeEnv), buildstate.EnvKey("cell-1", bakeOrg, bakeEnv); got != want {
 		t.Fatalf("the adopted host keys the environment's cache by %s, the previous template's is %s", got, want)
 	}
 

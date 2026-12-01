@@ -461,20 +461,20 @@ func declaredDockerfile(b sandbox.Build, args map[string]string, out string) (st
 	sort.Strings(names)
 	src := filepath.Join(b.Context, b.Dockerfile)
 	if fi, err := os.Lstat(src); err != nil || !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
-		return "", nil
+		return "", nil //nolint:nilerr // best effort: a Dockerfile that cannot be read declares no ARGs, and the build reports the real error
 	}
-	text, err := os.ReadFile(src)
+	text, err := os.ReadFile(src) //nolint:gosec // G304: src is the claim's checkout joined with a Dockerfile path that is relative and has no ".."
 	if err != nil {
-		return "", nil
+		return "", nil //nolint:nilerr // best effort, as above
 	}
 	dir := out + dockerfileSuffix
 	if err := os.RemoveAll(dir); err != nil {
 		return "", fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // G301: the builder runs as another uid and must traverse the dir
 		return "", fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, filepath.Base(b.Dockerfile)), buildmirror.DeclareArgs(text, names), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, filepath.Base(b.Dockerfile)), buildmirror.DeclareArgs(text, names), 0o644); err != nil { //nolint:gosec // G306: the builder runs as another uid and must read the Dockerfile
 		return "", fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
 	}
 	return dir, nil
@@ -525,7 +525,7 @@ func (d *Driver) buildCacheInput(ctx context.Context, ref driver.MachineRef, b s
 		note(PhaseCacheState, at)
 	}
 	org, env := ref.Tags[driver.TagOrg], ref.Tags[driver.TagEnv]
-	cacheDir := d.envCacheDir(org, env, b.Service)
+	cacheDir := d.envCacheDir(ctx, org, env, b.Service)
 	if held {
 		release = func() { d.states.Release(st) }
 		run.StateDir, run.GCKeepStorage = st.Dir, d.cfg.BuildStateKeep
@@ -853,7 +853,7 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 		// disk floor evicts, leaves the next build warm. Nothing is left for a
 		// bake to promote.
 		promoteAt := d.clock.Now()
-		err := d.promoteCache(a.run.CacheTo, org, env, b.Service)
+		err := d.promoteCache(ctx, a.run.CacheTo, org, env, b.Service)
 		ran = withPhases(ran, since(PhaseCachePromo, promoteAt))
 		if err != nil {
 			d.log().Warn("build.cache.promote.failed", "machine", ref.MachineID, "service", b.Service, "err", err)
@@ -862,7 +862,7 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 		d.log().Info("build.cache.promoted", "machine", ref.MachineID, "service", b.Service)
 		// The environment's exported cache off the cell too, held while it goes.
 		if d.legacyRemote(ref.MachineID) {
-			gen, release := d.caches.Acquire(d.envCacheDir(org, env, b.Service))
+			gen, release := d.caches.Acquire(d.envCacheDir(ctx, org, env, b.Service))
 			if gen != "" {
 				d.pushRemote(ref.MachineID, org, env, b.Service, gen, release)
 			} else {
@@ -961,7 +961,7 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	mark := func(string) { firstLine.CompareAndSwap(0, d.clock.Now().UnixNano()) }
 	// The registry cache the claim's grant allows: main's cache when no local one starts the build, and
 	// the seeding setup's export (cache_grant.go).
-	stopGrant := d.attachRemoteCache(ref, b.Service, &a.run, a.cacheInput == "cold" || a.cacheInput == "state_seed")
+	stopGrant := d.attachRemoteCache(ctx, ref, b.Service, &a.run, a.cacheInput == "cold" || a.cacheInput == "state_seed")
 	a.err = d.d.RunBuild(dockercli.WithOutput(bctx, alsoTo(alsoTo(dockercli.OutputFrom(ctx), a.steps.Line), mark)), a.run)
 	stopGrant()
 	if stall := unstall(); stall != nil && a.err != nil {

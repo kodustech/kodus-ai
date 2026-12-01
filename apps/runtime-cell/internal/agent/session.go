@@ -5,9 +5,9 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/coverage"
 	"time"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/coverage"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubclient"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubprotocol"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/lease"

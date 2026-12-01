@@ -88,7 +88,7 @@ func TestUpNamesEachServiceWhenItTurnsHealthy(t *testing.T) {
 
 func safeServicePhase(name string) bool {
 	for _, r := range name[len("service ") : len(name)-len(" healthy")] {
-		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_') {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '.' && r != '-' && r != '_' {
 			return false
 		}
 	}

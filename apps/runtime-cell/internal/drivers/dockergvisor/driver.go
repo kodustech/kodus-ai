@@ -604,7 +604,7 @@ func New(ctx context.Context, d Docker, cfg Config) (*Driver, error) {
 		}
 		dr.log().Info("build.state.store", "root", root, "view", view, "views", cfg.BuildStateViewsDir)
 		if dr.states, err = buildstate.New(buildstate.Config{
-			Root: root, ViewsRoot: cfg.BuildStateViewsDir, CellID: cfg.CellID, Cell: dr.envCell, MinFree: cfg.BuildStateMinFreeBytes,
+			Root: root, ViewsRoot: cfg.BuildStateViewsDir, CellID: cfg.CellID, Cell: func() string { return dr.envCell(context.WithoutCancel(ctx)) }, MinFree: cfg.BuildStateMinFreeBytes,
 			BuilderDir: dr.dirs.builderDir, Mounter: mounter, FreeBytes: buildstate.FreeBytes, Clock: clk, Log: dr.log(),
 			// A clone is a plain directory: the next build's view can be made
 			// ahead of it (buildstate/spare.go). A kernel overlay is made at once.

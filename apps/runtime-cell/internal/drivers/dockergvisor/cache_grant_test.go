@@ -207,7 +207,7 @@ func TestTheTokenIsNeverInLogsArgsContextOrOutput(t *testing.T) {
 	for _, root := range []string{ctxDir, outDir} {
 		_ = filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
 			if err == nil && e.Type().IsRegular() {
-				if b, _ := os.ReadFile(p); strings.Contains(string(b), cacheToken) {
+				if b, _ := os.ReadFile(p); strings.Contains(string(b), cacheToken) { //nolint:gosec // G122: a test fixture tree under t.TempDir(), no one else writes it
 					t.Errorf("the token is in %s", p)
 				}
 			}

@@ -33,7 +33,7 @@ func diskWatch(dataRoot string, minFreeGB int, opts ...diskOptions) *agent.DiskW
 	}
 	w := &agent.DiskWatch{Free: func() (uint64, error) { return freeBytes(dataRoot) }, MinFreeBytes: uint64(minFreeGB) << 30}
 	for _, o := range opts {
-		w.PerRunBytes = uint64(max(o.perRunGB, 0)) << 30 //nolint:gosec // G115: clamped at zero
+		w.PerRunBytes = uint64(max(o.perRunGB, 0)) << 30
 		w.ReadyGrace = o.grace
 		if o.outerPath != "" {
 			outer := o.outerPath
@@ -66,7 +66,7 @@ func trimmer(o diskOptions) func(context.Context) (uint64, error) {
 			}
 			var st unix.Stat_t
 			if err := unix.Stat(p, &st); err == nil {
-				id := uint64(st.Dev) //nolint:gosec,unconvert // G115: a device number
+				id := uint64(st.Dev)
 				if seen[id] {
 					continue
 				}

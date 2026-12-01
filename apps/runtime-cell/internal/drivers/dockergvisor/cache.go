@@ -22,21 +22,21 @@ import (
 // template's setup left on the copied disk is found under that id, not under
 // this host's own. Only an adopted catalog changes it, and the org is the one
 // the hub bound the host to (BakeAdoptOrg); every key also carries the org.
-func (d *Driver) envCell() string {
+func (d *Driver) envCell(ctx context.Context) string {
 	if d.cfg.BakeAdoptOrg != "" {
-		_, _ = d.catalogFor(context.Background())
+		_, _ = d.catalogFor(ctx)
 	}
 	return d.bakeCell()
 }
 
 // envKey names an environment's directories under the cache, state and registry roots.
-func (d *Driver) envKey(org, env string) string {
-	return buildstate.EnvKey(d.envCell(), org, env)
+func (d *Driver) envKey(ctx context.Context, org, env string) string {
+	return buildstate.EnvKey(d.envCell(ctx), org, env)
 }
 
 // envCacheDir is where an environment keeps the build cache of a service.
-func (d *Driver) envCacheDir(org, env, service string) string {
-	return filepath.Join(d.workDir(), "cache", "env", d.envKey(org, env), service)
+func (d *Driver) envCacheDir(ctx context.Context, org, env, service string) string {
+	return filepath.Join(d.workDir(), "cache", "env", d.envKey(ctx, org, env), service)
 }
 
 // machineCacheDir is where a setup machine's build of a service writes its cache.
@@ -56,8 +56,8 @@ func (d *Driver) writableCache(machine, service string) (string, error) {
 
 // promoteCache makes a finished setup build's cache of a service the
 // environment's.
-func (d *Driver) promoteCache(from, org, env, service string) error {
-	return d.caches.Promote(from, d.envCacheDir(org, env, service))
+func (d *Driver) promoteCache(ctx context.Context, from, org, env, service string) error {
+	return d.caches.Promote(from, d.envCacheDir(ctx, org, env, service))
 }
 
 // removeMachineCache drops what a machine's builds wrote and no bake took.

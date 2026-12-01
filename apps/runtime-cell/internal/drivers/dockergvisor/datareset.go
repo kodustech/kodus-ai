@@ -345,7 +345,7 @@ func (d *Driver) takeDataCopy(ctx context.Context, ref driver.MachineRef) error 
 	parent, err := d.parentFor(ctx, ref)
 	if err != nil {
 		d.dataCopyOff(ctx, ref, nil, "claim limits: "+err.Error())
-		return nil
+		return nil //nolint:nilerr // the data copy is optional: it is switched off and logged, and the claim goes on without it
 	}
 	ops := &dockerDataOps{d: d, project: project, plan: m.dataPlan, targets: m.targets, parent: parent}
 	at := d.clock.Now()

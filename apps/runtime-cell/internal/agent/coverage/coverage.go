@@ -184,7 +184,7 @@ func (k *Counter) Count(ctx context.Context, c Claim, req protocol.ClaimExercise
 		// The mount filled while the Run ran (claim.coverage.full): what the
 		// services could not write is not a line that did not run.
 		c.Log.Warn("claim.exercised.lost", "files", len(files), "alarm", true)
-		return answer(protocol.StepResultBodyExercisedLanguageNode, unknownResults(files, read))
+		return answer(protocol.StepResultBodyExercisedLanguageNode, unknownResults(ctx, files, read))
 	}
 	results, err := k.compactAndMeasure(ctx, c, files, read)
 	if errors.Is(err, exercised.ErrUntrusted) {

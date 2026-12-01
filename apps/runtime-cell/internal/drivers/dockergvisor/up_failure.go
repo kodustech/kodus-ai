@@ -130,16 +130,11 @@ func projectContainers(ctx context.Context, d *Driver, project string) []dockerc
 	return cs
 }
 
-// failedService is a container of the project that this up started and that
+// failedIn is a container of the project that this up started and that
 // has stopped with a failure or for memory, nil when none has. A restarting
 // container, a finished one (exit 0), a running one (an OOM flag Docker kept
 // from before a restart included) and one last started before `since` (an
 // earlier try's, which compose is about to recreate) are not.
-func (d *Driver) failedService(ctx context.Context, project string, since time.Time) *dockercli.Container {
-	return failedIn(projectContainers(ctx, d, project), since)
-}
-
-// failedIn is failedService over containers already read.
 func failedIn(cs []dockercli.Container, since time.Time) *dockercli.Container {
 	for i := range cs {
 		s := cs[i].State
@@ -162,13 +157,15 @@ func failedIn(cs []dockercli.Container, since time.Time) *dockercli.Container {
 // maxUpFailureBytes.
 func (d *Driver) serviceFailures(ctx context.Context, project string) string {
 	var bad []dockercli.Container
-	for _, c := range projectContainers(ctx, d, project) {
+	cs := projectContainers(ctx, d, project)
+	for i := range cs {
+		c := &cs[i]
 		s := c.State
 		notReady := s.OOMKilled || s.Restarting || s.RestartCount > 0 && s.Status != "running" ||
 			s.Status == "restarting" || s.Status == "dead" || s.Status == "exited" && s.ExitCode != 0 ||
 			s.Health == "unhealthy" || s.Health == "starting"
-		if notReady && serviceLabel(&c) != "" {
-			bad = append(bad, c)
+		if notReady && serviceLabel(c) != "" {
+			bad = append(bad, *c)
 		}
 	}
 	if len(bad) == 0 {

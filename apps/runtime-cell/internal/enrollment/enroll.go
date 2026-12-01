@@ -91,7 +91,7 @@ type StatusError struct {
 
 func (e *StatusError) Error() string { return fmt.Sprintf("%s: %s: %s", e.Path, e.Status, e.Msg) }
 
-// Unjudged: the hub asked to come back later (429, its registration rate
+// Unjudged reports that the hub asked to come back later (429, its registration rate
 // limit) or failed before it answered (5xx, a hub restarting behind its
 // proxy), so the request was not refused and may be sent again.
 func (e *StatusError) Unjudged() bool {

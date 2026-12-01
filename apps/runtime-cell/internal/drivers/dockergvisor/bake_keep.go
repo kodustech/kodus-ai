@@ -87,8 +87,8 @@ func (d *Driver) KeepBakeImages(ctx context.Context) (int, error) {
 	}); err != nil {
 		return 0, err
 	}
-	for _, g := range older {
-		add(g)
+	for i := range older {
+		add(older[i])
 	}
 	dir := d.keptImagesDir()
 	if err := d.dirs.privateRoot(dir); err != nil {
@@ -219,6 +219,11 @@ const keptWaitBound = 20 * time.Minute
 // from an image that is not there.
 func (d *Driver) awaitKeptImages(ctx context.Context, g bakecatalog.Generation) error {
 	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for _, ref := range g.Images {
 		l := d.kept.get(ref)
 		if l == nil {
@@ -235,7 +240,6 @@ func (d *Driver) awaitKeptImages(ctx context.Context, g bakecatalog.Generation) 
 				bound = d.hooks.keptWait
 			}
 			timer = time.NewTimer(bound)
-			defer timer.Stop()
 		}
 		select {
 		case <-l.done:

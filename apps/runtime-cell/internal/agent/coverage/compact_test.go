@@ -55,7 +55,7 @@ func answerOf(t *testing.T, dir, path string, lines ...int) (exercised.Result, e
 func flipped(t *testing.T) string {
 	t.Helper()
 	s := string(fixture(t, "coverage-plain.json"))
-	s = strings.Replace(s, `"count": 1`, `"count": 7`, -1)
+	s = strings.ReplaceAll(s, `"count": 1`, `"count": 7`)
 	s = strings.Replace(s, `"endOffset": 35,
        "count": 7`, `"endOffset": 35,
        "count": 0`, 1)

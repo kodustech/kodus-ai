@@ -127,7 +127,7 @@ func (d *Driver) Bake(ctx context.Context, spec driver.BakeSpec) (driver.ImageRe
 	if err := d.tagBakedImages(ctx, spec, pin, g); err != nil {
 		return driver.ImageRef{}, err
 	}
-	caches := d.promoteBakedCaches(spec, pin)
+	caches := d.promoteBakedCaches(ctx, spec, pin)
 	volumes, err := d.bakeData(ctx, spec, pin.volumes, &g)
 	if err != nil {
 		return driver.ImageRef{}, err
@@ -208,13 +208,13 @@ func (d *Driver) tagBakedImages(ctx context.Context, spec driver.BakeSpec, pin *
 
 // promoteBakedCaches makes the setup machine's build caches the
 // environment's (only a setup machine's builds wrote one) and counts them.
-func (d *Driver) promoteBakedCaches(spec driver.BakeSpec, pin *pinnedOutput) int {
+func (d *Driver) promoteBakedCaches(ctx context.Context, spec driver.BakeSpec, pin *pinnedOutput) int {
 	caches := 0
 	for _, img := range pin.images {
 		if img.cache == "" {
 			continue
 		}
-		if err := d.promoteCache(img.cache, spec.OrgID, spec.EnvironmentID, img.service); err != nil {
+		if err := d.promoteCache(ctx, img.cache, spec.OrgID, spec.EnvironmentID, img.service); err != nil {
 			d.log().Warn("bake.cache.failed", "env", spec.EnvironmentID, "service", img.service, "err", err)
 			continue
 		}

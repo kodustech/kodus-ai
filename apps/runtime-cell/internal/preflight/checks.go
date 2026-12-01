@@ -194,7 +194,7 @@ func checkRunsc(ctx context.Context, d Docker, g GVisor, info dockercli.CgroupDa
 		return fail(NameRunsc, msg, "remove it from the "+g.Runtime+" \"runtimeArgs\" in /etc/docker/daemon.json and reload Docker; register any runtime that needs more under a separate name")
 	}
 	reason := "runtime " + g.Runtime + " registered"
-	if rt, found := info.Runtimes[g.Runtime]; infoErr == nil && found && rt.Path != "" {
+	if rt, found := info.Runtimes[g.Runtime]; found && rt.Path != "" {
 		reason += " at " + rt.Path
 		if g.RuntimeVersion != nil {
 			if v, err := g.RuntimeVersion(ctx, rt.Path); err == nil && v != "" {

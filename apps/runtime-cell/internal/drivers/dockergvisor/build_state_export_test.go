@@ -70,7 +70,7 @@ func TestExportedCachesGoUnderTheFloorThoseWithAStateFirst(t *testing.T) {
 	if err := os.RemoveAll(states(d).EnvDir(bakeOrg, "env-gone")); err != nil {
 		t.Fatal(err)
 	}
-	_, release := d.caches.Acquire(d.envCacheDir(bakeOrg, "env-read", "api"))
+	_, release := d.caches.Acquire(d.envCacheDir(t.Context(), bakeOrg, "env-read", "api"))
 	defer release()
 
 	d.cfg.BuildStateMinFreeBytes = 100

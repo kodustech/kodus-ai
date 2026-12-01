@@ -71,7 +71,7 @@ func TestABootingClaimFailsWhenTheDiskRunsLow(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the claim never reached Up")
 	}
-	if !h.a.checkDisk() {
+	if !h.a.checkDisk(t.Context()) {
 		t.Fatal("the watchdog saw no low disk")
 	}
 	f := h.conn.next(t, isFailed).(*protocol.ClaimFailedBody)
@@ -90,14 +90,14 @@ func TestAReadyClaimIsStoppedWhenTheDiskRunsLow(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.conn.next(t, isReady)
-	if h.a.checkDisk() {
+	if h.a.checkDisk(t.Context()) {
 		t.Fatal("the watchdog stopped claims above the floor")
 	}
 	if _, ok := h.a.claims.Get("claim-ready"); !ok || len(h.drv.Machines()) == 0 {
 		t.Fatal("a claim went above the floor")
 	}
 	free.Store(1 << 30)
-	if !h.a.checkDisk() {
+	if !h.a.checkDisk(t.Context()) {
 		t.Fatal("the watchdog saw no low disk")
 	}
 	h.a.Wait()
@@ -111,7 +111,7 @@ func TestADiskTheWatchdogCannotReadStopsNothing(t *testing.T) {
 	h := newHarness(t, func(c *Config) {
 		c.DiskWatch = &DiskWatch{Free: func() (uint64, error) { return 0, errors.New("statfs: no such file") }, MinFreeBytes: diskFloor}
 	})
-	if h.a.checkDisk() {
+	if h.a.checkDisk(t.Context()) {
 		t.Fatal("an unreadable disk stopped claims")
 	}
 }
@@ -145,7 +145,7 @@ func TestTheClaimWhoseDiskGrowsTheMostIsStoppedFirst(t *testing.T) {
 	// The quiet claim holds more, the big one grows.
 	set(map[string]int64{"claim-big": 1 << 30, "claim-quiet": 8 << 30})
 	free.Store(15 << 30) // under the margin, above the floor
-	if h.a.checkDisk() {
+	if h.a.checkDisk(t.Context()) {
 		t.Fatal("the floor was not reached")
 	}
 	h.a.Wait()
@@ -153,7 +153,7 @@ func TestTheClaimWhoseDiskGrowsTheMostIsStoppedFirst(t *testing.T) {
 		t.Fatalf("a first look stopped a claim (%d left): growth needs two", n)
 	}
 	set(map[string]int64{"claim-big": 4 << 30, "claim-quiet": 8<<30 + 1<<20})
-	h.a.checkDisk()
+	h.a.checkDisk(t.Context())
 	h.a.Wait()
 	if _, ok := h.a.claims.Get("claim-big"); ok {
 		t.Fatal("the claim whose disk grew the most still runs")
@@ -190,12 +190,12 @@ func TestTheTopWriterFailsAsItsOwnSignatureNotTheCellsDisk(t *testing.T) {
 	set := func(m map[string]int64) { users.usage.Store(&m) }
 	free.Store(15 << 30) // under the margin, above the floor
 	set(map[string]int64{"claim-boot": 1 << 30})
-	if h.a.checkDisk() {
+	if h.a.checkDisk(t.Context()) {
 		t.Fatal("the floor was not reached")
 	}
 	waitDiskLook(t, h)
 	set(map[string]int64{"claim-boot": 6 << 30})
-	h.a.checkDisk()
+	h.a.checkDisk(t.Context())
 	f := h.conn.next(t, isFailed).(*protocol.ClaimFailedBody)
 	if f.Kind != protocol.BlockerKindResources || f.Signature != "disk_top_writer" || !strings.Contains(f.Reason, "grew the most") {
 		t.Fatalf("claim.failed %+v", f)
@@ -225,7 +225,7 @@ type prunerStub struct {
 func (p *prunerStub) PruneBuildCache(_ context.Context, olderThan time.Duration) (int64, error) {
 	p.asked = append(p.asked, olderThan)
 	p.free.Add(p.gain)
-	return int64(p.gain), nil
+	return clampInt64(p.gain), nil
 }
 
 // Stale build cache sits on the host while a claim that just became ready is
@@ -249,11 +249,11 @@ func TestStaleBuildCacheIsPrunedBeforeAClaimIsStoppedForDisk(t *testing.T) {
 	set := func(m map[string]int64) { users.usage.Store(&m) }
 	set(map[string]int64{"claim-big": 1 << 30, "claim-quiet": 8 << 30})
 	free.Store(15 << 30) // booting a big image left the disk under the margin
-	h.a.checkDisk()
+	h.a.checkDisk(t.Context())
 	h.a.Wait()
 	set(map[string]int64{"claim-big": 4 << 30, "claim-quiet": 8<<30 + 1<<20})
 	free.Store(15 << 30)
-	h.a.checkDisk()
+	h.a.checkDisk(t.Context())
 	h.a.Wait()
 	if len(pr.asked) == 0 {
 		t.Fatal("the cell never pruned build cache under the margin")
@@ -280,11 +280,11 @@ func TestAClaimIsStillStoppedWhenPruningFreesTooLittle(t *testing.T) {
 	set := func(m map[string]int64) { users.usage.Store(&m) }
 	set(map[string]int64{"claim-big": 1 << 30, "claim-quiet": 8 << 30})
 	free.Store(15 << 30)
-	h.a.checkDisk()
+	h.a.checkDisk(t.Context())
 	h.a.Wait()
 	set(map[string]int64{"claim-big": 4 << 30, "claim-quiet": 8<<30 + 1<<20})
 	free.Store(15 << 30)
-	h.a.checkDisk()
+	h.a.checkDisk(t.Context())
 	h.a.Wait()
 	if _, ok := h.a.claims.Get("claim-big"); ok {
 		t.Fatal("the claim that grew most still runs")

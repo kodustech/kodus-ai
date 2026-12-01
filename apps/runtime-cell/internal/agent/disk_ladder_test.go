@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"math"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -22,6 +23,14 @@ type ladderFakes struct {
 	reclaim uint64
 }
 
+// clampInt64 converts a byte count a fake reports, saturating instead of wrapping.
+func clampInt64(u uint64) int64 {
+	if u > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(u)
+}
+
 func (l *ladderFakes) Trim(context.Context) (uint64, error) {
 	l.calls = append(l.calls, "fstrim")
 	l.free.Add(l.trim)
@@ -31,7 +40,7 @@ func (l *ladderFakes) Trim(context.Context) (uint64, error) {
 func (l *ladderFakes) PruneBuildCache(_ context.Context, age time.Duration) (int64, error) {
 	l.calls = append(l.calls, "prune:"+age.String())
 	l.free.Add(l.prune)
-	return int64(l.prune), nil
+	return clampInt64(l.prune), nil
 }
 
 func (l *ladderFakes) ReclaimDisk() error {
@@ -126,7 +135,7 @@ func TestTheOuterFilesystemCountsWhenItHasLessRoomThanTheInnerOne(t *testing.T) 
 				h.a.cfg.DiskWatch.Outer = func() (uint64, error) { return outer.Load(), nil }
 			}
 			h.a.cfg.DiskWatch.Trim = f.Trim
-			h.a.checkDisk()
+			h.a.checkDisk(t.Context())
 			h.a.Wait()
 			if ran := len(f.calls) > 0; ran != tc.wantLadder {
 				t.Fatalf("ladder ran=%v calls=%v, want %v", ran, f.calls, tc.wantLadder)
@@ -188,11 +197,11 @@ func TestAClaimThatJustTurnedReadyIsSparedAsTheTopWriter(t *testing.T) {
 			set := func(m map[string]int64) { users.usage.Store(&m) }
 			set(map[string]int64{"claim-big": 1 << 30, "claim-quiet": 1 << 30})
 			free.Store(15 << 30) // under the margin, above the floor
-			h.a.checkDisk()
+			h.a.checkDisk(t.Context())
 			h.a.Wait()
 			set(map[string]int64{"claim-big": 6 << 30, "claim-quiet": 1<<30 + 1<<20})
 			free.Store(15 << 30)
-			h.a.checkDisk()
+			h.a.checkDisk(t.Context())
 			h.a.Wait()
 			for _, id := range []string{"claim-big", "claim-quiet"} {
 				_, alive := h.a.claims.Get(id)
@@ -235,7 +244,7 @@ func TestTheFloorSparesAClaimThatJustTurnedReadyWhileAnotherCanStop(t *testing.T
 				h.conn.next(t, isReady)
 			}
 			free.Store(1 << 30) // under the floor
-			if !h.a.checkDisk() {
+			if !h.a.checkDisk(t.Context()) {
 				t.Fatal("the floor was not reached")
 			}
 			h.a.Wait()

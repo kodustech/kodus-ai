@@ -234,7 +234,7 @@ func sameTree(t *testing.T, a, b string) {
 				if rel == "oci-layout" { // the pull writes it; the builder's export does not
 					return nil
 				}
-				data, _ := os.ReadFile(p)
+				data, _ := os.ReadFile(p) //nolint:gosec // G122: a test fixture tree under t.TempDir(), no one else writes it
 				out[rel] = string(data)
 			}
 			return nil

@@ -145,7 +145,7 @@ func asSetup(d *Driver, ref driver.MachineRef, seeds bool) {
 // currentCache is the generation of the environment's cache a build would
 // read now ("" when none).
 func currentCache(d *Driver, org, env, service string) string {
-	gen, release := d.caches.Acquire(d.envCacheDir(org, env, service))
+	gen, release := d.caches.Acquire(d.envCacheDir(context.Background(), org, env, service))
 	release()
 	return gen
 }
@@ -164,7 +164,7 @@ func cacheFrom(t *testing.T, body string) string {
 // tree, and the sweep takes its bytes.
 func TestAPromotionLeavesTheGenerationABuildReads(t *testing.T) {
 	d, docker := bakeDriver(t)
-	dir := d.envCacheDir(bakeOrg, bakeEnv, "api")
+	dir := d.envCacheDir(t.Context(), bakeOrg, bakeEnv, "api")
 	if err := d.caches.Promote(cacheFrom(t, "gen1"), dir); err != nil {
 		t.Fatal(err)
 	}

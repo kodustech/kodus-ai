@@ -20,7 +20,6 @@ type failingUpDocker struct {
 	progress   []string
 	planted    []dockercli.Container
 	logs       map[string]string
-	logCalls   map[string]int
 	logTails   map[string]int
 	inspectErr error
 }
@@ -96,7 +95,7 @@ func numbered(prefix string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-func bootFailing(t *testing.T, f *failingUpDocker, cancelAfter time.Duration) (error, time.Duration) {
+func bootFailing(t *testing.T, f *failingUpDocker, cancelAfter time.Duration) (time.Duration, error) {
 	t.Helper()
 	d, docker, _ := limitedPathsDriver(t)
 	_, ref := makeLimitedClaim(t, d, "claim-up-failure")
@@ -109,7 +108,7 @@ func bootFailing(t *testing.T, f *failingUpDocker, cancelAfter time.Duration) (e
 	defer cancel()
 	start := time.Now()
 	_, err := d.Up(ctx, driver.UpRequest{Ref: ref, Compose: []byte("services:\n  app:\n    image: x\n"), ProjectDir: recipeDir(t, "")})
-	return err, time.Since(start)
+	return time.Since(start), err
 }
 
 // A compose up that fails says why the service that never got healthy did
@@ -128,7 +127,7 @@ func TestFailedComposeUpCarriesTheUnhealthyServicesState(t *testing.T) {
 		},
 		logs: map[string]string{"app": numbered("emu", 200) + "\ntoken ghp_" + strings.Repeat("a", 36), "db": "db-line"},
 	}
-	err, _ := bootFailing(t, f, 5*time.Second)
+	_, err := bootFailing(t, f, 5*time.Second)
 	if err == nil {
 		t.Fatal("up did not fail")
 	}
@@ -164,7 +163,7 @@ func TestComposeUpFailsAtOnceWhenAServiceExited(t *testing.T) {
 		planted:  []dockercli.Container{svc("app", "exited", func(s *dockercli.ContainerState) { s.ExitCode = 3 })},
 		logs:     map[string]string{"app": "boom: missing config"},
 	}
-	err, took := bootFailing(t, f, 30*time.Second)
+	took, err := bootFailing(t, f, 30*time.Second)
 	if !errors.Is(err, driver.ErrServiceExited) || errors.Is(err, driver.ErrServiceOOM) {
 		t.Fatalf("err = %v", err)
 	}
@@ -180,7 +179,7 @@ func TestComposeUpFailsAtOnceWhenAServiceExited(t *testing.T) {
 
 func TestComposeUpFailsAtOnceWhenAServiceWasOOMKilled(t *testing.T) {
 	f := &failingUpDocker{planted: []dockercli.Container{svc("app", "exited", func(s *dockercli.ContainerState) { s.ExitCode, s.OOMKilled = 137, true })}}
-	err, took := bootFailing(t, f, 30*time.Second)
+	took, err := bootFailing(t, f, 30*time.Second)
 	if !errors.Is(err, driver.ErrServiceOOM) || errors.Is(err, driver.ErrServiceExited) || !strings.Contains(err.Error(), "oom=true") {
 		t.Fatalf("err = %v", err)
 	}
@@ -196,7 +195,7 @@ func TestComposeUpKeepsWaitingForRestartingAndFinishedServices(t *testing.T) {
 		svc("job", "exited", nil),
 		svc("api", "restarting", func(s *dockercli.ContainerState) { s.Restarting, s.ExitCode = true, 1 }),
 	}}
-	err, took := bootFailing(t, f, 300*time.Millisecond)
+	took, err := bootFailing(t, f, 300*time.Millisecond)
 	if errors.Is(err, driver.ErrServiceExited) || errors.Is(err, driver.ErrServiceOOM) {
 		t.Fatalf("stopped the wait: %v", err)
 	}
@@ -214,7 +213,7 @@ func TestComposeUpIgnoresAnEarlierTrysContainerAndARunningOneWithAnOldOOMFlag(t 
 		old,
 		svc("app", "running", func(s *dockercli.ContainerState) { s.OOMKilled = true }),
 	}}
-	err, took := bootFailing(t, f, 300*time.Millisecond)
+	took, err := bootFailing(t, f, 300*time.Millisecond)
 	if errors.Is(err, driver.ErrServiceExited) || errors.Is(err, driver.ErrServiceOOM) {
 		t.Fatalf("stopped the wait: %v", err)
 	}

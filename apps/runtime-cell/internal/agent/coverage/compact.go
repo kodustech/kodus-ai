@@ -175,7 +175,7 @@ func compactPass(ctx context.Context, dir string, minAge time.Duration) (st Comp
 	}
 	// Never a name that holds a file this pass did not fold: its coverage
 	// is in no other file.
-	target := ""
+	var target string
 	for seq := 0; ; seq++ {
 		target = "coverage-" + pidOf(folded[0], "coverage-") + "-merged"
 		if seq > 0 {
@@ -276,14 +276,14 @@ func fits(acc, local map[string]*scriptAcc) bool {
 // intervals.
 func ranOf(functions []exercised.Function, size int, scratch *[]bool) []interval {
 	var rs []exercised.Range
-	any := false
+	anyRan := false
 	for _, fn := range functions {
 		for _, r := range fn.Ranges {
 			rs = append(rs, r)
-			any = any || r.Count > 0
+			anyRan = anyRan || r.Count > 0
 		}
 	}
-	if !any {
+	if !anyRan {
 		return nil
 	}
 	sort.SliceStable(rs, func(a, b int) bool { return rs[a].End-rs[a].Start > rs[b].End-rs[b].Start })

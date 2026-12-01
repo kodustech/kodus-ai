@@ -36,12 +36,24 @@ func TestTheTrimmerSumsWhatFstrimReports(t *testing.T) {
 		want    uint64
 		wantErr bool
 	}{
-		{"one filesystem is trimmed once", func(t *testing.T) []string { d := t.TempDir(); return []string{d, d} },
-			func(string) (string, error) { return out17, nil }, 18253611008, false},
-		{"output without a byte count is zero", func(t *testing.T) []string { return []string{t.TempDir()} },
-			func(string) (string, error) { return "fstrim: not supported", nil }, 0, false},
-		{"a failure is reported", func(t *testing.T) []string { return []string{t.TempDir()} },
-			func(string) (string, error) { return "", errors.New("discard not supported") }, 0, true},
+		{
+			"one filesystem is trimmed once",
+			func(t *testing.T) []string { d := t.TempDir(); return []string{d, d} },
+			func(string) (string, error) { return out17, nil },
+			18253611008, false,
+		},
+		{
+			"output without a byte count is zero",
+			func(t *testing.T) []string { return []string{t.TempDir()} },
+			func(string) (string, error) { return "fstrim: not supported", nil },
+			0, false,
+		},
+		{
+			"a failure is reported",
+			func(t *testing.T) []string { return []string{t.TempDir()} },
+			func(string) (string, error) { return "", errors.New("discard not supported") },
+			0, true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

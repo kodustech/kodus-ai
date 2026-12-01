@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -132,6 +133,9 @@ func sizeBytes(v any) (int64, error) {
 	case int64:
 		return x, nil
 	case uint64:
+		if x > math.MaxInt64 {
+			return 0, fmt.Errorf("memory size %d overflows int64", x)
+		}
 		return int64(x), nil
 	}
 	return memBytes(v)

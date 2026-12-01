@@ -69,7 +69,7 @@ func (d *Driver) pullRemote(ctx context.Context, machine, org, env, service stri
 	if d.remote == nil || org == "" || env == "" {
 		return false
 	}
-	dir := d.envCacheDir(org, env, service)
+	dir := d.envCacheDir(ctx, org, env, service)
 	for {
 		d.transfers.mu.Lock()
 		if d.transfers.pulling == nil {

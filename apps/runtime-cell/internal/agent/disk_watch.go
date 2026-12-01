@@ -126,13 +126,13 @@ func (a *Agent) watchDisk(ctx context.Context) {
 			return
 		case <-a.clock.After(every):
 		}
-		a.checkDisk()
+		a.checkDisk(ctx)
 	}
 }
 
 // checkDisk stops every claim of the cell when the disk is under the floor;
 // true when it was. A disk it cannot read stops nothing (logged).
-func (a *Agent) checkDisk() bool {
+func (a *Agent) checkDisk(ctx context.Context) bool {
 	w := a.cfg.DiskWatch
 	if w == nil || w.Free == nil {
 		return false
@@ -150,7 +150,7 @@ func (a *Agent) checkDisk() bool {
 		}
 		return false
 	}
-	if free = a.relieveLadder(context.Background(), free, w.MinFreeBytes); free >= w.MinFreeBytes {
+	if free = a.relieveLadder(ctx, free, w.MinFreeBytes); free >= w.MinFreeBytes {
 		return false
 	}
 	why := blockerErr(protocol.BlockerKindResources, "cell_disk_full", fmt.Errorf("the cell's Docker disk has %d MiB free, under its floor of %d MiB: the cell stopped its claims before the disk filled", free>>20, w.MinFreeBytes>>20))

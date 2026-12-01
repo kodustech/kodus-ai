@@ -22,12 +22,12 @@ func failedRun(code string) []string {
 	}
 }
 
-func buildWithLogs(t *testing.T, d *Driver, claim string) (error, string) {
+func buildWithLogs(t *testing.T, d *Driver, claim string) (string, error) {
 	t.Helper()
 	var logs bytes.Buffer
 	d.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
 	_, _, err := d.build(context.Background(), machine(claim, bakeEnv), []sandbox.Build{{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}}, "net", "resolv", bakeSubnet, nil, nil)
-	return err, logs.String()
+	return logs.String(), err
 }
 
 // A RUN step that dies with SIGSEGV (exit 139) under gVisor builds again
@@ -43,7 +43,7 @@ func TestABuildWhoseRunStepSegfaultsRunsAgainOnce(t *testing.T) {
 			docker.buildErr = errors.New("failed to solve: process did not complete successfully: exit code: 139")
 		}
 	}
-	err, logs := buildWithLogs(t, d, "claim-1")
+	logs, err := buildWithLogs(t, d, "claim-1")
 	if err != nil {
 		t.Fatalf("a build that passed on its second try failed: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestARunStepWhoseCommandSaysItSegfaultedRunsAgainOnce(t *testing.T) {
 			docker.buildErr = errors.New("failed to solve: process did not complete successfully: exit code: 100")
 		}
 	}
-	err, logs := buildWithLogs(t, d, "claim-1")
+	logs, err := buildWithLogs(t, d, "claim-1")
 	if err != nil {
 		t.Fatalf("a build that passed on its second try failed: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestASegfaultThatRepeatsFailsAfterOneRetry(t *testing.T) {
 	d, docker := bakeDriver(t)
 	docker.buildOutput = failedRun("139")
 	docker.buildErr = errors.New("failed to solve: process did not complete successfully: exit code: 139")
-	err, _ := buildWithLogs(t, d, "claim-1")
+	_, err := buildWithLogs(t, d, "claim-1")
 	if err == nil {
 		t.Fatal("a build that segfaulted twice was accepted")
 	}
@@ -106,7 +106,7 @@ func TestAFailingRunStepOtherThanASegfaultIsNotRetried(t *testing.T) {
 		d, docker := bakeDriver(t)
 		docker.buildOutput = failedRun(code)
 		docker.buildErr = errors.New("failed to solve: process did not complete successfully: exit code: " + code)
-		err, logs := buildWithLogs(t, d, "claim-1")
+		logs, err := buildWithLogs(t, d, "claim-1")
 		if err == nil || len(docker.builds) != 1 || strings.Contains(logs, "build.retry") {
 			t.Fatalf("exit %s: err %v, %d builds, log %s; want one build and no retry", code, err, len(docker.builds), logs)
 		}

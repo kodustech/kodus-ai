@@ -11,8 +11,8 @@ func fill(dir string) (Fill, bool) {
 	if syscall.Statfs(dir, &st) != nil || st.Blocks == 0 {
 		return Fill{}, false
 	}
-	bsize := uint64(st.Bsize)                                                                     //nolint:gosec // G115: the block size is positive
-	total := uint64(st.Blocks) * bsize                                                            //nolint:gosec // G115: statfs counts are non-negative
-	free := uint64(st.Bavail) * bsize                                                             //nolint:gosec // G115: statfs counts are non-negative
-	return Fill{Used: total - min(free, total), Total: total, FreeInodes: uint64(st.Ffree)}, true //nolint:gosec // G115: statfs counts are non-negative
+	bsize := uint64(st.Bsize) //nolint:gosec // G115: the block size is positive
+	total := uint64(st.Blocks) * bsize
+	free := uint64(st.Bavail) * bsize
+	return Fill{Used: total - min(free, total), Total: total, FreeInodes: uint64(st.Ffree)}, true
 }

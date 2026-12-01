@@ -44,12 +44,6 @@ func (g *gatedLoad) LoadImage(ctx context.Context, l dockercli.ImageLoad) error 
 	return g.memDocker.LoadImage(ctx, l)
 }
 
-func (g *gatedLoad) loadsStarted() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.started
-}
-
 // keptHost is a host made from a template whose bake image Docker lacks and
 // whose tarball is kept: the cell is up (RecoverBakes returned), the image is
 // loading behind the gate.
@@ -259,18 +253,18 @@ func TestAnImageThatNeverComesDoesNotDelayAnotherImageWhoseTarballLoads(t *testi
 	h := k.host.hooksForTest()
 	h.adoptPollEvery, h.adoptWait = 5*time.Millisecond, 600*time.Millisecond
 	close(k.gate.open)
-	real := k.images[0]
-	repo := real[:strings.LastIndex(real, ":")]
+	realImg := k.images[0]
+	repo := realImg[:strings.LastIndex(realImg, ":")]
 	missing := repo + ":0-no-tarball" // sorts before the real image
-	k.host.startKeptLoads(map[string][]string{repo: {missing, real}})
+	k.host.startKeptLoads(map[string][]string{repo: {missing, realImg}})
 	deadline := time.Now().Add(300 * time.Millisecond) // well under adoptWait
 	for time.Now().Before(deadline) {
-		if done, _ := keptDone(k.host, real); done {
+		if done, _ := keptDone(k.host, realImg); done {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if done, failed := keptDone(k.host, real); !done || failed {
+	if done, failed := keptDone(k.host, realImg); !done || failed {
 		t.Fatalf("the image with a tarball waited for the one that never comes: done=%v failed=%v", done, failed)
 	}
 	if k.host.keptUnready(missing) == false {

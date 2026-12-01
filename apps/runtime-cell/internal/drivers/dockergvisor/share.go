@@ -124,10 +124,10 @@ func (d *Driver) pushImage(ctx context.Context, g bakecatalog.Generation, fp, im
 func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.ImageKey, image string, secrets []string, scratch string) (string, remotecache.Stats, error) {
 	var none remotecache.Stats
 	dir := filepath.Join(d.workDir(), "share", scratch)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // G703: scratch names a directory the cell makes under its own work dir (a nonce and an index), no claim input
 		return "", none, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	defer func() { _ = os.RemoveAll(dir) }() //nolint:gosec // G703: scratch names a directory the cell makes under its own work dir (a nonce and an index), no claim input
 	tarball := dir + ".tar"
 	defer func() { _ = os.Remove(tarball) }()
 	if err := d.d.SaveImage(ctx, image, tarball); err != nil {
@@ -140,7 +140,7 @@ func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.I
 		work = niceThread
 	}
 	err := work(func() error { return extractSaved(tarball, dir) })
-	_ = os.Remove(tarball)
+	_ = os.Remove(tarball) //nolint:gosec // G703: scratch names a directory the cell makes under its own work dir (a nonce and an index), no claim input
 	if err != nil {
 		return "", none, err
 	}

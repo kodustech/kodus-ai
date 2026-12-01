@@ -162,10 +162,16 @@ func TestAnImageAnotherServiceBuildsIsNeverPulled(t *testing.T) {
 		cypress string
 	}{
 		{"the shared ref is not pulled, an unrelated one is", sharedImageCompose, []string{"redis:7"}, tag},
-		{"an implicit :latest names the same image",
-			strings.Replace(sharedImageCompose, "    image: shop-e2e\n    pull_policy", "    image: shop-e2e:latest\n    pull_policy", 1), []string{"redis:7"}, tag},
-		{"a different tag is another image and is pulled",
-			strings.Replace(sharedImageCompose, "    image: shop-e2e\n    pull_policy", "    image: shop-e2e:v2\n    pull_policy", 1), []string{"shop-e2e:v2", "redis:7"}, "shop-e2e:v2"},
+		{
+			"an implicit :latest names the same image",
+			strings.Replace(sharedImageCompose, "    image: shop-e2e\n    pull_policy", "    image: shop-e2e:latest\n    pull_policy", 1),
+			[]string{"redis:7"}, tag,
+		},
+		{
+			"a different tag is another image and is pulled",
+			strings.Replace(sharedImageCompose, "    image: shop-e2e\n    pull_policy", "    image: shop-e2e:v2\n    pull_policy", 1),
+			[]string{"shop-e2e:v2", "redis:7"}, "shop-e2e:v2",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := checkout(t)

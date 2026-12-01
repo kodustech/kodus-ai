@@ -50,7 +50,8 @@ func grantOf(g protocol.ClaimAcquireBodyImageStoreGrant) (driver.StoreGrant, boo
 // on a cell whose driver keeps no store.
 func (a *Agent) storeOf(c *claims.Claim) *claimStore {
 	if v, ok := a.stores.Load(c.ID); ok {
-		return v.(*claimStore)
+		st, _ := v.(*claimStore)
+		return st
 	}
 	if c.Acquire.ImageStore == nil || !a.cfg.Driver.Capabilities().ImageStore {
 		return nil
@@ -65,7 +66,10 @@ func (a *Agent) storeOf(c *claims.Claim) *claimStore {
 		st.pushed = make(chan struct{})
 	}
 	actual, _ := a.stores.LoadOrStore(c.ID, st)
-	return actual.(*claimStore)
+	if kept, ok := actual.(*claimStore); ok {
+		return kept
+	}
+	return st
 }
 
 // prImagesOf is the digests of the PR image the claim pulls instead of building.
@@ -127,8 +131,9 @@ func (a *Agent) renewStore(claimID string, g *protocol.ClaimAcquireBodyImageStor
 	if !ok {
 		return
 	}
-	if next, ok := grantOf(*g); ok {
-		v.(*claimStore).creds.Renew(next)
+	st, isStore := v.(*claimStore)
+	if next, ok := grantOf(*g); ok && isStore {
+		st.creds.Renew(next)
 	}
 }
 

@@ -243,8 +243,8 @@ func endsWithBrace(p string, size int64) bool {
 
 // unknownResults is the answer when coverage was lost: every JS file
 // coverage_too_large, as when it went past the reader's bounds.
-func unknownResults(files []exercised.File, read exercised.Source) []exercised.Result {
-	out := exercised.MeasureContext(context.Background(), files, nil, read)
+func unknownResults(ctx context.Context, files []exercised.File, read exercised.Source) []exercised.Result {
+	out := exercised.MeasureContext(ctx, files, nil, read)
 	for i := range out {
 		if out[i].Reason == exercised.ReasonNoCoverageWritten {
 			out[i].Reason = exercised.ReasonCoverageTooLarge

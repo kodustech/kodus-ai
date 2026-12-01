@@ -54,8 +54,10 @@ func (d *Driver) ServiceStates(ctx context.Context, ref driver.MachineRef) ([]dr
 	}
 	project, _ := d.projectOf(ref.MachineID)
 	var out []driver.ServiceState
-	for _, c := range projectContainers(ctx, d, project) {
-		name := serviceLabel(&c)
+	cs := projectContainers(ctx, d, project)
+	for i := range cs {
+		c := &cs[i]
+		name := serviceLabel(c)
 		if name == "" {
 			continue
 		}

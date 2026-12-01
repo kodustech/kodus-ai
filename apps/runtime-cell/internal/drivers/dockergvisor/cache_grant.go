@@ -103,7 +103,7 @@ func (d *Driver) writeDockerConfig(dir, host, token string) error {
 // read: the build starts without a local cache and so imports main's; write: it may export (only a seeding
 // setup whose grant holds the push right). The returned stop ends the token's refresh and removes the config; it is
 // safe to call when nothing was attached. A failure leaves the build running without the remote cache.
-func (d *Driver) attachRemoteCache(ref driver.MachineRef, service string, run *dockercli.BuildRun, read bool) (stop func()) {
+func (d *Driver) attachRemoteCache(ctx context.Context, ref driver.MachineRef, service string, run *dockercli.BuildRun, read bool) (stop func()) {
 	stop = func() {}
 	creds, repo, ok := d.cacheGrantOf(ref.MachineID)
 	if !ok {

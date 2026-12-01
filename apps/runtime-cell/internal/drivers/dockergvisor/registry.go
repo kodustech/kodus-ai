@@ -55,7 +55,7 @@ func (d *Driver) newRegistries() *registry.Registries {
 	return registry.New(registry.Config{
 		CellID: d.cfg.CellID, Image: d.cfg.RegistryImage, Runtime: d.cfg.Runtime,
 		Root: d.registryRoot(), KeepBytes: d.registryKeep(),
-		EnvKey: d.envKey,
+		EnvKey: func(org, env string) string { return d.envKey(context.Background(), org, env) },
 		Docker: d.d, Dirs: registryDirs{d},
 		Network: func(ctx context.Context) (string, error) { return d.ensureHostOnlyNetwork(ctx, d.registryNetwork()) },
 		Parent:  d.parentFor,
