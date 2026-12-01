@@ -78,6 +78,21 @@ describe('a suite command run detached', () => {
         expect(w.clock.now() - Date.parse('2026-11-23T12:00:00Z')).toBeLessThanOrEqual(25 * MIN + 60_000);
     });
 
+    // TERM first, KILL for what ignored it, and a look at the end: the caller learns whether anything of the tree is still running.
+    it('kills with TERM then KILL, and says so when the runner survived both', async () => {
+        const w = world({ runMs: 90 * MIN, survivesKill: true }, { timeoutMs: 10 * MIN });
+        const r = await w.go();
+        expect(r).toMatchObject({ outcome: 'timeout', survived: true });
+        const script = w.env.calls.find((c) => c.kind === 'kill')!.command;
+        expect(script.indexOf('killtree TERM')).toBeGreaterThan(-1);
+        expect(script.indexOf('killtree KILL')).toBeGreaterThan(script.indexOf('killtree TERM'));
+    });
+
+    it('a timeout that ended the runner does not say it survived', async () => {
+        const w = world({ runMs: 90 * MIN }, { timeoutMs: 10 * MIN });
+        expect((await w.go()) as { survived?: true }).not.toHaveProperty('survived');
+    });
+
     it('a cancel stops the command and its children, names what finished, and goes no further than the poll that saw it', async () => {
         const stop = new AbortController();
         const w = world({ runMs: 90 * MIN, resultsAt: { 'results/a.xml': 2 * MIN } }, { signal: stop.signal, onPoll: (p) => void (p.resultFiles.length > 0 && stop.abort()) });

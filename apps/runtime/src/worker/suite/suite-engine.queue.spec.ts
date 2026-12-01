@@ -227,6 +227,39 @@ describe('the dynamic spec queue in the first pass', () => {
             // The hung spec ran once: no fresh host started it again.
             expect(w.cell.starts.filter((s) => s.specs.includes('a-hang.cy.ts'))).toHaveLength(1);
             expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(false);
+            // Not a platform fault and not a failure: the spec is not_run with its own cause.
+            expect(out.classification?.tests.map((t) => t.causeCode)).toEqual(['spec_timeout']);
+        });
+
+        // The kill is TERM, then KILL, then a look: a runner still alive after it must not get a second runner beside it.
+        it('stops pulling on a claim whose runner survived the kill', async () => {
+            const w = world({ specs, survivesKill: true }, { queue: true, cfg: { maxShards: 1, specTimeoutMs: 2 * MIN } });
+            await withStats(w);
+            const out = await w.engine.run(request(), w.inputs(names));
+            expect(w.cell.starts.filter((s) => s.claimId === 'claim:suite:sr-1:0')).toHaveLength(1);
+            // What it left went to the fresh host, not to a second runner on the claim that still holds the first.
+            expect(out.firstPass.find((x) => x.spec === 'b.cy.ts')?.shard).toBe(62);
+        });
+
+        // A runner that exits on its own and leaves a spec out is not a spec that hung, however long the gate made the pull wait.
+        it('does not call a spec stuck when the command ended on its own after a long wait', async () => {
+            const w = world({ specs: { ...specs, 'a-hang.cy.ts': { ms: 10_000, pr: ['omit', 'pass'] } }, forwardDown: (_c, age) => (age < 60_000 ? ['firebase:5001'] : []) }, { queue: true, cfg: { maxShards: 1, specTimeoutMs: 20_000 } });
+            await withStats(w);
+            const out = await w.engine.run(request(), w.inputs(names));
+            // The fresh host of 9.2 ran it again (a stuck spec would not have had one) and it passed.
+            expect(statusOf(out)['a-hang.cy.ts']).toBe('passed');
+            expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(true);
+        });
+
+        // Playwright runs specs in parallel: no culprit can be named, so no spec is skipped or marked; what it never reported is handed out again.
+        it('gives every unreported spec back for a runner that does not take them in order', async () => {
+            const w = world({ specs }, { queue: true, cfg: { runner: 'playwright', maxShards: 1, specTimeoutMs: 2 * MIN, shardTimeoutMs: 15 * MIN } });
+            await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: 'a-hang.cy.ts', status: 'passed', durationMs: 5_000 }, { spec: 'b.cy.ts', status: 'passed', durationMs: 30_000 }, { spec: 'c.cy.ts', status: 'passed', durationMs: 30_000 }]);
+            const out = await w.engine.run(request(), w.inputs(names));
+            expect(statusOf(out)['b.cy.ts']).toBe('passed');
+            expect(statusOf(out)['c.cy.ts']).toBe('passed');
+            expect(w.queue.pulls.filter((p) => p.specs.includes('a-hang.cy.ts')).length).toBeGreaterThan(1);
+            expect(out.classification?.tests.some((t) => t.causeCode === 'spec_timeout')).toBeFalsy();
         });
 
         it('leaves the batch to its own cap when the recipe sets none', async () => {

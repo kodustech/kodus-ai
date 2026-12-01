@@ -157,7 +157,7 @@ export interface SuiteEngineDeps {
      * ones until it is empty, so a slow shard never becomes the tail and a lost shard's claims go back to the others after a lease.
      * Absent: the plan is fixed per shard as before (the specs' own engine tests).
      */
-    queue?: Pick<PgSuiteQueue, 'seed' | 'claimNext' | 'renew' | 'complete' | 'release' | 'requeueExpired' | 'counts' | 'leftovers'>;
+    queue?: Pick<PgSuiteQueue, 'seed' | 'claimNext' | 'renew' | 'complete' | 'release' | 'giveBack' | 'requeueExpired' | 'counts' | 'leftovers'>;
     stats: Pick<PgSuiteSpecStats, 'read' | 'record'>;
     demand: SuiteHostDemand;
     clock: { now(): number; sleep(ms: number): Promise<void> };
@@ -295,6 +295,10 @@ interface Ran {
     missing: Map<string, 'not_run' | 'infra'>;
     /** Why the runner reported nothing for the `infra` specs: the reason, the exit status and its last error line. */
     cause?: string;
+    /** The command was stopped at the timeout it was given (not cancelled, not finished): the cap of the pull, the shard or the deadline. */
+    timedOut?: true;
+    /** The stop did not end the runner (it outlived TERM and KILL, or the kill was not answered): nothing else may start on this claim. */
+    survived?: true;
 }
 
 /** The files of one run of a command, as the engine reads them. */
@@ -352,6 +356,8 @@ interface RunCtx {
     stop: AbortController;
     /** The specs fail fast left unrun: they are `not_run` and are not given a fresh host either. */
     skipped: Set<string>;
+    /** Specs stopped at the recipe's spec cap: `not_run` with the cause `spec_timeout`, and no fresh host. */
+    specTimedOut: Set<string>;
     /** What the PR run was judged against: the baseline it could use (7.1) and how far main was ahead of the merge base (8.2). */
     judged?: { baselineSha?: string; baseDrift: number };
     /** The files each spec exercised, read from its dumps (a baseline with coverage only); a spec whose dumps could not be read is absent. */
@@ -436,6 +442,7 @@ export class SuiteEngine {
             finished: [],
             stop: new AbortController(),
             skipped: new Set(),
+            specTimedOut: new Set(),
             coverage: new Map(),
             artifactBytes: 0,
             artifactChain: Promise.resolve(),
@@ -841,18 +848,22 @@ export class SuiteEngine {
             // The recipe's spec cap bounds the pull: one spec that hangs must not hold the shard up to its own cap.
             const capMs = batchCapMs(batch.length, inputs.config.specTimeoutMs);
             const budget = capMs !== undefined && capMs < left ? capMs : left;
-            const pulledAt = clock.now();
             const ran = this.collectsCoverage(ctx)
                 ? await this.runWithCoverage(ctx, claimId, shard.shard, ordered[0], `${req.suiteRunId}-${shard.shard}-c${n}`, budget, beat)
                 : await this.runSpecs(ctx, { claimId, shard: shard.shard }, 'shard', ordered, `${req.suiteRunId}-${shard.shard}-q${n}`, { timeoutMs: budget, crashRetries: 1, clear: false, beat });
             // The cap ended it (not the shard's cap or the deadline): what the runner had not started goes back to the others.
-            const returned = budget < left && clock.now() - pulledAt >= budget ? await this.giveBackAfterCap(ctx, shard, ran, ordered) : [];
+            // Only the command's own timeout at the pull's cap counts: a runner that exited, a gate wait or a crash retry never does.
+            const returned = budget < left && ran.timedOut ? await this.giveBackAfterCap(ctx, shard, ran, ordered) : [];
             for (const [spec, r] of ran.done) shard.done.set(spec, r);
             for (const [spec, why] of ran.missing) shard.missing.set(spec, why);
             if (ran.cause) shard.cause = ran.cause;
             const lost = [...ran.missing].filter(([, why]) => why === 'infra').map(([spec]) => spec);
             await q.complete(org, req.suiteRunId, batch.filter((s) => !lost.includes(s) && !returned.includes(s)), new Date(clock.now()));
-            if (lost.length === 0) continue;
+            // A runner that outlived the stop is still in the container: a second one must not start beside it, so this shard pulls no more.
+            if (lost.length === 0) {
+                if (ran.survived) return;
+                continue;
+            }
             // The host or the runner failed: the specs go back to the others; what has no attempt left stays infra here, for the fresh host.
             const gone = await q.release(org, req.suiteRunId, shard.shard, new Date(clock.now()), lost);
             for (const spec of gone.requeued) {
@@ -863,19 +874,24 @@ export class SuiteEngine {
         }
     }
 
-    /** The specs a capped pull never started return to the queue (another shard runs them); the stuck one stays `not_run` and gets no fresh host. Returns the specs that went back. */
+    /**
+     * The specs a capped pull never started return to the queue (another shard, or this one, runs them) without spending an
+     * attempt; the stuck one stays `not_run` with the cause `spec_timeout` and gets no fresh host. Returns the specs that went back.
+     */
     private async giveBackAfterCap(ctx: RunCtx, shard: ShardRun, ran: Ran, ordered: readonly string[]): Promise<string[]> {
         const { stuck, giveBack } = splitAtCap(ordered, new Set(ran.done.keys()), { ordered: ctx.inputs.config.runner === 'cypress' });
-        // A spec that held a shard for its whole cap is not given a fresh host's whole window either.
-        for (const spec of stuck) if (ran.missing.get(spec) === 'not_run') ctx.skipped.add(spec);
+        for (const spec of stuck) {
+            if (ran.missing.get(spec) !== 'not_run') continue;
+            ctx.skipped.add(spec);
+            ctx.specTimedOut.add(spec);
+        }
         const specs = giveBack.filter((s) => ran.missing.get(s) === 'not_run');
-        if (specs.length === 0) return [];
-        const back = await this.d.queue!.release(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, new Date(this.d.clock.now()), specs);
-        for (const spec of back.requeued) {
+        const back = await this.d.queue!.giveBack(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, specs);
+        for (const spec of back) {
             ran.missing.delete(spec);
             shard.planned = shard.planned.filter((s) => s !== spec);
         }
-        return back.requeued;
+        return back;
     }
 
     /**
@@ -1008,7 +1024,7 @@ export class SuiteEngine {
             }
             if (out.outcome === 'finished' || out.outcome === 'timeout' || out.outcome === 'cancelled') {
                 for (const s of remaining) missing.set(s, 'not_run');
-                return { done: col.done, missing };
+                return { done: col.done, missing, ...(out.outcome === 'timeout' ? { timedOut: true as const } : {}), ...(out.outcome !== 'finished' && out.survived ? { survived: true as const } : {}) };
             }
             if (out.outcome === 'infra') {
                 for (const s of remaining) missing.set(s, 'infra');
@@ -1198,7 +1214,7 @@ export class SuiteEngine {
                 ctx.req.organizationId,
                 ctx.req.suiteRunId,
                 { phase, shard: shard.shard },
-                [...shard.missing].map(([spec, status]) => ({ spec, status, durationMs: 0, tests: [], ...(status === 'infra' && cause ? { errorSignature: cause } : ctx.prImageCause && status === 'not_run' ? { errorSignature: ctx.prImageCause } : {}) })),
+                [...shard.missing].map(([spec, status]) => ({ spec, status, durationMs: 0, tests: [], ...(status === 'infra' && cause ? { errorSignature: cause } : status === 'not_run' && ctx.specTimedOut.has(spec) ? { errorSignature: 'spec_timeout' } : ctx.prImageCause && status === 'not_run' ? { errorSignature: ctx.prImageCause } : {}) })),
             );
         }
     }
@@ -1292,6 +1308,7 @@ export class SuiteEngine {
             ...(baseline ? { baseline } : {}),
             notRunSpecs,
             ...(ctx.prImageCause ? { notRunCause: notRunCauseOf(ctx.prImageCause) ?? 'unknown' } : {}),
+            ...(ctx.specTimedOut.size > 0 ? { notRunCauseBySpec: Object.fromEntries([...ctx.specTimedOut].map((s) => [s, 'spec_timeout' as const])) } : {}),
         });
         const requested = classification.requestTemplateBuild ? this.d.templates?.requestBuild?.(req.organizationId, req.environmentId) : undefined;
         if (requested) await settled(requested, 'template_build_request');

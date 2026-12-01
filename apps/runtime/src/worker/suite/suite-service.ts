@@ -75,7 +75,7 @@ export interface SuiteServiceDeps {
     claims?: Pick<RunClaims, 'forRun'>;
     runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts' | 'latestForPr'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results' | 'recordShardDiagnostics'>>;
     /** The spec queue of a run (section 6): the shards pull their specs from it. Absent: the plan is fixed per shard. */
-    queue?: Pick<PgSuiteQueue, 'seed' | 'claimNext' | 'renew' | 'complete' | 'release' | 'requeueExpired' | 'counts' | 'leftovers'>;
+    queue?: Pick<PgSuiteQueue, 'seed' | 'claimNext' | 'renew' | 'complete' | 'release' | 'giveBack' | 'requeueExpired' | 'counts' | 'leftovers'>;
     stats: Pick<PgSuiteSpecStats, 'read' | 'record'>;
     baselines?: Pick<PgSuiteBaselines, 'record' | 'findAmong'> & Partial<Pick<PgSuiteBaselines, 'newest'>>;
     /** What main said of each spec: kept by baselines and main re-runs, reused by the main re-run, read for the classifier. */

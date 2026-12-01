@@ -78,10 +78,11 @@ export function batchCapMs(specCount: number, specTimeoutMs: number | undefined)
 /**
  * A batch that ran out of its cap: the runner takes its specs in order, so the first one it never reported is the one that
  * held the shard (`stuck`, recorded `not_run`), and the specs after it never started (`giveBack`, returned to the queue for the
- * other shards). A runner that does not take them in order (`ordered: false`) names no culprit: every unreported spec is `stuck`.
+ * other shards). A runner that does not take them in order (`ordered: false`) names no culprit: every unreported spec goes back
+ * and none is stuck (a spec that hangs again is bounded by the cap and by its attempts).
  */
 export function splitAtCap(batchInOrder: readonly string[], reported: ReadonlySet<string>, o: { ordered: boolean }): { stuck: string[]; giveBack: string[] } {
     const left = batchInOrder.filter((s) => !reported.has(s));
-    if (!o.ordered || left.length === 0) return { stuck: left, giveBack: [] };
-    return { stuck: [left[0]], giveBack: left.slice(1) };
+    if (!o.ordered) return { stuck: [], giveBack: left };
+    return left.length === 0 ? { stuck: [], giveBack: [] } : { stuck: [left[0]], giveBack: left.slice(1) };
 }

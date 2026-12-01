@@ -61,9 +61,9 @@ export type DetachedOutcome =
     /** The process died with no exit status but left result files: the engine keeps them and re-runs the rest once. */
     | { outcome: 'crashed'; resultFiles: string[]; logTail: string; durationMs: number }
     /** The shard cap passed: the command was stopped; what finished is named. */
-    | { outcome: 'timeout'; resultFiles: string[]; logTail: string; durationMs: number }
+    | { outcome: 'timeout'; resultFiles: string[]; logTail: string; durationMs: number; survived?: true }
     /** The caller cancelled (`signal`): the command was stopped; what finished is named. */
-    | { outcome: 'cancelled'; resultFiles: string[]; logTail: string; durationMs: number }
+    | { outcome: 'cancelled'; resultFiles: string[]; logTail: string; durationMs: number; survived?: true }
     /** Never a regression: the runner left no result file, or the cell could not be asked (the closed list of section 9.2). */
     | { outcome: 'infra'; reason: InfraReason; exitCode?: number; logTail?: string; durationMs: number };
 
@@ -127,10 +127,12 @@ export async function runDetached(i: DetachedRunInput): Promise<DetachedOutcome>
     }
     // The shard's cap, or a cancel: stop the command and its children, then read what finished once more.
     const cancelled = !!i.signal?.aborted;
-    await i.env.exec(i.claimId, { stepId: `${i.key}:kill`, command: killScript(dir), timeoutMs: POLL_TIMEOUT_MS, ...where });
+    const killed = await i.env.exec(i.claimId, { stepId: `${i.key}:kill`, command: killScript(dir), timeoutMs: POLL_TIMEOUT_MS, ...where });
+    // A runner that ignored TERM and KILL (or a kill nobody answered) is still running: the caller must not start another command on this claim.
+    const survived = !(answered(killed) && killed.exitCode === 0 && !killed.stdout.includes(SURVIVOR));
     const final = await i.env.exec(i.claimId, { stepId: `${i.key}:poll:final`, command: pollScript(dir, cwd, i.resultsGlob), timeoutMs: POLL_TIMEOUT_MS, ...where });
     const report = (answered(final) && final.exitCode === 0 ? parseReport(final.stdout) : undefined) ?? last;
-    return { outcome: cancelled ? 'cancelled' : 'timeout', resultFiles: report?.files ?? [], logTail: report?.logTail ?? '', durationMs: took() };
+    return { outcome: cancelled ? 'cancelled' : 'timeout', resultFiles: report?.files ?? [], logTail: report?.logTail ?? '', durationMs: took(), ...(survived ? { survived: true as const } : {}) };
 }
 
 const answered = (r: StepResult | EnvError): r is StepResult => 'transport' in r && r.transport === 'ok';
@@ -195,12 +197,25 @@ function pollScript(dir: string, cwd: string, glob: string): string {
     ].join('\n');
 }
 
-/** Stops the command and everything it started. */
+/** What the kill script prints when something it was to stop is still running. */
+export const SURVIVOR = 'survivor';
+
+/**
+ * Stops the command and everything it started: TERM to the whole tree, a few seconds to leave, then KILL to what is left, and
+ * a last look. It prints `survivor` when a process of the tree is still alive.
+ */
 function killScript(dir: string): string {
     return [
         `D=${quote(dir)}`,
-        'killtree() { for c in $(pgrep -P "$1" 2>/dev/null); do killtree "$c"; done; kill -TERM "$1" 2>/dev/null; }',
-        '[ -e "$D/pid" ] && killtree "$(cat "$D/pid")"',
+        'tree() { echo "$1"; for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done; }',
+        'killtree() { for p in $ALL; do kill -"$1" "$p" 2>/dev/null; done; }',
+        'alive() { for p in $ALL; do kill -0 "$p" 2>/dev/null && return 0; done; return 1; }',
+        '[ -e "$D/pid" ] || exit 0',
+        'ALL=$(tree "$(cat "$D/pid")")',
+        'killtree TERM',
+        'n=0; while alive && [ "$n" -lt 5 ]; do sleep 1; n=$((n+1)); done',
+        'if alive; then killtree KILL; sleep 1; fi',
+        'if alive; then echo ' + SURVIVOR + '; fi',
         'exit 0',
     ].join('\n');
 }

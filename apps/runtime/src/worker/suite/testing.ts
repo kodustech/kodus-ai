@@ -2,7 +2,7 @@ import { type AcquireRequest, type Blocked, type Claim, type EnvError, type Exec
 import { afterLostClaim, batchSize, MAIN_HISTORY_RUNS, type MainObservation, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_LEASE_MS, type QueueEntry } from '@libs/runtime/suite';
 
 import type { CoverageMapRecord } from './coverage-collector';
-import { POLL_STATES } from './detached-exec';
+import { POLL_STATES, SURVIVOR } from './detached-exec';
 import type { BaselineRecord, PgSuiteBaselines } from './pg-suite-baselines';
 import type { PgSuiteRuns, StoredSuiteResult, SuiteArtifactRef, SuiteRunEnd, StoredSuiteRun, StoredSuiteShard, SuitePhase, SuiteResultRow, SuiteRunRecord, SuiteRunState, SuiteShardPlan } from './pg-suite-runs';
 import type { ServiceDiagnostics } from './suite-forward';
@@ -33,6 +33,8 @@ export interface FakeSuiteRun {
     resultsAt?: Record<string, number>;
     /** The cell has no exec service: every exec that names one is answered exec_service_unavailable. */
     refusesService?: boolean;
+    /** The kill leaves the process running: its answer names a survivor. */
+    survivesKill?: boolean;
     /** Polls (1-based) that answer a lost transport. */
     lostPolls?: number[];
 }
@@ -67,6 +69,7 @@ export class FakeSuiteEnvironment {
             return ok(req.stepId, '');
         }
         if (kind === 'kill') {
+            if (this.run.survivesKill) return ok(req.stepId, SURVIVOR);
             this.killedAt ??= this.clock.now();
             return ok(req.stepId, '');
         }
@@ -326,7 +329,7 @@ export class InMemorySuiteSelectionState implements Pick<PgSuiteSelectionState, 
 }
 
 /** The spec queue of a suite run, as the Postgres store keeps it (same methods, same rules: the integration spec holds the Postgres one to them). */
-export class InMemorySuiteQueue implements Pick<PgSuiteQueue, 'seed' | 'claimNext' | 'renew' | 'complete' | 'release' | 'requeueExpired' | 'counts' | 'leftovers'> {
+export class InMemorySuiteQueue implements Pick<PgSuiteQueue, 'seed' | 'claimNext' | 'renew' | 'complete' | 'release' | 'giveBack' | 'requeueExpired' | 'counts' | 'leftovers'> {
     private readonly rows = new Map<string, QueueEntry & { organizationId: string; suiteRunId: string; state: 'queued' | 'claimed' | 'done' | 'abandoned'; claimedBy?: number; attempts: number; leaseExpiresAt?: number }>();
     /** Every pull, in order, for a spec to read what the shards were handed. */
     readonly pulls: Array<{ shard: number; specs: string[] }> = [];
@@ -367,6 +370,11 @@ export class InMemorySuiteQueue implements Pick<PgSuiteQueue, 'seed' | 'claimNex
     }
     async release(organizationId: string, suiteRunId: string, shard: number, _now: Date, specs?: readonly string[]) {
         return this.lose(this.of(organizationId, suiteRunId).filter((r) => r.state === 'claimed' && r.claimedBy === shard && (!specs || specs.includes(r.spec))));
+    }
+    async giveBack(organizationId: string, suiteRunId: string, shard: number, specs: readonly string[]) {
+        const rows = this.of(organizationId, suiteRunId).filter((r) => r.state === 'claimed' && r.claimedBy === shard && specs.includes(r.spec));
+        for (const r of rows) Object.assign(r, { state: 'queued', claimedBy: undefined, leaseExpiresAt: undefined, attempts: Math.max(0, r.attempts - 1) });
+        return rows.map((r) => r.spec);
     }
     async requeueExpired(organizationId: string, suiteRunId: string, now: Date) {
         return this.lose(this.of(organizationId, suiteRunId).filter((r) => r.state === 'claimed' && r.leaseExpiresAt !== undefined && r.leaseExpiresAt <= now.getTime()));
@@ -414,7 +422,7 @@ export class FakeSuiteDemand implements SuiteHostDemand {
 // ---- a fake cell that runs a suite command in fake time
 
 /** What one attempt of a spec does: passes, fails with an error line, or kills the runner process before it reports. */
-export type FakeAttempt = 'pass' | { fail: string } | 'crash';
+export type FakeAttempt = 'pass' | { fail: string } | 'crash' | 'omit';
 export interface FakeSpec {
     /** How long the spec takes (default 20 s). */
     ms?: number;
@@ -448,6 +456,8 @@ export interface FakeSuiteWorld {
     diagnostics?: (service: string | undefined) => string;
     /** False: the suite container has no Kodus localhost forwarder (the probe answers `mode direct`, probes nothing at the gate and only the services it is given). Default: true. */
     forwarder?: boolean;
+    /** The runner ignores TERM and KILL: the kill answers `survivor` and the process keeps running. */
+    survivesKill?: boolean;
 }
 
 interface FakeProcess {
@@ -540,6 +550,7 @@ export class FakeSuiteCell {
         const key = req.stepId.split(':')[0];
         const proc = this.procs.get(`${claimId}|${key}`);
         if (req.stepId.endsWith(':kill')) {
+            if (this.world.survivesKill) return ok(SURVIVOR);
             if (proc) proc.killedAt ??= this.clock.now();
             return ok('');
         }
@@ -576,7 +587,7 @@ export class FakeSuiteCell {
         const key = req.stepId.split(':')[0];
         const id = `${claim.claimId}|${key}`;
         if (this.procs.has(id)) return '';
-        const specs = (/--specs "([^"]*)"/.exec(req.command)?.[1] ?? '').split(',').filter(Boolean);
+        const specs = (/--specs "([^"]*)"/.exec(req.command)?.[1] ?? '').split(/[, ]/).filter(Boolean);
         const env = Object.fromEntries([...req.command.matchAll(/^export ([A-Z_][A-Z0-9_]*)='([^']*)'$/gm)].map((m) => [m[1], m[2]]));
         this.starts.push({ claimId: claim.claimId, specs, env });
         if (env.NODE_V8_COVERAGE && specs[0]) this.coverageDirs.set(env.NODE_V8_COVERAGE, specs[0]);
@@ -594,6 +605,8 @@ export class FakeSuiteCell {
                 break;
             }
             t += (this.world.overheadMs ?? 0) + (plan.ms ?? 20_000);
+            // The runner exits normally but never reports this spec.
+            if (outcome === 'omit') continue;
             const failed = typeof outcome === 'object';
             if (failed) proc.exitCode = 1;
             const path = fileOf(spec);

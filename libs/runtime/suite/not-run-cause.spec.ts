@@ -1,4 +1,4 @@
-import { isPlatformNotRunCause, notRunCauseOf } from './not-run-cause';
+import { isPlatformNotRunCause, NOT_RUN_CAUSE_PHRASE, notRunCauseOf } from './not-run-cause';
 
 describe('the cause code of a hub refusal', () => {
     it('reads the hub reasons that are codes', () => {
@@ -16,5 +16,14 @@ describe('the cause code of a hub refusal', () => {
         expect(['builder_ended', 'wait_timeout', 'push_infra'].every((c) => isPlatformNotRunCause(c as never))).toBe(true);
         expect(isPlatformNotRunCause('cell_closing')).toBe(false);
         expect(['no_pr_image', 'nothing_built', 'secret_in_image', 'push_failed', 'unknown', undefined].some((c) => isPlatformNotRunCause(c as never))).toBe(false);
+    });
+});
+
+describe('spec_timeout', () => {
+    // A spec stopped at its cap is not the platform's fault (it may be the PR's own hang) and has a phrase of its own for the check.
+    it('is a code with a fixed phrase and never a platform cause', () => {
+        expect(notRunCauseOf('spec_timeout')).toBe('spec_timeout');
+        expect(isPlatformNotRunCause('spec_timeout')).toBe(false);
+        expect(NOT_RUN_CAUSE_PHRASE.spec_timeout).toBe('a spec ran past its time cap and was stopped');
     });
 });

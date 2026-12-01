@@ -124,6 +124,22 @@ export class PgSuiteQueue {
         return this.lose(`claimed_by = $4 AND ($5::text[] IS NULL OR spec = ANY($5::text[]))`, [organizationId, suiteRunId, now, shard, specs ? [...specs] : null]);
     }
 
+    /**
+     * Specs the shard was handed but never started (its command was stopped before them): back to the queue and the attempt they
+     * were handed out with is given back, so being returned costs a spec none of its `QUEUE_MAX_ATTEMPTS`. Returns the specs returned.
+     */
+    async giveBack(organizationId: string, suiteRunId: string, shard: number, specs: readonly string[]): Promise<string[]> {
+        if (specs.length === 0) return [];
+        const r = await this.pool.query(
+            `UPDATE runtime.runtime_suite_queue
+                SET state = 'queued', claimed_by = NULL, lease_expires_at = NULL, claimed_at = NULL, attempts = GREATEST(attempts - 1, 0)
+              WHERE organization_id = $1 AND suite_run_id = $2 AND state = 'claimed' AND claimed_by = $3 AND spec = ANY($4::text[])
+              RETURNING spec`,
+            [organizationId, suiteRunId, shard, [...specs]],
+        );
+        return (r.rows as Array<{ spec: string }>).map((x) => x.spec);
+    }
+
     /** The claims whose lease ran out at `now`: a shard that stopped renewing is taken to be dead. */
     async requeueExpired(organizationId: string, suiteRunId: string, now: Date): Promise<LostClaims> {
         return this.lose(`lease_expires_at <= $3::timestamptz`, [organizationId, suiteRunId, now]);

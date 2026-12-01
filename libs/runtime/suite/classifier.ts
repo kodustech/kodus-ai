@@ -63,6 +63,8 @@ export interface ClassifyInput {
     notRunSpecs: readonly string[];
     /** Why those specs never ran, when the engine knows (a PR image that never came); carried on each of them. */
     notRunCause?: NotRunCause;
+    /** A cause of its own for some specs (`spec_timeout`); it wins over `notRunCause` for them. */
+    notRunCauseBySpec?: Readonly<Record<string, NotRunCause>>;
     /**
      * What main's history says per spec (`mainSpecHistory`): a spec that gave different outcomes on one main commit is flaky there, so a PR
      * failure with a signature main's failures also had is that flake, not a regression.
@@ -222,6 +224,6 @@ export function classifyFailures(i: ClassifyInput): Classification {
         return make(f, pr.errorSignature === main.errorSignature ? 'pre_existing' : 'pre_existing_changed', sides);
     });
 
-    for (const spec of i.notRunSpecs) tests.push(make({ spec, title: '' }, 'unclassified', { reason: 'not_run', ...(i.notRunCause ? { causeCode: i.notRunCause } : {}) }));
+    for (const spec of i.notRunSpecs) tests.push(make({ spec, title: '' }, 'unclassified', { reason: 'not_run', ...((i.notRunCauseBySpec?.[spec] ?? i.notRunCause) ? { causeCode: (i.notRunCauseBySpec?.[spec] ?? i.notRunCause)! } : {}) }));
     return { tests, massFailure: i.plan.massFailure, requestTemplateBuild };
 }

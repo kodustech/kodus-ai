@@ -277,10 +277,17 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   gives its unfinished specs back at once (no wait for the lease) and stops pulling: a host that failed is not trusted with the rest.
 - **Unrun specs keep their planned shard.** A spec no shard ever held (none could start) is recorded on the shard the plan gave it (`spreadOnto`, by stored durations, else size), not on shard 0, so the stored plan keeps the spread the run asked for.
 - **The spec cap** (`suite.timeout.spec`, recipe only; absent means no cap). A pull of n specs may run at most n times the cap
-  (`batchCapMs`). When that, and not the shard's cap or the deadline, ends it, the runner's first unreported spec is the one that
-  held the shard (`splitAtCap`; Cypress takes its list in order): it is `not_run` and gets no fresh host, the specs after it go
-  back to the queue (`release`) for any shard, and the shard pulls again. Playwright runs specs in parallel, so it names no
-  culprit: its unreported specs stay `not_run`. Measured on the dev VM (Run 0b0e9ada): a lone spec the stats put at 114 s held
+  (`batchCapMs`). It counts only when the command itself timed out at that cap (`DetachedOutcome` `timeout`): a runner that
+  exited on its own, a gate wait or a crash retry never makes a spec stuck. Then the runner's first unreported spec is the one that
+  held the shard (`splitAtCap`): it is `not_run` with the cause `spec_timeout` ("a spec ran past its time cap and was stopped"; not a
+  platform cause, since a hang can be the PR's own) and gets no fresh host. **Decision open to the product owner:** it stays
+  `not_run` (neutral), not `failed`, for now. The specs after it never started and go back to the queue (`giveBack`, which returns
+  the attempt too, so being returned costs none of the two); they may be pulled again by the same shard, not only by another.
+  Playwright runs specs in parallel and names no culprit: every unreported spec goes back and none is marked, so a spec that
+  hangs there is bounded by the shard's cap, not the spec cap. That Cypress takes a batch's specs in the order given is assumed
+  from its CLI and **not verified live**. The stop is TERM to the process tree, five seconds, KILL to what is left, then a look:
+  when anything of the tree still runs (or the kill went unanswered) the shard pulls no more on that claim, so a second runner never
+  starts beside the first. Measured on the dev VM (Run 0b0e9ada): a lone spec the stats put at 114 s held
   shard 0 for 547 s (its result reported 163 s; its file landed only when the spec ended, found by the 30 s poll within 1 s), 14% of
   the shard's window; with `timeout: { spec: 300 }` it is stopped at 300 s.
 - **Shard count is a ceiling, not a goal.** `suite.shards` (committed by the customer) and the command's tokens are hard

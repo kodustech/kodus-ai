@@ -98,8 +98,8 @@ describe('the spec cap of a pull', () => {
         expect(splitAtCap(['a', 'b'], new Set(['a', 'b']), { ordered: true })).toEqual({ stuck: [], giveBack: [] });
     });
 
-    // A runner that runs specs in parallel names no culprit: every unreported spec stays not_run, none is handed out again.
-    it('names every unreported spec as stuck when the runner does not take them in order', () => {
-        expect(splitAtCap(['a', 'b', 'c'], new Set(['a']), { ordered: false })).toEqual({ stuck: ['b', 'c'], giveBack: [] });
+    // A runner that runs specs in parallel names no culprit: every unreported spec goes back to the queue.
+    it('gives every unreported spec back and names none stuck when the runner does not take them in order', () => {
+        expect(splitAtCap(['a', 'b', 'c'], new Set(['a']), { ordered: false })).toEqual({ stuck: [], giveBack: ['b', 'c'] });
     });
 });

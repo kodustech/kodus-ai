@@ -136,6 +136,20 @@ const entry = (spec: string, estMs: number | undefined, priority: 0 | 1 | 2 = 2)
         expect(await queue.counts(ORG, RUN)).toEqual({ queued: 1, claimed: 1, done: 0, abandoned: 0 });
     });
 
+    // A spec handed out but never started (its command was stopped before it) goes back whole: being returned never spends an attempt,
+    // so it can be handed out QUEUE_MAX_ATTEMPTS times more however often it was returned, and only the holder's own specs return.
+    it('gives back unstarted specs without spending their attempt', async () => {
+        await queue.seed(ORG, RUN, [entry('a', 90_000), entry('b', 80_000)]);
+        await claim(0, T0, { maxSpecs: 1 });
+        await claim(1, T0, { maxSpecs: 1 });
+        expect(await queue.giveBack(ORG, RUN, 0, ['a', 'b'])).toEqual(['a']);
+        expect(await claim(2, at(1_000), { maxSpecs: 1 })).toEqual(['a']);
+        expect(await queue.giveBack(ORG, RUN, 2, ['a'])).toEqual(['a']);
+        // Handed out twice so far, returned twice: a lost claim now still has an attempt left.
+        await claim(3, at(2_000), { maxSpecs: 1 });
+        expect(await queue.release(ORG, RUN, 3, at(3_000))).toEqual({ requeued: ['a'], abandoned: [] });
+    });
+
     // A finished spec is done for good: a late lease expiry or a release of its old holder cannot bring it back.
     it('does not bring a completed spec back', async () => {
         await queue.seed(ORG, RUN, [entry('a', 90_000)]);
