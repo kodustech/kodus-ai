@@ -65,10 +65,16 @@ function wantsBaseline(rec: EnvironmentSetupRecord): boolean {
 export const ENVIRONMENT_KEY_MARGIN_MS = 5 * 60_000;
 export const environmentKeyBoundMs = (): number => HARD_EXPIRY_MINUTES.setup * 60_000 + ENVIRONMENT_KEY_MARGIN_MS;
 
+/** The most a Run's template check waits for the build's row to be written. */
+export const BEGIN_WAIT_MS = 15_000;
+
 /** The in-process mark of an environment whose build is being decided or run: `true` until the build starts, then its promise. */
 interface Hold {
     state: Promise<void> | true;
     timer: NodeJS.Timeout;
+    /** Settles once the build's row is written (`building`), or when the decision ends with no build: what a Run host's template check waits on. */
+    begun: Promise<void>;
+    markBegun: () => void;
 }
 
 export class TemplateBuildTrigger {
@@ -83,11 +89,16 @@ export class TemplateBuildTrigger {
     /** Takes the environment's key in this tick (no await between the check and the set), bounded; undefined when it is held. */
     private take(key: string, environmentId: string): Hold | undefined {
         if (this.inflight.has(key)) return undefined;
+        let markBegun!: () => void;
+        const begun = new Promise<void>((r) => (markBegun = r));
         const hold: Hold = {
             state: true,
+            begun,
+            markBegun,
             timer: setTimeout(() => {
                 if (this.inflight.get(key) !== hold) return;
                 this.inflight.delete(key);
+                hold.markBegun();
                 this.d.log?.('template.key_expired', { environmentId, boundMs: environmentKeyBoundMs() });
             }, environmentKeyBoundMs()),
         };
@@ -99,18 +110,26 @@ export class TemplateBuildTrigger {
     /** Frees the key if it is still this hold's (an expired hold's late release never frees its successor's). */
     private release(key: string, hold: Hold): void {
         clearTimeout(hold.timer);
+        hold.markBegun();
         if (this.inflight.get(key) === hold) this.inflight.delete(key);
     }
 
     constructor(private readonly d: TemplateTriggerDeps) {}
 
-    /** A Run's host is being made on `poolId`: start the environment's build when it has no ready template. Never throws, never waits for the build. */
+    /**
+     * A Run's host is being made on `poolId`: start the environment's build when it has no ready template. Never throws. It waits
+     * until the build's template row is written `building` (a few reads and one insert, not the build), so the Run host's next
+     * look at the build (`TemplateResolver.build`) sees it and waits; it never waits for the build itself.
+     */
     async onDemand(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string }): Promise<void> {
         if (!req.environmentId || req.provider !== 'boat') return;
         try {
             const stored = await this.d.poolOf(req.poolId);
             if (!stored || (await this.d.store.readyName(req.organizationId, req.environmentId, req.poolId, cellBaseOf(stored.pool.hostClass) ?? ''))) return;
-            await this.start(req.organizationId, req.environmentId, stored.poolId, stored.pool);
+            const begun = this.start(req.organizationId, req.environmentId, stored.poolId, stored.pool);
+            // Bounded: a row write that stalls never holds the Run's host step for long (the Run's host then boots cold, as before).
+            let timer: NodeJS.Timeout | undefined;
+            await Promise.race([begun, new Promise<void>((r) => (timer = setTimeout(r, BEGIN_WAIT_MS)))]).finally(() => clearTimeout(timer));
         } catch (e) {
             this.d.log?.('template.trigger_failed', { environmentId: req.environmentId, error: (e as Error).message });
         }
@@ -162,7 +181,8 @@ export class TemplateBuildTrigger {
         const key = `${organizationId}/${environmentId}`;
         // Decided and taken before the first await: two concurrent starts cannot both pass.
         const hold = this.take(key, environmentId);
-        if (!hold) return;
+        // Held by a decision or build of this process: the caller still waits for its row to be written.
+        if (!hold) return this.inflight.get(key)?.begun;
         let building = false;
         try {
             const rec = await this.d.environmentSetups.get(environmentId);
@@ -193,7 +213,7 @@ export class TemplateBuildTrigger {
             // An async body: a build that throws synchronously is a rejection like any other. Every outcome ends in the finally.
             hold.state = (async () => {
                 try {
-                    const r = await this.d.build({ organizationId, environmentId, poolId, pool, fingerprint, ...(refresh ? { inputKey } : {}) });
+                    const r = await this.d.build({ organizationId, environmentId, poolId, pool, fingerprint, ...(refresh ? { inputKey } : {}), begun: hold.markBegun });
                     // A build another one already holds (already_building, superseded) ended nothing of its own.
                     if (r.ok === true || (r.reason !== 'already_building' && r.reason !== 'superseded')) this.d.metrics?.templateBuilt(r);
                     this.d.log?.('template.built', { environmentId, poolId, ok: r.ok, ...(refresh ? { refresh } : {}), ...(r.source ? { source: r.source } : {}), ...(r.ok === false ? { reason: r.reason, ...(r.cause ? { cause: r.cause } : {}) } : {}) });
@@ -209,6 +229,8 @@ export class TemplateBuildTrigger {
         } finally {
             if (!building) this.release(key, hold);
         }
+        // The build runs on; the caller waits only for its row (`begun`), which the build, its end or the key's bound settles.
+        await hold.begun;
     }
 }
 
@@ -221,7 +243,8 @@ export class TriggeringTemplateResolver implements TemplateResolver {
 
     async resolve(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string; cellBase?: string }) {
         const name = await this.inner.resolve(req);
-        if (!name) void this.trigger.onDemand(req);
+        // Awaited up to the template row being `building`, so the host step's build check right after sees it (per-run-host.ts waitForTemplate).
+        if (!name) await this.trigger.onDemand(req);
         return name;
     }
 

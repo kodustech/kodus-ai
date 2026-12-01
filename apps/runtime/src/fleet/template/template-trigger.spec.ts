@@ -27,6 +27,8 @@ function world(rec: EnvironmentSetupRecord | null = record()) {
         boatPoolsOf: async () => [{ poolId: 'p', pool }],
         build: async (req) => {
             builds.push(req);
+            // The real build writes the `building` row, then tells the trigger (build-template.ts).
+            req.begun?.();
             await gate;
             return { ok: true, name: 'n', reused: false };
         },
@@ -107,6 +109,39 @@ describe('when an environment template is built', () => {
         expect(w.builds).toEqual([expect.objectContaining({ organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint: FP })]);
         w.release();
     });
+    it('returns from a Run demand only once the build wrote its row, not when the build ends', async () => {
+        const order: string[] = [];
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const trigger = new TemplateBuildTrigger({
+            store: new InMemoryTemplateStore(),
+            environmentSetups: { get: async () => record() },
+            poolOf: async (poolId) => ({ poolId, pool }),
+            boatPoolsOf: async () => [],
+            build: async (req) => {
+                await new Promise((r) => setImmediate(r));
+                order.push('row');
+                req.begun?.();
+                await gate;
+                order.push('end');
+                return { ok: true, name: 'n', reused: false };
+            },
+        });
+        await trigger.onDemand(demand);
+        expect(order).toEqual(['row']);
+        release();
+    });
+    it('does not hold a Run demand for a build that ends without a row (refused before it began)', async () => {
+        const trigger = new TemplateBuildTrigger({
+            store: new InMemoryTemplateStore(),
+            environmentSetups: { get: async () => record() },
+            poolOf: async (poolId) => ({ poolId, pool }),
+            boatPoolsOf: async () => [],
+            build: async () => ({ ok: false, reason: 'org_not_admitted' }),
+        });
+        await trigger.onDemand(demand);
+        expect(trigger.heldKeys()).toBe(0);
+    });
     it('starts a build when the ready template was built from a cell base the pool no longer names', async () => {
         const w = world();
         await w.store.begin({ organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint: FP, name: 'n-old', cellBase: 'kodus-cell-v9' });
@@ -146,7 +181,7 @@ describe('when an environment template is built', () => {
         const w = world();
         const resolver = new TriggeringTemplateResolver({ resolve: async () => null }, w.trigger);
         expect(await resolver.resolve(demand)).toBeNull();
-        await new Promise((r) => setImmediate(r));
+        // No wait: the resolver returned only after the build's row was written, so the host step's next look at the build sees it.
         expect(w.builds).toHaveLength(1);
         w.release();
     });
@@ -256,7 +291,7 @@ describe('the environment key of a build', () => {
             environmentSetups: { get: over.get ?? (async () => over.rec ?? record()) },
             poolOf: async (poolId) => ({ poolId, pool }),
             boatPoolsOf: async () => [{ poolId: 'p', pool }],
-            build: (req) => (builds.push(req), build(req)),
+            build: (req) => (builds.push(req), req.begun?.(), build(req)),
             log: (m) => void logs.push(m),
         });
         return { store, trigger, logs, builds };
@@ -274,7 +309,7 @@ describe('the environment key of a build', () => {
             environmentSetups: { get: (id) => slow(record({ environmentId: id })) },
             poolOf: async (poolId) => ({ poolId, pool }),
             boatPoolsOf: async () => [{ poolId: 'p', pool }],
-            build: (req) => (builds.push(req), new Promise(() => undefined)),
+            build: (req) => (builds.push(req), req.begun?.(), new Promise(() => undefined)),
         });
         const all = Promise.all([trigger.onDemand(demand), trigger.onDemand(demand), trigger.onDemand({ ...demand, environmentId: 'env-2' })]);
         await jest.advanceTimersByTimeAsync(5_000);
@@ -371,7 +406,9 @@ describe('the environment key of a build', () => {
         function rowBuild(store: InMemoryTemplateStore, hostId: string, gate: Promise<void>, wrote: string[]): Build {
             return async (req) => {
                 const key = { organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint };
-                if (!(await store.begin({ ...key, name: `n-${hostId}`, cellBase: '', setupHostId: hostId }))) return { ok: false, reason: 'already_building' };
+                const began = await store.begin({ ...key, name: `n-${hostId}`, cellBase: '', setupHostId: hostId });
+                req.begun?.();
+                if (!began) return { ok: false, reason: 'already_building' };
                 await gate;
                 if (!(await store.stillBuilding(key, hostId))) return { ok: false, reason: 'superseded' };
                 await store.promote(key);

@@ -180,6 +180,14 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         expect(recordedBeforeBoot).toBe(w.hosts.booted[0]);
     });
 
+    it('tells the caller once the building row is written, before any setup host exists', async () => {
+        const w = world();
+        let rowsAtBegun = -1;
+        let hostsAtBegun = -1;
+        await buildEnvironmentTemplate({ ...w.req, begun: () => ((rowsAtBegun = w.store.rows.filter((x) => x.state === 'building').length), (hostsAtBegun = w.hosts.booted.length)) }, w.deps);
+        expect([rowsAtBegun, hostsAtBegun]).toEqual([1, 0]);
+    });
+
     it('a retry of a failed template boots a setup host of its own: the hub never enrolls a host id twice', async () => {
         const w = world();
         w.hosts.bake = { ok: false, reason: 'bake_failed' };

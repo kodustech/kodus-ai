@@ -53,6 +53,8 @@ export interface BuildTemplateRequest {
     fingerprint: string;
     /** The key the template's bake must report (host-providers.md §8.2.2); the fingerprint when absent. */
     inputKey?: string;
+    /** Called once the row's `begin` has been decided (the template row is `building`, or another build holds it): what a Run host waits on to see the build (template-trigger.ts). */
+    begun?: () => void;
 }
 
 /** `source`: what the setup host was created from; absent when no host was made (reused, refused, or the boot itself threw). */
@@ -97,7 +99,9 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     // One host per attempt: the hub enrolls a host id once, so a retry of the same template needs its own.
     const hostId = `tpl-${randomBytes(12).toString('hex')}`;
     // The row names the setup host before it exists: the orphan pass spares it while the template builds.
-    if (!(await d.store.begin({ ...key, name, cellBase: d.cellBase, setupHostId: hostId, inputKey: req.inputKey ?? req.fingerprint }))) return { ok: false, reason: 'already_building' };
+    const began = await d.store.begin({ ...key, name, cellBase: d.cellBase, setupHostId: hostId, inputKey: req.inputKey ?? req.fingerprint });
+    req.begun?.();
+    if (!began) return { ok: false, reason: 'already_building' };
     let source: TemplateSource | undefined;
     const fail = async (reason: Exclude<BuildTemplateResult, { ok: true }>['reason'], cause?: string) => {
         await d.store.fail(key, `${cause ? `${reason}:${cause}` : reason}${source === 'template' ? TEMPLATE_SOURCED_FAILURE : ''}`, hostId);
