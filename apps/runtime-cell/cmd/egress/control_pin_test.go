@@ -53,7 +53,7 @@ func TestEveryLauncherOfAControlPortBinaryPinsTheAgent(t *testing.T) {
 		if !strings.HasSuffix(path, ".sh") && !strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) //nolint:gosec // G122: a test reading this repository's own launchers; the paths are not attacker-controlled
 		if err != nil {
 			return err
 		}
