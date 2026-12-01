@@ -12,6 +12,7 @@ import {
     estimateDurations,
     estimateTotalMs,
     failFast,
+    isEnvironmentFailure,
     hostsToAsk,
     mainOutcomeAt,
     mainSpecHistory,
@@ -351,7 +352,9 @@ interface RunCtx {
     demandShards: Set<number>;
     lastDemandAt: number;
     /** Specs in the order they finished in the first pass, across shards: what fail fast reads (6.1). */
-    finished: Array<{ spec: string; failed: boolean }>;
+    finished: Array<{ spec: string; failed: boolean; ignored?: boolean }>;
+    /** Shards whose first finished spec (the warm-up one) fail fast has already passed over. */
+    warmedUp: Set<number>;
     /** Aborted when fail fast stops the first pass: every shard's command is stopped. */
     stop: AbortController;
     /** The specs fail fast left unrun: they are `not_run` and are not given a fresh host either. */
@@ -440,6 +443,7 @@ export class SuiteEngine {
             demandShards: new Set(),
             lastDemandAt: clock.now(),
             finished: [],
+            warmedUp: new Set(),
             stop: new AbortController(),
             skipped: new Set(),
             specTimedOut: new Set(),
@@ -1138,7 +1142,12 @@ export class SuiteEngine {
                 if (leaked) ctx.leaked = true;
                 col.done.set(spec, result);
                 fresh.push(result);
-                if (this.failsFast(ctx, col)) ctx.finished.push({ spec, failed: result.status === 'failed' });
+                if (this.failsFast(ctx, col)) {
+                    // Not judged: the first spec each shard finishes (the app may still be warming up) and a red that only says a local service did not answer.
+                    const warmup = !ctx.warmedUp.has(col.shard);
+                    ctx.warmedUp.add(col.shard);
+                    ctx.finished.push({ spec, failed: result.status === 'failed', ...(warmup || isEnvironmentFailure(result) ? { ignored: true } : {}) });
+                }
             }
         }
         if (fresh.length === 0) return;

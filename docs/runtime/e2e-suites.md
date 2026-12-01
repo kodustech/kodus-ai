@@ -379,7 +379,13 @@ full. A push that changes the merge base (a rebase) resets to a normal selection
 changed files covered first), then the rest by duration. Balancing (6) still decides which shard a spec goes to; the
 order only applies inside the bin. If the first spec batch (the first `max(5, 10%)` specs of the run) already fails over
 25%, the engine stops the first pass, marks the remaining as `not_run`, and the classifier sees a mass failure (9.4)
-instead of paying the full wall time.
+instead of paying the full wall time. Fail fast judges only specs that failed or passed for their own reasons: (a) a
+spec whose every failed test failed on a request to 127.0.0.1 that got no answer (reset, refused, timed out, "failed
+without a response") is environment noise and takes no place in the batch; (b) the first spec each shard finishes is
+warm-up (the app's emulator may still be cold) and is not judged either. The batch is the first `max(5, 10%)` judged
+specs in finish order; ignored specs still ran, so they are never `not_run`. Reason: dev Run 107549ae cut a 74-spec
+suite after 8 on two cold-emulator `cy.request()` failures and one real failure. Built and unit-tested (engine test
+with the fake env); not proven live.
 
 **The classifier is unchanged**: it runs on whatever failed (a re-run only of what failed, on the PR and on main).
 Selection decides what runs; classification decides what a red means.
@@ -847,7 +853,7 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
     new merge base; a `pre_existing` earlier failure is not forced in.
 14. **Risk-first order and fail fast**. Test first: within a bin, failed-before then diff-covering then the rest by
     duration; balance unchanged; 3 of the first 10 specs failing (over 25%) stops the first pass and marks the rest
-    `not_run`, 2 of 10 does not.
+    `not_run`, 2 of 10 does not; reds on a dead local service and a shard's first spec are not counted.
 15. **Publish**: check slot, summary (with the selection reason), annotations (over 50 paged), conclusion rules; the Run
     finding `e2e_regression` and verdict states (`partly_tested` when unclassified).
 16. **Run orchestrator stage and CI mode trigger**; one engine, both modes' publish differences tested.

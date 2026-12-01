@@ -1,6 +1,7 @@
 import { balanceSpecs } from './balance';
 import { planReruns } from './classifier';
-import { failFast, orderBin, orderBins } from './order';
+import { failFast, isEnvironmentFailure, orderBin, orderBins } from './order';
+import type { SpecResult } from './types';
 
 const stats = (o: Record<string, number>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { p50Ms: v }]));
 
@@ -79,5 +80,40 @@ describe('failFast feeds the classifier', () => {
         expect(failFast({ allSpecs, finished }).stop).toBe(true);
         const failures = finished.filter((r) => r.failed).map((r) => ({ spec: r.spec, title: 't', kind: 'test' as const, timedOut: false, errorSignature: 'E' }));
         expect(planReruns({ specsRun: finished.length, failures })).toMatchObject({ massFailure: true, rerunSpecs: [] });
+    });
+});
+
+describe('fail fast does not judge the environment', () => {
+    const ids = (n: number) => Array.from({ length: n }, (_, i) => `s${i}`);
+    const entries = (marks: Array<'f' | 'p' | 'i'>) => marks.map((m, i) => ({ spec: `s${i}`, failed: m === 'f', ...(m === 'i' ? { ignored: true } : {}) }));
+    const failedWith = (...errors: string[]): SpecResult => ({
+        spec: 'a.cy.ts',
+        status: 'failed',
+        durationMs: 0,
+        tests: errors.map((error, i) => ({ title: `t${i}`, status: 'failed' as const, attempts: [{ ms: 0, status: 'failed' as const, error }] })),
+    });
+    const noAnswer = '`cy.request()` failed trying to load:\n\nhttp://127.0.0.1:5001/p/us-central1/iam-api/x\n\nThe request failed without a response';
+
+    it('classifies a spec red only on a local request that got no answer as environment', () => {
+        expect(isEnvironmentFailure(failedWith(noAnswer))).toBe(true);
+        expect(isEnvironmentFailure(failedWith(noAnswer.replace('The request failed without a response', 'Error: connect ECONNREFUSED 127.0.0.1:5001')))).toBe(true);
+    });
+    it('does not classify a real assertion, a mixed spec, a remote host or a pass', () => {
+        expect(isEnvironmentFailure(failedWith('AssertionError: expected 3 to equal 4'))).toBe(false);
+        expect(isEnvironmentFailure(failedWith(noAnswer, 'AssertionError: expected 3 to equal 4'))).toBe(false);
+        expect(isEnvironmentFailure(failedWith(noAnswer.replace('127.0.0.1', 'api.example.test')))).toBe(false);
+        expect(isEnvironmentFailure({ ...failedWith(noAnswer), status: 'passed' })).toBe(false);
+    });
+    it('ignored specs are out of the batch: 2 ignored and 1 failure in the first 8 judged does not stop', () => {
+        expect(failFast({ allSpecs: ids(74), finished: entries(['i', 'i', 'f', 'p', 'p', 'p', 'p', 'p', 'p', 'p']) }).stop).toBe(false);
+    });
+    it('the window slides over the judged specs: a failure after the ignored ones still counts in the batch', () => {
+        // batch of 8 of 74: ignored specs do not take a place, so failures 9 and 10 of the finish order are still inside it.
+        const r = failFast({ allSpecs: ids(74), finished: entries(['i', 'i', 'i', 'f', 'p', 'p', 'p', 'p', 'p', 'f', 'f']) });
+        expect(r.stop).toBe(true);
+        expect(r.notRun).toHaveLength(63);
+    });
+    it('real mass failure still stops: 4 failures in the first 8 judged', () => {
+        expect(failFast({ allSpecs: ids(74), finished: entries(['i', 'f', 'f', 'p', 'f', 'p', 'f']) }).stop).toBe(true);
     });
 });

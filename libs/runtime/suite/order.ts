@@ -1,4 +1,5 @@
 import type { BalancedPlan } from './balance';
+import type { SpecResult } from './types';
 
 // Risk-first order and fail fast (docs/runtime/e2e-suites.md section 6.1). The
 // balance decides which shard a spec goes to; this only orders inside a shard,
@@ -40,7 +41,24 @@ export const FAIL_FAST_RATIO = 0.25;
 export interface FailFastInput {
     allSpecs: readonly string[];
     /** Finished specs in the order they finished, across shards. */
-    finished: ReadonlyArray<{ spec: string; failed: boolean }>;
+    finished: ReadonlyArray<{ spec: string; failed: boolean; /** Not judged: an environment failure, or a spec of a shard's warm-up. It is neither a failure nor a pass for the batch. */ ignored?: boolean }>;
+}
+
+const LOOPBACK_FAILED_REQUEST = /failed trying to load:\s*https?:\/\/(?:127\.0\.0\.1|localhost):\d+/;
+const NO_ANSWER = /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up)\b|without a response/;
+
+/**
+ * A spec red only because a request to a service on this host (127.0.0.1) got no answer: reset, refused, timed out or
+ * "failed without a response". That is a service still cold or gone, not the build: fail fast does not count it
+ * (the incident of Run 107549ae, where two such specs and one real failure cut a 74-spec suite after 8).
+ */
+export function isEnvironmentFailure(r: SpecResult): boolean {
+    const failed = r.tests.filter((t) => t.status === 'failed');
+    if (r.status !== 'failed' || failed.length === 0) return false;
+    return failed.every((t) => {
+        const error = [...t.attempts].reverse().find((a) => a.status === 'failed')?.error ?? '';
+        return LOOPBACK_FAILED_REQUEST.test(error) && NO_ANSWER.test(error);
+    });
 }
 
 export interface FailFastDecision {
@@ -54,13 +72,16 @@ export interface FailFastDecision {
  * the remaining specs `not_run`: the classifier then sees a mass failure
  * (`planReruns` with `specsRun` = the finished count) instead of paying the
  * full wall time. Decided as soon as the failures already exceed the share of
- * the whole batch, since later results cannot lower it.
+ * the whole batch, since later results cannot lower it. A finished spec marked
+ * `ignored` is neither a failure nor a pass for the batch, but it did run, so it
+ * is not `not_run`.
  */
 export function failFast(i: FailFastInput): FailFastDecision {
     const total = i.allSpecs.length;
     const batch = Math.min(total, Math.max(FAIL_FAST_MIN_BATCH, Math.ceil(total * FAIL_FAST_BATCH_SHARE)));
     if (batch === 0) return { stop: false, notRun: [] };
-    const failed = i.finished.slice(0, batch).filter((r) => r.failed).length;
+    // The batch is the first specs judged, in finish order: the ignored ones (environment noise, warm-up) are not in it.
+    const failed = i.finished.filter((r) => !r.ignored).slice(0, batch).filter((r) => r.failed).length;
     if (failed / batch <= FAIL_FAST_RATIO) return { stop: false, notRun: [] };
     const done = new Set(i.finished.map((r) => r.spec));
     return { stop: true, notRun: i.allSpecs.filter((s) => !done.has(s)) };

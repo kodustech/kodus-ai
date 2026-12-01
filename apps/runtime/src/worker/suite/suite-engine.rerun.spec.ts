@@ -132,11 +132,11 @@ describe('re-running what failed in the first pass', () => {
     });
 
     it('more than 25% of the specs red is the environment, not the tests: nothing is re-run and nothing is a regression', async () => {
-        const w = world({ specs: { 'a.cy.ts': { pr: [{ fail: ERR }] }, 'b.cy.ts': { pr: [{ fail: ERR }] }, 'c.cy.ts': {}, 'd.cy.ts': {} } });
+        const w = world({ specs: { 'a.cy.ts': { pr: [{ fail: ERR }] }, 'b.cy.ts': { pr: [{ fail: ERR }] }, 'c.cy.ts': { pr: [{ fail: ERR }] }, 'd.cy.ts': {} } });
         const out = await w.run();
         expect(out.classification?.massFailure).toBe(true);
-        // The two red specs, and d, which fail fast (6.1) left unrun once the first batch was over 25% red.
-        expect(classOf(out)).toEqual({ 'a.cy.ts': 'unclassified', 'b.cy.ts': 'unclassified', 'd.cy.ts': 'unclassified' });
+        // The three red specs (the first of a shard is warm-up, not judged), and d, which fail fast (6.1) left unrun once the first batch was over 25% red.
+        expect(classOf(out)).toEqual({ 'a.cy.ts': 'unclassified', 'b.cy.ts': 'unclassified', 'c.cy.ts': 'unclassified', 'd.cy.ts': 'unclassified' });
         expect(w.cell.starts).toHaveLength(1);
         expect(out.state).toBe('neutral');
     });

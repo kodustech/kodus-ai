@@ -14,7 +14,7 @@ export { isPlatformNotRunCause, NOT_RUN_CAUSE_PHRASE, NOT_RUN_CAUSES, notRunCaus
 export type { NotRunCause } from './not-run-cause';
 export { planRepush } from './repush';
 export type { PreviousSuiteRun, RepushInput, RepushPlan } from './repush';
-export { FAIL_FAST_BATCH_SHARE, FAIL_FAST_MIN_BATCH, FAIL_FAST_RATIO, failFast, orderBin, orderBins } from './order';
+export { FAIL_FAST_BATCH_SHARE, FAIL_FAST_MIN_BATCH, FAIL_FAST_RATIO, failFast, isEnvironmentFailure, orderBin, orderBins } from './order';
 export type { FailFastDecision, FailFastInput, OrderContext } from './order';
 export { hostsToAsk, spreadOnto } from './hosts';
 export type { ShardSpecs } from './hosts';
