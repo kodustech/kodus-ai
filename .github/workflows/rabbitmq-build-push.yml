@@ -107,6 +107,7 @@ jobs:
                   output: "trivy-rabbitmq.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Upload Trivy SARIF reports
