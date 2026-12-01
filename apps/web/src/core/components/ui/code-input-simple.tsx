@@ -1,13 +1,41 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
-
 // The deep-module typings are declared by the package-root types.
 import type {} from "react-syntax-highlighter";
 
-import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism";
+import React, {
+    lazy,
+    Suspense,
+    useCallback,
+    useEffect,
+    useRef,
+    useState,
+} from "react";
 import atomDark from "react-syntax-highlighter/dist/esm/styles/prism/atom-dark";
 import { cn } from "src/core/utils/components";
+
+// Prism with every grammar is ~600 KB of JS. Load it with the editor instead
+// of with the page; until it arrives the overlay shows the same transparent
+// text it shows before mount.
+const PlainCode = ({ value }: { value: string }) => (
+    <pre
+        style={{
+            margin: 0,
+            padding: 0,
+            fontFamily: "Fira Code, Monaco, monospace",
+            fontSize: "13px",
+            lineHeight: 1.5,
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+            color: "transparent",
+        }}>
+        {value}
+    </pre>
+);
+
+const SyntaxHighlighter = lazy(
+    () => import("react-syntax-highlighter/dist/esm/prism"),
+);
 
 type CodeInputSimpleProps = {
     value: string;
@@ -63,40 +91,30 @@ export function CodeInputSimple({
                 }}
                 suppressHydrationWarning>
                 {isMounted ? (
-                    <SyntaxHighlighter
-                        language={language}
-                        style={atomDark}
-                        customStyle={{
-                            margin: 0,
-                            padding: 0,
-                            backgroundColor: "transparent",
-                            fontSize: "13px",
-                            fontFamily: "Fira Code, Monaco, monospace",
-                            lineHeight: 1.5,
-                        }}
-                        wrapLines={true}
-                        lineProps={{
-                            style: {
-                                whiteSpace: "pre-wrap",
-                                wordBreak: "break-word",
-                            },
-                        }}>
-                        {value}
-                    </SyntaxHighlighter>
+                    <Suspense fallback={<PlainCode value={value} />}>
+                        <SyntaxHighlighter
+                            language={language}
+                            style={atomDark}
+                            customStyle={{
+                                margin: 0,
+                                padding: 0,
+                                backgroundColor: "transparent",
+                                fontSize: "13px",
+                                fontFamily: "Fira Code, Monaco, monospace",
+                                lineHeight: 1.5,
+                            }}
+                            wrapLines={true}
+                            lineProps={{
+                                style: {
+                                    whiteSpace: "pre-wrap",
+                                    wordBreak: "break-word",
+                                },
+                            }}>
+                            {value}
+                        </SyntaxHighlighter>
+                    </Suspense>
                 ) : (
-                    <pre
-                        style={{
-                            margin: 0,
-                            padding: 0,
-                            fontFamily: "Fira Code, Monaco, monospace",
-                            fontSize: "13px",
-                            lineHeight: 1.5,
-                            whiteSpace: "pre-wrap",
-                            wordBreak: "break-word",
-                            color: "transparent",
-                        }}>
-                        {value}
-                    </pre>
+                    <PlainCode value={value} />
                 )}
             </div>
 
