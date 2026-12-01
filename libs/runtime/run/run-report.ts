@@ -205,9 +205,10 @@ export type BootBlockerCause = (typeof BOOT_BLOCKER_CAUSES)[number];
  * Why the planner left an entry point with no probe (reason no_probe): a closed set, never the planner's text.
  * plan_failed: it produced no valid plan; planner_declined: it listed the entry point as one no request reaches;
  * explored_no_probe: it explored the base machine and still submitted no probe for it; no_probe_submitted: it
- * submitted a plan with no probe for it and explored nothing.
+ * submitted a plan with no probe for it and explored nothing; validation_only: its probes were answered with the
+ * same 4xx on both sides, so none got past validation to the changed code.
  */
-export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted'] as const;
+export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only'] as const;
 export type NoProbeCause = (typeof NO_PROBE_CAUSES)[number];
 
 /** An entry point without sufficient evidence for success, and why. */

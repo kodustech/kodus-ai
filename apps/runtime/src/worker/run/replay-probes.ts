@@ -100,7 +100,7 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
                 stability: policy,
             }),
         );
-        const { steps, lanes, responseDiff, statusChange } = replayed;
+        const { steps, lanes, responseDiff, statusChange, sameClientError } = replayed;
         // A probe sent the base's drawn identity on a Run whose sides do not share one: its result never enters the history.
         const skewed = !!ready.identityMismatch && usesRunIdentity(planned.probe);
         if (key && !skewed) {
@@ -154,6 +154,7 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
             ...(lanes ? { lanes } : {}),
             ...(responseDiff ? { responseDiff } : {}),
             ...(statusChange ? { statusChange } : {}),
+            ...(sameClientError ? { sameClientError } : {}),
             ...leafChangesOf(
                 leavesOfFinding(decision, steps, (text) => redactCanaries(redactPatterns(text).text, canaries), leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) })),
             ),

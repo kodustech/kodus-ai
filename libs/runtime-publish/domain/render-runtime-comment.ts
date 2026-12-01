@@ -326,6 +326,7 @@ const NO_PROBE_CAUSE_LABEL: Record<NonNullable<RuntimeRunReport['uncovered'][num
     planner_declined: 'Kody judged that no request can reach it',
     explored_no_probe: 'Kody explored the app but found no request that reaches it',
     no_probe_submitted: 'the test plan had no test for it',
+    validation_only: 'its requests were refused the same way on both sides before the changed code ran',
 };
 
 const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>

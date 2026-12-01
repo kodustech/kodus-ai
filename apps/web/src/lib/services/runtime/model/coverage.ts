@@ -52,6 +52,8 @@ const NO_PROBE_CAUSE_REASON: Record<
     explored_no_probe:
         "No test for this file: Kody explored the app but found no request that reaches it.",
     no_probe_submitted: "No test for this file: the test plan had no test for it.",
+    validation_only:
+        "Not tested: every request to it was refused the same way (same 4xx) on both sides, before the changed code ran.",
 };
 
 /** The first try after a reset that hit a cold app, said on the side it happened. */

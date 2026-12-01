@@ -5,7 +5,7 @@ import { type Probe, WARMUP_PROBE_SUFFIX } from '@libs/runtime/probe';
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 import type { Given } from '@libs/runtime/contracts/probe-given';
 import { laneOf, type ReplayLane, type ReplayLanes, replayLanesOf } from '@libs/runtime/run/replay-lanes';
-import { type ResponseDiff, responseDiffOf, type ResponseSample, statusChangeOf, responseTextSample } from '@libs/runtime/run/response-diff';
+import { type ResponseDiff, responseDiffOf, type ResponseSample, statusChangeOf, agreedClientErrorOf, responseTextSample } from '@libs/runtime/run/response-diff';
 import { redactPatterns } from '@libs/runtime/redaction';
 
 import { Canary, CanaryLeakError, containsCanary, redactCanaries, redactDeep } from '../canary/canary';
@@ -39,6 +39,8 @@ export interface ReplayResult {
     /** What the two answers differ in, field by field, from the same rounds as the lanes; absent when they match or a side has none. */
     responseDiff?: ResponseDiff;
     statusChange?: { base: number; pr: number };
+    /** Both sides answered this same 4xx: the request never got past validation or authentication. */
+    sameClientError?: number;
 }
 
 /** What the cell captures around every probe round (EVIDENCE-CAPTURE-DESIGN); the hub trims it to the cell's features. */
@@ -385,11 +387,12 @@ export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
     };
 
     /** Shown only: the verdict is already decided, this never changes it. */
-    function diffOf(differing: string[], masked: string[]): { responseDiff?: ResponseDiff; statusChange?: { base: number; pr: number } } {
+    function diffOf(differing: string[], masked: string[]): { responseDiff?: ResponseDiff; statusChange?: { base: number; pr: number }; sameClientError?: number } {
         if (!answers.base || !answers.pr) return {};
         const responseDiff = responseDiffOf({ base: answers.base, pr: answers.pr, differing, masked, clean });
         const statusChange = statusChangeOf(answers.base, answers.pr);
-        return { ...(responseDiff ? { responseDiff } : {}), ...(statusChange ? { statusChange } : {}) };
+        const sameClientError = agreedClientErrorOf(answers.base, answers.pr);
+        return { ...(responseDiff ? { responseDiff } : {}), ...(statusChange ? { statusChange } : {}), ...(sameClientError ? { sameClientError } : {}) };
     }
 
     function lanesOf(differingFields: string[]): { lanes?: ReplayLanes } {

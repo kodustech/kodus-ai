@@ -23,7 +23,7 @@ const keptOrder: Answers = { base: json(200, '{"total":3}'), pr: json(200, '{"to
 /** The shop where the plan's probes agree on both sides, so only a kept check can tell the PR apart. */
 function shop(kept: Answers = keptOrder) {
     const probes = {
-        'orders-empty-cart': { base: json(400, '{"error":"cart is empty"}'), pr: json(400, '{"error":"cart is empty"}') },
+        'orders-empty-cart': { base: json(200, '{"ok":true}'), pr: json(200, '{"ok":true}') },
         'orders-list': SCENARIOS.shop.probes!['orders-list'],
         [PROBE_ID]: kept,
     };

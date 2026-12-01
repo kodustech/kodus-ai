@@ -724,6 +724,18 @@ describe('a changed helper in a large monorepo (exploring, not giving up)', () =
         expect(r).toMatchObject({ status: 'explore', commands: [expect.stringContaining('--post-data')] });
     });
 
+    // Behavior: exec -> a 422 observation -> an empty plan is sent back asking for a VALID request, never a validation-only probe.
+    it('after a 422 observation the nudge asks for a valid request that reaches the changed code', async () => {
+        const decline = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: a bare request answered 422'] } };
+        const prompts = scripted([decline, { tool: EXEC_ON_BASE_TOOL, input: { commands: ['cat functions/orders/src/index.ts'], notes: 'read the validator' } }]);
+        const observations = [{ index: 0, stepId: 's0', command: "wget -qO- --post-data='{}' http://localhost:5001/demo/us-central1/orders/orders", exitCode: 8, stdout: '', stderr: '422 Unprocessable Entity', durationMs: 5, failed: true }] as unknown as RunPlanRequest['observations'];
+        const r = await runMono(monoRequest({ round: 1, execLeft: 4, observations, notes: 'bare body answered 422' }));
+        expect(prompts[1]).toContain('probe a VALID request that reaches the changed code');
+        expect(prompts[1]).toContain('never claim it covers the change');
+        expect(prompts[1]).not.toContain('better than none');
+        expect(r).toMatchObject({ status: 'explore', commands: [expect.stringContaining('cat ')] });
+    });
+
     // Behavior: honesty stays: a later round that holds its empty plan after the nudge stands with its cannotProve, and a round with no command left is never nudged.
     it('lets a later round decline stand after one nudge', async () => {
         const decline = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: only a job reaches it'] } };
@@ -737,6 +749,8 @@ describe('a changed helper in a large monorepo (exploring, not giving up)', () =
     it('tells the model a 422 is a reached route and a 404 or 401 is a retry', () => {
         const system = testPlannerSystemPrompt(['packages/shared/src/total.ts']);
         expect(system).toContain('answers a bare request with 422 or 400 is reached');
+        expect(system).not.toContain('better than none');
+        expect(system).toContain('A probe that stops at validation covers nothing');
         expect(system).toContain('retry with the method of the declaration');
     });
 

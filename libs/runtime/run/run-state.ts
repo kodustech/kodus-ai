@@ -181,6 +181,11 @@ export interface ProbeVerdict {
      */
     statusChange?: { base: number; pr: number };
     /**
+     * Both sides answered this same 4xx (response-diff.ts agreedClientErrorOf): the request was refused before it
+     * reached the changed code. A not_reproduced probe with it settles nothing (validation_only, decideSealed).
+     */
+    sameClientError?: number;
+    /**
      * A `behavior_change` finding on an object or array field, leaf by leaf
      * (gate/leaf-changes.ts): what differs inside the field and which leaves a
      * passed assertion of the PR's text reads. The gate's fields and names are
@@ -308,6 +313,9 @@ const DECIDED_WITHOUT_FINDING: ReadonlySet<Verdict> = new Set<Verdict>(['not_rep
  */
 const SETTLES: ReadonlySet<Verdict> = new Set<Verdict>(['not_reproduced', 'new_endpoint', 'described_change']);
 
+/** A probe both sides answered with the same 4xx: the same refusal says nothing of the changed code, so it settles no entry point. */
+export const validationOnly = (p: Pick<ProbeVerdict, 'verdict' | 'sameClientError'>) => p.verdict === 'not_reproduced' && p.sameClientError !== undefined;
+
 /** A probe whose answer on the PR breaks an assertion quoted from the PR's text. */
 export const breaksStatedIntent = (p: Pick<ProbeVerdict, 'statedIntents'>) => !!p.statedIntents?.some((s) => s.failures.length > 0);
 
@@ -348,7 +356,7 @@ function decideSealed(input: VerdictInput): VerdictOutcome {
     const unintended = findings.filter((p) => p.intent !== 'intended');
     const intended = findings.filter((p) => p.intent === 'intended');
 
-    const settled = new Set(input.probes.filter((p) => SETTLES.has(p.verdict)).map((p) => p.entryPoint));
+    const settled = new Set(input.probes.filter((p) => SETTLES.has(p.verdict) && !validationOnly(p)).map((p) => p.entryPoint));
     // An intent probe the gate could not decide holds nothing back: the oracle is advisory until measured.
     const undecided = new Set(input.probes.filter((p) => p.verdict !== 'finding' && !DECIDED_WITHOUT_FINDING.has(p.verdict) && p.source !== 'intent').map((p) => p.entryPoint));
     const uncovered = input.entryPoints.filter(

@@ -17,7 +17,7 @@ import { inMemoryRunDeps } from './testing';
 
 type Answers = NonNullable<FakeEnvironment['probes']>[string];
 const json = (status: number, body: string) => () => ({ http: { status, headers: {}, body } });
-const same: Answers = { base: json(400, '{"error":"cart is empty"}'), pr: json(400, '{"error":"cart is empty"}') };
+const same: Answers = { base: json(200, '{"ok":true}'), pr: json(200, '{"ok":true}') };
 
 /** The shop where every probe agrees on both sides: without the suite the Run is no_regressions. */
 const shop = () =>

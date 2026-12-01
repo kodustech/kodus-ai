@@ -76,6 +76,16 @@ export function statusChangeOf(base: ResponseSample, pr: ResponseSample): { base
     return b !== undefined && p !== undefined && b !== p ? { base: b, pr: p } : undefined;
 }
 
+/**
+ * The HTTP status both sides answered when it is the same 4xx (400-499): the request was refused the same way
+ * before it reached what the PR changed, as a validation or a missing credential does. Undefined otherwise.
+ */
+export function agreedClientErrorOf(base: ResponseSample, pr: ResponseSample): number | undefined {
+    const code = (s: ResponseSample) => (/^\d{3}$/.test(s.fields.status ?? '') ? Number(s.fields.status) : undefined);
+    const b = code(base);
+    return b !== undefined && b >= 400 && b <= 499 && b === code(pr) ? b : undefined;
+}
+
 /** The text a body sample keeps: cleaned before it is cut, so a cut never splits a secret out of a pattern. */
 export function responseTextSample(body: string, clean: (text: string) => string): NonNullable<ResponseSample['text']> {
     const all = clean(body).split(/\r?\n/);

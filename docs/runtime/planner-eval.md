@@ -331,6 +331,8 @@ Planner HTTP: a round the provider refuses with 429 (not the budget), 503 or 529
 
 Not measured: the effect of any row above on right Runs, probe precision or plan seconds. Rerun `run.js` on a week of Runs made on this version before quoting a number.
 
-## Planner changes of 2026-11-30 (planner-2026-11-30.1)
+## Planner changes of 2026-11-30 (planner-2026-11-30.2)
 
-A plan with no probe is sent back once per round while commands are left, not only in round 0 (`test-planner.agent.ts`, submit_plan). A Run that tried one wrong request (a GET on a POST route, 404) and declined in round 1 stood with no probe and four commands unused. The later-round nudge and the system prompt say: 404/405 is a wrong method or path, 401/403 a missing credential, 422/400 a reached route (a probe in itself). `cannotProve` stays for code no request reaches.
+A plan with no probe is sent back once per round while commands are left, not only in round 0 (`test-planner.agent.ts`, submit_plan). A Run that tried one wrong request (a GET on a POST route, 404) and declined in round 1 stood with no probe and four commands unused. The later-round nudge and the system prompt say: 404/405 is a wrong method or path, 401/403 a missing credential, 422/400 a reached route: the planner reads the validator and probes a valid request; a validation-only probe is a last resort. `cannotProve` stays for code no request reaches.
+
+Verdict honesty: a `not_reproduced` probe whose two sides answered the same 4xx (`ProbeVerdict.sameClientError`, `agreedClientErrorOf` in `libs/runtime/run/response-diff.ts`) settles no entry point (`validationOnly` in `libs/runtime/run/run-state.ts`). The entry point stays uncovered as `no_probe` with `noProbeCause: validation_only`, so the Run stays `partly_tested` unless another probe covers it. A pair that differs (422 vs 200) is unaffected.

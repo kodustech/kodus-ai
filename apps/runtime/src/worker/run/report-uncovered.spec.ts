@@ -23,6 +23,33 @@ describe('uncoveredOf', () => {
         expect(check.summary).not.toContain('not reached by any request');
     });
 
+    // Behavior: the same 4xx on both sides settles nothing: the entry point stays uncovered, the Run partly tested, and the report says why.
+    it('keeps an entry point uncovered when both sides refused the request the same way, with its own cause', () => {
+        const refused = { ...probe('POST /orders', 'not_reproduced'), sameClientError: 422 };
+        const outcome = decideRunVerdict({ entryPoints: ['POST /orders'], probes: [refused] });
+        expect(outcome.verdictState).toBe('partly_tested');
+        expect(outcome.uncoveredEntryPoints).toEqual(['POST /orders']);
+        expect(uncoveredOf([refused], ['POST /orders'])).toEqual([{ entryPoint: 'POST /orders', reason: 'no_probe', noProbeCause: 'validation_only' }]);
+        const built = buildReport({ req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: outcome.verdictState, verdictState: outcome.verdictState, probes: [refused], steps: [], uncovered: outcome.uncoveredEntryPoints });
+        const report = { ...built, uncovered: uncoveredOf([refused], ['POST /orders']) };
+        const parsed = RuntimeRunReportSchema.safeParse(report);
+        expect(parsed.success ? [] : parsed.error.issues.map((i) => i.path.join('.'))).toEqual([]);
+        expect(renderReportComment(report, {})).toContain('refused the same way on both sides');
+    });
+
+    // Behavior: another probe that really ran the change settles the entry point as before; a 200 on both sides settles as before.
+    it('settles an entry point a second probe covered, and one answered 200 on both sides', () => {
+        const refused = { ...probe('POST /orders', 'not_reproduced'), sameClientError: 422 };
+        expect(decideRunVerdict({ entryPoints: ['POST /orders'], probes: [refused, probe('POST /orders', 'not_reproduced')] }).verdictState).toBe('no_regressions');
+        expect(decideRunVerdict({ entryPoints: ['POST /orders'], probes: [probe('POST /orders', 'not_reproduced')] }).verdictState).toBe('no_regressions');
+    });
+
+    // Behavior: 422 on base against 200 on the PR is a finding, not validation-only.
+    it('still reports a finding when the two sides answered differently', () => {
+        const differs = { ...probe('POST /orders', 'finding'), intent: 'unintended', findingKind: 'behavior_change', statusChange: { base: 422, pr: 200 } };
+        expect(decideRunVerdict({ entryPoints: ['POST /orders'], probes: [differs] }).verdictState).toBe('regression');
+    });
+
     it('keeps an undecided comparison as the cause ahead of another pre-existing failure', () => {
         expect(uncoveredOf([probe('GET /cart', 'pre_existing'), probe('GET /cart', 'inconclusive')], ['GET /cart'])).toEqual([{ entryPoint: 'GET /cart', reason: 'inconclusive' }]);
     });

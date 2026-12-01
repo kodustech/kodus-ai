@@ -6,6 +6,7 @@ import { PIXEL_CHANGE_THRESHOLD } from '@libs/runtime/gate/probe-fields';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
 import { isSuiteFinding, reportProofOf, sealProbe } from '@libs/runtime/run';
 import type { Observed, ProbeVerdict, ReportBrowserStep, ReportPath, RunState, RuntimeRunReport, RuntimeRunRequested, Uncovered, VerdictState } from '@libs/runtime/run';
+import { validationOnly } from '@libs/runtime/run/run-state';
 import type { RunBootFailure } from '@libs/runtime/run/boot-failure';
 import { isKeptCheckNotRun, KEPT_CHECK_SOURCE, type KeptCheckOutcome, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
 import { BOOT_BLOCKER_CAUSES, type BootBlockerCause, INTENT_PROBE_SOURCE, type NoProbeCause, type ReportIntent } from '@libs/runtime/run/run-report';
@@ -292,7 +293,8 @@ export function uncoveredOf(probes: ProbeVerdict[], entryPoints: string[], stopp
         const preExisting = probes.some((p) => p.entryPoint === entryPoint && p.verdict === 'pre_existing');
         const reason: Uncovered['reason'] = probe ? UNCOVERED_FROM_VERDICT[probe.verdict]! : preExisting ? 'pre_existing' : stoppedEarly ? 'not_reached' : 'no_probe';
         const blocker = reason === 'blocker' ? validBlocker(probe?.blocker) : undefined;
-        const cause = reason === 'no_probe' ? noProbeCause?.(entryPoint) : undefined;
+        const refusedOnly = reason === 'no_probe' && probes.some((p) => p.entryPoint === entryPoint && validationOnly(p));
+        const cause = refusedOnly ? ('validation_only' as const) : reason === 'no_probe' ? noProbeCause?.(entryPoint) : undefined;
         return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(blocker ? { blocker } : {}) };
     });
 }
