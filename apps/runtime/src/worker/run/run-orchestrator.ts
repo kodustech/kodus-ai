@@ -79,6 +79,7 @@ import { planReportOf } from './plan-report';
 import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, uncoveredByMemberNotBooted, uncoveredOf, buildReport, observedOf } from './report';
 import { buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
+import { unreachableReason, type UnreachableSide } from './unreachable';
 import { replayIntentProbes, replayKeptChecks, replayProbes } from './replay-probes';
 import { observed, settled, settledCleanup } from '../../shared/observability/degrade';
 import { type PhaseEstimates, phaseEstimates } from './run-estimates';
@@ -880,6 +881,8 @@ export interface TestedRun {
     /** The probes the intent author wrote from the PR's text (docs/runtime/intent-oracle.md), and what the oracle did. */
     intentProbes: IntentProbe[];
     intentChecks?: NonNullable<RuntimeRunProjection['intentChecks']>;
+    /** A side whose app did not answer after its reset on the last rounds: the replay stopped and the Run ends partly tested (unreachable.ts). */
+    unreachable?: UnreachableSide;
 }
 
 /** The step 'start' (when the Run left the queue) and the Run's canaries, derived again on every replay. */
@@ -1238,6 +1241,24 @@ async function prBootNotAttributed(run: RunScope, b: BootedSides, pr: Blocked, r
         return ids;
     });
     return finishRun(run, 'partly_tested', decideRunVerdict({ entryPoints: ids, probes: [] }), reason);
+}
+
+/**
+ * A side that did not answer after its reset on the last rounds, the app dead or stuck on that machine: the replay stopped, and
+ * the Run ends partly tested with no finding (the same end as a PR boot that is not attributed), every behavior entry point not
+ * reached, and a reason that names the side and what the cell read of the service that exited. A finding an earlier probe already
+ * made stays: that Run reports normally (the entry points the replay never reached read as not reached).
+ */
+async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide): Promise<RunResult> {
+    const { deps, req } = run;
+    deps.log?.info({ msg: 'run.replay.side_unreachable', runId: req.runId, side: u.side, rounds: u.rounds });
+    const ids = await deps.step('uncovered:unreachable', async () => {
+        const ids = t.entryPoints.filter((e) => e.kind !== 'dependency_surface').map((e) => e.id);
+        await deps.projection.upsert(req.runId, { uncoveredEntryPoints: ids, uncovered: ids.slice(0, 100).map((entryPoint) => ({ entryPoint: entryPoint.slice(0, 512), reason: 'not_reached' as const })) });
+        return ids;
+    });
+    const clean = (text: string) => redactCanaries(redactPatterns(text).text, run.canaries);
+    return finishRun(run, 'partly_tested', decideRunVerdict({ entryPoints: ids, probes: [] }), unreachableReason(u, clean));
 }
 
 /** What a cold base's acquire says about a PR's boot failure when it is none of these: the claim never started. */
@@ -1757,6 +1778,7 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
         if (!providedPlan) await authorIntent(run, t, behavior);
         await replayProbes(run, ready, t, behavior, securityOf);
+        if (t.unreachable) return t;
         if (!providedPlan) await replayKeptChecks(run, ready, t, securityOf);
         await replayIntentProbes(run, ready, t, securityOf);
         await classifyFindings(run, ready, t, providedPlan, securityOf);
@@ -1808,7 +1830,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     const { plan, verdicts, allSteps } = t;
     let leak = t.leak;
     const unverifiedClaims = markUnbackedClaims(plan.claims, allSteps).filter((c) => !c.backedByProbe);
-    ctx.stoppedEarly = !!leak || !!ctx.securityViolation;
+    ctx.stoppedEarly = !!leak || !!ctx.securityViolation || !!t.unreachable;
     tally.probesDecided = verdicts.filter((v) => v.verdict !== 'inconclusive').length;
     run.reportingAt = await deps.step('reporting:at', async () => {
         const at = deps.now().getTime();
@@ -2047,6 +2069,7 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
             const ready = await settleBoot(run, booted);
             if ('finished' in ready) return ready.finished;
             const tested = await testSides(run, ready, providedPlan);
+            if (tested.unreachable && !tested.verdicts.some((v) => v.verdict === 'finding')) return await sideUnreachable(run, tested, tested.unreachable);
             return await reportVerdict(run, ready, tested);
         } catch (e) {
             if (isCancellation(e)) throw e;

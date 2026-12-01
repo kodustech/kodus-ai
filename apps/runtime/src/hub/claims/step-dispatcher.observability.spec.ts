@@ -85,7 +85,7 @@ describe('step dispatch diagnostics', () => {
         expect(span.attributes).toMatchObject({ 'runtime.step.outcome': reason, 'runtime.step.reason': reason, 'runtime.org.id': 'org-fixture', 'runtime.run.id': 'run-fixture' });
     });
 
-    it.each(['step_capacity', 'step_conflict', 'not_accepting', 'PRIVATE arbitrary nack code'])('retains only a known refusal code or unknown in span, log and stream: %s', async refused => {
+    it.each(['step_capacity', 'step_conflict', 'not_accepting', 'snapshot_unsupported', 'not_template_source', 'PRIVATE arbitrary nack code'])('retains only a known refusal code or unknown in span, log and stream: %s', async refused => {
         const f = fixture({ refused }); const out = await f.exec();
         const code = refused.startsWith('PRIVATE') ? 'unknown' : refused;
         expect(out).toMatchObject({ code: refused === 'not_accepting' ? 'cell_unavailable' : 'transport_lost' });
@@ -145,6 +145,12 @@ describe('step dispatch diagnostics', () => {
         expect(await failed.upload()).toEqual({ code: 'upload_failed', stepId: failed.req.stepId, reason: 'a.json: bytes do not match the digest' });
         const lost = fixture({ stepId: 'x', executor: 'vm', imageId: 'image-fixture', vmHealth: 'unreachable' });
         expect(await lost.upload()).toMatchObject({ code: 'transport_lost' });
+    });
+
+    it('a probe with no answer on a machine the cell calls unreachable keeps the services it found exited', async () => {
+        const services = [{ name: 'app', state: 'exited', exitCode: 137, logTail: ['Killed'] }];
+        const f = fixture({ stepId: 'x', executor: 'observer', imageId: 'image-fixture', vmHealth: 'unreachable', services });
+        expect(await f.probe()).toEqual({ code: 'vm_unhealthy', stepId: f.req.stepId, vmHealth: 'unreachable', services });
     });
 
     it('an exec the cell answers not_implemented stays a lost transport', async () => {

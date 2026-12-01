@@ -60,6 +60,9 @@ describe('exploration evidence', () => {
 
     it('every environment error has a reason', () => {
         expect(envErrorEvidence({ code: 'transport_lost', stepId: STEP }).reason).toMatch(/connection/);
+        expect(envErrorEvidence({ code: 'vm_unhealthy', stepId: STEP, vmHealth: 'crashed', services: [{ name: 'web', state: 'exited', exitCode: 137, logTail: ['x', 'Killed'] }] })).toMatchObject({
+            services: [{ name: 'web', exitCode: 137, logTail: ['x', 'Killed'] }],
+        });
         expect(envErrorEvidence({ code: 'security_violation', claimId: 'c', signature: 's' })).toEqual({ code: 'security_violation', reason: expect.stringMatching(/exfiltrate/) });
     });
 });

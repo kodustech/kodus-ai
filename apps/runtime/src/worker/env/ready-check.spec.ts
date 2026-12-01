@@ -196,6 +196,36 @@ describe('ready check', () => {
             expect(probe).toHaveBeenCalledTimes(2);
         });
 
+        it('reads it from an unhealthy machine too, at the first try', async () => {
+            const { r, probe } = await runWith([{ code: 'vm_unhealthy', stepId: 's', vmHealth: 'unreachable', services: [exitedApp] }]);
+            expect(r).toMatchObject({ ready: false, tries: 1, exited: exitedApp });
+            expect(probe).toHaveBeenCalledTimes(1);
+        });
+
+        it('a stopped Run throws the cancellation before the next try and asks nothing more', async () => {
+            const ctl = new AbortController();
+            let clock = 0;
+            const probe = jest.fn(async () => {
+                ctl.abort();
+                return { code: 'vm_unhealthy', stepId: 's', vmHealth: 'unreachable' } as any;
+            });
+            await expect(
+                waitUntilReady({
+                    env: { probe } as any,
+                    claimId: 'c',
+                    target: { service: 'grafana', port: 3000, path: '/', waitSeconds: 900 },
+                    who: { id: 'run-ready', purpose: 'p' },
+                    stepIdOf: (i) => `s${i}`,
+                    now: () => clock,
+                    sleep: async (ms) => {
+                        clock += ms;
+                    },
+                    cancellation: () => ctl.signal,
+                }),
+            ).rejects.toThrow('the Run was stopped');
+            expect(probe).toHaveBeenCalledTimes(1);
+        });
+
         it('reads it from a lost transport too', async () => {
             const { r } = await runWith([{ code: 'transport_lost', stepId: 's', services: [exitedApp] }]);
             expect(r).toMatchObject({ ready: false, tries: 1, exited: exitedApp });

@@ -204,6 +204,7 @@
             "apps/runtime/src/worker/run/run-orchestrator.roles.spec.ts",
             "apps/runtime/src/worker/run/run-orchestrator.spec.ts",
             "apps/runtime/src/worker/run/run-orchestrator.step-ids.spec.ts",
+            "apps/runtime/src/worker/run/run-orchestrator.unreachable.spec.ts",
             "apps/runtime/src/worker/run/run-orchestrator.workspace.spec.ts",
             "apps/runtime/src/worker/run/run-plan-report.spec.ts",
             "apps/runtime/src/worker/run/run-suite-stage.spec.ts",

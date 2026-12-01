@@ -3,6 +3,8 @@ import { type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
 import type { ExitedService } from '@libs/runtime/protocol';
 
+import { throwIfStopped } from '../../shared/errors';
+
 // The ready check (§6): GET the health path on the public http service until it
 // answers under 500. A setup runs it once its claim is ready; a Run runs it after
 // every machine.reset, because the reset takes the project down and compose up
@@ -165,6 +167,8 @@ export async function waitUntilReady(args: {
     answeredBefore?: boolean;
     /** Between two tries; HEALTH_RETRY_INTERVAL_SECONDS when unset. */
     intervalMs?: number;
+    /** The Run's cancellation (read at each try): a stopped Run throws the cancellation instead of asking again. */
+    cancellation?: () => AbortSignal | undefined;
 }): Promise<ReadyWaitResult> {
     const { env, claimId, target } = args;
     const waitMs = target.waitSeconds * 1_000;
@@ -179,6 +183,7 @@ export async function waitUntilReady(args: {
     let exited: ExitedService | undefined;
     let sameSince = startedAt;
     for (;;) {
+        throwIfStopped(args.cancellation);
         const at = args.now();
         last = await env.probe(claimId, probe, args.stepIdOf(tries));
         tries++;
@@ -200,6 +205,7 @@ export async function waitUntilReady(args: {
         }
         if (args.now() + interval - startedAt >= waitMs) break;
         await args.sleep(interval);
+        throwIfStopped(args.cancellation);
     }
     return {
         ready: exited === undefined && (answered(last) || stableError !== undefined),

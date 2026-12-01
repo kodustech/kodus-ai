@@ -8,6 +8,12 @@ import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 // (gate/probe-fields.ts) and whether the probe's expectation held, or the
 // environment error that stood in for a result.
 
+/** The first service the cell found exited on a round that got no answer: its exit code and the tail of its log. */
+function exitedOf(result: EnvError): Pick<GateStep, 'exited'> {
+    const first = 'services' in result ? result.services?.[0] : undefined;
+    return first ? { exited: { name: first.name, exitCode: first.exitCode, logTail: first.logTail.slice(-10) } } : {};
+}
+
 export function toGateStep(args: {
     probe: Probe;
     assertions?: ProbeAssertions;
@@ -21,6 +27,8 @@ export function toGateStep(args: {
     baselineRound?: boolean;
     /** What the ready check answered right before the probe (GateStep.readyStatus). */
     readyStatus?: number;
+    /** The round got past its reset (GateStep.afterReset). */
+    afterReset?: boolean;
     /** The probe's given requests failed on this round (worker/run/given.ts): the probe was never sent. */
     given?: { failure: string; imageId: string };
 }): GateStep {
@@ -58,6 +66,9 @@ export function toGateStep(args: {
             fields: {},
             expectedHolds: false,
             ...(round === 1 ? { warmup: true } : {}),
+            ...exitedOf(result),
+            ...(args.afterReset ? { afterReset: true } : {}),
+            ...(args.readyStatus !== undefined ? { readyStatus: args.readyStatus } : {}),
         };
     }
     return {
@@ -77,5 +88,6 @@ export function toGateStep(args: {
         ...(round === 1 ? { warmup: true } : {}),
         requests: (result.requests ?? []).map((r) => ({ method: r.method, route: r.route })),
         ...(args.readyStatus !== undefined ? { readyStatus: args.readyStatus } : {}),
+        ...(args.afterReset ? { afterReset: true } : {}),
     };
 }

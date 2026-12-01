@@ -15,9 +15,11 @@ import type { StepRunner } from './ports';
 import { playGiven } from './given';
 import { prepareRole, type RunRoles } from './probe-roles';
 import { toGateStep } from './probe-fields';
-import { type BrowserBaseline, checkUploadedRefs, envErrorEvidence, evidenceRequestOf, putStepOutput, type RunEvidence } from './run-evidence';
+import { type BrowserBaseline, checkUploadedRefs, envErrorEvidence, evidenceRequestOf, putStepOutput as putEvidence, type RunEvidence } from './run-evidence';
 import { isSecurityViolation, SecurityViolationError } from './security-violation';
 import { stableStepId } from './step-id';
+import { unreachableSideOf, type UnreachableSide } from './unreachable';
+import { throwIfStopped } from '../../shared/errors';
 
 // Replay (ADR-050): every round starts from the same state (machine.reset by
 // the cell, outside the guest), base twice and the PR once, plus what the gate
@@ -41,6 +43,8 @@ export interface ReplayResult {
     statusChange?: { base: number; pr: number };
     /** Both sides answered this same 4xx: the request never got past validation or authentication. */
     sameClientError?: number;
+    /** A side whose app did not answer after its reset on the last rounds (this probe's and the earlier ones'): the replay stopped here, with no verdict. */
+    unreachable?: UnreachableSide;
 }
 
 /** What the cell captures around every probe round (EVIDENCE-CAPTURE-DESIGN); the hub trims it to the cell's features. */
@@ -149,10 +153,14 @@ export interface ReplayArgs {
     firstBaseRound?: RoundOut;
     /** The claims whose app already answered under 500 in this replay: a 5xx after a later reset is that app's behavior, not a start under way. */
     answeredClaims?: Set<string>;
+    /** The Run's cancellation (read at each call): a stopped Run's round throws it before another call to the machine or a write of evidence. */
+    cancellation?: () => AbortSignal | undefined;
+    /** The rounds already recorded for earlier probes, in order: a side unreachable across probes stops the replay (unreachable.ts). */
+    prior?: readonly GateStep[];
 }
 
 /** What a round needs from the replay's arguments. */
-type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims'>;
+type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'cancellation'>;
 
 /** The step name of one round: the same whether the replay or playFirstBaseRound plays it, so its stepId and evidence are the same. */
 const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr', round: number) => `probe:${args.index}:${args.probe.id}:${side}:${round}`;
@@ -164,7 +172,24 @@ const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr'
  * sideHasLane: whether an earlier round of the side already gave its lane.
  */
 async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number, knownBaseline: BrowserBaseline | undefined, sideHasLane: boolean): Promise<RoundOut> {
-    const { probe, claims, env } = args;
+    const { probe, claims } = args;
+    // Every call to the machine and every write of evidence first asks whether the Run was stopped: a stopped Run's round writes nothing.
+    const stopped = args.cancellation;
+    const env = new Proxy(args.env, {
+        get(target, key, receiver) {
+            const value = Reflect.get(target, key, receiver);
+            return typeof value === 'function'
+                ? (...a: unknown[]) => {
+                      throwIfStopped(stopped);
+                      return value.apply(target, a);
+                  }
+                : value;
+        },
+    });
+    const putStepOutput = async (...a: Parameters<typeof putEvidence>) => {
+        throwIfStopped(stopped);
+        return putEvidence(...a);
+    };
     const now = args.now ?? Date.now;
     const sleep = args.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     const browser = probe.spec.kind === 'browser';
@@ -200,6 +225,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
             intervalMs: RUN_READY_INTERVAL_MS,
             now,
             sleep,
+            ...(stopped ? { cancellation: stopped } : {}),
         });
         const last = readiness.last;
         if (last && !isEnvError(last) && last.http) readyStatus = last.http.status;
@@ -208,7 +234,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         if (readiness.exited) {
             const lost = { code: 'transport_lost' as const, stepId, services: [readiness.exited] };
             if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'ready', error: { ...envErrorEvidence(lost), reason: exitedMessage(args.ready, readiness.exited) } });
-            return { gate: toGateStep({ probe, side, round, stepId, result: lost }), leaked: false };
+            return { gate: toGateStep({ probe, side, round, stepId, result: lost, afterReset: true }), leaked: false };
         }
     }
     // The data the probe needs, made on this side's fresh machine (contracts/probe-given.ts). A given
@@ -268,7 +294,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     }
     // The first healthy base round of a browser probe is the baseline: its screenshots are `same` by definition.
     const isBaseline = browser && side === 'base' && !knownBaseline && !('code' in result) && result.transport === 'ok' && (result.vmHealth ?? 'ok') === 'ok' && !!result.browser?.steps?.length;
-    const gate = toGateStep({ probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus });
+    const gate = toGateStep({ probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
     // Inside the step: a resumed workflow does not write it twice. Only the redacted result, never a canary;
     // a round without one says why, so the Run page never links to nothing.
     if (args.evidence) {
@@ -298,6 +324,7 @@ export function playFirstBaseRound(args: Omit<RoundArgs, 'claims'> & { baseClaim
 
 export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
     const { probe, step } = args;
+    throwIfStopped(args.cancellation);
     const roundArgs: RoundArgs = { ...args, answeredClaims: args.answeredClaims ?? new Set<string>() };
     const maxRounds = args.maxRoundsPerSide ?? 4;
     const steps: GateStep[] = [];
@@ -313,6 +340,7 @@ export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
     // Starts one round's durable step. No await before step(): the step is
     // numbered when this is called, so runBatch decides the order.
     const playRound = (side: 'base' | 'pr'): Promise<{ side: 'base' | 'pr'; out: RoundOut }> => {
+        throwIfStopped(args.cancellation);
         const round = ++rounds[side];
         // The baseline this round diffs against, and whether its side has a lane: what is known when it starts.
         const knownBaseline = baseline;
@@ -374,6 +402,15 @@ export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
     let pending = { base: startBase - rounds.base, pr: 1 };
     for (let guard = 0; guard < maxRounds * 2 + 2; guard++) {
         await runBatch(pending);
+        // A side that never answered after its resets on the last rounds: more rounds only wait out the ready check again.
+        const unreachable = unreachableSideOf([...(args.prior ?? []), ...steps]);
+        if (unreachable) {
+            return {
+                decision: { kind: 'verdict', verdict: 'inconclusive', reason: `${unreachable.side === 'pr' ? 'the PR' : 'main'} did not answer after its reset; the replay stopped`, differingFields: [], maskedFields: [] },
+                steps,
+                unreachable,
+            };
+        }
         const d = decideProbe(steps, { pinnedImageId: args.pinnedImageId, maxRoundsPerSide: maxRounds, ...(knownUnstableFields.length ? { knownUnstableFields } : {}) });
         if (d.kind === 'verdict') return { decision: d, steps, ...lanesOf(d.differingFields), ...diffOf(d.differingFields, d.maskedFields) };
         if (rounds.base + d.base > maxRounds || rounds.pr + d.pr > maxRounds) break;

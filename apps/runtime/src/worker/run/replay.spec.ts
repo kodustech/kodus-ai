@@ -247,6 +247,88 @@ describe('an app that died after the reset', () => {
     });
 });
 
+describe('a Run stopped while a round is in flight', () => {
+    // Behavior: the cancellation is thrown before the next call to the machine and before any evidence is written, so a stopped Run leaves no cell_unavailable rows behind.
+    it('stops the round loop and writes no evidence after the stop', async () => {
+        const ctl = new AbortController();
+        const calls: string[] = [];
+        const env = {
+            reset: async () => {
+                calls.push('reset');
+                return undefined;
+            },
+            probe: async (_c: string, p: { id: string }, stepId: string) => {
+                calls.push(p.id);
+                // The Run is stopped while this call is in flight, and the answer that comes back is a lost cell.
+                ctl.abort();
+                return { code: 'cell_unavailable', cellId: 'c1', stepId };
+            },
+        } as any;
+        const puts: string[] = [];
+        const evidence = { organizationId: 'o', store: { put: async (k: string) => void puts.push(k) } };
+        await expect(
+            replayProbe({
+                run: RUN,
+                index: 0,
+                probe,
+                claims: { base: 'b', pr: 'p' },
+                pinnedImageId: 'img',
+                env,
+                step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner,
+                evidence: evidence as any,
+                cancellation: () => ctl.signal,
+            }),
+        ).rejects.toThrow('the Run was stopped');
+        expect(puts).toEqual([]);
+        // Both sides' first rounds were in flight; none started another call after the stop.
+        expect(calls.filter((c) => c === 'reset')).toHaveLength(2);
+    });
+
+    it('an already stopped Run starts no round', async () => {
+        const ctl = new AbortController();
+        ctl.abort();
+        const env = { reset: jest.fn(), probe: jest.fn() } as any;
+        await expect(replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner, cancellation: () => ctl.signal })).rejects.toThrow();
+        expect(env.reset).not.toHaveBeenCalled();
+    });
+});
+
+describe('a side that does not answer after its reset', () => {
+    const exited = { name: 'web', state: 'exited', exitCode: 137, logTail: ['Killed'] };
+    const deadAfterReset = (claims: string[]) => ({
+        reset: async () => undefined,
+        probe: async (c: string, _p: unknown, stepId: string) =>
+            claims.includes(c) ? { code: 'vm_unhealthy', stepId, vmHealth: 'unreachable', services: [exited] } : { stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status: 200, headers: {}, body: '{}' }, requests: [] },
+    });
+    const play = (env: unknown, extra: Record<string, unknown> = {}) =>
+        replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: env as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner, ...extra });
+
+    it('stops after two unanswered rounds of the PR, naming the side and the service exit', async () => {
+        const out = await play(deadAfterReset(['p']));
+        expect(out.unreachable).toMatchObject({ side: 'pr', rounds: 2, exited: { name: 'web', exitCode: 137 } });
+        expect(out.decision.verdict).toBe('inconclusive');
+        expect(out.steps.filter((s) => s.side === 'pr')).toHaveLength(2);
+    });
+
+    it('stops on a base that never answers, before the PR is played again', async () => {
+        const out = await play(deadAfterReset(['b']));
+        expect(out.unreachable).toMatchObject({ side: 'base', rounds: 2 });
+    });
+
+    it('counts the rounds of the earlier probes of the Run', async () => {
+        const first = await play(deadAfterReset(['p']), { maxRoundsPerSide: 1 });
+        expect(first.unreachable).toBeUndefined();
+        const second = await play(deadAfterReset(['p']), { maxRoundsPerSide: 1, prior: first.steps });
+        expect(second.unreachable).toMatchObject({ side: 'pr', rounds: 2 });
+    });
+
+    it('a side that answered keeps the normal path', async () => {
+        const out = await play(deadAfterReset([]));
+        expect(out.unreachable).toBeUndefined();
+        expect(out.decision.verdict).not.toBe('inconclusive');
+    });
+});
+
 describe('round evidence', () => {
     const evidenceOf = () => {
         const objects = new Map<string, any>();
@@ -273,6 +355,14 @@ describe('round evidence', () => {
             error: { code: 'vm_unhealthy', reason: 'the machine did not answer (unreachable)', vmHealth: 'unreachable' },
         });
         expect(objects.size).toBe(out.steps.length);
+    });
+
+    it('an unhealthy round keeps the exit code and the log tail of the service the cell found exited', async () => {
+        const services = [{ name: 'web', state: 'exited', exitCode: 137, logTail: ['a', 'Killed'] }];
+        const env = { reset: async () => undefined, probe: async (_c: string, _p: unknown, stepId: string) => ({ code: 'vm_unhealthy', stepId, vmHealth: 'unreachable', services }) } as any;
+        const { objects, target } = evidenceOf();
+        const out = await replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env, step, evidence: target, maxRoundsPerSide: 1 });
+        expect(objects.get(`o/${RUN.runId}/base/${out.steps[0].stepId}/output`).error).toMatchObject({ code: 'vm_unhealthy', services });
     });
 
     it('a round whose reset failed says so', async () => {

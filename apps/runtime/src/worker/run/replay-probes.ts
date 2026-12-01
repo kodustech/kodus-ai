@@ -92,15 +92,23 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
                 rounds: ready.rounds,
                 env: deps.env,
                 step: deps.step,
+                ...(deps.cancellationSignal ? { cancellation: deps.cancellationSignal } : {}),
                 canaries,
                 ...(run.roles ? { roles: run.roles } : {}),
                 ...(req.environment.ready ? { ready: req.environment.ready } : {}),
                 ...(deps.evidence ? { evidence: runEvidence(deps, req, 'probe') } : {}),
                 ...withFirstBaseRound(firstBaseRoundOf(run, ready, index)),
+                prior: [...t.allSteps],
                 stability: policy,
             }),
         );
         const { steps, lanes, responseDiff, statusChange, sameClientError } = replayed;
+        // A side that never answered after its resets: no verdict of this probe, none of the next ones; the Run says which side.
+        if (replayed.unreachable) {
+            t.allSteps.push(...steps);
+            t.unreachable = replayed.unreachable;
+            break;
+        }
         // A probe sent the base's drawn identity on a Run whose sides do not share one: its result never enters the history.
         const skewed = !!ready.identityMismatch && usesRunIdentity(planned.probe);
         if (key && !skewed) {
@@ -197,6 +205,7 @@ export async function replayKeptChecks(run: RunScope, ready: ReadySides, t: Test
                     rounds: ready.rounds,
                     env: deps.env,
                     step: deps.step,
+                    ...(deps.cancellationSignal ? { cancellation: deps.cancellationSignal } : {}),
                     canaries,
                     ...(run.roles ? { roles: run.roles } : {}),
                     ...(req.environment.ready ? { ready: req.environment.ready } : {}),
@@ -263,6 +272,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
                 rounds: ready.rounds,
                 env: deps.env,
                 step: deps.step,
+                ...(deps.cancellationSignal ? { cancellation: deps.cancellationSignal } : {}),
                 canaries,
                 ...(run.roles ? { roles: run.roles } : {}),
                 ...(req.environment.ready ? { ready: req.environment.ready } : {}),

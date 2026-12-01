@@ -37,6 +37,8 @@ const STEP_REFUSALS = new Set([
     'unknown_claim', 'claim_compromised', 'diagnostic_hold', 'not_accepting',
     'step_conflict', 'step_capacity', 'browser_explore_unavailable', 'invalid_body',
     'exploration_scope', 'invalid_envelope', 'not_implemented', 'unexpected_type', 'not_supported',
+    // claim.snapshot (snapshots.go claimSnapshot): the worker still reads both as "no round snapshot".
+    'snapshot_unsupported', 'not_template_source',
 ]);
 
 export class StepDispatcher {
@@ -246,7 +248,7 @@ export class StepDispatcher {
         // OOM or a crash on the machine reaches the gate as vmHealth, not as a lost transport.
         const vmHealth = r.body.vmHealth;
         const services = r.body.services;
-        if (!r.body.probe) return vmHealth === 'ok' ? { code: 'transport_lost', stepId, ...(services ? { services } : {}) } : { code: 'vm_unhealthy', stepId, vmHealth };
+        if (!r.body.probe) return vmHealth === 'ok' ? { code: 'transport_lost', stepId, ...(services ? { services } : {}) } : { code: 'vm_unhealthy', stepId, vmHealth, ...(services ? { services } : {}) };
         return { ...r.body.probe, vmHealth, ...(services ? { services } : {}) };
     }
 

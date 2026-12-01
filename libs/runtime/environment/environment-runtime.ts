@@ -309,7 +309,7 @@ export type EnvError =
     | { code: 'exec_service_unavailable' }
     | { code: 'lease_expired' }
     /** The observer gave no result and the cell reports the machine OOM, crashed or gone. */
-    | { code: 'vm_unhealthy'; stepId: string; vmHealth: Exclude<VmHealth, 'ok'> }
+    | { code: 'vm_unhealthy'; stepId: string; vmHealth: Exclude<VmHealth, 'ok'>; services?: ExitedService[] }
     | { code: 'cell_unavailable'; cellId: string }
     | { code: 'timeout'; afterMs: number }
     | { code: 'transport_lost'; stepId: string; services?: ExitedService[] }

@@ -243,21 +243,36 @@ export async function putStepOutput(ev: RunEvidence, at: { runId: string; side: 
     }
 }
 
+/** A service the cell found exited when a probe got no answer: its exit code and the end of its log (the cell redacted it; cut again here). */
+export interface ExitedServiceEvidence { name: string; state: string; exitCode: number; logTail: string[] }
+const EXITED_LOG_LINES = 20;
+const EXITED_LOG_LINE_MAX = 300;
+const EXITED_SERVICES_MAX = 8;
+export function exitedServicesEvidence(services: readonly { name: string; state: string; exitCode: number; logTail: readonly string[] }[]): ExitedServiceEvidence[] {
+    return services.slice(0, EXITED_SERVICES_MAX).map((s) => ({
+        name: s.name,
+        state: s.state,
+        exitCode: s.exitCode,
+        logTail: s.logTail.slice(-EXITED_LOG_LINES).map((l) => redactPatterns(l).text.slice(0, EXITED_LOG_LINE_MAX)),
+    }));
+}
+
 /** Why a step has no result, in words a developer reads on the Run page: the code and its facts, no internal id. */
-export function envErrorEvidence(e: EnvError): { code: EnvError['code']; reason: string; vmHealth?: string; afterMs?: number } {
+export function envErrorEvidence(e: EnvError): { code: EnvError['code']; reason: string; vmHealth?: string; afterMs?: number; services?: ExitedServiceEvidence[] } {
+    const services = 'services' in e && e.services?.length ? { services: exitedServicesEvidence(e.services) } : {};
     switch (e.code) {
         case 'exec_service_unavailable':
             return { code: e.code, reason: "the claim's cell cannot run a command in a named service; nothing ran" };
         case 'lease_expired':
             return { code: e.code, reason: "the claim's lease expired before the step ran" };
         case 'vm_unhealthy':
-            return { code: e.code, reason: `the machine did not answer (${e.vmHealth})`, vmHealth: e.vmHealth };
+            return { code: e.code, reason: `the machine did not answer (${e.vmHealth})`, vmHealth: e.vmHealth, ...services };
         case 'cell_unavailable':
             return { code: e.code, reason: 'the cell that holds the machine was not connected' };
         case 'timeout':
             return { code: e.code, reason: `no answer after ${e.afterMs} ms`, afterMs: e.afterMs };
         case 'transport_lost':
-            return { code: e.code, reason: 'the connection to the machine was lost during the step' };
+            return { code: e.code, reason: 'the connection to the machine was lost during the step', ...services };
         case 'security_violation':
             return { code: e.code, reason: "the cell saw this claim's code exfiltrate; the claim runs nothing more" };
         case 'upload_unavailable':

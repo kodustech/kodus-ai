@@ -45,6 +45,10 @@ export interface GateStep {
      * fields hold only `given`; main failing them leaves nothing to compare.
      */
     given?: string;
+    /** A service the cell found exited when this round got no answer (name, exit code, end of its already redacted log). */
+    exited?: { name: string; exitCode: number; logTail: string[] };
+    /** The round got past its machine.reset: a round whose reset failed never asked whether the app answered. */
+    afterReset?: boolean;
 }
 
 export type Verdict = SharedVerdict;
