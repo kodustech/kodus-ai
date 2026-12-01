@@ -47,6 +47,18 @@ Re-running is safe: it rewrites the files and applies the pool again.
 
 These dev bases start the cell with `-dev` (personal-token downloads), so the hub must accept dev cells: `RUNTIME_DEV_ALLOW_INSECURE_CELLS` defaults to `1` in `docker-compose.dev.yml`. Customer code runs only on the pilot base without `-dev` (`docs/runtime/pilot-runbook.md` sections 9 and 10).
 
+## Check the cell flags (build state)
+
+The dev base is built by the host installer (`cell-host.sh`, outside this tree), and this repo has no source for its `CELL_ARGS`, so what a base runs with is read on a host made from it, not assumed. `run-path.md` row 11 recorded the PR side's build cache used 0 of 18 times with the state off; whether `kodus-cell-dev-1c9857d97-gvisor-v54` runs `-gvisor-build-state` and `-gvisor-build-state-views-dir` is not proven by anything in the tree.
+
+1. Create one throwaway host from the base (`boat new --from <base> --type large --no-env --json`), then, from a machine with ssh to it, run the read-only check:
+   `scripts/runtime/dev-boat/cell-flags-check.sh <ssh-target>`
+   It prints the flags of the running cell (value shown only for an allowlist of non-secret flags, every other flag as `<hidden>`), the `cell.yaml` key names, and the journal's `build.state.store` and `build.cache.input mode=` lines.
+2. Needed on the dev base: `-gvisor-build-state` and `-gvisor-build-state-views-dir /var/tmp/kodus-cell-views` (a local ext4/xfs/btrfs path, never the FUSE work dir; `build-cache.md` section 1, `knobs.md` rows 1-2). Also worth reading: `-gvisor-mem-limit`, `-gvisor-max-builds`, `-gvisor-claim-limits`, `-gvisor-mem-ready`, `-gvisor-warm-fork-reset` (`knobs.md` rows 9-10).
+3. If either build-state flag is missing, on that throwaway host run `sudo bash pilot-base.sh --build-state-only` (`scripts/runtime/dev-boat/pilot-base.sh`: checks the views dir is not FUSE and takes an overlay upper layer, adds the two flags to every `cell.env`, leaves `-dev` alone), re-run the checker after `sudo systemctl restart kodus-cell`, then `boat stop`, `boat snapshot <id> <new base name>` and pass `--cell-base <new base name>`. The base stays unfixed until someone does this on boat.
+4. Optional: `sudo /opt/kodus-cell/current/bin/cell preflight -config /etc/kodus/cell/cell.yaml $(sed -n 's/^CELL_ARGS="\(.*\)"$/\1/p' /etc/kodus/cell/cell.env) -network`. With the state on it reports a `disk-build-state` check; no such check means the flag is off.
+5. Proof on a Run: the first `@kody runtime` after a setup of the default branch logs `build.cache.input mode=state_seed` on the cell; a PR build then logs `mode=state` (not `exported`, `cold`, `state_seed_exported`), `build.state.store` shows `view=overlay views=/var/tmp/kodus-cell-views`, and `build.state.fallback` does not appear. The PR side's `claim.ready` time falls from the recorded 12-36 min cold build toward the minutes a state view costs (`build-cache.md` section 1: 0 ms of view time in the demo-twenty PR boot).
+
 ## The LLM
 
 The Runtime planner calls the product LLM gateway on `kodus-api`, which uses the org's BYOK model or, without one, the env model. With neither, the first Run dies with `AUTH_INVALID`. The script checks that `.env` / `.env.local` set `API_LLM_PROVIDER` and its key (`API_LLM_API_KEY`, or the provider's own key variable; `API_LLM_BASE_URL` for `*_compatible` providers). See `.env.example`.
