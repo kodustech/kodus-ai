@@ -726,14 +726,14 @@ describe('renderCheckOutput (screen 9: the check is never mute)', () => {
             { state: 'errored', verdictState: undefined, paths: [], uncovered: [], providerQuota: { resetsAt: '2026-12-03T14:30:45.000Z' } },
             'neutral',
             'Could not finish',
-            `Your organization's model provider has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. [Run again](${RUN_URL}#run-again) after 2026-12-03 14:30 UTC, or switch the organization's model in its settings.`,
+            `The model provider that answers Kody has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. [Run again](${RUN_URL}#run-again) after 2026-12-03 14:30 UTC. If your organization set its own model for the Kody Runtime, check that provider account.`,
         ],
         [
             'errored: the provider quota is spent and the provider named no reset time',
             { state: 'errored', verdictState: undefined, paths: [], uncovered: [], providerQuota: {} },
             'neutral',
             'Could not finish',
-            `Your organization's model provider has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. [Run again](${RUN_URL}#run-again) once the quota is back, or switch the organization's model in its settings.`,
+            `The model provider that answers Kody has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. [Run again](${RUN_URL}#run-again) once the quota is back. If your organization set its own model for the Kody Runtime, check that provider account.`,
         ],
         [
             'timed out waiting for capacity (neutral, not the pull request)',

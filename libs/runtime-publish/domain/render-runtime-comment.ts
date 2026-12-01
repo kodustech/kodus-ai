@@ -948,12 +948,16 @@ function utcMoment(iso: string | undefined): string | undefined {
     return Number.isNaN(at) ? undefined : `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
-/** The organization's model provider ran out of quota: said plainly, with when it returns and the other way out. No ids, no provider text. */
+/**
+ * The model provider ran out of quota: said plainly, with when it returns. The planner runs on the organization's own model or,
+ * without one, on the managed default (`forOrganization`), and the report does not say which, so the wording blames neither:
+ * the account to check is named only for an own model. No ids, no provider text.
+ */
 function providerQuotaLine(quota: NonNullable<RuntimeRunReport['providerQuota']>, links: RuntimeLinks): string {
     const when = utcMoment(quota.resetsAt);
     const again = link('Run again', links.run && `${links.run}#run-again`);
     const after = when ? `${again} after ${when}` : `${again} once the quota is back`;
-    return `Your organization's model provider has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. ${after}, or switch the organization's model in its settings.`;
+    return `The model provider that answers Kody has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. ${after}. If your organization set its own model for the Kody Runtime, check that provider account.`;
 }
 
 /** One line under the title, per state (screen 9 wording; the review is never affected). */

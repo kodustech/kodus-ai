@@ -476,7 +476,7 @@ const summaryFor = (
                     ? undefined
                     : `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
                 return {
-                    headline: "Your organization's model provider ran out of quota",
+                    headline: "The model provider ran out of quota",
                     explanation: [
                         [
                             "Kody could not plan the tests, so this Run has no verdict. The review is not affected.",
@@ -484,7 +484,7 @@ const summaryFor = (
                     ],
                     todo: {
                         text: [
-                            `${when ? `Run again after ${when}` : "Run again once the quota is back"}, or switch the organization's model in its settings.`,
+                            `${when ? `Run again after ${when}` : "Run again once the quota is back"}. If your organization set its own model for the Kody Runtime, check that provider account.`,
                         ],
                         action: RUN_AGAIN,
                     },
