@@ -76,6 +76,7 @@ func (a *Agent) claimSnapshot(tctx context.Context, claimID string, b *protocol.
 }
 
 func (a *Agent) runSnapshot(ctx context.Context, c *claims.Claim, b *protocol.ClaimSnapshotBody) {
+	defer c.BeginMaintenance()()
 	workload := c.Machines().Workload
 	res := &protocol.StepResultBody{StepID: b.StepID, Executor: protocol.ExecutorVM, ImageID: workload.ImageID, VMHealth: protocol.VMHealthOk}
 	start := a.clock.Now()

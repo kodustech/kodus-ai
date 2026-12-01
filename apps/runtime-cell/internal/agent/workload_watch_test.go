@@ -60,13 +60,25 @@ func look(h *harness) int {
 	return h.conn.attempts(isWorkloadFrame)
 }
 
+// looks is look n times in a row.
+func looks(h *harness, n int) int {
+	got := 0
+	for range n {
+		got = look(h)
+	}
+	return got
+}
+
 // A service the kernel killed after ready is reported once, with its name, code and counts and no log.
 func TestAServiceKilledAfterReadyIsReportedExactlyOnce(t *testing.T) {
 	h, r := watchHarness(t, true)
-	if n := look(h); n != 0 {
+	if n := looks(h, 2); n != 0 {
 		t.Fatalf("a healthy claim sent %d frames", n)
 	}
 	r.set([]driver.ServiceState{{Name: "web", Status: "exited", ExitCode: 137, OOMKilled: true, RestartCount: 2}}, 1)
+	if n := look(h); n != 0 {
+		t.Fatalf("a change seen once was sent: %d", n)
+	}
 	if n := look(h); n != 2 {
 		t.Fatalf("want one frame for the service and one for the cgroup, got %d", n)
 	}
@@ -77,24 +89,88 @@ func TestAServiceKilledAfterReadyIsReportedExactlyOnce(t *testing.T) {
 		}
 	}
 	got := strings.Join(lines, "|")
-	if !strings.Contains(got, "web:oom_killed:137:2") || !strings.Contains(got, "cgroup:oom_kill:1") {
+	if !strings.Contains(got, "web:oom_killed:137:2") || !strings.Contains(got, "cgroup:oom_kill:1") || strings.Contains(got, "ghp_") {
 		t.Fatalf("lines %q", got)
 	}
-	if n := look(h); n != 2 {
+	if n := looks(h, 3); n != 2 {
 		t.Fatalf("an unchanged state sent again: %d frames", n)
 	}
 }
 
-// A later change (one more restart, one more kernel kill) is a new report.
-func TestEachChangeIsOneMoreReport(t *testing.T) {
+// A change seen on one look and gone on the next (a service between stop and start) is not reported.
+func TestAChangeSeenOnceAndGoneIsNotReported(t *testing.T) {
 	h, r := watchHarness(t, true)
-	r.set([]driver.ServiceState{{Name: "web", Status: "running", RestartCount: 1}}, 0)
-	if n := look(h); n != 1 {
+	look(h)
+	r.set([]driver.ServiceState{{Name: "web", Status: "exited", ExitCode: 143}}, 0)
+	look(h)
+	r.set([]driver.ServiceState{{Name: "web", Status: "running"}}, 0)
+	if n := looks(h, 3); n != 0 {
 		t.Fatalf("frames %d", n)
 	}
-	r.set([]driver.ServiceState{{Name: "web", Status: "running", RestartCount: 2}}, 0)
-	if n := look(h); n != 2 {
+}
+
+// A reset or snapshot in flight stops and recreates the services: nothing is read or reported, and the look after it starts from a new baseline.
+func TestAReadDuringAResetReportsNothing(t *testing.T) {
+	h, r := watchHarness(t, true)
+	look(h)
+	c, _ := h.a.claims.Get("claim-1")
+	end := c.BeginMaintenance()
+	r.set([]driver.ServiceState{{Name: "web", Status: "exited", ExitCode: 137}}, 0)
+	reads := r.reads
+	if n := looks(h, 3); n != 0 || r.reads != reads {
+		t.Fatalf("frames %d, reads %d -> %d", n, reads, r.reads)
+	}
+	end()
+	r.set([]driver.ServiceState{{Name: "web", Status: "running"}}, 0)
+	if n := looks(h, 3); n != 0 {
+		t.Fatalf("frames after the reset %d", n)
+	}
+}
+
+// What is above zero at the first look is the baseline; only an increase is reported, after two looks.
+func TestOnlyAnIncreaseAfterReadyIsReported(t *testing.T) {
+	h, r := watchHarness(t, true)
+	r.set([]driver.ServiceState{{Name: "web", Status: "running", RestartCount: 3}}, 4)
+	if n := looks(h, 3); n != 0 {
+		t.Fatalf("the baseline was reported: %d", n)
+	}
+	r.set([]driver.ServiceState{{Name: "web", Status: "running", RestartCount: 4}}, 5)
+	if n := looks(h, 2); n != 2 {
 		t.Fatalf("frames %d", n)
+	}
+	r.set([]driver.ServiceState{{Name: "web", Status: "running", RestartCount: 5}}, 5)
+	if n := looks(h, 2); n != 3 {
+		t.Fatalf("frames %d", n)
+	}
+}
+
+// A restart loop fills its own class and sends one capped frame; a later OOM kill still gets through.
+func TestARestartLoopDoesNotCrowdOutAnOOMKill(t *testing.T) {
+	h, r := watchHarness(t, true)
+	look(h)
+	for i := 1; i <= workloadCaps[classRestart]+5; i++ {
+		r.set([]driver.ServiceState{{Name: "web", Status: "running", RestartCount: i}}, 0)
+		looks(h, 2)
+	}
+	var capped, restarted int
+	for _, f := range h.conn.frames {
+		if isWorkloadFrame(f) {
+			switch l := f.(*protocol.ClaimProgressBody).Lines[0]; {
+			case l == "restart:capped":
+				capped++
+			case strings.Contains(l, ":restarted:"):
+				restarted++
+			}
+		}
+	}
+	if capped != 1 || restarted != workloadCaps[classRestart] {
+		t.Fatalf("capped %d, restarted %d", capped, restarted)
+	}
+	r.set([]driver.ServiceState{{Name: "web", Status: "exited", ExitCode: 137, OOMKilled: true, RestartCount: 40}}, 2)
+	looks(h, 2)
+	last := h.conn.frames[len(h.conn.frames)-1].(*protocol.ClaimProgressBody)
+	if !strings.HasPrefix(last.Lines[0], "cgroup:oom_kill:2") && !strings.Contains(last.Lines[0], "oom_killed") {
+		t.Fatalf("the OOM kill did not get through: %v", last.Lines)
 	}
 }
 
@@ -102,7 +178,7 @@ func TestEachChangeIsOneMoreReport(t *testing.T) {
 func TestAnOlderHubGetsNoWorkloadFrames(t *testing.T) {
 	h, r := watchHarness(t, false)
 	r.set([]driver.ServiceState{{Name: "web", Status: "exited", ExitCode: 1}}, 0)
-	if n := look(h); n != 0 || r.reads != 0 {
+	if n := looks(h, 3); n != 0 || r.reads != 0 {
 		t.Fatalf("frames %d reads %d", n, r.reads)
 	}
 }
@@ -111,12 +187,12 @@ func TestAnOlderHubGetsNoWorkloadFrames(t *testing.T) {
 func TestAReleasedClaimIsNoLongerWatched(t *testing.T) {
 	h, r := watchHarness(t, true)
 	r.set([]driver.ServiceState{{Name: "web", Status: "exited", ExitCode: 1}}, 0)
-	look(h)
+	looks(h, 2)
 	c, _ := h.a.claims.Get("claim-1")
 	c.Release()
 	before := r.reads
 	r.set([]driver.ServiceState{{Name: "web", Status: "exited", ExitCode: 2}}, 0)
-	if n := look(h); n != 1 || r.reads != before {
+	if n := looks(h, 3); n != 1 || r.reads != before {
 		t.Fatalf("frames %d, reads %d -> %d", n, before, r.reads)
 	}
 	if len(h.a.workloadSeen) != 0 {

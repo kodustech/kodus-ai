@@ -23,17 +23,43 @@ import (
 const (
 	// workloadWatchEvery is how often the ready claims are looked at.
 	workloadWatchEvery = 20 * time.Second
-	// workloadReadTimeout bounds one claim's reads.
+	// workloadReadTimeout bounds one claim's reads; workloadPassTimeout a
+	// whole pass, so a hung daemon cannot stall it claim after claim.
 	workloadReadTimeout = 10 * time.Second
-	// workloadMaxReports bounds the frames one claim sends: a service
-	// restarting in a loop changes its count at every look.
-	workloadMaxReports = 32
+	workloadPassTimeout = 30 * time.Second
 	// workloadPhase is the claim.progress phase that carries a change.
 	workloadPhase = "workload_state"
+	// workloadConfirmLooks is how many consecutive looks must see a change
+	// before it is sent: a service caught between stop and start is not one.
+	workloadConfirmLooks = 2
 )
 
-// workloadSeen is what a claim reported already: its signatures.
-type workloadSeen struct{ sigs map[string]struct{} }
+// Each class of change has its own cap per claim, so a service restarting in
+// a loop cannot crowd out the first OOM kill. At its cap a class sends one
+// "capped" frame and no more.
+const (
+	classOOM     = "oom"
+	classExit    = "exit"
+	classRestart = "restart"
+)
+
+var workloadCaps = map[string]int{classOOM: 8, classExit: 8, classRestart: 16}
+
+// workloadSeen is what the watcher keeps of one claim.
+type workloadSeen struct {
+	epoch    int
+	baseline bool
+	restarts map[string]int
+	oomKills uint64
+	pending  map[string]int
+	sent     map[string]struct{}
+	count    map[string]int
+	capped   map[string]bool
+}
+
+func newWorkloadSeen() *workloadSeen {
+	return &workloadSeen{pending: map[string]int{}, sent: map[string]struct{}{}, count: map[string]int{}, capped: map[string]bool{}}
+}
 
 // watchWorkloads looks at the ready claims every workloadWatchEvery until ctx ends.
 func (a *Agent) watchWorkloads(ctx context.Context) {
@@ -53,12 +79,17 @@ func (a *Agent) checkWorkloads(ctx context.Context) {
 	if !a.hubAccepts(protocol.FeatureWorkloadWatch) {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, workloadPassTimeout)
+	defer cancel()
 	live := map[string]bool{}
 	for _, c := range a.claims.All() {
 		if c.State() != claims.Ready || c.Machines().Workload.MachineID == "" {
 			continue
 		}
 		live[c.ID] = true
+		if ctx.Err() != nil {
+			continue
+		}
 		a.checkWorkload(ctx, c)
 	}
 	a.workloadMu.Lock()
@@ -71,6 +102,15 @@ func (a *Agent) checkWorkloads(ctx context.Context) {
 }
 
 func (a *Agent) checkWorkload(ctx context.Context, c *claims.Claim) {
+	w := a.workloadOf(c.ID)
+	active, epoch := c.Maintenance()
+	if active {
+		// A reset or snapshot stops and recreates the services on purpose.
+		a.workloadMu.Lock()
+		w.pending, w.baseline = map[string]int{}, false
+		a.workloadMu.Unlock()
+		return
+	}
 	ref := c.Machines().Workload
 	rctx, cancel := context.WithTimeout(ctx, workloadReadTimeout)
 	defer cancel()
@@ -79,21 +119,67 @@ func (a *Agent) checkWorkload(ctx context.Context, c *claims.Claim) {
 		c.Log.Warn("workload.states_unreadable", "err", err)
 		return
 	}
+	var oomKills uint64
+	if h, herr := a.cfg.Parts.Health.MachineHealth(rctx, ref); herr == nil {
+		oomKills = h.OOMKills
+	} else {
+		c.Log.Warn("workload.health_unreadable", "err", herr)
+		return
+	}
+	// A maintenance that began during the reads makes them untrustworthy.
+	if now, e := c.Maintenance(); now || e != epoch {
+		return
+	}
+	a.workloadMu.Lock()
+	if !w.baseline || w.epoch != epoch {
+		// The first look after ready (or after a reset) is the baseline: a
+		// restart count or kernel kill count already above zero is not news.
+		w.baseline, w.epoch, w.oomKills, w.restarts, w.pending = true, epoch, oomKills, map[string]int{}, map[string]int{}
+		for _, s := range states {
+			w.restarts[s.Name] = s.RestartCount
+		}
+	}
 	var changes []workloadChange
 	for _, s := range states {
-		if ch, ok := serviceChange(s); ok {
+		if ch, ok := serviceChange(s, w.restarts[s.Name]); ok {
 			changes = append(changes, ch)
 		}
 	}
-	// The cgroup count says a kill the container's own flag lost (a child
-	// the kernel killed while the container kept running).
-	if h, herr := a.cfg.Parts.Health.MachineHealth(rctx, ref); herr == nil && h.OOMKills > 0 {
-		changes = append(changes, workloadChange{sig: fmt.Sprintf("cgroup:oom_kill:%d", h.OOMKills), msg: fmt.Sprintf("the kernel OOM-killed %d process(es) in the claim's memory budget", h.OOMKills)})
-	} else if herr != nil {
-		c.Log.Warn("workload.health_unreadable", "err", herr)
+	if oomKills > w.oomKills {
+		changes = append(changes, workloadChange{class: classOOM, sig: fmt.Sprintf("cgroup:oom_kill:%d", oomKills), msg: fmt.Sprintf("the kernel OOM-killed %d process(es) in the claim's memory budget since ready", oomKills-w.oomKills)})
 	}
+	next := map[string]int{}
+	var out []workloadChange
 	for _, ch := range changes {
-		if !a.markWorkloadSeen(c.ID, ch.sig) {
+		n := w.pending[ch.sig] + 1
+		next[ch.sig] = n
+		if n < workloadConfirmLooks {
+			continue
+		}
+		if _, done := w.sent[ch.sig]; done {
+			continue
+		}
+		if w.count[ch.class] >= workloadCaps[ch.class] {
+			if !w.capped[ch.class] {
+				w.capped[ch.class] = true
+				out = append(out, workloadChange{class: ch.class, sig: ch.class + ":capped", msg: fmt.Sprintf("more %s changes than the cell reports for one claim (%d): the rest are in the cell's log", ch.class, workloadCaps[ch.class])})
+			}
+			continue
+		}
+		w.count[ch.class]++
+		w.sent[ch.sig] = struct{}{}
+		out = append(out, ch)
+	}
+	w.pending = next
+	a.workloadMu.Unlock()
+	for _, ch := range out {
+		if a.currentConn() == nil {
+			// Nothing was delivered: look at it again.
+			a.workloadMu.Lock()
+			delete(w.sent, ch.sig)
+			w.count[ch.class]--
+			w.capped[ch.class] = false
+			a.workloadMu.Unlock()
 			continue
 		}
 		c.Log.Warn("workload.changed", "signature", ch.sig, "message", ch.msg)
@@ -101,13 +187,7 @@ func (a *Agent) checkWorkload(ctx context.Context, c *claims.Claim) {
 	}
 }
 
-// markWorkloadSeen records sig as reported for the claim; false when it was
-// before, or the claim has sent all it may (nothing is sent without a hub
-// connection, and then the change is looked at again).
-func (a *Agent) markWorkloadSeen(claimID, sig string) bool {
-	if a.currentConn() == nil {
-		return false
-	}
+func (a *Agent) workloadOf(claimID string) *workloadSeen {
 	a.workloadMu.Lock()
 	defer a.workloadMu.Unlock()
 	if a.workloadSeen == nil {
@@ -115,41 +195,37 @@ func (a *Agent) markWorkloadSeen(claimID, sig string) bool {
 	}
 	w := a.workloadSeen[claimID]
 	if w == nil {
-		w = &workloadSeen{sigs: map[string]struct{}{}}
+		w = newWorkloadSeen()
 		a.workloadSeen[claimID] = w
 	}
-	if _, ok := w.sigs[sig]; ok || len(w.sigs) >= workloadMaxReports {
-		return false
-	}
-	w.sigs[sig] = struct{}{}
-	return true
+	return w
 }
 
-type workloadChange struct{ sig, msg string }
+type workloadChange struct{ class, sig, msg string }
 
 // serviceChange is what is wrong with a service container, if anything: it
 // was killed for memory, it stopped with a failure, it is restarting or it
 // has restarted. A service that finished with exit 0 (a one-shot job) is not
 // a change. The signature carries the counts, so a new restart or exit code
 // is a new report.
-func serviceChange(s driver.ServiceState) (workloadChange, bool) {
+func serviceChange(s driver.ServiceState, baseRestarts int) (workloadChange, bool) {
 	name := safeServiceName(s.Name)
-	var what string
+	var what, class string
 	switch {
 	case s.OOMKilled:
-		what = "oom_killed"
+		what, class = "oom_killed", classOOM
 	case (s.Status == "exited" || s.Status == "dead") && s.ExitCode != 0:
-		what = "exited"
+		what, class = "exited", classExit
 	case s.Status == "restarting":
-		what = "restarting"
-	case s.RestartCount > 0:
-		what = "restarted"
+		what, class = "restarting", classRestart
+	case s.RestartCount > baseRestarts:
+		what, class = "restarted", classRestart
 	default:
 		return workloadChange{}, false
 	}
 	sig := fmt.Sprintf("%s:%s:%d:%d", name, what, s.ExitCode, s.RestartCount)
 	msg := fmt.Sprintf("service %s %s (status %s, exit code %d, %d restarts)", name, strings.ReplaceAll(what, "_", " "), s.Status, s.ExitCode, s.RestartCount)
-	return workloadChange{sig: sig, msg: msg}, true
+	return workloadChange{class: class, sig: sig, msg: msg}, true
 }
 
 // safeServiceName keeps the characters a compose service name has, so a

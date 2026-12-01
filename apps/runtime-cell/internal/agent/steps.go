@@ -279,6 +279,7 @@ func (a *Agent) runExec(ctx context.Context, c *claims.Claim, b *protocol.ExecBo
 }
 
 func (a *Agent) runReset(ctx context.Context, c *claims.Claim, b *protocol.MachineResetBody) {
+	defer c.BeginMaintenance()()
 	workload := c.Machines().Workload
 	res := &protocol.StepResultBody{StepID: b.StepID, Executor: protocol.ExecutorVM, ImageID: workload.ImageID, VMHealth: protocol.VMHealthOk}
 	start := a.clock.Now()

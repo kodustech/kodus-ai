@@ -79,19 +79,23 @@ type Claim struct {
 	// toolLayers, layerBuild), fixed before the claim is added.
 	Layers LayerPlan
 
-	mu            sync.Mutex
-	layerStates   []driver.ToolLayerState
-	state         State
-	settled       chan struct{} // closed when Acquiring ends
-	prepared      chan struct{} // closed when the preparation returned
-	prepareOnce   sync.Once
-	failure       error
-	machines      Machines
-	boundAt       time.Time
-	holdUntil     time.Time
-	redactor      *redact.Redactor
-	cancels       map[string]context.CancelFunc
-	activeSteps   map[string]struct{}
+	mu          sync.Mutex
+	layerStates []driver.ToolLayerState
+	state       State
+	settled     chan struct{} // closed when Acquiring ends
+	prepared    chan struct{} // closed when the preparation returned
+	prepareOnce sync.Once
+	failure     error
+	machines    Machines
+	boundAt     time.Time
+	holdUntil   time.Time
+	redactor    *redact.Redactor
+	cancels     map[string]context.CancelFunc
+	activeSteps map[string]struct{}
+	// maintaining counts the operations that stop and recreate the claim's
+	// services (reset, snapshot); maintenances counts how many began.
+	maintaining   int
+	maintenances  int
 	cancelPrepare context.CancelFunc
 	cleaned       bool
 	// composeFile and composeDir are what a ComposeBooter boots the claim
@@ -689,4 +693,29 @@ func (c *Claim) MarkAllowApplied(gen int) {
 	c.mu.Lock()
 	c.applied, c.appliedGen = true, gen
 	c.mu.Unlock()
+}
+
+// BeginMaintenance marks the claim as being reset or snapshotted: its
+// services stop and come back on purpose, so a look at them says nothing of
+// a death. The returned func ends it.
+func (c *Claim) BeginMaintenance() func() {
+	c.mu.Lock()
+	c.maintaining++
+	c.maintenances++
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			c.maintaining--
+			c.mu.Unlock()
+		})
+	}
+}
+
+// Maintenance says whether one is in flight, and how many have begun.
+func (c *Claim) Maintenance() (active bool, epoch int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.maintaining > 0, c.maintenances
 }
