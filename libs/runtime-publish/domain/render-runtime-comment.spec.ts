@@ -78,6 +78,8 @@ describe('code (untrusted text)', () => {
     // An entry point or host named by the repository cannot read as something else or carry the comment's marker.
     it('drops bidi and zero-width characters and breaks a comment opener', () => {
         expect(code('POST /a\u202Etxt.exe\u200B')).toBe('`POST /atxt.exe`');
+        // Invisible too: soft hyphen, Arabic letter mark, Mongolian vowel separator, word joiner and the invisible operators.
+        expect(code('a\u00ADb\u061Cc\u180Ed\u2060e\u2062f\u206Fg')).toBe('`abcdefg`');
         expect(code('<!-- kody-runtime -->')).toBe('`< !-- kody-runtime -->`');
     });
 

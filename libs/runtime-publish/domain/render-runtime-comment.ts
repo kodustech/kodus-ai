@@ -122,7 +122,7 @@ const FORK_WAITING_LINE =
  * HTML comment opener is broken so the text can never carry the comment's
  * own marker.
  */
-const withoutHiddenText = (value: string) => value.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/<!--/g, '< !--');
+const withoutHiddenText = (value: string) => value.replace(/[\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u2066-\u2069\uFEFF]/g, '').replace(/<!--/g, '< !--');
 
 /** Untrusted text as an inline code span: one line, no backticks, no hidden text, cut. */
 export function code(value: string): string {
