@@ -3,7 +3,10 @@
 import { useContext, useEffect, useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
-import { DataTableColumnHeader } from "@components/ui/data-table";
+import {
+    DataTableColumnHeader,
+    type DataTableColumnDef,
+} from "@components/ui/data-table";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -33,7 +36,6 @@ import {
 import { type MembersSetup } from "@services/setup/types";
 import { getInvitationToken, updateUser } from "@services/users/fetch";
 import { invitationLinkFailure } from "@services/users/invitation-link";
-import { ColumnDef } from "@tanstack/react-table";
 import {
     CheckIcon,
     ChevronsUpDown,
@@ -158,7 +160,7 @@ function AssignedReposLink({
     );
 }
 
-export const columns: ColumnDef<MembersSetup>[] = [
+export const columns: DataTableColumnDef<MembersSetup>[] = [
     {
         id: "name",
         size: 120,
