@@ -61,6 +61,7 @@ import {
 } from './sandbox-concurrency-config.service';
 import { SANDBOX_LEASE_CLEANUP_STATUS } from '../repositories/schemas/sandbox-lease.model';
 import { NULL_SANDBOX_INSTANCE } from '../providers/null-sandbox.service';
+import { isLocalSandboxPath } from './local-sandbox-cleanup.service';
 import {
     buildE2BRemoteCommands,
     runE2BCommand,
