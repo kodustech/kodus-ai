@@ -68,7 +68,8 @@ export class FakeCell {
             isolation: 'vm',
             regions: ['local'],
             owner: this.o.owner,
-            features: [...CELL_FEATURES],
+            // Every feature a production cell can name: devCell marks a -dev Go cell, which this stand-in is not.
+            features: CELL_FEATURES.filter((f) => f !== 'devCell'),
             maxClaimSize: { memoryMb: MACHINE_SIZE_LIMITS.memoryMb.max, cpus: MACHINE_SIZE_LIMITS.cpus.max },
         });
     }
