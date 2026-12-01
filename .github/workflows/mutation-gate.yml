@@ -99,6 +99,13 @@ jobs:
               env:
                   MUTATION_SHARD_INDEX: ${{ matrix.shard }}
                   MUTATION_SHARD_COUNT: 4
+                  # Stryker's dry run executes every scoped spec in ONE jest
+                  # process whose module registry grows with each spec. A PR
+                  # that scopes ~570 specs outgrows node's default heap
+                  # ("Child process ran out of memory", twice, then "Something
+                  # went wrong in the initial test run"). 6144 is the heap the
+                  # repo's `test` script already gives a whole in-band suite.
+                  NODE_OPTIONS: --max-old-space-size=6144
               run: pnpm run mutation:diff "origin/${{ github.base_ref }}"
 
             - name: Record shard outcome
