@@ -32,6 +32,21 @@ describe('SpecCompliantMCPClient.disconnect', () => {
         expect((client as any).sessionManager).toBeUndefined();
     });
 
+    // The metrics timer starts in the constructor: a client whose connect failed must not keep it (and the process) alive.
+    it('stops the metrics timer of a client that never connected', async () => {
+        const client = new SpecCompliantMCPClient({
+            clientInfo: { name: 'test', version: '1.0.0' },
+            transport: { type: 'http', url: 'http://127.0.0.1:9/mcp' },
+            capabilities: {},
+            observability: { enableMetrics: true, metricsInterval: 60_000 },
+        } as any);
+        expect((client as any).metricsIntervalId).toBeDefined();
+
+        await client.disconnect();
+
+        expect((client as any).metricsIntervalId).toBeUndefined();
+    });
+
     it('stops the session cleanup timer of a connected client on disconnect', async () => {
         const client = newClient();
         (client as any).client = {
