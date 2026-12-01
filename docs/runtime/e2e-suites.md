@@ -281,11 +281,12 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   exited on its own, a gate wait or a crash retry never makes a spec stuck. Then the runner's first unreported spec is the one that
   held the shard (`splitAtCap`): it is `not_run` with the cause `spec_timeout` ("a spec ran past its time cap and was stopped"; not a
   platform cause, since a hang can be the PR's own) and gets no fresh host. **Decision open to the product owner:** it stays
-  `not_run` (neutral), not `failed`, for now. The specs after it never started and go back to the queue (`giveBack`, which returns
-  the attempt too, so being returned costs none of the two); they may be pulled again by the same shard, not only by another.
-  Playwright runs specs in parallel and names no culprit: every unreported spec goes back and none is marked, so a spec that
-  hangs there is bounded by the shard's cap, not the spec cap. That Cypress takes a batch's specs in the order given is assumed
-  from its CLI and **not verified live**. The stop is TERM to the process tree, five seconds, KILL to what is left, then a look:
+  `not_run` (neutral), not `failed`, for now. For Cypress the specs after it never started and go back to the queue (`giveBack`,
+  which returns the attempt too, so being returned costs none of the two); they may be pulled again by the same shard, not only by
+  another. Playwright runs specs in parallel and names no culprit: every unreported spec goes back through `release`, so each spends
+  its attempt and a spec that
+  hangs again ends at `QUEUE_MAX_ATTEMPTS` (2), then `abandoned` (infra, for the fresh host). That Cypress takes a batch's specs in the order given is assumed
+  from its CLI and **not verified live**. The stop is TERM to the process tree, five seconds, KILL to the tree as it is then (children forked meanwhile included), then a look. The tree is read with `pgrep -P`, else from `/proc` (busybox, slim images); with neither it kills the main process and reports a survivor. Nothing is killed once the command's `exit` file exists (pid reuse). **The kill reaches every process the suite command started, background services a recipe's command launches included**; a recipe whose command starts services the next pull needs must start them outside the suite command. Then:
   when anything of the tree still runs (or the kill went unanswered) the shard pulls no more on that claim, so a second runner never
   starts beside the first. Measured on the dev VM (Run 0b0e9ada): a lone spec the stats put at 114 s held
   shard 0 for 547 s (its result reported 163 s; its file landed only when the spec ended, found by the 30 s poll within 1 s), 14% of

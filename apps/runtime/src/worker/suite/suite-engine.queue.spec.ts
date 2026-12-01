@@ -1,5 +1,5 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
-import { QUEUE_LEASE_MS, queueEntries } from '@libs/runtime/suite';
+import { QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, queueEntries } from '@libs/runtime/suite';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteCoverageMaps, InMemorySuiteQueue, InMemorySuiteRuns, InMemorySuiteSpecStats, SuiteClock, type FakeSuiteWorld } from './testing';
 import { type SuiteConfig, SuiteEngine } from './suite-engine';
@@ -258,7 +258,8 @@ describe('the dynamic spec queue in the first pass', () => {
             const out = await w.engine.run(request(), w.inputs(names));
             expect(statusOf(out)['b.cy.ts']).toBe('passed');
             expect(statusOf(out)['c.cy.ts']).toBe('passed');
-            expect(w.queue.pulls.filter((p) => p.specs.includes('a-hang.cy.ts')).length).toBeGreaterThan(1);
+            // Each pull spends an attempt: it is handed out QUEUE_MAX_ATTEMPTS times and no more.
+            expect(w.queue.pulls.filter((p) => p.specs.includes('a-hang.cy.ts'))).toHaveLength(QUEUE_MAX_ATTEMPTS);
             expect(out.classification?.tests.some((t) => t.causeCode === 'spec_timeout')).toBeFalsy();
         });
 

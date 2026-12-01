@@ -197,24 +197,46 @@ function pollScript(dir: string, cwd: string, glob: string): string {
     ].join('\n');
 }
 
-/** What the kill script prints when something it was to stop is still running. */
+/** What the kill script prints when something it was to stop is still running (or could not be looked for). */
 export const SURVIVOR = 'survivor';
 
 /**
- * Stops the command and everything it started: TERM to the whole tree, a few seconds to leave, then KILL to what is left, and
- * a last look. It prints `survivor` when a process of the tree is still alive.
+ * Stops the command and everything it started: TERM to the whole tree, a few seconds to leave, then KILL to the tree as it is
+ * then (children forked meanwhile included), and a last look. It prints `survivor` when a process of the tree is still alive, or
+ * when the tree cannot be walked at all (neither `pgrep` nor `/proc`: busybox and slim images); it then still kills the main
+ * process. Nothing is killed once the command's `exit` file exists (it finished, and its pid may belong to someone else by now).
+ * The tree is every process the suite command started, background services a recipe's command launches included.
  */
-function killScript(dir: string): string {
+export function killScript(dir: string, procDir = '/proc'): string {
     return [
         `D=${quote(dir)}`,
-        'tree() { echo "$1"; for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done; }',
-        'killtree() { for p in $ALL; do kill -"$1" "$p" 2>/dev/null; done; }',
-        'alive() { for p in $ALL; do kill -0 "$p" 2>/dev/null && return 0; done; return 1; }',
         '[ -e "$D/pid" ] || exit 0',
-        'ALL=$(tree "$(cat "$D/pid")")',
-        'killtree TERM',
+        '[ -e "$D/exit" ] && exit 0',
+        `PROC=${quote(procDir)}`,
+        'ROOT=$(cat "$D/pid")',
+        // The children of a pid: pgrep when there is one, else a scan of /proc (the parent is the field after the state, past the last ")" of the stat line).
+        'has_proc() { set -- "$PROC"/[0-9]*/stat; [ -r "$1" ]; }',
+        'kids() {',
+        '  if command -v pgrep >/dev/null 2>&1; then pgrep -P "$1" 2>/dev/null; return; fi',
+        '  for s in "$PROC"/[0-9]*/stat; do',
+        '    [ -r "$s" ] || continue',
+        '    read -r line < "$s" 2>/dev/null || continue',
+        '    rest=${line##*) }; set -- "$1" $rest',
+        '    if [ "$3" = "$1" ]; then p=${s#"$PROC"/}; echo "${p%/stat}"; fi',
+        '  done',
+        '}',
+        'tree() { echo "$1"; for c in $(kids "$1"); do tree "$c"; done; }',
+        'signal() { for p in $ALL; do kill -"$1" "$p" 2>/dev/null; done; }',
+        'alive() { for p in $ALL; do kill -0 "$p" 2>/dev/null && return 0; done; return 1; }',
+        'if ! command -v pgrep >/dev/null 2>&1 && ! has_proc; then kill -KILL "$ROOT" 2>/dev/null; echo ' + SURVIVOR + '; exit 0; fi',
+        'ALL=$(tree "$ROOT")',
+        'signal TERM',
         'n=0; while alive && [ "$n" -lt 5 ]; do sleep 1; n=$((n+1)); done',
-        'if alive; then killtree KILL; sleep 1; fi',
+        'if alive; then',
+        '  MORE=""; for r in $ALL; do if kill -0 "$r" 2>/dev/null; then MORE="$MORE $(tree "$r")"; fi; done',
+        '  ALL="$ALL $MORE"',
+        '  signal KILL; sleep 1',
+        'fi',
         'if alive; then echo ' + SURVIVOR + '; fi',
         'exit 0',
     ].join('\n');

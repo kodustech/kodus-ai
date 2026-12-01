@@ -886,7 +886,10 @@ export class SuiteEngine {
             ctx.specTimedOut.add(spec);
         }
         const specs = giveBack.filter((s) => ran.missing.get(s) === 'not_run');
-        const back = await this.d.queue!.giveBack(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, specs);
+        // Specs a runner that takes them in order never started are returned whole; with a parallel runner any of them may have been the one that hung, so each spends its attempt.
+        const q = this.d.queue!;
+        const inOrder = ctx.inputs.config.runner === 'cypress';
+        const back = inOrder ? await q.giveBack(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, specs) : (await q.release(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, new Date(this.d.clock.now()), specs)).requeued;
         for (const spec of back) {
             ran.missing.delete(spec);
             shard.planned = shard.planned.filter((s) => s !== spec);

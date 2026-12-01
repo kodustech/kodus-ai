@@ -84,8 +84,8 @@ describe('a suite command run detached', () => {
         const r = await w.go();
         expect(r).toMatchObject({ outcome: 'timeout', survived: true });
         const script = w.env.calls.find((c) => c.kind === 'kill')!.command;
-        expect(script.indexOf('killtree TERM')).toBeGreaterThan(-1);
-        expect(script.indexOf('killtree KILL')).toBeGreaterThan(script.indexOf('killtree TERM'));
+        expect(script.indexOf('signal TERM')).toBeGreaterThan(-1);
+        expect(script.indexOf('signal KILL')).toBeGreaterThan(script.indexOf('signal TERM'));
     });
 
     it('a timeout that ended the runner does not say it survived', async () => {
@@ -100,7 +100,7 @@ describe('a suite command run detached', () => {
         expect(r).toMatchObject({ outcome: 'cancelled', resultFiles: ['results/a.xml'] });
         expect(w.env.calls.some((c) => c.kind === 'kill')).toBe(true);
         // The kill is the tree's, as the timeout's: the process and everything it started.
-        expect(w.env.calls.find((c) => c.kind === 'kill')?.command).toContain('killtree');
+        expect(w.env.calls.find((c) => c.kind === 'kill')?.command).toContain('tree "$ROOT"');
         expect(w.clock.now() - Date.parse('2026-11-23T12:00:00Z')).toBeLessThanOrEqual(3 * MIN);
     });
 
