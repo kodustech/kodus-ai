@@ -165,8 +165,14 @@ ENV PATH="/home/node/.bun/bin:${PATH}"
 
 # `apk upgrade` takes the distro's security fixes released after the base
 # image was built. gcompat lets the glibc-only ast-grep release run on musl.
+# The rest keeps the GNU tools the Debian image had, so nothing that ran there
+# changes behavior on busybox: the local sandbox and the agent's exec tool run
+# grep/find/cat/head/tail/wc (ALLOWED_PROGRAMS in local-sandbox.service.ts;
+# busybox grep reads stdin when given no path and lacks --include/-P), and the
+# bash scripts shipped under scripts/ are run in the container by operators.
 RUN apk upgrade --no-cache \
-  && apk add --no-cache ca-certificates procps git ripgrep gcompat
+  && apk add --no-cache ca-certificates procps git ripgrep gcompat \
+    grep findutils coreutils bash sed gawk tar gzip which
 
 # Copy the bun binary from the official image.
 COPY --from=bun-source /usr/local/bin/bun /usr/local/bin/bun
