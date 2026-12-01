@@ -186,7 +186,7 @@ const DEFAULT_ANALYZER_TIMEOUT_MS = 300_000;
 
 /** The operator's limit on a self-hosted install, when it is a positive number. */
 function operatorAnalyzerTimeoutMs(): number | undefined {
-    const value = Number(process.env.BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS);
+    const value = Number(process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS);
     return Number.isFinite(value) && value > 0 ? value : undefined;
 }
 

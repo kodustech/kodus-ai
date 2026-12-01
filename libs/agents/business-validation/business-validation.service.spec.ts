@@ -1236,29 +1236,29 @@ describe('BusinessValidationService · how long the judge may take (#2747)', () 
                 } as any,
             ) as any
         ).policy().analyzerTimeoutMs;
-    const saved = process.env.BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS;
+    const saved = process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS;
     afterEach(() => {
         if (saved === undefined) {
-            delete process.env.BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS;
+            delete process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS;
         } else {
-            process.env.BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = saved;
+            process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = saved;
         }
     });
 
     it('gives a self-hosted operator the last word on the limit', () => {
-        process.env.BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = '600000';
+        process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = '600000';
 
         expect(limitWith({ analyzerTimeoutMs: 300_000 })).toBe(600_000);
     });
 
     it('waits five minutes when nothing sets a limit', () => {
-        delete process.env.BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS;
+        delete process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS;
 
         expect(limitWith({})).toBe(300_000);
     });
 
     it('ignores an operator value that is not a positive number', () => {
-        process.env.BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = 'five minutes';
+        process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = 'five minutes';
 
         expect(limitWith({ analyzerTimeoutMs: 240_000 })).toBe(240_000);
     });

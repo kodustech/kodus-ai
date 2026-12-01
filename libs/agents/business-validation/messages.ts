@@ -194,7 +194,7 @@ The model that checks business logic didn't answer within ${seconds} seconds, so
     }
     return `## ⏱️ The model didn't answer in time
 
-\`${model}\`, the model that checks business logic, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. The same model will likely run out of time again: pick a faster model for Business Rules in the code review settings (Routing), or, on a self-hosted install, raise \`BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS\`. Then run \`${RERUN_COMMAND}\`.`;
+\`${model}\`, the model that checks business logic, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. The same model will likely run out of time again: pick a faster model for Business Rules in the code review settings (Routing), or, on a self-hosted install, raise \`API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS\`. Then run \`${RERUN_COMMAND}\`.`;
 }
 
 export function judgeFailedMessage(): string {
