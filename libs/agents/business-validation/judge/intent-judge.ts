@@ -162,7 +162,9 @@ export class IntentJudge {
     ): Promise<ValidationResult> {
         const attempts = Math.max(1, this.policy.analyzerMaxIterations);
         let lastError: unknown;
+        let timedOut = false;
         for (let attempt = 1; attempt <= attempts; attempt += 1) {
+            const startedAt = Date.now();
             try {
                 const result = await this.withTimeout(
                     this.complete(
@@ -191,7 +193,21 @@ export class IntentJudge {
                 }
             } catch (error) {
                 lastError = error;
+                // The model used the whole limit. A validation stopped from
+                // outside (the stage's own limit) is not the model's fault.
+                timedOut =
+                    !this.telemetry.signal?.aborted &&
+                    Date.now() - startedAt >= this.policy.analyzerTimeoutMs;
             }
+        }
+        if (timedOut) {
+            return {
+                needsMoreInfo: true,
+                mode: 'limitation_response',
+                reason: 'analyzer_timeout',
+                confidence: 'low',
+                missingInfo: `Analyzer timed out after ${this.policy.analyzerTimeoutMs}ms`,
+            };
         }
         return {
             needsMoreInfo: true,

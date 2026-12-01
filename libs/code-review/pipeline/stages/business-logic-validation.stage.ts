@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { BusinessValidationService } from '@libs/agents/business-validation/business-validation.service';
@@ -39,6 +41,12 @@ import { CodeReviewPipelineContext } from '../context/code-review-pipeline.conte
  * failed, or every push. `@kody -v business-logic` and `@kody review --force`
  * re-run it on demand.
  * A re-run edits the same comment.
+ *
+ * It runs beside the review (#2747): this stage starts the validation, which
+ * publishes its own comment and check, and the review goes on.
+ * AwaitBusinessLogicValidationStage, before the PR-level comments, hands the
+ * review its outcome. The review waits only for what the validation takes
+ * beyond it.
  */
 @Injectable()
 export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -48,7 +56,18 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
     readonly visibility = StageVisibility.PRIMARY;
     readonly errorSeverity = 'partial' as const;
 
-    private static readonly TIMEOUT_MS = 300_000; // 5 min
+    // The whole validation: the judge alone may take 5 min (SKILL.md), and
+    // the gap checks follow it. Beside the review, a long limit costs little.
+    private static readonly TIMEOUT_MS = 600_000; // 10 min
+    // A validation whose review never came back for it (the pipeline stopped
+    // early) is forgotten this long after it ended.
+    private static readonly FORGET_AFTER_MS = 30 * 60_000;
+
+    /** Validations started for reviews still running, by the id their context carries. */
+    private readonly running = new Map<
+        string,
+        { done: Promise<Settled>; endedAt?: number }
+    >();
 
     constructor(
         private readonly businessValidationService: BusinessValidationService,
@@ -71,6 +90,73 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
             return this.skipped(context, skip.reason, skip.message);
         }
 
+        this.forgetAbandoned();
+        const id = randomUUID();
+        const entry: { done: Promise<Settled>; endedAt?: number } = {
+            done: this.validateAndPublish(context).finally(() => {
+                entry.endedAt = Date.now();
+            }),
+        };
+        this.running.set(id, entry);
+        return this.updateContext(context, (draft) => {
+            draft.businessLogicPendingId = id;
+            draft.businessLogicOutcome = {
+                kind: 'pending',
+                message: 'Checking the pull request against its task.',
+            };
+        });
+    }
+
+    /**
+     * The outcome of the validation this review started, once it ends. A
+     * review that started none (skipped, or the option is off) passes as is.
+     */
+    async settle(
+        context: CodeReviewPipelineContext,
+    ): Promise<CodeReviewPipelineContext> {
+        const id = context.businessLogicPendingId;
+        if (!id) {
+            return context;
+        }
+        const entry = this.running.get(id);
+        const settled: Settled = entry
+            ? await entry.done
+            : {
+                  failed: new Error(
+                      'The business logic validation this review started was not found',
+                  ),
+              };
+        this.running.delete(id);
+        if ('failed' in settled) {
+            const message = settled.failed.message;
+            const pipelineError: PipelineError = {
+                stage: this.stageName,
+                substage: 'BusinessValidationService',
+                error: settled.failed,
+                metadata: { prNumber: context.pullRequest?.number },
+            };
+            return this.updateContext(context, (draft) => {
+                draft.businessLogicPendingId = undefined;
+                draft.businessLogicResults = [];
+                draft.errors.push(pipelineError);
+                draft.businessLogicOutcome = {
+                    kind: 'error',
+                    message: `Business logic validation failed: ${message}`,
+                };
+            });
+        }
+        return this.applyOutcome(
+            this.updateContext(context, (draft) => {
+                draft.businessLogicPendingId = undefined;
+            }),
+            settled.published,
+        );
+    }
+
+    /** Validates the PR and puts the outcome on it. Never throws: a failure is returned. */
+    private async validateAndPublish(
+        context: CodeReviewPipelineContext,
+    ): Promise<Settled> {
         const explicitRun = context.origin === 'command-force';
         const settings = this.settingsOf(context);
         const rerun = !explicitRun && this.wasAlreadyValidated(context);
@@ -125,7 +211,7 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
                 ),
                 authorLogin: context.pullRequest.user?.login,
             });
-            return this.applyOutcome(context, published.outcome);
+            return { published: published.outcome };
         } catch (error) {
             const message =
                 error instanceof Error ? error.message : String(error);
@@ -141,20 +227,22 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
                     prNumber: context.pullRequest?.number,
                 },
             });
-            const pipelineError: PipelineError = {
-                stage: this.stageName,
-                substage: 'BusinessValidationService',
-                error: error instanceof Error ? error : new Error(message),
-                metadata: { prNumber: context.pullRequest?.number },
+            return {
+                failed: error instanceof Error ? error : new Error(message),
             };
-            return this.updateContext(context, (draft) => {
-                draft.businessLogicResults = [];
-                draft.errors.push(pipelineError);
-                draft.businessLogicOutcome = {
-                    kind: 'error',
-                    message: `Business logic validation failed: ${message}`,
-                };
-            });
+        }
+    }
+
+    /** Drops validations that ended long ago and that no review came back for. */
+    private forgetAbandoned(): void {
+        const now = Date.now();
+        for (const [id, entry] of this.running) {
+            if (
+                entry.endedAt !== undefined &&
+                now - entry.endedAt > BusinessLogicValidationStage.FORGET_AFTER_MS
+            ) {
+                this.running.delete(id);
+            }
         }
     }
 
@@ -400,4 +488,34 @@ function authorIsBot(
         isBotUser(login) ||
         isBotAuthor({ login, type: user?.type, bot: user?.bot })
     );
+}
+
+/** How a started validation ended: the outcome it published, or why it failed. */
+type Settled =
+    | { published: BusinessValidationOutcome }
+    | { failed: Error };
+
+/**
+ * Hands the review the outcome of the validation BusinessLogicValidationStage
+ * started (#2747). It sits before the PR-level comments: by then the review's
+ * analysis is done, and it waits only for what the validation takes beyond it.
+ * The observer logs it as BusinessLogicValidationStage, the one row the PR's
+ * timeline shows for business logic.
+ */
+@Injectable()
+export class AwaitBusinessLogicValidationStage extends BasePipelineStage<CodeReviewPipelineContext> {
+    readonly stageName = 'AwaitBusinessLogicValidationStage';
+    readonly label = 'Validating Business Logic';
+    readonly visibility = StageVisibility.PRIMARY;
+    readonly errorSeverity = 'partial' as const;
+
+    constructor(private readonly validation: BusinessLogicValidationStage) {
+        super();
+    }
+
+    protected executeStage(
+        context: CodeReviewPipelineContext,
+    ): Promise<CodeReviewPipelineContext> {
+        return this.validation.settle(context);
+    }
 }

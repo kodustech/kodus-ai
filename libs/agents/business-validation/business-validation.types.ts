@@ -276,7 +276,9 @@ export type SkipReason =
     | 'tracker_unavailable'
     | 'diff_unavailable'
     | 'too_large_for_model'
-    | 'judge_failed';
+    | 'judge_failed'
+    /** The judge's model did not answer within the analyzer's limit (#2747). */
+    | 'judge_timeout';
 
 /** One task judged against the PR. */
 export interface TaskCheck {

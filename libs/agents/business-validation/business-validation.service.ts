@@ -68,6 +68,7 @@ import type {
 } from './judge/validation.types';
 import { inlineTask } from './command';
 import * as messages from './messages';
+import type { JudgeTimeout } from './messages';
 import {
     BUSINESS_LOGIC_COMMENT_MARKER,
     type RenderContext,
@@ -177,6 +178,17 @@ function needsSecondLook(requirement: RequirementVerdict): boolean {
 
 export const BUSINESS_VALIDATION_SKILL = 'business-rules-validation';
 const DEFAULT_LANGUAGE = 'en-US';
+/**
+ * How long the judge's model may take to answer. Five minutes: the judge
+ * runs beside the review (#2747), so a slow model no longer holds it up.
+ */
+const DEFAULT_ANALYZER_TIMEOUT_MS = 300_000;
+
+/** The operator's limit on a self-hosted install, when it is a positive number. */
+function operatorAnalyzerTimeoutMs(): number | undefined {
+    const value = Number(process.env.BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS);
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+}
 
 /**
  * The author's dispute (UC-38), for the judge's instructions. The claim is
@@ -575,11 +587,14 @@ export class BusinessValidationService {
             ),
         );
         const checks = judged.filter(
-            (c): c is TaskCheck => !!c && !('thin' in c),
+            (c): c is TaskCheck => !!c && 'verdict' in c,
         );
         const thinAfterJudge = judged
             .filter((c): c is { thin: Task } => !!c && 'thin' in c)
             .map((c) => c.thin);
+        const timedOut = judged.find(
+            (c): c is { timedOut: JudgeTimeout } => !!c && 'timedOut' in c,
+        );
         if (!checks.length) {
             if (thinAfterJudge.length) {
                 return {
@@ -592,6 +607,12 @@ export class BusinessValidationService {
                         ]),
                     ),
                 };
+            }
+            if (timedOut) {
+                return skip(
+                    'judge_timeout',
+                    messages.judgeTimeoutMessage(timedOut.timedOut),
+                );
             }
             return skip('judge_failed', messages.judgeFailedMessage());
         }
@@ -614,7 +635,9 @@ export class BusinessValidationService {
         unseenFiles: string[],
         language: string,
         judge: () => Promise<IntentJudge>,
-    ): Promise<TaskCheck | { thin: Task } | undefined> {
+    ): Promise<
+        TaskCheck | { thin: Task } | { timedOut: JudgeTimeout } | undefined
+    > {
         const readAt = new Date().toISOString();
         const judging = await judge();
         const verdict = await judging.judge({
@@ -631,7 +654,11 @@ export class BusinessValidationService {
 
         if (verdict.needsMoreInfo) {
             const { reason } = verdict;
-            if (reason === 'analyzer_failure' || reason === 'parser_fallback') {
+            if (
+                reason === 'analyzer_failure' ||
+                reason === 'analyzer_timeout' ||
+                reason === 'parser_fallback'
+            ) {
                 // The run only records `judge_failed`; the cause lives here.
                 this.logger.warn({
                     message: `[BUSINESS-LOGIC] Could not judge ${found.task.id} (${reason})`,
@@ -652,6 +679,18 @@ export class BusinessValidationService {
                         model: getModelId(judging.modelSlot),
                     },
                 });
+                if (reason === 'analyzer_timeout') {
+                    return {
+                        timedOut: {
+                            // Only a team's own model can be swapped for a
+                            // faster one; Kodus's is retried.
+                            model: judging.modelSlot?.model,
+                            seconds: Math.round(
+                                this.policy().analyzerTimeoutMs / 1000,
+                            ),
+                        },
+                    };
+                }
                 return undefined;
             }
             return { thin: found.task };
@@ -1219,7 +1258,10 @@ export class BusinessValidationService {
             ) ?? {};
         const policy = meta.executionPolicy ?? {};
         return {
-            analyzerTimeoutMs: policy.analyzerTimeoutMs ?? 120_000,
+            analyzerTimeoutMs:
+                operatorAnalyzerTimeoutMs() ??
+                policy.analyzerTimeoutMs ??
+                DEFAULT_ANALYZER_TIMEOUT_MS,
             analyzerMaxIterations: policy.analyzerMaxIterations ?? 1,
             verifyAnalyzerResult: policy.verifyAnalyzerResult,
         };
@@ -1406,6 +1448,7 @@ export function legacyOutcomeLabels(outcome: BusinessValidationOutcome): {
                 taskContextStatus:
                     outcome.reason === 'diff_unavailable' ||
                     outcome.reason === 'judge_failed' ||
+                    outcome.reason === 'judge_timeout' ||
                     outcome.reason === 'too_large_for_model'
                         ? 'unknown'
                         : 'missing',

@@ -26,6 +26,13 @@ import { LlmErrorCategory } from '@libs/llm/error-classifier';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { Inject, Injectable } from '@nestjs/common';
 
+/**
+ * Business logic starts in one stage and ends in another, beside the review
+ * (#2747). Both write the one row the PR's timeline shows for it.
+ */
+const BUSINESS_LOGIC_STAGE = 'BusinessLogicValidationStage';
+const BUSINESS_LOGIC_SETTLE_STAGE = 'AwaitBusinessLogicValidationStage';
+
 @Injectable()
 export class CodeReviewPipelineObserver implements IPipelineObserver {
     private readonly logger = createLogger(CodeReviewPipelineObserver.name);
@@ -325,6 +332,10 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         observerContext: PipelineObserverContext,
         options?: { visibility?: StageVisibility; label?: string },
     ): Promise<void> {
+        // Its row has been running since the validation started.
+        if (stageName === BUSINESS_LOGIC_SETTLE_STAGE) {
+            return;
+        }
         await this.pipelineChecksService.updateCheck(
             observerContext,
             context,
@@ -346,6 +357,15 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         observerContext: PipelineObserverContext,
         options?: { visibility?: StageVisibility; label?: string },
     ): Promise<void> {
+        if (stageName === BUSINESS_LOGIC_SETTLE_STAGE) {
+            stageName = BUSINESS_LOGIC_STAGE;
+        } else if (
+            stageName === BUSINESS_LOGIC_STAGE &&
+            context.businessLogicOutcome?.kind === 'pending'
+        ) {
+            // Started beside the review: its row stays running until it ends.
+            return;
+        }
         const errors =
             context.errors?.filter((e) => e.stage === stageName) || [];
         let additionalMetadata: Record<string, any> | undefined;
@@ -533,7 +553,9 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         options?: { visibility?: StageVisibility; label?: string },
     ): Promise<void> {
         await this.logStage(
-            stageName,
+            stageName === BUSINESS_LOGIC_SETTLE_STAGE
+                ? BUSINESS_LOGIC_STAGE
+                : stageName,
             AutomationStatus.ERROR,
             error.message,
             context,
