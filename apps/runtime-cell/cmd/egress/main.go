@@ -59,8 +59,9 @@ func run(log *slog.Logger) error {
 	cert := flag.String("cert", "/etc/kodus/egress/cert.pem", "control port certificate")
 	key := flag.String("key", "/etc/kodus/egress/key.pem", "control port key")
 	ca := flag.String("ca", "/etc/kodus/egress/ca.pem", "CA of the cell agent certificate")
-	agentCN := flag.String("agent-cn", "", "the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca; empty answers any")
+	agentCN := flag.String("agent-cn", "", "the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca; with no pin (-agent-spki too) the proxy refuses to start unless -dev")
 	agentSPKI := flag.String("agent-spki", "", "hex SHA-256 of the agent certificate's public key, pinned with or instead of -agent-cn")
+	dev := flag.Bool("dev", false, "development only: start the control port with no pinned agent (any certificate of -ca is answered); never on a host that runs customer code")
 	mirrorAddr := flag.String("mirror-listen", "", "address of the registry mirror the claims reach as mirror.cell.internal (empty: no mirror)")
 	goUpstream := flag.String("mirror-go-upstream", "https://proxy.golang.org", "the Go module proxy the mirror pulls through")
 	goSumDB := flag.String("mirror-go-sumdb", "https://sum.golang.org", "the Go checksum database the mirror proxies (empty: not proxied)")
@@ -88,7 +89,7 @@ func run(log *slog.Logger) error {
 	return lifecycle.Run(ctx, lifecycle.Within(shutdownGrace), func(g *lifecycle.Group) error {
 		return start(ctx, g, log, d, flags{
 			tls: *tlsAddr, http: *httpAddr, dns: *dnsAddr, control: *control, cert: *cert, key: *key, ca: *ca,
-			agent: tlsutil.Peer{CN: *agentCN, SPKI: *agentSPKI}, mirror: *mirrorAddr, goUpstream: *goUpstream, goSumDB: *goSumDB,
+			agent: tlsutil.Peer{CN: *agentCN, SPKI: *agentSPKI}, dev: *dev, mirror: *mirrorAddr, goUpstream: *goUpstream, goSumDB: *goSumDB,
 			npmUpstream: *npmUpstream, pypiIndex: *pypiIndex, pypiFiles: *pypiFiles, mirrorPublic: *mirrorPublic,
 			ociUpstream: *ociUpstream, ociAuth: *ociAuth, cacheDir: *cacheDir, cacheGB: *cacheGB, tagTTL: *tagTTL,
 			tagStale: *tagStale, ociAuthFile: *ociAuthFile,
@@ -100,6 +101,7 @@ func run(log *slog.Logger) error {
 type flags struct {
 	tls, http, dns, control, cert, key, ca                         string
 	agent                                                          tlsutil.Peer
+	dev                                                            bool
 	mirror, goUpstream, goSumDB, npmUpstream, pypiIndex, pypiFiles string
 	mirrorPublic, ociUpstream, ociAuth, cacheDir, ociAuthFile      string
 	cacheGB                                                        float64
@@ -110,6 +112,10 @@ type flags struct {
 // sweep in g. A listener it cannot open, or a setting it refuses, is its
 // error, and what it already started stops with g.
 func start(ctx context.Context, g *lifecycle.Group, log *slog.Logger, d *dataPlane, f flags) error {
+	// Before any listener opens: outside dev, a control port with no pinned agent would answer any certificate of -ca.
+	if f.agent.IsZero() && !f.dev {
+		return fmt.Errorf("egress: %w", tlsutil.ErrControlPeerRequired)
+	}
 	p := d.proxy
 	serve := func(addr string, port int, tlsMode bool) error {
 		l, err := new(net.ListenConfig).Listen(ctx, "tcp4", addr)
@@ -228,7 +234,7 @@ func start(ctx context.Context, g *lifecycle.Group, log *slog.Logger, d *dataPla
 	if peer.IsZero() {
 		log.Warn("control.peer.unpinned", "alarm", true, "why", "any certificate of -ca reaches the control port; set -agent-cn")
 	}
-	tlsCfg, err := tlsutil.ControlServer(f.cert, f.key, f.ca, peer)
+	tlsCfg, err := tlsutil.ControlServer(f.cert, f.key, f.ca, peer, f.dev)
 	if err != nil {
 		return fmt.Errorf("control tls: %w", err)
 	}

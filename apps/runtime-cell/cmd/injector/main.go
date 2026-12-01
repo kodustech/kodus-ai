@@ -164,7 +164,7 @@ func run(log *slog.Logger) (err error) {
 	if peer.IsZero() {
 		log.Warn("control.peer.unpinned", "alarm", true, "why", "any certificate of -ca reaches the control port; set -agent-cn")
 	}
-	tlsCfg, err := tlsutil.ControlServer(*cert, *key, *ca, peer)
+	tlsCfg, err := tlsutil.ControlServer(*cert, *key, *ca, peer, true)
 	if err != nil {
 		return fmt.Errorf("control tls: %w", err)
 	}

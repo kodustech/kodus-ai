@@ -197,11 +197,19 @@ func RequirePeer(peer Peer, h http.Handler) http.Handler {
 	})
 }
 
-// ControlServer is the TLS of a control port the cell agent alone uses:
-// pinned to peer when one is given, else Server, which the caller should
-// report, since any certificate of the CA is then answered.
-func ControlServer(certFile, keyFile, caFile string, peer Peer) (*tls.Config, error) {
+// ErrControlPeerRequired is ControlServer's refusal of a control port with no
+// pinned agent: any certificate of the CA would reach it.
+var ErrControlPeerRequired = errors.New("the control port needs a pinned agent (-agent-cn or -agent-spki): without one any certificate of its CA is answered")
+
+// ControlServer is the TLS of a control port the cell agent alone uses,
+// pinned to peer. With no peer it refuses (ErrControlPeerRequired), as a zero
+// Peer matches nothing; allowUnpinned (a dev process) instead returns Server,
+// which answers any certificate of the CA, and the caller should report it.
+func ControlServer(certFile, keyFile, caFile string, peer Peer, allowUnpinned bool) (*tls.Config, error) {
 	if peer.IsZero() {
+		if !allowUnpinned {
+			return nil, ErrControlPeerRequired
+		}
 		return Server(certFile, keyFile, caFile)
 	}
 	return PinnedServer(certFile, keyFile, caFile, peer)

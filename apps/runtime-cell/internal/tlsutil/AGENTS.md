@@ -12,7 +12,7 @@ The mTLS material every cell process uses: PEM pools, client and server configs,
 
 ## Rules and limits
 - TLS 1.3 at least, on both sides.
-- A zero `Peer` matches nothing: `RequirePeer` with no pin answers no one (the proxy's and the resolver's `GET /v1/queries`). `ControlServer` without a pin answers any certificate of the CA, and the caller must log it as an alarm.
+- A zero `Peer` matches nothing: `RequirePeer` with no pin answers no one (the proxy's and the resolver's `GET /v1/queries`). `ControlServer` without a pin refuses (`ErrControlPeerRequired`) unless the caller passes `allowUnpinned` (a dev process: the egress's `-dev`), which answers any certificate of the CA and must be logged as an alarm. The injector and the resolver still pass `true` (not yet hardened).
 - When both CN and SPKI are set, both must match.
 
 ## Tests

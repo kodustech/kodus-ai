@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -141,25 +142,31 @@ func TestRequirePeerGuardsARoute(t *testing.T) {
 	}
 }
 
-// Until the operator pins the agent (-agent-cn), the control port answers
-// every certificate of its CA, as it did; pinned, another cell's is refused.
-func TestControlServerPinsOnlyWhenAPeerIsGiven(t *testing.T) {
+// A control port answers only a pinned agent: with no pin it refuses to be
+// built (a zero Peer matches nothing), unless the process is dev, where it
+// answers every certificate of its CA; pinned, another cell's is refused.
+func TestControlServerRequiresAPeerOutsideDev(t *testing.T) {
 	ca, _ := testpki.NewCA("issuer")
 	cert, key, caFile := serverFiles(t, ca)
 	other, _ := ca.Issue("cell-2", time.Hour)
-	open, err := ControlServer(cert, key, caFile, Peer{})
+	if _, err := ControlServer(cert, key, caFile, Peer{}, false); !errors.Is(err, ErrControlPeerRequired) {
+		t.Fatalf("no pin outside dev: %v, want ErrControlPeerRequired", err)
+	}
+	open, err := ControlServer(cert, key, caFile, Peer{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if code, err := get(t, serve(t, open, nil), ca, other); err != nil || code != http.StatusOK {
-		t.Fatalf("unpinned: %d %v", code, err)
+		t.Fatalf("unpinned in dev: %d %v", code, err)
 	}
-	pinned, err := ControlServer(cert, key, caFile, Peer{CN: "cell-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := get(t, serve(t, pinned, nil), ca, other); err == nil {
-		t.Fatal("pinned: another cell's certificate was answered")
+	for _, dev := range []bool{false, true} {
+		pinned, err := ControlServer(cert, key, caFile, Peer{CN: "cell-1"}, dev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := get(t, serve(t, pinned, nil), ca, other); err == nil {
+			t.Fatalf("pinned (dev %v): another cell's certificate was answered", dev)
+		}
 	}
 }
 
@@ -254,7 +261,7 @@ func TestControlServerPresentsAReplacedCertificate(t *testing.T) {
 			return leaf.Leaf.SerialNumber.String()
 		}
 		first := write()
-		cfg, err := ControlServer(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem"), peer)
+		cfg, err := ControlServer(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem"), peer, true)
 		if err != nil {
 			t.Fatal(err)
 		}

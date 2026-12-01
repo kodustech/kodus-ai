@@ -17,7 +17,7 @@ The egress binary: the composition root of the cell's transparent egress proxy (
 - A standalone resolver keeps its own answer record; only `-dns-listen` lets the proxy accept exactly the addresses the resolver handed out.
 - Without `-injector-addr` a policy that names a credentialed host is refused, and says why.
 - The mirror serves every claim network from the process every claim depends on: one source past its connection cap is closed at accept, and an idle keep-alive connection after a minute. It sets no `ReadTimeout` or `WriteTimeout`, which would cut a long blob stream.
-- `GET /v1/queries` answers only the pinned agent (`-agent-cn`, `-agent-spki`); with no pin, nobody (`control.peer.unpinned` alarm).
+- `GET /v1/queries` answers only the pinned agent (`-agent-cn`, `-agent-spki`); with no pin the proxy refuses to start (`tlsutil.ErrControlPeerRequired`) unless `-dev`, where the control port answers any certificate of `-ca` (`control.peer.unpinned` alarm) and this route nobody.
 
 ## Where new code goes
 - A new mirror ecosystem: its handler in `internal/mirror`, its route and upstream flag in `start`.

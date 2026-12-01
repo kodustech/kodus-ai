@@ -97,7 +97,7 @@ func run(log *slog.Logger) error {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(qlog.ForClaim(r.URL.Query().Get("claim")))
 		})))
-		tlsCfg, err := tlsutil.ControlServer(*cert, *key, *ca, peer)
+		tlsCfg, err := tlsutil.ControlServer(*cert, *key, *ca, peer, true)
 		if err != nil {
 			return fmt.Errorf("control tls: %w", err)
 		}

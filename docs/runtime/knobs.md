@@ -184,22 +184,23 @@ Read by the egress proxy container. 33 flags (`-deny-hosts`, `-owned-hosts` from
 | `-cert` | `cmd/egress/main.go:59` | string `/etc/kodus/egress/cert.pem` | control port certificate | yes (files must exist) |
 | `-key` | `cmd/egress/main.go:60` | string `/etc/kodus/egress/key.pem` | control port key | yes (files must exist) |
 | `-ca` | `cmd/egress/main.go:61` | string `/etc/kodus/egress/ca.pem` | CA of the cell agent certificate | yes (files must exist) |
-| `-agent-cn` | `cmd/egress/main.go:62` | string `(empty)` | the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca | yes (empty accepts any cert of -ca) |
+| `-agent-cn` | `cmd/egress/main.go:62` | string `(empty)` | the cell agent's certificate CN (the cell id): the control port answers no other certificate of -ca; with no pin (and no `-agent-spki`) the proxy refuses to start unless `-dev` | yes (pin it) |
 | `-agent-spki` | `cmd/egress/main.go:63` | string `(empty)` | hex SHA-256 of the agent certificate's public key, pinned with or instead of -agent-cn | no |
-| `-mirror-listen` | `cmd/egress/main.go:64` | string `(empty)` | address of the registry mirror the claims reach as mirror.cell.internal (empty: no mirror) | yes if mirrors are used (empty: no mirror) |
-| `-mirror-go-upstream` | `cmd/egress/main.go:65` | string `https://proxy.golang.org` | the Go module proxy the mirror pulls through | no |
-| `-mirror-go-sumdb` | `cmd/egress/main.go:66` | string `https://sum.golang.org` | the Go checksum database the mirror proxies (empty: not proxied) | no |
-| `-mirror-npm-upstream` | `cmd/egress/main.go:67` | string `https://registry.npmjs.org` | the npm registry the mirror reads through, under /npm/ (empty: no npm mirror) | no |
-| `-mirror-pypi-index` | `cmd/egress/main.go:68` | string `https://pypi.org` | the PyPI index the mirror reads through, under /pypi/simple/ (empty: no PyPI mirror) | no |
-| `-mirror-pypi-files` | `cmd/egress/main.go:69` | string `https://files.pythonhosted.org` | where PyPI's files are, under /pypi/files/ | no |
-| `-mirror-public-url` | `cmd/egress/main.go:70` | string `(empty)` | the mirror as the machines name it, for the file URLs of an npm or PyPI index (empty: http://mirror.cell.internal:<port of -mirror-listen>) | no |
-| `-mirror-oci-upstream` | `cmd/egress/main.go:71` | string `https://registry-1.docker.io` | the registry the mirror pulls images through (Docker Hub) | no |
-| `-mirror-oci-auth` | `cmd/egress/main.go:72` | string `https://auth.docker.io/token` | the token service of that registry | no |
-| `-mirror-cache-dir` | `cmd/egress/main.go:73` | string `(empty)` | directory of the OCI mirror's blob cache, shared by the cell's claims (empty: nothing is kept) | yes if mirror (empty: nothing is kept) |
-| `-mirror-cache-max-gb` | `cmd/egress/main.go:74` | float64 `20` | size bound of that cache; the least recently used blobs go first | tune |
-| `-mirror-tag-ttl` | `cmd/egress/main.go:75` | duration `10m` | how long a tag's manifest is served before the registry is asked again | no |
-| `-mirror-tag-stale` | `cmd/egress/main.go:76` | duration `6h` | how long after the registry last confirmed a tag it may be served while the registry fails | no |
-| `-mirror-oci-auth-file` | `cmd/egress/main.go:77` | string `(empty)` | file with {"username","token"} of a Docker Hub account to pull as, for its rate limit only: a repository an anonymous client cannot pull is refused (empty: anonymous) | if Docker Hub rate limit bites |
+| `-dev` | `cmd/egress/main.go:64` | bool `false` | development only: start the control port with no pinned agent (any certificate of -ca is answered) | no |
+| `-mirror-listen` | `cmd/egress/main.go:65` | string `(empty)` | address of the registry mirror the claims reach as mirror.cell.internal (empty: no mirror) | yes if mirrors are used (empty: no mirror) |
+| `-mirror-go-upstream` | `cmd/egress/main.go:66` | string `https://proxy.golang.org` | the Go module proxy the mirror pulls through | no |
+| `-mirror-go-sumdb` | `cmd/egress/main.go:67` | string `https://sum.golang.org` | the Go checksum database the mirror proxies (empty: not proxied) | no |
+| `-mirror-npm-upstream` | `cmd/egress/main.go:68` | string `https://registry.npmjs.org` | the npm registry the mirror reads through, under /npm/ (empty: no npm mirror) | no |
+| `-mirror-pypi-index` | `cmd/egress/main.go:69` | string `https://pypi.org` | the PyPI index the mirror reads through, under /pypi/simple/ (empty: no PyPI mirror) | no |
+| `-mirror-pypi-files` | `cmd/egress/main.go:70` | string `https://files.pythonhosted.org` | where PyPI's files are, under /pypi/files/ | no |
+| `-mirror-public-url` | `cmd/egress/main.go:71` | string `(empty)` | the mirror as the machines name it, for the file URLs of an npm or PyPI index (empty: http://mirror.cell.internal:<port of -mirror-listen>) | no |
+| `-mirror-oci-upstream` | `cmd/egress/main.go:72` | string `https://registry-1.docker.io` | the registry the mirror pulls images through (Docker Hub) | no |
+| `-mirror-oci-auth` | `cmd/egress/main.go:73` | string `https://auth.docker.io/token` | the token service of that registry | no |
+| `-mirror-cache-dir` | `cmd/egress/main.go:74` | string `(empty)` | directory of the OCI mirror's blob cache, shared by the cell's claims (empty: nothing is kept) | yes if mirror (empty: nothing is kept) |
+| `-mirror-cache-max-gb` | `cmd/egress/main.go:75` | float64 `20` | size bound of that cache; the least recently used blobs go first | tune |
+| `-mirror-tag-ttl` | `cmd/egress/main.go:76` | duration `10m` | how long a tag's manifest is served before the registry is asked again | no |
+| `-mirror-tag-stale` | `cmd/egress/main.go:77` | duration `6h` | how long after the registry last confirmed a tag it may be served while the registry fails | no |
+| `-mirror-oci-auth-file` | `cmd/egress/main.go:78` | string `(empty)` | file with {"username","token"} of a Docker Hub account to pull as, for its rate limit only: a repository an anonymous client cannot pull is refused (empty: anonymous) | if Docker Hub rate limit bites |
 | `-agent-pub` | `cmd/egress/plane.go:31` | string `/etc/kodus/egress/agent.pub.pem` | the agent's ed25519 policy key | yes (policy key; file must exist) |
 | `-upstream-dns` | `cmd/egress/plane.go:32` | string the AWS VPC resolver (:53) | recursive resolver the proxy resolves with (host:port), or resolv.conf for the first nameserver of /etc/resolv.conf (a Kubernetes pod's cluster DNS) | if not on AWS (default is the AWS resolver) |
 | `-deny-exceptions` | `cmd/egress/plane.go:34` | string `(empty)` | deprecated name of -owned-hosts | no |
