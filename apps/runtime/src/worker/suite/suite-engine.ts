@@ -1132,12 +1132,12 @@ export class SuiteEngine {
     }
 
     private async diagnoseService(ctx: RunCtx, col: Collector, service: string, key: string): Promise<void> {
-            const r = await settled(this.d.env.exec(col.claimId, { stepId: `${key}:diag:${service}`, command: DIAGNOSTICS_COMMAND, service, timeoutMs: DIAGNOSTICS_TIMEOUT_MS }), 'suite_forward_diagnostics', { claimId: col.claimId });
-            if (!r || !answered(r) || r.exitCode !== 0) return;
-            const diagnostics = { ...parseServiceDiagnostics(service, r.stdout), claimId: col.claimId };
-            this.d.log?.({ msg: 'suite.service_down', claimId: col.claimId, shard: col.shard, service, memoryCurrent: diagnostics.memoryCurrent, memoryMax: diagnostics.memoryMax, oom: diagnostics.oom, oomKill: diagnostics.oomKill, top: diagnostics.top });
-            const stored = this.d.runs.recordShardDiagnostics?.(ctx.req.organizationId, ctx.req.suiteRunId, col.shard, diagnostics);
-            if (stored) await settled(stored, 'suite_forward_diagnostics', { claimId: col.claimId });
+        const r = await settled(this.d.env.exec(col.claimId, { stepId: `${key}:diag:${service}`, command: DIAGNOSTICS_COMMAND, service, timeoutMs: DIAGNOSTICS_TIMEOUT_MS }), 'suite_forward_diagnostics', { claimId: col.claimId });
+        if (!r || !answered(r) || r.exitCode !== 0) return;
+        const diagnostics = { ...parseServiceDiagnostics(service, r.stdout), claimId: col.claimId };
+        this.d.log?.({ msg: 'suite.service_down', claimId: col.claimId, shard: col.shard, service, memoryCurrent: diagnostics.memoryCurrent, memoryMax: diagnostics.memoryMax, oom: diagnostics.oom, oomKill: diagnostics.oomKill, top: diagnostics.top });
+        const stored = this.d.runs.recordShardDiagnostics?.(ctx.req.organizationId, ctx.req.suiteRunId, col.shard, diagnostics);
+        if (stored) await settled(stored, 'suite_forward_diagnostics', { claimId: col.claimId });
     }
 
     private cancelled(ctx: RunCtx): boolean {
