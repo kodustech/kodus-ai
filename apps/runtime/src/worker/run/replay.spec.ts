@@ -303,23 +303,29 @@ describe('a side that does not answer after its reset', () => {
     const play = (env: unknown, extra: Record<string, unknown> = {}) =>
         replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: env as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner, ...extra });
 
-    it('stops after two unanswered rounds of the PR, naming the side and the service exit', async () => {
+    it('a PR lost in every round while the base answers is left to the gate (pr_destabilizes_machine)', async () => {
         const out = await play(deadAfterReset(['p']));
-        expect(out.unreachable).toMatchObject({ side: 'pr', rounds: 2, exited: { name: 'web', exitCode: 137 } });
-        expect(out.decision.verdict).toBe('inconclusive');
-        expect(out.steps.filter((s) => s.side === 'pr')).toHaveLength(2);
+        expect(out.unreachable).toBeUndefined();
+        expect(out.decision).toMatchObject({ verdict: 'finding', findingKind: 'pr_destabilizes_machine' });
     });
 
-    it('stops on a base that never answers, before the PR is played again', async () => {
+    it('stops when both sides never answer, naming both', async () => {
+        const out = await play(deadAfterReset(['b', 'p']));
+        expect(out.unreachable).toMatchObject({ side: 'base', both: true, exited: { name: 'web', exitCode: 137 } });
+        expect(out.decision.verdict).toBe('inconclusive');
+    });
+
+    it('stops on a base that never answers while the PR answers', async () => {
         const out = await play(deadAfterReset(['b']));
         expect(out.unreachable).toMatchObject({ side: 'base', rounds: 2 });
+        expect(out.unreachable?.both).toBeUndefined();
     });
 
     it('counts the rounds of the earlier probes of the Run', async () => {
-        const first = await play(deadAfterReset(['p']), { maxRoundsPerSide: 1 });
+        const first = await play(deadAfterReset(['b', 'p']), { maxRoundsPerSide: 1 });
         expect(first.unreachable).toBeUndefined();
-        const second = await play(deadAfterReset(['p']), { maxRoundsPerSide: 1, prior: first.steps });
-        expect(second.unreachable).toMatchObject({ side: 'pr', rounds: 2 });
+        const second = await play(deadAfterReset(['b', 'p']), { maxRoundsPerSide: 1, prior: first.steps });
+        expect(second.unreachable).toMatchObject({ side: 'base', rounds: 2, both: true });
     });
 
     it('a side that answered keeps the normal path', async () => {

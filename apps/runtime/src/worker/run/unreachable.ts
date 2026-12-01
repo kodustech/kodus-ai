@@ -11,6 +11,8 @@ export const UNREACHABLE_ROUNDS = 2;
 export interface UnreachableSide {
     side: 'base' | 'pr';
     rounds: number;
+    /** The other side was unreachable too: nothing on either side answered. */
+    both?: boolean;
     /** What the cell read of the service that exited, from the last such round. */
     exited?: NonNullable<GateStep['exited']>;
 }
@@ -23,32 +25,39 @@ export interface UnreachableSide {
 export const unreachableRound = (s: GateStep): boolean =>
     s.afterReset === true && !s.timedOut && s.given === undefined && s.vmHealth !== 'oom' && s.vmHealth !== 'crashed' && (s.transport === 'lost' || s.vmHealth !== 'ok') && s.readyStatus === undefined;
 
+/** The trailing unreachable rounds of a side, and what the cell read of its exited service. */
+function trailing(steps: readonly GateStep[], side: 'base' | 'pr'): { rounds: number; exited?: GateStep['exited'] } {
+    let rounds = 0;
+    let exited: GateStep['exited'];
+    for (const s of steps.filter((x) => x.side === side)) {
+        if (!unreachableRound(s)) {
+            rounds = 0;
+            exited = undefined;
+            continue;
+        }
+        rounds++;
+        exited = s.exited ?? exited;
+    }
+    return { rounds, ...(exited ? { exited } : {}) };
+}
+
 /**
- * The first side (base first) whose last UNREACHABLE_ROUNDS recorded rounds are all unreachable.
- * `steps` are in the order they were recorded, across probes; a round that answered ends a side's run.
+ * The side whose last UNREACHABLE_ROUNDS recorded rounds are all unreachable, across probes (base first).
+ * A PR that is lost in every round while the base answers is the gate's pr_destabilizes_machine (run-path.md), so the
+ * PR side stops the replay only when the base's last round was unreachable too: then nothing answered, and it is no PR's doing.
  */
 export function unreachableSideOf(steps: readonly GateStep[]): UnreachableSide | undefined {
-    for (const side of ['base', 'pr'] as const) {
-        let rounds = 0;
-        let exited: GateStep['exited'];
-        for (const s of steps.filter((x) => x.side === side)) {
-            if (!unreachableRound(s)) {
-                rounds = 0;
-                exited = undefined;
-                continue;
-            }
-            rounds++;
-            exited = s.exited ?? exited;
-        }
-        if (rounds >= UNREACHABLE_ROUNDS) return { side, rounds, ...(exited ? { exited } : {}) };
-    }
+    const base = trailing(steps, 'base');
+    const pr = trailing(steps, 'pr');
+    if (base.rounds >= UNREACHABLE_ROUNDS) return { side: 'base', rounds: base.rounds, ...(pr.rounds >= 1 ? { both: true } : {}), ...(base.exited ? { exited: base.exited } : {}) };
+    if (pr.rounds >= UNREACHABLE_ROUNDS && base.rounds >= 1) return { side: 'pr', rounds: pr.rounds, both: true, ...(pr.exited ? { exited: pr.exited } : {}) };
     return undefined;
 }
 
 /** What the Run says when it stops: the side named, never the PR's regression, with the service's exit and log when the cell read one. */
 export function unreachableReason(u: UnreachableSide, clean: (text: string) => string = (t) => t): string {
-    const who = u.side === 'pr' ? "the PR's app" : "main's app";
-    const head = `${who} did not answer again after its reset (${u.rounds} rounds in a row); not attributed to the PR`;
+    const what = u.both ? "neither the PR's app nor main's app answered again" : `${u.side === 'pr' ? "the PR's app" : "main's app"} did not answer again`;
+    const head = `${what} after its reset (${u.rounds} rounds in a row); not attributed to the PR`;
     if (!u.exited) return head;
     const tail = u.exited.logTail.slice(-5).join('\n');
     return clean(`${head}. ${u.exited.name} exited with code ${u.exited.exitCode}${tail ? `. Last log lines:\n${tail}` : ''}`).slice(0, 1_500);

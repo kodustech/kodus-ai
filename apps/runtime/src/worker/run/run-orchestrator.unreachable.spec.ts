@@ -10,9 +10,11 @@ import { inMemoryRunDeps } from './testing';
 
 const exited = { name: 'web', state: 'exited', exitCode: 137, logTail: ['Killed'] };
 
-async function runWithDeadSide(dead: 'base' | 'pr' | undefined) {
+async function runWithDeadSide(dead: 'base' | 'pr' | 'both' | undefined) {
     const fake = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
     const h = inMemoryRunDeps({ env: fake });
+    // The warm-up waits between tries are not the behavior under test.
+    h.deps.sleep = async () => undefined;
     const req = shopRunRequest();
     const sideOf = new Map<string, 'base' | 'pr'>();
     const acquire = h.deps.env.acquire.bind(h.deps.env);
@@ -23,7 +25,7 @@ async function runWithDeadSide(dead: 'base' | 'pr' | undefined) {
     });
     const probe = h.deps.env.probe.bind(h.deps.env);
     const probes = jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, stepId, ...rest) =>
-        dead && sideOf.get(claimId) === dead ? { code: 'vm_unhealthy' as const, stepId: stepId ?? 'x', vmHealth: 'unreachable' as const, services: [exited] } : probe(claimId, p, stepId, ...rest),
+        dead && (dead === 'both' || sideOf.get(claimId) === dead) ? { code: 'vm_unhealthy' as const, stepId: stepId ?? 'x', vmHealth: 'unreachable' as const, services: [exited] } : probe(claimId, p, stepId, ...rest),
     );
     await h.projection.upsert(req.runId, { attempt: req.attempt, organizationId: req.organizationId, state: 'queued', requestedAt: req.requestedAt } as any);
     const result = await runRuntimeRun(req, h.deps);
@@ -31,18 +33,28 @@ async function runWithDeadSide(dead: 'base' | 'pr' | undefined) {
 }
 
 describe('a side that never answers after its reset ends the Run early', () => {
-    it.each(['pr', 'base'] as const)('the %s side: partly tested, no finding, the side and the service exit named', async (dead) => {
-        const { result, run, probes, sideOf } = await runWithDeadSide(dead);
+    it.each([
+        ['base', "main's app did not answer again after its reset"],
+        ['both', "neither the PR's app nor main's app answered again after its reset"],
+    ] as const)('%s unreachable: partly tested, no finding, the side and the service exit named', async (dead, text) => {
+        const { result, run } = await runWithDeadSide(dead);
         expect(result.state).toBe('partly_tested');
         expect(run.findings ?? []).toEqual([]);
-        expect(run.reason).toContain(dead === 'pr' ? "the PR's app did not answer again after its reset" : "main's app did not answer again after its reset");
+        expect(run.reason).toContain(text);
         expect(run.reason).toContain('not attributed to the PR');
         expect(run.reason).toContain('web exited with code 137');
         expect(run.uncovered?.length ?? 0).toBeGreaterThan(0);
         expect(run.uncovered!.every((u) => u.reason === 'not_reached')).toBe(true);
-        // Two rounds of the dead side, and no more.
-        const deadCalls = probes.mock.calls.filter(([claimId]) => sideOf.get(claimId) === dead);
-        expect(deadCalls.length).toBeLessThanOrEqual(2 * 4);
+    });
+
+    // run-path.md: a PR lost in every round while the base is healthy goes to the gate (pr_destabilizes_machine), with no cutoff.
+    // The verdict is the one the Run had before the cutoff existed: the gate's finding is held as unproven (no app death recorded
+    // in this fake), which I checked by running this case with the cutoff disabled: the same two probe verdicts, the same uncovered.
+    it('a PR unreachable while the base answers is not cut off: every probe is played and the gate decides', async () => {
+        const { run } = await runWithDeadSide('pr');
+        expect(run.reason ?? '').not.toContain('did not answer again');
+        expect((run as any).probes.map((p: any) => p.reason)).toEqual(['unproven: pr app_death_not_recorded', 'unproven: pr app_death_not_recorded']);
+        expect(run.uncovered!.every((u) => u.reason === 'no_probe')).toBe(true);
     });
 
     it('a side that answers keeps the normal path', async () => {
