@@ -44,12 +44,15 @@ jobs:
             API_NODE_ENV: test
             NODE_ENV: test
             HUSKY: '0'
-            TMPDIR: ${{ runner.temp }}
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
+
+            # The runner context exists only inside steps: a job-level env reading it made GitHub reject the whole file.
+            - name: Temp dir on the runner's scratch disk
+              run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
             - name: Setup Node
               uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
