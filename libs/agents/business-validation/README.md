@@ -19,7 +19,7 @@ flowchart LR
 
 - **Stages** (`libs/code-review/pipeline/stages/business-logic-validation.stage.ts`): the first stage starts the check and returns; the review keeps going. `AwaitBusinessLogicValidationStage`, before the PR-level comments, collects the outcome. The check publishes its own comment and check, so a review that stops early loses nothing. Started checks wait in `PendingBusinessLogicValidations`, in memory: a review runs in one worker process.
 - **Service** (`business-validation.service.ts`): finds the task (`task-references.ts`, `task-resolver.ts`, `trackers/`), grades it (`task-quality.ts`), fits the diff to the model's window, asks the judge, then re-checks open gaps across the repository (`judge/gap-check.ts`). It never writes to the PR.
-- **Judge** (`judge/intent-judge.ts`, skill `libs/agents/skills/business-rules-validation/SKILL.md`): runs on the team's Business Rules model (`LLM_TASK.businessValidation`). It may take 300 s (`analyzer-timeout-ms` in `SKILL.md`, or `API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS` on self-hosted); the whole check, 10 min.
+- **Judge** (`judge/intent-judge.ts`, skill `libs/agents/skills/business-rules-validation/SKILL.md`): runs on the team's Business Rules model (`LLM_TASK.businessValidation`). It may take 300 s (`analyzer-timeout-ms` in `SKILL.md`); the whole check, that plus 5 min for the gap checks.
 - **Publisher** (`libs/platform/application/services/business-logic-publisher.service.ts`): carries acceptances over from the last check (`carry-over.ts`), writes or edits the one PR comment (`render.ts`), the check (`check-policy.ts`), and records a run. Replies to the comment (accept, dispute) go through `business-logic-replies.service.ts`.
 
 ## Outcomes

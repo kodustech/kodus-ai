@@ -81,44 +81,49 @@ const notCheckedFor =
         return why?.group === group ? [{ text: why.reason }] : undefined;
     };
 
-const RULES: Record<string, Rule> = {
-    met: (run) => (run.outcome === 'validated' && run.passed ? [] : undefined),
-    not_met: (run) =>
-        run.outcome === 'validated' && !run.passed
-            ? requirementsWhere(
-                  run,
-                  (r) =>
-                      (r.state === 'missing' || r.state === 'partial') &&
-                      !r.accepted,
-              )
-            : undefined,
-    not_in_task: checked((run) =>
-        run.tasks.flatMap((t) =>
-            (t.outOfScope ?? []).map((c) => ({
-                state: c.accepted ? 'accepted' : 'not_in_task',
-                text: c.change,
-            })),
-        ),
-    ),
-    gaps_fixed: gaps('fixed'),
-    gaps_open: gaps('open'),
-    gaps_waived: gaps('waived'),
-    no_task: notCheckedFor('no_task'),
-    couldnt_read: notCheckedFor('couldnt_read'),
-    too_thin: notCheckedFor('too_thin'),
-    couldnt_judge: notCheckedFor('couldnt_judge'),
-    ...Object.fromEntries(
-        REQUIREMENT_TOPICS.map((topic) => [
-            `topic:${topic}`,
-            checked((run) =>
-                requirementsWhere(
-                    run,
-                    (r) => r.topic === topic && wasFlagged(r),
-                ),
+// A Map, not an object: a bucket name from the query string can't reach a
+// prototype key (`constructor`, `__proto__`) and call it.
+const RULES = new Map<string, Rule>(
+    Object.entries({
+        met: (run) =>
+            run.outcome === 'validated' && run.passed ? [] : undefined,
+        not_met: (run) =>
+            run.outcome === 'validated' && !run.passed
+                ? requirementsWhere(
+                      run,
+                      (r) =>
+                          (r.state === 'missing' || r.state === 'partial') &&
+                          !r.accepted,
+                  )
+                : undefined,
+        not_in_task: checked((run) =>
+            run.tasks.flatMap((t) =>
+                (t.outOfScope ?? []).map((c) => ({
+                    state: c.accepted ? 'accepted' : 'not_in_task',
+                    text: c.change,
+                })),
             ),
-        ]),
-    ),
-};
+        ),
+        gaps_fixed: gaps('fixed'),
+        gaps_open: gaps('open'),
+        gaps_waived: gaps('waived'),
+        no_task: notCheckedFor('no_task'),
+        couldnt_read: notCheckedFor('couldnt_read'),
+        too_thin: notCheckedFor('too_thin'),
+        couldnt_judge: notCheckedFor('couldnt_judge'),
+        ...Object.fromEntries(
+            REQUIREMENT_TOPICS.map((topic) => [
+                `topic:${topic}`,
+                checked((run) =>
+                    requirementsWhere(
+                        run,
+                        (r) => r.topic === topic && wasFlagged(r),
+                    ),
+                ),
+            ]),
+        ),
+    }),
+);
 
 /** The rule for a bucket; authors are open-ended, so built on demand. */
 function ruleFor(bucket: string): Rule | undefined {
@@ -129,7 +134,7 @@ function ruleFor(bucket: string): Rule | undefined {
                 ? []
                 : undefined;
     }
-    return RULES[bucket];
+    return RULES.get(bucket);
 }
 
 /** A bucket the Cockpit has, from a query string; `undefined` for anything else. */

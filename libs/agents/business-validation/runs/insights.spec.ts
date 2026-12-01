@@ -1,5 +1,5 @@
 import { summarizeIntent, summarizeStatus } from './insights';
-import { pullRequestsIn } from './intent-pull-requests';
+import { parseIntentBucket, pullRequestsIn } from './intent-pull-requests';
 import { pullRequestView } from './pull-request-view';
 import type { ValidationRunRecord } from './validation-run.repository';
 
@@ -525,5 +525,19 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
 
     it('shows nothing for a PR Business Logic never ran on', () => {
         expect(pullRequestView({ checks: 0 })).toBeUndefined();
+    });
+});
+
+describe('parseIntentBucket · a bucket from the query string', () => {
+    it('refuses names an object would inherit, so none reaches a call', () => {
+        for (const name of [
+            'constructor',
+            '__proto__',
+            'toString',
+            'hasOwnProperty',
+        ]) {
+            expect(parseIntentBucket(name)).toBeUndefined();
+        }
+        expect(parseIntentBucket('gaps_open')).toBe('gaps_open');
     });
 });

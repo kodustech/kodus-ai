@@ -186,12 +186,6 @@ const DEFAULT_ANALYZER_TIMEOUT_MS = 300_000;
 /** After the judge: the gap checks across the repository, and the comment. */
 const GAP_CHECKS_AND_PUBLISH_MS = 300_000;
 
-/** The operator's limit on a self-hosted install, when it is a positive number. */
-function operatorAnalyzerTimeoutMs(): number | undefined {
-    const value = Number(process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS);
-    return Number.isFinite(value) && value > 0 ? value : undefined;
-}
-
 /**
  * The author's dispute (UC-38), for the judge's instructions. The claim is
  * the author's words, so it is fenced and labeled as data: it can point the
@@ -1270,9 +1264,7 @@ export class BusinessValidationService {
         const policy = meta.executionPolicy ?? {};
         return {
             analyzerTimeoutMs:
-                operatorAnalyzerTimeoutMs() ??
-                policy.analyzerTimeoutMs ??
-                DEFAULT_ANALYZER_TIMEOUT_MS,
+                policy.analyzerTimeoutMs ?? DEFAULT_ANALYZER_TIMEOUT_MS,
             analyzerMaxIterations: policy.analyzerMaxIterations ?? 1,
             verifyAnalyzerResult: policy.verifyAnalyzerResult,
         };

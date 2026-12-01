@@ -1223,57 +1223,27 @@ describe('BusinessValidationService · a judge that runs out of time (#2747)', (
 });
 
 describe('BusinessValidationService · how long the judge may take (#2747)', () => {
-    const limitWith = (skill: Record<string, unknown>) =>
-        (
-            new BusinessValidationService(
-                {} as any,
-                {} as any,
-                { findByKey: async () => undefined } as any,
-                {
-                    loadSkillMetaFromFilesystem: () => ({
-                        executionPolicy: skill,
-                    }),
-                } as any,
-            ) as any
-        ).policy().analyzerTimeoutMs;
-    const saved = process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS;
-    afterEach(() => {
-        if (saved === undefined) {
-            delete process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS;
-        } else {
-            process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = saved;
-        }
-    });
-
-    it('gives a self-hosted operator the last word on the limit', () => {
-        process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = '600000';
-
-        expect(limitWith({ analyzerTimeoutMs: 300_000 })).toBe(600_000);
-    });
-
-    it('waits five minutes when nothing sets a limit', () => {
-        delete process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS;
-
-        expect(limitWith({})).toBe(300_000);
-    });
-
-    it('lets the whole check run past the judge, for the gap checks', () => {
-        process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = '900000';
-        const service = new BusinessValidationService(
+    const serviceWith = (skill: Record<string, unknown>) =>
+        new BusinessValidationService(
             {} as any,
             {} as any,
             { findByKey: async () => undefined } as any,
             {
-                loadSkillMetaFromFilesystem: () => ({ executionPolicy: {} }),
+                loadSkillMetaFromFilesystem: () => ({
+                    executionPolicy: skill,
+                }),
             } as any,
         );
 
-        expect(service.timeLimitMs()).toBe(1_200_000);
+    it('waits five minutes for the judge when the skill sets no limit', () => {
+        expect((serviceWith({}) as any).policy().analyzerTimeoutMs).toBe(
+            300_000,
+        );
     });
 
-    it('ignores an operator value that is not a positive number', () => {
-        process.env.API_BUSINESS_LOGIC_ANALYZER_TIMEOUT_MS = 'five minutes';
-
-        expect(limitWith({ analyzerTimeoutMs: 240_000 })).toBe(240_000);
+    it('lets the whole check run past the judge, for the gap checks', () => {
+        expect(serviceWith({ analyzerTimeoutMs: 400_000 }).timeLimitMs()).toBe(
+            700_000,
+        );
     });
 });
