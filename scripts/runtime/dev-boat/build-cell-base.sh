@@ -60,7 +60,7 @@ while [ $# -gt 0 ]; do
 done
 
 # ---- boat calls: the only place that knows the CLI syntax -------------------
-boat() { HOME="$BOAT_HOME" "$BOAT_BIN" --no-update "$@"; }
+boat() { HOME="$BOAT_HOME" command "$BOAT_BIN" --no-update "$@"; }   # command: never this function again
 boat_new() { boat new --from "$FROM" --type large --no-env --name "build-$TO" --json; }
 # boat exec answers one JSON object (stdout, stderr, exitCode): print the command's stdout, and its stderr to
 # stderr, and return its exit code.
