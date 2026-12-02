@@ -1247,6 +1247,15 @@ async function prBootNotAttributed(run: RunScope, b: BootedSides, pr: Blocked, r
     return finishRun(run, 'partly_tested', decideRunVerdict({ entryPoints: ids, probes: [] }), reason);
 }
 
+/** What the suite's result adds to the Run's verdict input (the findings are added to the probes apart). */
+function suiteVerdictInput(suite: ReturnType<typeof suiteVerdictParts>) {
+    return {
+        ...(suite.unclassified ? { suiteUnclassified: suite.unclassified } : {}),
+        ...(suite.specsNotRun ? { suiteSpecsNotRun: suite.specsNotRun, ...(suite.specsNotRunPlatform ? { suiteSpecsNotRunPlatform: true } : {}), ...(suite.specsNotRunWhy ? { suiteSpecsNotRunWhy: suite.specsNotRunWhy } : {}) } : {}),
+        ...(suite.notRun ? { suiteNotRun: true, ...(suite.notRunWhy ? { suiteNotRunWhy: suite.notRunWhy } : {}) } : {}),
+    };
+}
+
 /**
  * A side that did not answer after its reset on the last rounds, the app dead or stuck on that machine: the replay stopped, and
  * the Run ends partly tested with no finding (the same end as a PR boot that is not attributed), every behavior entry point not
@@ -1254,15 +1263,23 @@ async function prBootNotAttributed(run: RunScope, b: BootedSides, pr: Blocked, r
  * made stays: that Run reports normally (the entry points the replay never reached read as not reached).
  */
 async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide): Promise<RunResult> {
-    const { deps, req } = run;
+    const { deps, req, canaries } = run;
     deps.log?.info({ msg: 'run.replay.side_unreachable', runId: req.runId, side: u.side, rounds: u.rounds });
-    const ids = await deps.step('uncovered:unreachable', async () => {
-        const ids = t.entryPoints.filter((e) => e.kind !== 'dependency_surface').map((e) => e.id);
-        await deps.projection.upsert(req.runId, { uncoveredEntryPoints: ids, uncovered: ids.slice(0, 100).map((entryPoint) => ({ entryPoint: entryPoint.slice(0, 512), reason: 'not_reached' as const })) });
-        return ids;
+    // What the probes decided before the cutoff (a probe both sides answered the same settles its entry point) and the repository's e2e suite count.
+    let probes = redactDeep(t.classified.map(sealProbe), canaries);
+    const suite = suiteVerdictParts(await joinSuiteStage(run));
+    if (suite.findings.length) probes = [...probes, ...redactDeep(suite.findings, canaries)];
+    const decided = decideRunVerdict({ entryPoints: t.verdictEntryPoints, probes, ...suiteVerdictInput(suite) });
+    // The Run stopped early: it is never a green one, whatever the probes before the cutoff settled.
+    const verdict = decided.verdictState === 'no_regressions' ? { ...decided, verdictState: 'partly_tested' as const, forcedNeutral: [...decided.forcedNeutral, 'a side stopped answering'] } : decided;
+    await deps.step('uncovered:unreachable', async () => {
+        await deps.projection.upsert(req.runId, {
+            uncoveredEntryPoints: verdict.uncoveredEntryPoints,
+            uncovered: uncoveredOf(probes, verdict.uncoveredEntryPoints, true),
+        });
     });
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, run.canaries);
-    return finishRun(run, 'partly_tested', decideRunVerdict({ entryPoints: ids, probes: [] }), unreachableReason(u, clean));
+    return finishRun(run, verdict.verdictState === 'regression' ? 'regression' : 'partly_tested', verdict, unreachableReason(u, clean));
 }
 
 /**
@@ -1272,7 +1289,10 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
 async function ranTooLong(run: RunScope, t: TestedRun): Promise<RunResult> {
     const { deps, req, canaries } = run;
     deps.log?.info({ msg: 'run.replay.past_deadline', runId: req.runId, decided: t.verdicts.length });
-    const probes = redactDeep(t.verdicts.map(sealProbe), canaries);
+    // The probes decided so far, classified (testSides), and the suite's own findings: none of them is a verdict of the Run.
+    let probes = redactDeep(t.classified.map(sealProbe), canaries);
+    const suite = suiteVerdictParts(await joinSuiteStage(run));
+    if (suite.findings.length) probes = [...probes, ...redactDeep(suite.findings, canaries)];
     return finishRun(run, 'timed_out', undefined, `${Math.round(RUN_TIMEOUT_MS / 60_000)} min`, { timeoutCause: 'ran_too_long', ...(probes.length ? { probes } : {}) });
 }
 
@@ -1718,9 +1738,10 @@ const needsIntent = (v: ProbeVerdict) => v.verdict === 'finding' && v.intent !==
  * downgrades. An external finding's plan is never classified: its findings
  * stay uncertain.
  */
-async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, providedPlan: AgentPlan | undefined, securityOf: (claimId: string) => Promise<string | undefined>): Promise<void> {
+async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, providedPlan: AgentPlan | undefined, securityOf: (claimId: string) => Promise<string | undefined>, opts: { tests?: boolean } = {}): Promise<void> {
     const { deps, req, canaries, tally } = run;
-    const tests = t.plan.tests ?? [];
+    // Not on a Run that stopped early (a side unreachable, the deadline): the repository tests would play on machines that do not answer.
+    const tests = opts.tests === false ? [] : (t.plan.tests ?? []);
     if (tests.length) {
         t.testRuns = await runPlannedTests({
             securityOf,
@@ -1795,10 +1816,11 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
         if (!providedPlan) await authorIntent(run, t, behavior);
         await replayProbes(run, ready, t, behavior, securityOf);
-        if (t.unreachable) return t;
-        if (!providedPlan) await replayKeptChecks(run, ready, t, securityOf);
-        await replayIntentProbes(run, ready, t, securityOf);
-        await classifyFindings(run, ready, t, providedPlan, securityOf);
+        // A side that never answers stops the replay (the kept checks and intent probes would only wait for it), but what the probes
+        // before the cutoff decided is still classified: a finding does not keep its default 'unintended'.
+        if (!t.unreachable && !providedPlan) await replayKeptChecks(run, ready, t, securityOf);
+        if (!t.unreachable) await replayIntentProbes(run, ready, t, securityOf);
+        await classifyFindings(run, ready, t, providedPlan, securityOf, { tests: !t.unreachable });
     } catch (e) {
         if (e instanceof SecurityViolationError) {
             ctx.securityViolation = { side: e.side, signature: e.signature };
@@ -1810,6 +1832,15 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
             t.leak = site;
         }
         t.classified = verdicts;
+        // The Run's own time ended: the findings decided so far are still classified (no planned tests, no more probes), as the report carries them.
+        if (t.pastDeadline && verdicts.some(needsIntent)) {
+            try {
+                await classifyFindings(run, ready, t, providedPlan, securityOf, { tests: false });
+            } catch (c) {
+                if (isCancellation(c)) throw c;
+                deps.log?.warn({ msg: 'run.intent.past_deadline_failed', runId: req.runId, error: (c as Error)?.message });
+            }
+        }
     }
     return t;
 }
@@ -1902,9 +1933,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         identityMismatch: !!ready.identityMismatch,
         ...(exercised ? { exercised: exercised.summary } : {}),
         ...(kept ? { keptChecksNotRun: kept.filter(isKeptCheckNotRun).length } : {}),
-        ...(suite.unclassified ? { suiteUnclassified: suite.unclassified } : {}),
-        ...(suite.specsNotRun ? { suiteSpecsNotRun: suite.specsNotRun, ...(suite.specsNotRunPlatform ? { suiteSpecsNotRunPlatform: true } : {}), ...(suite.specsNotRunWhy ? { suiteSpecsNotRunWhy: suite.specsNotRunWhy } : {}) } : {}),
-        ...(suite.notRun ? { suiteNotRun: true, ...(suite.notRunWhy ? { suiteNotRunWhy: suite.notRunWhy } : {}) } : {}),
+        ...suiteVerdictInput(suite),
     });
     tally.findings = verdict.findings.length;
     if (ctx.securityViolation) await securityViolationEvent(deps, req, ctx.securityViolation);

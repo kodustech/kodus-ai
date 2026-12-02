@@ -6,6 +6,7 @@ import { shopRunRequest } from '../../e2e/fixtures';
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import shopTurns from '../agent/fixtures/shop-orders.json';
 import type { RecordedTurn } from '../agent/llm-gateway';
+import { RunDeadlineError } from './replay';
 import { runRuntimeRun } from './run-orchestrator';
 import { inMemoryRunDeps } from './testing';
 
@@ -215,5 +216,56 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         expect(result.state).toBe('no_regressions');
         expect(h.tasks).not.toContain('runtime.intent_author');
         expect(reportOf(h.published).intent).toEqual({ state: 'no_stated_intent', assertions: 0, held: 0, mismatches: [], described: [] });
+    });
+});
+
+describe('a side that stops answering after a probe already made a finding', () => {
+    const exited = { name: 'web', state: 'exited', exitCode: 137, logTail: ['Killed'] };
+    const uncertain: RecordedTurn = { task: 'runtime.intent', text: '{"intent":"uncertain"}', usage: { inputTokens: 600, outputTokens: 10 } };
+
+    // order-1 differs on the PR (a finding); main never answers order-2: the replay stops there.
+    async function runWithBaseDownOnSecond(order1Pr: unknown = { ...order1, unitPrice: 50, total: 52 }, over: Parameters<typeof shopRunRequest>[0] = {}, pastDeadline = false) {
+        const env = shopWith({ order1Pr });
+        const h = harness(env, [plan('/orders/1', [plannedOrder('order-2', '/orders/2')]), uncertain], { intentChecks: false, ...over });
+        const sideOf = new Map<string, string>();
+        const acquire = h.deps.env.acquire.bind(h.deps.env);
+        jest.spyOn(h.deps.env, 'acquire').mockImplementation(async (request) => {
+            const result = await acquire(request);
+            if ('claimId' in result) sideOf.set(result.claimId, request.ref.side);
+            return result;
+        });
+        const probe = h.deps.env.probe.bind(h.deps.env);
+        jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, stepId, ...rest) =>
+            p.id === 'order-2' && sideOf.get(claimId) === 'base' ? pastDeadline
+                    ? Promise.reject(new RunDeadlineError())
+                    : { code: 'vm_unhealthy' as const, stepId: stepId ?? 'x', vmHealth: 'unreachable' as const, services: [exited] }
+                : probe(claimId, p, stepId, ...rest),
+        );
+        h.deps.sleep = async () => undefined;
+        await seed(h);
+        const result = await runRuntimeRun(h.req, h.deps);
+        return { h, result, run: (await h.projection.get(h.req.runId))! };
+    }
+
+    it('still classifies the finding decided before the cutoff, so it does not keep its default unintended', async () => {
+        const { h, result, run } = await runWithBaseDownOnSecond();
+        expect(h.tasks).toContain('runtime.intent');
+        expect(result.state).toBe('regression');
+        expect(run.probes!.find((p) => p.probeId === 'order-1')).toMatchObject({ verdict: 'finding', intent: 'uncertain' });
+    });
+
+    it('a probe both sides answered the same before the cutoff still settles its entry point, and the Run is never green', async () => {
+        const { result, run } = await runWithBaseDownOnSecond(order1);
+        expect(result.state).toBe('partly_tested');
+        expect(run.reason).toContain('did not answer again');
+        expect(run.uncovered ?? []).toEqual([]);
+    });
+
+    it('a Run past its own time carries the findings decided so far, classified', async () => {
+        const { h, result, run } = await runWithBaseDownOnSecond(undefined, {}, true);
+        expect(result.state).toBe('timed_out');
+        expect(run.timeoutCause).toBe('ran_too_long');
+        expect(h.tasks).toContain('runtime.intent');
+        expect(run.probes!.find((p) => p.probeId === 'order-1')).toMatchObject({ verdict: 'finding', intent: 'uncertain' });
     });
 });

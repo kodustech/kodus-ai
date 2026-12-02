@@ -62,7 +62,7 @@ const seed = (projection: { upsert: (id: string, p: object) => Promise<unknown> 
         requestedAt: req.requestedAt,
     });
 
-async function run(opts: { kept?: Answers; checks?: KeptCheck[]; trigger?: RuntimeRunRequested['trigger']; overBudget?: boolean } = {}) {
+async function run(opts: { kept?: Answers; checks?: KeptCheck[]; trigger?: RuntimeRunRequested['trigger']; overBudget?: boolean; baseDownOnKept?: boolean } = {}) {
     const h = inMemoryRunDeps({ env: shop(opts.kept) });
     const recorded: Parameters<KeptCheckResults['record']>[] = [];
     h.deps.keptCheckResults = { record: async (...args) => void recorded.push(args) };
@@ -71,7 +71,22 @@ async function run(opts: { kept?: Answers; checks?: KeptCheck[]; trigger?: Runti
         // The phase started longer ago than its budget, as a resumed workflow would read it from its journal.
         h.deps.step = (name, fn) => (name === 'kept:start' ? Promise.resolve(Date.now() - 60 * 60_000) : step(name, fn)) as any;
     }
+    const realProbe = h.deps.env.probe.bind(h.deps.env);
     const probe = jest.spyOn(h.deps.env, 'probe');
+    if (opts.baseDownOnKept) {
+        // Main's app never answers the kept check after its reset (a heavy app that died): the replay stops, as for a planned probe.
+        const sideOf = new Map<string, string>();
+        const acquire = h.deps.env.acquire.bind(h.deps.env);
+        jest.spyOn(h.deps.env, 'acquire').mockImplementation(async (request) => {
+            const result = await acquire(request);
+            if ('claimId' in result) sideOf.set(result.claimId, request.ref.side);
+            return result;
+        });
+        probe.mockImplementation(async (claimId, p, stepId, ...rest) =>
+            p.id.startsWith('kept:') && sideOf.get(claimId) === 'base' ? { code: 'vm_unhealthy' as const, stepId: stepId ?? 'x', vmHealth: 'unreachable' as const } : realProbe(claimId, p, stepId, ...rest),
+        );
+        h.deps.sleep = async () => undefined;
+    }
     const req = shopRunRequest({ ...(opts.checks === undefined ? { keptChecks: [keptCheck()] } : opts.checks.length ? { keptChecks: opts.checks } : {}), trigger: opts.trigger ?? 'pull_request' });
     await seed(h.projection, req);
     const result = await runRuntimeRun(req, h.deps);
@@ -166,5 +181,12 @@ describe('kept checks in a Run', () => {
         expect(projection.keptChecks).toBeUndefined();
         expect(report!.keptChecks).toBeUndefined();
         expect(recorded).toEqual([]);
+    });
+
+    it('a side that never answers a kept check stops the replay: no round is spent on the next checks, and the Run says so', async () => {
+        const second = keptCheck({ keptCheckId: '7a2d2e4f-3c8b-4d66-8b1f-4e3a5c6d7e8f' });
+        const out = await run({ checks: [keptCheck(), second], baseDownOnKept: true });
+        expect(out.keptRounds).toBeGreaterThanOrEqual(2);
+        expect(out.projection.reason).toContain('did not answer again');
     });
 });

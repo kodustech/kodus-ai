@@ -51,6 +51,8 @@ export interface KeptPhaseInput {
     proofOf: (steps: GateStep[], probeId: string) => ProbeProof;
     /** One probe on both sides through the gate: replayProbe with the Run's claims, image, evidence and canaries. */
     replay: (probe: Probe, index: number, opts: { assertions?: ProbeAssertions; given?: Given; stability: StabilityPolicy }) => Promise<ReplayResult>;
+    /** A check whose side never answered after its resets (unreachable.ts): its rounds are kept, no verdict is made of it, and no further check is played. */
+    onUnreachable: (unreachable: NonNullable<ReplayResult['unreachable']>, steps: GateStep[]) => void;
     /** Each played check's verdict and steps, as it settles: a halt keeps what was played. */
     onVerdict: (verdict: ProbeVerdict, steps: GateStep[]) => void;
     /** Filled in request order as the phase goes. */
@@ -85,6 +87,11 @@ export async function playKeptChecks(input: KeptPhaseInput): Promise<void> {
         const kept = keptCheckProbe(check);
         const replayed = await input.replay(withRunIdentity(kept, input.base.identity), input.firstIndex + k, { ...(check.assertions ? { assertions: check.assertions } : {}), ...(check.probe.given ? { given: givenWithRunIdentity(check.probe.given, input.base.identity) } : {}), stability });
         const { steps } = replayed;
+        if (replayed.unreachable) {
+            input.onUnreachable(replayed.unreachable, steps);
+            played.push({ keptCheckId: check.keptCheckId, skipped: true });
+            break;
+        }
         const stale = keptCheckStaleness(steps, { keptStatus: check.assertions?.status });
         input.onVerdict(verdictOf(input, check, kept, replayed, stale, stability), steps);
         played.push({ keptCheckId: check.keptCheckId, probeId: kept.id, ...(stale ? { stale } : {}) });

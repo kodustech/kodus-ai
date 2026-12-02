@@ -221,9 +221,14 @@ export async function replayKeptChecks(run: RunScope, ready: ReadySides, t: Test
                     ...(run.roles ? { roles: run.roles } : {}),
                     ...(req.environment.ready ? { ready: req.environment.ready } : {}),
                     ...(deps.evidence ? { evidence: runEvidence(deps, req, 'probe') } : {}),
+                    prior: [...t.allSteps],
                     stability: o.stability,
                 }),
             ),
+        onUnreachable: (u, steps) => {
+            t.allSteps.push(...steps);
+            t.unreachable = u;
+        },
         onVerdict: (verdict, steps) => {
             t.allSteps.push(...steps);
             t.verdicts.push(verdict);
@@ -290,11 +295,17 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
                 ...(run.roles ? { roles: run.roles } : {}),
                 ...(req.environment.ready ? { ready: req.environment.ready } : {}),
                 ...(deps.evidence ? { evidence: runEvidence(deps, req, 'probe') } : {}),
+                prior: [...t.allSteps],
                 stability: policy,
             }),
         );
         const { steps, lanes, responseDiff, statusChange } = replayed;
         t.allSteps.push(...steps);
+        // A side that never answered after its resets: no verdict of this probe, none of the next ones.
+        if (replayed.unreachable) {
+            t.unreachable = replayed.unreachable;
+            break;
+        }
         const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
         const entryPoint = coveredEntryPoint(ip.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') });
         const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff: t.entryPoints.some((e) => e.id === entryPoint && e.added === true) });
