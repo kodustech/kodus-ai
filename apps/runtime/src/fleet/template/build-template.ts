@@ -149,6 +149,8 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     let retired: string[] = [];
     let result!: BuildTemplateResult;
     let providerId: string | undefined;
+    // A host is kept only after its seal: a sealed disk holds no identity, so the resume enrolls it with the new bootstrap (docs 8.2.3).
+    let sealed = false;
     try {
         const booted = await d.setupHosts.boot({ hostId, organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, base: d.cellBase, ...(from ? { from } : {}), ...(taken ? { kept: { providerId: taken.providerId, hostTag: taken.hostTag } } : {}) });
         providerId = booted.providerId;
@@ -166,7 +168,7 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         } else result = isAccountRefusal(e) ? await fail(PROVIDER_BLOCKED_FAILURE, (e as ProviderError).code) : await fail('build_error', causeOf(e));
     } finally {
         // A good build's host is kept stopped when the pool asks for it; any other host (a failed build, a full pool, a stop that failed) is destroyed.
-        const retained = keeping && result?.ok === true && !!providerId && (await keepHost(providerId));
+        const retained = keeping && sealed && result?.ok === true && !!providerId && (await keepHost(providerId));
         if (!retained) {
             await d.setupHosts.destroy(hostId).finally(async () => {
                 // A host released for keeping is no longer the port's to find; the provider is asked for it by id. The row of a host taken or resumed goes with it.
@@ -222,6 +224,7 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         if (bake.fingerprint !== (req.inputKey ?? req.fingerprint)) return await fail('fingerprint_mismatch');
         if (!(await d.store.stillBuilding(key, hostId))) return SUPERSEDED;
         await d.setupHosts.seal(hostId);
+        sealed = true;
         let image = await images.save({ providerId, name });
         for (let i = 0; image.state === 'saving' && i < d.poll.attempts; i++) {
             await d.poll.sleep(d.poll.intervalMs ?? 10_000);

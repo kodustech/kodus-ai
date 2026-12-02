@@ -782,6 +782,16 @@ perRun:
   keeps its old `host` label (`hostTag`), which the orphan pass spares through the row and the watchdog maps to the build's id. A
   resume takes no `files`, so the boat adapter writes the bootstrap file again with `PUT /sandboxes/{id}/files` after
   `POST /sandboxes/{id}/resume`, and the build waits for the cell to connect (18 x 10 s). The resume starts from `stopped` only.
+- **Why the resumed cell enrolls (checked against the boot units).** The host is kept only after the seal, so its disk is the
+  same as a template snapshot's: no certificate, key, token file or `/tmp`, and the enroll unit (`ConditionPathExists=!
+  .../identity/cert.pem`, `fleet-wait` for `/tmp/kodus-enroll.json` for up to 300 s, then `cell register -bootstrap`) runs at
+  the resume's boot like at a create. The only difference from a create is that the file arrives by `PUT /files` after `ready`
+  (boat wipes `/tmp` on the boot, and the write waits for the sandbox to be ready) instead of in the create body; that fits
+  inside the wait. Options considered: (a) re-admitting the old identity is refused, because the seal and `retire` revoke it on
+  purpose (§8.1: one enrollment per host id, never reused) and the old cell's key would outlive a template; (b) a boot-time
+  identity check in `cell-host.sh` is a base change in another repository and is not needed while the seal precedes the keep.
+  `buildEnvironmentTemplate` keeps a host only if `seal` ran in that build. A host that still held an identity (an unsealed one) would
+  start its old, revoked cell, never connect, and end `not_registered`: the safe cold fallback.
 - **A resumed host may be cold.** If boat restores the host from its snapshot (another node, or past its stop data), Docker's cache
   is gone and the build simply builds cold; nothing depends on the cache being there.
 - **Failure.** A resume that fails (not stopped, gone, `snapshot_data_expired`, no capacity, a cell that does not connect) destroys

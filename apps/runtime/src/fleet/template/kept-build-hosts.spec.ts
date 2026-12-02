@@ -107,6 +107,22 @@ describe('kept build hosts (docs/runtime/host-providers.md §8.2.3)', () => {
         expect(w.kept.rows[0].hostTag).toBe(w.minted[0].hostId);
     });
 
+    it('keeps a host only after it was sealed: the seal removes the identity, so the resumed host enrolls with the new bootstrap', async () => {
+        const w = world();
+        const order: string[] = [];
+        const seal = w.host.seal.bind(w.host);
+        w.host.seal = async (id: string) => (order.push('seal'), seal(id));
+        const release = w.host.release.bind(w.host);
+        w.host.release = async (id: string) => (order.push('release'), release(id));
+        await buildEnvironmentTemplate(w.req, w.deps);
+        expect(order).toEqual(['seal', 'release']);
+        // A build whose seal never ran (it ended before) is destroyed, never kept.
+        const w2 = world();
+        w2.setProbe(async () => ({ state: 'failed', reason: 'x' }));
+        await buildEnvironmentTemplate(w2.req, w2.deps);
+        expect(w2.kept.rows).toEqual([]);
+    });
+
     it('a build that finds the host busy (in use or still stopping) creates a host as today', async () => {
         for (const state of ['in_use', 'stopping'] as const) {
             const w = world();
