@@ -39,7 +39,10 @@ const logger = createLogger('gitlab-request-handler');
  * they cool only that method and path: publishing comments too fast must not
  * stop the same org's other reviews from reading.
  *
- * 502 keeps gitbeaker's original behaviour.
+ * A 502 is retried with gitbeaker 44's backoff: `Retry-After` when GitLab
+ * sends one, else 250ms doubling per attempt (43.x waited `2 ** i * 0.25` ms,
+ * so its ten tries all landed inside the same outage). Each wait is capped
+ * at `GITLAB_502_MAX_DELAY_MS` so a call gives up within ~90s.
  */
 
 /** Used when a 429 carries no `Retry-After`: GitLab's limits are per minute. */
@@ -52,6 +55,22 @@ export const GITLAB_DEFAULT_RETRY_AFTER_MS = 60_000;
 export const GITLAB_MAX_RETRY_AFTER_MS = 5 * 60_000;
 
 const RETRY_502_ATTEMPTS = 10;
+
+/** Longest single wait between 502 retries (gitbeaker 44 has no cap). */
+export const GITLAB_502_MAX_DELAY_MS = 30_000;
+
+/** Wait before 502 retry `attempt` (0-based); exported for the spec. */
+export function gitlab502DelayMs(attempt: number, headers: Headers): number {
+    const retryAfter = headers.get('retry-after')?.trim();
+    let wait = 2 ** attempt * 250;
+    if (retryAfter) {
+        const seconds = Number(retryAfter);
+        const date = Date.parse(retryAfter);
+        if (Number.isFinite(seconds) && seconds >= 0) wait = seconds * 1000;
+        else if (Number.isFinite(date)) wait = Math.max(0, date - Date.now());
+    }
+    return Math.min(wait, GITLAB_502_MAX_DELAY_MS);
+}
 
 // Token fingerprint (+ host), or that plus method and path, -> epoch ms until
 // which it is cooling down.
@@ -303,7 +322,9 @@ export const gitlabRequestHandler: RequestHandlerFn = async (
         // Release the connection before asking again, without waiting on it:
         // a cancel that never settles must not hold the retry.
         void response.body?.cancel().catch(() => undefined);
-        await delay(2 ** i * 0.25);
+        if (i < RETRY_502_ATTEMPTS - 1) {
+            await delay(gitlab502DelayMs(i, response.headers));
+        }
     }
 
     throw new GitbeakerRetryError(
