@@ -438,6 +438,15 @@ func (d *Driver) builderRuntime() string {
 	return d.cfg.Runtime
 }
 
+// workloadRuntime is the OCI runtime of the claim's compose services:
+// WorkloadRuntime when set (a bound fleet host's), else the machines' Runtime.
+func (d *Driver) workloadRuntime() string {
+	if d.cfg.WorkloadRuntime != "" {
+		return d.cfg.WorkloadRuntime
+	}
+	return d.cfg.Runtime
+}
+
 // builderTrusted reports whether the builds' RUN steps trust the cell CA:
 // the cell's own builder, given the cell's trust files.
 func (d *Driver) builderTrusted() bool {

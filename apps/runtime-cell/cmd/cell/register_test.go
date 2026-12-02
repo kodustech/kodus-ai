@@ -618,3 +618,49 @@ func TestTemplateBuildRuntimeOnlyOnATemplateHost(t *testing.T) {
 		}
 	}
 }
+
+// The claim's workload leaves gVisor only on a Kodus fleet host bound to one org; asked anywhere else the cell does not start.
+func TestWorkloadRuntimeOnlyOnABoundFleetHost(t *testing.T) {
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "cert.pem")
+	unit := filepath.Join(dir, "kodus-cell-seal.service")
+	key := func(v string) {
+		if err := os.WriteFile(boundKeyFile(cert), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key("run:org-1/run-9\n")
+	if got, err := workloadRuntime("runc", unit, cert, "kodus"); err == nil || got != "" {
+		t.Fatalf("a host without the seal unit: %q, %v", got, err)
+	}
+	if err := os.WriteFile(unit, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := workloadRuntime("", unit, cert, "kodus"); err != nil || got != "" {
+		t.Fatalf("not asked: %q, %v", got, err)
+	}
+	if got, err := workloadRuntime("", dir+"/none", cert, "customer"); err != nil || got != "" {
+		t.Fatalf("not asked on a customer cell: %q, %v", got, err)
+	}
+	if _, err := workloadRuntime("runc", unit, cert, "customer"); err == nil {
+		t.Fatal("a customer cell accepted it")
+	}
+	for _, k := range []string{"run:org-1/run-9", "run:org-1/run-9/pr", "template:org-2/env-1", "setup:org-4/0123456789abcdef", "suite:org-3/suite-run-1/2"} {
+		key(k + "\n")
+		if got, err := workloadRuntime("runc", unit, cert, "kodus"); err != nil || got != "runc" {
+			t.Fatalf("key %q: %q, %v", k, got, err)
+		}
+	}
+	for _, k := range []string{"", "warm:org-2/env-1", "template:org-2", "garbage"} {
+		key(k + "\n")
+		if _, err := workloadRuntime("runc", unit, cert, "kodus"); err == nil {
+			t.Fatalf("key %q accepted it", k)
+		}
+	}
+	if err := os.Remove(boundKeyFile(cert)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workloadRuntime("runc", unit, cert, "kodus"); err == nil {
+		t.Fatal("a fleet host with no bound key accepted it")
+	}
+}

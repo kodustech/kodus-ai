@@ -26,6 +26,7 @@ One boat VM per Run (or one per side when the pair does not fit one host), one o
    signals only exist inside the VM (spike to do). If the cost is large and the verdict can rest on what the hub or a
    host of ours measures from outside, gVisor becomes a pool knob that boat pools may turn off. Shared and self-hosted
    cells keep gVisor or Firecracker: there, the VM is not one org's.
+   Decided 2026-12-02 for the workload on the boat dev pool: its claims' containers may run under runc (`-gvisor-workload-runtime runc`, refused off a fleet host bound to one org), because Node services loaded 13 to 17 times slower under gVisor (about 60 to 80 s per functions codebase against about 5 s).
    First number, measured 2026-12-02: gVisor costs a build 1.8x to 3.2x, and 4x to 7x on layer-heavy steps (COPY,
    export). A template host builds main's code of one org on that org's host, with no PR code: its builds may run under
    runc (rootless BuildKit, Docker's AppArmor profile off; the only flag rootlesskit needs, measured on boat).

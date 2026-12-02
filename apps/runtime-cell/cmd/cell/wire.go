@@ -85,8 +85,18 @@ func wireDockerGVisor(ctx context.Context, w wiring, cfg *agent.Config) (opened,
 		_ = closeAll(ctx)
 		return opened{}, fmt.Errorf("gvisor-bake-share-auth-file: %w", err)
 	}
+	workload, err := workloadRuntime(st.GVisorWorkloadRuntime, hostSealUnitFile, st.Cert, st.Owner)
+	if err != nil {
+		_ = closeAll(ctx)
+		return opened{}, err
+	}
+	shown := workload
+	if shown == "" {
+		shown = "runsc"
+	}
+	log.Info("workload.runtime", "runtime", shown, "gvisor", workload == "", "holder_runtime", "runsc")
 	d, err := dockergvisor.New(ctx, dockercli.CLI{}, dockergvisor.Config{
-		HostMemoryMB: hostMB, HostCPUs: runtime.NumCPU(),
+		WorkloadRuntime: workload, HostMemoryMB: hostMB, HostCPUs: runtime.NumCPU(),
 		BakeStateDir: filepath.Join(st.StateDir, "bakes"), IOLimits: st.MicroVM.gvisorIOLimits(),
 		ClaimLimits: limits, ClaimBudgets: budgets, ClaimLimitBackend: st.GVisorClaimLimitBackend, CellID: w.cellID, BakeAdoptOrg: bakeAdoptOrg(hostSealUnitFile, st.Cert, st.Owner), HolderImage: st.GVisorHolderImage, SandboxImage: st.Sandbox.Image, WorkDir: filepath.Join(st.WorkDir, "compose"), EgressContainer: st.GVisorEgressContainer, BuilderImage: st.GVisorBuilderImage, BuilderRuntime: templateBuildRuntime(st.GVisorTemplateBuildRuntime, hostSealUnitFile, st.Cert, st.Owner), BuilderTrustsCellCA: builderTrustsCellCA(st.GVisorBuilderImage, st.GVisorBuilderTrust), HelperImage: st.GVisorHelperImage, MaxBuilds: st.GVisorMaxBuilds, ClaimBuilds: st.GVisorClaimBuilds, MirrorGoProxy: st.GVisorMirrorGoProxy, MirrorNPM: st.GVisorMirrorNPM, MirrorPyPI: st.GVisorMirrorPyPI, MirrorArtifacts: st.GVisorMirrorArtifacts, MirrorRegistry: st.GVisorMirrorRegistry, MemLimit: st.GVisorMemLimit,
 		MemMax: st.GVisorMemMax, CPUsMax: st.GVisorCPUsMax, MemReady: st.GVisorMemReady, HealthStartInterval: st.GVisorHealthStart, NoGoldenData: !st.GVisorGoldenData, WarmForkReset: st.GVisorWarmForkReset, BuilderUID: st.GVisorBuilderUID, BuilderGID: st.GVisorBuilderGID,

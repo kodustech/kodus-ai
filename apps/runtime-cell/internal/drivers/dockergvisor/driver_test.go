@@ -344,3 +344,25 @@ func TestReleaseClaimRemovesOnlyThisCellsNetwork(t *testing.T) {
 		t.Fatalf("own network not removed: %v", err)
 	}
 }
+
+// The workload's runtime is runc only when asked; the holder, builder and helpers keep Runtime (runsc).
+func TestWorkloadRuntimeFollowsConfigOnlyForTheWorkload(t *testing.T) {
+	newWith := func(rt string) (*Driver, error) {
+		r := &recorder{answers: map[string]string{"info": `{"runc":{},"runsc":{}}`, "run": "c0ffee\n", "inspect": holderJSON, "network subnet": "10.213.5.0/24 \n"}}
+		return New(context.Background(), dockercli.CLI{Run: r.run}, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir(), WorkloadRuntime: rt})
+	}
+	d, err := newWith("")
+	if err != nil || d.workloadRuntime() != "runsc" {
+		t.Fatalf("default: %v, %v", d, err)
+	}
+	d, err = newWith("runc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.workloadRuntime() != "runc" || d.cfg.Runtime != "runsc" || d.builderRuntime() != "runsc" {
+		t.Fatalf("workload %q, machines %q, builder %q", d.workloadRuntime(), d.cfg.Runtime, d.builderRuntime())
+	}
+	if _, err = newWith("kata"); err == nil {
+		t.Fatal("an unknown workload runtime was accepted")
+	}
+}

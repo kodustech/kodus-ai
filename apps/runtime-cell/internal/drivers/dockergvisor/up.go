@@ -305,7 +305,7 @@ func (b *projectBoot) sandbox() error {
 	mem, cpus := d.limits(ref.MachineID)
 	b.opts = sandbox.Options{
 		CgroupParent: parent,
-		ProjectDir:   b.projectDir, Root: b.req.WorkspaceRoot, Project: b.name, Runtime: d.cfg.Runtime, PidsLimit: d.cfg.PidsLimit,
+		ProjectDir:   b.projectDir, Root: b.req.WorkspaceRoot, Project: b.name, Runtime: d.workloadRuntime(), PidsLimit: d.cfg.PidsLimit,
 		MemLimit: mem, MemShared: parent == "", CPUs: cpus, Network: b.network, Subnet: b.subnet, AddressBlock: b.block, Resolv: b.resolv,
 		HealthStartInterval: d.healthEvery, HostEnv: dockercli.EnvNames(),
 		LogMaxSize: d.cfg.ServiceLogMaxSize, LogMaxFile: d.cfg.ServiceLogMaxFile, DiskSize: d.cfg.ContainerDiskSize,

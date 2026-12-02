@@ -228,6 +228,10 @@ type settings struct {
 	// outside gVisor, only on a fleet host bound to an environment template
 	// (templateBuildHost). Empty: under gVisor, as every other host.
 	GVisorTemplateBuildRuntime string
+	// GVisorWorkloadRuntime: "runc" runs the claim's workload containers
+	// outside gVisor, only on a fleet host bound to one org (workloadRuntime);
+	// any other host refuses to start with it. Empty: under gVisor.
+	GVisorWorkloadRuntime string
 	// GVisorBuilderTrust: GVisorBuilderImage carries the cell's
 	// exec-ca-bundle.patch although it is not the pinned digest (builderTrustsCellCA).
 	GVisorBuilderTrust bool
@@ -400,6 +404,7 @@ func (s *settings) register(fs *flag.FlagSet) {
 	s.Sandbox.register(fs)
 	s.Trust.register(fs)
 	s.MicroVM.register(fs)
+	fs.StringVar(&s.GVisorWorkloadRuntime, "gvisor-workload-runtime", "", "docker-gvisor: runc runs the claim's workload containers (the project's services) outside gVisor, on a Kodus fleet host bound to one org's key (the VM is that org's alone); the cell does not start with it on any other host; empty: under gVisor. The holder, observer, registry, browser and copy helpers stay under gVisor")
 	fs.StringVar(&s.GVisorTemplateBuildRuntime, "gvisor-template-build-runtime", "", "docker-gvisor: runc runs a project's build sections outside gVisor on a fleet host bound to an environment template (main's code of one org, on that org's host alone); empty: under gVisor. Ignored on every other host")
 	fs.StringVar(&s.GVisorBuilderImage, "gvisor-builder-image", defaultBuilderImage, "docker-gvisor: rootless BuildKit by digest, which builds a project's build sections under gVisor on the claim network (default: the cell's own builder, builder-image/, whose overlay differ works under gVisor; the stock image walks the whole tree for each layer it exports); empty: a project that builds is refused")
 	fs.BoolVar(&s.GVisorBuilderTrust, "gvisor-builder-trust", false, "docker-gvisor: the builder image is a build of builder-image/ under another digest (a local build of a new patch), so its RUN steps trust the cell CA; the cell's own pinned builder always does, under any name")
@@ -499,6 +504,9 @@ func parseSettings(fs *flag.FlagSet, args []string) (settings, error) {
 	if s.GVisorTemplateBuildRuntime != "" && s.GVisorTemplateBuildRuntime != "runc" {
 		return s, fmt.Errorf("-gvisor-template-build-runtime: %q is neither empty nor runc", s.GVisorTemplateBuildRuntime)
 	}
+	if s.GVisorWorkloadRuntime != "" && s.GVisorWorkloadRuntime != "runc" {
+		return s, fmt.Errorf("-gvisor-workload-runtime: %q is neither empty nor runc", s.GVisorWorkloadRuntime)
+	}
 	if s.GVisorClaimLimitBackend != "cgroupfs" && s.GVisorClaimLimitBackend != "systemd" {
 		return s, fmt.Errorf("gvisor claim limit backend must be cgroupfs or systemd")
 	}
@@ -575,6 +583,21 @@ func templateBuildRuntime(asked, sealUnit, cert, owner string) string {
 		return ""
 	}
 	return asked
+}
+
+// workloadRuntime is the runtime of the claim's workload containers on this
+// host: the asked one ("runc") only on a fleet host bound to one org (a
+// fleetBoundKey: the VM serves that org alone); "" (gVisor) when nothing is
+// asked. Asked on any other host it is an error: the cell must not start
+// believing it isolates the workload when it does not.
+func workloadRuntime(asked, sealUnit, cert, owner string) (string, error) {
+	if asked == "" {
+		return "", nil
+	}
+	if fleetHostBoundKey(sealUnit, cert, owner) == "" {
+		return "", fmt.Errorf("-gvisor-workload-runtime %s: only a fleet host bound to one org may run its workload outside gVisor (this host has no seal unit, is not enrolled by a fleet token, or holds no bound key)", asked)
+	}
+	return asked, nil
 }
 
 // bakeAdoptOrg is the org whose bake a host made from a template may adopt,

@@ -165,6 +165,12 @@ type Config struct {
 	// template (main's code of one org, on a host of that org alone;
 	// docs/runtime/proposal-boat-boundaries.md item 3). Empty: Runtime.
 	BuilderRuntime string
+	// WorkloadRuntime is the OCI runtime of the claim's workload containers
+	// (the compose services) when it is not Runtime: "runc" only on a fleet
+	// host bound to one org (-gvisor-workload-runtime, docs/runtime/proposal-boat-boundaries.md
+	// item 3). Everything else the cell starts (holder, observer, registry,
+	// browser, copy helpers) stays under Runtime. Empty: Runtime.
+	WorkloadRuntime string
 	// Host is what the host gives the backends (KVM, arch); probed when nil.
 	Host        *isolation.Host
 	HolderImage string
@@ -457,6 +463,9 @@ func New(ctx context.Context, d Docker, cfg Config) (*Driver, error) {
 	}
 	if cfg.Runtime == "" {
 		cfg.Runtime = "runsc"
+	}
+	if cfg.WorkloadRuntime != "" && cfg.WorkloadRuntime != "runc" && cfg.WorkloadRuntime != cfg.Runtime {
+		return nil, fmt.Errorf("dockergvisor: workload runtime %q is neither empty, runc nor %s", cfg.WorkloadRuntime, cfg.Runtime)
 	}
 	if cfg.ClaimLimitBackend == "" {
 		cfg.ClaimLimitBackend = "cgroupfs"
