@@ -94,3 +94,18 @@ docker logs kodus_runtime_hub 2>&1 | grep 'runtime-hub listening'
 # Runtime tables are in the kodus_runtime database, not $POSTGRES_DB.
 docker exec db_postgres sh -c 'psql -U "$POSTGRES_USER" -d kodus_runtime -c "select pool_id, provider, spec::text like '"'"'%<base>%'"'"' as has_base from runtime.runtime_host_pools"'
 ```
+
+## Build a new cell base
+
+A cell (Go) fix reaches the boat pool only through a new base snapshot. `scripts/runtime/dev-boat/build-cell-base.sh` makes one from an existing base:
+
+```bash
+BOAT_HOME=/tmp/kb scripts/runtime/dev-boat/build-cell-base.sh \
+  --from kodus-cell-dev-1c9857d97-gvisor-v54 --to kodus-cell-dev-1c9857d97-gvisor-v55 --dry-run
+```
+
+Drop `--dry-run` to run it. It builds `cmd/cell` for linux/amd64 (the release flags), creates a host from `--from`, removes `/home/user/stage` (a base keeps the stage of its own build and can silently install old binaries), pushes and installs the binary atomically (the previous one stays as `cell.prev`), checks the sha256 and `cell -version` on the host, fails if `CELL_ARGS` lost `-gvisor-build-state` (or `-dev` on a dev base; `--allow-no-build-state` skips the first), runs `cell preflight`, removes the stage again, stops the host and snapshots it. Use `--cell-binary <path>` for a binary you built yourself.
+
+- `BOAT_HOME` is the `HOME` the boat CLI runs with: on macOS a long ssh socket path fails, so point it at a short symlink to `~/Library/Application Support/ascii`.
+- It never deletes a snapshot (saved quota is 20) and prints no boat key. On failure it leaves the host and prints the `boat stop` command. After success the host is only stopped: `boat delete --yes <id>` it once the snapshot is listed.
+- Then run `scripts/runtime/dev-boat-up.sh --cell-base <new name>` or bump `BOAT_CELL_BASE`.
