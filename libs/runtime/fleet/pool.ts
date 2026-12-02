@@ -91,6 +91,18 @@ export const HostPoolSchema = z
             .strictObject({
                 registrationTimeoutSeconds: z.number().int().min(60).max(3600).default(600),
                 maxRunMinutes: z.number().int().min(5).max(24 * 60).default(120),
+                /**
+                 * Warm hosts (section 7.0.1): per organization and environment, this many hosts are kept made from the environment's
+                 * ready template, bound to no Run, so the next Run of that environment starts at once. A host that served a Run is
+                 * never kept. Absent: off, every Run waits for its own host. `maxHosts` bounds the idle hosts of the whole pool.
+                 */
+                warm: z
+                    .strictObject({
+                        perEnvironment: z.number().int().min(1).max(4),
+                        idleMinutes: z.number().int().min(5).max(240).default(30),
+                        maxHosts: z.number().int().min(1).max(50).default(4),
+                    })
+                    .optional(),
             })
             .default({ registrationTimeoutSeconds: 600, maxRunMinutes: 120 }),
         health: z.strictObject({ maxConsecutiveFailures: z.number().int().min(1).max(100).default(3) }).default({ maxConsecutiveFailures: 3 }),

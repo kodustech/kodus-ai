@@ -11,7 +11,7 @@ import { WATCHDOG_FAILURE_PREFIX } from './template/template-watchdog';
 
 export class InMemoryFleetStore implements FleetStore {
     readonly pools = new Map<string, StoredPool>();
-    readonly demand = new Map<string, Demand & { expiresAt: number; failure?: HostFailure }>();
+    readonly demand = new Map<string, Demand & { expiresAt: number; since: number; failure?: HostFailure }>();
     readonly hosts = new Map<string, HostRow & { lastError?: string }>();
     readonly events: Array<{ hostId: string; from: HostState | null; to: HostState; reason: HostReason }> = [];
     /** Hosts whose cell registered and is connected. */
@@ -31,7 +31,7 @@ export class InMemoryFleetStore implements FleetStore {
     }
 
     addDemand(d: Omit<Demand, 'hostId'> & { ttlMs?: number }) {
-        this.demand.set(`${d.poolId}\n${d.boundKey}`, { ...d, hostId: null, expiresAt: this.clock.now() + (d.ttlMs ?? 120_000) });
+        this.demand.set(`${d.poolId}\n${d.boundKey}`, { ...d, hostId: null, since: this.clock.now(), expiresAt: this.clock.now() + (d.ttlMs ?? 120_000) });
     }
 
     async controlledPools() {
@@ -53,7 +53,28 @@ export class InMemoryFleetStore implements FleetStore {
                 : { ...p.status, consecutiveFailures: 0 };
     }
     async openDemand(poolId: string) {
-        return [...this.demand.values()].filter((d) => d.poolId === poolId && !d.failure && d.expiresAt > this.clock.now()).map(({ expiresAt: _e, failure: _f, ...d }) => d);
+        return [...this.demand.values()].filter((d) => d.poolId === poolId && !d.failure && d.expiresAt > this.clock.now()).map(({ expiresAt: _e, since: _s, failure: _f, ...d }) => d);
+    }
+    async recentEnvironments(poolId: string, withinMs: number) {
+        const seen = new Map<string, { organizationId: string; environmentId: string }>();
+        for (const d of this.demand.values()) {
+            if (d.poolId === poolId && d.environmentId && d.boundKey.startsWith('run:') && d.since > this.clock.now() - withinMs) seen.set(`${d.organizationId}/${d.environmentId}`, { organizationId: d.organizationId, environmentId: d.environmentId });
+        }
+        return [...seen.values()];
+    }
+    async rebindHost(hostId: string, from: string, to: string) {
+        const h = this.hosts.get(hostId);
+        if (!h || h.boundKey !== from || h.state !== 'ready') return false;
+        h.boundKey = to;
+        this.events.push({ hostId, from: 'ready', to: 'ready', reason: 'bound' });
+        return true;
+    }
+    async expireWarmHost(hostId: string, boundKey: string) {
+        const h = this.hosts.get(hostId);
+        if (!h || h.boundKey !== boundKey || h.state !== 'ready') return false;
+        h.state = 'terminating';
+        this.events.push({ hostId, from: 'ready', to: 'terminating', reason: 'expired' });
+        return true;
     }
     async claimDemand(poolId: string, boundKey: string, hostId: string) {
         const d = this.demand.get(`${poolId}\n${boundKey}`);
@@ -105,7 +126,10 @@ export class InMemoryFleetStore implements FleetStore {
 export class FakeHubFleet implements HubFleetPort {
     readonly minted: Array<{ hostId: string; token: string }> = [];
     readonly retired: string[] = [];
+    readonly bound: Array<{ hostId: string; from: string; to: string }> = [];
     refuse?: string;
+    /** The hub refuses the bind (a cell that is not connected, or already taken). */
+    refuseBind = false;
     /** The next this-many retire calls fail, as a hub that restarts or answers 5xx. */
     failRetires = 0;
 
@@ -114,6 +138,11 @@ export class FakeHubFleet implements HubFleetPort {
         const token = `kcf_test-${req.hostId}-${this.minted.length}`;
         this.minted.push({ hostId: req.hostId, token });
         return { ok: true as const, token };
+    }
+    async bind(hostId: string, from: string, to: string) {
+        if (this.refuseBind) return false;
+        this.bound.push({ hostId, from, to });
+        return true;
     }
     async retire(hostId: string) {
         if (this.failRetires > 0) {

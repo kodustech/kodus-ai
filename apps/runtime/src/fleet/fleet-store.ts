@@ -15,7 +15,7 @@ export const HOST_STATES = ['requested', 'provisioning', 'bootstrapping', 'ready
 export type HostState = (typeof HOST_STATES)[number];
 
 /** Why a host moved: a closed set, as claims have ClaimReason. */
-export const HOST_REASONS = ['demand', 'created', 'running', 'registered', 'served', 'expired', 'abandoned', 'failed', 'destroyed', 'orphan'] as const;
+export const HOST_REASONS = ['demand', 'created', 'running', 'registered', 'served', 'expired', 'abandoned', 'failed', 'destroyed', 'orphan', 'bound'] as const;
 export type HostReason = (typeof HOST_REASONS)[number];
 
 /** Why a host could not serve its Run: what the Run's blocker names (host_unavailable). */
@@ -66,6 +66,15 @@ export interface FleetStore {
     recordPoolOutcome(poolId: string, outcome: { ok: true } | { ok: false; reason: string }): Promise<void>;
     /** Demand that is live (not expired) and not failed. */
     openDemand(poolId: string): Promise<Demand[]>;
+    /** The organizations and environments whose Runs asked this pool for a host within `withinMs` (warm hosts are kept for these only). */
+    recentEnvironments(poolId: string, withinMs: number): Promise<Array<{ organizationId: string; environmentId: string }>>;
+    /**
+     * Moves a host's bound key from `from` to `to`, once, and only while the host is `ready` (registered, never moved on):
+     * the arbiter between a Run taking a warm host and the host's idle expiry. False when it did not move.
+     */
+    rebindHost(hostId: string, from: string, to: string): Promise<boolean>;
+    /** Ends a warm host nobody took: `ready` and still bound to `boundKey` becomes `terminating`; false when a Run took it first. */
+    expireWarmHost(hostId: string, boundKey: string): Promise<boolean>;
     /** Binds a demand to its host once; false when another replica already did. */
     claimDemand(poolId: string, boundKey: string, hostId: string): Promise<boolean>;
     /** Whether the Run still asks for its host (its demand not expired). */
@@ -138,6 +147,30 @@ export class PgFleetStore implements FleetStore {
             [poolId],
         );
         return r.rows.map((x) => ({ poolId: x.pool_id, boundKey: x.bound_key, organizationId: x.organization_id, environmentId: x.environment_id, runId: x.run_id, hostId: x.host_id }));
+    }
+
+    async recentEnvironments(poolId: string, withinMs: number) {
+        const r = await this.db.query(
+            `SELECT DISTINCT organization_id, environment_id FROM runtime.runtime_pool_demand
+              WHERE pool_id = $1 AND environment_id IS NOT NULL AND bound_key LIKE 'run:%' AND since > now() - ($2::double precision * interval '1 millisecond')
+              ORDER BY organization_id, environment_id LIMIT 200`,
+            [poolId, withinMs],
+        );
+        return r.rows.map((x) => ({ organizationId: x.organization_id as string, environmentId: x.environment_id as string }));
+    }
+
+    async rebindHost(hostId: string, from: string, to: string) {
+        const r = await this.db.query(`UPDATE runtime.runtime_hosts SET bound_key = $3, updated_at = now() WHERE host_id = $1 AND bound_key = $2 AND state = 'ready' RETURNING pool_id`, [hostId, from, to]);
+        if (r.rowCount !== 1) return false;
+        await this.event(hostId, r.rows[0].pool_id, 'ready', 'ready', 'bound', to);
+        return true;
+    }
+
+    async expireWarmHost(hostId: string, boundKey: string) {
+        const r = await this.db.query(`UPDATE runtime.runtime_hosts SET state = 'terminating', updated_at = now() WHERE host_id = $1 AND bound_key = $2 AND state = 'ready' RETURNING pool_id`, [hostId, boundKey]);
+        if (r.rowCount !== 1) return false;
+        await this.event(hostId, r.rows[0].pool_id, 'ready', 'terminating', 'expired');
+        return true;
     }
 
     async claimDemand(poolId: string, boundKey: string, hostId: string) {

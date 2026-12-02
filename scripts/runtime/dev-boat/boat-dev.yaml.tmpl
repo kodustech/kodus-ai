@@ -22,6 +22,8 @@ labels:
 weight: 100
 admission: { allowOrgs: [@@ORGS@@] }
 perRun: { registrationTimeoutSeconds: 600, maxRunMinutes: 120 }
+# Warm hosts (docs/runtime/host-providers.md 7.0.1): replace the line above with this one to keep one ready host per environment.
+# perRun: { registrationTimeoutSeconds: 600, maxRunMinutes: 120, warm: { perEnvironment: 1, idleMinutes: 30, maxHosts: 2 } }
 health: { maxConsecutiveFailures: 3 }
 price: { usdPerHostHour: 0.072, source: list }
 @@IMAGE_STORE@@

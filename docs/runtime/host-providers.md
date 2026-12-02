@@ -31,7 +31,7 @@ flowchart LR
 - A **host pool** names a provider, a provider-specific **host class**, labels, an admission list and a **lifecycle**:
   - `perRun` (built, the boat profile): one host per Run. The controller creates it when a Run asks for room, the cell
     on it serves only that Run, and the controller deletes it when the Run is done. The provider's own TTL is the
-    dead-man switch. Nothing is kept warm, nothing is consolidated. An environment's own setup and a suite shard get a
+    dead-man switch. Nothing is kept warm unless the pool sets `perRun.warm` (section 7.0.1), nothing is consolidated. An environment's own setup and a suite shard get a
     host the same way, bound to `setup:<org>/<hash of the setup key>` and `suite:<org>/<suiteRun>/<shard>`: with only
     boat pools there is no other machine for them, and customer code never runs on a static cell it was not sent to.
   - `pooled` (documented, not built): long-lived hosts shared by Runs, with `min`/`max`/`warm`, consolidation, drift
@@ -447,6 +447,47 @@ sequenceDiagram
   placement drops it and the next pool takes new Runs.
 - **Orphans.** The reconcile loop lists the provider by the installation label and destroys a host no row names after
   10 minutes; a row whose host is gone becomes `terminated`.
+
+### 7.0.1 Warm hosts for a `perRun` pool (built, off by default)
+
+A Run on a boat `perRun` pool waits for its own host (about five minutes from the template snapshot). `perRun.warm`
+removes that wait for an environment whose Runs came lately: the fleet keeps `perEnvironment` hosts made ahead from the
+environment's **ready template**, registered and bound to no Run, and a Run binds one at once.
+
+```yaml
+perRun:
+  registrationTimeoutSeconds: 600
+  maxRunMinutes: 120
+  warm: { perEnvironment: 1, idleMinutes: 30, maxHosts: 4 }   # absent: off
+```
+
+- **Key and arbiter.** A warm host is made for one organization and environment, with the bound key
+  `warm:<org>/<environment>/<id>`. No Run's, setup's or suite's key equals it, so placement offers the cell to nobody.
+  A Run takes it in three ordered steps by the reconcile pass: the host row's compare-and-set from the warm key to the
+  Run's key (only while `ready`; the same row is what idle expiry compares against, so a host is a Run's or ended,
+  never both), the hub's `POST /internal/fleet/hosts/{hostId}/bind` (cell and session, only while connected, not cordoned
+  and still bound to exactly the warm key, same organization, a plain `run:<org>/<run>` key), then the demand's host.
+  A hub that refuses puts the row back and the Run gets a host made for it as before.
+- **What a warm host never does.** It never serves a second Run: after the bind it is an ordinary `perRun` host (serve
+  while the Run asks or holds a claim, then retire and destroy). It never serves another organization or environment: the
+  key names both and the hub checks the organization again. It never carries a Run's state: nothing ran on it before the
+  bind, and it is destroyed, never returned, after the Run.
+- **Who gets one.** Only organizations and environments whose Runs asked this pool within `idleMinutes`
+  (`runtime_pool_demand.since`), and only from a template that is ready: the fleet reads the template store without the
+  resolver that starts a build, so a warm host never triggers one (the first Run still triggers it and waits as in section
+  8.2). Pair sides (`run:<org>/<run>/base`) and suite shards are not served from warm hosts.
+- **Top-up and cost.** On a reconcile pass that made no host for a Run, the pool is topped up to `perEnvironment` per
+  environment and `maxHosts` for the pool. The pool's breaker and quota gates apply first (a pool that is not scalable gets
+  none), a warm host's failure counts in the breaker, and the top-up leaves the provider's start budget for Runs
+  (`WARM_START_RESERVE`: at least 4 starts left in the minute, 15 in the hour, 50 in the day). A warm host that waits costs
+  the host price for its wait, at most `idleMinutes` ($0.072 a host-hour on boat large: about $0.036 for 30 minutes), and it
+  is reported as fleet overhead (section 11).
+- **Idle expiry.** The host's workflow checks every 15 s and takes the host back (retire, destroy) when `idleMinutes` pass,
+  when the environment's template is no longer the one the host was made from (a rebuild), when the template is gone, or
+  when the pool no longer has `warm`. None of these is a failure.
+- **Steps.** Warm hosts run in the same `fleet.perRun:<hostId>` workflow with new step names only (`clock.warm`, `warm:<i>`,
+  `warm.expire:<i>`, `warm.extend:<i>`); the steps of a Run host are unchanged, so a deploy needs no `RUNTIME_RELEASE_VERSION`
+  bump for them. Change the version only if a release changes an existing step.
 
 ### 7.1 The `pooled` loop (documented, not built)
 

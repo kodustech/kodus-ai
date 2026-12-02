@@ -84,6 +84,8 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         const log = (msg: string, fields: Record<string, unknown>) => this.logger.write('info', msg, fields);
         const templateStore = new PgTemplateStore(this.pool);
         let templates: TemplateResolver = this.templates ?? new StoreTemplateResolver(templateStore);
+        // What warm hosts read: the same rows, never the resolver that starts a build for an environment with no template.
+        const warmTemplates: TemplateResolver = this.templates ?? new StoreTemplateResolver(templateStore);
         // The environment template builder runs only where it can seal a host and ask for the setup on it.
         const boat = this.providers.get('boat');
         if (boat && this.requester && !this.templates) {
@@ -138,6 +140,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             providerFor: (k) => this.providers.get(k),
             // A Run host starts from its environment's ready template on its pool (runtime_env_templates).
             templates,
+            warmTemplates,
             installation: c.installation,
             bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa },
             sealKey: c.secretSealKey,
@@ -147,7 +150,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         const engine = this.engine;
         this.reconciler = new FleetReconciler(
             new PgDistributedLocks(this.pool),
-            { store, start: (input) => engine.start(input), providerFor: (k) => this.providers.get(k), installation: c.installation, now: () => Date.now(), log, templateSetupHosts: () => templateStore.buildingSetupHosts(), metrics: this.metrics },
+            { store, start: (input) => engine.start(input), providerFor: (k) => this.providers.get(k), installation: c.installation, now: () => Date.now(), log, hub, templates: warmTemplates, templateSetupHosts: () => templateStore.buildingSetupHosts(), metrics: this.metrics },
             c.reconcileIntervalMs,
             { prune: (now) => pruneFleetHistory(store, now) },
         );

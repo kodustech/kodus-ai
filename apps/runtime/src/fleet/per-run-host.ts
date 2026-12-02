@@ -1,6 +1,7 @@
 import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
 import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
 import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
+import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
 import type { FleetMetrics } from './fleet-metrics';
@@ -30,6 +31,8 @@ export interface PerRunHostInput {
 export interface HubFleetPort {
     /** A kcf_ token for the host, or why not (unknown or static pool, host already registered). */
     mint(req: { hostId: string; poolId: string; boundKey: string | null; ttlSeconds: number }): Promise<{ ok: true; token: string } | { ok: false; reason: string }>;
+    /** Rebinds a warm host's cell from its warm key to one Run's key; false when the hub refuses (not warm, not connected, another organization). */
+    bind(hostId: string, from: string, to: string): Promise<boolean>;
     /** Cordons and revokes the host's cell; idempotent. */
     retire(hostId: string): Promise<void>;
 }
@@ -103,6 +106,8 @@ export interface PerRunHostDeps {
     hub: HubFleetPort;
     providerFor(kind: string): HostProvider | undefined;
     templates: TemplateResolver;
+    /** What a warm host reads the template with: never starts a build (a warm host is made only from a template that is ready). Absent: `templates`. */
+    warmTemplates?: Pick<TemplateResolver, 'resolve'>;
     installation: string;
     bootstrap: Omit<BootstrapPayload, 'token'>;
     sealKey: Buffer;
@@ -141,7 +146,10 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             if (!provider) throw new HostFailed('provider_unavailable');
             // The environment's own template, else the class's cell base (the Run then builds its environment cold).
             const templateReq = { organizationId: input.organizationId, environmentId: input.environmentId, poolId, provider: pool.provider, cellBase: cellBaseOf(pool.hostClass) ?? '' };
-            let template = await d.step('template', () => d.templates.resolve(templateReq), FLEET_STEP_RETRY);
+            const warm = isWarmKey(boundKey);
+            let template = await d.step('template', () => (warm ? (d.warmTemplates ?? d.templates) : d.templates).resolve(templateReq), FLEET_STEP_RETRY);
+            // A warm host exists only for a ready template: no template (a rebuild took it) means no host, and no build is started for it.
+            if (warm && !template) throw new WarmNotNeeded();
             // A Run asked while its environment's template is being built waits for it instead of building cold on a second host.
             if (!template && NEEDS_TEMPLATE.has(pool.provider) && input.boundKey.startsWith(RUN_BOUND_PREFIX) && d.templates.build) {
                 const waited = await waitForTemplate(input, pool, startedAt, templateReq, d, t);
@@ -160,10 +168,12 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             await waitRunning(hostId, providerId, provider, d, t);
             await waitRegistered(hostId, pool, startedAt, d, t);
             await d.step('pool.ok', () => d.store.recordPoolOutcome(poolId, { ok: true }), FLEET_STEP_RETRY);
-            outcome = await serve(input, pool, provider, providerId, startedAt, d, t);
+            outcome = warm ? await keepWarm(input, pool, provider, providerId, template!, templateReq, d, t) : await serve(input, pool, provider, providerId, startedAt, d, t);
         } catch (e) {
             if (e instanceof RunNoLongerAsks) {
                 outcome = { outcome: 'served' };
+            } else if (e instanceof WarmNotNeeded) {
+                outcome = { outcome: 'expired' };
             } else {
                 const failure: HostFailure = e instanceof HostFailed ? e.failure : 'host_lost';
                 outcome = { outcome: 'failed', failure };
@@ -179,6 +189,9 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
 
 /** A Run's bound key (`run:<org>/<run>`); a suite shard's host never waits for a template (e2e-suites.md section 5). */
 const RUN_BOUND_PREFIX = 'run:';
+
+/** A warm host has nothing to be made from (its environment's template is gone): nothing was made, nothing failed. */
+class WarmNotNeeded extends Error {}
 
 /** The Run stopped asking for its host while the host waited for the template: nothing was made, nothing failed. */
 class RunNoLongerAsks extends Error {}
@@ -219,6 +232,51 @@ async function waitForTemplate(
         if (s.now - startedAt >= pool.perRun.maxRunMinutes * 60_000) return { template: null, waitedMs };
         await d.sleep(t.serveCheckMs);
         waitedMs = s.now - startedAt + t.serveCheckMs;
+    }
+}
+
+/**
+ * A warm host (docs/runtime/host-providers.md section 7.0.1) waits, registered and bound to no Run, until the fleet binds
+ * it to one: the host row's bound key then names the Run, and the host serves it as any perRun host does. It is taken
+ * back, never kept, when `idleMinutes` pass, when its environment's template is no longer the one it was made from, or
+ * when the pool no longer asks for warm hosts. Taking and expiring both move the row with a compare-and-set on its bound
+ * key (store.rebindHost, store.expireWarmHost), so a host is either a Run's or ended, never both.
+ */
+async function keepWarm(
+    input: PerRunHostInput,
+    pool: HostPool,
+    provider: HostProvider,
+    providerId: string,
+    template: string,
+    req: Parameters<TemplateResolver['resolve']>[0],
+    d: PerRunHostDeps,
+    t: PerRunTiming,
+): Promise<PerRunOutcome> {
+    const idleMs = (pool.perRun.warm?.idleMinutes ?? 0) * 60_000;
+    const readyAt = await d.step('clock.warm', async () => d.now(), FLEET_STEP_RETRY);
+    const ttl = pool.hostClass.provider === 'boat' ? pool.hostClass.boat.ttlSeconds : 7200;
+    let lastExtend = readyAt;
+    for (let i = 0; ; i++) {
+        const s = await d.step(
+            `warm:${i}`,
+            async () => ({ row: await d.store.host(input.hostId), cell: await d.store.hostCell(input.hostId), current: await (d.warmTemplates ?? d.templates).resolve(req), now: d.now() }),
+            FLEET_STEP_RETRY,
+        );
+        // Bound to a Run: it asks for this host from now on, and the host serves it.
+        if (s.row?.boundKey && s.row.boundKey !== input.boundKey) return serve({ ...input, boundKey: s.row.boundKey }, pool, provider, providerId, s.now, d, t);
+        if (!s.cell) throw new HostFailed('host_lost');
+        if (s.now - readyAt >= idleMs || s.current !== template || !pool.perRun.warm) {
+            const ended = await d.step(`warm.expire:${i}`, () => d.store.expireWarmHost(input.hostId, input.boundKey), FLEET_STEP_RETRY);
+            if (ended) return { outcome: 'expired' };
+            // A Run took it between the read and the expiry: the next read says so.
+            await d.sleep(t.pollMs);
+            continue;
+        }
+        if (provider.extend && s.now - lastExtend >= t.extendEveryMs) {
+            await d.step(`warm.extend:${i}`, () => provider.extend!(providerId, ttl), FLEET_STEP_RETRY);
+            lastExtend = s.now;
+        }
+        await d.sleep(t.serveCheckMs);
     }
 }
 

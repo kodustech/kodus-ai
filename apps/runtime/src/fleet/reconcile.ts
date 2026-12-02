@@ -1,9 +1,10 @@
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import { cellBaseOf } from '@libs/runtime/fleet/pool';
+import { isWarmKey, mayBindWarm, newWarmKey, parseWarmKey, warmHostId } from '@libs/runtime/fleet/warm-host';
 
 import type { FleetMetrics } from './fleet-metrics';
-import { fleetHostId, type FleetStore, type StoredPool } from './fleet-store';
-import type { PerRunHostInput } from './per-run-host';
+import { fleetHostId, type Demand, type FleetStore, type StoredPool } from './fleet-store';
+import type { HubFleetPort, PerRunHostInput, TemplateResolver } from './per-run-host';
 
 // One pass of the fleet controller (docs/runtime/host-providers.md §7.0): a
 // level-triggered loop over Postgres rows (the Runs that asked for a host)
@@ -21,6 +22,10 @@ export interface ReconcileDeps {
     providerFor(kind: string): HostProvider | undefined;
     installation: string;
     now(): number;
+    /** Warm hosts only (docs section 7.0.1): the hub's rebind of a warm host's cell. Absent with `templates`: no warm host is made or taken. */
+    hub?: Pick<HubFleetPort, 'bind'>;
+    /** What tells a warm host's template is ready; never starts a build. */
+    templates?: Pick<TemplateResolver, 'resolve'>;
     log(msg: string, fields: Record<string, unknown>): void;
     /** The setup hosts of environment templates building now (runtime_env_templates): not in the host rows, never orphans. */
     templateSetupHosts?(): Promise<string[]>;
@@ -43,14 +48,21 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
         statuses.push(status);
         await d.store.setPoolStatus(p.poolId, status);
         if (!status.scalable) continue;
+        let made = 0;
+        const warm = warmEnabled(p, d) ? await warmHosts(p, d) : [];
         for (const demand of await d.store.openDemand(p.poolId)) {
+            // A warm host of the Run's organization and environment, if one is ready, is the Run's host now.
+            if (!demand.hostId && (await takeWarm(p, demand, warm, d))) continue;
             const hostId = demand.hostId ?? fleetHostId(p.poolId, demand.boundKey);
             if (!demand.hostId && !(await d.store.claimDemand(p.poolId, demand.boundKey, hostId))) continue;
             // A host already on its way is its workflow's; one never started (a start lost with its replica) starts now.
             if (demand.hostId && (await d.store.host(hostId))) continue;
             await d.start({ hostId, poolId: p.poolId, boundKey: demand.boundKey, organizationId: demand.organizationId, environmentId: demand.environmentId });
             out.started.push(hostId);
+            made++;
         }
+        // Runs first: warm hosts are made only on a pass that made none for a Run.
+        if (warmEnabled(p, d)) await topUpWarm(p, warm, made === 0, out, d);
     }
     // Read only after every pool was judged: a pass cut short says nothing rather than half the fleet.
     d.metrics?.poolStatuses(statuses);
@@ -115,4 +127,86 @@ async function destroyOrphans(pools: StoredPool[], d: ReconcileDeps): Promise<st
         }
     }
     return destroyed;
+}
+
+/** Warm hosts need the pool's setting, the hub's bind and a template reader. */
+const warmEnabled = (p: StoredPool, d: ReconcileDeps) => !!p.pool.perRun.warm && !!d.hub && !!d.templates;
+
+/** What a warm top-up leaves for Runs of the provider's start budget: it never spends the last starts of a minute, an hour or a day. */
+export const WARM_START_RESERVE = { minute: 4, hour: 15, day: 50 };
+
+type WarmRow = { hostId: string; boundKey: string; state: string };
+
+/** The pool's live warm hosts (bound to no Run yet), each started again: a start is idempotent by its id, and one lost with its replica runs now. */
+async function warmHosts(p: StoredPool, d: ReconcileDeps): Promise<WarmRow[]> {
+    const rows = (await d.store.liveHosts(p.poolId)).flatMap((h) => (isWarmKey(h.boundKey) ? [{ hostId: h.hostId, boundKey: h.boundKey, state: h.state }] : []));
+    for (const w of rows) {
+        const key = parseWarmKey(w.boundKey)!;
+        if (w.state === 'requested') await d.start({ hostId: w.hostId, poolId: p.poolId, boundKey: w.boundKey, organizationId: key.organizationId, environmentId: key.environmentId });
+    }
+    return rows;
+}
+
+/**
+ * Binds a ready warm host to a Run's demand: the host row first (the compare-and-set that decides between this Run and the
+ * host's idle expiry), then the hub's rebind of the cell, then the demand. Only a host made for the Run's own organization and
+ * environment, and only a plain Run key. A hub that refuses puts the row back, and the Run gets a host made for it as before.
+ */
+async function takeWarm(p: StoredPool, demand: Demand, warm: WarmRow[], d: ReconcileDeps): Promise<boolean> {
+    if (!demand.environmentId || !d.hub) return false;
+    const i = warm.findIndex((w) => {
+        const k = parseWarmKey(w.boundKey);
+        return w.state === 'ready' && !!k && k.organizationId === demand.organizationId && k.environmentId === demand.environmentId && mayBindWarm(w.boundKey, demand.boundKey);
+    });
+    if (i < 0) return false;
+    const host = warm[i];
+    if (!(await d.store.rebindHost(host.hostId, host.boundKey, demand.boundKey))) return false;
+    let bound = false;
+    try {
+        bound = await d.hub.bind(host.hostId, host.boundKey, demand.boundKey);
+    } catch (e) {
+        d.log('fleet.warm.bind_failed', { poolId: p.poolId, hostId: host.hostId, error: (e as Error).name });
+    }
+    if (!bound || !(await d.store.claimDemand(p.poolId, demand.boundKey, host.hostId))) {
+        // Back to warm, unless the host is already taken: then its workflow serves a Run key nobody asks for and ends it.
+        await d.store.rebindHost(host.hostId, demand.boundKey, host.boundKey);
+        return false;
+    }
+    warm.splice(i, 1);
+    d.log('fleet.warm.bound', { poolId: p.poolId, hostId: host.hostId });
+    return true;
+}
+
+/**
+ * Makes warm hosts up to `warm.perEnvironment` for each organization and environment whose Runs asked this pool within
+ * the idle window, from a ready template only (nothing here starts a build), up to `warm.maxHosts` in the pool. Skipped when the
+ * pool made a host for a Run on this pass, or the provider's start budget is near its limit. The pool's breaker and
+ * quota gates already ran (a pool that is not scalable never gets here), and a warm host's failure counts in the breaker.
+ */
+async function topUpWarm(p: StoredPool, warm: WarmRow[], idlePass: boolean, out: ReconcileResult, d: ReconcileDeps) {
+    const cfg = p.pool.perRun.warm!;
+    if (!idlePass || warm.length >= cfg.maxHosts) return;
+    const provider = d.providerFor(p.pool.provider);
+    const quotas = await provider?.quotas(p.pool.hostClass).catch(() => null);
+    const s = quotas?.startsRemaining;
+    if (s && ((s.minute !== null && s.minute < WARM_START_RESERVE.minute) || (s.hour !== null && s.hour < WARM_START_RESERVE.hour) || (s.day !== null && s.day < WARM_START_RESERVE.day))) return;
+    const base = cellBaseOf(p.pool.hostClass) ?? '';
+    for (const env of await d.store.recentEnvironments(p.poolId, cfg.idleMinutes * 60_000)) {
+        const have = warm.filter((w) => {
+            const k = parseWarmKey(w.boundKey);
+            return k?.organizationId === env.organizationId && k.environmentId === env.environmentId;
+        }).length;
+        // The template of this environment on this pool, ready now; none (not built, building, failed) makes no host.
+        if (have >= cfg.perEnvironment || !(await d.templates!.resolve({ ...env, poolId: p.poolId, provider: p.pool.provider, cellBase: base }))) continue;
+        for (let n = have; n < cfg.perEnvironment && warm.length < cfg.maxHosts; n++) {
+            const boundKey = newWarmKey(env.organizationId, env.environmentId);
+            const hostId = warmHostId(boundKey);
+            // Written here so the next pass counts the host before its workflow has run its first step.
+            await d.store.insertHost({ hostId, poolId: p.poolId, provider: p.pool.provider, boundKey, organizationId: env.organizationId, usdPerHour: p.pool.price?.usdPerHostHour });
+            await d.start({ hostId, poolId: p.poolId, boundKey, organizationId: env.organizationId, environmentId: env.environmentId });
+            warm.push({ hostId, boundKey, state: 'requested' });
+            out.started.push(hostId);
+            d.log('fleet.warm.started', { poolId: p.poolId, hostId });
+        }
+    }
 }
