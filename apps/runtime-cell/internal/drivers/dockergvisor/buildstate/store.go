@@ -236,6 +236,7 @@ func (s *Store) EnvDir(org, env string) string {
 
 func (s *Store) Acquire(ctx context.Context, req Request) (State, bool) {
 	if req.Org == "" || req.Env == "" {
+		s.log.Warn("build.state.unkeyed", "machine", req.Machine, "service", req.Service, "org", req.Org != "", "env", req.Env != "")
 		return State{}, false
 	}
 	dir := s.EnvDir(req.Org, req.Env)
@@ -269,7 +270,14 @@ func (s *Store) Acquire(ctx context.Context, req Request) (State, bool) {
 			// The build runs cold because the disk floor took the state: said
 			// here, and to the hub through the ledger (evicted.go).
 			s.log.Warn("build.state.missing", "machine", req.Machine, "service", req.Service, "evicted", true, "evictedAt", at)
+			return State{}, false
 		}
+		// Never seeded here, or seeded under another cell id: a host made from
+		// a template whose catalog was not adopted looks under its own id while
+		// the template's disk holds the state under the template's. "others"
+		// is how many environment states this disk holds under any key: some,
+		// with this key absent, says the key is wrong, not the disk.
+		s.log.Warn("build.state.missing", "machine", req.Machine, "service", req.Service, "evicted", false, "cell", s.cell(), "key", filepath.Base(dir), "others", s.stateCount())
 		return State{}, false
 	}
 	base := filepath.Join(s.views, "machine", req.Machine, req.Service)
@@ -284,6 +292,7 @@ func (s *Store) Acquire(ctx context.Context, req Request) (State, bool) {
 		return State{}, false
 	}
 	if s.mounter == nil {
+		s.log.Warn("build.state.no_mounter", "machine", req.Machine, "service", req.Service)
 		return fail("", nil)
 	}
 	began := time.Now()
@@ -306,6 +315,22 @@ func (s *Store) Acquire(ctx context.Context, req Request) (State, bool) {
 	s.log.Info("build.state.view", "machine", req.Machine, "service", req.Service, "ms", time.Since(began).Milliseconds())
 	s.touch(dir)
 	return st, true
+}
+
+// stateCount is how many environment states the disk holds, whatever cell id
+// keys them (a diagnostic of a missing state, never a decision).
+func (s *Store) stateCount() int {
+	entries, err := os.ReadDir(filepath.Join(s.root, "env"))
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Store) Release(st State) {

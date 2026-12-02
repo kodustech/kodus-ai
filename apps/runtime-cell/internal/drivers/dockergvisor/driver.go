@@ -603,6 +603,12 @@ func New(ctx context.Context, d Docker, cfg Config) (*Driver, error) {
 			mounter, view = buildstate.DefaultMounter(), "overlay"
 		}
 		dr.log().Info("build.state.store", "root", root, "view", view, "views", cfg.BuildStateViewsDir)
+		if view == "overlay" && cfg.BuildStateViewsDir == "" {
+			// The overlay's upper layer lands next to the states: on a FUSE work
+			// dir (a boat host restored from a snapshot) the mount is refused
+			// and every build reads no state (build.state.overlay_failed).
+			dr.log().Warn("build.state.views_beside_state", "root", root, "hint", "no reflink under the state root and no -gvisor-build-state-views-dir: an overlay's upper layer needs a local ext4/xfs disk")
+		}
 		if dr.states, err = buildstate.New(buildstate.Config{
 			Root: root, ViewsRoot: cfg.BuildStateViewsDir, CellID: cfg.CellID, Cell: func() string { return dr.envCell(context.WithoutCancel(ctx)) }, MinFree: cfg.BuildStateMinFreeBytes,
 			BuilderDir: dr.dirs.builderDir, Mounter: mounter, FreeBytes: buildstate.FreeBytes, Clock: clk, Log: dr.log(),

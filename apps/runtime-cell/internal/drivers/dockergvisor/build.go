@@ -946,7 +946,9 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	// A build that runs without its environment's state because the disk
 	// floor took it says so: it is the cold boot the hub hears of
 	// (heartbeat evictedBuildStates), not a slow pull request.
-	inputAttrs := []any{"machine", ref.MachineID, "service", b.Service, "mode", a.cacheInput}
+	// envCell is the id the state and exported cache are keyed by: a host made
+	// from a template that adopted no catalog keys by its own, and finds nothing.
+	inputAttrs := []any{"machine", ref.MachineID, "service", b.Service, "mode", a.cacheInput, "envCell", d.bakeCell()}
 	if at, evicted := d.states.EvictedAt(ref.Tags[driver.TagOrg], ref.Tags[driver.TagEnv]); evicted && a.run.StateDir == "" {
 		inputAttrs = append(inputAttrs, "stateEvictedAt", at)
 	}

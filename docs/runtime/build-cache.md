@@ -169,6 +169,37 @@ driver (`cache_remote_test.go`: the evicted state's PR build imports the setup's
 starts from it, only the seed pushes). Not measured: the export's added time on a seeding setup, the cache's size and
 the pull time on calcom. Those are the first numbers to take with the flag on.
 
+## 6a. A PR side on a template host: why it can build cold, and the recipe that keeps it short
+
+How the PR side gets its cache (`build.go` `buildCacheInput`, ~519-589, logged at `build.go:953` as `build.cache.input mode=`):
+the state of `EnvKey(envCell, org, env)` (`buildstate.Acquire`), else the exported cache of the same key, else cold. `envCell`
+(`cache.go:25`) is the template cell's id once the host adopted the template's bake catalog (`generation.go:100`, only a fleet
+host whose bound key names an org: `config.go` `bakeAdoptOrg`). The claim names none of this: the state is keyed by the
+claim's org and environment tags, so `imageId`, `skipBake` and `repos` change which image the main side takes, never which
+state the PR build reads.
+
+Causes of `cold` or `exported` on such a host, most likely first, and the line that proves each:
+
+1. **The recipe's layers after `COPY` rebuild whatever the diff.** `mode=state` yet `build.steps.cached` low and `tsc` running:
+   the state is used, the layer is not valid. Not a cell fault (see the recipe below).
+2. **The state is not under the key the host looks for.** `build.state.missing evicted=false cell=<id> key=<k> others=<n>` with
+   `others` above 0: the disk holds a state under another cell id (the catalog was not adopted: `bake.catalog.adopted` absent,
+   or `bake.catalog.quarantined reason=foreign_cell`). With `others=0` the template's disk carries no state (work dir not on the
+   kept path, or the template's setup did not seed: `seedsCache` is set only for `refSource=default_branch`).
+3. **The view cannot be made.** `build.state.overlay_failed`, or at start `build.state.views_beside_state` (no reflink and no
+   views dir on a FUSE work dir); then `mode=exported`, 140 to 420 s of import.
+4. **The state is held by a seed.** `build.state.busy`: the template or a setup is writing it.
+5. **The overlay refused a layer.** `build.state.fallback reason=...`: the build ran again with no state.
+6. **No cell flag.** No `build.state.store` line at start, or `build.cache.input mode=cold` with no `build.state*` line:
+   `-gvisor-build-state` is off in the base's `CELL_ARGS`.
+
+Recipe shape (the recipe's, not the product's): order the Dockerfile so the source `COPY` comes after the dependency layers
+(`COPY package.json pnpm-lock.yaml pnpm-workspace.yaml` of every workspace, then install, then `COPY . .`), and keep the
+compiler's incremental state in a cache mount, which the build state keeps and no exporter does:
+`RUN --mount=type=cache,target=/app/.tsbuildinfo-cache pnpm tsc -b --incremental --tsBuildInfoFile /app/.tsbuildinfo-cache/app.tsbuildinfo`
+(`tsconfig` `"incremental": true`, `tsBuildInfoFile` under the mount; a project-references build rebuilds only the projects
+a changed file reaches). A 1-line diff then costs the changed project's `tsc`, not the whole tree's 118 to 149 s. Not measured here.
+
 ## 6. Open
 
 - The environment template is no longer rebuilt on every main push (host-providers.md 8.2.2), so a Run host's build runs over
