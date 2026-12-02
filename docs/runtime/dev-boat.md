@@ -109,3 +109,60 @@ Drop `--dry-run` to run it. It builds `cmd/cell` for linux/amd64 (the release fl
 - `BOAT_HOME` is the `HOME` the boat CLI runs with: on macOS a long ssh socket path fails, so point it at a short symlink to `~/Library/Application Support/ascii`.
 - It never deletes a snapshot (saved quota is 20) and prints no boat key. On failure it leaves the host and prints the `boat stop` command. After success the host is only stopped: `boat delete --yes <id>` it once the snapshot is listed.
 - Then run `scripts/runtime/dev-boat-up.sh --cell-base <new name>` or bump `BOAT_CELL_BASE`.
+
+## Firecracker test pool (M0)
+
+Goal of M0: the dev cell on boat runs one environment on Firecracker microVMs instead of docker-gvisor, in a separate pool (`boat-dev-fc`, next to `boat-dev`, which is not touched), and a small demo app Run passes with a memory reset of about 0.2 s. Proven so far only on an AWS KVM host (`isolation-p3-snapshots.md`, "A whole Run through the hub protocol"); boat `large` hosts have `/dev/kvm` (nested, AMD EPYC `svm`) but nothing here has run a cell on them yet. `-isolation-backend firecracker` forces the microvm driver even though `microvm.RunsEnvironments` is false (that constant only stops `auto` from choosing it).
+
+### What a host made from `kodus-cell-dev-6a2c242c6-gvisor-v55` lacks
+
+| Need | On v55 | What gives it | Done by |
+| --- | --- | --- | --- |
+| microVM kit (`bin/firecracker`, `bin/jailer`, guest kernel, `sandbox.ext4`, `environment.ext4`, `kody-guest` as init, `manifest.json`) | absent (a gVisor base has runsc and Docker only) | the signed OCI kit `ghcr.io/kodustech/kodus-runtime-microvm-kit@<image digest>`, installed in `/var/tmp/kodus-fc/kit`; the sha256 of its `manifest.json` is the cell's `-firecracker-kit-digest` (from the kit job's run summary in `runtime-cell-release.yml`, never from the artifact) | `fc-host.sh kit` |
+| Cell flags | `-isolation-backend` is `gvisor` or unset; `-gvisor-*` flags set | `-isolation-backend firecracker -firecracker-kit -firecracker-kit-digest -firecracker-state-dir -firecracker-data-gb -host-policy dedicated`; kept as they are: `-dev`, `-egress-control`, `-observer http`, `-observer-*`, `-local-ca`, `-memory-*` | `fc-host.sh args` |
+| Flags to remove | the cell refuses at start every flag only docker-gvisor reads when it runs microvm (`cmd/cell/drivers.go` `flagOwners`), on the command line and in `cell.yaml`: every `-gvisor-*` (build state, memory limits, claim limits, `-gvisor-egress-container`, images), `-browser-explore`, `-docker-data-root`, `-disk-min-free-gb`, `-disk-per-run-free-gb`, `-disk-outer-path`, `-disk-ready-grace`, `-sandbox-memory-mb`, `-sandbox-cpus`, `-sandbox-guest-trace` | the rewrite drops them (names printed, never values); `build-cell-base.sh` fails if its list drifts from `flagOwners` | `fc-host.sh args` |
+| State disk | none: `-firecracker-state-dir` must be on XFS `reflink=1` or btrfs, with a short path, and on a direct-I/O loop device when it is a loop file (a boat root disk is not XFS) | a sparse image `/var/tmp/kodus-fc/state.img`, `mkfs.xfs -m reflink=1`, mounted on `/mnt/kfc` through `losetup --direct-io=on` by `kodus-fc-state.service`, ordered before `kodus-cell.service` | `fc-host.sh state` |
+| `/dev/kvm` access | `/dev/kvm` exists on `large`; owner and mode not read | the jailer needs root, so the cell unit must run as root and no `kvm` group is needed; `fc-host.sh facts` opens `/dev/kvm` read-write, asks `KVM_GET_API_VERSION` (12) and fails if the unit's `User=` is not root | `fc-host.sh facts` |
+| Host tools and devices | `ip`, `sysctl` likely; `nft`, `mkfs.xfs` unknown; `/dev/net/tun` unknown | `apt install nftables iproute2 procps xfsprogs python3`, `modprobe tun` | `fc-host.sh packages` |
+| nftables and taps | nothing to set up | the cell makes them at start (`placement/hostnet`: a bridge per claim, a tap per machine, one nft ruleset, the `kodus-egress` dummy interface `10.212.255.1`, the `DOCKER-USER` accept for `kfb+`); it needs `nft`, `ip`, `sysctl` and tun | the cell |
+| cgroup v2 with `memory cpu pids` at the root | not read | checked; a missing controller fails the build and needs a manual fix | `fc-host.sh facts` |
+| Host policy | `-host-policy` unset: a microvm cell defaults to `shared`, which refuses a host with SMT, KSM, swap or an unmitigated CPU bug | `-host-policy dedicated` (warn only): fine for a dev pool where every sandbox is one org's, not for customer code | `fc-host.sh args` |
+| Egress data plane on `10.212.255.1` (53, 80, 443) | UNKNOWN. On gVisor the egress is a container that joins every claim network (`-gvisor-egress-container`); the installer that sets it up (`cell-host.sh`) is outside this tree | a microVM claim reaches only that host address. Step 6 checks that something listens there; without it, anything a boot pulls from the network fails | not done by these scripts |
+| Reaper unit | `kodus-cell-reaper.service` runs `-driver docker-gvisor` | left as it is: its pass finds no gVisor machines; the cell itself reaps microVM leftovers at start (`reapAtStart`) | not changed |
+
+### Steps
+
+All from the dev VM, in the repository on this branch. `BOAT_HOME` is a short symlink as in "Build a new cell base".
+
+1. **The kit's two digests.** In the `runtime-cell-release` run that built the kit (job `microVM kit to GHCR, signature, manifest digest`) read the image digest and the manifest digest (`-firecracker-kit-digest`). If the package is private or no release exists, build the kit on any Docker host (`docker buildx bake runtime-microvm-kit`, see `apps/runtime-cell/microvm-kit/README.md`), extract it (`docker create` and `docker cp <container>:/kit ./kit`) and use `--kit-dir ./kit --kit-digest sha256:<shasum -a 256 kit/manifest.json>`.
+2. **Build the base** (the dry run first, then the same command without `--dry-run`):
+   ```
+   SHA=$(git rev-parse --short=9 HEAD)
+   BOAT_HOME=/tmp/kb scripts/runtime/dev-boat/build-cell-base.sh --backend firecracker \
+     --from kodus-cell-dev-6a2c242c6-gvisor-v55 --to kodus-cell-dev-$SHA-fc-v1 \
+     --kit-image ghcr.io/kodustech/kodus-runtime-microvm-kit@sha256:<image digest> --kit-digest sha256:<manifest digest> --dry-run
+   ```
+   It builds the cell, makes a host from v55, installs the cell, installs the kit (cosign-verified here first, then its manifest digest checked on the host; the cell checks every file again at start), makes the state disk, rewrites `CELL_ARGS`, runs `cell preflight` (the `microvm` row must be `ok`; `hub`, `cell-cert` and `egress-container` rows fail on a sealed host by design), runs the read-only checks of `kvm-security-suite.sh` (tools, XFS reflink, loop direct I/O, no machine traces left), unmounts the state disk and snapshots `kodus-cell-dev-$SHA-fc-v1`. The full suite itself (`fcregress`, needs Go and about an hour) is not run.
+3. **Prove the snapshot is bootable and kept its disk** (another throwaway host, no snapshot): `BOAT_HOME=/tmp/kb scripts/runtime/dev-boat/build-cell-base.sh --backend firecracker --verify --from kodus-cell-dev-$SHA-fc-v1`. It mounts the state disk from the image and repeats the checks. If `/var/tmp/kodus-fc` is gone or the state image is empty, boat does not keep that part of the disk: stop and read "Roll back".
+4. **Add the pool, `boat-dev` untouched**: `scripts/runtime/dev-boat-fc-pool.sh --cell-base kodus-cell-dev-$SHA-fc-v1 --org <the uuid boat-dev admits> --dry-run`, then without `--dry-run`. It applies one file (`runtime-fleet apply -f /certs/pools/boat-dev-fc.yaml`) and fails if `boat-dev`'s `spec_hash` changed. The pool has weight 50 (boat-dev: 100), labels `backend: microvm`, `isolation: microvm`, host class `boat-large-cell-fc`.
+5. **Route one repository to it.** Placement has no per-environment choice. The worker asks `vm` isolation for the repositories named in `RUNTIME_MICROVM_REPOS` (`owner/repo`, comma-separated), and only a microVM cell satisfies `vm` (boat-dev's label is `sandboxed-container`). Every other claim asks nothing and stays on boat-dev (higher weight). Put `RUNTIME_MICROVM_REPOS=<owner>/<demo-app>` in `.env`, then recreate and restart the worker (it runs mounted code):
+   ```
+   docker compose -f docker-compose.dev.yml -f ~/fleet/compose.fleet.yml -f ~/fleet/compose.web-origin.yml --profile runtime --profile runtime-fleet up -d runtime-worker
+   docker restart kodus_runtime_worker
+   ```
+   The setup of that repository asks `vm` too, so click **Set up** again in the UI (the old setup was baked on gVisor), wait for `active`, then comment `@kody runtime` on a PR of that repository.
+6. **Look at the host and the cell.**
+   ```
+   docker exec db_postgres sh -c 'psql -U "$POSTGRES_USER" -d kodus_runtime -c "select host_id, state, provider_id, last_error from runtime.runtime_hosts where pool_id = '"'"'boat-dev-fc'"'"' order by created_at desc limit 5"'
+   HOME=/tmp/kb boat exec --json <provider_id> -- sudo journalctl -u kodus-cell --no-pager -o cat | grep -E 'cell.start|microvm\.|claim.ready|claim.snapshot|machine.reset|egress'
+   HOME=/tmp/kb boat exec --json <provider_id> -- sudo ss -lntu
+   ```
+   Look for: `cell.start` with `driver=microvm` and a `why` that ends `isolation backend firecracker: asked for` (the backend chosen); `claim.ready` with `bootMs` and `readyMs`; `claim.snapshot purpose=round durationMs=` (the round's memory snapshot, taken once at first ready; about 50 s for 4 GiB on gp3); `machine.reset snapshot=memory restoreMs=... durationMs=` (the reset). `microvm.template.unavailable` is normal here (the template lives on the setup's host; the Run's sides boot cold and take their own round). `microvm.template.restore_failed` is not. In `ss -lntu` there must be listeners on `10.212.255.1` (53, 80, 443): with none, the egress data plane does not serve microVMs, a boot that pulls from the network fails, and M0 is blocked on the installer, not on this change.
+7. **Pass criteria.** The Run reaches a verdict that is correct for the PR (the demo app's known regression is found; a clean PR passes); both sides were placed in pool `boat-dev-fc` and no `boat-dev` host was made for it; `machine.reset snapshot=memory` shows `durationMs` near 0.2 s (AWS: 198, 220 and 235 ms), not a `compose_volumes` reset; `restoreMs` in the tens to low hundreds of ms.
+
+### Roll back
+
+- Stop sending work: remove `RUNTIME_MICROVM_REPOS` from `.env` and recreate the worker (step 5's commands). Claims go back to `boat-dev`.
+- Stop the pool making hosts: `scripts/runtime/dev-boat-fc-pool.sh --cordon` (`--uncordon` resumes). A perRun pool with no Run costs nothing; the pool row and the snapshot can stay.
+- Delete a stuck host: `HOME=/tmp/kb boat delete --yes <id>`.
+- `boat-dev` and the v55 base were never changed. The base build never deletes a snapshot (saved quota is 20): delete the `-fc-` snapshots you no longer need by hand.
