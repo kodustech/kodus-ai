@@ -292,9 +292,10 @@ func (d *Driver) ResetData(ctx context.Context, ref driver.MachineRef) (driver.D
 		return recreate("the machine's data copy is off")
 	case m.dataCopy == nil:
 		return recreate("no data copy was taken")
-	case len(m.coverage) > 0:
-		return recreate("the app is instrumented for coverage, which only its exit flushes")
 	}
+	// An app instrumented for coverage is kept too: the agent flushes its
+	// coverage before the reset (FlushCoverage, each flush resets V8's
+	// counters), so nothing of the round needs the app to exit.
 	from := d.learnedDataMode(ref)
 	if from == driver.ResetModeInPlace && !m.inPlaceReady {
 		from = driver.ResetModeData

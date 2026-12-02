@@ -2,6 +2,7 @@ package dockergvisor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -152,5 +153,59 @@ func TestAnUpAfterAResetKeepsABuiltNodeServiceInstrumented(t *testing.T) {
 	}
 	if got := d.CoverageServices(ref); !slices.Equal(got, []string{"web"}) {
 		t.Fatalf("instrumented %v, want [web]", got)
+	}
+}
+
+// The flush reaches the Node processes inside the service's container, not
+// only its main process: an app started by a shell script (PID 1 bash, which
+// ignores the signal as init) or by npm used to write no coverage until it
+// exited, so a data reset could not keep it. A container with no shell to
+// run the script still gets the signal on its main process.
+func TestFlushCoverageSignalsTheNodeProcessesInsideTheContainer(t *testing.T) {
+	docker := &requestDocker{memDocker: newMemDocker(), rendered: map[string]string{}, mounts: map[string][]string{}, killed: map[string][]string{}}
+	docker.plant(dockercli.Container{ID: "cegress", Name: "kodus-egress", Networks: map[string]string{"kodus-cell": "10.9.0.2"}})
+	d, err := New(context.Background(), docker, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir(), EgressContainer: "kodus-egress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	net, err := d.PrepareClaim(context.Background(), driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "cov-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := drivertest.BaseSpec("cell-1", "cov-2", net)
+	s.ExpiresAt, s.HardExpiresAt = time.Now().Add(10*time.Minute), time.Now().Add(time.Hour)
+	ref, err := d.Create(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	d.machineLocked(ref.MachineID).targets = map[string]execTarget{"app": {container: "c-app"}, "worker": {container: "c-worker"}}
+	d.mu.Unlock()
+	docker.mu.Lock()
+	docker.inputFor = func(in memInput) error {
+		if in.container == "c-worker" {
+			return errors.New("exec: /bin/sh: no such file")
+		}
+		return nil
+	}
+	docker.mu.Unlock()
+
+	if err := d.FlushCoverage(context.Background(), ref, []string{"app", "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
+	project, _ := d.projectOf(ref.MachineID)
+	if got := docker.killed[project]; !slices.Equal(got, []string{"worker"}) {
+		t.Fatalf("main processes signalled: %v, want only the shell-less worker", got)
+	}
+	var ran bool
+	for _, in := range docker.inputs {
+		if in.container == "c-app" && len(in.argv) == 5 && in.argv[2] == coverageFlushScript && in.argv[4] == sandbox.CoveragePreloadTarget {
+			ran = true
+		}
+	}
+	if !ran {
+		t.Fatalf("the flush script did not run in the app's container: %+v", docker.inputs)
 	}
 }

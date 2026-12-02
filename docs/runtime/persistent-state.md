@@ -664,8 +664,9 @@ then the app restarted whatever the check said) -> `recreate` (the driver change
 reset it always ran: `Reset`, `Up`, the recipe's steps). Any failed step, and a failed check, moves down one mode.
 The mode that worked is remembered per environment (org and environment tags) in the driver, for six hours, so an
 environment that needs `restart-app` or `recreate` does not pay a failed attempt each round; a success of `data`
-forgets it. A recipe also falls to recreate, without trying, when no copy was taken (the copy failed or was off)
-or the app is instrumented for V8 coverage (only its exit flushes it).
+forgets it. A recipe also falls to recreate, without trying, when no copy was taken (the copy failed or was off).
+An app instrumented for V8 coverage is kept like any other: the agent flushes its
+coverage (SIGUSR2 to the Node processes that loaded the preload) before the reset.
 
 **In-place modes (before `data`).** Two faster paths never stop the data services, and are tried first, per service
 kind (`dockergvisor/datareset_inplace.go`):
