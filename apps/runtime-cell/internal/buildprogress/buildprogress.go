@@ -184,6 +184,14 @@ func (t *Tracker) Line(line string) {
 	}
 	now := t.now()
 	t.seen(id, now)
+	// A step BuildKit printed again after its DONE runs again: a RUN whose parent
+	// layers come from an imported cache re-prints its header and unpacks the next
+	// layer, silent for minutes. Left done, the stall watch read that silence as
+	// outside the project's steps and stopped the build (dev 2026-12-02, a setup
+	// on a fresh cell with the registry cache: "printed nothing for 5m7s").
+	if s.done && !s.Cached && !doneIn.MatchString(rest) && rest != "CACHED" && rest != "CANCELED" && rest != "ERROR" && !strings.HasPrefix(rest, "ERROR:") {
+		s.done = false
+	}
 	switch {
 	case doneIn.MatchString(rest):
 		s.Ms, s.done = parseSecs(doneIn.FindStringSubmatch(rest)[1]), true
@@ -269,7 +277,7 @@ func (t *Tracker) ProjectStepRunning() bool {
 // longPhases are the names of BuildKit's own steps that write for minutes
 // without a line: the image or cache export, loading the tarball it made, and
 // what is done to the cache around it.
-var longPhases = []string{"exporting ", "sending tarball", "unpacking to ", "preparing build cache for export", "importing cache manifest"}
+var longPhases = []string{"exporting ", "sending tarball", "unpacking to ", "preparing build cache for export", "importing cache manifest", "extracting "}
 
 // ExportRunning says whether BuildKit is in a known long silent phase of the
 // export (longPhases: "exporting ...", "sending tarball", ...) that is not yet

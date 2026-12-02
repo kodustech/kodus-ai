@@ -475,3 +475,25 @@ func TestABuildWhoseCacheImportMissedHasNoFailure(t *testing.T) {
 		t.Fatalf("failure %+v", f)
 	}
 }
+
+// A RUN whose parent layers come from an imported cache: BuildKit prints DONE,
+// re-prints the step and unpacks the next layer in silence. The step is running
+// again until its next DONE (dev 2026-12-02: a setup stopped as builder_failed
+// after 5 min of that silence).
+func TestAStepPrintedAgainAfterItsDoneIsRunningAgain(t *testing.T) {
+	tr := New()
+	feed(tr, `#11 [stage-0  6/13] RUN --mount=type=cache,target=/root/.npm npm install
+#11 extracting sha256:aaa
+#11 extracting sha256:aaa 2.5s done
+#11 DONE 31.9s
+#11 [stage-0  6/13] RUN --mount=type=cache,target=/root/.npm npm install
+#11 extracting sha256:bbb
+`)
+	if !tr.ProjectStepRunning() {
+		t.Fatal("the step unpacking its next layer was read as finished")
+	}
+	feed(tr, "#11 DONE 47.0s\n")
+	if tr.ProjectStepRunning() {
+		t.Fatal("the step is still running after its last DONE")
+	}
+}
