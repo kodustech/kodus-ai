@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import {
-    HealthIndicatorStatus,
     TypeOrmHealthIndicator,
     MongooseHealthIndicator,
 } from '@nestjs/terminus';
