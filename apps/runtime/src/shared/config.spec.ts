@@ -151,6 +151,12 @@ describe('runtime config', () => {
         expect(loadWorkerConfig({ ...base, RUNTIME_ISOLATION_MINIMUM: 'vm' }).isolationMinimum).toBe('vm');
         expect(() => loadWorkerConfig({ ...base, RUNTIME_ISOLATION_MINIMUM: 'none' })).toThrow();
     });
+    it('routes the repositories in RUNTIME_MICROVM_REPOS to microVM cells: none by default, lowercased and deduplicated, a malformed name refused', () => {
+        const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
+        expect(loadWorkerConfig(base).microvmRepos).toEqual([]);
+        expect(loadWorkerConfig({ ...base, RUNTIME_MICROVM_REPOS: ' Acme/Shop, acme/shop ,grp/sub/app' }).microvmRepos).toEqual(['acme/shop', 'grp/sub/app']);
+        for (const bad of ['shop', 'acme/', 'acme/shop;x', '/shop']) expect(() => loadWorkerConfig({ ...base, RUNTIME_MICROVM_REPOS: bad })).toThrow(/RUNTIME_MICROVM_REPOS/);
+    });
     it('deletes terminal DBOS workflows past 30 days unless RUNTIME_DBOS_RETENTION_DAYS says otherwise, never under 8 (a fork gate waits 7)', () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
         expect(loadWorkerConfig(base).dbosRetentionDays).toBe(30);

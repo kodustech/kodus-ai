@@ -225,7 +225,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                         const environment =
                             config.envDriver === 'fake'
                                 ? await fakeEnvironments() // dev only: the production image refuses RUNTIME_ENV_DRIVER=fake
-                                : hubEnvironments(hub, secrets, config.git, poolCellOf(setups), setups, evidenceUploads, config.isolationMinimum);
+                                : hubEnvironments(hub, secrets, config.git, poolCellOf(setups), setups, evidenceUploads, config.isolationMinimum, config.microvmRepos);
                         return new RunDependenciesFactory({
                             environment,
                             allowUnrenewedClaims: config.envDriver === 'fake',

@@ -193,6 +193,13 @@ export interface WorkerConfig extends RuntimeConfig {
      */
     isolationMinimum: IsolationMinimum;
     /**
+     * RUNTIME_MICROVM_REPOS (comma-separated `owner/repo`, default none): the repositories whose Run and setup claims
+     * ask `vm` isolation whatever RUNTIME_ISOLATION_MINIMUM says, so the hub places them only on a microVM cell (a pool
+     * labelled `isolation: microvm`). A way to send one environment to a test pool (dev-boat.md "Firecracker test
+     * pool"); lowercase, matched against the claim's repository full name.
+     */
+    microvmRepos: string[];
+    /**
      * RUNTIME_DBOS_RETENTION_DAYS (8..3650, default 30): age past which the hourly retention deletes a terminal
      * DBOS workflow (shared/persistence/workflow-retention.ts). At least 8: a fork's gate waits 7 days for approval.
      */
@@ -480,6 +487,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     const setupConcurrency = Math.min(boundedInt(env, 'RUNTIME_SETUP_CONCURRENCY', 4, 1, 64), base.globalConcurrency);
     const queueTimeoutMs = boundedInt(env, 'RUNTIME_QUEUE_TIMEOUT_MS', 30 * 60_000, 5 * 60_000, 4 * 60 * 60_000);
     const isolationMinimum = IsolationMinimumSchema.parse(env.RUNTIME_ISOLATION_MINIMUM || (base.productionImage ? 'kernel' : 'any'));
+    const microvmRepos = microvmReposOf(env.RUNTIME_MICROVM_REPOS);
     const executorId = executorIdOf(env, base.productionImage);
     return {
         ...base,
@@ -523,6 +531,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
         capacityWaitMaxMs: boundedInt(env, 'RUNTIME_CAPACITY_WAIT_MAX_MS', 30 * 60_000, 0, 30 * 60_000),
         queueTimeoutMs,
         isolationMinimum,
+        microvmRepos,
         dbosRetentionDays: boundedInt(env, 'RUNTIME_DBOS_RETENTION_DAYS', 30, 8, 3650),
         runRetentionDays: boundedInt(env, 'RUNTIME_RUN_RETENTION_DAYS', 365, 30, 3650),
         exercisedLinesThresholdPercent: boundedInt(env, 'RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT', DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT, 0, 100),
@@ -764,4 +773,13 @@ export function loadPreviewEdgeConfig(env: Env = process.env): PreviewEdgeConfig
         metricsPort: env.RUNTIME_METRICS_PORT ? int(env, 'RUNTIME_METRICS_PORT', 0, 1) : undefined,
         productionImage: isProductionImage(env),
     };
+}
+
+/** RUNTIME_MICROVM_REPOS: `owner/repo` names (nested groups allowed), lowercased; anything else is refused at start. */
+export function microvmReposOf(raw: string | undefined): string[] {
+    const names = (raw ?? '').split(',').map((n) => n.trim().toLowerCase()).filter(Boolean);
+    for (const n of names) {
+        if (!/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)+$/.test(n)) throw new Error(`RUNTIME_MICROVM_REPOS: "${n}" is not an owner/repo name`);
+    }
+    return [...new Set(names)];
 }

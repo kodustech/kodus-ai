@@ -822,6 +822,9 @@ services:
             # 1 (default): each Run side is kept as a round snapshot at its first ready and resets
             # restore it, on cells that keep snapshots (firecracker); others reset compose volumes. 0: off.
             RUNTIME_ROUND_SNAPSHOTS: ${RUNTIME_ROUND_SNAPSHOTS:-1}
+            # owner/repo names (comma-separated) whose claims ask a microVM cell: the way to send one environment to the
+            # Firecracker test pool (docs/runtime/dev-boat.md). Empty: no repository is routed.
+            RUNTIME_MICROVM_REPOS: ${RUNTIME_MICROVM_REPOS:-}
             # Share (0..100) of the measured changed lines the PR side must run for a green Run to stay green.
             RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT: ${RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT:-50}
             # The product LLM gateway (POST /internal/runtime/llm, org BYOK).

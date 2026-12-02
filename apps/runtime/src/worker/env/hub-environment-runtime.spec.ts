@@ -218,6 +218,25 @@ describe('HubEnvironmentClient', () => {
         expect(calls[0].body.repoToken).toBe('ghs_pr');
     });
 
+    it('a repository in RUNTIME_MICROVM_REPOS asks vm isolation (any case), another keeps the deployment minimum', async () => {
+        const wanted: Array<CellWant | undefined> = [];
+        const hub = new HubClient({
+            cellDirectory: { reserveCell: async (_o: string, want?: CellWant) => (wanted.push(want), { refused: 'no_capacity' } as any), replicaForClaim: async () => null },
+            hubBaseUrl: 'https://hub',
+            postImpl: async () => ({ status: 200, text: '{}' }),
+        });
+        const make = (fullName: string, min?: 'any' | 'kernel' | 'vm') =>
+            hubEnvironments(hub, secrets, { provider: 'github', apiBase: 'https://api.github.com' }, undefined, undefined, undefined, min, ['acme/shop'])({
+                correlationId: 'corr', organizationId: 'org-a', runId: 'run-1', fullName, sealedRepoToken: secrets.seal('ghs_base', 'run-1'), tokenBinding: 'run-1', imageId: 'img', expose: [],
+            });
+        const req = { organizationId: 'org-a', runId: 'run-1', idempotencyKey: 'run-1:pr:1', ref: { side: 'pr', sha: 'b'.repeat(40) } } as any;
+        await make('Acme/Shop').acquire(req);
+        await make('acme/shop', 'kernel').acquire(req);
+        await make('acme/other', 'kernel').acquire(req);
+        await make('acme/other').acquire(req);
+        expect(wanted.map((w) => w?.isolation)).toEqual(['vm', 'vm', 'kernel', undefined]);
+    });
+
     it('a token sealed for another Run does not open: nothing is sent', async () => {
         const calls: Call[] = [];
         const env = new HubEnvironmentClient(client(recording(calls)), secrets, {

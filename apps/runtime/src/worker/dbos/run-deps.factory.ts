@@ -137,11 +137,13 @@ export function hubEnvironments(
     setups?: { get(environmentId: string): Promise<EnvironmentHealthInput & { organizationId: string } | null> },
     evidenceReads?: EvidenceUploads,
     isolationMinimum?: IsolationMinimum,
+    /** Lowercase `owner/repo` names whose claims ask `vm` isolation (RUNTIME_MICROVM_REPOS). */
+    microvmRepos: readonly string[] = [],
 ) {
     const health = setups ? healthOfSetup(setups) : undefined;
     return (ctx: EnvironmentContext): EnvironmentRuntime =>
         new HubEnvironmentClient(hub, secrets, {
-            ...(isolationMinimum ? { isolationMinimum } : {}),
+            ...(microvmRepos.includes(ctx.fullName.toLowerCase()) ? { isolationMinimum: 'vm' as const } : isolationMinimum ? { isolationMinimum } : {}),
             correlationId: ctx.correlationId,
             organizationId: ctx.organizationId,
             ...(ctx.runId ? { runId: ctx.runId } : {}),
