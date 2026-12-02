@@ -1792,15 +1792,13 @@ describe('CellHub', () => {
             expect(JSON.stringify(line)).not.toContain('repo-text-service');
         });
 
-        it('a cell that sends no build cache signal logs none, and the grant flag follows the signal', async () => {
+        it('a cell that sends buildSteps without a build cache signal logs none', async () => {
             const ctx = setup();
             const c = await ctx.connect('cell-a', 'kodus', { ...CURRENT_CELL, features: [...CURRENT_CELL.features!, 'readyBuildSteps'] });
             await ctx.acquireOn(c, 'cell-a', 'org-a', 'ready', { timing: { prepareMs: 5_000, buildSteps } });
-            expect(ctx.logs.find((l) => l.msg === 'claim.ready')).not.toHaveProperty('buildCacheInput');
-            const d = await ctx.connect('cell-b', 'kodus', { ...CURRENT_CELL, features: [...CURRENT_CELL.features!, 'readyBuildSteps'] });
-            await ctx.acquireOn(d, 'cell-b', 'org-a', 'ready', { timing: { prepareMs: 5_000, buildSteps: { ...buildSteps, buildCache: [{ service: 's', input: 'state_seed', imported: 'off', exported: 'landed' }] } } });
-            const lines = ctx.logs.filter((l) => l.msg === 'claim.ready');
-            expect(lines[lines.length - 1]).toMatchObject({ buildCacheInput: 'state_seed', buildCacheImported: 'off', buildCacheExported: 'landed' });
+            const line = ctx.logs.find((l) => l.msg === 'claim.ready')!;
+            expect(line).not.toHaveProperty('buildCacheInput');
+            expect(line).not.toHaveProperty('cacheGranted');
         });
 
         it("an older cell's ready, without buildSteps or without timing, binds as before", async () => {

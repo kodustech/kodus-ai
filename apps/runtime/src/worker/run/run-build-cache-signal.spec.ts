@@ -100,7 +100,7 @@ describe('the build cache signal of a Run', () => {
     });
 
     it('no alarm on a hit, nor on a build that ran nothing (input none)', async () => {
-        const { alarms } = await runWith({ base: { cache: HIT, granted: true }, pr: { cache: { input: 'none', imported: 'off', exported: 'off' }, granted: true } });
+        const { alarms } = await runWith({ base: { cache: HIT, granted: true }, pr: { cache: [{ service: 'app', input: 'none', imported: 'off', exported: 'off' }], granted: true } });
         expect(alarms).toEqual([]);
     });
 

@@ -105,7 +105,7 @@ describe('setup boots', () => {
         it.each([
             ['failed', [{ service: 'a', input: 'cold', imported: 'hit', exported: 'failed' }]],
             ['off', [{ service: 'a', input: 'cold', imported: 'hit', exported: 'off' }]],
-        ] as const)('a default-branch setup whose export is %s says "the build cache was not saved" on its boot step, and stays active', async (_n, cache) => {
+        ] as Array<[string, BuildCacheReport]>)('a default-branch setup whose export is %s says "the build cache was not saved" on its boot step, and stays active', async (_n, cache) => {
             const rec = await testSetupService({ envForSetup: () => env(ready(withCache(cache))) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
             expect(rec.refSource).toBe('default_branch');
             expect(rec.state).toBe('active');
