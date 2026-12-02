@@ -52,7 +52,6 @@ const port = parseInt(
 );
 
 export const analyticsDataSourceOptions: DataSourceOptions = {
-    name: 'analytics',
     type: 'postgres',
     host,
     port,

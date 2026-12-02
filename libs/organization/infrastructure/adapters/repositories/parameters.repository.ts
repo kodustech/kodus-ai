@@ -40,7 +40,9 @@ export class ParametersRepository implements IParametersRepository {
                 ...otherFilterAttributes,
                 ...teamCondition,
             },
-            relations: ['team'],
+            relations: {
+                team: true,
+            },
         };
 
         const integrationConfigModel =
@@ -64,7 +66,9 @@ export class ParametersRepository implements IParametersRepository {
                 ...otherFilterAttributes,
                 ...teamCondition,
             },
-            relations: ['team'],
+            relations: {
+                team: true,
+            },
             order: {
                 createdAt: 'DESC',
             },
@@ -354,7 +358,9 @@ export class ParametersRepository implements IParametersRepository {
                 configKey,
                 active: true,
             } as FindOneOptions<ParametersModel>['where'],
-            relations: ['team'],
+            relations: {
+                team: true,
+            },
         });
 
         return active
