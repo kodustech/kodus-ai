@@ -1,6 +1,5 @@
 import { Global, Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import * as Joi from 'joi';
 
 import { configLoader } from '@libs/core/infrastructure/config/loaders';
 import { environmentConfigLoader } from '@libs/core/infrastructure/config/loaders/environment.loader';
@@ -11,8 +10,7 @@ import { RabbitMQLoader } from '@libs/core/infrastructure/config/loaders/rabbitm
 import { serverConfigLoader } from '@libs/core/infrastructure/config/loaders/server.loader';
 import { WorkflowQueueLoader } from '@libs/core/infrastructure/config/loaders/workflow-queue.loader';
 
-import { configSchema } from '@libs/core/infrastructure/config/schemas/config.schema';
-import { databaseSchema } from '@libs/core/infrastructure/config/schemas/database.schema';
+import { SHARED_CONFIG_VALIDATION } from './shared-config.validation';
 
 @Global()
 @Module({
@@ -35,17 +33,7 @@ import { databaseSchema } from '@libs/core/infrastructure/config/schemas/databas
                 serverConfigLoader,
                 WorkflowQueueLoader,
             ],
-            validationSchema: Joi.object({})
-                .concat(configSchema)
-                .concat(databaseSchema),
-            // @nestjs/config 12 validates through Standard Schema: Joi's own
-            // options now go under `libraryOptions` (top-level keys are ignored).
-            validationOptions: {
-                libraryOptions: {
-                    allowUnknown: true,
-                    abortEarly: true,
-                },
-            },
+            ...SHARED_CONFIG_VALIDATION,
         }),
     ],
     exports: [ConfigModule],
