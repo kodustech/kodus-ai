@@ -16,11 +16,11 @@ async function runWithDeadSide(dead: 'base' | 'pr' | 'both' | undefined) {
     // The warm-up waits between tries are not the behavior under test.
     h.deps.sleep = async () => undefined;
     const req = shopRunRequest();
-    const sideOf = new Map<string, 'base' | 'pr'>();
+    const sideOf = new Map<string, string>();
     const acquire = h.deps.env.acquire.bind(h.deps.env);
     jest.spyOn(h.deps.env, 'acquire').mockImplementation(async (request) => {
         const result = await acquire(request);
-        if (!('status' in result)) sideOf.set(result.claimId, request.ref.side);
+        if ('claimId' in result) sideOf.set(result.claimId, request.ref.side);
         return result;
     });
     const probe = h.deps.env.probe.bind(h.deps.env);
