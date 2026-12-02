@@ -1,0 +1,35 @@
+# Rendered by scripts/runtime/dev-boat-fc-pool.sh (docs/runtime/dev-boat.md "Firecracker test pool (M0)"). A SEPARATE pool
+# next to boat-dev: its own host class, whose base is the firecracker cell base (kodus-cell-dev-<sha9>-fc-vN, built by
+# build-cell-base.sh --backend firecracker). Applying this file never edits boat-dev: `runtime-fleet apply` writes only the
+# pools and classes a file names. Same org gate and sizes as boat-dev.
+#
+# Who goes here: placement orders the pools an org may use by weight (higher first). This pool's weight is BELOW boat-dev's
+# (100), so a claim that asks nothing special stays on boat-dev. A claim that asks `vm` isolation (a repository named in the
+# worker's RUNTIME_MICROVM_REPOS, or RUNTIME_ISOLATION_MINIMUM=vm) cannot use boat-dev (label sandboxed-container) and lands
+# here, on a host whose cell runs microVMs (hello isolation microvm).
+kind: HostClass
+name: boat-large-cell-fc
+provider: boat
+boat:
+  type: large
+  ttlSeconds: 7200
+  base: @@BOAT_FC_CELL_BASE@@
+---
+kind: HostPool
+name: boat-dev-fc
+scope: kodus
+provider: boat
+hostClass: boat-large-cell-fc
+lifecycle: perRun
+labels:
+  backend: microvm
+  isolation: microvm
+  kvm: "true"
+  arch: x86_64
+  tenancy: run
+weight: 50
+admission: { allowOrgs: [@@ORGS@@] }
+perRun: { registrationTimeoutSeconds: 600, maxRunMinutes: 120 }
+health: { maxConsecutiveFailures: 3 }
+price: { usdPerHostHour: 0.072, source: list }
+@@IMAGE_STORE@@

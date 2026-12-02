@@ -123,4 +123,17 @@ describe('the dev-boat pool templates', () => {
         expect({ ...pilotRest, name: undefined }).toEqual({ ...devRest, name: undefined });
         expect((pilotClass as { boat: { type: string; ttlSeconds: number } }).boat).toMatchObject({ type: (devClass as { boat: { type: string } }).boat.type, ttlSeconds: 7200 });
     });
+    it('the Firecracker test pool is its own pool and class next to boat-dev: same org gate and sizes, microVM labels, a lower weight', () => {
+        const [dev] = render('boat-dev.yaml.tmpl', { BOAT_CELL_BASE: 'kodus-cell-dev-aaaa-gvisor-v1', ORGS: org, IMAGE_STORE: '' });
+        const [fc] = render('boat-dev-fc.yaml.tmpl', { BOAT_FC_CELL_BASE: 'kodus-cell-dev-aaaa-fc-v1', ORGS: org, IMAGE_STORE: '' });
+        expect(fc.poolId).toBe('boat-dev-fc');
+        expect(fc.poolId).not.toBe(dev.poolId);
+        expect(fc.pool.hostClass).toMatchObject({ name: 'boat-large-cell-fc', provider: 'boat', boat: { type: 'large', ttlSeconds: 7200, base: 'kodus-cell-dev-aaaa-fc-v1' } });
+        expect(fc.pool).toMatchObject({ lifecycle: 'perRun', labels: { backend: 'microvm', isolation: 'microvm', kvm: 'true' }, admission: dev.pool.admission, perRun: dev.pool.perRun });
+        // Below boat-dev: a claim that asks nothing special stays there; only a `vm` claim cannot use boat-dev and lands here.
+        expect(fc.pool.weight).toBeLessThan(dev.pool.weight);
+        expect(dev.pool.labels).toMatchObject({ isolation: 'sandboxed-container' });
+        // One apply of the fc file writes only the fc pool.
+        expect(fc.specHash).not.toBe(dev.specHash);
+    });
 });
