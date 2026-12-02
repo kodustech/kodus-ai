@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env.local'), override: true });
-require('ts-node/register/transpile-only');
+require('../shared/register-ts');
 require('tsconfig-paths/register');
 /**
  * Matriz candidato-PRE-REDUCER x golden v002, com a confianca do judge.

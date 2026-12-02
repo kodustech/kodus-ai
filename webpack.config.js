@@ -46,8 +46,9 @@ class CopyDictionariesPlugin {
 // Webpack only emits .js for TS sources, so without this plugin every
 // non-TS asset (SKILL.md, references/, etc.) is missing in the runtime
 // image and the loader fails with `could not resolve file 'SKILL.md'`.
-// `nest-cli.json -> assets` is ignored when `builder: webpack`, which is
-// why the dictionaries (above) and now skills both go through afterEmit.
+// The `assets` in nest-cli.json never copied these (their paths resolve
+// under each app's sourceRoot), which is why the dictionaries (above) and
+// skills both go through afterEmit.
 class CopySkillsPlugin {
     apply(compiler) {
         compiler.hooks.afterEmit.tap('CopySkillsPlugin', () => {
@@ -69,12 +70,14 @@ class CopySkillsPlugin {
 }
 
 module.exports = function (options, webpack) {
-    // Detect watch mode from BOTH the options field (set by `nest start
-    // --watch`) and the CLI argv (set by `nest build --watch`). Nest CLI
-    // doesn't populate options.watch in the build path, so we'd silently
-    // skip the dev plugin block if we relied on it alone.
+    // Apps build through scripts/build/nest-app.js (the Nest CLI needs the
+    // TypeScript compiler API, which TypeScript 7 does not ship). Watch mode
+    // is its `--watch` argument; options.watch is kept for any caller that
+    // sets it.
     const isWatchMode =
         Boolean(options.watch) || process.argv.includes('--watch');
+    // Set when the driver runs the app itself (`--start`, what `nest start`
+    // did), so the bundle is not started twice.
     const isNestCliStart = process.env.NEST_CLI_START === 'true';
     const isProduction = process.env.NODE_ENV === 'production';
     const debugPort = process.env.DEBUG_PORT || 9229;
@@ -101,12 +104,10 @@ module.exports = function (options, webpack) {
         );
 
         if (!isNestCliStart) {
-            // `name` must match the webpack entrypoint name. Nest CLI's
-            // monorepo build sets the entrypoint name to the
-            // path-prefixed output filename (e.g. "apps/api/main.js"),
-            // NOT webpack's usual default of "main". options.output
-            // .filename happens to be that same string per-project,
-            // which makes this work for api/webhooks/worker uniformly.
+            // `name` is the emitted asset: the path-prefixed output
+            // filename (e.g. "apps/api/main.js") the build driver sets,
+            // the same per project, which makes this work for
+            // api/webhooks/worker uniformly.
             plugins.push(
                 new RunScriptWebpackPlugin({
                     name: options.output.filename,

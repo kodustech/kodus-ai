@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-require('ts-node/register/transpile-only');
+require('../shared/register-ts');
 require('tsconfig-paths/register');
 /**
  * TRACE DEBUGGER — uma página HTML por rodada, que responde para cada PR o que

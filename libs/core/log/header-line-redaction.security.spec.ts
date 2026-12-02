@@ -7,6 +7,10 @@
  * closes this. This spec is the exact reproduction from the advisory and must
  * keep passing — a failing assertion here is a real credential leak.
  */
+
+// A module, not a script: these specs share helper names at top level.
+export {};
+
 const { sanitizeString } = jest.requireActual('@libs/core/log/logger') as {
     sanitizeString: (value: string) => string;
 };

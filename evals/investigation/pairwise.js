@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env.local'), override: true });
-require('ts-node/register/transpile-only');
+require('../shared/register-ts');
 require('tsconfig-paths/register');
 /**
  * PAIRWISE na zona de fronteira, agregado com Bradley-Terry.

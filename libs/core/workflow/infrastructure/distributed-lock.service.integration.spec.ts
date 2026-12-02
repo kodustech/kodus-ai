@@ -303,6 +303,8 @@ const targets = [
                         ],
                         env: {
                             ...process.env,
+                            // TypeScript 7 has no JS API for ts-node to load.
+                            TS_NODE_COMPILER: '@typescript/typescript6',
                             LOCK_IT_HOST: PG_HOST,
                             LOCK_IT_PORT: String(port),
                             LOCK_IT_USER: PG_USER,
@@ -599,6 +601,8 @@ const targets = [
                         ],
                         env: {
                             ...process.env,
+                            // TypeScript 7 has no JS API for ts-node to load.
+                            TS_NODE_COMPILER: '@typescript/typescript6',
                             LOCK_IT_HOST: PG_HOST,
                             LOCK_IT_PORT: String(port),
                             LOCK_IT_USER: PG_USER,

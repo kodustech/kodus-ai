@@ -13,7 +13,7 @@ AI-powered code review platform. Monorepo with 4 NestJS/Next.js apps and 20 shar
 
 ## Stack
 
-- Node.js 22, TypeScript (ES2022), Yarn workspaces
+- Node.js 24, TypeScript 7 (`tsc` only; tools that need the compiler API use `@typescript/typescript6`), pnpm workspaces
 - Backend: NestJS with `@golevelup/nestjs-rabbitmq`
 - Frontend: Next.js 15 (App Router + Turbopack), Radix UI + TailwindCSS 4, React Query v5
 - Databases: PostgreSQL (TypeORM) + MongoDB (Mongoose)
@@ -46,7 +46,7 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 - `pnpm run test` - Jest test suite (API_NODE_ENV=test)
 - `pnpm run build:apps` - Build all apps in parallel
 - `pnpm run migration:generate` - Generate TypeORM migrations
-- `pnpm run lint` - ESLint with auto-fix
+- `pnpm run lint` - oxlint with auto-fix (`.oxlintrc.json`)
 - `pnpm run format` - Prettier
 
 ## Architecture Patterns

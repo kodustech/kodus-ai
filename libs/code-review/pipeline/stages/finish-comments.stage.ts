@@ -148,7 +148,6 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
             repository: context.repository,
             decisions: context.traceDecisions,
             platformType: context.platformType,
-            dryRun: context.dryRun,
         });
 
         this.logger.log({

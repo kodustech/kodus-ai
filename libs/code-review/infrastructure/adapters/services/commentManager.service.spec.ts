@@ -2743,6 +2743,7 @@ describe('CommentManagerService.createLineComments — anchors on the reviewed c
                     .mockResolvedValue([head, oldest]),
                 createReviewComment,
             } as any,
+            {} as any,
         );
 
         const result = await svc.createLineComments(

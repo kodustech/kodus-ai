@@ -3,6 +3,10 @@
  * the codebase that end with a credential stem, and tokens with a known format
  * inside free text where no key name points at them.
  */
+
+// A module, not a script: these specs share helper names at top level.
+export {};
+
 const { deepSanitize, sanitizeString } = jest.requireActual(
     '@libs/core/log/logger',
 ) as {

@@ -24,7 +24,7 @@
  */
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env'), quiet: true });
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env.local'), override: true, quiet: true });
-require('ts-node/register/transpile-only');
+require('../shared/register-ts');
 require('tsconfig-paths/register');
 const fs = require('fs');
 const os = require('os');
@@ -32,7 +32,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { z } = require('zod');
-const ts = require('typescript');
+const ts = require('@typescript/typescript6');
 const { LLM } = require(path.join(__dirname, '../../libs/llm/llm.ts'));
 const { orgRouteOrExit } = require('../shared/model-route');
 const { routeCodeReviewModel } = require(path.join(__dirname, '../../libs/code-review/pipeline/stages/route-code-review-model.ts'));

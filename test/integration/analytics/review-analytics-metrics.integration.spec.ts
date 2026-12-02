@@ -484,9 +484,14 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                     ],
                 }),
             };
+            // No teams: rule scopes stay unlabelled, which this spec does
+            // not read.
             const useCase = new GetKodyRulesHealthUseCase(
                 service,
                 kodyRulesService as never,
+                { find: jest.fn().mockResolvedValue([]) } as never,
+                {} as never,
+                {} as never,
             );
 
             const rows = await useCase.execute(Q);

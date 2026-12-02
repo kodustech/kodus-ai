@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as ts from 'typescript';
+import * as ts from '@typescript/typescript6';
 
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import {

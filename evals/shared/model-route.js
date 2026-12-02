@@ -9,7 +9,7 @@
 // stage (evals/shared/review-stage.js).
 // The route reads production's TypeScript (libs/llm), so the hooks load here,
 // whoever requires this first.
-require('ts-node/register/transpile-only');
+require('./register-ts');
 const { allowLoopback } = require('./loopback-allowance');
 require('tsconfig-paths/register');
 const path = require('path');

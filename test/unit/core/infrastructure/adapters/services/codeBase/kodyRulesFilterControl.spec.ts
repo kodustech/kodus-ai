@@ -7,12 +7,12 @@ import {
     LimitationType,
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
-import { COMMENT_MANAGER_SERVICE_TOKEN } from '@libs/core/domain/codeBase/contracts/CommentManagerService.contract';
+import { COMMENT_MANAGER_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
 import { PULL_REQUESTS_SERVICE_TOKEN } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
-import { LLM_ANALYSIS_SERVICE_TOKEN } from '@libs/core/infrastructure/adapters/services/codeBase/llmAnalysis.service';
-import { SuggestionService } from '@libs/core/infrastructure/adapters/services/codeBase/suggestion.service';
-import { SeverityLevel } from '@libs/common/enums/severityLevel.enum';
+import { LLM_ANALYSIS_SERVICE_TOKEN } from '@libs/code-review/infrastructure/adapters/services/llmAnalysis.service';
+import { SuggestionService } from '@libs/code-review/infrastructure/adapters/services/suggestion.service';
+import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { CacheService } from '@libs/core/cache/cache.service';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';

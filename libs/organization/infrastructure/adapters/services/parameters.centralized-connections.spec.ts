@@ -26,7 +26,13 @@ const build = (configValue: unknown = stored) => {
         findOne: jest.fn(async () => entity),
         update: jest.fn(async () => entity),
         create: jest.fn(async (x: unknown) => x),
-        compareAndSetConfigValue: jest.fn(async () => true),
+        compareAndSetConfigValue: jest.fn(
+            async (
+                _uuid: string,
+                _expected: unknown,
+                _next: { connections?: Record<string, unknown> },
+            ) => true,
+        ),
     };
     return { service: new ParametersService(repository as any), repository };
 };

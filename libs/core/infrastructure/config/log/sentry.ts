@@ -3,12 +3,13 @@ import * as Sentry from '@sentry/nestjs';
 let sentryInitialized = false;
 
 /**
- * `skipOpenTelemetrySetup` is intentional: Sentry's OTel setup installs a
- * `BasicTracerProvider` whose `SentrySampler` returns `NOT_RECORD` whenever
+ * `enableOpenTelemetrySetup: false` is intentional (Sentry 11 renamed
+ * `skipOpenTelemetrySetup: true` to it, and it is also the default): Sentry's
+ * OTel setup installs a `BasicTracerProvider` whose `SentrySampler` returns `NOT_RECORD` whenever
  * `tracesSampleRate` is unset (default), and that decision is made *before*
  * any registered span processor sees the span — so injecting Langfuse via
  * `openTelemetrySpanProcessors` resulted in the processor being attached
- * but never invoked. With `skipOpenTelemetrySetup: true` Sentry still
+ * but never invoked. With the OTel setup off Sentry still
  * captures errors via its own API (`captureException`, etc. — what
  * `reportExceptionToSentry` uses); only the OTel side is left to us, so
  * Langfuse can register its own provider unconditionally and receive every
@@ -46,7 +47,7 @@ export function setupSentry(
                     component: componentType,
                 },
             },
-            skipOpenTelemetrySetup: true,
+            enableOpenTelemetrySetup: false,
         });
 
         sentryInitialized = true;
