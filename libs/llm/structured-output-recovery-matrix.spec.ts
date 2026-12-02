@@ -29,10 +29,14 @@
  *                input into the text, so it always parses; only a shape
  *                mismatch fails (→ re-ask). What a reply's TEXT block does
  *                depends on the SDK package: @ai-sdk/anthropic DROPS text
- *                blocks while it forces the json tool (so a model that answers
- *                in text instead of the tool is re-asked, whatever the text
- *                held), @ai-sdk/amazon-bedrock KEEPS them (so the text reaches
- *                `repairAndValidate` exactly like the text-parse route).
+ *                blocks while it forces the json tool, @ai-sdk/amazon-bedrock
+ *                KEEPS them (so the text reaches `repairAndValidate` exactly
+ *                like the text-parse route). Since #2867 the anthropic module's
+ *                compatible transport rewrites a reply whose text IS one JSON
+ *                object into the forced tool call before the SDK parses it
+ *                (`text-answer-as-tool-call.ts`), so that one shape now
+ *                answers on the FIRST request; every other text shape is
+ *                still dropped and re-asked.
  *
  * ─── ADDING A ROW ──────────────────────────────────────────────────────────
  * One entry in `ROWS`: a slot picked from the production corpus
@@ -548,14 +552,60 @@ type Seen =
 const REROUTE_FAILED = /reroute-json produced no valid object/;
 const NO_OUTPUT = /No output generated/;
 
+/** The providers whose build is the anthropic module's COMPATIBLE branch — the
+ *  one place `text-answer-as-tool-call.ts` is installed (#2867). The brands are
+ *  the ones `anthropicBrandModule` presents as `anthropic_compatible`; a new
+ *  brand needs adding here with its first forced-tool row. */
+const COMPATIBLE_ANTHROPIC_PROVIDERS = new Set([
+    'anthropic_compatible',
+    'moonshot',
+    'zai',
+]);
+
+/** A reply whose WHOLE text is one JSON object — the one shape the compatible
+ *  transport (`text-answer-as-tool-call.ts`, #2867) rewrites into the forced
+ *  tool call before the SDK parses the body. */
+function isOneJsonObject(reply: ModelReply): boolean {
+    if (typeof reply.text !== 'string' || reply.text.trim() === '') {
+        return false;
+    }
+    try {
+        const parsed = JSON.parse(reply.text) as unknown;
+        return (
+            parsed !== null &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed)
+        );
+    } catch {
+        return false;
+    }
+}
+
 /** The route turns what `repairAndValidate` makes of a text into what the
  *  caller sees. */
-function seenFor(route: Route, shape: Pick<Shape, 'reply' | 'outcome'>): Seen {
+function seenFor(
+    route: Route,
+    shape: Pick<Shape, 'reply' | 'outcome'>,
+    slot: Record<string, unknown>,
+): Seen {
     if (route === 'anthropic-json-tool') {
         // @ai-sdk/anthropic drops every text block while it forces the json
-        // tool: the text never reaches the executor. An empty text fails to
-        // parse (→ re-ask); an empty text cut off on the token limit is not
-        // parsed at all (→ NoOutputGeneratedError, below).
+        // tool, so the text normally never reaches the executor. The exception
+        // is a text that IS one JSON object of the schema, and only on a
+        // transport that carries the repair (#2867): the anthropic module
+        // installs it on its COMPATIBLE branch — the generic id and the brands
+        // built by `anthropicBrandModule` (moonshot, zai). A native `anthropic`
+        // slot keeps the SDK's own drop, so it is still re-asked.
+        if (
+            COMPATIBLE_ANTHROPIC_PROVIDERS.has(slot.provider as string) &&
+            isOneJsonObject(shape.reply) &&
+            shape.outcome.kind === 'answer'
+        ) {
+            return shape.outcome;
+        }
+        // Everything else is still dropped: empty text fails to parse
+        // (→ re-ask); text cut off on the token limit is not parsed at all
+        // (→ NoOutputGeneratedError, below).
         return shape.reply.cutOff
             ? { kind: 'throws', error: NO_OUTPUT }
             : { kind: 'reask' };
@@ -631,7 +681,7 @@ describe.each(ROWS)('$id', (row) => {
     });
 
     describe.each(SHAPES)('text shape $id', (shape) => {
-        const seen = seenFor(route, shape);
+        const seen = seenFor(route, shape, row.slot);
         it(
             titleOf(seen),
             async () => {
