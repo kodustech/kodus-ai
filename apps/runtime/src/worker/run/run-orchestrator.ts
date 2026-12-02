@@ -1453,6 +1453,7 @@ async function planOrReuse(run: RunScope, behavior: TestedRun['entryPoints'], ma
         entryPoints: behavior.map((e) => e.id),
         targets: req.environment.expose,
         plannerVersion: TEST_PLANNER_VERSION,
+        recipe: req.environment.recipe?.content,
     });
     const past = deps.pastPlans
         ? await deps.pastPlans

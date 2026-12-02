@@ -16,6 +16,13 @@ describe('planReuseKey', () => {
         expect(planReuseKey({ headSha: 'h2', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1' })).not.toBe(key);
         expect(planReuseKey({ headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /b'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1' })).not.toBe(key);
     });
+
+    it('changes with the recipe: a role or a note added to it reaches the planner', () => {
+        const withRecipe = (recipe: string) => planReuseKey({ headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1', recipe });
+        expect(withRecipe('version: 1\n')).not.toBe(key);
+        expect(withRecipe('version: 1\nroles:\n  admin: { header: X-Admin, service: app, env: ADMIN }\n')).not.toBe(withRecipe('version: 1\n'));
+        expect(withRecipe('version: 1\n')).toBe(withRecipe('version: 1\n'));
+    });
 });
 
 describe('StepPastPlans', () => {
@@ -57,6 +64,23 @@ describe('StepPastPlans', () => {
             run('covered', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'POST /a', reason: 'inconclusive' }] }),
         ];
         expect(await new StepPastPlans({ list }, async (id) => steps[id]).find(q)).toEqual({ runId: 'covered', plan: accepted({ cannotProve: ['x: y'] }) });
+    });
+
+    it('never a plan whose probe was refused on every round: the app wanted a credential the plan did not send', async () => {
+        const steps: Record<string, Array<{ name: string; output: unknown }>> = {
+            refused: [{ name: 'agent:plan', output: accepted() }],
+            answered: [{ name: 'agent:plan', output: accepted() }],
+        };
+        const past = new StepPastPlans(
+            {
+                list: async () => [
+                    run('refused', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }], requestedAt: '2026-11-13T02:00:00Z' }),
+                    run('answered', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive' }] }),
+                ],
+            },
+            async (id) => steps[id],
+        );
+        expect(await past.find(q)).toEqual({ runId: 'answered', plan: accepted() });
     });
 
     it('takes a plan that declared the uncovered entry point in cannotProve, but not one that declared only another', async () => {

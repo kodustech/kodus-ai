@@ -18,6 +18,13 @@ import type { AgentPlan } from '../agent/runtime-agent';
 // (2026-11-29) a plan made while the PR timed out, one probe of an invalid
 // request, was taken by the next Run, which reported the route untested, and
 // would have been taken by every Run of that head after it.
+//
+// The recipe is part of the key: its roles and notes are what the planner is
+// told, and the PR comment of a probe refused with 401 or 403 asks for a role
+// in it. Nor is a plan reused whose probe every round refused (inconclusive
+// not_authenticated): on dev (2026-12-02) a plan made before the recipe's role
+// was used was taken again after the role existed, its two probes refused
+// again, and the reuse skipped the reconnaissance that would have named it.
 
 /** Earlier Runs of the same PR read for a plan, newest first. */
 export const PLAN_REUSE_RUNS = 3;
@@ -32,12 +39,14 @@ export interface PlanReuseInput {
     entryPoints: string[];
     targets: unknown;
     plannerVersion: string;
+    /** The recipe the Run booted with (its content): its roles and notes reach the planner. */
+    recipe?: string;
 }
 
 /** The key of a plan's input: two Runs with the same key ask the planner the same question. */
 export function planReuseKey(input: PlanReuseInput): string {
     // insertionOrderJson, not canonicalJson: the shipped key keeps the targets' key order.
-    return sha256Hex(insertionOrderJson([input.plannerVersion, input.headSha, input.baseSha, input.environmentId, [...input.entryPoints].sort(), input.targets]));
+    return sha256Hex(insertionOrderJson([input.plannerVersion, input.headSha, input.baseSha, input.environmentId, [...input.entryPoints].sort(), input.targets, sha256Hex(input.recipe ?? '')]));
 }
 
 /** A plan that may stand for a later Run: accepted, with probes or cannotProve lines, and made for this key. */
@@ -69,6 +78,11 @@ function declaresGaps(run: RuntimeRunProjection, plan: AgentPlan): boolean {
     return (run.uncovered ?? []).filter((u) => u.reason === 'no_probe').every((u) => (plan.cannotProve ?? []).some((c) => c.startsWith(`${u.entryPoint}:`)));
 }
 
+/** A Run in which a probe was refused on every round (the app wanted a credential the plan did not send): its plan is asked again. */
+function refusedProbes(run: RuntimeRunProjection): boolean {
+    return (run.uncovered ?? []).some((u) => u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated');
+}
+
 export class StepPastPlans implements PastPlans {
     constructor(
         private readonly projection: Pick<RunProjectionStore, 'list'>,
@@ -85,7 +99,7 @@ export class StepPastPlans implements PastPlans {
         for (const r of same) {
             const steps = await this.listSteps(r.runId);
             const plan = steps && planOf(steps);
-            if (reusable(plan, q.key) && declaresGaps(r, plan)) return { runId: r.runId, plan };
+            if (reusable(plan, q.key) && declaresGaps(r, plan) && !refusedProbes(r)) return { runId: r.runId, plan };
         }
         return undefined;
     }
