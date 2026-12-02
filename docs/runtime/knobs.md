@@ -554,6 +554,8 @@ HostClass (`pool.ts:60-68`): `provider` selects the shape; fields below.
 | `boat.ttlSeconds` | `pool.ts:46` | int 600..86400, 7200 | boat host lifetime | tune |
 | `boat.org` | `pool.ts:48` | string, absent | boat organization (wallet) billed | if several |
 | `boat.base` | `pool.ts:54` | `kodus-cell-<release>-<backend>` snapshot, absent | cell base a Run host starts from when its environment has no template; absent: such hosts have no base to start from | YES for boat pools |
+| `boat.network.allow` | `pool.ts` | 1..100 entries (domain, `*.domain`, IP, CIDR), absent = open | boat's own outbound policy on every host of the class, enforced outside the VM: these entries (hub, image store, git hosts) plus the Kodus recommended list while the org keeps it on and the environment's approved hosts, read when the host is made. A host whose list passes 100 is refused (`network_policy_too_long`), never made open. A second fence behind the cell's proxy. Needs `network.write` on the fleet's boat key. An approval given during a Run reaches the proxy at once, this host's boat policy only on its next host (`proposal-boat-boundaries.md` item 1) | boat pools, for isolation |
+| `boat.network.inbound` | `pool.ts` | `open` or `boat-only`, `boat-only` | who may connect to the host: `boat-only` lets only boat in (`boat exec`, files, `boat host`), so code inside cannot make a port public | keep |
 | `aws`, `baremetal` | `pool.ts:66,67` | free-form record | shape reserved; the controller refuses these pools until the adapters exist | no |
 
 ## Per-org, per-repo and per-environment settings (database)

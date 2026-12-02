@@ -1,6 +1,6 @@
 # Proposal: let boat hold more of the Run boundary
 
-Status: proposal, not built. It changes rows of `host-providers.md` 12.1 and needs the owner's approval.
+Status: approved by the owner 2026-12-02. Items 1 and 2 are built, off by default (`boat.network`, `perRun.ownHostPerSide`; `knobs.md`); item 3 waits for its two numbers.
 Evidence: `host-providers.md` 13.1 (spikes of 2026-12-02).
 
 ## What a Run host holds today

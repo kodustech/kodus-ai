@@ -38,6 +38,11 @@ export interface CreateHostRequest {
      * it snapshottable. Only the template setup host sets it: a Run host is never saved.
      */
     saveable?: true;
+    /**
+     * Hosts the host's claims may reach beyond its class's own list: the Kodus recommended list (while the org keeps it on) and
+     * the environment's approved hosts. Used only by a class with a network policy (boat `network`); lowercase.
+     */
+    egressHosts?: readonly string[];
 }
 
 /** `stopping`: a stop was asked and the provider is still saving the disk; a host may be resumed only from `stopped`. */

@@ -37,6 +37,9 @@ export const PoolLabelsSchema = z.strictObject({
 });
 
 /** boat's create options for a Run host (docs.boat.dev create-sandbox). `from` is the environment's template, never the class's. */
+/** A boat allow entry: a domain or `*.domain` (lowercase), an IPv4 or IPv6 address, or a CIDR range of either. */
+export const BOAT_NETWORK_ENTRY = /^(?:(?:\*\.)?(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?|[0-9a-f:]{2,39}(?:\/\d{1,3})?)$/;
+
 export const BoatClassSchema = z.strictObject({
     type: z.enum(['small', 'default', 'large', 'xlarge']).default('large'),
     noEnv: z.literal(true).default(true),
@@ -54,6 +57,19 @@ export const BoatClassSchema = z.strictObject({
     base: z
         .string()
         .regex(/^kodus-cell-[a-z0-9][a-z0-9-]{0,51}$/, 'a cell base is a kodus-cell-<release>-<backend> saved snapshot of at most 63 characters, never an environment template')
+        .optional(),
+    /**
+     * boat's own network policy on every host of the class, enforced outside the VM (docs/runtime/proposal-boat-boundaries.md
+     * item 1): outbound only to `allow` (the hub, the image store, git hosts: what every host needs), plus the Kodus recommended
+     * list while the org keeps it on and the environment's approved hosts, read when the host is made; inbound `boat-only` by
+     * default. A second fence behind the cell's egress proxy, never instead of it. At most 100 entries in all (boat's limit): a
+     * host whose list is longer is refused, never made open. Needs `network.write` on the fleet's key. Absent: open, as before.
+     */
+    network: z
+        .strictObject({
+            allow: z.array(z.string().regex(BOAT_NETWORK_ENTRY, 'an allow entry is a domain, *.domain, an IP address or a CIDR range')).min(1).max(100),
+            inbound: z.enum(['open', 'boat-only']).default('boat-only'),
+        })
         .optional(),
 });
 

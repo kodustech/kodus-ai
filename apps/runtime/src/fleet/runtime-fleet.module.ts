@@ -11,6 +11,7 @@ import { PgDistributedLocks } from '../shared/persistence/locks';
 import { ensureDatabase, ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
 import { FleetEngine, pruneFleetHistory } from './fleet-engine';
 import { FleetReconciler } from './fleet-reconciler';
+import { PgEgressHostsReader } from './egress-hosts';
 import { PgFleetStore } from './fleet-store';
 import { fleetPost, HubFleetClient } from './hub-fleet-client';
 import type { TemplateResolver } from './per-run-host';
@@ -89,6 +90,8 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         const log = (msg: string, fields: Record<string, unknown>) => this.logger.write('info', msg, fields);
         const templateStore = new PgTemplateStore(this.pool);
         const keptHosts = new PgKeptBuildHostStore(this.pool);
+        // What a class with boat's network policy adds to its own list: the recommended list and the environment's approvals.
+        const egressHosts = new PgEgressHostsReader(this.pool);
         let templates: TemplateResolver = this.templates ?? new StoreTemplateResolver(templateStore);
         // What warm hosts read: the same rows, never the resolver that starts a build for an environment with no template.
         const warmTemplates: TemplateResolver = this.templates ?? new StoreTemplateResolver(templateStore);
@@ -111,6 +114,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                     bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa },
                     poll,
                     log,
+                    egressHosts,
                 }),
                 this.requester,
             );
@@ -158,6 +162,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             installation: c.installation,
             bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa },
             sealKey: c.secretSealKey,
+            egressHosts,
             metrics: this.metrics,
         });
         await this.engine.launch();

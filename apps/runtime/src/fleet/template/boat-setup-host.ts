@@ -3,6 +3,7 @@ import { ProviderError } from '@libs/runtime/fleet/provider-error';
 import type { HostPool } from '@libs/runtime/fleet/pool';
 import { boundKeyOfTemplate } from '@libs/runtime/placement/candidate-pools';
 
+import type { EgressHostsReader } from '../egress-hosts';
 import type { HubFleetPort } from '../per-run-host';
 import type { KeptHostRef, SetupHostPort } from './build-template';
 
@@ -50,6 +51,8 @@ export interface BoatSetupHostDeps {
     /** How long a resumed host has to connect its cell again before it is given up (default 18 x 10 s). */
     registerWait?: { attempts: number; intervalMs: number };
     log?(msg: string, fields: Record<string, unknown>): void;
+    /** The claim hosts a class with a network policy adds to its own list (egress-hosts.ts). Absent: the class's list alone. */
+    egressHosts?: EgressHostsReader;
 }
 
 /** A kept host that could not be resumed and enrolled (docs/runtime/host-providers.md §8.2.3). The host is already destroyed; the build ends so the next attempt creates one. */
@@ -81,6 +84,7 @@ export class BoatSetupHost implements SetupHostPort {
             this.tags.set(req.hostId, req.kept.hostTag);
             return { providerId: req.kept.providerId, source: 'kept' as const };
         }
+        const egressHosts = pool.hostClass.provider === 'boat' && pool.hostClass.boat.network && d.egressHosts ? await d.egressHosts.hostsFor(req.organizationId, req.environmentId) : undefined;
         const create = (from: string, clientToken: string) =>
             d.provider.create({
                 hostId: req.hostId,
@@ -91,6 +95,7 @@ export class BoatSetupHost implements SetupHostPort {
                 bootstrap: { ...d.bootstrap, token: minted.token },
                 tags: { installation: d.installation, pool: req.poolId, host: req.hostId },
                 saveable: true,
+                ...(egressHosts ? { egressHosts } : {}),
             });
         let source: 'template' | 'base' = 'base';
         let host: Awaited<ReturnType<typeof create>>;

@@ -8,22 +8,22 @@ import { runPerRunHost, type PerRunHostDeps } from './per-run-host';
 import { FakeClock, FakeHubFleet, FixedTemplates, InMemoryFleetStore, InMemoryTemplateStore, RecordingSteps } from './testing';
 import { StoreTemplateResolver } from './template/template-store';
 
-const pool = (provider: 'fake' | 'boat' = 'fake', base?: string) =>
+const pool = (provider: 'fake' | 'boat' = 'fake', base?: string, network?: { allow: string[] }) =>
     parseHostPool({
         kind: 'HostPool',
         name: 'boat-eu-perrun',
         scope: 'kodus',
         provider,
         lifecycle: 'perRun',
-        hostClass: provider === 'boat' ? { kind: 'HostClass', name: 'boat-large-cell', provider: 'boat', boat: { type: 'large', ...(base ? { base } : {}) } } : { kind: 'HostClass', name: 'fake', provider: 'fake' },
+        hostClass: provider === 'boat' ? { kind: 'HostClass', name: 'boat-large-cell', provider: 'boat', boat: { type: 'large', ...(base ? { base } : {}), ...(network ? { network } : {}) } } : { kind: 'HostClass', name: 'fake', provider: 'fake' },
         perRun: { registrationTimeoutSeconds: 600, maxRunMinutes: 120 },
     });
 
 /** A perRun pool with one Run waiting for its host, and everything the workflow talks to. */
-function world(opts: { provider?: 'fake' | 'boat'; base?: string; template?: string | null; registersAfterMs?: number | null; boundKey?: string } = {}) {
+function world(opts: { provider?: 'fake' | 'boat'; base?: string; template?: string | null; registersAfterMs?: number | null; boundKey?: string; network?: { allow: string[] } } = {}) {
     const clock = new FakeClock();
     const store = new InMemoryFleetStore(clock);
-    const poolId = store.addPool(pool(opts.provider ?? 'fake', opts.base));
+    const poolId = store.addPool(pool(opts.provider ?? 'fake', opts.base, opts.network));
     const boundKey = opts.boundKey ?? 'run:org-a/r-1';
     store.addDemand({ poolId, boundKey, organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
     const provider = new FakeHostProvider({ installation: 'it', startState: 'running' });
@@ -58,6 +58,27 @@ function world(opts: { provider?: 'fake' | 'boat'; base?: string; template?: str
 }
 
 describe('the perRun host workflow', () => {
+    // Behavior: a boat class with a network policy gets the environment's claim hosts, read once in a step, on its create.
+    it("reads the environment's claim hosts once and sends them with the create of a class with a network policy; none without one", async () => {
+        for (const network of [{ allow: ['hub.example'] }, undefined]) {
+            const w = world({ provider: 'boat', network });
+            const asked: Array<[string, string | null]> = [];
+            w.deps.egressHosts = { hostsFor: async (org, env) => (asked.push([org, env]), ['registry.npmjs.org']) };
+            const creates: Array<{ egressHosts?: readonly string[] }> = [];
+            const create = w.provider.create.bind(w.provider);
+            w.provider.create = async (req) => (creates.push(req), create(req));
+            w.runEndsAt(60_000);
+            await runPerRunHost(w.input, w.deps);
+            if (network) {
+                expect(asked).toEqual([['org-a', 'env-1']]);
+                expect(creates.map((c) => c.egressHosts)).toEqual([['registry.npmjs.org']]);
+            } else {
+                expect(asked).toEqual([]);
+                expect(creates[0]).not.toHaveProperty('egressHosts');
+            }
+        }
+    });
+
     // docs/runtime/e2e-suites.md section 5: one host per shard of a suite run, kept for the re-run, gone with the suite.
     it("a suite shard's host boots from the environment's template and stays up between its first pass and its re-run, while no claim holds it, until the suite run ends its demand", async () => {
         const w = world({ provider: 'boat', boundKey: 'suite:org-a/sr-1/0' });

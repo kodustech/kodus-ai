@@ -74,6 +74,41 @@ describe('the boat adapter', () => {
         expect(bodies).toEqual([true, false]);
     });
 
+    // Behavior: a class with boat's network policy sends it on create: its own entries plus the claim hosts, each once.
+    it("sends the class's network policy with the claim hosts on create, each entry once; a class without one sends none", async () => {
+        const fenced = parseHostPool({
+            kind: 'HostPool',
+            name: 'boat-eu-perrun',
+            scope: 'kodus',
+            provider: 'boat',
+            lifecycle: 'perRun',
+            hostClass: { kind: 'HostClass', name: 'boat-large-cell', provider: 'boat', boat: { type: 'large', network: { allow: ['hub.example', '*.on.boat.dev', 'github.com'] } } },
+        }).hostClass;
+        const { boat, provider } = make();
+        await provider.create({ ...request(), cls: fenced, egressHosts: ['registry.npmjs.org', 'GitHub.com'] });
+        const body = boat.calls.find((c) => c.method === 'POST' && c.path === '/sandboxes')!.body as Record<string, unknown>;
+        expect(body.network).toEqual({ mode: 'allow', allow: ['hub.example', '*.on.boat.dev', 'github.com', 'registry.npmjs.org'], inbound: 'boat-only' });
+        await provider.create({ ...request('host-2'), egressHosts: ['registry.npmjs.org'] });
+        const open = boat.calls.filter((c) => c.method === 'POST' && c.path === '/sandboxes')[1].body as Record<string, unknown>;
+        expect(open).not.toHaveProperty('network');
+    });
+
+    // Behavior: boat takes at most 100 entries; a longer list is refused before any call, never cut and never sent open.
+    it('refuses a policy longer than boat takes, and makes no host', async () => {
+        const fenced = parseHostPool({
+            kind: 'HostPool',
+            name: 'boat-eu-perrun',
+            scope: 'kodus',
+            provider: 'boat',
+            lifecycle: 'perRun',
+            hostClass: { kind: 'HostClass', name: 'boat-large-cell', provider: 'boat', boat: { type: 'large', network: { allow: ['hub.example'] } } },
+        }).hostClass;
+        const { boat, provider } = make();
+        const many = Array.from({ length: 100 }, (_, i) => `h${i}.example`);
+        await expect(provider.create({ ...request(), cls: fenced, egressHosts: many })).rejects.toMatchObject({ kind: 'invalid_class', code: 'network_policy_too_long' });
+        expect(boat.calls.filter((c) => c.method === 'POST' && c.path === '/sandboxes')).toEqual([]);
+    });
+
     it("maps boat's sandbox states to the port's", async () => {
         const { boat, provider } = make();
         const h = await provider.create(request());

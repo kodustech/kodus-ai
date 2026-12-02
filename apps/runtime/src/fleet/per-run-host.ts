@@ -4,6 +4,7 @@ import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
 import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
+import type { EgressHostsReader } from './egress-hosts';
 import type { FleetMetrics } from './fleet-metrics';
 import type { FleetStore, HostFailure } from './fleet-store';
 
@@ -114,6 +115,8 @@ export interface PerRunHostDeps {
     timing?: Partial<PerRunTiming>;
     /** Absent: no metric. */
     metrics?: Pick<FleetMetrics, 'hostFailed'>;
+    /** The claim hosts a class with a network policy adds to its own list (egress-hosts.ts). Absent: the class's list alone. */
+    egressHosts?: EgressHostsReader;
 }
 
 export type PerRunOutcome = { outcome: 'served' | 'expired' } | { outcome: 'failed'; failure: HostFailure };
@@ -308,6 +311,11 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
         return r.ok === false ? { ok: false as const, reason: r.reason } : { ok: true as const, sealed: sealSecret(r.token, d.sealKey, hostId) };
     });
     if (!sealed.ok) throw new HostFailed('token_refused');
+    // A class with boat's network policy: the environment's hosts are read once, in a step, so a retried create sends the same list.
+    const egressHosts =
+        pool.hostClass.provider === 'boat' && pool.hostClass.boat.network && d.egressHosts
+            ? await d.step('egress', () => d.egressHosts!.hostsFor(input.organizationId, input.environmentId), FLEET_STEP_RETRY)
+            : undefined;
     for (let attempt = 0; ; attempt++) {
         const r = await d.step(`create:${attempt}`, async () => {
             try {
@@ -319,6 +327,7 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
                     ...(from ? { from } : {}),
                     bootstrap: { ...d.bootstrap, token },
                     tags: { installation: d.installation, pool: poolId, host: hostId },
+                    ...(egressHosts ? { egressHosts } : {}),
                 });
                 // Recorded in its own retried step (host.created): a database error here would lose the providerId.
                 return { ok: true as const, host };

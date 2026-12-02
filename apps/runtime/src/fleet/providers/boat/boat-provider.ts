@@ -11,6 +11,20 @@ import { mapBoatError, transportError } from './boat-errors';
 // 2026-11-17); no SDK. Never used: exec, prompt, host, desktop, fork, boat
 // environments. The key is the fleet's alone and never logged.
 
+/** boat's limit on an allow list (docs.boat.dev network-policy/outbound, read 2026-12-02). */
+export const BOAT_ALLOW_MAX = 100;
+
+/**
+ * The host's boat network policy: the class's own entries plus the claim hosts (recommended list, approvals), each once,
+ * lowercased. A list over boat's limit is refused (never sent open, never cut: a cut list fails a build at random).
+ */
+export function networkOf(c: Extract<HostClass, { provider: 'boat' }>['boat'], egressHosts: readonly string[] | undefined): { network?: { mode: 'allow'; allow: string[]; inbound: 'open' | 'boat-only' } } {
+    if (!c.network) return {};
+    const allow = [...new Set([...c.network.allow, ...(egressHosts ?? [])].map((h) => h.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean))];
+    if (allow.length > BOAT_ALLOW_MAX) throw new ProviderError('invalid_class', 'network_policy_too_long');
+    return { network: { mode: 'allow', allow, inbound: c.network.inbound } };
+}
+
 const LABEL = { installation: 'kodus.installation', pool: 'kodus.pool', host: 'kodus.host' } as const;
 
 /** boat sizes (docs.boat.dev llms.txt key facts, 17/11): vCPU, RAM, disk, list $/h. */
@@ -87,6 +101,7 @@ export class BoatHostProvider implements HostProvider {
             ...(c.org ? { org: c.org } : {}),
             name: `kodus-${req.hostId}`.slice(0, 120),
             labels: labelsOf(req.tags),
+            ...networkOf(c, req.egressHosts),
             // Written before boat reports ready; the cell's `register -bootstrap` reads and deletes it.
             files: [{ path: BOOTSTRAP_PATH, encoding: 'utf8', content: JSON.stringify({ hubUrl: req.bootstrap.hubUrl, hubCa: req.bootstrap.hubCa, token: req.bootstrap.token }) }],
         };
