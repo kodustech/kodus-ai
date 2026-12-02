@@ -404,8 +404,10 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 		if feature == protocol.FeatureServiceStates && a.cfg.Parts.ExitedServices == nil {
 			continue
 		}
-		// Only a driver that reads the services' state, and the claim's memory events, can watch a workload.
-		if feature == protocol.FeatureWorkloadWatch && (a.cfg.Parts.ServiceStates == nil || a.cfg.Parts.Health == nil) {
+		// Only a driver that reads the services' state can watch a workload. The claim's memory events (Health) add
+		// the cgroup's OOM count where the cell has claim limits; without them a service's own exit, OOM kill and
+		// restarts are still reported (a boat host runs without claim limits).
+		if feature == protocol.FeatureWorkloadWatch && a.cfg.Parts.ServiceStates == nil {
 			continue
 		}
 		// Only a cell that bakes has a bake to report as failed, and a seal to count the kept images for.

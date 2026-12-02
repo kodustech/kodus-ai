@@ -209,3 +209,35 @@ func TestTheWatcherStopsWithItsContext(t *testing.T) {
 	go func() { h.a.watchWorkloads(ctx); close(done) }()
 	<-done
 }
+
+// A cell without claim limits (no memory reader, as on a boat host) still watches its services: a service that
+// exited after ready is reported, and the hello offers the feature.
+func TestAServiceExitIsReportedWithoutAMemoryReader(t *testing.T) {
+	r := &stateReader{states: []driver.ServiceState{{Name: "app", Status: "running"}}}
+	h := newHarness(t, func(c *Config) { c.Parts.ServiceStates, c.Parts.Health = r, nil })
+	offered := false
+	for _, f := range h.a.hello(false).Features {
+		offered = offered || f == protocol.FeatureWorkloadWatch
+	}
+	if !offered {
+		t.Fatalf("a cell that reads its services' state does not offer %s", protocol.FeatureWorkloadWatch)
+	}
+	h.a.accepts = map[string]bool{protocol.FeatureWorkloadWatch: true}
+	h.ready("claim-1")
+	if n := looks(h, 2); n != 0 {
+		t.Fatalf("a healthy claim sent %d frames", n)
+	}
+	r.set([]driver.ServiceState{{Name: "app", Status: "exited", ExitCode: 1}}, 0)
+	if n := looks(h, 2); n != 1 {
+		t.Fatalf("want one frame for the exited service, got %d", n)
+	}
+	var lines []string
+	for _, f := range h.conn.frames {
+		if isWorkloadFrame(f) {
+			lines = append(lines, f.(*protocol.ClaimProgressBody).Lines...)
+		}
+	}
+	if got := strings.Join(lines, "|"); !strings.Contains(got, "app:exited:1:0") {
+		t.Fatalf("lines %q", got)
+	}
+}

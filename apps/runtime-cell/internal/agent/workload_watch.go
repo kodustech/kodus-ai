@@ -119,12 +119,16 @@ func (a *Agent) checkWorkload(ctx context.Context, c *claims.Claim) {
 		c.Log.Warn("workload.states_unreadable", "err", err)
 		return
 	}
+	// The claim's cgroup OOM count, where the cell has claim limits: without them (no Health) each service's own
+	// OOMKilled still says it.
 	var oomKills uint64
-	if h, herr := a.cfg.Parts.Health.MachineHealth(rctx, ref); herr == nil {
+	if a.cfg.Parts.Health != nil {
+		h, herr := a.cfg.Parts.Health.MachineHealth(rctx, ref)
+		if herr != nil {
+			c.Log.Warn("workload.health_unreadable", "err", herr)
+			return
+		}
 		oomKills = h.OOMKills
-	} else {
-		c.Log.Warn("workload.health_unreadable", "err", herr)
-		return
 	}
 	// A maintenance that began during the reads makes them untrustworthy.
 	if now, e := c.Maintenance(); now || e != epoch {
