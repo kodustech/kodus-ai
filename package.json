@@ -335,7 +335,6 @@
         "nanoid": "^6.0.2",
         "nodemailer": "^10.6.2",
         "octokit": "^5.0.5",
-        "openai": "^7.67.0",
         "p-limit": "^7.3.3",
         "passport": "^0.7.0",
         "passport-jwt": "^4.0.1",
