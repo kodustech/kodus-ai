@@ -40,7 +40,8 @@ export interface CreateHostRequest {
     saveable?: true;
 }
 
-export type ProviderHostState = 'pending' | 'running' | 'stopped' | 'gone' | 'failed';
+/** `stopping`: a stop was asked and the provider is still saving the disk; a host may be resumed only from `stopped`. */
+export type ProviderHostState = 'pending' | 'running' | 'stopping' | 'stopped' | 'gone' | 'failed';
 
 export interface ProviderHost {
     providerId: string;
@@ -48,6 +49,11 @@ export interface ProviderHost {
     tags: Partial<HostTags>;
     /** The provider's reason when failed or degraded (boat `error`, `healthReason`): logs only. */
     reason?: string;
+}
+
+export interface ResumeHostRequest {
+    cls: HostClass;
+    bootstrap: BootstrapPayload;
 }
 
 export interface HostClassFacts {
@@ -96,6 +102,16 @@ export interface HostProvider {
     destroy(providerId: string): Promise<void>;
     /** Optional: push the host's dead-man deadline to now + ttlSeconds (boat ttlSeconds). */
     extend?(providerId: string, ttlSeconds: number): Promise<void>;
+    /**
+     * Optional: asks the provider to stop the host and keep its disk (boat stop). Returns when the stop started: the host is
+     * `stopping` and reaches `stopped` later, read with `get`. Idempotent. Only a host created `saveable` survives a stop.
+     */
+    stop?(providerId: string): Promise<void>;
+    /**
+     * Optional: starts a `stopped` host again on the same disk and hands it a fresh bootstrap (the old identity was sealed away).
+     * Throws a ProviderError when the host is not stopped, is gone, or its stop data expired.
+     */
+    resume?(providerId: string, req: ResumeHostRequest): Promise<ProviderHost>;
     /** Optional: named images of a host (the template step). */
     readonly images?: HostImagePort;
 }

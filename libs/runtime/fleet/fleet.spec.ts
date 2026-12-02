@@ -22,6 +22,15 @@ describe('host pools', () => {
         expect(pool.perRun).toEqual({ registrationTimeoutSeconds: 600, maxRunMinutes: 120 });
     });
 
+    it('keepBuildHost is off unless named, defaults to 4 hosts and 7 idle days, stays under the 14 days boat keeps a stop, and never changes the spec hash', () => {
+        expect(parseHostPool(boatPool).perRun.keepBuildHost).toBeUndefined();
+        const on = (keepBuildHost: unknown) => parseHostPool({ ...boatPool, perRun: { keepBuildHost } });
+        expect(on({}).perRun.keepBuildHost).toEqual({ maxHosts: 4, idleDays: 7 });
+        expect(on({ maxHosts: 2, idleDays: 3 }).perRun.keepBuildHost).toEqual({ maxHosts: 2, idleDays: 3 });
+        for (const bad of [{ idleDays: 14 }, { idleDays: 0 }, { maxHosts: 0 }, { maxHosts: 51 }, { hosts: 1 }]) expect(() => on(bad)).toThrow();
+        expect(poolSpecHash(on({}))).toBe(poolSpecHash(parseHostPool(boatPool)));
+    });
+
     it("a boat class may name the cell base its Run hosts start from: a kodus-cell- saved image, never an environment template", () => {
         const cls = (base: string) => ({ kind: 'HostPool', name: 'boat-eu', scope: 'kodus', provider: 'boat', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'boat-l', provider: 'boat', boat: { type: 'large', base } } });
         expect(parseHostPool(cls('kodus-cell-r42-gvisor')).hostClass).toMatchObject({ boat: { base: 'kodus-cell-r42-gvisor' } });

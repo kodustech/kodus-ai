@@ -78,12 +78,29 @@ describe('the boat adapter', () => {
         const { boat, provider } = make();
         const h = await provider.create(request());
         expect(h.state).toBe('pending');
-        for (const [state, want] of [['ready', 'running'], ['idle', 'running'], ['archived', 'stopped'], ['error', 'failed'], ['cloning', 'pending']] as const) {
+        for (const [state, want] of [['ready', 'running'], ['idle', 'running'], ['archiving', 'stopping'], ['archived', 'stopped'], ['error', 'failed'], ['cloning', 'pending']] as const) {
             boat.setState(h.providerId, state);
             expect((await provider.get(h.providerId))?.state).toBe(want);
         }
         boat.setState(h.providerId, 'cancelled');
         expect(await provider.get(h.providerId)).toBeNull();
+    });
+
+    it('stops a host and says `stopping` until boat has archived it, and resumes only from stopped: bootstrap written again', async () => {
+        const { boat, provider } = make();
+        const h = await provider.create({ ...request('tpl-1'), saveable: true });
+        boat.setState(h.providerId, 'ready');
+        await provider.stop!(h.providerId);
+        expect(boat.calls.at(-1)).toMatchObject({ method: 'POST', path: `/sandboxes/${h.providerId}/stop` });
+        expect((await provider.get(h.providerId))?.state).toBe('stopping');
+        // boat refuses a resume while the disk is still being saved; the port surfaces it, the caller waits for `stopped`.
+        await expect(provider.resume!(h.providerId, { cls, bootstrap: request().bootstrap })).rejects.toBeInstanceOf(ProviderError);
+        boat.setState(h.providerId, 'archived');
+        expect((await provider.get(h.providerId))?.state).toBe('stopped');
+        const r = await provider.resume!(h.providerId, { cls, bootstrap: { ...request().bootstrap, token: 'kcf_second' } });
+        expect(r.providerId).toBe(h.providerId);
+        expect(boat.calls.find((c) => c.path === `/sandboxes/${h.providerId}/resume`)?.body).toEqual({ ttlSeconds: 7200, failFast: false });
+        expect(JSON.parse(boat.files.get(h.providerId)!.get(BOOTSTRAP_PATH)!)).toMatchObject({ token: 'kcf_second' });
     });
 
     it('extends a host by setting its TTL, and deletes it with the confirmation header naming it', async () => {

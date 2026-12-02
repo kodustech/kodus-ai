@@ -1,4 +1,4 @@
-import { BOOTSTRAP_PATH, type CreateHostRequest, type HostClassFacts, type HostImagePort, type HostProvider, type HostTags, type ProviderHost, type ProviderHostState, type ProviderQuotas, type SavedImage } from '@libs/runtime/fleet/host-provider';
+import { BOOTSTRAP_PATH, type CreateHostRequest, type HostClassFacts, type HostImagePort, type HostProvider, type HostTags, type ProviderHost, type ProviderHostState, type ProviderQuotas, type ResumeHostRequest, type SavedImage } from '@libs/runtime/fleet/host-provider';
 import type { HostClass } from '@libs/runtime/fleet/pool';
 import { ProviderError } from '@libs/runtime/fleet/provider-error';
 
@@ -29,7 +29,7 @@ const STATES: Record<string, ProviderHostState> = {
     ready: 'running',
     idle: 'running',
     running: 'running',
-    archiving: 'stopped',
+    archiving: 'stopping',
     archived: 'stopped',
     error: 'failed',
 };
@@ -123,6 +123,23 @@ export class BoatHostProvider implements HostProvider {
 
     async extend(providerId: string, ttlSeconds: number): Promise<void> {
         await this.call('PATCH', `/sandboxes/${encodeURIComponent(providerId)}`, { ttlSeconds });
+    }
+
+    /** boat `POST /sandboxes/{id}/stop`: saves the disk, then removes the machine. Returns at once (`archiving`); `get` says `stopped` once `archived`. A second stop is safe. */
+    async stop(providerId: string): Promise<void> {
+        await this.call('POST', `/sandboxes/${encodeURIComponent(providerId)}/stop`, {});
+    }
+
+    /**
+     * boat `POST /sandboxes/{id}/resume`, then the bootstrap file again: the disk was sealed (identity, token file and /tmp are
+     * gone), and a resume takes no `files`, so the file is written with `PUT /sandboxes/{id}/files`, which waits for the sandbox to
+     * be ready. The class's ttl applies again; the build waits for a machine rather than failing fast.
+     */
+    async resume(providerId: string, req: ResumeHostRequest): Promise<ProviderHost> {
+        if (req.cls.provider !== 'boat') throw new ProviderError('invalid_class', 'not_a_boat_class');
+        const r = await this.call<{ sandbox: BoatSandbox }>('POST', `/sandboxes/${encodeURIComponent(providerId)}/resume`, { ttlSeconds: req.cls.boat.ttlSeconds, failFast: false });
+        await this.call('PUT', `/sandboxes/${encodeURIComponent(providerId)}/files`, { path: BOOTSTRAP_PATH, encoding: 'utf8', content: JSON.stringify({ hubUrl: req.bootstrap.hubUrl, hubCa: req.bootstrap.hubCa, token: req.bootstrap.token }) });
+        return hostOf(r.sandbox);
     }
 
     readonly images: HostImagePort = {

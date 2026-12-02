@@ -103,6 +103,19 @@ export const HostPoolSchema = z
                         maxHosts: z.number().int().min(1).max(50).default(4),
                     })
                     .optional(),
+                /**
+                 * Kept build hosts (section 8.2.3): after a template build that ended well, the environment's setup host is
+                 * stopped, not destroyed, and resumed for that environment's next template build, so its Docker images and build
+                 * cache survive. At most one per organization and environment; `maxHosts` bounds the pool's kept hosts;
+                 * `idleDays` (under boat's 14 days of stop data) is how long an unused one is kept. Absent: off, a build host is
+                 * destroyed after its build as before. Run hosts are never kept.
+                 */
+                keepBuildHost: z
+                    .strictObject({
+                        maxHosts: z.number().int().min(1).max(50).default(4),
+                        idleDays: z.number().int().min(1).max(13).default(7),
+                    })
+                    .optional(),
             })
             .default({ registrationTimeoutSeconds: 600, maxRunMinutes: 120 }),
         health: z.strictObject({ maxConsecutiveFailures: z.number().int().min(1).max(100).default(3) }).default({ maxConsecutiveFailures: 3 }),

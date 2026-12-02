@@ -1,23 +1,25 @@
-import type { CreateHostRequest, HostImagePort, HostProvider, HostTags, ProviderHost, ProviderHostState, SavedImage } from './host-provider';
+import type { CreateHostRequest, HostImagePort, HostProvider, HostTags, ProviderHost, ProviderHostState, ResumeHostRequest, SavedImage } from './host-provider';
 import type { HostClass } from './pool';
+import { ProviderError } from './provider-error';
 
 // The in-process provider (docs/runtime/host-providers.md §13 step 5): the
 // conformance suite's reference, the fleet's specs, and a dev runtime-fleet
 // with RUNTIME_FLEET_FAKE_PROVIDER=1, which the production image refuses.
 // It makes no machine: a host is a row in memory.
 
-type Op = 'create' | 'get' | 'list' | 'destroy' | 'extend';
+type Op = 'create' | 'get' | 'list' | 'destroy' | 'extend' | 'stop' | 'resume';
 
 /** A provider that keeps hosts in memory: idempotent by client token, pages its list, fails on demand. */
 export class FakeHostProvider implements HostProvider {
     readonly kind = 'fake' as const;
-    readonly hosts = new Map<string, ProviderHost & { clientToken: string; from?: string; bootstrap?: CreateHostRequest['bootstrap']; ttlSeconds?: number }>();
+    readonly hosts = new Map<string, ProviderHost & { clientToken: string; from?: string; bootstrap?: CreateHostRequest['bootstrap']; ttlSeconds?: number; stopGetsLeft?: number; resumes?: number }>();
     readonly calls: Array<{ op: Op; id?: string }> = [];
     private readonly failures: Array<{ op: Op; error: Error }> = [];
     private seq = 0;
     readonly savedImages = new Map<string, SavedImage>();
 
-    constructor(private readonly opts: { installation?: string; pageSize?: number; startState?: ProviderHostState } = {}) {}
+    /** `stopLagGets`: how many reads still say `stopping` after a stop (boat takes about 46 s to reach `stopped`). */
+    constructor(private readonly opts: { installation?: string; pageSize?: number; startState?: ProviderHostState; stopLagGets?: number } = {}) {}
 
     get installation() {
         return this.opts.installation ?? 'it-installation';
@@ -68,6 +70,10 @@ export class FakeHostProvider implements HostProvider {
         this.calls.push({ op: 'get', id: providerId });
         this.maybeFail('get');
         const h = this.hosts.get(providerId);
+        if (h?.state === 'stopping') {
+            if ((h.stopGetsLeft ?? 0) > 0) h.stopGetsLeft = (h.stopGetsLeft ?? 0) - 1;
+            else h.state = 'stopped';
+        }
         return h && h.state !== 'gone' ? view(h) : null;
     }
 
@@ -95,6 +101,28 @@ export class FakeHostProvider implements HostProvider {
         this.maybeFail('extend');
         const h = this.hosts.get(providerId);
         if (h) h.ttlSeconds = ttlSeconds;
+    }
+
+    async stop(providerId: string) {
+        this.calls.push({ op: 'stop', id: providerId });
+        this.maybeFail('stop');
+        const h = this.hosts.get(providerId);
+        if (!h || h.state === 'gone') throw new ProviderError('invalid_class', 'not_found');
+        if (h.state === 'stopped' || h.state === 'stopping') return;
+        h.state = 'stopping';
+        h.stopGetsLeft = this.opts.stopLagGets ?? 0;
+    }
+
+    async resume(providerId: string, req: ResumeHostRequest): Promise<ProviderHost> {
+        this.calls.push({ op: 'resume', id: providerId });
+        this.maybeFail('resume');
+        const h = this.hosts.get(providerId);
+        // A stop that is still saving the disk cannot be resumed from: the caller waits for `stopped`.
+        if (!h || h.state !== 'stopped') throw new ProviderError('transient', h && h.state !== 'gone' ? 'not_stopped' : 'not_found');
+        h.state = 'running';
+        h.bootstrap = req.bootstrap;
+        h.resumes = (h.resumes ?? 0) + 1;
+        return view(h);
     }
 
     readonly images: HostImagePort = {

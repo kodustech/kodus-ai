@@ -339,7 +339,7 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
 async function waitRunning(hostId: string, providerId: string, provider: HostProvider, d: PerRunHostDeps, t: PerRunTiming) {
     for (let i = 0; i < 120; i++) {
         const h = await d.step(`poll:${i}`, () => provider.get(providerId), FLEET_STEP_RETRY);
-        if (!h || h.state === 'gone' || h.state === 'failed' || h.state === 'stopped') throw new HostFailed('host_lost');
+        if (!h || h.state === 'gone' || h.state === 'failed' || h.state === 'stopped' || h.state === 'stopping') throw new HostFailed('host_lost');
         if (h.state === 'running') {
             await d.step('host.bootstrapping', () => d.store.moveHost(hostId, 'bootstrapping', 'running'), FLEET_STEP_RETRY);
             return;

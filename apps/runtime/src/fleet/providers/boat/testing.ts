@@ -47,6 +47,8 @@ export class RecordedBoat {
     private readonly failures: Array<{ route: string; answer: Answer }> = [];
     private readonly saved = new Map<string, { name: string; status: string; sourceSandboxId: string; createdAt: string }>();
     private seq = 0;
+    /** What PUT /sandboxes/{id}/files wrote, by sandbox and path. */
+    readonly files = new Map<string, Map<string, string>>();
     /** GET /limits as documented (LimitsFields), a $20 plan with a few starts spent. */
     limits: any = {
         ok: true,
@@ -156,6 +158,29 @@ export class RecordedBoat {
             // The target is gone from every list once the operation exists.
             this.sandboxes.delete(id);
             return { status: 202, body: { ok: true, type: 'sandbox.deleting', operation: { id: `bdop_${'0'.repeat(32)}`, kind: 'sandbox', targetId: id, reason: 'explicit', status: 'pending', attemptCount: 0, requestedAt: '2026-11-17T12:00:00Z', completedAt: null } } };
+        }
+        const sub = path.match(/^\/sandboxes\/(bx_[a-z0-9]{8})\/(stop|resume|files)$/);
+        if (sub) {
+            const s = this.sandboxes.get(sub[1]);
+            if (!s) return notFound;
+            if (sub[2] === 'stop') {
+                // boat saves the disk, then removes the machine: `archiving` until the test settles it with setState('archived').
+                if (s.state !== 'archived') s.state = 'archiving';
+                return { status: s.state === 'archived' ? 200 : 202, body: { ok: true, type: 'sandbox.stopping', id: s.id, status: s.state, sandbox: this.view(s) } };
+            }
+            if (sub[2] === 'resume') {
+                if (s.state === 'archiving') return { status: 409, body: { ok: false, code: 'sandbox_stopping', message: 'recorded', error: { code: 'sandbox_stopping', message: 'recorded', status: 409 } } };
+                if (s.state !== 'archived') return { status: 409, body: { ok: false, code: 'not_stopped', message: 'recorded', error: { code: 'not_stopped', message: 'recorded', status: 409 } } };
+                s.state = 'ready';
+                return { status: 202, body: { ok: true, type: 'sandbox.resuming', id: s.id, status: 'resuming', sandbox: this.view(s) } };
+            }
+            // A write on a stopped sandbox has no machine to take it.
+            if (s.state === 'archived' || s.state === 'archiving') return { status: 409, body: { ok: false, code: 'machine_not_running', message: 'recorded', error: { code: 'machine_not_running', message: 'recorded', status: 409 } } };
+            const b = JSON.parse(raw ?? '{}');
+            const m = this.files.get(s.id) ?? new Map<string, string>();
+            m.set(b.path, b.content);
+            this.files.set(s.id, m);
+            return { status: 200, body: { ok: true, type: 'file.written', path: b.path } };
         }
         if (route === 'GET /limits') return { status: 200, body: this.limits };
         if (route === 'POST /saved-snapshots') {
