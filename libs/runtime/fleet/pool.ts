@@ -116,6 +116,12 @@ export const HostPoolSchema = z
                         idleDays: z.number().int().min(1).max(13).default(7),
                     })
                     .optional(),
+                /**
+                 * A Run's base and PR always get a host each (`run:<org>/<run>/<side>`), even when the pair fits one host, so
+                 * the PR's code never shares a machine with the base it is compared to. Costs one more host per Run. Absent or
+                 * false: one host for the pair when it fits, as before. Warm hosts serve each side (section 7.0.1).
+                 */
+                ownHostPerSide: z.boolean().optional(),
             })
             .default({ registrationTimeoutSeconds: 600, maxRunMinutes: 120 }),
         health: z.strictObject({ maxConsecutiveFailures: z.number().int().min(1).max(100).default(3) }).default({ maxConsecutiveFailures: 3 }),

@@ -1,0 +1,14 @@
+import { poolViewOf } from './host-pools';
+
+const row = (lifecycle: string, perRun: unknown) => ({ pool_id: 'p', scope: 'kodus', provider: 'boat', lifecycle, weight: 0, cordoned_at: null, spec: { perRun }, status: { scalable: true } });
+
+describe('poolViewOf', () => {
+    // Behavior: placement reads perRun.ownHostPerSide from the pool row, only on a perRun pool and only when it is exactly true.
+    it('carries ownHostPerSide of a perRun pool, and nothing else of it', () => {
+        expect(poolViewOf(row('perRun', { ownHostPerSide: true })).ownHostPerSide).toBe(true);
+        expect(poolViewOf(row('perRun', { ownHostPerSide: false })).ownHostPerSide).toBeUndefined();
+        expect(poolViewOf(row('perRun', { ownHostPerSide: 'yes' })).ownHostPerSide).toBeUndefined();
+        expect(poolViewOf(row('perRun', undefined)).ownHostPerSide).toBeUndefined();
+        expect(poolViewOf(row('pooled', { ownHostPerSide: true })).ownHostPerSide).toBeUndefined();
+    });
+});

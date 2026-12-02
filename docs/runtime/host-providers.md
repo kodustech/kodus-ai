@@ -475,7 +475,9 @@ perRun:
 - **Who gets one.** Only organizations and environments whose Runs asked this pool within `idleMinutes`
   (`runtime_pool_demand.since`), and only from a template that is ready: the fleet reads the template store without the
   resolver that starts a build, so a warm host never triggers one (the first Run still triggers it and waits as in section
-  8.2). Pair sides (`run:<org>/<run>/base`) and suite shards are not served from warm hosts.
+  8.2). A side of a pair split across hosts (`run:<org>/<run>/base` or `/pr`: a pair too big for one host, or a pool with
+  `perRun.ownHostPerSide`) is served like a Run's own key, one warm host per side, so `perEnvironment: 2` starts both
+  sides warm. A cold base (`/cold`) and suite shards are not: a cold confirmation must not start from the template's caches.
 - **Top-up and cost.** On a reconcile pass that made no host for a Run, the pool is topped up to `perEnvironment` per
   environment and `maxHosts` for the pool. The pool's breaker and quota gates apply first (a pool that is not scalable gets
   none), a warm host's failure counts in the breaker, and the top-up leaves the provider's start budget for Runs

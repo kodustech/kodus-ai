@@ -8,12 +8,13 @@ import { randomBytes } from 'crypto';
 
 const SEGMENT = '[^/\\s]{1,128}';
 const WARM = new RegExp(`^warm:(${SEGMENT})/(${SEGMENT})/([a-f0-9]{12})$`);
-const PLAIN_RUN = new RegExp(`^run:(${SEGMENT})/${SEGMENT}$`);
+// A Run's side key (base or PR, never `cold`: a cold confirmation must not start from a template's caches).
+const BINDABLE_RUN = new RegExp(`^run:(${SEGMENT})/${SEGMENT}(?:/(?:base|pr))?$`);
 
 /** The pattern the hub accepts for a warm key (fleet registration tokens, host rebind). */
 export const WARM_KEY_PATTERN = WARM.source;
-/** The pattern of a Run's own key without a side: the only key a warm host is bound to. */
-export const PLAIN_RUN_KEY_PATTERN = PLAIN_RUN.source;
+/** The keys a warm host may be bound to: a Run's own key, or one of its base or PR side keys. */
+export const WARM_BINDABLE_RUN_KEY_PATTERN = BINDABLE_RUN.source;
 
 export const newWarmKey = (organizationId: string, environmentId: string) => `warm:${organizationId}/${environmentId}/${randomBytes(6).toString('hex')}`;
 
@@ -25,15 +26,13 @@ export function parseWarmKey(key: string): { organizationId: string; environment
     return m ? { organizationId: m[1], environmentId: m[2] } : null;
 }
 
-/** The organization of a Run's plain key (`run:<org>/<run>`); null for a side key, a suite key or anything else. */
-export function plainRunKeyOrg(key: string): string | null {
-    return PLAIN_RUN.exec(key)?.[1] ?? null;
-}
-
-/** Whether a warm host of `warmKey` may be bound to `runKey`: the same organization, and a Run's plain key. */
+/**
+ * Whether a warm host of `warmKey` may be bound to `runKey`: the same organization, and a Run's own key or its base or PR
+ * side key (a pair split across hosts). Never a cold confirmation, a suite shard, a setup or a template.
+ */
 export function mayBindWarm(warmKey: string, runKey: string): boolean {
     const w = parseWarmKey(warmKey);
-    return !!w && plainRunKeyOrg(runKey) === w.organizationId;
+    return !!w && BINDABLE_RUN.exec(runKey)?.[1] === w.organizationId;
 }
 
 /** The host id of a warm host: its key's id, so a start retried names the same host. */

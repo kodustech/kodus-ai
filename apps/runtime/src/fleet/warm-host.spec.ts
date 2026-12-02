@@ -74,6 +74,18 @@ const warmStarts = (w: ReturnType<typeof world>) => [...new Map(w.started.filter
 const runStarts = (w: ReturnType<typeof world>) => w.started.filter((s) => s.boundKey.startsWith('run:'));
 
 describe('warm hosts: the reconcile pass', () => {
+    // A pair split across hosts (pool ownHostPerSide, or a pair too big for one host) asks one host per side.
+    it("binds a ready warm host to each side of a split Run, one host per side, and makes none for them", async () => {
+        const w = world({ perEnvironment: 2, idleMinutes: 30 });
+        const a = readyWarm(w);
+        const b = readyWarm(w);
+        for (const side of ['base', 'pr']) w.store.addDemand({ poolId: w.poolId, boundKey: `run:org-a/r-1/${side}`, organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        await reconcileOnce(w.rd);
+        expect(w.hub.bound.map((x) => x.to).sort()).toEqual(['run:org-a/r-1/base', 'run:org-a/r-1/pr']);
+        expect(new Set(w.hub.bound.map((x) => x.hostId))).toEqual(new Set([a.hostId, b.hostId]));
+        expect(runStarts(w)).toEqual([]);
+    });
+
     it('binds a ready warm host to the Run that asks, and makes no host for it', async () => {
         const w = world();
         const warm = readyWarm(w);
@@ -312,12 +324,16 @@ describe('warm hosts: the host workflow', () => {
 });
 
 describe('warm keys', () => {
-    it('name one organization and environment, and bind only to a plain Run key of the same organization', () => {
+    it("name one organization and environment, and bind only to a Run's own key or its base or PR side key, of the same organization", () => {
         const k = newWarmKey('org-a', 'env-1');
         expect(parseWarmKey(k)).toEqual({ organizationId: 'org-a', environmentId: 'env-1' });
         expect(mayBindWarm(k, 'run:org-a/r-1')).toBe(true);
         expect(mayBindWarm(k, 'run:org-b/r-1')).toBe(false);
-        expect(mayBindWarm(k, 'run:org-a/r-1/base')).toBe(false);
+        expect(mayBindWarm(k, 'run:org-a/r-1/base')).toBe(true);
+        expect(mayBindWarm(k, 'run:org-a/r-1/pr')).toBe(true);
+        expect(mayBindWarm(k, 'run:org-b/r-1/pr')).toBe(false);
+        // A cold confirmation must not start from the template's images and caches.
+        expect(mayBindWarm(k, 'run:org-a/r-1/cold')).toBe(false);
         expect(mayBindWarm(k, 'suite:org-a/sr/0')).toBe(false);
         expect(mayBindWarm(k, 'template:org-a/env-1')).toBe(false);
         expect(mayBindWarm('run:org-a/r-1', 'run:org-a/r-2')).toBe(false);

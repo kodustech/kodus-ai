@@ -1,7 +1,7 @@
 import { Body, Controller, HttpCode, HttpException, Inject, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 
-import { PLAIN_RUN_KEY_PATTERN, WARM_KEY_PATTERN } from '@libs/runtime/fleet/warm-host';
+import { WARM_BINDABLE_RUN_KEY_PATTERN, WARM_KEY_PATTERN } from '@libs/runtime/fleet/warm-host';
 
 import { FleetAuthGuard } from '../../shared/identity/internal-auth.guard';
 import { peerIdentity } from '../../shared/identity/tls-identity';
@@ -24,7 +24,7 @@ const MintBody = z.strictObject({
     ttlSeconds: z.number().int().min(60).max(3600),
 });
 
-const BindBody = z.strictObject({ from: z.string().regex(new RegExp(WARM_KEY_PATTERN)), to: z.string().regex(new RegExp(PLAIN_RUN_KEY_PATTERN)) });
+const BindBody = z.strictObject({ from: z.string().regex(new RegExp(WARM_KEY_PATTERN)), to: z.string().regex(new RegExp(WARM_BINDABLE_RUN_KEY_PATTERN)) });
 
 const SEAL_STATUS = { no_cell: 404, not_template: 409, not_connected: 409, refused: 409 } as const;
 

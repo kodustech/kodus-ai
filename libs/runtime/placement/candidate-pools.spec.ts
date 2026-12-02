@@ -179,6 +179,16 @@ describe('a Run whose two sides do not fit one host', () => {
         expect(candidatePools([sized(large)], ask('cold', 4096, 2))?.boundKey).toBe('run:kodus/r-1');
     });
 
+    // Behavior: a pool that asks for it splits every pair, even one that fits and one whose size is unknown.
+    it('a pool with ownHostPerSide gives each side its own key whatever the size; a cold base too', () => {
+        const own = pool({ ...boat, hostClass: large, ownHostPerSide: true });
+        expect(candidatePools([own], ask('base', 1024, 1))).toMatchObject({ boundKey: 'run:kodus/r-1/base', splitSides: true });
+        expect(candidatePools([own], { ...run, side: 'pr' })).toMatchObject({ boundKey: 'run:kodus/r-1/pr', splitSides: true });
+        expect(candidatePools([own], { ...run, side: 'cold' })?.boundKey).toBe('run:kodus/r-1/cold');
+        // Only the first perRun pool decides; a setup or a suite shard is never split.
+        expect(candidatePools([own], { organizationId: 'kodus', consumer: 'setup', setupKey: 's-1' })?.splitSides).toBeUndefined();
+    });
+
     // Behavior: a pool with no recorded host class never splits, as before.
     it('a pool without a host class keeps the single key even for a large size', () => {
         expect(candidatePools([sized(undefined)], ask('pr', 8192))?.boundKey).toBe('run:kodus/r-1');

@@ -22,10 +22,17 @@ describe('binding a warm host to a Run', () => {
         expect(store.cells.get('cell-1')!.boundKey).toBe('run:org-a/r-1');
     });
 
-    it("refuses another organization's Run, a side key, and a key that is not warm", async () => {
+    it("moves the cell to one side of a Run split across hosts", async () => {
+        const { store, fleet } = setup();
+        expect(await fleet.bind('host-1', WARM, 'run:org-a/r-1/pr', 'fleet')).toEqual({ ok: true, cellId: 'cell-1' });
+        expect(store.cells.get('cell-1')!.boundKey).toBe('run:org-a/r-1/pr');
+    });
+
+    it("refuses another organization's Run, a cold base, and a key that is not warm", async () => {
         const { store, fleet } = setup();
         expect(await fleet.bind('host-1', WARM, 'run:org-b/r-1', 'fleet')).toEqual({ ok: false, reason: 'not_allowed' });
-        expect(await fleet.bind('host-1', WARM, 'run:org-a/r-1/base', 'fleet')).toEqual({ ok: false, reason: 'not_allowed' });
+        expect(await fleet.bind('host-1', WARM, 'run:org-b/r-1/base', 'fleet')).toEqual({ ok: false, reason: 'not_allowed' });
+        expect(await fleet.bind('host-1', WARM, 'run:org-a/r-1/cold', 'fleet')).toEqual({ ok: false, reason: 'not_allowed' });
         expect(await fleet.bind('host-1', 'template:org-a/env-1', 'run:org-a/r-1', 'fleet')).toEqual({ ok: false, reason: 'not_allowed' });
         expect(store.cells.get('cell-1')!.boundKey).toBe(WARM);
     });

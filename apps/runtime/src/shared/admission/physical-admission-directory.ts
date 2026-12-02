@@ -66,7 +66,8 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
             ...(req.kind === 'setup' && req.setupKey ? { setupKey: req.setupKey } : {}),
             ...(req.isolation ? { isolation: req.isolation } : {}),
             // A pair that does not fit one host of the first perRun pool gets one host per side (candidatePools).
-            ...(req.kind === 'run' && req.size ? { sideSize: { memoryMb: req.size.memoryMb, cpus: req.size.cpus }, ...(side ? { side } : {}) } : {}),
+            ...(side ? { side } : {}),
+            ...(req.kind === 'run' && req.size ? { sideSize: { memoryMb: req.size.memoryMb, cpus: req.size.cpus } } : {}),
         });
     }
 

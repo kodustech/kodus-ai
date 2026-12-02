@@ -24,6 +24,8 @@ export interface PoolView {
     scalable: boolean;
     /** What one perRun host of the pool's class holds (the controller's word, from the provider adapter); absent: unknown, so the pair is assumed to fit. */
     hostClass?: HostCapacity;
+    /** perRun.ownHostPerSide: a Run's base and PR always get a host each, whatever their size (docs/runtime/proposal-boat-boundaries.md item 2). */
+    ownHostPerSide?: boolean;
 }
 
 /** What a host holds, in MB and CPUs, before the cell's own reserve. */
@@ -143,9 +145,15 @@ export function candidatePools(pools: readonly PoolView[], ask: PlacementAsk): P
     const ordered = [...usable].sort((a, b) => Number(b.scope === own) - Number(a.scope === own) || b.weight - a.weight || a.poolId.localeCompare(b.poolId));
     const perRunPools = ordered.filter((p) => p.lifecycle === 'perRun');
     const perRun = perRunPools.map((p) => p.poolId);
-    // Decided here, where the host class and the size meet: a pair that cannot share the first perRun host gets a host per side.
+    // Decided here, where the host class and the size meet: a pair that cannot share the first perRun host gets a host per
+    // side, and so does every pair when that pool asks for it (ownHostPerSide).
+    const first = perRunPools[0];
     const splitSides =
-        ask.consumer === 'runtime' && !!ask.runId && !!ask.sideSize && !!perRunPools.length && ordered[0] === perRunPools[0] && !pairFitsHost(ask.sideSize, perRunPools[0].hostClass);
+        ask.consumer === 'runtime' &&
+        !!ask.runId &&
+        !!first &&
+        ordered[0] === first &&
+        (first.ownHostPerSide === true || (!!ask.sideSize && !pairFitsHost(ask.sideSize, first.hostClass)));
     return {
         pools: ordered.map((p) => p.poolId),
         perRun,
