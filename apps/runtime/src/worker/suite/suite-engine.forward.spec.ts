@@ -177,7 +177,7 @@ describe('a service found down whose diagnostics cannot be read', () => {
     it('stores an unreadable marker with the reason when the exec exits non-zero', async () => {
         const w = world({ specs: { 'a.cy.ts': {} }, forwardDown: down });
         const exec = w.cell.exec.bind(w.cell);
-        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => (req.stepId.includes(':diag:') ? { ...(await exec(claimId, req)), exitCode: 1 } : exec(claimId, req))) as typeof exec;
+        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => ((req as { stepId: string }).stepId.includes(':diag:') ? { ...(await exec(claimId, req)), exitCode: 1 } : exec(claimId, req))) as typeof exec;
         await w.engine.run(baselineRequest(), w.inputs());
         expect((await shard0(w)).diagnostics?.[0]).toEqual({ service: 'firebase', claimId: expect.any(String), top: [], unreadable: 'exit_nonzero' });
     });
@@ -185,7 +185,7 @@ describe('a service found down whose diagnostics cannot be read', () => {
     it('stores an unreadable marker when the exec throws', async () => {
         const w = world({ specs: { 'a.cy.ts': {} }, forwardDown: down });
         const exec = w.cell.exec.bind(w.cell);
-        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => (req.stepId.includes(':diag:') ? Promise.reject(new Error('gone')) : exec(claimId, req))) as typeof exec;
+        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => ((req as { stepId: string }).stepId.includes(':diag:') ? Promise.reject(new Error('gone')) : exec(claimId, req))) as typeof exec;
         await w.engine.run(baselineRequest(), w.inputs());
         expect((await shard0(w)).diagnostics?.[0]).toEqual({ service: 'firebase', claimId: expect.any(String), top: [], unreadable: 'error' });
     });
