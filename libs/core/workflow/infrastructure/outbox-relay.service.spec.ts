@@ -3,6 +3,7 @@ import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-clas
 import {
     INBOX_REAPER_CONSUMER_TIMEOUTS,
     OutboxRelayService,
+    UNFINISHED_MESSAGE_RETENTION_DAYS,
 } from './outbox-relay.service';
 
 jest.mock('@libs/core/log/logger', () => ({
@@ -489,5 +490,46 @@ describe('OutboxRelayService names the lost work', () => {
         expect(
             inboxRepository.reclaimStaleMessagesByConsumer,
         ).toHaveBeenCalled();
+    });
+});
+
+describe('OutboxRelayService.cleanupOldMessages', () => {
+    it('also deletes messages that never finished, past the retention window, so their jobs can go', async () => {
+        const outboxRepository = {
+            deleteProcessedOlderThan: jest.fn().mockResolvedValue(4),
+            deleteUnsentOlderThan: jest.fn().mockResolvedValue(1),
+        };
+        const inboxRepository = {
+            deleteProcessedOlderThan: jest.fn().mockResolvedValue(5),
+            deleteUnprocessedOlderThan: jest.fn().mockResolvedValue(28),
+        };
+        const service = new OutboxRelayService(
+            outboxRepository as any,
+            inboxRepository as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            { get: jest.fn() } as any,
+            {} as any,
+            {} as any,
+            {} as any,
+        );
+
+        const before = Date.now();
+        await service.cleanupOldMessages();
+
+        const daysAgo = (mock: jest.Mock) =>
+            Math.round(
+                (before - (mock.mock.calls[0][0] as Date).getTime()) /
+                    86_400_000,
+            );
+        expect(daysAgo(outboxRepository.deleteProcessedOlderThan)).toBe(7);
+        expect(daysAgo(inboxRepository.deleteProcessedOlderThan)).toBe(7);
+        expect(daysAgo(outboxRepository.deleteUnsentOlderThan)).toBe(
+            UNFINISHED_MESSAGE_RETENTION_DAYS,
+        );
+        expect(daysAgo(inboxRepository.deleteUnprocessedOlderThan)).toBe(
+            UNFINISHED_MESSAGE_RETENTION_DAYS,
+        );
     });
 });
