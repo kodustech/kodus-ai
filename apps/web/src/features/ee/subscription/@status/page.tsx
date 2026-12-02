@@ -2,6 +2,7 @@ import { authorizedFetch } from "@services/fetch";
 import { getLLMConfigStatus } from "@services/organizationParameters/fetch";
 import { SETUP_PATHS } from "@services/setup";
 import { hasVisibleModels } from "src/features/ee/byok/_utils";
+import { getConnections } from "@services/setup/fetch";
 import type { TeamMembersResponse } from "@services/setup/types";
 import { auth } from "src/core/config/auth";
 import { publicDomainsSet } from "src/core/utils/email";
@@ -11,6 +12,7 @@ import {
     getOrganizationMembers,
     MEMBERS_UNAVAILABLE,
     recalculateTrialUnlocks,
+    type OrganizationMemberListResult,
 } from "../_services/billing/fetch";
 import { Redirect } from "./_components";
 
@@ -18,6 +20,41 @@ const hasCompanyEmail = (email?: string | null) => {
     const domain = email?.split("@")[1]?.toLowerCase();
 
     return Boolean(domain && !publicDomainsSet.has(domain));
+};
+
+/**
+ * The code host's members, read per Git connection when the workspace has
+ * several (an unnamed read can't pick one). Unknown when any connection
+ * can't be read: a partial count is not a headcount.
+ */
+const codeHostMembers = async (
+    teamId: string,
+): Promise<OrganizationMemberListResult> => {
+    const connectionIds = (await getConnections(teamId).catch(() => []))
+        .filter(
+            (connection) =>
+                connection.category === "CODE_MANAGEMENT" &&
+                connection.connectionId,
+        )
+        .map((connection) => connection.connectionId as string);
+    if (connectionIds.length < 2) {
+        return getOrganizationMembers({ teamId }).catch(
+            () => MEMBERS_UNAVAILABLE,
+        );
+    }
+    const lists = await Promise.all(
+        connectionIds.map((connectionId) =>
+            getOrganizationMembers({ teamId, connectionId }).catch(
+                () => MEMBERS_UNAVAILABLE,
+            ),
+        ),
+    );
+    if (lists.some((list) => list.status !== "ok")) return MEMBERS_UNAVAILABLE;
+    return {
+        status: "ok",
+        complete: lists.every((list) => list.status === "ok" && list.complete),
+        members: lists.flatMap((list) => list.members),
+    };
 };
 
 export default async function SubscriptionStatus() {
@@ -28,7 +65,7 @@ export default async function SubscriptionStatus() {
             authorizedFetch<TeamMembersResponse>(SETUP_PATHS.TEAM_MEMBERS, {
                 params: { teamId },
             }),
-            getOrganizationMembers({ teamId }).catch(() => MEMBERS_UNAVAILABLE),
+            codeHostMembers(teamId),
             getLLMConfigStatus().catch(() => undefined),
         ]);
 

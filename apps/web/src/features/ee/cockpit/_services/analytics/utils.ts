@@ -14,7 +14,7 @@ import { getSelectedRepository } from "../../_helpers/get-selected-repository";
  * whole organization). Asked once per render however many charts read, and
  * only a refusal (403) blanks them: any other failure surfaces as an error.
  */
-const mayReadCockpit = cache(async (repository?: string | null) => {
+export const mayReadCockpit = cache(async (repository?: string | null) => {
     try {
         await authorizedFetch(pathToApiUrl("/cockpit/access"), {
             params: repository ? { repository } : {},
