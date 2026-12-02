@@ -1,4 +1,4 @@
-import { ConfigModuleOptions } from '@nestjs/config/dist/interfaces';
+import type { ConfigModuleOptions } from '@nestjs/config';
 import * as Joi from 'joi';
 import { environmentConfigLoader } from './loaders/environment.loader';
 import { configSchema } from './schemas/config.schema';
@@ -11,8 +11,11 @@ export const configOptions: ConfigModuleOptions = {
     validationSchema: Joi.object().keys({
         ...configSchema.keys,
     }),
+    // @nestjs/config 12: Joi's options go under `libraryOptions`.
     validationOptions: {
-        allowUnknown: true,
-        abortEarly: true,
+        libraryOptions: {
+            allowUnknown: true,
+            abortEarly: true,
+        },
     },
 };
