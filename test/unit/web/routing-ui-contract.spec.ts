@@ -16,7 +16,7 @@ import {
     normalizeRouting,
     routingHref,
     routingModelLabels,
-} from '../../apps/web/src/features/ee/byok/_components/routing/routing-state';
+} from 'src/features/ee/byok/_components/routing/routing-state';
 
 const providers = [
     BYOKProvider.OPENAI,
