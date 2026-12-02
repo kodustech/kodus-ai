@@ -281,12 +281,12 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                 fullPayload,
             );
 
-            const trimmed = await jobs.trimCliReviewPayloadsOlderThan({
+            const batch = await jobs.trimCliReviewPayloadsOlderThan({
                 olderThan: cutoff,
                 batchSize: 100,
             });
 
-            expect(trimmed).toBe(1);
+            expect(batch).toMatchObject({ trimmed: 1, candidates: 1 });
             const after = await jobRow(oldCli);
             expect(after.payload).toEqual({
                 organizationAndTeamData: { organizationId: 'trial' },
@@ -299,13 +299,69 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                 expect((await jobRow(untouched)).payload).toEqual(fullPayload);
             }
 
-            // A trimmed row is not picked again.
+            // A trimmed row is read again by a later run but not rewritten.
             expect(
                 await jobs.trimCliReviewPayloadsOlderThan({
                     olderThan: cutoff,
                     batchSize: 100,
                 }),
-            ).toBe(0);
+            ).toMatchObject({ trimmed: 0, candidates: 1 });
+        });
+
+        it('walks old CLI payloads oldest first and resumes after the last row a batch read', async () => {
+            if (!canRun) return;
+
+            // Only this case's rows sit before it.
+            const walkCutoff = new Date('2000-01-01T00:00:00Z');
+            const payload = {
+                organizationAndTeamData: { organizationId: 'trial' },
+                input: { diff: 'x' },
+                publicDiff: 'diff',
+            };
+            const ids = [];
+            for (const updatedAt of [
+                // Older than any row the other workflow specs write.
+                '1999-06-01 00:00:00',
+                '1999-06-02 00:00:00',
+                '1999-06-03 00:00:00',
+            ]) {
+                ids.push(
+                    await insertJob(
+                        JobStatus.COMPLETED,
+                        updatedAt,
+                        WorkflowType.CLI_CODE_REVIEW,
+                        payload,
+                    ),
+                );
+            }
+
+            const first = await jobs.trimCliReviewPayloadsOlderThan({
+                olderThan: walkCutoff,
+                batchSize: 2,
+            });
+            expect(first).toEqual({
+                trimmed: 2,
+                candidates: 2,
+                lastUpdatedAt: '1999-06-02 00:00:00',
+                lastId: ids[1],
+            });
+            expect((await jobRow(ids[2])).payload).toEqual(payload);
+
+            const second = await jobs.trimCliReviewPayloadsOlderThan({
+                olderThan: walkCutoff,
+                batchSize: 2,
+                after: first.lastUpdatedAt,
+                afterId: first.lastId,
+            });
+            expect(second).toMatchObject({
+                trimmed: 1,
+                candidates: 1,
+                lastId: ids[2],
+            });
+            expect((await jobRow(ids[2])).payload).toEqual({
+                organizationAndTeamData: { organizationId: 'trial' },
+                publicDiff: 'diff',
+            });
         });
     },
 );

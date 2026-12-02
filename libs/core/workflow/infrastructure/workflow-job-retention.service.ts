@@ -122,8 +122,9 @@ export class WorkflowJobRetentionService {
     }
 
     /**
-     * Trims CLI review payloads batch after batch until one comes back short
-     * (nothing older is left) or the time budget runs out.
+     * Walks the old CLI review jobs batch after batch, oldest first, trimming
+     * the payloads not trimmed yet, until a batch reads fewer rows than a full
+     * one (nothing older is left) or the time budget runs out.
      */
     async trimCliPayloads(params: {
         olderThan: Date;
@@ -138,18 +139,32 @@ export class WorkflowJobRetentionService {
 
         let trimmed = 0;
         let batches = 0;
+        // Trimmed rows keep their age, so each batch resumes after the last
+        // row the previous one read instead of re-reading them all.
+        let after: string | undefined;
+        let afterId: string | undefined;
         while (now() < deadline && !cronRunGate.stopping) {
-            const count =
+            const batch =
                 await this.jobRepository.trimCliReviewPayloadsOlderThan({
                     olderThan: params.olderThan,
                     batchSize: CLI_PAYLOAD_TRIM_BATCH_SIZE,
+                    after,
+                    afterId,
                 });
-            trimmed += count;
+            trimmed += batch.trimmed;
             batches += 1;
-            if (count < CLI_PAYLOAD_TRIM_BATCH_SIZE) {
+            if (batch.lastUpdatedAt) {
+                after = batch.lastUpdatedAt;
+                afterId = batch.lastId;
+            }
+            if (batch.candidates < CLI_PAYLOAD_TRIM_BATCH_SIZE) {
                 return { trimmed, batches, finished: true };
             }
-            await pause(params.pauseMs);
+            // Only a batch that rewrote rows needs the I/O headroom; one that
+            // read rows trimmed on an earlier run costs an index range.
+            if (batch.trimmed > 0) {
+                await pause(params.pauseMs);
+            }
         }
         return { trimmed, batches, finished: false };
     }

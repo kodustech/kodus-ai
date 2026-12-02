@@ -63,14 +63,22 @@ export interface IWorkflowJobRepository {
     }>;
     /**
      * Trims one batch of finished CLI review jobs last updated before
-     * `olderThan` down to what a share link reads (`publicPr`, `publicDiff`).
-     * Returns how many rows it trimmed; fewer than `batchSize` means none is
-     * left.
+     * `olderThan` down to what a share link reads (`publicPr`, `publicDiff`),
+     * oldest first. Pass `lastUpdatedAt`/`lastId` back as `after`/`afterId`
+     * so the next batch starts after the rows this one read.
      */
     trimCliReviewPayloadsOlderThan(params: {
         olderThan: Date;
         batchSize: number;
-    }): Promise<number>;
+        after?: string;
+        afterId?: string;
+    }): Promise<{
+        trimmed: number;
+        /** Rows the batch read; fewer than `batchSize` means none is left. */
+        candidates: number;
+        lastUpdatedAt?: string;
+        lastId?: string;
+    }>;
     /**
      * FAILED only while the row is still PROCESSING. Returns whether a row
      * was updated. A COMPLETED / CANCELLED / FAILED job is left alone.

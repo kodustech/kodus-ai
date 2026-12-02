@@ -534,22 +534,51 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
      * user's email, the CLI credentials, git context) is only read while the
      * review runs. Past `olderThan` the payload keeps `organizationAndTeamData`,
      * `publicPr` and `publicDiff` and drops everything else. `updatedAt` is
-     * left as it was. Returns how many rows one batch trimmed; fewer than
-     * `batchSize` means none is left.
+     * left as it was.
+     *
+     * Trimmed rows stay old and keep their `updatedAt`, so the walk is a
+     * cursor: each batch reads the next `batchSize` finished CLI jobs after
+     * the (`updatedAt`, uuid) of the last row the previous batch read, and
+     * trims the ones still carrying a run-only key. Without the cursor every
+     * batch re-reads every row already trimmed. The payload is only looked at
+     * in the UPDATE, for the rows of the batch: as a filter in the walk the
+     * planner checks it before the type and reads the payload of every other
+     * old job in the range. The type is compared as the enum, not as text, so
+     * its index can serve the walk. `updatedAt` travels as text, as in
+     * deleteFinishedOlderThan.
      */
     async trimCliReviewPayloadsOlderThan(params: {
         olderThan: Date;
         batchSize: number;
-    }): Promise<number> {
+        after?: string;
+        afterId?: string;
+    }): Promise<{
+        trimmed: number;
+        candidates: number;
+        lastUpdatedAt?: string;
+        lastId?: string;
+    }> {
+        // The cursor is always a lower bound (-infinity on the first batch)
+        // so the planner can range-scan from it; `$8 IS NULL OR ...` hides it.
+        // The UPDATE repeats the status and age checks: a row retried back to
+        // PENDING while the UPDATE waited on its lock is re-checked and kept.
         const raw = await this.repository.query(
-            `WITH batch AS (
-                    SELECT j."uuid"
+            `WITH scan AS MATERIALIZED (
+                    SELECT j."uuid", j."updatedAt"
                       FROM "kodus_workflow"."workflow_jobs" j
-                     WHERE j."workflowType"::text = $1
-                       AND j."status" IN ($2, $3, $4)
+                     WHERE j."workflowType" = $1::"kodus_workflow"."workflow_jobs_workflowtype_enum"
                        AND j."updatedAt" < $5
-                       AND j."payload" ?| $6::text[]
+                       AND j."updatedAt" >= COALESCE($8::timestamp, '-infinity'::timestamp)
+                       AND (j."updatedAt", j."uuid") > (COALESCE($8::timestamp, '-infinity'::timestamp), COALESCE($9::uuid, '00000000-0000-0000-0000-000000000000'::uuid))
+                       AND j."status" IN ($2, $3, $4)
+                     ORDER BY j."updatedAt", j."uuid"
                      LIMIT $7
+             ),
+             last AS (
+                    SELECT s."updatedAt", s."uuid"
+                      FROM scan s
+                     ORDER BY s."updatedAt" DESC, s."uuid" DESC
+                     LIMIT 1
              ),
              trimmed AS (
                 UPDATE "kodus_workflow"."workflow_jobs" w
@@ -557,11 +586,17 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
                            'organizationAndTeamData', w."payload" -> 'organizationAndTeamData',
                            'publicPr', w."payload" -> 'publicPr',
                            'publicDiff', w."payload" -> 'publicDiff'))
-                  FROM batch b
-                 WHERE w."uuid" = b."uuid"
+                  FROM scan s
+                 WHERE w."uuid" = s."uuid"
+                   AND w."updatedAt" < $5
+                   AND w."status" IN ($2, $3, $4)
+                   AND w."payload" ?| $6::text[]
              RETURNING w."uuid"
              )
-             SELECT count(*)::int AS "trimmed" FROM trimmed`,
+             SELECT (SELECT count(*) FROM scan)::int AS "candidates",
+                    (SELECT count(*) FROM trimmed)::int AS "trimmed",
+                    (SELECT l."updatedAt"::text FROM last l) AS "lastUpdatedAt",
+                    (SELECT l."uuid"::text FROM last l) AS "lastId"`,
             [
                 WorkflowType.CLI_CODE_REVIEW,
                 JobStatus.COMPLETED,
@@ -570,11 +605,31 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
                 params.olderThan,
                 CLI_REVIEW_RUN_ONLY_PAYLOAD_KEYS,
                 params.batchSize,
+                params.after ?? null,
+                params.afterId ?? null,
             ],
         );
+
         const row = (Array.isArray(raw) ? raw[0] : raw) as
-            { trimmed: number } | undefined;
-        return row?.trimmed ?? 0;
+            | {
+                  candidates: number;
+                  trimmed: number;
+                  lastUpdatedAt: string | null;
+                  lastId: string | null;
+              }
+            | undefined;
+
+        // The SELECT always answers one row; a 0 without it would read as
+        // "nothing left".
+        if (!row) {
+            throw new Error('CLI payload trim batch returned no result row');
+        }
+        return {
+            trimmed: row.trimmed,
+            candidates: row.candidates,
+            lastUpdatedAt: row.lastUpdatedAt ?? undefined,
+            lastId: row.lastId ?? undefined,
+        };
     }
 
     async failIfProcessing(
