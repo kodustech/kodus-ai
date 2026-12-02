@@ -24,6 +24,7 @@ const PINNED: Record<string, Record<string, unknown>> = {
     runtime_preview_audit: { action: 'started' },
     runtime_kept_check_results: { outcome: 'passed' },
     runtime_shared_images: { fingerprint: 'a'.repeat(64), digest: `sha256:${'b'.repeat(64)}` },
+    runtime_kept_build_hosts: { state: 'stopped' },
     runtime_env_templates: { fingerprint: 'c'.repeat(32), snapshot_name: 'snapshot-a', state: 'ready' },
     runtime_admission_requests: { kind: 'run', state: 'completed', generation: 0, payload_bytes: 0, owner_epoch: 0 },
 };

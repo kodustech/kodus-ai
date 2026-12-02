@@ -1445,6 +1445,27 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         // environment). A list of those records per shard, appended once per claim and service.
         sql: `ALTER TABLE runtime.runtime_suite_shards ADD COLUMN IF NOT EXISTS diagnostics jsonb;`,
     },
+    {
+        version: 69,
+        name: 'the template build hosts kept stopped between builds',
+        // docs/runtime/host-providers.md section 8.2.3. One row per organization, environment and pool: the setup host of the last good
+        // template build, stopped at the provider and resumed for the environment's next build. `host_tag` is the host id the provider
+        // labels it with; `build_host_id` the hub host id of the build running on it now. Only runtime-fleet reads and writes it.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_kept_build_hosts (
+            org_id         text NOT NULL,
+            environment_id text NOT NULL,
+            pool_id        text NOT NULL,
+            provider_id    text NOT NULL,
+            host_tag       text NOT NULL,
+            build_host_id  text,
+            cell_base      text NOT NULL,
+            state          text NOT NULL CHECK (state IN ('in_use', 'stopping', 'stopped')),
+            created_at     timestamptz NOT NULL DEFAULT now(),
+            updated_at     timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (org_id, environment_id, pool_id)
+        );
+        CREATE INDEX IF NOT EXISTS runtime_kept_build_hosts_pool_idx ON runtime.runtime_kept_build_hosts (pool_id);`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

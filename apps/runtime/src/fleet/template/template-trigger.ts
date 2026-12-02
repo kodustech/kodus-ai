@@ -279,4 +279,7 @@ export class RequestingSetupHost implements SetupHostPort {
     destroy(hostId: string) {
         return this.inner.destroy(hostId);
     }
+    release(hostId: string) {
+        return this.inner.release ? this.inner.release(hostId) : Promise.resolve(null);
+    }
 }

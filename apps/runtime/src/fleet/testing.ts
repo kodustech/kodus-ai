@@ -2,6 +2,7 @@ import type { HostPool } from '@libs/runtime/fleet/pool';
 
 import type { Demand, FleetStore, HostFailure, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
+import { expiredRow, type KeptBuildHost, type KeptBuildHostKey, type KeptBuildHostStore } from './template/kept-build-hosts';
 import { PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, type TemplateRow, type TemplateStore } from './template/template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template/template-watchdog';
 
@@ -232,6 +233,46 @@ export class RecordingSteps {
 }
 
 export type FleetDepsOverrides = Partial<Omit<PerRunHostDeps, 'step' | 'sleep' | 'now'>>;
+
+/** runtime_kept_build_hosts in memory, as PgKeptBuildHostStore. */
+export class InMemoryKeptBuildHosts implements KeptBuildHostStore {
+    readonly rows: Array<KeptBuildHost & { at: number }> = [];
+    /** Milliseconds the clock has moved (a test's clock). */
+    now = 0;
+    private row(k: KeptBuildHostKey) {
+        return this.rows.find((r) => r.organizationId === k.organizationId && r.environmentId === k.environmentId && r.poolId === k.poolId);
+    }
+    async take(k: KeptBuildHostKey, cellBase: string, buildHostId: string, idleMs: number) {
+        const r = this.row(k);
+        if (!r || r.state !== 'stopped' || r.cellBase !== cellBase || this.now - r.at > idleMs) return null;
+        Object.assign(r, { state: 'in_use', buildHostId, at: this.now });
+        return { ...r };
+    }
+    async keep(h: Omit<KeptBuildHost, 'state' | 'buildHostId'>, maxHosts: number) {
+        const r = this.row(h);
+        if (this.rows.filter((x) => x.poolId === h.poolId && x !== r).length >= maxHosts) return false;
+        if (r && r.providerId !== h.providerId) return false;
+        if (r) Object.assign(r, { state: 'stopping', buildHostId: null, cellBase: h.cellBase, at: this.now });
+        else this.rows.push({ ...h, state: 'stopping', buildHostId: null, at: this.now });
+        return true;
+    }
+    async markStopped(k: KeptBuildHostKey, providerId: string) {
+        const r = this.row(k);
+        if (!r || r.providerId !== providerId || r.state !== 'stopping') return false;
+        Object.assign(r, { state: 'stopped', at: this.now });
+        return true;
+    }
+    async drop(k: KeptBuildHostKey, providerId: string) {
+        const i = this.rows.findIndex((r) => r.providerId === providerId && r.organizationId === k.organizationId && r.environmentId === k.environmentId && r.poolId === k.poolId);
+        if (i >= 0) this.rows.splice(i, 1);
+    }
+    async expired(pools: Array<{ poolId: string; idleMs: number; cellBase: string }>) {
+        return this.rows.filter((r) => expiredRow(r, this.now - r.at, pools)).map((r) => ({ ...r }));
+    }
+    async all() {
+        return this.rows.map((r) => ({ ...r }));
+    }
+}
 
 /** runtime_env_templates in memory, as PgTemplateStore. */
 /** The fake's PgTemplateStore BACKS_OFF: failed after `failedAfter`, or refused by the provider's account within PROVIDER_BLOCKED_BACKOFF_HOURS; never a watchdog-ended build. */

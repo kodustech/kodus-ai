@@ -36,6 +36,7 @@ The environment template on boat (docs/runtime/host-providers.md §8.2): a provi
 - The template's key (docs/runtime/host-providers.md §8.2.2) is `bakeFingerprintOf` (`bake-probe.ts`): a multi-repository setup's refs digest, else the recipe digest with the product's build-inputs digest (`libs/runtime/run/build-inputs.ts`), else the commit and the recipe. The bake must report the key (`inputKey`), not the row's fingerprint. A main push that only changes source keeps the template.
 - Freshness (`template-freshness.ts`): `TemplateRebuildPass` rebuilds a ready template of an unchanged key past `templateFreshness` (`RUNTIME_FLEET_TEMPLATE_MAX_AGE_DAYS`, `RUNTIME_FLEET_TEMPLATE_MAX_MAIN_COMMITS`) as a row of its own (`refreshFingerprintOf`, `input_key` = the key), so the older template serves until it is promoted. `TemplateStore.holds`, `readyOfKey`, `noteMain` and `refreshInFlight` look rows up by `input_key` (the fingerprint for a row from before migration 64). Never make a refresh reuse the key's own row: the ready template would stop serving while it builds.
 - `TemplateBuildTrigger.onMainKept`: a main commit whose template is kept still asks for its baseline suite run, while a ready template exists.
+- `kept-build-hosts.ts` (`runtime_kept_build_hosts`, migration 69) and `kept-build-hosts-sweep.ts`: with `perRun.keepBuildHost` a good build's setup host is released at the hub, stopped, awaited `stopped` and kept per organization, environment and pool; the next build takes it (`take` is the arbiter), resumes it with a new hub id and a fresh bootstrap, and a resume that fails ends the build with a `watchdog:` failure. Specs: `kept-build-hosts.spec.ts`. docs/runtime/host-providers.md 8.2.3.
 
 ## Where new code goes
 - A new reason to build a template goes in `template-rebuild.ts` or the trigger, not in the worker.
@@ -47,7 +48,7 @@ The environment template on boat (docs/runtime/host-providers.md §8.2): a provi
 
 ## Module map
 
-Files (13, tests apart): `bake-probe.ts`, `boat-setup-host.ts`, `build-template.ts`, `fleet-template-trigger.ts`, `hub-host-sealer.ts`, `pg-template-setup-requester.ts`, `setup-candidates-store.ts`, `template-freshness.ts`, `template-name.ts`, `template-rebuild.ts`, `template-store.ts`, `template-trigger.ts`, `template-watchdog.ts`
+Files (15, tests apart): `bake-probe.ts`, `boat-setup-host.ts`, `build-template.ts`, `fleet-template-trigger.ts`, `hub-host-sealer.ts`, `kept-build-hosts-sweep.ts`, `kept-build-hosts.ts`, `pg-template-setup-requester.ts`, `setup-candidates-store.ts`, `template-freshness.ts`, `template-name.ts`, `template-rebuild.ts`, `template-store.ts`, `template-trigger.ts`, `template-watchdog.ts`
 
 Imports these Runtime modules:
 

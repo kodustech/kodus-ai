@@ -4,8 +4,11 @@ import { ProviderError } from '@libs/runtime/fleet/provider-error';
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import type { HostPool } from '@libs/runtime/fleet/pool';
 
+import type { KeptBuildHostKey, KeptBuildHostStore } from './kept-build-hosts';
+import { KeptResumeError } from './boat-setup-host';
 import { templateNameOf } from './template-name';
 import { PROVIDER_BLOCKED_FAILURE, type TemplateStore } from './template-store';
+import { WATCHDOG_FAILURE_PREFIX } from './template-watchdog';
 
 // The environment template on boat (docs/runtime/host-providers.md §8.2): a
 // setup host started from the cell base boots the environment on its default
@@ -19,18 +22,29 @@ import { PROVIDER_BLOCKED_FAILURE, type TemplateStore } from './template-store';
 // created from it is destroyed. The setup host is destroyed whatever happens. The live SetupHostPort (enrolling
 // the setup host, driving its setup, sealing it) waits for the boat spike.
 
-/** What a template build's host was created from: the environment's previous template, or the cell base. */
-export type TemplateSource = 'template' | 'base';
+/** What a template build's host was created from: the environment's kept (stopped, resumed) host, its previous template, or the cell base. */
+export type TemplateSource = 'kept' | 'template' | 'base';
+
+/** A stopped host of this environment that the build may resume instead of creating one (docs/runtime/host-providers.md §8.2.3). */
+export interface KeptHostRef {
+    providerId: string;
+    hostTag: string;
+}
 
 /** The setup host's life, as runtime-fleet drives it through the hub. Not built live yet. */
 export interface SetupHostPort {
     /** Starts a setup host from the cell base, enrolled with a token bound to the template. */
-    boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string }): Promise<{ providerId: string; source: TemplateSource }>;
+    boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef }): Promise<{ providerId: string; source: TemplateSource }>;
     /** Waits for the environment's setup on that host; what it baked, and on which ref. */
     waitForBake(req: { hostId: string; organizationId: string; environmentId: string }): Promise<{ ok: true; fingerprint: string; ref: 'default_branch'; sha?: string } | { ok: false; reason: string }>;
     /** Stops the cell and removes its identity, the token file and /tmp, so the saved disk holds none. */
     seal(hostId: string): Promise<void>;
     destroy(hostId: string): Promise<void>;
+    /**
+     * Optional (a port without it never keeps a host): ends the build's hold on the host without destroying it: the cell is retired
+     * at the hub, and the host's provider id and tag are returned so the build can stop it. null: the host is not known.
+     */
+    release?(hostId: string): Promise<KeptHostRef | null>;
 }
 
 export interface BuildTemplateDeps {
@@ -39,9 +53,11 @@ export interface BuildTemplateDeps {
     setupHosts: SetupHostPort;
     /** The saved snapshot of the cell release and kit setup hosts start from (kodus-cell-<release>-<kit>). */
     cellBase: string;
+    /** Kept build hosts (§8.2.3): with it, a pool whose `perRun.keepBuildHost` is set keeps the host of a good build stopped. Absent: every setup host is destroyed. */
+    kept?: KeptBuildHostStore;
     /** Said, not silent: a previous snapshot that could not be deleted. */
     log?(msg: string, fields: Record<string, unknown>): void;
-    poll: { sleep(ms: number): Promise<void>; attempts: number; intervalMs?: number; /** How often a build waiting for its bake checks that its row is still its own (default 30 s). */ reapCheckMs?: number };
+    poll: { sleep(ms: number): Promise<void>; attempts: number; intervalMs?: number; /** How long a kept host's stop is awaited: attempts and interval (default 30 x 3 s; boat takes about 46 s). */ stop?: { attempts: number; intervalMs: number }; /** How often a build waiting for its bake checks that its row is still its own (default 30 s). */ reapCheckMs?: number };
 }
 
 export interface BuildTemplateRequest {
@@ -98,13 +114,18 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     const from = previous && previous !== name && !lastFailure?.endsWith(TEMPLATE_SOURCED_FAILURE) && (await images.get(previous))?.state === 'ready' ? previous : undefined;
     // One host per attempt: the hub enrolls a host id once, so a retry of the same template needs its own.
     const hostId = `tpl-${randomBytes(12).toString('hex')}`;
+    const keepCfg = req.pool.perRun.keepBuildHost;
+    const keeping = !!(d.kept && keepCfg && d.provider.stop && d.provider.resume && d.setupHosts.release);
+    const keptKey: KeptBuildHostKey = { organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId };
     // The row names the setup host before it exists: the orphan pass spares it while the template builds.
     const began = await d.store.begin({ ...key, name, cellBase: d.cellBase, setupHostId: hostId, inputKey: req.inputKey ?? req.fingerprint });
     req.begun?.();
     if (!began) return { ok: false, reason: 'already_building' };
+    // The environment's own stopped host, if one waits: claimed once, so a build that finds it busy or missing creates a host as before.
+    const taken = keeping ? await d.kept!.take(keptKey, d.cellBase, hostId, keepCfg!.idleDays * 86_400_000).catch(() => null) : null;
     let source: TemplateSource | undefined;
     const fail = async (reason: Exclude<BuildTemplateResult, { ok: true }>['reason'], cause?: string) => {
-        await d.store.fail(key, `${cause ? `${reason}:${cause}` : reason}${source === 'template' ? TEMPLATE_SOURCED_FAILURE : ''}`, hostId);
+        await d.store.fail(key, `${cause ? `${reason}:${cause}` : reason}${source === 'template' || source === 'kept' ? TEMPLATE_SOURCED_FAILURE : ''}`, hostId);
         return { ok: false as const, reason, ...(cause ? { cause } : {}), ...(source ? { source } : {}) };
     };
     const REAPED = { reaped: true } as const;
@@ -126,18 +147,33 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     }
     // The snapshots this build replaced. They are deleted after the setup host is gone: the host was created from one of them.
     let retired: string[] = [];
-    let result: BuildTemplateResult;
+    let result!: BuildTemplateResult;
+    let providerId: string | undefined;
     try {
-        const booted = await d.setupHosts.boot({ hostId, organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, base: d.cellBase, ...(from ? { from } : {}) });
-        const { providerId } = booted;
+        const booted = await d.setupHosts.boot({ hostId, organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, base: d.cellBase, ...(from ? { from } : {}), ...(taken ? { kept: { providerId: taken.providerId, hostTag: taken.hostTag } } : {}) });
+        providerId = booted.providerId;
         source = booted.source;
         result = await build(providerId);
     } catch (e) {
         // A throw from any step (the seal, the save, the provider) records the row failed, never left building, with why. The
         // provider's account refusing (quota, credit, credentials) is its own reason: the store backs it off for hours, not minutes.
-        result = isAccountRefusal(e) ? await fail(PROVIDER_BLOCKED_FAILURE, (e as ProviderError).code) : await fail('build_error', causeOf(e));
+        // A kept host that could not come back is no fault of the environment: its row and host are gone, so the failure carries the watchdog's
+        // prefix, which `holds` does not back off from, and the next pass builds again with a host of its own.
+        if (e instanceof KeptResumeError) {
+            await d.store.fail(key, `${WATCHDOG_FAILURE_PREFIX}kept_resume_failed:${e.why}`, hostId);
+            d.log?.('template.kept_resume_failed', { environmentId: req.environmentId, poolId: req.poolId, why: e.why });
+            result = { ok: false, reason: 'build_error', cause: 'kept_resume_failed', source: 'kept' };
+        } else result = isAccountRefusal(e) ? await fail(PROVIDER_BLOCKED_FAILURE, (e as ProviderError).code) : await fail('build_error', causeOf(e));
     } finally {
-        await d.setupHosts.destroy(hostId);
+        // A good build's host is kept stopped when the pool asks for it; any other host (a failed build, a full pool, a stop that failed) is destroyed.
+        const retained = keeping && result?.ok === true && !!providerId && (await keepHost(providerId));
+        if (!retained) {
+            await d.setupHosts.destroy(hostId).finally(async () => {
+                // A host released for keeping is no longer the port's to find; the provider is asked for it by id. The row of a host taken or resumed goes with it.
+                if (keeping && providerId) await d.provider.destroy(providerId).catch(() => undefined);
+                for (const id of new Set([taken?.providerId, providerId])) if (id) await d.kept?.drop(keptKey, id).catch(() => undefined);
+            });
+        }
     }
     // A delete that fails leaves the row unmarked: the rebuild pass deletes it later (TemplateStore.strandedSnapshots). A name another
     // pool still serves stays: a template name carries no pool.
@@ -149,6 +185,32 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
             .catch((e) => d.log?.('template.retire_failed', { environmentId: req.environmentId, poolId: req.poolId, cause: causeOf(e) }));
     }
     return result;
+
+    /** Retires the host's cell, records it as kept, stops it and waits for `stopped`: only from then can it be resumed. */
+    async function keepHost(providerId: string): Promise<boolean> {
+        const cfg = keepCfg!;
+        try {
+            const released = await d.setupHosts.release!(hostId);
+            if (!released || released.providerId !== providerId) return false;
+            if (!(await d.kept!.keep({ ...keptKey, providerId, hostTag: released.hostTag, cellBase: d.cellBase }, cfg.maxHosts))) {
+                d.log?.('template.keep_skipped', { environmentId: req.environmentId, poolId: req.poolId, reason: 'pool_full_or_env_taken' });
+                return false;
+            }
+            await d.provider.stop!(providerId);
+            const wait = d.poll.stop ?? { attempts: 30, intervalMs: 3_000 };
+            for (let i = 0; i < wait.attempts; i++) {
+                const h = await d.provider.get(providerId);
+                if (!h || h.state === 'gone' || h.state === 'failed') return false;
+                if (h.state === 'stopped') return await d.kept!.markStopped(keptKey, providerId);
+                await d.poll.sleep(wait.intervalMs);
+            }
+            d.log?.('template.keep_failed', { environmentId: req.environmentId, poolId: req.poolId, cause: 'stop_timeout' });
+            return false;
+        } catch (e) {
+            d.log?.('template.keep_failed', { environmentId: req.environmentId, poolId: req.poolId, cause: causeOf(e) });
+            return false;
+        }
+    }
 
     async function build(providerId: string): Promise<BuildTemplateResult> {
         const bake = await untilReaped(d.setupHosts.waitForBake({ hostId, organizationId: req.organizationId, environmentId: req.environmentId }));

@@ -1,9 +1,10 @@
 import type { BootstrapPayload, HostProvider } from '@libs/runtime/fleet/host-provider';
+import { ProviderError } from '@libs/runtime/fleet/provider-error';
 import type { HostPool } from '@libs/runtime/fleet/pool';
 import { boundKeyOfTemplate } from '@libs/runtime/placement/candidate-pools';
 
 import type { HubFleetPort } from '../per-run-host';
-import type { SetupHostPort } from './build-template';
+import type { KeptHostRef, SetupHostPort } from './build-template';
 
 // The live SetupHostPort on boat (docs/runtime/host-providers.md §8.2). The setup host is an ordinary cell
 // base host whose fleet token is bound to `template:<org>/<env>`, so the hub places only that environment's
@@ -37,19 +38,39 @@ export interface BoatSetupHostDeps {
     poll: { sleep(ms: number): Promise<void>; attempts: number; intervalMs?: number };
     /** How long the setup host's token lives; defaults to 10 minutes. */
     tokenTtlSeconds?: number;
+    /** How long a resumed host has to connect its cell again before it is given up (default 18 x 10 s). */
+    registerWait?: { attempts: number; intervalMs: number };
+}
+
+/** A kept host that could not be resumed and enrolled (docs/runtime/host-providers.md §8.2.3). The host is already destroyed; the build ends so the next attempt creates one. */
+export class KeptResumeError extends Error {
+    constructor(readonly why: string) {
+        super('kept_resume_failed');
+    }
 }
 
 export class BoatSetupHost implements SetupHostPort {
     private readonly providerIds = new Map<string, string>();
+    /** The `host` tag the provider labels each host with: its own id, except a resumed one, which keeps the id it was created with. */
+    private readonly tags = new Map<string, string>();
 
     constructor(private readonly deps: BoatSetupHostDeps) {}
 
-    async boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string }) {
+    async boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef }) {
         const d = this.deps;
         const pool = await d.poolOf(req.poolId);
         if (!pool) throw new Error('pool_gone');
         const minted = await d.hub.mint({ hostId: req.hostId, poolId: req.poolId, boundKey: boundKeyOfTemplate(req.organizationId, req.environmentId), ttlSeconds: d.tokenTtlSeconds ?? 600 });
         if (minted.ok === false) throw new Error('token_refused');
+        // The environment's own stopped host: resumed with a fresh bootstrap and its cell enrolled again. It holds that environment's code
+        // and build state only (the key names organization and environment). A host that cannot come back is destroyed and the build ends.
+        if (req.kept) {
+            const cls = pool.hostClass.provider === 'boat' ? { ...pool.hostClass, boat: { ...pool.hostClass.boat, failFast: false } } : pool.hostClass;
+            await this.resumeKept(req.kept, req.hostId, cls, { ...d.bootstrap, token: minted.token });
+            this.providerIds.set(req.hostId, req.kept.providerId);
+            this.tags.set(req.hostId, req.kept.hostTag);
+            return { providerId: req.kept.providerId, source: 'kept' as const };
+        }
         const create = (from: string, clientToken: string) =>
             d.provider.create({
                 hostId: req.hostId,
@@ -75,6 +96,7 @@ export class BoatSetupHost implements SetupHostPort {
             }
         } else host = await create(req.base, req.hostId);
         this.providerIds.set(req.hostId, host.providerId);
+        this.tags.set(req.hostId, req.hostId);
         return { providerId: host.providerId, source };
     }
 
@@ -101,6 +123,41 @@ export class BoatSetupHost implements SetupHostPort {
         await this.deps.hub.retire(hostId);
     }
 
+    /** The build is over and its host stays: the cell is retired at the hub and the host is handed back, never destroyed here. */
+    async release(hostId: string): Promise<KeptHostRef | null> {
+        const providerId = await this.providerIdOf(hostId);
+        if (!providerId) return null;
+        await this.deps.hub.retire(hostId);
+        const hostTag = this.tags.get(hostId) ?? hostId;
+        this.providerIds.delete(hostId);
+        this.tags.delete(hostId);
+        return { providerId, hostTag };
+    }
+
+    private async resumeKept(kept: KeptHostRef, hostId: string, cls: Parameters<HostProvider['create']>[0]['cls'], bootstrap: BootstrapPayload) {
+        const d = this.deps;
+        let why = 'resume_failed';
+        try {
+            // Only a host the provider says is stopped can be resumed: still saving its disk, gone or failed all end here.
+            const h = d.provider.resume ? await d.provider.get(kept.providerId) : null;
+            if (!h || h.state !== 'stopped') why = h ? `state_${h.state}` : 'host_gone';
+            else {
+                await d.provider.resume!(kept.providerId, { cls, bootstrap });
+                const wait = d.registerWait ?? { attempts: 18, intervalMs: 10_000 };
+                for (let i = 0; i < wait.attempts; i++) {
+                    if ((await d.hub.connection(hostId)).connected) return;
+                    await d.poll.sleep(wait.intervalMs);
+                }
+                why = 'not_registered';
+            }
+        } catch (e) {
+            why = e instanceof ProviderError ? e.code : 'resume_failed';
+        }
+        await d.hub.retire(hostId).catch(() => undefined);
+        await d.provider.destroy(kept.providerId).catch(() => undefined);
+        throw new KeptResumeError(why);
+    }
+
     async destroy(hostId: string) {
         const providerId = await this.providerIdOf(hostId);
         // Retire first, each step on its own: one failing never skips the other.
@@ -108,6 +165,7 @@ export class BoatSetupHost implements SetupHostPort {
         await this.deps.hub.retire(hostId).catch((e) => errors.push(e));
         if (providerId) await this.deps.provider.destroy(providerId).catch((e) => errors.push(e));
         this.providerIds.delete(hostId);
+        this.tags.delete(hostId);
         if (errors.length) throw errors[0];
     }
 

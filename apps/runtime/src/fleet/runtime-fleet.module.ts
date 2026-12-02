@@ -21,6 +21,8 @@ import { SetupRecordBakeProbe } from './template/bake-probe';
 import { BoatSetupHost, type HostSealer } from './template/boat-setup-host';
 import { HubHostSealer } from './template/hub-host-sealer';
 import { buildEnvironmentTemplate } from './template/build-template';
+import { PgKeptBuildHostStore } from './template/kept-build-hosts';
+import { KeptBuildHostSweep } from './template/kept-build-hosts-sweep';
 import { fleetTemplateTrigger } from './template/fleet-template-trigger';
 import { RequestingSetupHost, type TemplateBuildTrigger, type TemplateSetupRequester, TriggeringTemplateResolver } from './template/template-trigger';
 import { PgSetupCandidates } from './template/setup-candidates-store';
@@ -35,6 +37,8 @@ import { PgTemplateStore, StoreTemplateResolver } from './template/template-stor
 
 /** How often the fleet looks for default-branch setups that ended with a fingerprint no template holds. */
 const TEMPLATE_REBUILD_INTERVAL_MS = 60_000;
+/** How often kept build hosts past their idle days are ended (docs/runtime/host-providers.md section 8.2.3). */
+const KEPT_SWEEP_INTERVAL_MS = 10 * 60_000;
 
 export const FLEET_LOGGER = Symbol('FLEET_LOGGER');
 export const FLEET_TEMPLATES = Symbol('FLEET_TEMPLATES');
@@ -57,6 +61,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
     private engine?: FleetEngine;
     private reconciler?: FleetReconciler;
     private rebuildTimer?: NodeJS.Timeout;
+    private keptTimer?: NodeJS.Timeout;
     /** The fleet's own signals (fleet-metrics.ts): provider refusals, template builds, pools that take no host, saved snapshots. */
     private readonly metrics: FleetMetrics;
     /** Started by a Run's demand and by the rebuild pass (`TemplateRebuildPass`), which finds the setups that ended with a new fingerprint. */
@@ -83,6 +88,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         const hub = new HubFleetClient(c.hubUrl, fleetPost({ tls, testOnlyToken: c.testOnlyPlaintext?.fleetToken }));
         const log = (msg: string, fields: Record<string, unknown>) => this.logger.write('info', msg, fields);
         const templateStore = new PgTemplateStore(this.pool);
+        const keptHosts = new PgKeptBuildHostStore(this.pool);
         let templates: TemplateResolver = this.templates ?? new StoreTemplateResolver(templateStore);
         // What warm hosts read: the same rows, never the resolver that starts a build for an environment with no template.
         const warmTemplates: TemplateResolver = this.templates ?? new StoreTemplateResolver(templateStore);
@@ -114,7 +120,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                     return p ? { poolId, pool: p.pool } : null;
                 },
                 boatPoolsOf,
-                build: (req) => buildEnvironmentTemplate(req, { store: templateStore, provider: boat, setupHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
+                build: (req) => buildEnvironmentTemplate(req, { store: templateStore, kept: keptHosts, provider: boat, setupHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
                 log,
                 metrics: this.metrics,
             });
@@ -125,7 +131,11 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                 // A setup host the provider lists as gone or failed (or does not list) belongs to no live build.
                 liveSetupHosts: async () => {
                     try {
-                        return new Set((await boat.list({ installation: c.installation })).filter((h) => h.state !== 'gone' && h.state !== 'failed').flatMap((h) => (h.tags.host ? [h.tags.host] : [])));
+                        const live = (await boat.list({ installation: c.installation })).filter((h) => h.state !== 'gone' && h.state !== 'failed');
+                        // A resumed kept host keeps the tag it was created with; the build running on it is enrolled under its own id.
+                        const resumed = new Map<string, string>();
+                        for (const k of await keptHosts.all()) if (k.buildHostId) resumed.set(k.hostTag, k.buildHostId);
+                        return new Set(live.flatMap((h): string[] => (h.tags.host ? [h.tags.host, ...(resumed.has(h.tags.host) ? [resumed.get(h.tags.host)!] : [])] : [])));
                     } catch {
                         return null;
                     }
@@ -133,6 +143,9 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                 trigger, images: boat.images, metrics: this.metrics, now: () => Date.now(), log });
             this.rebuildTimer = setInterval(() => void pass.tick(), TEMPLATE_REBUILD_INTERVAL_MS);
             this.rebuildTimer.unref?.();
+            const keptSweep = new KeptBuildHostSweep({ store: keptHosts, provider: boat, pools: allBoatPools, log });
+            this.keptTimer = setInterval(() => void keptSweep.tick().catch((e) => log('template.kept_sweep_failed', { error: (e as Error).name })), KEPT_SWEEP_INTERVAL_MS);
+            this.keptTimer.unref?.();
         }
         this.engine = new FleetEngine(c, {
             store,
@@ -150,7 +163,8 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         const engine = this.engine;
         this.reconciler = new FleetReconciler(
             new PgDistributedLocks(this.pool),
-            { store, start: (input) => engine.start(input), providerFor: (k) => this.providers.get(k), installation: c.installation, now: () => Date.now(), log, hub, templates: warmTemplates, templateSetupHosts: () => templateStore.buildingSetupHosts(), metrics: this.metrics },
+            { store, start: (input) => engine.start(input), providerFor: (k) => this.providers.get(k), installation: c.installation, now: () => Date.now(), log, hub, templates: warmTemplates, // A kept build host is named by its row, in use or stopped: never an orphan.
+            templateSetupHosts: async () => [...(await templateStore.buildingSetupHosts()), ...(await keptHosts.all()).map((k) => k.hostTag)], metrics: this.metrics },
             c.reconcileIntervalMs,
             { prune: (now) => pruneFleetHistory(store, now) },
         );
@@ -161,6 +175,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
     async onApplicationShutdown() {
         this.reconciler?.stop();
         if (this.rebuildTimer) clearInterval(this.rebuildTimer);
+        if (this.keptTimer) clearInterval(this.keptTimer);
         await this.engine?.shutdown();
         await this.pool.end().catch(() => undefined);
     }
