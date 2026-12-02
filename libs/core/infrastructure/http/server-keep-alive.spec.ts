@@ -93,6 +93,32 @@ describe('server keep-alive', () => {
         });
     });
 
+    // A connection kept for an hour must not hold the shutdown for an hour:
+    // closing the server closes its idle keep-alive connections at once.
+    it('does not hold app.close() on an idle keep-alive connection', async () => {
+        const moduleRef = await Test.createTestingModule({
+            controllers: [PingController],
+        }).compile();
+        const app = moduleRef.createNestApplication();
+        applyServerKeepAlive(app.getHttpServer());
+        await app.listen(0, '127.0.0.1');
+        const { port } = app.getHttpServer().address() as AddressInfo;
+        const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+        let socketClosed = false;
+        agent.on('free', (socket) =>
+            socket.once('close', () => (socketClosed = true)),
+        );
+
+        await fetchOn(port, '/ping', agent);
+        const started = Date.now();
+        await app.close();
+
+        expect(Date.now() - started).toBeLessThan(1_000);
+        await wait(50);
+        expect(socketClosed).toBe(true);
+        agent.destroy();
+    });
+
     // Why headersTimeout is left alone: Node times the headers of each
     // request from its first byte, so an idle connection longer than the
     // headers timeout still serves its next request.
