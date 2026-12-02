@@ -18,7 +18,6 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import * as bodyParser from 'body-parser';
 import expressRateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import * as volleyball from 'volleyball';
@@ -27,6 +26,7 @@ import { HttpServerConfiguration } from '@libs/core/infrastructure/config/types'
 import { LoggerWrapperService } from '@libs/core/log/loggerWrapper.service';
 import { ObservabilityService } from '@libs/core/log/observability.service';
 import { environment } from '@libs/ee/configs/environment';
+import { configureWebhookBodyParsing } from './body-parsing';
 import { WebhookHandlerModule } from './modules/webhook-handler.module';
 
 declare const module: any;
@@ -121,15 +121,7 @@ async function bootstrap() {
             });
         });
 
-        app.use(
-            bodyParser.json({
-                limit: '25mb',
-                verify: (req: any, _res, buf) => {
-                    req.rawBody = buf;
-                },
-            }),
-        );
-        app.use(bodyParser.urlencoded({ limit: '25mb', extended: true }));
+        configureWebhookBodyParsing(app);
         app.set('trust proxy', 1);
 
         app.enableShutdownHooks();
