@@ -17,6 +17,7 @@
 require('dotenv').config();
 
 import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 import { v4 as uuidv4 } from 'uuid';
 
 import { StripFrozenWritingGuidelines2026100700000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026100700000000-StripFrozenWritingGuidelines';
@@ -48,7 +49,7 @@ const BACKUP = 'parameters_writing_guidelines_backup';
 const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
 
 const dataSource = (searchPath?: string) =>
-    new DataSource({
+    new KodusDataSource({
         type: 'postgres',
         ...PG,
         logging: false,

@@ -1,8 +1,10 @@
 import { DynamicModule, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { DataSourceOptions } from 'typeorm';
 
 import { postgresConfigLoader } from '@libs/core/infrastructure/config/loaders/postgres.config.loader';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 import { TypeORMFactory } from '@libs/core/infrastructure/database/typeorm/typeORM.factory';
 
 export interface SharedPostgresModuleOptions {
@@ -28,6 +30,8 @@ export class SharedPostgresModule {
 
                         return config;
                     },
+                    dataSourceFactory: async (options: DataSourceOptions) =>
+                        new KodusDataSource(options),
                 }),
             ],
             exports: [TypeOrmModule],

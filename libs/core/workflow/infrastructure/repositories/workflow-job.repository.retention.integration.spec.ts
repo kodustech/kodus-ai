@@ -6,7 +6,7 @@
  */
 require('dotenv').config();
 
-import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
@@ -17,7 +17,7 @@ import { InboxMessageModel } from './schemas/inbox-message.model';
 import { OutboxMessageModel } from './schemas/outbox-message.model';
 import { WorkflowJobModel } from './schemas/workflow-job.model';
 
-const dataSource = new DataSource({
+const dataSource = new KodusDataSource({
     type: 'postgres',
     host: process.env.TEST_PG_HOST ?? 'localhost',
     port: parseInt(
