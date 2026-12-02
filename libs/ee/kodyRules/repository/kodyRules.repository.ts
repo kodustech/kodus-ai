@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, PipelineStage } from 'mongoose';
+import { Model, PipelineStage, QueryFilter } from 'mongoose';
 
 import {
     mapSimpleModelsToEntities,
@@ -125,7 +125,11 @@ export class KodyRulesRepository implements IKodyRulesRepository {
     async findOne(
         filter?: Partial<IKodyRules>,
     ): Promise<KodyRulesEntity | null> {
-        const doc = await this.kodyRulesModel.findOne(filter).exec();
+        // The domain filter names the stored fields; mongoose 9 types filters
+        // by the model, whose embedded rules are complete documents.
+        const doc = await this.kodyRulesModel
+            .findOne(filter as QueryFilter<KodyRulesModel>)
+            .exec();
         return doc ? mapSimpleModelToEntity(doc, KodyRulesEntity) : null;
     }
 

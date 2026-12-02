@@ -33,10 +33,14 @@ export interface McpToolDefinition<
     annotations?: McpToolAnnotations;
     _meta?: McpToolMeta;
 
-    execute: (
+    // Method syntax on purpose: a registry holds tools of different input
+    // shapes as `McpToolDefinition`, and each tool's `execute` takes its own
+    // parsed input. Methods compare their parameters bivariantly under
+    // `strictFunctionTypes`; a function-typed property would not.
+    execute(
         args: z.infer<z.ZodObject<I>>,
         extra?: any,
-    ) => Promise<z.infer<z.ZodObject<O>>>;
+    ): Promise<z.infer<z.ZodObject<O>>>;
 }
 
 export interface McpToolDefinitionTemplate<I extends ZodShape = ZodShape> {

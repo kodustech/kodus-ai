@@ -1,7 +1,7 @@
 import { IPullRequestMessagesRepository } from '@libs/code-review/domain/pullRequestMessages/contracts/pullRequestMessages.repository.contract';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, QueryFilter } from 'mongoose';
 import { IPullRequestMessages } from '@libs/code-review/domain/pullRequestMessages/interfaces/pullRequestMessages.interface';
 import { PullRequestMessagesEntity } from '@libs/code-review/domain/pullRequestMessages/entities/pullRequestMessages.entity';
 import {
@@ -9,6 +9,11 @@ import {
     mapSimpleModelToEntity,
 } from '@libs/core/infrastructure/repositories/mappers';
 import { PullRequestMessagesModel } from './schemas/mongoose/pullRequestMessages.model';
+
+// The domain filter names the stored fields one to one; mongoose 9 types its
+// filters by the model class, whose nested settings are all required.
+const toQuery = (filter?: Partial<IPullRequestMessages>) =>
+    filter as QueryFilter<PullRequestMessagesModel>;
 
 @Injectable()
 export class PullRequestMessagesRepository implements IPullRequestMessagesRepository {
@@ -58,7 +63,7 @@ export class PullRequestMessagesRepository implements IPullRequestMessagesReposi
         }
 
         const result = await this.pullRequestMessagesModel
-            .findOneAndDelete(filter)
+            .findOneAndDelete(toQuery(filter))
             .select({ _id: 1 });
         return result !== null;
     }
@@ -67,7 +72,7 @@ export class PullRequestMessagesRepository implements IPullRequestMessagesReposi
         filter?: Partial<IPullRequestMessages>,
     ): Promise<PullRequestMessagesEntity[]> {
         const docs = await this.pullRequestMessagesModel
-            .find(filter)
+            .find(toQuery(filter))
             .lean()
             .exec();
         return mapSimpleModelsToEntities(docs, PullRequestMessagesEntity);
@@ -77,7 +82,7 @@ export class PullRequestMessagesRepository implements IPullRequestMessagesReposi
         filter?: Partial<IPullRequestMessages>,
     ): Promise<PullRequestMessagesEntity | null> {
         const doc = await this.pullRequestMessagesModel
-            .findOne(filter)
+            .findOne(toQuery(filter))
             .lean()
             .exec();
         return doc

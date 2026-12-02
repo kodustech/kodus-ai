@@ -1,8 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import {
+    HealthIndicatorStatus,
     TypeOrmHealthIndicator,
     MongooseHealthIndicator,
 } from '@nestjs/terminus';
+
+import { statusOf } from './indicator-status';
 
 @Injectable()
 export class DatabaseHealthIndicator {
@@ -31,7 +34,10 @@ export class DatabaseHealthIndicator {
                 { timeout: timeoutMs },
             );
             return {
-                status: postgres.postgres.status === 'up' ? 'up' : 'down',
+                status:
+                    statusOf(postgres.postgres) === HealthIndicatorStatus.UP
+                        ? 'up'
+                        : 'down',
                 postgres: postgres.postgres,
             };
         } catch (error) {
@@ -59,8 +65,8 @@ export class DatabaseHealthIndicator {
         return {
             database: {
                 status:
-                    postgres.postgres.status === 'up' &&
-                    mongo.mongodb.status === 'up'
+                    statusOf(postgres.postgres) === HealthIndicatorStatus.UP &&
+                    statusOf(mongo.mongodb) === HealthIndicatorStatus.UP
                         ? 'up'
                         : 'down',
                 postgres: postgres.postgres,

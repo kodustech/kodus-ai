@@ -417,6 +417,10 @@ class LinkedRepositoryDto {
  * a rejected request, not a silently ignored one.
  */
 class DeterministicEvidenceToolsDto {
+    // The stored setting is a map of tool name to switch; these are the
+    // tools the API accepts today.
+    [tool: string]: boolean | undefined;
+
     @IsOptional()
     @IsBoolean()
     @ApiPropertyOptional()

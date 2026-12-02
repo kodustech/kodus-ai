@@ -179,11 +179,13 @@ export class WorkerHealthGuardService
                 this.handleChannelDeath(name);
             });
 
-            wrapper.on('error', (err: Error, info?: { name?: string }) => {
+            wrapper.on('error', (err: unknown, info: { name: string }) => {
+                const error =
+                    err instanceof Error ? err : new Error(String(err));
                 this.logger.error({
-                    message: `Channel "${name}" error: ${err?.message}`,
+                    message: `Channel "${name}" error: ${error.message}`,
                     context: WorkerHealthGuardService.name,
-                    error: err,
+                    error,
                     metadata: {
                         instanceId: this.instanceId,
                         channel: name,
