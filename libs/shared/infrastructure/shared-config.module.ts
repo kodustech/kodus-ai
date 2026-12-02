@@ -38,9 +38,13 @@ import { databaseSchema } from '@libs/core/infrastructure/config/schemas/databas
             validationSchema: Joi.object({})
                 .concat(configSchema)
                 .concat(databaseSchema),
+            // @nestjs/config 12 validates through Standard Schema: Joi's own
+            // options now go under `libraryOptions` (top-level keys are ignored).
             validationOptions: {
-                allowUnknown: true,
-                abortEarly: true,
+                libraryOptions: {
+                    allowUnknown: true,
+                    abortEarly: true,
+                },
             },
         }),
     ],

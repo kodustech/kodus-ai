@@ -11,8 +11,12 @@ export const configOptions: ConfigModuleOptions = {
     validationSchema: Joi.object().keys({
         ...configSchema.keys,
     }),
+    // @nestjs/config 12 validates through Standard Schema: Joi's own
+    // options now go under `libraryOptions` (top-level keys are ignored).
     validationOptions: {
-        allowUnknown: true,
-        abortEarly: true,
+        libraryOptions: {
+            allowUnknown: true,
+            abortEarly: true,
+        },
     },
 };
