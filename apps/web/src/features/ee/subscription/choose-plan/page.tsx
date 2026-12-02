@@ -62,9 +62,9 @@ export default async function ChoosePlanPage() {
         ]);
 
     const plansObject = organizePlans(plansData.plans);
-    // Billing answers a connection's own plan with its connectionId; the
-    // workspace's plan (the primary connection's) carries none.
-    const connectionOwnPlan = Boolean(
+    // Billing answers every connection but the primary with its
+    // connectionId; the workspace's plan (the primary's) carries none.
+    const nonPrimaryConnection = Boolean(
         connectionId &&
         (license as { connectionId?: string } | null)?.connectionId,
     );
@@ -94,7 +94,7 @@ export default async function ChoosePlanPage() {
             <Page.Content>
                 <ChoosePlanPageClient
                     plans={plansObject}
-                    connectionOwnPlan={connectionOwnPlan}
+                    nonPrimaryConnection={nonPrimaryConnection}
                     simulatorModels={simulatorModels}
                     tokenProjectionSlot={
                         <Suspense fallback={<TokenProjectionSkeleton />}>
