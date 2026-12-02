@@ -1,0 +1,391 @@
+{
+    "$schema": "./node_modules/oxlint/configuration_schema.json",
+    "plugins": [
+        "react",
+        "jsx-a11y",
+        "nextjs",
+        "typescript",
+        "import",
+        "node",
+        "promise"
+    ],
+    "jsPlugins": [
+        {
+            "name": "next-eslint",
+            "specifier": "@next/eslint-plugin-next"
+        },
+        {
+            "name": "n-eslint",
+            "specifier": "eslint-plugin-n"
+        }
+    ],
+    "categories": {
+        "correctness": "off"
+    },
+    "env": {
+        "builtin": true,
+        "browser": true,
+        "node": true,
+        "jest": true,
+        "commonjs": true,
+        "es2026": true
+    },
+    "settings": {
+        "react": {
+            "version": "19.2"
+        }
+    },
+    "ignorePatterns": [
+        ".next/**",
+        "out/**",
+        "build/**",
+        "next-env.d.ts",
+        "node_modules/**"
+    ],
+    "rules": {
+        "no-array-constructor": "error",
+        "no-unused-expressions": "error",
+        "no-unused-vars": "error",
+        "no-var": "warn",
+        "object-shorthand": ["warn", "properties"],
+        "accessor-pairs": [
+            "error",
+            {
+                "setWithoutGet": true,
+                "enforceForClassMembers": true
+            }
+        ],
+        "array-callback-return": [
+            "error",
+            {
+                "allowImplicit": false,
+                "checkForEach": false
+            }
+        ],
+        "constructor-super": "error",
+        "default-case-last": "error",
+        "eqeqeq": [
+            "error",
+            "always",
+            {
+                "null": "ignore"
+            }
+        ],
+        "new-cap": [
+            "error",
+            {
+                "newIsCap": true,
+                "capIsNew": false,
+                "properties": true
+            }
+        ],
+        "no-async-promise-executor": "error",
+        "no-caller": "error",
+        "no-case-declarations": "error",
+        "no-class-assign": "error",
+        "no-compare-neg-zero": "error",
+        "no-cond-assign": "error",
+        "no-const-assign": "error",
+        "no-constant-condition": [
+            "error",
+            {
+                "checkLoops": false
+            }
+        ],
+        "no-control-regex": "error",
+        "no-debugger": "error",
+        "no-delete-var": "error",
+        "no-dupe-class-members": "error",
+        "no-dupe-keys": "error",
+        "no-duplicate-case": "error",
+        "no-useless-backreference": "error",
+        "no-empty": [
+            "error",
+            {
+                "allowEmptyCatch": true
+            }
+        ],
+        "no-empty-character-class": "error",
+        "no-empty-pattern": "error",
+        "no-eval": "error",
+        "no-ex-assign": "error",
+        "no-extend-native": "error",
+        "no-extra-bind": "error",
+        "no-extra-boolean-cast": "error",
+        "no-fallthrough": "error",
+        "no-func-assign": "error",
+        "no-global-assign": "error",
+        "no-implied-eval": "error",
+        "no-import-assign": "error",
+        "no-invalid-regexp": "error",
+        "no-irregular-whitespace": "error",
+        "no-iterator": "error",
+        "no-labels": [
+            "error",
+            {
+                "allowLoop": false,
+                "allowSwitch": false
+            }
+        ],
+        "no-lone-blocks": "error",
+        "no-loss-of-precision": "error",
+        "no-misleading-character-class": "error",
+        "no-prototype-builtins": "error",
+        "no-useless-catch": "error",
+        "no-multi-str": "error",
+        "no-new": "error",
+        "no-new-func": "error",
+        "no-new-wrappers": "error",
+        "no-obj-calls": "error",
+        "no-proto": "error",
+        "no-redeclare": [
+            "error",
+            {
+                "builtinGlobals": false
+            }
+        ],
+        "no-regex-spaces": "error",
+        "no-return-assign": ["error", "except-parens"],
+        "no-self-assign": [
+            "error",
+            {
+                "props": true
+            }
+        ],
+        "no-self-compare": "error",
+        "no-sequences": "error",
+        "no-shadow-restricted-names": "error",
+        "no-sparse-arrays": "error",
+        "no-template-curly-in-string": "error",
+        "no-this-before-super": "error",
+        "no-throw-literal": "error",
+        "no-unmodified-loop-condition": "error",
+        "no-unneeded-ternary": [
+            "error",
+            {
+                "defaultAssignment": false
+            }
+        ],
+        "no-unreachable": "error",
+        "no-unsafe-finally": "error",
+        "no-unsafe-negation": "error",
+        "no-use-before-define": [
+            "error",
+            {
+                "functions": false,
+                "classes": false,
+                "variables": false
+            }
+        ],
+        "no-useless-call": "error",
+        "no-useless-computed-key": "error",
+        "no-useless-constructor": "error",
+        "no-useless-escape": "error",
+        "no-useless-rename": "error",
+        "no-useless-return": "error",
+        "no-void": "error",
+        "no-with": "error",
+        "one-var": [
+            "error",
+            {
+                "initialized": "never"
+            }
+        ],
+        "prefer-const": [
+            "error",
+            {
+                "destructuring": "all"
+            }
+        ],
+        "prefer-promise-reject-errors": "error",
+        "prefer-regex-literals": [
+            "error",
+            {
+                "disallowRedundantWrapping": true
+            }
+        ],
+        "symbol-description": "error",
+        "unicode-bom": ["error", "never"],
+        "use-isnan": [
+            "error",
+            {
+                "enforceForSwitchCase": true,
+                "enforceForIndexOf": true
+            }
+        ],
+        "valid-typeof": [
+            "error",
+            {
+                "requireStringLiterals": true
+            }
+        ],
+        "yoda": ["error", "never"],
+        "import/first": "error",
+        "import/no-absolute-path": [
+            "error",
+            {
+                "esmodule": true,
+                "commonjs": true,
+                "amd": false
+            }
+        ],
+        "import/no-duplicates": "error",
+        "import/no-named-default": "error",
+        "import/no-webpack-loader-syntax": "error",
+        "promise/param-names": "error",
+        "nextjs/google-font-display": "warn",
+        "nextjs/google-font-preconnect": "warn",
+        "nextjs/next-script-for-ga": "warn",
+        "nextjs/no-async-client-component": "warn",
+        "nextjs/no-before-interactive-script-outside-document": "warn",
+        "nextjs/no-css-tags": "warn",
+        "nextjs/no-head-element": "warn",
+        "nextjs/no-html-link-for-pages": "error",
+        "nextjs/no-img-element": "warn",
+        "nextjs/no-page-custom-font": "warn",
+        "nextjs/no-styled-jsx-in-document": "warn",
+        "nextjs/no-sync-scripts": "error",
+        "nextjs/no-title-in-document-head": "warn",
+        "nextjs/no-typos": "warn",
+        "nextjs/no-unwanted-polyfillio": "warn",
+        "nextjs/inline-script-id": "error",
+        "nextjs/no-assign-module-variable": "error",
+        "nextjs/no-document-import-in-page": "error",
+        "nextjs/no-duplicate-head": "error",
+        "nextjs/no-head-import-in-document": "error",
+        "nextjs/no-script-component-in-head": "error",
+        "node/handle-callback-err": ["error", "^(err|error)$"],
+        "node/no-exports-assign": "error",
+        "node/no-new-require": "error",
+        "node/no-path-concat": "error",
+        "typescript/ban-ts-comment": "error",
+        "typescript/no-duplicate-enum-values": "error",
+        "typescript/no-empty-object-type": "error",
+        "typescript/no-explicit-any": "error",
+        "typescript/no-extra-non-null-assertion": "error",
+        "typescript/no-misused-new": "error",
+        "typescript/no-namespace": "error",
+        "typescript/no-non-null-asserted-optional-chain": "error",
+        "typescript/no-require-imports": "error",
+        "typescript/no-this-alias": "error",
+        "typescript/no-unnecessary-type-constraint": "error",
+        "typescript/no-unsafe-declaration-merging": "error",
+        "typescript/no-unsafe-function-type": "error",
+        "typescript/no-wrapper-object-types": "error",
+        "typescript/prefer-as-const": "error",
+        "typescript/prefer-namespace-keyword": "error",
+        "typescript/triple-slash-reference": "error",
+        "react/display-name": "error",
+        "react/jsx-key": "error",
+        "react/jsx-no-comment-textnodes": "error",
+        "react/jsx-no-duplicate-props": "error",
+        "react/jsx-no-target-blank": "off",
+        "react/jsx-no-undef": "error",
+        "react/no-children-prop": "error",
+        "react/no-danger-with-children": "error",
+        "react/no-direct-mutation-state": "error",
+        "react/no-find-dom-node": "error",
+        "react/no-is-mounted": "error",
+        "react/no-render-return-value": "error",
+        "react/no-string-refs": "error",
+        "react/no-unescaped-entities": "error",
+        "react/no-unknown-property": "off",
+        "react/no-unsafe": "off",
+        "react/react-in-jsx-scope": "off",
+        "import/no-anonymous-default-export": "warn",
+        "jsx-a11y/alt-text": [
+            "warn",
+            {
+                "elements": ["img"],
+                "img": ["Image"]
+            }
+        ],
+        "jsx-a11y/aria-props": "warn",
+        "jsx-a11y/aria-proptypes": "warn",
+        "jsx-a11y/aria-unsupported-elements": "warn",
+        "jsx-a11y/role-has-required-aria-props": "warn",
+        "jsx-a11y/role-supports-aria-props": "warn",
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "warn",
+        "react/static-components": "error",
+        "react/use-memo": "error",
+        "react/preserve-manual-memoization": "error",
+        "react/incompatible-library": "warn",
+        "react/immutability": "error",
+        "react/globals": "error",
+        "react/refs": "error",
+        "react/set-state-in-effect": "error",
+        "react/error-boundaries": "error",
+        "react/purity": "error",
+        "react/set-state-in-render": "error",
+        "react/unsupported-syntax": "warn",
+        "no-undef": [
+            "error",
+            {
+                "typeof": false
+            }
+        ],
+        "no-unreachable-loop": "error",
+        "import/export": "error",
+        "react/require-render-return": "error",
+        "no-object-constructor": "error",
+        "no-new-native-nonconstructor": "error",
+        "next-eslint/no-location-assign-relative-destination": "warn",
+        "n-eslint/no-callback-literal": "error",
+        "n-eslint/no-deprecated-api": "error"
+    },
+    "overrides": [
+        {
+            "files": ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
+            "rules": {
+                "getter-return": "off",
+                "no-new-native-nonconstructor": "off",
+                "no-setter-return": "off",
+                "prefer-rest-params": "error",
+                "prefer-spread": "error"
+            }
+        },
+        {
+            "files": ["**/*.js"],
+            "rules": {
+                "typescript/no-require-imports": "off"
+            }
+        },
+        {
+            "files": ["**/*.ts", "**/*.tsx"],
+            "rules": {
+                "jsx-a11y/alt-text": [
+                    "warn",
+                    {
+                        "elements": ["img"],
+                        "img": ["Image"]
+                    }
+                ],
+                "jsx-a11y/aria-props": "warn",
+                "jsx-a11y/aria-proptypes": "warn",
+                "jsx-a11y/aria-unsupported-elements": "warn",
+                "jsx-a11y/role-has-required-aria-props": "warn",
+                "jsx-a11y/role-supports-aria-props": "warn",
+                "no-empty-function": "warn",
+                "no-unused-vars": [
+                    "warn",
+                    {
+                        "ignoreRestSiblings": true,
+                        "argsIgnorePattern": "^_",
+                        "destructuredArrayIgnorePattern": "^_"
+                    }
+                ],
+                "nextjs/no-html-link-for-pages": "off",
+                "typescript/explicit-module-boundary-types": "off",
+                "typescript/ban-ts-comment": "warn",
+                "typescript/no-explicit-any": "off"
+            }
+        },
+        {
+            "files": ["**/ui/**/*.tsx", "**/components/**/*.tsx"],
+            "rules": {
+                "nextjs/no-html-link-for-pages": "off"
+            }
+        }
+    ]
+}

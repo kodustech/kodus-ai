@@ -1,5 +1,4 @@
 import { typedFetch } from "@services/fetch";
-import { auth } from "src/core/config/auth";
 import { createUrl } from "src/core/utils/helpers";
 import { isServerSide } from "src/core/utils/server-side";
 
@@ -32,6 +31,7 @@ export const mcpManagerFetch = async <Data>(
     let url: string;
 
     if (isServerSide) {
+        const { auth } = await import("src/core/config/auth");
         const jwtPayload = await auth();
         authorization = jwtPayload?.user.accessToken;
 

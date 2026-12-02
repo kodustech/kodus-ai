@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import {
     Table,
     TableBody,
@@ -8,16 +9,34 @@ import {
     TableHeader,
     TableRow,
 } from "@components/ui/table";
-import { useState } from "react";
 import {
-    Column,
-    ColumnDef,
+    sortFn_alphanumeric as alphanumericSortFn,
+    columnFilteringFeature,
+    columnResizingFeature,
+    columnSizingFeature,
+    columnVisibilityFeature,
+    createFilteredRowModel,
+    createPaginatedRowModel,
+    createSortedRowModel,
+    sortFn_datetime as datetimeSortFn,
     flexRender,
-    getCoreRowModel,
-    getFilteredRowModel,
-    getPaginationRowModel,
-    getSortedRowModel,
-    useReactTable,
+    globalFilteringFeature,
+    filterFn_includesString as includesStringFilterFn,
+    metaHelper,
+    rowPaginationFeature,
+    rowSelectionFeature,
+    rowSortingFeature,
+    Subscribe,
+    tableFeatures,
+    sortFn_text as textSortFn,
+    useTable,
+    type CellData,
+    type Column,
+    type ColumnDef,
+    type RowData,
+    type SortingState,
+    type SubscribeSource,
+    type TableFeatures,
     type TableOptions,
 } from "@tanstack/react-table";
 import {
@@ -36,6 +55,74 @@ import { Spinner } from "./spinner";
 
 const SELECTABLE_COLUMN_ID = "#select";
 
+/** Column `meta` the shared table reads. */
+export type DataTableColumnMeta = {
+    align?: "left" | "center" | "right";
+};
+
+/** Table `meta` the shared table reads. */
+export type DataTableMeta = {
+    /** Row id highlighted as the one open in a side panel. */
+    peek?: string;
+};
+
+/**
+ * Everything the shared table can do: v9 only installs the APIs of the
+ * features registered here. `sortFns` holds the built-ins the `"auto"` sort
+ * picks from and `filterFns` the global search's `includesString`.
+ */
+export const dataTableFeatures = tableFeatures({
+    columnFilteringFeature,
+    globalFilteringFeature,
+    rowSortingFeature,
+    rowPaginationFeature,
+    rowSelectionFeature,
+    columnVisibilityFeature,
+    columnSizingFeature,
+    columnResizingFeature,
+    filteredRowModel: createFilteredRowModel(),
+    sortedRowModel: createSortedRowModel(),
+    paginatedRowModel: createPaginatedRowModel(),
+    filterFns: { includesString: includesStringFilterFn },
+    sortFns: {
+        alphanumeric: alphanumericSortFn,
+        datetime: datetimeSortFn,
+        text: textSortFn,
+    },
+    tableMeta: metaHelper<DataTableMeta>(),
+    columnMeta: metaHelper<DataTableColumnMeta>(),
+});
+
+export type DataTableFeatures = typeof dataTableFeatures;
+
+export type DataTableColumnDef<
+    TData extends RowData,
+    TValue = unknown,
+> = ColumnDef<DataTableFeatures, TData, TValue>;
+
+type DataTableOptions<TData extends RowData> = TableOptions<
+    DataTableFeatures,
+    TData
+>;
+
+/**
+ * v8 only searched a column when the first row's value was a string or a
+ * number; v9 searches every accessor column. Keep the v8 rule so objects
+ * (e.g. `[object Object]`) never match a search.
+ */
+const canGlobalFilterColumn = <
+    TFeatures extends TableFeatures,
+    TData extends RowData,
+    TValue extends CellData,
+>(
+    column: Column<TFeatures, TData, TValue>,
+) => {
+    const value = column.table
+        .getCoreRowModel()
+        .flatRows[0]?.getValue(column.id);
+    return typeof value === "string" || typeof value === "number";
+};
+
 const LoadingRow = ({ columnsQuantity }: { columnsQuantity: number }) => (
     <TableRow className="hover:bg-transparent">
         <TableCell colSpan={columnsQuantity} align="center">
@@ -44,7 +131,7 @@ const LoadingRow = ({ columnsQuantity }: { columnsQuantity: number }) => (
     </TableRow>
 );
 
-export function DataTable<TData>({
+export function DataTable<TData extends RowData>({
     loading,
     EmptyComponent = "No results found.",
     onRowClick,
@@ -54,11 +141,10 @@ export function DataTable<TData>({
     onSearchChange,
     pageSize,
     ...tableProps
-}: Omit<TableOptions<TData>, "data" | "columns" | "getCoreRowModel"> &
-    Required<Pick<TableOptions<TData>, "data" | "columns">> & {
+}: Omit<DataTableOptions<TData>, "data" | "columns" | "features"> &
+    Required<Pick<DataTableOptions<TData>, "data" | "columns">> & {
         EmptyComponent?: React.ReactNode;
         loading?: true | "bottom" | false;
-        meta?: Record<string, any>;
         /** Optional: makes rows clickable (whole-row), receives the row data. */
         onRowClick?: (row: TData) => void;
         /** Show a global search box that filters across all columns. */
@@ -89,16 +175,17 @@ export function DataTable<TData>({
     };
     const enablePagination = typeof pageSize === "number";
 
-    const table = useReactTable({
+    const table = useTable({
+        features: dataTableFeatures,
         globalFilterFn: "includesString",
-        getCoreRowModel: getCoreRowModel(),
-        getSortedRowModel: getSortedRowModel(),
-        getFilteredRowModel: getFilteredRowModel(),
+        getColumnCanGlobalFilter: canGlobalFilterColumn,
         columnResizeMode: "onChange",
         enableColumnResizing: false,
+        // The paginated row model is always registered; without a page size
+        // the table shows every row, as v8 did without a pagination model.
+        manualPagination: !enablePagination,
         ...(enablePagination && {
-            getPaginationRowModel: getPaginationRowModel(),
-            initialState: { pagination: { pageSize } },
+            initialState: { pagination: { pageIndex: 0, pageSize } },
         }),
         ...(searchable && {
             state: { globalFilter },
@@ -165,8 +252,7 @@ export function DataTable<TData>({
                                         key={row.id}
                                         onClick={
                                             onRowClick
-                                                ? () =>
-                                                      onRowClick(row.original)
+                                                ? () => onRowClick(row.original)
                                                 : undefined
                                         }
                                         // A clickable row is an interactive
@@ -244,7 +330,7 @@ export function DataTable<TData>({
 
     if (!searchable && !enablePagination) return tableEl;
 
-    const pageIndex = table.getState().pagination.pageIndex;
+    const pageIndex = table.state.pagination.pageIndex;
     const pageCount = table.getPageCount();
 
     return (
@@ -299,13 +385,22 @@ export function DataTable<TData>({
     );
 }
 
-export function DataTableColumnHeader<TData, TValue>({
+/** The sorting APIs the header uses; any table with `rowSortingFeature` has them. */
+type SortableColumn = Pick<
+    Column<{ rowSortingFeature: typeof rowSortingFeature }, any, any>,
+    "getCanSort" | "getIsSorted" | "toggleSorting"
+> & {
+    /** Only the sorting atom, so any feature set's table is accepted. */
+    table: { atoms: { sorting: SubscribeSource<SortingState> } };
+};
+
+export function DataTableColumnHeader({
     column,
     title,
     className,
 }: React.HTMLAttributes<HTMLDivElement> & {
     title: string;
-    column: Column<TData, TValue>;
+    column: SortableColumn;
 }) {
     if (!column.getCanSort()) {
         return (
@@ -313,29 +408,41 @@ export function DataTableColumnHeader<TData, TValue>({
         );
     }
 
+    // `column` keeps its identity across sorting changes, so the React
+    // Compiler caches anything derived from `column.getIsSorted()` and the
+    // arrow goes stale. Subscribing to the sorting atom inside this component
+    // is the TanStack Table v9 fix (docs: framework/react/guide/react-compiler).
     return (
-        <div className={cn("flex items-center gap-2", className)}>
-            <Button
-                size="sm"
-                variant="cancel"
-                className="px-0"
-                onClick={() => column.toggleSorting()}
-                rightIcon={
-                    column.getIsSorted() === "desc" ? (
-                        <ArrowDown />
-                    ) : column.getIsSorted() === "asc" ? (
-                        <ArrowUp />
-                    ) : (
-                        <ChevronsUpDown />
-                    )
-                }>
-                {title}
-            </Button>
-        </div>
+        <Subscribe
+            source={column.table.atoms.sorting}
+            selector={() => column.getIsSorted()}>
+            {(sorted) => (
+                <div className={cn("flex items-center gap-2", className)}>
+                    <Button
+                        size="sm"
+                        variant="cancel"
+                        className="px-0"
+                        onClick={() => column.toggleSorting()}
+                        rightIcon={
+                            sorted === "desc" ? (
+                                <ArrowDown />
+                            ) : sorted === "asc" ? (
+                                <ArrowUp />
+                            ) : (
+                                <ChevronsUpDown />
+                            )
+                        }>
+                        {title}
+                    </Button>
+                </div>
+            )}
+        </Subscribe>
     );
 }
 
-export const getSelectableColumn = <T,>(): ColumnDef<T> => ({
+export const getSelectableColumn = <
+    T extends RowData,
+>(): DataTableColumnDef<T> => ({
     id: SELECTABLE_COLUMN_ID,
     enableHiding: false,
     size: 40,
