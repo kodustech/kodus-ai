@@ -33,10 +33,23 @@ export const DEFAULT_KEEP_ALIVE_TIMEOUT_MS =
  * they time a request from its first byte, not the idle time before it, so a
  * long keep-alive does not need a longer headers timeout (and Node rejects a
  * headers timeout above the request timeout).
+ *
+ * Closing the server drops the keep-alive to 1 ms. `close()` only ends the
+ * connections idle at that moment; one still serving a request goes back to
+ * idle after its response and would then hold the close for the whole
+ * keep-alive. Nest closes the HTTP server before `onApplicationShutdown`, so
+ * that wait would also hold the Langfuse flush, the database closes and the
+ * lock release until the stop timeout kills the process (Node 24: no close
+ * after 10 s with 3605 s, ~2 s with this).
  */
 export function applyServerKeepAlive(
-    server: Pick<Server, 'keepAliveTimeout'>,
+    server: Pick<Server, 'keepAliveTimeout' | 'close'>,
     timeoutMs: number = DEFAULT_KEEP_ALIVE_TIMEOUT_MS,
 ): void {
     server.keepAliveTimeout = timeoutMs;
+    const close = server.close.bind(server) as Server['close'];
+    server.close = ((callback?: (err?: Error) => void) => {
+        server.keepAliveTimeout = 1;
+        return close(callback);
+    }) as Server['close'];
 }

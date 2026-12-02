@@ -119,6 +119,40 @@ describe('server keep-alive', () => {
         agent.destroy();
     });
 
+    // A connection serving a request when the shutdown starts is not idle,
+    // so close() leaves it open; after the response it must not keep the
+    // close waiting for the whole keep-alive.
+    it('does not hold app.close() on a connection busy when it starts', async () => {
+        @Controller('slow')
+        class SlowController {
+            @Get()
+            async slow() {
+                await wait(300);
+                return 'done';
+            }
+        }
+        const moduleRef = await Test.createTestingModule({
+            controllers: [SlowController],
+        }).compile();
+        const app = moduleRef.createNestApplication();
+        applyServerKeepAlive(app.getHttpServer());
+        await app.listen(0, '127.0.0.1');
+        const { port } = app.getHttpServer().address() as AddressInfo;
+        const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+
+        try {
+            const response = fetchOn(port, '/slow', agent);
+            await wait(100);
+            const started = Date.now();
+            const closed = app.close().then(() => Date.now() - started);
+
+            expect((await response).status).toBe(200);
+            expect(await closed).toBeLessThan(3_000);
+        } finally {
+            agent.destroy();
+        }
+    });
+
     // Why headersTimeout is left alone: Node times the headers of each
     // request from its first byte, so an idle connection longer than the
     // headers timeout still serves its next request.
