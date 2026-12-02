@@ -275,12 +275,16 @@ export class NotificationDispatcherService {
         // Directed recipients (the directly-involved person — PR author, sync
         // initiator, removed user) are always reached: they bypass role-based
         // routing config and resolve to the event's catalog defaults, narrowed
-        // only by any per-recipient channel override below. This is what keeps
+        // only by any per-recipient channel override below and by channels an
+        // admin explicitly switched off for this event. This is what keeps
         // a non-default-role directed recipient from being swallowed by an
         // off ('{}') wildcard baseline. Audience members go through the rules.
         let enabledChannels = recipient.directed
-            ? [...defaults.defaultChannels].filter((ch) =>
-                  ACTIVE_CHANNELS.has(ch),
+            ? this.resolveDirectedChannels(
+                  ruleByKey,
+                  event,
+                  recipient.role,
+                  defaults,
               )
             : this.resolveEnabledChannels(
                   ruleByKey,
@@ -882,7 +886,7 @@ export class NotificationDispatcherService {
      * channel, so this only grants the ability to mute).
      *
      * Directed recipients do not go through here at all — they are resolved
-     * to catalog defaults by the caller, so they are never gated off by an
+     * by {@link resolveDirectedChannels}, so they are never gated off by an
      * off ('{}') wildcard baseline or a non-default role. Everything is
      * intersected with ACTIVE_CHANNELS.
      */
@@ -919,6 +923,32 @@ export class NotificationDispatcherService {
             );
         }
         return [];
+    }
+
+    /**
+     * Channels for a directed recipient: the event's catalog defaults, minus
+     * any channel the org explicitly disabled (`false`) for this event in the
+     * (event, role) row or, failing that, the (event, '*') row. Channels a
+     * rule simply omits — e.g. the off ('{}') wildcard baseline — are left
+     * on, so directed recipients are still never gated by role. SYSTEM events
+     * are not configurable and always use the catalog defaults.
+     */
+    private resolveDirectedChannels(
+        ruleByKey: Map<string, IRoutingRule>,
+        event: string,
+        role: string,
+        defaults: (typeof EVENT_DEFAULTS)[NotificationEvent],
+    ): NotificationChannel[] {
+        const channels = [...defaults.defaultChannels].filter((ch) =>
+            ACTIVE_CHANNELS.has(ch),
+        );
+        if (defaults.criticality === Criticality.SYSTEM) return channels;
+
+        const rule =
+            ruleByKey.get(`${event}:${role}`) ??
+            ruleByKey.get(`${event}:${ROLE_WILDCARD}`);
+        if (!rule) return channels;
+        return channels.filter((ch) => rule.channels?.[ch] !== false);
     }
 
     private activeEnabledChannels(

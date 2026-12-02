@@ -734,6 +734,66 @@ describe('NotificationDispatcherService', () => {
         });
     });
 
+    describe('directed recipients and explicitly disabled channels', () => {
+        const NO_LICENSE = NotificationEvent.REVIEW_SKIPPED_NO_LICENSE;
+        const owner = {
+            uuid: 'owner-1',
+            email: 'o@a.com',
+            role: 'owner',
+        };
+
+        const dispatchNoLicense = (t: ReturnType<typeof makeDispatcher>) =>
+            t.dispatcher.dispatch(
+                baseMessage({
+                    event: NO_LICENSE,
+                    payload: {
+                        prUrl: 'https://github.com/acme/api/pull/1',
+                        repoName: 'acme/api',
+                    },
+                    recipients: [{ kind: 'user', userId: 'owner-1' }],
+                }),
+            );
+
+        it('skips channels disabled on the "*" rule for the event', async () => {
+            const t = makeDispatcher();
+            t.usersService.find.mockResolvedValue([owner] as any);
+            t.routingRuleRepo.findByOrganization.mockResolvedValueOnce([
+                {
+                    event: NO_LICENSE,
+                    role: '*',
+                    channels: { email: false, in_app: false },
+                } as any,
+            ]);
+
+            await dispatchNoLicense(t);
+
+            expect(t.emailAdapter.deliver).not.toHaveBeenCalled();
+            expect(t.inAppAdapter.deliver).not.toHaveBeenCalled();
+        });
+
+        it('lets the (event, role) rule win over the "*" rule', async () => {
+            const t = makeDispatcher();
+            t.usersService.find.mockResolvedValue([owner] as any);
+            t.routingRuleRepo.findByOrganization.mockResolvedValueOnce([
+                {
+                    event: NO_LICENSE,
+                    role: '*',
+                    channels: { email: true, in_app: true },
+                } as any,
+                {
+                    event: NO_LICENSE,
+                    role: 'owner',
+                    channels: { email: false, in_app: true },
+                } as any,
+            ]);
+
+            await dispatchNoLicense(t);
+
+            expect(t.emailAdapter.deliver).not.toHaveBeenCalled();
+            expect(t.inAppAdapter.deliver).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('dispatchToRecipient — channel resolution', () => {
         it('SYSTEM events use catalog defaultChannels verbatim', async () => {
             const t = makeDispatcher();
