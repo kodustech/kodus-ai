@@ -57,7 +57,7 @@ if (!process.env.JUDGE_MODEL) {
     process.env.JUDGE_REASONING_EFFORT =
         process.env.JUDGE_REASONING_EFFORT || 'low';
 }
-require('ts-node/register/transpile-only');
+require('../shared/register-ts');
 require('tsconfig-paths/register');
 
 // Private customer exports can be replayed locally without vendoring their code.

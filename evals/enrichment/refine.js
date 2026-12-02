@@ -15,7 +15,7 @@
  */
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env'), quiet: true });
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env.local'), override: true, quiet: true });
-require('ts-node/register/transpile-only');
+require('../shared/register-ts');
 require('tsconfig-paths/register');
 const fs = require('fs');
 const os = require('os');

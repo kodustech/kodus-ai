@@ -1,4 +1,4 @@
-require('ts-node/register/transpile-only');
+require('../shared/register-ts');
 require('tsconfig-paths/register');
 
 const fs = require('fs');

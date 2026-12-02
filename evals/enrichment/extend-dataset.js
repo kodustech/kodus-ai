@@ -12,7 +12,7 @@
  * earlier rounds' classification inputs, then the inventory. One suggestion
  * per TP, drawn seeded among the anchored ones of the first source that has any.
  */
-require('ts-node/register/transpile-only');
+require('../shared/register-ts');
 require('tsconfig-paths/register');
 const fs = require('fs');
 const path = require('path');

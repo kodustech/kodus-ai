@@ -7,7 +7,7 @@ const { once, instrumentVerifier, engineSnapshot, orgRoute } = require('./run');
 const { cases } = require('./cases');
 const { loadJudgeKey, JUDGE_MODEL } = require('../investigation/recall-judge');
 const { countTokens, tokensUsed } = require('../shared/eval-kit');
-require('ts-node/register/transpile-only');
+require('../shared/register-ts');
 require('tsconfig-paths/register');
 const { toRecord, toRecordFromPrLevel } = require('../../libs/code-review/infrastructure/adapters/services/pr-decision-store.service.ts');
 const { ImplementationStatus } = require('../../libs/platformData/domain/pullRequests/enums/implementationStatus.enum.ts');
