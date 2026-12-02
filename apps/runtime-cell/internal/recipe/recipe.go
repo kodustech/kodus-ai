@@ -136,6 +136,11 @@ type Data struct {
 	// Services names the compose services data-only copies; empty: the
 	// image-only, non-public services with a named volume.
 	Services []string `yaml:"services"`
+	// AfterReset is a command data-only runs in the primary service after
+	// every reset that kept the app, to clear the state the app holds itself
+	// (an emulator inside it, a cache) that no data service restore reaches.
+	// A failure falls back to recreate: the round's state is then unknown.
+	AfterReset string `yaml:"after_reset"`
 	// InPlace tunes the faster in-place paths of a data-only reset (a
 	// Postgres template copy, a Firebase emulator import); it is only a hint,
 	// the cell detects Postgres by image and falls back to the volume restore.

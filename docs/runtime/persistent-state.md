@@ -689,7 +689,11 @@ golden copies back with the volume (a recreate loses them, the next volume resto
 mode can now be `data` for an environment whose swap failed.
 
 **What it does not keep.** The app's memory and the files of the app's own containers: a recipe whose app holds round
-state in its process, or on its own disk, keeps `recreate`. The copy is per machine, dies with it, and is never read
+state in its process, or on its own disk, keeps `recreate`, or names a command that clears that state:
+`data.after_reset` runs in the primary service after every reset that kept the app (`ResetData`, `datareset.go`), and
+a failure makes that round recreate. Measured on the dev boat stack (2026-12-02): an app with the Firestore emulator
+inside it kept the last round's orders, and the next round's order tripped a 60 s duplicate-order guard, so the gate
+saw the base vary and went inconclusive. The copy is per machine, dies with it, and is never read
 by anything that trusts what the Run wrote (the cell restores it into the same machine only).
 
 **Code.** `dockergvisor/datareset.go` (plan, copy, ladder, per-environment memory), `agent/data_reset.go` (the

@@ -286,7 +286,19 @@ func checkData(r *Recipe) error {
 	if err := checkDataServices(r); err != nil {
 		return err
 	}
-	return checkInPlace(r)
+	if err := checkInPlace(r); err != nil {
+		return err
+	}
+	return checkAfterReset(r)
+}
+
+// checkAfterReset holds data.after_reset to data-only, the only strategy
+// that keeps the app across a reset.
+func checkAfterReset(r *Recipe) error {
+	if r.Data.AfterReset != "" && r.Data.Reset != ResetDataOnly {
+		return errors.New("data.after_reset needs data.reset: data-only")
+	}
+	return nil
 }
 
 // MaxInPlacePostgres and MaxInPlaceDatabases bound data.in_place.postgres.

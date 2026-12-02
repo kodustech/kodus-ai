@@ -489,6 +489,15 @@
             "cell": "accept",
             "runo": "accept"
         },
+        "libs/runtime/protocol/fixtures/recipes/data-only-after-reset.yaml": {
+            "cell": "accept",
+            "runo": "accept"
+        },
+        "libs/runtime/protocol/fixtures/recipes/refuse-after-reset-without-data-only.yaml": {
+            "cell": "refuse: data.after_reset needs data.reset: data-only",
+            "runo": "accept",
+            "why": "data.after_reset is the cell's own key; Runo ignores keys it does not know"
+        },
         "libs/runtime/protocol/fixtures/recipes/refuse-in-place-without-data-only.yaml": {
             "cell": "refuse: data.in_place needs data.reset: data-only",
             "runo": "accept",

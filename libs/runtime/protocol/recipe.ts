@@ -268,6 +268,12 @@ export const RecipeSchema = z.strictObject({
                 .array(z.string())
                 .optional()
                 .describe('data-only: the compose services whose volumes are copied; default, every image-only non-public service with a named volume.'),
+            after_reset: z
+                .string()
+                .optional()
+                .describe(
+                    'data-only: a command run in the primary service after every reset that kept the app, to clear the state the app holds itself (an emulator inside it, a cache); a failure falls back to recreate.',
+                ),
             in_place: z
                 .strictObject({
                     off: z.boolean().optional().describe('true: a data-only reset stays on the volume restore.'),
@@ -323,6 +329,8 @@ export interface Recipe {
     reset?: 'reseed' | 'snapshot' | 'data-only';
     /** data.services, with data.reset data-only. */
     dataServices?: string[];
+    /** data.after_reset, with data.reset data-only: run after every reset that kept the app. */
+    afterReset?: string;
     /** data.in_place, with data.reset data-only; absent when the recipe sets none. */
     inPlace?: RecipeInPlace;
     filesCopy: string[];
@@ -619,6 +627,8 @@ function recipeRules(r: Recipe): string | undefined {
     }
     const inPlaceRefused = inPlaceRules(r);
     if (inPlaceRefused) return inPlaceRefused;
+    // checkAfterReset in internal/recipe/validate.go, word for word.
+    if (r.afterReset !== undefined && r.reset !== 'data-only') return 'data.after_reset needs data.reset: data-only';
     if (r.seed?.sql !== undefined && !insideRepo(r.seed.sql)) return `data.seed.sql: ${JSON.stringify(r.seed.sql)} must be a path inside the repo`;
     return undefined;
 }
@@ -789,6 +799,7 @@ export function parseRecipe(text: string): RecipeParseResult {
         ...(seed ? { seed } : {}),
         ...(d.data?.reset && d.data.reset !== 'recreate' ? { reset: d.data.reset } : {}),
         ...(d.data?.services ? { dataServices: d.data.services } : {}),
+        ...(d.data?.after_reset ? { afterReset: d.data.after_reset } : {}),
         ...(inPlace ? { inPlace } : {}),
         filesCopy: d.files?.copy ?? [],
         ...(size ? { size } : {}),

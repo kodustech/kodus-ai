@@ -12,6 +12,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/clock"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/kodyexec"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver/drivertest"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
 )
@@ -478,5 +479,46 @@ func TestAMachineWithNothingToRestoreRecreates(t *testing.T) {
 				t.Fatalf("reset %+v, %v, verbs %v", got, err, docker.svcOps)
 			}
 		})
+	}
+}
+
+// afterResetMachine is a data-only machine whose recipe clears the app's own
+// state after a reset (data.after_reset), with its first copy taken.
+func afterResetMachine(t *testing.T) (*Driver, *memDocker, driver.MachineRef) {
+	t.Helper()
+	d, docker, ref := dataMachineWith(t, "data: { reset: data-only, in_place: { off: true }, after_reset: sh reseed.sh }")
+	d.mu.Lock()
+	d.machineLocked(ref.MachineID).exec = &execTarget{container: "capp"}
+	d.mu.Unlock()
+	if err := d.takeDataCopy(context.Background(), ref); err != nil {
+		t.Fatal(err)
+	}
+	docker.execs = nil
+	return d, docker, ref
+}
+
+// A reset that keeps the app runs data.after_reset in the app's container,
+// after the data came back. It used to keep everything the app held itself:
+// an emulator inside the app kept a round's orders, and the next round's
+// order hit a duplicate-order guard (dev 2026-12-02).
+func TestAKeptAppRunsTheRecipesAfterResetCommand(t *testing.T) {
+	d, docker, ref := afterResetMachine(t)
+	got, err := d.ResetData(context.Background(), ref)
+	if err != nil || got.Mode != driver.ResetModeData {
+		t.Fatalf("reset %+v, %v", got, err)
+	}
+	if len(docker.execs) != 1 || docker.execs[0].spec.Container != "capp" || docker.execs[0].req.Command != "sh reseed.sh" {
+		t.Fatalf("execs %+v", docker.execs)
+	}
+}
+
+// A command that fails leaves the round's state unknown: the reset says
+// recreate, naming the command.
+func TestAFailedAfterResetCommandRecreates(t *testing.T) {
+	d, docker, ref := afterResetMachine(t)
+	docker.execAnswer = kodyexec.Result{ExitCode: 3, Stderr: "emulator not answering"}
+	got, err := d.ResetData(context.Background(), ref)
+	if err != nil || got.Mode != driver.ResetModeRecreate || !strings.Contains(got.Why, "data.after_reset") {
+		t.Fatalf("reset %+v, %v", got, err)
 	}
 }

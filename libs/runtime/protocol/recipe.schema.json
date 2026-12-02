@@ -279,6 +279,10 @@
             "type": "string"
           }
         },
+        "after_reset": {
+          "description": "data-only: a command run in the primary service after every reset that kept the app, to clear the state the app holds itself (an emulator inside it, a cache); a failure falls back to recreate.",
+          "type": "string"
+        },
         "in_place": {
           "description": "data-only: faster resets in place (a Postgres template copy, a Firebase emulator import) tried before the volume restore.",
           "type": "object",

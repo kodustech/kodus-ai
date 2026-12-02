@@ -61,6 +61,9 @@ type dataResetPlan struct {
 	// (datareset_inplace.go); nil, with inPlaceWhy, when it cannot be used.
 	inPlace    *inPlacePlan
 	inPlaceWhy string
+	// afterReset is data.after_reset: run in the primary service after a
+	// reset that kept the app; empty when the recipe sets none.
+	afterReset string
 }
 
 // planDataReset says which services a data-only reset copies and restores,
@@ -110,7 +113,7 @@ func planDataReset(canonical []byte, rec *recipe.Recipe, built map[string]string
 			}
 		}
 	}
-	p := &dataResetPlan{services: sortedSet(chosen), pgUser: map[string]string{}, wait: rec.HealthTimeout()}
+	p := &dataResetPlan{services: sortedSet(chosen), pgUser: map[string]string{}, wait: rec.HealthTimeout(), afterReset: rec.Data.AfterReset}
 	hinted := map[string]bool{}
 	for _, h := range rec.Data.InPlace.Postgres {
 		hinted[h.Service] = true
@@ -320,6 +323,15 @@ func (d *Driver) ResetData(ctx context.Context, ref driver.MachineRef) (driver.D
 	}
 	if mode == driver.ResetModeRecreate {
 		return recreate(orElse(errors.Join(failed...).Error(), "no mode left to try"))
+	}
+	// The app was kept: what it holds itself (an emulator inside it, a
+	// cache) is still the last round's until the recipe's command clears it.
+	// A command that fails leaves that state unknown, so the round recreates.
+	if cmd := m.dataPlan.afterReset; cmd != "" {
+		if err := d.runStep(ctx, m.exec, "after_reset", "data.after_reset", cmd); err != nil {
+			d.log().Warn("data.reset.after_reset_failed", "machine", ref.MachineID, "err", err)
+			return recreate("data.after_reset: " + err.Error())
+		}
 	}
 	d.log().Info("data.reset", "machine", ref.MachineID, "mode", mode, "ms", d.clock.Now().Sub(started).Milliseconds(), "fellBack", len(failed))
 	return driver.DataReset{Mode: mode, Sources: slices.Sorted(maps.Values(m.services))}, nil
