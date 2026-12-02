@@ -370,6 +370,7 @@ type Driver struct {
 	clock           clock.Clock
 	catalogMu       sync.Mutex
 	bakeOwnerID     atomic.Value // string: the cell id bakes are named after (see bakeCell)
+	adoptWarned     atomic.Bool  // envCell said once that adopting the template's catalog failed
 	catalog         *bakecatalog.Catalog
 	generationHolds map[string]func()
 	// registries is the registry image transfer (package registry); nil

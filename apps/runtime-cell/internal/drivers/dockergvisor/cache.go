@@ -24,7 +24,12 @@ import (
 // the hub bound the host to (BakeAdoptOrg); every key also carries the org.
 func (d *Driver) envCell(ctx context.Context) string {
 	if d.cfg.BakeAdoptOrg != "" {
-		_, _ = d.catalogFor(ctx)
+		// Not adopted: every key falls back to this host's own id and the
+		// build runs cold beside the template's state (build.state.missing).
+		// Said once, so a cold PR build names its cause.
+		if _, err := d.catalogFor(ctx); err != nil && d.adoptWarned.CompareAndSwap(false, true) {
+			d.log().Warn("bake.catalog.adopt_failed", "cell", d.cfg.CellID, "org", d.cfg.BakeAdoptOrg, "err", err)
+		}
 	}
 	return d.bakeCell()
 }
