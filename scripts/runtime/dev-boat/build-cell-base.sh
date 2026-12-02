@@ -347,6 +347,16 @@ else
   esac
 fi
 
+if [ "$FC" = 0 ]; then
+  # boat restores the snapshot's files after dockerd started, so a snapshot's daemon.json is not read at boot
+  # (docker-runtimes-ensure.sh): a boot unit reloads Docker; the build fails unless docker info lists runsc now.
+  step "8b" "runsc in the running dockerd, and a boot unit that keeps it so"
+  [ -f "$HERE/docker-runtimes-ensure.sh" ] || die "docker-runtimes-ensure.sh is not next to this script"
+  run "push docker-runtimes-ensure.sh -> $STAGE/" boat_push "$HOST_ID" "$HERE/docker-runtimes-ensure.sh" "$STAGE/docker-runtimes-ensure.sh"
+  run "install kodus-docker-runtimes.service and require docker info to list runsc" boat_exec "$HOST_ID" sudo bash "$STAGE/docker-runtimes-ensure.sh" install \
+    || die "runsc is not registered in the running dockerd (see the lines above)"
+fi
+
 step 9 "preflight (a sealed host fails hub and egress-container by design)"
 if [ "$FC" = 1 ]; then
   log "done in step 8 (the microvm row must be ok; hub, cell-cert and egress rows fail on a sealed host)"
