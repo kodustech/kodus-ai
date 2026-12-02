@@ -344,6 +344,71 @@ describe('retrieveForShard — sibling-file (KRC-26)', () => {
     });
 });
 
+// A Python module's test usually lives beside it as test_<name>.py, or under a
+// tests/ directory, flat or mirrored. None of those were candidates, so a
+// companion-test rule was told the test was missing when it existed (#2313).
+describe('retrieveForShard - sibling-file, pytest layouts', () => {
+    const companionExists = (path: string) =>
+        jest.fn(async (candidate: string) => candidate === path);
+
+    it.each([
+        ['beside the module', 'app/main.py', 'app/test_main.py'],
+        [
+            'in a sibling tests directory',
+            'app/main.py',
+            'app/tests/test_main.py',
+        ],
+        [
+            'in a mirrored root tests directory',
+            'app/main.py',
+            'tests/app/test_main.py',
+        ],
+        ['in a flat root tests directory', 'app/main.py', 'tests/test_main.py'],
+    ])('finds the test %s', async (_label, filename, companion) => {
+        const result = await retrieveForShard({
+            file: file({ filename }),
+            rules: [rule('sibling-file')],
+            lookup: lookup({ exists: companionExists(companion) }),
+            changedFilenames: [filename],
+        });
+
+        expect(result.unmet).toEqual([]);
+        expect(result.slices[0].content).toContain(`- ${companion}: exists`);
+    });
+
+    it('still reports a missing test when no layout holds one', async () => {
+        const result = await retrieveForShard({
+            file: file({ filename: 'app/main.py' }),
+            rules: [rule('sibling-file')],
+            lookup: lookup({ exists: jest.fn(async () => false) }),
+            changedFilenames: ['app/main.py'],
+        });
+
+        expect(result.slices[0].content).toContain(
+            '- tests/test_main.py: does not exist',
+        );
+        expect(result.slices[0].content).toContain(
+            '- app/test_main.py: does not exist',
+        );
+    });
+
+    it.each(['tests/test_main.py', 'app/test_main.py', 'conftest.py'])(
+        'does not ask a pytest test file for its own companion: %s',
+        async (filename) => {
+            const repo = lookup();
+
+            const result = await retrieveForShard({
+                file: file({ filename }),
+                rules: [rule('sibling-file')],
+                lookup: repo,
+            });
+
+            expect(result).toEqual({ slices: [], unmet: [] });
+            expect(repo.exists).not.toHaveBeenCalled();
+        },
+    );
+});
+
 describe('retrieveForShard — mixed needs in one shard', () => {
     it('retrieves every declared need and fails only the rules whose need failed', async () => {
         const siblingRule = rule('sibling-file', { uuid: 'sibling' });
