@@ -63,10 +63,16 @@ type PlansObject = Record<
 export function ChoosePlanPageClient({
     plans,
     tokenProjectionSlot,
+    nonPrimaryConnection = false,
 }: {
     plans: PlansObject;
     simulatorModels: SimulatorModel[];
     tokenProjectionSlot: ReactNode;
+    /**
+     * The selected Git connection is not the workspace's primary one:
+     * billing's move to Free only ever changes the workspace's plan.
+     */
+    nonPrimaryConnection?: boolean;
 }) {
     return (
         <div className="flex flex-col gap-6">
@@ -78,7 +84,12 @@ export function ChoosePlanPageClient({
             <AllPlansInclude />
 
             <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-3">
-                {plans.free && <FreePlan plan={plans.free} />}
+                {plans.free && (
+                    <FreePlan
+                        plan={plans.free}
+                        nonPrimaryConnection={nonPrimaryConnection}
+                    />
+                )}
                 {plans.teams_byok && <TeamsPlan plan={plans.teams_byok} />}
                 {plans.enterprise && <EnterprisePlan plan={plans.enterprise} />}
             </div>
@@ -181,7 +192,14 @@ const Marker = ({ tone, children }: { tone: PlanTone; children: string }) => (
     </span>
 );
 
-function FreePlan({ plan }: { plan: Plan }) {
+function FreePlan({
+    plan,
+    nonPrimaryConnection,
+}: {
+    plan: Plan;
+    nonPrimaryConnection: boolean;
+}) {
+    const onTrial = useSubscriptionStatus().status.startsWith("trial");
     const { teamId } = useSelectedTeamId();
     const { organizationId } = useAuth();
     const router = useRouter();
@@ -265,10 +283,17 @@ function FreePlan({ plan }: { plan: Plan }) {
                     variant="helper"
                     className="border-card-lv3 w-full border"
                     loading={loading}
-                    disabled={current}
+                    disabled={current || nonPrimaryConnection}
                     onClick={() => handleMigrateToFree()}>
                     {current ? "Your current plan" : "Choose Free"}
                 </Button>
+                {!current && nonPrimaryConnection && (
+                    <p className="text-text-secondary mt-2 text-xs">
+                        {onTrial
+                            ? "This connection moves to Free when the workspace's trial ends."
+                            : "Cancel this connection's subscription from Manage billing to move it back to Free."}
+                    </p>
+                )}
             </CardContent>
         </Card>
     );

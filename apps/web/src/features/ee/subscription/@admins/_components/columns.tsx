@@ -1,6 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import {
@@ -160,6 +161,111 @@ function AssignedReposLink({
     );
 }
 
+function RoleCell({ member }: { member: MembersSetup }) {
+    const { userId } = useAuth();
+    const canEdit = usePermission(Action.Update, ResourceType.UserSettings);
+    const router = useRouter();
+    // The role just chosen, shown until the refreshed row carries it.
+    const [chosen, setChosen] = useState<{
+        from: UserRole;
+        to: UserRole;
+    } | null>(null);
+    const rowRole =
+        chosen && chosen.from === member.role ? chosen.to : member.role;
+
+    const role = rowRole
+        .toLowerCase()
+        .replaceAll("_", " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+
+    if (member.userId === userId || !canEdit) {
+        return <span className="font-medium">{role}</span>;
+    }
+
+    // Only show the chip for roles where assignment actually gates
+    // something (repo-scoped grants in ROLE_POLICIES) — for the rest
+    // (e.g. read-only org-wide Contributor) it would be a no-op.
+    const shouldShowButton = roleUsesRepoAssignment(rowRole);
+
+    const updateRoleAction = async (newRole: UserRole) => {
+        try {
+            await updateUser(member.userId!, { role: newRole });
+            setChosen({ from: member.role, to: newRole });
+
+            toast({
+                variant: "success",
+                title: "Role updated",
+                description: (
+                    <span>
+                        Role for{" "}
+                        <span className="text-primary-light">
+                            {member.email}
+                        </span>{" "}
+                        was changed to{" "}
+                        <span className="font-medium capitalize">
+                            {newRole.toLowerCase().replaceAll("_", " ")}
+                        </span>
+                    </span>
+                ),
+            });
+
+            revalidateServerSidePath("/settings/subscription").finally(() =>
+                router.refresh(),
+            );
+        } catch {
+            toast({
+                variant: "danger",
+                title: "Role was not updated",
+                description: "Something wrong happened. Please, try again.",
+            });
+        }
+    };
+
+    return (
+        <div className="flex w-full items-center gap-2">
+            <div className="w-full">
+                <Select
+                    value={rowRole}
+                    onValueChange={(value) =>
+                        updateRoleAction(value as UserRole)
+                    }
+                    disabled={
+                        !canEdit || member.userStatus === UserStatus.INACTIVE
+                    }>
+                    <SelectTrigger className="w-full">
+                        <SelectValue
+                            placeholder={
+                                member.userStatus === UserStatus.INACTIVE
+                                    ? "Inactive"
+                                    : role
+                            }>
+                            {role}
+                        </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                        {Object.values(UserRole).map((option) => (
+                            <SelectItem
+                                key={option}
+                                value={option}
+                                className="capitalize">
+                                {option.toLowerCase().replaceAll("_", " ")}
+                            </SelectItem>
+                        ))}
+                    </SelectContent>
+                </Select>
+            </div>
+            {shouldShowButton && (
+                <div className="w-full">
+                    <AssignedReposLink
+                        userId={member.userId!}
+                        canEdit={canEdit}
+                    />
+                </div>
+            )}
+        </div>
+    );
+}
+
 export const columns: DataTableColumnDef<MembersSetup>[] = [
     {
         id: "name",
@@ -202,109 +308,7 @@ export const columns: DataTableColumnDef<MembersSetup>[] = [
             <DataTableColumnHeader column={column} title="Role" />
         ),
         accessorFn: (r) => rolePriority[r.role],
-        cell: ({ row }) => {
-            const { userId } = useAuth();
-            const canEdit = usePermission(
-                Action.Update,
-                ResourceType.UserSettings,
-            );
-
-            const rowRole = row.original.role;
-
-            const role = rowRole
-                .toLowerCase()
-                .replaceAll("_", " ")
-                .replace(/\b\w/g, (c) => c.toUpperCase());
-
-            if (row.original.userId === userId || !canEdit) {
-                return <span className="font-medium">{role}</span>;
-            }
-
-            // Only show the chip for roles where assignment actually gates
-            // something (repo-scoped grants in ROLE_POLICIES) — for the rest
-            // (e.g. read-only org-wide Contributor) it would be a no-op.
-            const shouldShowButton = roleUsesRepoAssignment(rowRole);
-
-            const updateRoleAction = async (newRole: UserRole) => {
-                try {
-                    await updateUser(row.original.userId!, { role: newRole });
-
-                    toast({
-                        variant: "success",
-                        title: "Role updated",
-                        description: (
-                            <span>
-                                Role for{" "}
-                                <span className="text-primary-light">
-                                    {row.original.email}
-                                </span>{" "}
-                                was changed to{" "}
-                                <span className="font-medium capitalize">
-                                    {newRole.toLowerCase().replaceAll("_", " ")}
-                                </span>
-                            </span>
-                        ),
-                    });
-
-                    revalidateServerSidePath("/settings/subscription");
-                } catch {
-                    toast({
-                        variant: "danger",
-                        title: "Role was not updated",
-                        description:
-                            "Something wrong happened. Please, try again.",
-                    });
-                }
-            };
-
-            return (
-                <div className="flex w-full items-center gap-2">
-                    <div className="w-full">
-                        <Select
-                            value={rowRole}
-                            onValueChange={(value) =>
-                                updateRoleAction(value as UserRole)
-                            }
-                            disabled={
-                                !canEdit ||
-                                row.original.userStatus === UserStatus.INACTIVE
-                            }>
-                            <SelectTrigger className="w-full">
-                                <SelectValue
-                                    placeholder={
-                                        row.original.userStatus ===
-                                            UserStatus.INACTIVE
-                                            ? "Inactive"
-                                            : role
-                                    }>
-                                    {role}
-                                </SelectValue>
-                            </SelectTrigger>
-                            <SelectContent>
-                                {Object.values(UserRole).map((role) => (
-                                    <SelectItem
-                                        key={role}
-                                        value={role}
-                                        className="capitalize">
-                                        {role
-                                            .toLowerCase()
-                                            .replaceAll("_", " ")}
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-                    </div>
-                    {shouldShowButton && (
-                        <div className="w-full">
-                            <AssignedReposLink
-                                userId={row.original.userId!}
-                                canEdit={canEdit}
-                            />
-                        </div>
-                    )}
-                </div>
-            );
-        },
+        cell: ({ row }) => <RoleCell member={row.original} />,
     },
     {
         size: 70,
