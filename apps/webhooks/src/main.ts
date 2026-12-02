@@ -4,7 +4,11 @@ import 'source-map-support/register';
 import { initPyroscope } from '@libs/core/infrastructure/config/profiling/pyroscope';
 import { reportExceptionToSentry } from '@libs/core/infrastructure/config/log/sentry';
 import { configureLongFetchTimeouts } from '@libs/core/infrastructure/http/fetch-timeouts';
-import { NEST_APP_OPTIONS } from '@libs/core/infrastructure/nest/nest-app-options';
+import { applyServerKeepAlive } from '@libs/core/infrastructure/http/server-keep-alive';
+import {
+    NEST_APP_OPTIONS,
+    NEST_HTTP_ROUTING_OPTIONS,
+} from '@libs/core/infrastructure/nest/nest-app-options';
 
 // Bump undici HTTP timeouts for any outgoing fetch() — webhooks itself
 // doesn't make long LLM calls today, but keeping the dispatcher aligned
@@ -42,7 +46,7 @@ async function bootstrap() {
     process.env.COMPONENT_TYPE = 'webhook';
     const app = await NestFactory.create<NestExpressApplication>(
         WebhookHandlerModule,
-        { ...NEST_APP_OPTIONS },
+        { ...NEST_APP_OPTIONS, ...NEST_HTTP_ROUTING_OPTIONS },
     );
 
     const logger = app.get(LoggerWrapperService);
@@ -131,6 +135,8 @@ async function bootstrap() {
                 environment.API_CLOUD_MODE ? 'CLOUD' : 'SELF-HOSTED'
             } mode`,
         );
+        // Idle connections must outlive the load balancer's (server-keep-alive.ts).
+        applyServerKeepAlive(app.getHttpServer());
         await app.listen(webhookPort, host, () => {
             console.log(`[Webhooks] - Ready on http://${host}:${webhookPort}`);
         });
