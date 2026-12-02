@@ -1481,6 +1481,53 @@
                     ],
                     "additionalProperties": false
                   }
+                },
+                "buildCache": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "input": {
+                        "type": "string",
+                        "enum": [
+                          "cold",
+                          "state_seed",
+                          "state_overlay",
+                          "none"
+                        ]
+                      },
+                      "imported": {
+                        "type": "string",
+                        "enum": [
+                          "hit",
+                          "not_found",
+                          "error",
+                          "off"
+                        ]
+                      },
+                      "exported": {
+                        "type": "string",
+                        "enum": [
+                          "landed",
+                          "failed",
+                          "off"
+                        ]
+                      },
+                      "service": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      }
+                    },
+                    "required": [
+                      "input",
+                      "imported",
+                      "exported",
+                      "service"
+                    ],
+                    "additionalProperties": false
+                  }
                 }
               },
               "required": [

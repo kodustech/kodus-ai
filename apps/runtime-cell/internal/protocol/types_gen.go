@@ -452,12 +452,46 @@ type ReadyTimingBuildStepsSlowestItem struct {
 	Ms      int64  `json:"ms"`
 }
 
+type ReadyTimingBuildStepsBuildCacheItemInput string
+
+const (
+	ReadyTimingBuildStepsBuildCacheItemInputCold         ReadyTimingBuildStepsBuildCacheItemInput = "cold"
+	ReadyTimingBuildStepsBuildCacheItemInputStateSeed    ReadyTimingBuildStepsBuildCacheItemInput = "state_seed"
+	ReadyTimingBuildStepsBuildCacheItemInputStateOverlay ReadyTimingBuildStepsBuildCacheItemInput = "state_overlay"
+	ReadyTimingBuildStepsBuildCacheItemInputNone         ReadyTimingBuildStepsBuildCacheItemInput = "none"
+)
+
+type ReadyTimingBuildStepsBuildCacheItemImported string
+
+const (
+	ReadyTimingBuildStepsBuildCacheItemImportedHit      ReadyTimingBuildStepsBuildCacheItemImported = "hit"
+	ReadyTimingBuildStepsBuildCacheItemImportedNotFound ReadyTimingBuildStepsBuildCacheItemImported = "not_found"
+	ReadyTimingBuildStepsBuildCacheItemImportedError    ReadyTimingBuildStepsBuildCacheItemImported = "error"
+	ReadyTimingBuildStepsBuildCacheItemImportedOff      ReadyTimingBuildStepsBuildCacheItemImported = "off"
+)
+
+type ReadyTimingBuildStepsBuildCacheItemExported string
+
+const (
+	ReadyTimingBuildStepsBuildCacheItemExportedLanded ReadyTimingBuildStepsBuildCacheItemExported = "landed"
+	ReadyTimingBuildStepsBuildCacheItemExportedFailed ReadyTimingBuildStepsBuildCacheItemExported = "failed"
+	ReadyTimingBuildStepsBuildCacheItemExportedOff    ReadyTimingBuildStepsBuildCacheItemExported = "off"
+)
+
+type ReadyTimingBuildStepsBuildCacheItem struct {
+	Input    ReadyTimingBuildStepsBuildCacheItemInput    `json:"input"`
+	Imported ReadyTimingBuildStepsBuildCacheItemImported `json:"imported"`
+	Exported ReadyTimingBuildStepsBuildCacheItemExported `json:"exported"`
+	Service  string                                      `json:"service"`
+}
+
 type ReadyTimingBuildSteps struct {
-	Steps   int64                              `json:"steps"`
-	Done    int64                              `json:"done"`
-	Cached  int64                              `json:"cached"`
-	Errored int64                              `json:"errored"`
-	Slowest []ReadyTimingBuildStepsSlowestItem `json:"slowest"`
+	Steps      int64                                 `json:"steps"`
+	Done       int64                                 `json:"done"`
+	Cached     int64                                 `json:"cached"`
+	Errored    int64                                 `json:"errored"`
+	Slowest    []ReadyTimingBuildStepsSlowestItem    `json:"slowest"`
+	BuildCache []ReadyTimingBuildStepsBuildCacheItem `json:"buildCache,omitempty"`
 }
 
 type BootPhase struct {

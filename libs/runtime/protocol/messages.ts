@@ -629,6 +629,31 @@ export function knownCellFeatures(names: readonly string[] | undefined): CellFea
  * output of a step is ever sent.
  */
 const stepCount = z.number().int().min(0).max(100_000);
+/**
+ * What a build's registry cache did, one entry per service built (the field
+ * `buildCache` of buildSteps). Say it so a cache that silently stops working
+ * shows at the hub instead of as slow builds:
+ *   - input: where the build started from. cold: no BuildKit state, the
+ *     registry cache is its only cache; state_seed: the setup's own state;
+ *     state_overlay: a Run's disposable overlay of that state; none: a local
+ *     cache input the registry plays no part in.
+ *   - imported: hit = the registry cache was attached and at least one step
+ *     came from a cache (CACHED); not_found = the import step said the cache
+ *     is not there, or was read and no step used it; error = the import
+ *     failed for another reason, or the builder printed nothing of it; off =
+ *     no import was attached.
+ *   - exported: landed = the cache manifest was in the registry when the
+ *     build ended (the cell asked it, BuildKit's own "done" is not proof:
+ *     export runs with ignore-error); failed = an export was attached and no
+ *     manifest was found; off = no export was attached.
+ */
+export const BuildCacheSchema = z.strictObject({
+    input: z.enum(['cold', 'state_seed', 'state_overlay', 'none']),
+    imported: z.enum(['hit', 'not_found', 'error', 'off']),
+    exported: z.enum(['landed', 'failed', 'off']),
+});
+export type BuildCache = z.infer<typeof BuildCacheSchema>;
+export const MAX_BUILD_CACHE = 64;
 export const BuildStepsSchema = z.strictObject({
     steps: stepCount,
     done: stepCount,
@@ -637,6 +662,11 @@ export const BuildStepsSchema = z.strictObject({
     slowest: z
         .array(z.strictObject({ service: z.string().min(1).max(128), name: z.string().min(1).max(160), ms }))
         .max(8),
+    // Per service. Only inside buildSteps, so only to a hub that accepts readyBuildSteps.
+    buildCache: z
+        .array(BuildCacheSchema.extend({ service: z.string().min(1).max(128) }))
+        .max(MAX_BUILD_CACHE)
+        .optional(),
 });
 export type BuildSteps = z.infer<typeof BuildStepsSchema>;
 
