@@ -46,7 +46,9 @@ export default {
         '**/*.e2e-spec.ts',
     ],
     transform: {
-        '^.+\\.(t|j)sx?$': [
+        // `.mjs` too: ESM-only packages that ship only `.mjs` (gitbeaker 44)
+        // must go through swc like the other allow-listed ESM deps below.
+        '^.+\\.(t|j)sx?$|^.+\\.mjs$': [
             '@swc/jest',
             {
                 jsc: {
@@ -278,7 +280,8 @@ export default {
         // when NESTED (e.g. typeorm/node_modules/uuid — uuid@14 is ESM-only and
         // ships inside typeorm after the dep bump), not just at the top level.
         // TanStack Table v9 and the store it is built on ship ESM only too.
-        'node_modules/(?!(?:.*/)?(@tanstack/(?:react-table|table-core|react-store|store)|@octokit|universal-user-agent|p-limit|uuid|universal-github-app-jwt|before-after-hook|yocto-queue|jose|@ai-sdk|ai|@workflow|archiver|zip-stream|compress-commons|crc32-stream|readdir-glob|is-stream|lazystream|normalize-path)/)',
+        // gitbeaker 44 is ESM-only (`.mjs`), and so is its `picoquery` dep.
+        'node_modules/(?!(?:.*/)?(@tanstack/(?:react-table|table-core|react-store|store)|@octokit|universal-user-agent|p-limit|uuid|universal-github-app-jwt|before-after-hook|yocto-queue|jose|@gitbeaker|picoquery|@ai-sdk|ai|@workflow|archiver|zip-stream|compress-commons|crc32-stream|readdir-glob|is-stream|lazystream|normalize-path)/)',
     ],
     modulePathIgnorePatterns: [
         '<rootDir>/dist',

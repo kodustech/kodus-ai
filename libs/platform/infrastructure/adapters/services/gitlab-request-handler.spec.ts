@@ -4,8 +4,10 @@ import {
 } from '@libs/core/infrastructure/http/rate-limit-retry';
 
 import {
+    GITLAB_502_MAX_DELAY_MS,
     GITLAB_DEFAULT_RETRY_AFTER_MS,
     GITLAB_MAX_RETRY_AFTER_MS,
+    gitlab502DelayMs,
     gitlabRequestHandler,
     gitlabRouteOf,
     parseGitlabRetryAfterMs,
@@ -278,6 +280,56 @@ describe('gitlabRequestHandler', () => {
 
         expect(fetchMock).toHaveBeenCalledTimes(2);
         expect(result.body).toEqual({ ok: true });
+    });
+
+    // gitbeaker 43 waited `2 ** i * 0.25` ms between 502s, so all ten tries
+    // hit the same outage; 44 waits 250ms doubling (or Retry-After).
+    it('waits between 502 retries instead of retrying at once', async () => {
+        jest.useFakeTimers({ now: 1_000_000 });
+        fetchMock
+            .mockResolvedValueOnce(jsonResponse(502, {}))
+            .mockResolvedValueOnce(jsonResponse(502, {}))
+            .mockResolvedValueOnce(jsonResponse(200, { ok: true }));
+
+        const run = gitlabRequestHandler('user', options());
+        await jest.advanceTimersByTimeAsync(249);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        await jest.advanceTimersByTimeAsync(499);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        await jest.advanceTimersByTimeAsync(1);
+
+        expect((await run).body).toEqual({ ok: true });
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('gives up on a persistent 502 after ten requests', async () => {
+        jest.useFakeTimers({ now: 1_000_000 });
+        fetchMock.mockImplementation(async () => jsonResponse(502, {}));
+
+        const run = gitlabRequestHandler('user', options()).catch((e) => e);
+        await jest.advanceTimersByTimeAsync(10 * GITLAB_502_MAX_DELAY_MS);
+        const error = await run;
+
+        expect(error.name).toBe('GitbeakerRetryError');
+        expect(fetchMock).toHaveBeenCalledTimes(10);
+    });
+
+    it('derives the 502 wait from Retry-After, capped', () => {
+        const none = new Headers();
+        expect(gitlab502DelayMs(0, none)).toBe(250);
+        expect(gitlab502DelayMs(3, none)).toBe(2_000);
+        expect(gitlab502DelayMs(9, none)).toBe(GITLAB_502_MAX_DELAY_MS);
+        expect(gitlab502DelayMs(0, new Headers({ 'retry-after': '5' }))).toBe(
+            5_000,
+        );
+        expect(
+            gitlab502DelayMs(0, new Headers({ 'retry-after': '600' })),
+        ).toBe(GITLAB_502_MAX_DELAY_MS);
+        expect(
+            gitlab502DelayMs(0, new Headers({ 'retry-after': 'soon' })),
+        ).toBe(250);
     });
 
     it('raises other failures with the response, as gitbeaker did', async () => {

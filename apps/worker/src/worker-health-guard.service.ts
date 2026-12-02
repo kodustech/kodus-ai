@@ -179,7 +179,7 @@ export class WorkerHealthGuardService
                 this.handleChannelDeath(name);
             });
 
-            wrapper.on('error', (err: unknown, info: { name: string }) => {
+            wrapper.on('error', (err: unknown, info?: { name?: string }) => {
                 const error =
                     err instanceof Error ? err : new Error(String(err));
                 this.logger.error({

@@ -198,7 +198,7 @@ export class RabbitMQConnectionLoggerService
                 });
             };
 
-            const onError = (err: unknown, info: { name: string }) => {
+            const onError = (err: unknown, info?: { name?: string }) => {
                 const error =
                     err instanceof Error ? err : new Error(String(err));
                 this.logger.error({
