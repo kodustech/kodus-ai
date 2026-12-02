@@ -53,14 +53,15 @@ while [ $# -gt 0 ]; do
     --build) MODE=build; shift ;;
     --allow-no-build-state) ALLOW_NO_STATE=1; shift ;;
     --dry-run) DRY=1; shift ;;
+    --host) USE_HOST=$2; shift 2 ;;
     -h|--help) usage ;;
     *) echo "unknown argument: $1" >&2; usage ;;
   esac
 done
 
 # ---- boat calls: the only place that knows the CLI syntax -------------------
-boat() { HOME="$BOAT_HOME" "$BOAT_BIN" "$@"; }
-boat_new() { boat new --from "$FROM" --type large --no-env --json; }
+boat() { HOME="$BOAT_HOME" "$BOAT_BIN" --no-update "$@"; }
+boat_new() { boat new --from "$FROM" --type large --no-env --name "build-$TO" --json; }
 boat_exec() { local id=$1; shift; boat exec --timeout 300 "$id" -- "$@"; }   # one command, at most 5 min
 boat_push() { boat scp "$2" "$1:$3"; }                          # id local-file remote-path (boat push copies directories only)
 boat_stop() { boat stop "$1"; }
@@ -115,12 +116,16 @@ fi
 log "binary: ${BIN:-<built at run time>} sha256=$LOCAL_SUM version-stamp=$([ "$MODE" = build ] && echo "$VERSION" || echo unknown)"
 
 step 3 "create host from $FROM"
-if [ "$DRY" = 1 ]; then
+if [ -n "${USE_HOST:-}" ]; then
+  HOST_ID=$USE_HOST
+  log "using the existing host $HOST_ID (made from $FROM)"
+elif [ "$DRY" = 1 ]; then
   log "would: boat new --from $FROM --type large --no-env --json"
   HOST_ID=DRYRUN
 else
   J=$(boat_new) || die "boat new failed"
-  HOST_ID=$(printf '%s' "$J" | jq -r '.id // .sandbox.id // .name // empty' 2>/dev/null || true)
+  # JSON lines (created, state..., ready): the id of the ready event.
+  HOST_ID=$(printf '%s\n' "$J" | jq -r 'select(.event == "ready") | .id // empty' 2>/dev/null | tail -1 || true)
   [ -n "$HOST_ID" ] || die "could not read the host id from boat new output (adjust boat_new or this parse)"
   log "host $HOST_ID"
 fi
