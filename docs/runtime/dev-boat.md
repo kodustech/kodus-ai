@@ -114,6 +114,19 @@ Drop `--dry-run` to run it. It builds `cmd/cell` for linux/amd64 (the release fl
 - It never deletes a snapshot (saved quota is 20) and prints no boat key. On failure it leaves the host and prints the `boat stop` command. After success the host is only stopped: `boat delete --yes <id>` it once the snapshot is listed.
 - Then run `scripts/runtime/dev-boat-up.sh --cell-base <new name>` or bump `BOAT_CELL_BASE`.
 
+### Smoke a base before using it
+
+The preflight cannot test the cell's real work, so a broken base used to show on a 40-minute Run. `scripts/runtime/dev-boat/smoke-cell-base.sh <snapshot> [--expect-version dev-base/<sha9>]` (or `build-cell-base.sh ... --smoke`, which runs it on the new snapshot and exits 1 if a stage fails) makes one throwaway large host from the snapshot, runs six numbered stages, prints PASS/FAIL with the seconds and one evidence line each, and stops the host (never deletes it):
+
+1. `docker info` lists `runsc` (it reloads docker if not; needing the reload is a FAIL, the base is not self-sufficient).
+2. A runsc container reaches another runsc container by IP on a user network.
+3. The cell's pinned registry image (read from `cmd/cell/config.go`), with the flags of `dockercli.RunRegistry` (`--memory 4g --read-only --tmpfs /tmp:size=64m`, no capability), takes a 1.5 GB blob from a runsc client and is not OOMKilled.
+4. BuildKit under runsc builds twice with the cell's exact `--export-cache`/`--import-cache` strings (read from `dockercli.go`) to a registry container: the registry must hold the cache manifest and the second build shows CACHED steps. The cell's builder image is private on ghcr, so the smoke falls back to upstream rootless BuildKit at the version `builder-image/Dockerfile` patches.
+5. `cell -version` on the base starts with `--expect-version`.
+6. `boat stop` then `boat resume`: Docker images survive and `kodus-cell-enroll.service` is `activating` (waiting for `/tmp/kodus-enroll.json`) with no identity cert. Measured on 2026-12-02: resume restores the running VM, so uptime does NOT reset; it is reported, and `--require-reboot` makes it a failure.
+
+It takes about 3 minutes on a ready host plus the host start. The script reads the cell's flags from the source and exits 2 if they moved (update its registry and build flags). `--host <id>` reuses a host you made (left running) and `--only 3,4` runs some stages.
+
 ## Firecracker test pool (M0)
 
 Goal of M0: the dev cell on boat runs one environment on Firecracker microVMs instead of docker-gvisor, in a separate pool (`boat-dev-fc`, next to `boat-dev`, which is not touched), and a small demo app Run passes with a memory reset of about 0.2 s. Proven so far only on an AWS KVM host (`isolation-p3-snapshots.md`, "A whole Run through the hub protocol"); boat `large` hosts have `/dev/kvm` (nested, AMD EPYC `svm`) but nothing here has run a cell on them yet. `-isolation-backend firecracker` forces the microvm driver even though `microvm.RunsEnvironments` is false (that constant only stops `auto` from choosing it).

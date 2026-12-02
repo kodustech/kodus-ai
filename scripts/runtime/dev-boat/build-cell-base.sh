@@ -3,7 +3,7 @@
 # freshly built cell binary, so cell (Go) fixes reach the boat pool.
 #
 #   build-cell-base.sh --from <base> --to <new-name> [--build | --cell-binary <path>]
-#                      [--allow-no-build-state] [--dry-run]
+#                      [--allow-no-build-state] [--dry-run] [--smoke]
 #
 # Names are boat saved snapshots: kodus-cell-<release>-<backend>-vN
 # (dev: kodus-cell-dev-<sha9>-gvisor-vN). --build is the default.
@@ -22,6 +22,9 @@
 # inspection and the stop command is printed. After a good snapshot the host is
 # stopped (a stopped host does not bill for compute; delete it with
 # `boat delete --yes <id>` once the snapshot is listed, the script does not).
+#
+# --smoke: after the snapshot, runs smoke-cell-base.sh on it (one more throwaway host, about 10 minutes: runsc,
+# registry push, BuildKit cache, binary version, stop/resume); a failed stage makes this script exit 1. gvisor only.
 #
 # Every boat call is one of boat_new, boat_exec, boat_push, boat_stop,
 # boat_snapshot below: adjust the CLI syntax there only.
@@ -46,7 +49,7 @@ NAME_RE='^kodus-cell-[a-z0-9-]+-v[0-9]+$'
 MODULE=github.com/kodustech/kodus-ai/apps/runtime-cell
 HOST_BIN=/opt/kodus-cell/current/bin/cell
 STAGE=/home/user/stage
-FROM="" TO="" BIN="" MODE=build DRY=0 ALLOW_NO_STATE=0
+FROM="" TO="" BIN="" MODE=build DRY=0 ALLOW_NO_STATE=0 SMOKE=0
 HOST_ID=""
 BACKEND=gvisor KIT_IMAGE="" KIT_DIR="" KIT_DIGEST="" STATE_GB=60 DATA_GB=20 HOST_POLICY=dedicated SKIP_COSIGN=0 VERIFY=0
 FC_NAME_RE='^kodus-cell-[a-z0-9-]+-fc-v[0-9]+$'
@@ -69,6 +72,7 @@ while [ $# -gt 0 ]; do
     --build) MODE=build; shift ;;
     --allow-no-build-state) ALLOW_NO_STATE=1; shift ;;
     --dry-run) DRY=1; shift ;;
+    --smoke) SMOKE=1; shift ;;
     --host) USE_HOST=$2; shift 2 ;;
     --backend) BACKEND=${2:-}; shift 2 ;;
     --kit-image) KIT_IMAGE=${2:-}; shift 2 ;;
@@ -375,6 +379,17 @@ else
   done
 fi
 
+SMOKE_RC=0
+if [ "$SMOKE" = 1 ]; then
+  step 12 "smoke the new base $TO"
+  if [ "$FC" = 1 ]; then log "--smoke is for gvisor bases: use --backend firecracker --verify for an -fc- base"
+  elif [ "$DRY" = 1 ]; then log "would: $HERE/smoke-cell-base.sh $TO${MODE:+ --expect-version $VERSION} (one more throwaway host, stopped at the end)"
+  else
+    BOAT_HOME=$BOAT_HOME BOAT_BIN=$BOAT_BIN "$HERE/smoke-cell-base.sh" "$TO" $([ "$MODE" = build ] && echo "--expect-version $VERSION") || SMOKE_RC=$?
+    [ "$SMOKE_RC" = 0 ] || echo "SMOKE FAILED (exit $SMOKE_RC): the snapshot $TO exists but a stage above failed; do not use it as a base" >&2
+  fi
+fi
+
 cat <<NEXT
 
 Done (dry-run=$DRY). Next steps:
@@ -383,3 +398,4 @@ Done (dry-run=$DRY). Next steps:
   3. the stopped host still holds its disk: HOME=$BOAT_HOME $BOAT_BIN delete --yes $HOST_ID
      (the script never deletes anything)
 NEXT
+[ "$SMOKE_RC" = 0 ]
