@@ -370,6 +370,10 @@ type Driver struct {
 // testHooks replace or interleave with the driver's work in tests. A zero
 // field keeps the production behavior.
 type testHooks struct {
+	// kernelLog replaces the read of the kernel log (dmesg) of an export
+	// failure's evidence; memAvailable the host's available memory.
+	kernelLog    func(ctx context.Context) ([]byte, error)
+	memAvailable func() (int64, error)
 	// syncCatalogDir replaces the catalog's directory sync.
 	syncCatalogDir func(*os.File) error
 	// dialRegistry dials a build's registry.

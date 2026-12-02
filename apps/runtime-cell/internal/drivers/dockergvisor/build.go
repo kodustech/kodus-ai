@@ -1304,13 +1304,20 @@ func (d *Driver) logExportFailure(ctx context.Context, ref driver.MachineRef, b 
 		attrs = append(attrs, "step", f.Step, "lines", f.Lines)
 	}
 	line := fmt.Sprintf("work disk free: %s", gbOrUnknown(free))
+	var regLog []string
 	if reg != nil {
 		h := reg.Health(ctx)
 		attrs = append(attrs, "registryStatus", h.Status, "registryExitCode", h.ExitCode, "registryOOMKilled", h.OOMKilled, "registryLog", h.LogTail)
 		line = fmt.Sprintf("the build's registry: %s, exit code %d, killed for memory: %t; %s", h.Status, h.ExitCode, h.OOMKilled, line)
+		regLog = h.LogTail
 	}
+	// The registry's last lines, the kernel's OOM lines and the host's memory
+	// go in the error too (docs/runtime/evidence.md): the hub keeps the
+	// build's output tail, the host's own logs die with the host.
+	evidence := d.exportEvidence(ctx, a.started, regLog)
+	attrs = append(attrs, "evidence", evidence)
 	d.log().Warn("build.export.failed", attrs...)
-	return line
+	return line + "\n" + strings.Join(evidence, "\n")
 }
 
 // gbOrUnknown is a byte count in GB to one decimal, or "unknown" below zero.
