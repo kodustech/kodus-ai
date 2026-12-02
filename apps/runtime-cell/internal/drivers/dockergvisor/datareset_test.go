@@ -391,6 +391,28 @@ func TestAResetRestoresTheDataAndLeavesAHealthyAppAlone(t *testing.T) {
 	}
 }
 
+// An app instrumented for coverage keeps running through a data reset: the
+// agent flushes its coverage before the reset. It used to recreate the whole
+// machine, so every round of a Run whose Node app takes minutes to start
+// waited those minutes again (dev 2026-12-01: ~3 to 7 min a round).
+func TestAnInstrumentedAppIsKeptByADataReset(t *testing.T) {
+	d, docker, ref := dataMachine(t)
+	if err := d.takeDataCopy(context.Background(), ref); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	d.machineLocked(ref.MachineID).coverage = []string{"app"}
+	d.mu.Unlock()
+	docker.svcOps = nil
+	got, err := d.ResetData(context.Background(), ref)
+	if err != nil || got.Mode != driver.ResetModeData {
+		t.Fatalf("reset %+v, %v", got, err)
+	}
+	if want := []string{"stop db", "start db"}; !slices.Equal(docker.svcOps, want) {
+		t.Fatalf("compose verbs %v, want %v", docker.svcOps, want)
+	}
+}
+
 // An app that reports itself unhealthy after the data came back is the only
 // thing restarted, and the mode is still data.
 func TestAnAppThatLostItsConnectionsIsRestartedAlone(t *testing.T) {
@@ -432,8 +454,8 @@ func TestAResetThatFailsEverywhereSaysRecreateAndIsRemembered(t *testing.T) {
 	}
 }
 
-// A machine the data reset cannot serve, with no plan, no copy or an app
-// instrumented for coverage, is told to recreate without touching Docker.
+// A machine the data reset cannot serve, with no plan or no copy, is told
+// to recreate without touching Docker.
 func TestAMachineWithNothingToRestoreRecreates(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -443,7 +465,6 @@ func TestAMachineWithNothingToRestoreRecreates(t *testing.T) {
 		{"no plan", func(m *machineState) { m.dataPlan, m.dataWhy = nil, "no data service" }, "no data service"},
 		{"no copy", func(m *machineState) { m.dataCopy = nil }, "no data copy"},
 		{"copy off", func(m *machineState) { m.dataOff = true }, "off"},
-		{"coverage", func(m *machineState) { m.coverage = []string{"app"} }, "coverage"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, docker, ref := dataMachine(t)
