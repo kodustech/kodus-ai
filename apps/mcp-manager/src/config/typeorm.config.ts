@@ -1,6 +1,8 @@
 import * as dotenv from 'dotenv';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
-import { DataSource, DataSourceOptions } from 'typeorm';
+import { DataSourceOptions } from 'typeorm';
+
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { MCPConnectionEntity } from '../modules/mcp/entities/mcp-connection.entity';
 import { MCPIntegrationEntity } from '../modules/integrations/entities/mcp-integration.entity';
@@ -65,4 +67,4 @@ const dataSourceConfig: DataSourceOptions = {
 
 export const getTypeOrmConfig = (): TypeOrmModuleOptions => dataSourceConfig;
 
-export default new DataSource(dataSourceConfig);
+export default new KodusDataSource(dataSourceConfig);

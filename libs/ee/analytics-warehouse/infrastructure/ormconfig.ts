@@ -1,7 +1,9 @@
 import 'dotenv/config';
 import { join } from 'path';
 
-import { DataSource, DataSourceOptions } from 'typeorm';
+import { DataSourceOptions } from 'typeorm';
+
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { ANALYTICS_ENTITIES } from '../entities';
 import { ANALYTICS_SCHEMA } from '../schema.constant';
@@ -90,4 +92,6 @@ export const analyticsDataSourceOptions: DataSourceOptions = {
     },
 };
 
-export const analyticsDataSource = new DataSource(analyticsDataSourceOptions);
+export const analyticsDataSource = new KodusDataSource(
+    analyticsDataSourceOptions,
+);

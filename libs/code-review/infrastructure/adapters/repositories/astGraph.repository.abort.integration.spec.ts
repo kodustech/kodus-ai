@@ -22,7 +22,8 @@ import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enu
 import { RabbitMQErrorHandler } from '@libs/core/infrastructure/queue/rabbitmq-error.handler';
 import { GraphIndexerService } from '../services/graph/graph-indexer.service';
 
-import { DataSource, EntitySchema } from 'typeorm';
+import { EntitySchema } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 import { WorkflowJobModel } from '@libs/core/workflow/infrastructure/repositories/schemas/workflow-job.model';
 import { WorkflowJobRepository } from '@libs/core/workflow/infrastructure/repositories/workflow-job.repository';
@@ -46,7 +47,7 @@ import { AstNodeModel } from './schemas/astNode.model';
 import { AstGraphStatus, RepositoryModel } from './schemas/repository.model';
 
 const schema = `it_ast_abort_${randomUUID().replace(/-/g, '')}`;
-const db = new DataSource({
+const db = new KodusDataSource({
     type: 'postgres',
     host: process.env.TEST_PG_HOST ?? 'localhost',
     port: Number(
