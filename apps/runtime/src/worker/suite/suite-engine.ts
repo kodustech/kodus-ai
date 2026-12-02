@@ -52,7 +52,7 @@ import type { PgSuiteSpecStats } from './pg-suite-spec-stats';
 import type { SuiteArtifactKeeper } from './suite-artifacts';
 import { cleanSpecResult } from './result-hygiene';
 import { execInService } from './suite-environment';
-import { DIAGNOSTICS_COMMAND, type ServiceDiagnostics, directModeOf, downServicesOf, downTargetsOf, loopbackPortsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
+import { DIAGNOSTICS_COMMAND, type ServiceDiagnostics, directModeOf, downServicesOf, downTargetsOf, loopbackPortsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand, serviceDeathOf } from './suite-forward';
 import type { Canary } from '../canary/canary';
 import type { SuiteShardHost } from '../../shared/persistence/suite-demand';
 import type { RunClaims } from '../run/ports';
@@ -1157,7 +1157,7 @@ export class SuiteEngine {
             for (const p of parsed) {
                 const spec = plannedNameOf(p.spec, col.planned);
                 // A spec red on a reset connection to localhost is believed only when the forwarded services still answer; else the environment lost it.
-                if (col.planned.has(spec) && !col.done.has(spec) && (col.forwardDown || (await this.forwardLost(ctx, col, p, key)))) continue;
+                if (col.planned.has(spec) && !col.done.has(spec) && (col.forwardDown || (await this.forwardLost(ctx, col, p, key)) || (await this.serviceDied(ctx, col, p)))) continue;
                 // A file of an earlier run in the same directory, or a spec this run was not asked for, is not this run's result.
                 if (!col.planned.has(spec) || col.done.has(spec)) continue;
                 // Titles and errors are the customer's code talking: redacted and bounded before anything stores them; a canary halts the suite.
@@ -1177,6 +1177,24 @@ export class SuiteEngine {
         if (first) first.lastResultAt = this.d.clock.now();
         await this.d.runs.recordResults(ctx.req.organizationId, ctx.req.suiteRunId, { phase: col.phase, shard: col.shard }, fresh.map((r) => ({ spec: r.spec, status: r.status, durationMs: r.durationMs, ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests })));
         await this.checkFailFast(ctx, col, key);
+    }
+
+    /**
+     * True when `p` is red the way a dead service makes it (a reset or refused local connection) and the cell reported a service of this claim
+     * dead (OOM-killed or exited) after ready: the command is stopped and the spec, and every one it left, is `infra` with the service and the
+     * reason as the cause. It is independent of the forwarded-port probe: a service the recipe does not expose, or a suite container without the
+     * forwarder, is covered too. A read that fails or finds nothing changes nothing.
+     */
+    private async serviceDied(ctx: RunCtx, col: Collector, p: SpecResult): Promise<boolean> {
+        if (!isForwardReset(p)) return false;
+        const read = this.d.claims?.workloadStates?.(ctx.req.organizationId, col.claimId, CAUSE_MAX_ENTRIES);
+        if (!read) return false;
+        const rows = (await settled(read, 'suite_forward_diagnostics', { claimId: col.claimId })) ?? [];
+        const cause = serviceDeathOf(rows);
+        if (!cause) return false;
+        col.forwardDown = cause;
+        col.abort?.abort();
+        return true;
     }
 
     /** True when `p` looks like a dead forward and the probe confirms it: the command is then stopped and the spec is left for `infra`. */

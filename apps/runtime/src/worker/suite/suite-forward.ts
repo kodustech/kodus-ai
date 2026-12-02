@@ -84,6 +84,25 @@ export function loopbackPortsOf(r: SpecResult): number[] {
     return [...ports];
 }
 
+/** The cause stored with the specs a dead workload service left: infrastructure, with the service and the reason the cell read. */
+export const SERVICE_DIED_PREFIX = 'service_died';
+
+/**
+ * A service the cell reported dead after the claim was ready (its `workload_state` rows, signature `<service>:<oom_killed|exited>:<exit>:<restarts>`
+ * and a one-line message with the limit and how the kill was confirmed). The cgroup rows (`cgroup:oom_kill:N`) say the kernel killed something
+ * in the claim, not which service, so they never name one. An OOM kill wins over a plain exit. Undefined when no row says a service died.
+ */
+export function serviceDeathOf(rows: readonly { signature: string; message: string }[]): string | undefined {
+    const deaths = rows.flatMap((r) => {
+        const m = /^([A-Za-z0-9._-]+):(oom_killed|exited):(\d+):\d+$/.exec(r.signature);
+        return m ? [{ service: m[1]!, oom: m[2] === 'oom_killed', exitCode: m[3]!, message: r.message }] : [];
+    });
+    const d = deaths.find((x) => x.oom) ?? deaths[0];
+    if (!d) return undefined;
+    const detail = d.message.replace(/\s+/g, ' ').trim().slice(0, 240);
+    return `${SERVICE_DIED_PREFIX}: ${d.service} ${d.oom ? 'was killed for memory' : 'exited'} (exit ${d.exitCode})${detail ? `: ${detail}` : ''}`;
+}
+
 /** The targets the probe reported as not answering (`127.0.0.1:<port>` or `<service>:<port>`). */
 export function downTargetsOf(stdout: string): string[] {
     return stdout.split('\n').flatMap((l) => (l.startsWith('down ') ? [l.slice(5).trim()] : []));

@@ -847,6 +847,8 @@ type ServiceState struct {
 	ExitCode     int
 	OOMKilled    bool
 	RestartCount int
+	// MemoryLimitBytes is the container's own memory limit (0: it has none of its own).
+	MemoryLimitBytes int64
 }
 
 // BuildCachePruner drops the host's build cache that no live build holds

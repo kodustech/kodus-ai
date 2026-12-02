@@ -5,7 +5,7 @@ import { join } from 'path';
 import { LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
 
 import { isEnvironmentFailure } from '@libs/runtime/suite';
-import { DIAGNOSTICS_COMMAND, directModeOf, downServicesOf, loopbackPortsOf, downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
+import { DIAGNOSTICS_COMMAND, directModeOf, downServicesOf, loopbackPortsOf, downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand, serviceDeathOf } from './suite-forward';
 
 const reset = (url: string, code = 'ECONNRESET') => `\`cy.request()\` failed trying to load:\n\n${url}\n\nWe received this error at the network level:\n\n  > Error: read ${code}`;
 const timedOut = (url: string) => `\`cy.request()\` timed out waiting \`30000ms\` for a response from your server.\n\nThe request we sent was:\n\nMethod: GET\nURL: ${url}\n\nNo response was received within the timeout.`;
@@ -193,5 +193,16 @@ describe('a spec red because the forwarded port reset the connection', () => {
         expect(isForwardReset(spec([reset('http://127.0.0.1:5001/x'), 'expected 3 got 4']))).toBe(false);
         expect(isForwardReset(spec([undefined], 'passed'))).toBe(false);
         expect(isForwardReset(spec([reset('http://example.test/x')]))).toBe(false);
+    });
+});
+
+describe('serviceDeathOf', () => {
+    it('names the service, the exit code and the reason, an OOM kill before a plain exit', () => {
+        expect(serviceDeathOf([{ signature: 'web:exited:1:0', message: '' }, { signature: 'app:oom_killed:137:2', message: 'limit 9546 MB' }])).toBe('service_died: app was killed for memory (exit 137): limit 9546 MB');
+        expect(serviceDeathOf([{ signature: 'web:exited:1:0', message: '' }])).toBe('service_died: web exited (exit 1)');
+    });
+    it('ignores restarts, cgroup rows and anything that is not a death', () => {
+        expect(serviceDeathOf([{ signature: 'cgroup:oom_kill:3', message: '' }, { signature: 'web:restarted:0:2', message: '' }, { signature: 'oom:capped', message: '' }])).toBeUndefined();
+        expect(serviceDeathOf([])).toBeUndefined();
     });
 });

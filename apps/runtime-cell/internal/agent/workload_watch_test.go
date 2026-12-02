@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,8 @@ type stateReader struct {
 	states []driver.ServiceState
 	oom    uint64
 	reads  int
+	// healthErr makes the cgroup read fail.
+	healthErr error
 }
 
 func (r *stateReader) set(states []driver.ServiceState, oom uint64) {
@@ -34,6 +37,9 @@ func (r *stateReader) ServiceStates(context.Context, driver.MachineRef) ([]drive
 func (r *stateReader) MachineHealth(context.Context, driver.MachineRef) (driver.MachineHealth, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.healthErr != nil {
+		return driver.MachineHealth{}, r.healthErr
+	}
 	return driver.MachineHealth{Running: true, OOMKills: r.oom}, nil
 }
 
@@ -238,6 +244,56 @@ func TestAServiceExitIsReportedWithoutAMemoryReader(t *testing.T) {
 		}
 	}
 	if got := strings.Join(lines, "|"); !strings.Contains(got, "app:exited:1:0") {
+		t.Fatalf("lines %q", got)
+	}
+}
+
+func workloadLines(h *harness) string {
+	var lines []string
+	for _, f := range h.conn.frames {
+		if isWorkloadFrame(f) {
+			lines = append(lines, f.(*protocol.ClaimProgressBody).Lines...)
+		}
+	}
+	return strings.Join(lines, "|")
+}
+
+// gVisor: the kernel kills the sentry, the container exits 137 and Docker's OOMKilled flag stays false. The cgroup
+// oom_kill count moving is what confirms the memory kill, and the report names the service and its limit.
+func TestAnExit137WithoutTheFlagIsAnOOMKillWhenTheCgroupCountMoved(t *testing.T) {
+	h, r := watchHarness(t, true)
+	look(h)
+	r.set([]driver.ServiceState{{Name: "app", Status: "exited", ExitCode: 137, MemoryLimitBytes: 9546 << 20}}, 1)
+	looks(h, 2)
+	got := workloadLines(h)
+	for _, want := range []string{"app:oom_killed:137:0", "memory limit 9546 MB", "confirmed by the claim's cgroup oom_kill count", "cgroup:oom_kill:1"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+}
+
+// An exit 137 with no kernel kill counted is reported as an exit, and says the memory kill is not confirmed.
+func TestAnExit137WithoutAnyKernelKillIsNotCalledAnOOMKill(t *testing.T) {
+	h, r := watchHarness(t, true)
+	look(h)
+	r.set([]driver.ServiceState{{Name: "app", Status: "exited", ExitCode: 137}}, 0)
+	looks(h, 2)
+	got := workloadLines(h)
+	if !strings.Contains(got, "app:exited:137:0") || strings.Contains(got, "oom_killed") || !strings.Contains(got, "memory kill not confirmed") {
+		t.Fatalf("lines %q", got)
+	}
+}
+
+// A claim budget the cell cannot read must not hide a dead service.
+func TestAnUnreadableCgroupDoesNotHideADeadService(t *testing.T) {
+	h, r := watchHarness(t, true)
+	look(h)
+	r.healthErr = errors.New("cgroup gone")
+	r.set([]driver.ServiceState{{Name: "app", Status: "exited", ExitCode: 137, OOMKilled: true, MemoryLimitBytes: 1 << 30}}, 0)
+	looks(h, 2)
+	got := workloadLines(h)
+	if !strings.Contains(got, "app:oom_killed:137:0") || !strings.Contains(got, "kill confirmed by the container state") {
 		t.Fatalf("lines %q", got)
 	}
 }

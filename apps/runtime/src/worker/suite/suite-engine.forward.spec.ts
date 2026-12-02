@@ -348,3 +348,34 @@ describe('a shard waiting for its claim', () => {
         expect(ticks).toEqual([]);
     });
 });
+
+describe('a suite whose workload service the cell reported dead', () => {
+    const OOM = { signature: 'app:oom_killed:137:0', message: 'service app oom killed (status exited, exit code 137, 0 restarts, memory limit 9546 MB, kill confirmed by the container state)' };
+    const run = async (rows: Array<{ signature: string; message: string }>) => {
+        const clock = new SuiteClock();
+        const cell = new FakeSuiteCell(clock, { specs: { 'a.cy.ts': {}, 'b.cy.ts': { main: [{ fail: RESET }] }, 'c.cy.ts': { main: [{ fail: RESET }] } }, expose: [] });
+        const runs = new InMemorySuiteRuns(clock);
+        const engine = new SuiteEngine({ env: cell, runs, stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(clock), clock, baselines: new InMemorySuiteBaselines(), claims: { forRun: async () => [], workloadStates: async () => rows } });
+        const specs = ['a.cy.ts', 'b.cy.ts', 'c.cy.ts'];
+        await engine.run(baselineRequest(), { config, specs: specs.map((path) => ({ path, sizeBytes: 100 })) });
+        const results = (await runs.results(ORG, 'sr-b')).filter((r) => r.phase === 'shard');
+        return Object.fromEntries(results.map((r) => [r.spec, r]));
+    };
+
+    it('leaves the specs that reset after the death infra, with the service and the reason as the cause, not red', async () => {
+        const by = await run([OOM, { signature: 'cgroup:oom_kill:1', message: '' }]);
+        expect(by['b.cy.ts']!.status).toBe('infra');
+        expect(by['b.cy.ts']!.errorSignature).toMatch(/^service_died: app was killed for memory \(exit 137\): .*memory limit 9546 MB/);
+        expect(Object.values(by).filter((r) => r.status === 'failed')).toEqual([]);
+    });
+
+    it('keeps the red spec red when the cell reported no service dead', async () => {
+        const by = await run([]);
+        expect(by['b.cy.ts']!.status).toBe('failed');
+    });
+
+    it('does not take a cgroup-only row for a named service', async () => {
+        const by = await run([{ signature: 'cgroup:oom_kill:1', message: 'the kernel OOM-killed 1 process(es)' }]);
+        expect(by['b.cy.ts']!.status).toBe('failed');
+    });
+});

@@ -51,6 +51,7 @@ type workloadSeen struct {
 	baseline bool
 	restarts map[string]int
 	oomKills uint64
+	oomUnset bool
 	pending  map[string]int
 	sent     map[string]struct{}
 	count    map[string]int
@@ -121,14 +122,17 @@ func (a *Agent) checkWorkload(ctx context.Context, c *claims.Claim) {
 	}
 	// The claim's cgroup OOM count, where the cell has claim limits: without them (no Health) each service's own
 	// OOMKilled still says it.
+	// An unreadable budget does not hide the services: they are reported from their own state, and the cgroup count
+	// (oomKnown false) is simply not compared this look.
 	var oomKills uint64
+	oomKnown := false
 	if a.cfg.Parts.Health != nil {
 		h, herr := a.cfg.Parts.Health.MachineHealth(rctx, ref)
 		if herr != nil {
 			c.Log.Warn("workload.health_unreadable", "err", herr)
-			return
+		} else {
+			oomKills, oomKnown = h.OOMKills, true
 		}
-		oomKills = h.OOMKills
 	}
 	// A maintenance that began during the reads makes them untrustworthy.
 	if now, e := c.Maintenance(); now || e != epoch {
@@ -139,17 +143,25 @@ func (a *Agent) checkWorkload(ctx context.Context, c *claims.Claim) {
 		// The first look after ready (or after a reset) is the baseline: a
 		// restart count or kernel kill count already above zero is not news.
 		w.baseline, w.epoch, w.oomKills, w.restarts, w.pending = true, epoch, oomKills, map[string]int{}, map[string]int{}
+		w.oomUnset = a.cfg.Parts.Health != nil && !oomKnown
 		for _, s := range states {
 			w.restarts[s.Name] = s.RestartCount
 		}
 	}
+	// The kernel killed something in the claim's budget since ready: a service that exited 137 without Docker's
+	// OOMKilled flag (gVisor: the sentry is the process the kernel kills) is then a confirmed memory kill.
+	if oomKnown && w.oomUnset {
+		// The budget could not be read at the baseline look: this read is the baseline of the count.
+		w.oomKills, w.oomUnset = oomKills, false
+	}
+	cgroupKill := oomKnown && oomKills > w.oomKills
 	var changes []workloadChange
 	for _, s := range states {
-		if ch, ok := serviceChange(s, w.restarts[s.Name]); ok {
+		if ch, ok := serviceChange(s, w.restarts[s.Name], cgroupKill); ok {
 			changes = append(changes, ch)
 		}
 	}
-	if oomKills > w.oomKills {
+	if cgroupKill {
 		changes = append(changes, workloadChange{class: classOOM, sig: fmt.Sprintf("cgroup:oom_kill:%d", oomKills), msg: fmt.Sprintf("the kernel OOM-killed %d process(es) in the claim's memory budget since ready", oomKills-w.oomKills)})
 	}
 	next := map[string]int{}
@@ -212,11 +224,11 @@ type workloadChange struct{ class, sig, msg string }
 // has restarted. A service that finished with exit 0 (a one-shot job) is not
 // a change. The signature carries the counts, so a new restart or exit code
 // is a new report.
-func serviceChange(s driver.ServiceState, baseRestarts int) (workloadChange, bool) {
+func serviceChange(s driver.ServiceState, baseRestarts int, cgroupKill bool) (workloadChange, bool) {
 	name := safeServiceName(s.Name)
 	var what, class string
 	switch {
-	case s.OOMKilled:
+	case s.OOMKilled, (s.Status == "exited" || s.Status == "dead") && s.ExitCode == 137 && cgroupKill:
 		what, class = "oom_killed", classOOM
 	case (s.Status == "exited" || s.Status == "dead") && s.ExitCode != 0:
 		what, class = "exited", classExit
@@ -228,7 +240,19 @@ func serviceChange(s driver.ServiceState, baseRestarts int) (workloadChange, boo
 		return workloadChange{}, false
 	}
 	sig := fmt.Sprintf("%s:%s:%d:%d", name, what, s.ExitCode, s.RestartCount)
-	msg := fmt.Sprintf("service %s %s (status %s, exit code %d, %d restarts)", name, strings.ReplaceAll(what, "_", " "), s.Status, s.ExitCode, s.RestartCount)
+	msg := fmt.Sprintf("service %s %s (status %s, exit code %d, %d restarts", name, strings.ReplaceAll(what, "_", " "), s.Status, s.ExitCode, s.RestartCount)
+	if s.MemoryLimitBytes > 0 {
+		msg += fmt.Sprintf(", memory limit %d MB", s.MemoryLimitBytes>>20)
+	}
+	switch {
+	case what == "oom_killed" && s.OOMKilled:
+		msg += ", kill confirmed by the container state"
+	case what == "oom_killed":
+		msg += ", kill confirmed by the claim's cgroup oom_kill count"
+	case s.ExitCode == 137:
+		msg += ", SIGKILL: memory kill not confirmed"
+	}
+	msg += ")"
 	return workloadChange{class: class, sig: sig, msg: msg}, true
 }
 

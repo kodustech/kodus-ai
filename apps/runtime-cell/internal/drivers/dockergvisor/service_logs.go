@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/composecmd"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
@@ -54,7 +55,17 @@ func (d *Driver) ServiceStates(ctx context.Context, ref driver.MachineRef) ([]dr
 	}
 	project, _ := d.projectOf(ref.MachineID)
 	var out []driver.ServiceState
-	cs := projectContainers(ctx, d, project)
+	// A daemon that cannot answer is an error, not "no services": the watcher must not read silence as health.
+	ids, err := d.d.IDs(ctx, dockercli.Filters{"label": {"com.docker.compose.project=" + project}})
+	if err != nil {
+		return nil, err
+	}
+	var cs []dockercli.Container
+	if len(ids) > 0 {
+		if cs, err = d.d.Inspect(ctx, ids...); err != nil {
+			return nil, err
+		}
+	}
 	for i := range cs {
 		c := &cs[i]
 		name := serviceLabel(c)
@@ -62,7 +73,7 @@ func (d *Driver) ServiceStates(ctx context.Context, ref driver.MachineRef) ([]dr
 			continue
 		}
 		s := c.State
-		out = append(out, driver.ServiceState{Name: name, Status: s.Status, ExitCode: s.ExitCode, OOMKilled: s.OOMKilled, RestartCount: s.RestartCount})
+		out = append(out, driver.ServiceState{Name: name, Status: s.Status, ExitCode: s.ExitCode, OOMKilled: s.OOMKilled, RestartCount: s.RestartCount, MemoryLimitBytes: s.MemoryLimit})
 	}
 	return out, nil
 }

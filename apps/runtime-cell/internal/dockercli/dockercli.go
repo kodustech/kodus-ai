@@ -263,6 +263,8 @@ type ContainerState struct {
 	OOMKilled    bool
 	Restarting   bool
 	RestartCount int
+	// MemoryLimit is the container's own --memory in bytes (0: none of its own, the cgroup above it limits it).
+	MemoryLimit int64
 	// Health is starting, healthy or unhealthy ("" without a healthcheck);
 	// HealthLog holds the outputs of its last checks, oldest first.
 	Health    string
@@ -632,6 +634,7 @@ func (c CLI) Inspect(ctx context.Context, ids ...string) ([]Container, error) {
 		} `json:"State"`
 		HostConfig struct {
 			CgroupParent string `json:"CgroupParent"`
+			Memory       int64  `json:"Memory"`
 		} `json:"HostConfig"`
 		Mounts []struct {
 			Type        string `json:"Type"`
@@ -662,7 +665,7 @@ func (c CLI) Inspect(ctx context.Context, ids ...string) ([]Container, error) {
 		for _, m := range r.Mounts {
 			mounts = append(mounts, Mount{Type: m.Type, Name: m.Name, Destination: m.Destination})
 		}
-		st := ContainerState{Status: r.State.Status, ExitCode: r.State.ExitCode, OOMKilled: r.State.OOMKilled, Restarting: r.State.Restarting, RestartCount: r.RestartCount}
+		st := ContainerState{Status: r.State.Status, ExitCode: r.State.ExitCode, OOMKilled: r.State.OOMKilled, Restarting: r.State.Restarting, RestartCount: r.RestartCount, MemoryLimit: r.HostConfig.Memory}
 		if h := r.State.Health; h != nil {
 			st.Health = h.Status
 			for _, l := range h.Log {
