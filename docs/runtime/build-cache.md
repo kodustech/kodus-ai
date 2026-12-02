@@ -331,6 +331,8 @@ sent only to a hub that accepts `readyBuildSteps`:
   the cache is not there, or was read and no step used it; `error` when it failed another way (a refused token) or the builder printed nothing of it; `off` when none was attached. A `hit` on a state overlay can be the state's layers, not the registry's, unless the import step failed (then it says so).
 - `exported`: `landed` when a HEAD of the exact reference the build exported to, with the grant's token, found a manifest; `failed` when an export was attached and none was found (or the build failed first); `off` when none was attached. The check never fails a build; it logs `build.cache.export.missing` (reason `no_manifest` or `unreadable`) and `build.cache.report` (warn when the import errored or the export failed). The token is never logged.
 
+With feature `buildManifests` the entry also carries `manifests` (the first 16 hex characters of the digest of the dependency manifests the build read) and `manifestFiles` (how many files that took), copied into the Run report's `buildCache` and the hub's `claim.ready` log (`buildManifests`): a template build and a PR build of one environment with equal digests should share their install step's cache, so a miss with equal digests is the cache's, not the commit's.
+
 A manifest that existed before the build and an export that failed would still read `landed`; the check proves presence, not freshness.
 
 **The opt-in test** (never run by `go test`; needs Docker):

@@ -434,6 +434,11 @@ export const CELL_FEATURES = [
     // a hub whose hello ack accepts it: an older hub's strict decoder refuses the message and the ack field. At the end,
     // like the features before it.
     'bakeOutcome',
+    // claim.ready timing.buildSteps.buildCache[].manifests and manifestFiles (cell to hub): the digest of the dependency
+    // manifests one service's build read and how many files it hashed, so the template build and a PR build of one
+    // environment can be compared. Sent only to a hub whose hello ack accepts it: an older hub's strict decoder refuses
+    // the field. At the end, like the features before it.
+    'buildManifests',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -510,7 +515,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */
@@ -660,6 +665,10 @@ export const BuildCacheSchema = z.strictObject({
     input: z.enum(['cold', 'state_seed', 'state_overlay', 'none']),
     imported: z.enum(['hit', 'not_found', 'error', 'off']),
     exported: z.enum(['landed', 'failed', 'off']),
+    // Feature buildManifests: the first 16 hex characters of the digest of the dependency manifests the build read (package.json, lockfiles...)
+    // and how many files that took. Two builds of one environment with equal digests should share their install step's cache.
+    manifests: z.string().regex(/^[0-9a-f]{16}$/).optional(),
+    manifestFiles: z.number().int().min(0).max(200_000).optional(),
 });
 export type BuildCache = z.infer<typeof BuildCacheSchema>;
 export const MAX_BUILD_CACHE = 64;

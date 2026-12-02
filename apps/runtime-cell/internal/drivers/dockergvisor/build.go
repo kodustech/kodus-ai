@@ -116,9 +116,12 @@ func (d *Driver) build(ctx context.Context, ref driver.MachineRef, builds []sand
 		} else {
 			// Two builds of one environment with equal manifests digests should share their dependency-install step's
 			// cache: a miss with equal digests is the cache's, not the commit's. Digests and a count only.
-			d.log().Info("build.manifests", "machine", ref.MachineID, "service", b.Service, "manifests", facts.Manifests[:16], "files", facts.ManifestFiles)
+			d.log().Info("build.manifests", "machine", ref.MachineID, "service", b.Service, "manifests", facts.Manifests[:manifestsDigestLen], "files", facts.ManifestFiles)
 		}
 		u.fp = facts.Fingerprint
+		if err == nil && len(facts.Manifests) >= manifestsDigestLen {
+			u.manifests, u.manifestFiles = facts.Manifests[:manifestsDigestLen], facts.ManifestFiles
+		}
 		u.key = sharedBuildKey(u.fp, b.Secrets)
 		if lead, ok := leaders[u.key]; ok && u.key != "" {
 			u.leader = lead
@@ -185,6 +188,10 @@ type buildUnit struct {
 	b       sandbox.Build
 	tag     string
 	fp, key string
+	// manifests and manifestFiles are the dependency manifests' digest (16 hex characters) and file count of the
+	// build, "" and 0 when the fingerprint failed.
+	manifests     string
+	manifestFiles int
 	// leader is the first service that names this same build; nil for that
 	// one, and for a build nobody shares.
 	leader *buildUnit
@@ -305,6 +312,9 @@ func (d *Driver) buildUnit(ctx context.Context, ref driver.MachineRef, u *buildU
 			ran = withPhases(ran, buildprogress.Phase{Name: "failed try in a lane", Ms: tried.Milliseconds()})
 		}
 		u.ran, u.ranBuild = ran, true
+		if u.ran.Cache != nil {
+			u.ran.Cache.Manifests, u.ran.Cache.ManifestFiles = u.manifests, u.manifestFiles
+		}
 		if err != nil {
 			return err
 		}
@@ -353,6 +363,9 @@ func sharedBuildKey(fp string, secrets map[string]string) string {
 	return sb.String()
 }
 
+// manifestsDigestLen is how much of the manifests digest is logged and sent to the hub (the protocol's 16 hex characters).
+const manifestsDigestLen = 16
+
 // addBuildSteps adds one service's build to a boot's steps: the counts, and
 // its slowest steps among the boot's slowest (at most slowestSteps).
 func addBuildSteps(acc driver.BuildSteps, service string, s buildprogress.Summary) driver.BuildSteps {
@@ -371,7 +384,7 @@ func addBuildSteps(acc driver.BuildSteps, service string, s buildprogress.Summar
 	acc.Phases = driver.MergePhases(-1, acc.Phases, phases)
 	if c := s.Cache; c != nil {
 		// The latest build of a service says what its cache did (a build that ran again replaces the first).
-		entry := driver.BuildCache{Service: svc, Input: c.Input, Imported: c.Imported, Exported: c.Exported}
+		entry := driver.BuildCache{Service: svc, Input: c.Input, Imported: c.Imported, Exported: c.Exported, Manifests: c.Manifests, ManifestFiles: c.ManifestFiles}
 		replaced := false
 		for i := range acc.Cache {
 			if acc.Cache[i].Service == svc {

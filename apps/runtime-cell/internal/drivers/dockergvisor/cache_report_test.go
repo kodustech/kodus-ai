@@ -267,3 +267,11 @@ func TestAddBuildStepsKeepsTheLatestCacheReportOfAService(t *testing.T) {
 		t.Fatalf("%+v", acc.Cache)
 	}
 }
+
+// The goal: a build's dependency manifests digest and file count ride its cache report into the boot's steps.
+func TestAddBuildStepsCarriesTheManifestsDigestOfAService(t *testing.T) {
+	acc := addBuildSteps(driver.BuildSteps{}, "api", buildprogress.Summary{Cache: &buildprogress.CacheReport{Input: "cold", Imported: "hit", Exported: "off", Manifests: "0123456789abcdef", ManifestFiles: 7}})
+	if len(acc.Cache) != 1 || acc.Cache[0].Manifests != "0123456789abcdef" || acc.Cache[0].ManifestFiles != 7 {
+		t.Fatalf("%+v", acc.Cache)
+	}
+}

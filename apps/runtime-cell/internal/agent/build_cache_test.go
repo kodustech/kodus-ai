@@ -48,14 +48,46 @@ func TestReadyBuildStepsDropACacheReportThatIsNotInTheProtocolsWords(t *testing.
 		{Service: "", Input: "cold", Imported: "hit", Exported: "off"},
 		{Service: "ok", Input: "none", Imported: "off", Exported: "off"},
 	}}
-	got := readyBuildSteps(s).BuildCache
+	got := readyBuildSteps(s, false).BuildCache
 	if len(got) != 1 || got[0].Service != "ok" {
 		t.Fatalf("%+v", got)
 	}
 	for i := 0; i < 100; i++ {
 		s.Cache = append(s.Cache, driver.BuildCache{Service: "svc", Input: "cold", Imported: "off", Exported: "off"})
 	}
-	if n := len(readyBuildSteps(s).BuildCache); n != maxReadyBuildCache {
+	if n := len(readyBuildSteps(s, false).BuildCache); n != maxReadyBuildCache {
 		t.Fatalf("%d entries, want at most %d", n, maxReadyBuildCache)
+	}
+}
+
+// The goal: the dependency manifests' digest of a build reaches the hub only when it accepts buildManifests, and a
+// digest that is not 16 lowercase hex characters is left out rather than make the hub refuse the claim.ready.
+func TestReadyBuildStepsCarryTheManifestsDigestOnlyToAHubThatAcceptsIt(t *testing.T) {
+	s := driver.BuildSteps{Cache: []driver.BuildCache{
+		{Service: "api", Input: "cold", Imported: "hit", Exported: "off", Manifests: "0123456789abcdef", ManifestFiles: 7},
+		{Service: "web", Input: "cold", Imported: "hit", Exported: "off", Manifests: "0123456789ABCDEF", ManifestFiles: 3},
+		{Service: "worker", Input: "cold", Imported: "hit", Exported: "off"},
+	}}
+	with := readyBuildSteps(s, true).BuildCache
+	if len(with) != 3 || with[0].Manifests == nil || *with[0].Manifests != "0123456789abcdef" || *with[0].ManifestFiles != 7 {
+		t.Fatalf("accepted: %+v", with)
+	}
+	if with[1].Manifests != nil || with[1].ManifestFiles != nil || with[2].Manifests != nil {
+		t.Fatalf("a bad or missing digest is sent: %+v", with)
+	}
+	for _, c := range readyBuildSteps(s, false).BuildCache {
+		if c.Manifests != nil || c.ManifestFiles != nil {
+			t.Fatalf("a hub that does not accept it got %+v", c)
+		}
+	}
+	h := newHarness(t, func(c *Config) {
+		c.Parts.BootTimes = bootTimes{driver.BootTiming{Kind: "boot", TotalMs: 1000, BuildMs: 900, BuildSteps: &s}}
+	})
+	for _, accepts := range []bool{false, true} {
+		h.a.accepts = map[string]bool{protocol.FeatureReadyBuildSteps: true, protocol.FeatureBuildManifests: accepts}
+		c := claims.New("claim-1", protocol.ClaimAcquireBody{ImageID: "img-acq", Expose: []protocol.Expose{}}, h.a.log, h.clk.Now())
+		if got := h.a.readyBody(c).Timing.BuildSteps.BuildCache[0].Manifests != nil; got != accepts {
+			t.Fatalf("accepts=%v: manifests sent=%v", accepts, got)
+		}
 	}
 }

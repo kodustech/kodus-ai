@@ -267,7 +267,7 @@ func TestReadyBuildStepsStayInsideTheSchema(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		s.Slowest = append(s.Slowest, driver.BuildStep{Service: "api", Name: "step", Ms: int64(100 - i)})
 	}
-	got := readyBuildSteps(s)
+	got := readyBuildSteps(s, false)
 	if got.Steps != 100_000 || got.Done != 0 || len(got.Slowest) != 8 || got.Slowest[0].Ms != 100 {
 		t.Fatalf("%+v", got)
 	}

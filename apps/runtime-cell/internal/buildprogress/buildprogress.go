@@ -81,6 +81,10 @@ type Summary struct {
 // (landed, failed, off). The values are the protocol's (buildSteps.buildCache).
 type CacheReport struct {
 	Input, Imported, Exported string
+	// Manifests is the first 16 hex characters of the digest of the dependency manifests the build read, and
+	// ManifestFiles how many files it hashed ("": the fingerprint could not be computed).
+	Manifests     string
+	ManifestFiles int
 }
 
 // ImportOutcome is how the build's cache import step ended, as BuildKit's

@@ -1515,6 +1515,15 @@
                           "off"
                         ]
                       },
+                      "manifests": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{16}$"
+                      },
+                      "manifestFiles": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 200000
+                      },
                       "service": {
                         "type": "string",
                         "minLength": 1,

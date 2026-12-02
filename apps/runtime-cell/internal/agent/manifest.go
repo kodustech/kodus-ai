@@ -93,7 +93,7 @@ func (a *Agent) readyTiming(c *claims.Claim) *protocol.ReadyTiming {
 			}
 			// Only to a hub that accepts it: an older hub's strict decoder refuses the field.
 			if b.BuildSteps != nil && a.hubAccepts(protocol.FeatureReadyBuildSteps) {
-				t.BuildSteps = readyBuildSteps(*b.BuildSteps)
+				t.BuildSteps = readyBuildSteps(*b.BuildSteps, a.hubAccepts(protocol.FeatureBuildManifests))
 			}
 		}
 	}
@@ -102,14 +102,16 @@ func (a *Agent) readyTiming(c *claims.Claim) *protocol.ReadyTiming {
 
 // Bounds of claim.ready timing.buildSteps (the protocol schema's).
 const (
-	maxReadyStepCount  = 100_000
-	maxReadySlowest    = 8
-	maxReadyBuildCache = 64
+	maxReadyStepCount     = 100_000
+	maxReadySlowest       = 8
+	maxReadyBuildCache    = 64
+	maxReadyManifestFiles = 200_000
 )
 
 // readyBuildSteps is a boot's build steps as claim.ready carries them,
-// within the schema's bounds.
-func readyBuildSteps(s driver.BuildSteps) *protocol.ReadyTimingBuildSteps {
+// within the schema's bounds. manifests: the hub accepts feature buildManifests, so each cache entry carries the
+// dependency manifests' digest and file count (an older hub's strict decoder refuses the fields).
+func readyBuildSteps(s driver.BuildSteps, manifests bool) *protocol.ReadyTimingBuildSteps {
 	count := func(n int) int64 { return int64(min(max(n, 0), maxReadyStepCount)) }
 	out := &protocol.ReadyTimingBuildSteps{Steps: count(s.Steps), Done: count(s.Done), Cached: count(s.Cached), Errored: count(s.Errored), Slowest: []protocol.ReadyTimingBuildStepsSlowestItem{}}
 	for _, st := range s.Slowest {
@@ -122,14 +124,33 @@ func readyBuildSteps(s driver.BuildSteps) *protocol.ReadyTimingBuildSteps {
 		if len(out.BuildCache) == maxReadyBuildCache || c.Service == "" || !validBuildCache(c) {
 			continue
 		}
-		out.BuildCache = append(out.BuildCache, protocol.ReadyTimingBuildStepsBuildCacheItem{
+		item := protocol.ReadyTimingBuildStepsBuildCacheItem{
 			Service:  c.Service,
 			Input:    protocol.ReadyTimingBuildStepsBuildCacheItemInput(c.Input),
 			Imported: protocol.ReadyTimingBuildStepsBuildCacheItemImported(c.Imported),
 			Exported: protocol.ReadyTimingBuildStepsBuildCacheItemExported(c.Exported),
-		})
+		}
+		if manifests && validManifestsDigest(c.Manifests) {
+			digest, files := c.Manifests, int64(min(max(c.ManifestFiles, 0), maxReadyManifestFiles))
+			item.Manifests, item.ManifestFiles = &digest, &files
+		}
+		out.BuildCache = append(out.BuildCache, item)
 	}
 	return out
+}
+
+// validManifestsDigest is whether d is 16 lowercase hex characters, the protocol's digest: anything else is left out
+// rather than make the hub refuse the claim.ready.
+func validManifestsDigest(d string) bool {
+	if len(d) != 16 {
+		return false
+	}
+	for _, r := range d {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // validBuildCache is whether the entry says only words of the protocol: one that does not would make the hub refuse

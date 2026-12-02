@@ -480,10 +480,12 @@ const (
 )
 
 type ReadyTimingBuildStepsBuildCacheItem struct {
-	Input    ReadyTimingBuildStepsBuildCacheItemInput    `json:"input"`
-	Imported ReadyTimingBuildStepsBuildCacheItemImported `json:"imported"`
-	Exported ReadyTimingBuildStepsBuildCacheItemExported `json:"exported"`
-	Service  string                                      `json:"service"`
+	Input         ReadyTimingBuildStepsBuildCacheItemInput    `json:"input"`
+	Imported      ReadyTimingBuildStepsBuildCacheItemImported `json:"imported"`
+	Exported      ReadyTimingBuildStepsBuildCacheItemExported `json:"exported"`
+	Manifests     *string                                     `json:"manifests,omitempty"`
+	ManifestFiles *int64                                      `json:"manifestFiles,omitempty"`
+	Service       string                                      `json:"service"`
 }
 
 type ReadyTimingBuildSteps struct {

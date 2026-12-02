@@ -52,6 +52,7 @@ const (
 	FeatureWorkloadWatch         = "workloadWatch"
 	FeatureDevCell               = "devCell"
 	FeatureBakeOutcome           = "bakeOutcome"
+	FeatureBuildManifests        = "buildManifests"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -103,6 +104,7 @@ var CellFeatures = []string{
 	FeatureWorkloadWatch,
 	FeatureDevCell,
 	FeatureBakeOutcome,
+	FeatureBuildManifests,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):
@@ -130,6 +132,7 @@ var HubAcceptedFeatures = []string{
 	FeatureImageStore,
 	FeatureWorkloadWatch,
 	FeatureBakeOutcome,
+	FeatureBuildManifests,
 }
 
 // ClaimScopedTypeNames is CLAIM_SCOPED_TYPES (libs/runtime/protocol/envelope.ts): the message types that act on one claim, whose envelope must name it (claimId).

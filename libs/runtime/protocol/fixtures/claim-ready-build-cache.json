@@ -55,7 +55,9 @@
               "service": "api",
               "input": "cold",
               "imported": "not_found",
-              "exported": "landed"
+              "exported": "landed",
+              "manifests": "0123456789abcdef",
+              "manifestFiles": 7
             },
             {
               "service": "web",

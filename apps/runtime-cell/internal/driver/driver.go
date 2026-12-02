@@ -211,6 +211,10 @@ type BuildSteps struct {
 // landed, failed or off.
 type BuildCache struct {
 	Service, Input, Imported, Exported string
+	// Manifests is the first 16 hex characters of the digest of the dependency manifests the build read
+	// ("": unknown), ManifestFiles the count of files hashed. Sent only to a hub that accepts buildManifests.
+	Manifests     string
+	ManifestFiles int
 }
 
 // BuildStep is one step of one service's build.

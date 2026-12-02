@@ -62,7 +62,8 @@
         "longSetup",
         "workloadWatch",
         "devCell",
-        "bakeOutcome"
+        "bakeOutcome",
+        "buildManifests"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

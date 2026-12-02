@@ -231,6 +231,10 @@ export interface RunBuildCache {
     input: 'cold' | 'state_seed' | 'state_overlay' | 'none';
     imported: 'hit' | 'not_found' | 'error' | 'off';
     exported: 'landed' | 'failed' | 'off';
+    /** First 16 hex characters of the digest of the dependency manifests the build read (feature buildManifests); absent from a cell that does not send it. */
+    manifests?: string;
+    /** How many files that digest covers. */
+    manifestFiles?: number;
 }
 
 /** One command the agent ran on the base machine while it explored (see `exploration`). */

@@ -53,5 +53,8 @@ export function buildCacheOf(side: 'base' | 'pr', timing: ClaimTiming | undefine
         input: e.input,
         imported: e.imported,
         exported: e.exported,
+        // The dependency manifests' digest and file count (feature buildManifests), to compare a template build with a PR build of one environment.
+        ...(e.manifests ? { manifests: e.manifests } : {}),
+        ...(e.manifestFiles !== undefined ? { manifestFiles: e.manifestFiles } : {}),
     }));
 }

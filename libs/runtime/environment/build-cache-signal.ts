@@ -23,10 +23,17 @@ function valuesOf<K extends 'input' | 'imported' | 'exported'>(entries: BuildCac
 }
 
 /** The report as log fields: each field's distinct values over the services. Empty when the cell sent none. */
-export function buildCacheLogFields(report: BuildCacheReport | undefined): { buildCacheInput?: string; buildCacheImported?: string; buildCacheExported?: string } {
+export function buildCacheLogFields(report: BuildCacheReport | undefined): { buildCacheInput?: string; buildCacheImported?: string; buildCacheExported?: string; buildManifests?: string } {
     const entries = buildCacheEntries(report);
     if (!entries.length) return {};
-    return { buildCacheInput: valuesOf(entries, 'input'), buildCacheImported: valuesOf(entries, 'imported'), buildCacheExported: valuesOf(entries, 'exported') };
+    // The manifests digests (feature buildManifests) are a hash, never repository text; absent when no entry carries one.
+    const manifests = [...new Set(entries.flatMap((e) => (e.manifests ? [e.manifests] : [])))];
+    return {
+        buildCacheInput: valuesOf(entries, 'input'),
+        buildCacheImported: valuesOf(entries, 'imported'),
+        buildCacheExported: valuesOf(entries, 'exported'),
+        ...(manifests.length ? { buildManifests: manifests.join('+') } : {}),
+    };
 }
 
 /**

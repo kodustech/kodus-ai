@@ -1,4 +1,4 @@
-import { isBlocked } from '@libs/runtime/environment';
+import { buildCacheLogFields, isBlocked } from '@libs/runtime/environment';
 import type { BuildCacheReport } from '@libs/runtime/environment';
 
 import { shopRunRequest } from '../../e2e/fixtures';
@@ -67,6 +67,18 @@ describe('the build cache signal of a Run', () => {
             { side: 'pr', service: 'web', input: 'cold', imported: 'not_found', exported: 'off' },
         ]);
         expect(JSON.stringify(run.bootTiming)).not.toContain('buildCache');
+    });
+
+    it('keeps the manifests digest and file count a cell sent, and nothing for one that sent none', async () => {
+        const withDigest: BuildCacheReport = [{ service: 'api', input: 'cold', imported: 'hit', exported: 'off', manifests: '0123456789abcdef', manifestFiles: 7 }];
+        const { run } = await runWith({ base: { cache: withDigest }, pr: { cache: HIT } });
+        expect(run.buildCache).toEqual([
+            { side: 'base', service: 'api', input: 'cold', imported: 'hit', exported: 'off', manifests: '0123456789abcdef', manifestFiles: 7 },
+            { side: 'pr', ...HIT[0] },
+        ]);
+        expect(run.buildCache![1]).not.toHaveProperty('manifests');
+        expect(buildCacheLogFields(withDigest)).toEqual(expect.objectContaining({ buildManifests: '0123456789abcdef' }));
+        expect(buildCacheLogFields(HIT)).not.toHaveProperty('buildManifests');
     });
 
     it('a cell that sends none leaves the field absent', async () => {
