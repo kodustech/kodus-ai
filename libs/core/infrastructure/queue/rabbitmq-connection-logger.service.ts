@@ -198,7 +198,9 @@ export class RabbitMQConnectionLoggerService
                 });
             };
 
-            const onError = (err: Error, info?: { name?: string }) => {
+            // amqp-connection-manager types the error as unknown.
+            const onError = (raw: unknown, info?: { name?: string }) => {
+                const err = raw instanceof Error ? raw : new Error(String(raw));
                 this.logger.error({
                     message: `RabbitMQ channel "${name}" error: ${err?.message}`,
                     context: RabbitMQConnectionLoggerService.name,
