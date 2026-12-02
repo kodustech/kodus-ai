@@ -258,6 +258,12 @@ export class InMemoryHubStore implements HubStore {
         const c = [...this.cells.values()].find((x) => x.hostId === hostId && x.topology === 'fleet');
         return c ? { cellId: c.cellId, boundKey: c.boundKey ?? null, connected: c.status === 'connected' } : null;
     }
+    async rebindHostCell(hostId: string, from: string, to: string) {
+        const c = [...this.cells.values()].find((x) => x.hostId === hostId && x.topology === 'fleet');
+        if (!c || c.boundKey !== from || c.status !== 'connected') return null;
+        c.boundKey = to;
+        return c.cellId;
+    }
     async retireHostCell(hostId: string) {
         const c = [...this.cells.values()].find((x) => x.hostId === hostId && x.topology === 'fleet');
         if (!c) return null;

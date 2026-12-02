@@ -82,6 +82,14 @@ export class HubFleetClient implements HubFleetPort {
         if (res.status !== 200) throw new Error(`hub fleet retire answered ${res.status}`);
     }
 
+    /** Binds a warm host's cell to a Run's key; false when the hub refused (the cell is not warm, not connected or not that org's). */
+    async bind(hostId: string, from: string, to: string) {
+        const res = await this.post(`${this.hubInternalUrl}/internal/fleet/hosts/${encodeURIComponent(hostId)}/bind`, JSON.stringify({ from, to }));
+        if (res.status === 200) return true;
+        if (res.status === 409) return false;
+        throw new Error(`hub fleet bind answered ${res.status}`);
+    }
+
     /** A request whose network failure is a short code (`hub_timeout`, `hub_unreachable`): a template build records it as its cause. */
     private async call(url: string): Promise<{ status: number; text: string }> {
         try {

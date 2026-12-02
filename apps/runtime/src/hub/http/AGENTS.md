@@ -43,6 +43,7 @@ Imports these Runtime modules:
 - [`apps/runtime/src/shared/identity`](../../shared/identity/AGENTS.md)
 - [`apps/runtime/src/shared/observability`](../../shared/observability/AGENTS.md)
 - [`libs/runtime/contracts`](../../../../../libs/runtime/contracts/AGENTS.md)
+- [`libs/runtime/fleet`](../../../../../libs/runtime/fleet/AGENTS.md)
 - [`libs/runtime/probe`](../../../../../libs/runtime/probe/AGENTS.md)
 - [`libs/runtime/protocol`](../../../../../libs/runtime/protocol/AGENTS.md)
 - [`libs/runtime/run`](../../../../../libs/runtime/run/AGENTS.md)

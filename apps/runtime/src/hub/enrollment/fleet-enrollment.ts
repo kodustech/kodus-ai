@@ -1,4 +1,5 @@
 import { type FleetTokenLedger, generateFleetToken } from '@libs/runtime/contracts/fleet-token';
+import { mayBindWarm } from '@libs/runtime/fleet/warm-host';
 
 import type { CellConnectionRegistry } from '../gateway/cell-connections';
 import type { CellRegistryRepository } from '../hub-store';
@@ -22,7 +23,7 @@ export type SealResult =
 
 export class FleetEnrollment {
     constructor(
-        private readonly registry: Pick<CellRegistryRepository, 'hostPool' | 'retireHostCell' | 'fleetHostCell'>,
+        private readonly registry: Pick<CellRegistryRepository, 'hostPool' | 'retireHostCell' | 'fleetHostCell' | 'rebindHostCell'>,
         private readonly ledger: FleetTokenLedger,
         private readonly log: HubLog,
         private readonly connections?: Pick<CellConnectionRegistry, 'request' | 'get'>,
@@ -64,6 +65,18 @@ export class FleetEnrollment {
         if (issued === 'already_registered') return { ok: false, reason: 'already_registered' };
         this.log('info', 'fleet.token_minted', { hostId: req.hostId, poolId: req.poolId });
         return { ok: true, token, expiresAt: new Date(Date.now() + Math.min(req.ttlSeconds, 3600) * 1000).toISOString() };
+    }
+
+    /**
+     * Rebinds the cell of a warm host from its warm key to one Run's key (docs section 7.0.1). Refused unless the cell is
+     * connected, not cordoned, still bound to exactly `from`, and the Run belongs to the organization the warm key names.
+     */
+    async bind(hostId: string, from: string, to: string, by: string): Promise<{ ok: true; cellId: string } | { ok: false; reason: 'not_allowed' | 'not_warm' }> {
+        if (!mayBindWarm(from, to)) return { ok: false, reason: 'not_allowed' };
+        const cellId = await this.registry.rebindHostCell(hostId, from, to);
+        if (!cellId) return { ok: false, reason: 'not_warm' };
+        this.log('info', 'fleet.warm_host_bound', { hostId, cellId, by });
+        return { ok: true, cellId };
     }
 
     async retire(hostId: string, by: string): Promise<string | null> {

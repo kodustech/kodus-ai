@@ -301,6 +301,11 @@ export interface CellRegistryRepository {
     hostPool(poolId: string): Promise<{ provider: string; lifecycle: string } | null>;
     /** Cordons and revokes the cell of a fleet host (its live claims end with it); the cell's id, or null when none registered. */
     retireHostCell(hostId: string, by: string): Promise<string | null>;
+    /**
+     * Moves a warm host's cell (and its session) from the key `from` to `to`, only while the cell is bound to exactly `from`,
+     * connected, not cordoned and not revoked; the cell's id, or null when it is none of those (nothing changes).
+     */
+    rebindHostCell(hostId: string, from: string, to: string): Promise<string | null>;
     /** The cell registered for a fleet host, with its bound key and whether it is connected; null when none registered. */
     fleetHostCell(hostId: string): Promise<{ cellId: string; boundKey: string | null; connected: boolean } | null>;
     /** Moves the pin to a renewed certificate; false when the cell is revoked or unknown. */
@@ -847,6 +852,19 @@ export class PgHubStore implements HubStore {
         const r = await this.pool.query(`SELECT cell_id, bound_key, status FROM runtime.runtime_cells WHERE host_id = $1 AND topology = 'fleet'`, [hostId]);
         const row = r.rows[0];
         return row ? { cellId: row.cell_id as string, boundKey: (row.bound_key as string | null) ?? null, connected: row.status === 'connected' } : null;
+    }
+    async rebindHostCell(hostId: string, from: string, to: string) {
+        if (!this.pool.connect) throw new Error('rebindHostCell needs a pool');
+        return withTransaction(this.pool as Pick<Pool, 'connect'>, async (client) => {
+            const r = await client.query(
+                `UPDATE runtime.runtime_cells SET bound_key = $3 WHERE host_id = $1 AND topology = 'fleet' AND bound_key = $2 AND status = 'connected' AND cordoned_at IS NULL RETURNING cell_id`,
+                [hostId, from, to],
+            );
+            const cellId = r.rows[0]?.cell_id as string | undefined;
+            if (!cellId) return null;
+            await client.query(`UPDATE runtime.runtime_cell_sessions SET bound_key = $2 WHERE cell_id = $1 AND bound_key = $3`, [cellId, to, from]);
+            return cellId;
+        });
     }
     async retireHostCell(hostId: string, by: string) {
         const r = await this.pool.query(`SELECT cell_id FROM runtime.runtime_cells WHERE host_id = $1 AND topology = 'fleet'`, [hostId]);

@@ -70,4 +70,15 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         expect(await fleet.retire('host-2', 'runtime-fleet')).toBe('cell-f2');
         expect(await fleet.retire('host-none', 'runtime-fleet')).toBeNull();
     });
+    it('rebinds a connected warm cell and its session to one Run of the same organization, once, and no other', async () => {
+        const warm = 'warm:org-a/env-1/0123456789ab';
+        const minted = await fleet.mint({ hostId: 'host-w', poolId: 'boat-eu-perrun', boundKey: warm, ttlSeconds: 600, issuedBy: 'runtime-fleet' });
+        if (minted.ok === false) throw new Error(minted.reason);
+        await register(minted.token, 'cell-w');
+        await store.upsertSession({ cellId: 'cell-w', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'microvm' });
+        expect(await fleet.bind('host-w', warm, 'run:org-b/r-1', 'runtime-fleet')).toEqual({ ok: false, reason: 'not_allowed' });
+        expect(await fleet.bind('host-w', warm, 'run:org-a/r-1', 'runtime-fleet')).toEqual({ ok: true, cellId: 'cell-w' });
+        expect((await pool.query(`SELECT bound_key FROM runtime.runtime_cell_sessions WHERE cell_id = 'cell-w'`)).rows[0].bound_key).toBe('run:org-a/r-1');
+        expect(await fleet.bind('host-w', warm, 'run:org-a/r-2', 'runtime-fleet')).toEqual({ ok: false, reason: 'not_warm' });
+    });
 });

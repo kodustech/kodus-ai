@@ -43,6 +43,7 @@ Imports these Runtime modules:
 - [`apps/runtime/src/hub/ca`](../ca/AGENTS.md)
 - [`apps/runtime/src/hub/gateway`](../gateway/AGENTS.md)
 - [`libs/runtime/contracts`](../../../../../libs/runtime/contracts/AGENTS.md)
+- [`libs/runtime/fleet`](../../../../../libs/runtime/fleet/AGENTS.md)
 
 Imported by:
 

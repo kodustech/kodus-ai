@@ -1,6 +1,8 @@
 import { Body, Controller, HttpCode, HttpException, Inject, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 
+import { PLAIN_RUN_KEY_PATTERN, WARM_KEY_PATTERN } from '@libs/runtime/fleet/warm-host';
+
 import { FleetAuthGuard } from '../../shared/identity/internal-auth.guard';
 import { peerIdentity } from '../../shared/identity/tls-identity';
 import { FleetEnrollment } from '../enrollment/fleet-enrollment';
@@ -17,10 +19,12 @@ const MintBody = z.strictObject({
      */
     boundKey: z
         .string()
-        .regex(/^(?:(?:run|template|setup):[^/\s]{1,128}\/[^/\s]{1,128}|run:[^/\s]{1,128}\/[^/\s]{1,128}\/(?:base|pr|cold)|suite:[^/\s]{1,128}\/[^/\s]{1,128}\/\d{1,3})$/)
+        .regex(/^(?:(?:run|template|setup):[^/\s]{1,128}\/[^/\s]{1,128}|run:[^/\s]{1,128}\/[^/\s]{1,128}\/(?:base|pr|cold)|suite:[^/\s]{1,128}\/[^/\s]{1,128}\/\d{1,3}|warm:[^/\s]{1,128}\/[^/\s]{1,128}\/[a-f0-9]{12})$/)
         .nullable(),
     ttlSeconds: z.number().int().min(60).max(3600),
 });
+
+const BindBody = z.strictObject({ from: z.string().regex(new RegExp(WARM_KEY_PATTERN)), to: z.string().regex(new RegExp(PLAIN_RUN_KEY_PATTERN)) });
 
 const SEAL_STATUS = { no_cell: 404, not_template: 409, not_connected: 409, refused: 409 } as const;
 
@@ -49,6 +53,16 @@ export class FleetInternalController {
     async retire(@Req() req: { socket?: unknown }, @Param('hostId') hostId: string) {
         const id = parseBody(HostId, hostId);
         return { cellId: await this.fleet.retire(id, callerOf(req)) };
+    }
+
+    /** Binds a warm host's cell to one Run's key (docs section 7.0.1): once, same organization, only a cell that never served. */
+    @Post('hosts/:hostId/bind')
+    @HttpCode(200)
+    async bind(@Req() req: { socket?: unknown }, @Param('hostId') hostId: string, @Body() body: unknown) {
+        const b = parseBody(BindBody, body);
+        const r = await this.fleet.bind(parseBody(HostId, hostId), b.from, b.to, callerOf(req));
+        if (r.ok === false) throw new HttpException({ code: r.reason }, 409);
+        return { cellId: r.cellId };
     }
 
     /** Asks the template setup host's connected cell to seal itself; answers once the cell acked (docs §8.2). */

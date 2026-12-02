@@ -31,7 +31,7 @@ The host provider port and host pools (docs/runtime/host-providers.md §4.2, §5
 
 ## Module map
 
-Files (8, tests apart): `fake-provider.ts`, `host-provider.ts`, `image-store-fake.ts`, `image-store-oci.ts`, `image-store.ts`, `pool.ts`, `provider-error.ts`, `testing.ts`
+Files (9, tests apart): `fake-provider.ts`, `host-provider.ts`, `image-store-fake.ts`, `image-store-oci.ts`, `image-store.ts`, `pool.ts`, `provider-error.ts`, `testing.ts`, `warm-host.ts`
 
 Imports these Runtime modules:
 
@@ -45,6 +45,8 @@ Imported by:
 - [`apps/runtime/src/fleet/template`](../../../apps/runtime/src/fleet/template/AGENTS.md)
 - [`apps/runtime/src/hub`](../../../apps/runtime/src/hub/AGENTS.md)
 - [`apps/runtime/src/hub/claims`](../../../apps/runtime/src/hub/claims/AGENTS.md)
+- [`apps/runtime/src/hub/enrollment`](../../../apps/runtime/src/hub/enrollment/AGENTS.md)
+- [`apps/runtime/src/hub/http`](../../../apps/runtime/src/hub/http/AGENTS.md)
 - [`apps/runtime/src/shared/persistence`](../../../apps/runtime/src/shared/persistence/AGENTS.md)
 
 <!-- module-map:end -->
