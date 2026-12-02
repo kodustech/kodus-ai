@@ -112,6 +112,7 @@ Drop `--dry-run` to run it. It builds `cmd/cell` for linux/amd64 (the release fl
 
 - `BOAT_HOME` is the `HOME` the boat CLI runs with: on macOS a long ssh socket path fails, so point it at a short symlink to `~/Library/Application Support/ascii`.
 - It never deletes a snapshot (saved quota is 20) and prints no boat key. On failure it leaves the host and prints the `boat stop` command. After success the host is only stopped: `boat delete --yes <id>` it once the snapshot is listed.
+- `--template-build-runtime runc` adds `-gvisor-template-build-runtime runc` to `CELL_ARGS`: a host of the base bound to an environment template builds outside gVisor, every other host keeps it (`knobs.md`). The preflight of step 9 runs with the flag.
 - Then run `scripts/runtime/dev-boat-up.sh --cell-base <new name>` or bump `BOAT_CELL_BASE`.
 
 ### Smoke a base before using it
