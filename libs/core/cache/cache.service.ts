@@ -9,9 +9,7 @@ import { Cache } from 'cache-manager';
  * Keyv 5 exposes the Map itself as `keyv.store`; Keyv 6 wraps it in a
  * `KeyvMemoryAdapter`, whose own `store` is the Map.
  */
-export function cacheBackingMap(
-    cache: Cache,
-): Map<string, unknown> | undefined {
+export function cacheBackingMap(cache: Cache): Map<string, any> | undefined {
     const store = (cache as any)?.stores?.[0]?.store;
     if (store instanceof Map) return store;
     const inner = store?.store;
