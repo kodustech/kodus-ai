@@ -118,8 +118,8 @@ importers:
         specifier: ^6.1.1
         version: 6.1.1(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(zod@4.6.7)
       '@llamaduck/forgejo-ts':
-        specifier: 15.0.12
-        version: 15.0.12(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
+        specifier: 17.0.2
+        version: 17.0.2(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(@cfworker/json-schema@4.1.1)(supports-color@5.5.0)(zod@4.6.7)
@@ -2154,8 +2154,8 @@ packages:
       '@opentelemetry/api': ^1.9.0
       ai: '>=7.0.0 <8'
 
-  '@llamaduck/forgejo-ts@15.0.12':
-    resolution: {integrity: sha512-V4ovJJHwiRCjaH8MJhgBKn+ebzed772MLh6yTotFT1QVYFD8ZI0DK3GKcAeEzl4JAMcN1QwTfg5B4bHLDXnjpg==}
+  '@llamaduck/forgejo-ts@17.0.2':
+    resolution: {integrity: sha512-pGjKxfR4uYyKSPsqTTpMOa/uDwhORPObhH3HcU3/69iauLBNph0ED1qdaaP1SIuPSOVc4nKyOb8On/nfH6/Yqw==}
     engines: {node: '>=20'}
 
   '@lukeed/csprng@1.1.0':
@@ -11020,7 +11020,7 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
-  '@llamaduck/forgejo-ts@15.0.12(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)':
+  '@llamaduck/forgejo-ts@17.0.2(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)':
     dependencies:
       axios: 1.21.1(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
     transitivePeerDependencies:

@@ -264,7 +264,7 @@
         "@langfuse/otel": "^6.1.1",
         "@langfuse/tracing": "^6.1.1",
         "@langfuse/vercel-ai-sdk": "^6.1.1",
-        "@llamaduck/forgejo-ts": "15.0.12",
+        "@llamaduck/forgejo-ts": "17.0.2",
         "@modelcontextprotocol/sdk": "^1.32.2",
         "@morphllm/morphsdk": "^0.2.206",
         "@nestjs/axios": "^12.0.2",

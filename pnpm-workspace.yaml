@@ -166,7 +166,6 @@ minimumReleaseAgeExclude:
   - '@swc/core-win32-x64-msvc@1.16.1'
   - '@swc/core@1.16.1'
   - joi@18.2.4
-  - '@llamaduck/forgejo-ts@15.0.7'
   - eslint@10.9.0
   - '@jest/console@30.5.0'
   - '@jest/core@30.5.0'
