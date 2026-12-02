@@ -2,7 +2,6 @@ import {
     DataSource,
     DataSourceOptions,
     EntityManager,
-    InstanceChecker,
     QueryRunner,
 } from 'typeorm';
 
@@ -88,14 +87,18 @@ export class KodusDataSource extends DataSource {
     }
 
     override createEntityManager(queryRunner?: QueryRunner): EntityManager {
-        const manager = super.createEntityManager(queryRunner);
-        // Mongo/sql.js managers are other classes; only the SQL one is swapped.
-        if (
-            InstanceChecker.isMongoEntityManager(manager) ||
-            InstanceChecker.isSqljsEntityManager(manager)
-        ) {
-            return manager;
+        // Runs for every query without an explicit runner. Mongo/sql.js
+        // managers are other classes (EntityManagerFactory branches the same
+        // way); only the SQL one is swapped, without building the default.
+        const type = this.driver.options.type;
+        if (type === 'mongodb' || type === 'sqljs') {
+            return super.createEntityManager(queryRunner);
         }
         return new V03WhereEntityManager(this, queryRunner);
     }
 }
+
+/** `dataSourceFactory` for TypeOrmModule: every module gets the 0.3 where. */
+export const kodusDataSourceFactory = async (
+    options: DataSourceOptions,
+): Promise<DataSource> => new KodusDataSource(options);

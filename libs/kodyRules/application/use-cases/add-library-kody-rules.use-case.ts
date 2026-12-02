@@ -15,7 +15,10 @@ import {
     KodyRulesOrigin,
     KodyRulesType,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
-import { CentralizedPrMetadata } from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
+import {
+    CentralizedPrMetadata,
+    isCentralizedPrMetadata,
+} from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 import { CreateOrUpdateKodyRulesUseCase } from './create-or-update.use-case';
@@ -184,7 +187,7 @@ export class AddLibraryKodyRulesUseCase {
                 if (!result) {
                     throw new Error('Failed to add library Kody rule');
                 }
-                if (this.isCentralizedPrMetadata(result)) {
+                if (isCentralizedPrMetadata(result)) {
                     centralizedPrResult = result;
                 } else {
                     results.push(result);
@@ -236,7 +239,7 @@ export class AddLibraryKodyRulesUseCase {
                             'Failed to add library Kody rule for directory',
                         );
                     }
-                    if (this.isCentralizedPrMetadata(result)) {
+                    if (isCentralizedPrMetadata(result)) {
                         centralizedPrResult = result;
                     } else {
                         results.push(result);
@@ -277,16 +280,5 @@ export class AddLibraryKodyRulesUseCase {
             });
             throw error;
         }
-    }
-
-    private isCentralizedPrMetadata(
-        value: Partial<IKodyRule> | CentralizedPrMetadata,
-    ): value is CentralizedPrMetadata {
-        return (
-            typeof value === 'object' &&
-            value !== null &&
-            'mode' in value &&
-            (value as { mode?: string }).mode === 'centralized-pr'
-        );
     }
 }

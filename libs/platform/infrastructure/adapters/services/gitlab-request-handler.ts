@@ -59,16 +59,23 @@ const RETRY_502_ATTEMPTS = 10;
 /** Longest single wait between 502 retries (gitbeaker 44 has no cap). */
 export const GITLAB_502_MAX_DELAY_MS = 30_000;
 
+/** `Retry-After` in ms (delta seconds or an HTTP date), unclamped; `null`
+ *  when the header is missing or unreadable. */
+function retryAfterHeaderMs(headers: Headers, now: number): number | null {
+    const retryAfter = headers.get('retry-after')?.trim();
+    if (!retryAfter) return null;
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+    const date = Date.parse(retryAfter);
+    return Number.isFinite(date) ? date - now : null;
+}
+
 /** Wait before 502 retry `attempt` (0-based); exported for the spec. */
 export function gitlab502DelayMs(attempt: number, headers: Headers): number {
-    const retryAfter = headers.get('retry-after')?.trim();
-    let wait = 2 ** attempt * 250;
-    if (retryAfter) {
-        const seconds = Number(retryAfter);
-        const date = Date.parse(retryAfter);
-        if (Number.isFinite(seconds) && seconds >= 0) wait = seconds * 1000;
-        else if (Number.isFinite(date)) wait = Math.max(0, date - Date.now());
-    }
+    const wait = Math.max(
+        0,
+        retryAfterHeaderMs(headers, Date.now()) ?? 2 ** attempt * 250,
+    );
     return Math.min(wait, GITLAB_502_MAX_DELAY_MS);
 }
 
@@ -107,17 +114,8 @@ export function parseGitlabRetryAfterMs(
     headers: Headers,
     now: number = Date.now(),
 ): number {
-    const retryAfter = headers.get('retry-after');
-    if (retryAfter != null && retryAfter.trim() !== '') {
-        const seconds = Number(retryAfter);
-        if (Number.isFinite(seconds) && seconds >= 0) {
-            return clampRetryAfter(seconds * 1000);
-        }
-        const date = Date.parse(retryAfter);
-        if (Number.isFinite(date)) {
-            return clampRetryAfter(date - now);
-        }
-    }
+    const retryAfter = retryAfterHeaderMs(headers, now);
+    if (retryAfter !== null) return clampRetryAfter(retryAfter);
     // RateLimit-Reset is the epoch second the window resets.
     const reset = Number(headers.get('ratelimit-reset'));
     if (Number.isFinite(reset) && reset > 0) {

@@ -1,12 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import {
-    HealthIndicatorResult,
-    HealthIndicatorStatus,
-    MemoryHealthIndicator,
-} from '@nestjs/terminus';
+import { HealthIndicatorResult, MemoryHealthIndicator } from '@nestjs/terminus';
 
-import { statusOf } from './indicator-status';
+import { isUp } from './indicator-status';
 
 @Injectable()
 export class ApplicationHealthIndicator {
@@ -26,8 +22,7 @@ export class ApplicationHealthIndicator {
             6 * 1024 * 1024 * 1024,
         );
 
-        const isMemoryHealthy =
-            statusOf(memoryCheck.memory_heap) === HealthIndicatorStatus.UP;
+        const isMemoryHealthy = isUp(memoryCheck.memory_heap);
         const hasValidEnv = !!env;
 
         // Removed arbitrary uptime > 5s check which caused false down during boot

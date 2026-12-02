@@ -4,12 +4,7 @@ import {
     MongooseHealthIndicator,
 } from '@nestjs/terminus';
 
-/**
- * Terminus 12 resolves a failed check as `down` (with a `message`) instead of
- * throwing a HealthCheckError, and may also answer `degraded`. Only `up`
- * counts as healthy here: none of these checks opts into `degraded`.
- */
-const isUp = (entry: { status: string }): boolean => entry.status === 'up';
+import { isUp } from './indicator-status';
 
 /** Time the full health check gives each database ping. */
 const DATABASE_CHECK_TIMEOUT_MS = 5000;

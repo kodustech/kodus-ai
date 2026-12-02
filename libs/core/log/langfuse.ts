@@ -45,22 +45,9 @@ function installBeforeExitFlush(): void {
     });
 }
 
-/**
- * Build (and cache) the `LangfuseSpanProcessor` without registering it on a
- * TracerProvider; `registerLangfuseStandalone()` does that.
- *
- * Why split create from register: `@opentelemetry/sdk-trace-base@2.x`
- * removed `addSpanProcessor` from `BasicTracerProvider`, so processors can
- * only be passed via constructor `spanProcessors`, and once a provider is
- * global the OTel ProxyTracerProvider silently ignores any later
- * `register()`. Sentry 11 no longer accepts span processors at all
- * (`openTelemetrySpanProcessors` and `SentrySpanProcessor` were removed) and
- * runs here with `enableOpenTelemetrySetup: false`, so Langfuse's provider is
- * the only one.
- *
- * Returns `null` when tracing is disabled (env vars unset). Idempotent.
- */
-export function createLangfuseSpanProcessor(): LangfuseSpanProcessor | null {
+/** The cached `LangfuseSpanProcessor`, or `null` when tracing is disabled
+ *  (env vars unset). Only `registerLangfuseStandalone()` registers it. */
+function createLangfuseSpanProcessor(): LangfuseSpanProcessor | null {
     if (spanProcessor) return spanProcessor;
     if (!shouldTrace()) return null;
 

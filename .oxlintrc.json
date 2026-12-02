@@ -16,12 +16,8 @@
         "**/dist/**",
         "apps/web/**",
         "apps/cli/**",
-        ".eslintrc.js",
-        "eslint.config.js",
         "webpack.config.js",
-        "**/tsconfig-paths-bootstrap.js",
-        "ee/configs/environment/environment.ts",
-        "ee/configs/environment/environment.dev.ts"
+        "**/tsconfig-paths-bootstrap.js"
     ],
     "rules": {
         "constructor-super": "error",

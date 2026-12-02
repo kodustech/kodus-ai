@@ -1,9 +1,8 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { DataSourceOptions } from 'typeorm';
 
-import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
+import { kodusDataSourceFactory } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER } from '@nestjs/core';
 import { AppConfigModule } from './config/config.module';
@@ -19,8 +18,7 @@ import { HealthController } from './health/health.controller';
             imports: [ConfigModule],
             useFactory: getTypeOrmConfig,
             inject: [ConfigService],
-            dataSourceFactory: async (options: DataSourceOptions) =>
-                new KodusDataSource(options),
+            dataSourceFactory: kodusDataSourceFactory,
         }),
         JwtModule.register({
             global: true,

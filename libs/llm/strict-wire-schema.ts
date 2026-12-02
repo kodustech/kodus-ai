@@ -151,14 +151,21 @@ function stripNullProps(value: unknown): unknown {
     return value;
 }
 
-export function zodToStrictWireSchema<T extends z.ZodType>(
-    schema: T,
-): Schema<z.infer<T>> {
+/** The draft-7, output-side JSON schema of `schema`, with zod 4.4's `anyOf`
+ *  spelling of bare-type unions kept on the wire. */
+export function zodToWireJsonSchema(schema: z.ZodType): any {
     const wire = z.toJSONSchema(schema, {
         target: 'draft-7',
         io: 'output',
     }) as any;
     expandTypeArrayUnions(wire);
+    return wire;
+}
+
+export function zodToStrictWireSchema<T extends z.ZodType>(
+    schema: T,
+): Schema<z.infer<T>> {
+    const wire = zodToWireJsonSchema(schema);
     makeStrictRequired(wire);
 
     return jsonSchema(wire, {

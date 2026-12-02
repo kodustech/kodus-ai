@@ -54,6 +54,7 @@ import { SANDBOX_LEASE_CLEANUP_STATUS } from '../repositories/schemas/sandbox-le
 import { NULL_SANDBOX_INSTANCE } from '../providers/null-sandbox.service';
 import {
     buildE2BRemoteCommands,
+    E2B_CONNECT_TIMEOUT_MS,
     runE2BCommand,
     syncE2BSandboxRepo,
 } from '../providers/e2b-sandbox.service';
@@ -78,10 +79,9 @@ const IDLE_TIMEOUT_MS = 300_000; // 5 minutes — default for conversation flow
 /**
  * What a joiner's `Sandbox.connect` sets the E2B timeout to, and the least a
  * sandbox held again gets back when a release's idle timeout landed after the
- * joiner connected. Sent explicitly: e2b >= 2.51 no longer presets 5 minutes
- * on connect and leaves the value to the API's default instead.
+ * joiner connected.
  */
-const JOINER_MIN_TIMEOUT_MS = 300_000;
+const JOINER_MIN_TIMEOUT_MS = E2B_CONNECT_TIMEOUT_MS;
 
 /**
  * How long a release waits for the holder's commands still running on the

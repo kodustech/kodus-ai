@@ -24,7 +24,7 @@ import { jsonSchema, type Schema } from 'ai';
 import { TITLE_PROMPT_SPEC } from '@libs/common/utils/codeManagement/suggestion-title';
 import { z } from 'zod';
 import { normalizeEnvelope } from '@libs/llm/structured-output-repair';
-import { expandTypeArrayUnions } from '@libs/llm/strict-wire-schema';
+import { zodToWireJsonSchema } from '@libs/llm/strict-wire-schema';
 import {
     classifyLLMError,
     type ClassifiedErrorInfo,
@@ -270,12 +270,7 @@ export function buildShardViolationsWireSchema(
     const replySchema = verifyRepositoryFacts
         ? shardViolationsSchema
         : detectorShardViolationsSchema;
-    const wire = z.toJSONSchema(replySchema, {
-        target: 'draft-7',
-        io: 'output',
-    }) as any;
-    // Keep zod 4.4's `anyOf` spelling of bare-type unions on the wire.
-    expandTypeArrayUnions(wire);
+    const wire = zodToWireJsonSchema(replySchema);
     return jsonSchema(wire, {
         validate: (value) => {
             const shaped = reshapeShardReply(value, onReshape);

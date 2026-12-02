@@ -61,7 +61,15 @@ export function restoreForcedJsonToolChoice(body: unknown): unknown {
 
 export function withForcedJsonToolRestored(baseFetch: FetchFn): FetchFn {
     return async (input, init) => {
-        if (typeof init?.body !== 'string') return baseFetch(input, init);
+        // Agent-loop bodies run to hundreds of KB; only parse the rare body
+        // that can be the one combination (a false positive just parses).
+        if (
+            typeof init?.body !== 'string' ||
+            !init.body.includes(SDK_JSON_TOOL_DESCRIPTION) ||
+            !init.body.includes('"enabled"')
+        ) {
+            return baseFetch(input, init);
+        }
         let parsed: unknown;
         try {
             parsed = JSON.parse(init.body);

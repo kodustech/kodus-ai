@@ -131,6 +131,13 @@ export function firewallReasonFrom(
     return /Could not resolve host/i.test(text) ? undefined : 'unreachable';
 }
 
+/**
+ * The E2B timeout a `Sandbox.connect` sets. Sent explicitly: e2b >= 2.51 no
+ * longer presets 5 minutes on connect and leaves the value to the API's
+ * default instead.
+ */
+export const E2B_CONNECT_TIMEOUT_MS = 300_000;
+
 const TIMEOUTS = {
     // Shallow `git fetch` of the PR head / base branch. Kept at 5 min: the
     // largest repositories need it on a healthy path, and lowering it would
@@ -1386,9 +1393,10 @@ export class E2BSandboxService implements ISandboxProvider {
             context: E2BSandboxService.name,
             metadata: { sandboxId },
         });
-        // e2b >= 2.51 no longer presets a timeout on connect; keep the 5 minutes
-        // the SDK used to send instead of depending on the API's default.
-        return Sandbox.connect(sandboxId, { apiKey, timeoutMs: 300_000 });
+        return Sandbox.connect(sandboxId, {
+            apiKey,
+            timeoutMs: E2B_CONNECT_TIMEOUT_MS,
+        });
     }
 
     private async installDependencies(sandbox: Sandbox): Promise<void> {
