@@ -1038,6 +1038,13 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		// below still hold it.
 		"--security-opt", "seccomp=unconfined",
 	}
+	if b.Runtime == "runc" {
+		// A builder outside gVisor (a template host's, -gvisor-template-build-runtime):
+		// rootlesskit makes / a shared mount, which Docker's default AppArmor profile
+		// refuses ("failed to share mount point: /: permission denied", measured
+		// 2026-12-02). The rootless user namespace and the capability drops still hold it.
+		args = append(args, "--security-opt", "apparmor=unconfined")
+	}
 	// buildkitd's own log (builder_log.go), through a wrapper that
 	// buildctl-daemonless.sh starts in buildkitd's place. A diagnostic: a build
 	// whose wrapper cannot be written runs without it.

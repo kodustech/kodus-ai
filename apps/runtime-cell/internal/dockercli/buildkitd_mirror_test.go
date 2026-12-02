@@ -223,6 +223,30 @@ func TestRunBuildRunsWithoutDockersSeccompProfile(t *testing.T) {
 	}
 }
 
+// A builder outside gVisor (a template host's) also leaves Docker's default
+// AppArmor profile, which refuses rootlesskit's shared mount; under runsc it
+// keeps the profile Docker gives it.
+func TestRunBuildUnderRuncLeavesTheAppArmorProfileOnly(t *testing.T) {
+	for _, rt := range []string{"runsc", "runc"} {
+		var got []string
+		c := CLI{Run: func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+			got = args
+			return nil, nil
+		}}
+		b := BuildRun{Image: "buildkit", Runtime: rt, Network: "n", Address: "10.0.0.9", Resolv: "/r", Context: "/c", Dockerfile: "Dockerfile", Tag: "t", Out: t.TempDir()}
+		if err := c.RunBuild(context.Background(), b); err != nil {
+			t.Fatal(err)
+		}
+		j := strings.Join(got, " ")
+		if has := strings.Contains(j, "--security-opt apparmor=unconfined"); has != (rt == "runc") {
+			t.Fatalf("runtime %s: apparmor unconfined %v: %s", rt, has, j)
+		}
+		if !strings.Contains(j, "--runtime "+rt) || !strings.Contains(j, "--cap-drop NET_RAW") || strings.Contains(j, "--privileged") {
+			t.Fatalf("runtime %s: %s", rt, j)
+		}
+	}
+}
+
 // The goal: a build with registry cache refs imports and exports them as BuildKit registry caches, reads the registry's
 // token from a read-only docker config directory (and says nothing of the token itself), and an export failure never
 // fails the build; a ref that could add an attribute is refused before any container starts.

@@ -224,6 +224,10 @@ type settings struct {
 	GVisorEgressContainer string
 	// GVisorBuilderImage is rootless BuildKit, by digest (docker-gvisor).
 	GVisorBuilderImage string
+	// GVisorTemplateBuildRuntime: "runc" runs a project's build sections
+	// outside gVisor, only on a fleet host bound to an environment template
+	// (templateBuildHost). Empty: under gVisor, as every other host.
+	GVisorTemplateBuildRuntime string
 	// GVisorBuilderTrust: GVisorBuilderImage carries the cell's
 	// exec-ca-bundle.patch although it is not the pinned digest (builderTrustsCellCA).
 	GVisorBuilderTrust bool
@@ -396,6 +400,7 @@ func (s *settings) register(fs *flag.FlagSet) {
 	s.Sandbox.register(fs)
 	s.Trust.register(fs)
 	s.MicroVM.register(fs)
+	fs.StringVar(&s.GVisorTemplateBuildRuntime, "gvisor-template-build-runtime", "", "docker-gvisor: runc runs a project's build sections outside gVisor on a fleet host bound to an environment template (main's code of one org, on that org's host alone); empty: under gVisor. Ignored on every other host")
 	fs.StringVar(&s.GVisorBuilderImage, "gvisor-builder-image", defaultBuilderImage, "docker-gvisor: rootless BuildKit by digest, which builds a project's build sections under gVisor on the claim network (default: the cell's own builder, builder-image/, whose overlay differ works under gVisor; the stock image walks the whole tree for each layer it exports); empty: a project that builds is refused")
 	fs.BoolVar(&s.GVisorBuilderTrust, "gvisor-builder-trust", false, "docker-gvisor: the builder image is a build of builder-image/ under another digest (a local build of a new patch), so its RUN steps trust the cell CA; the cell's own pinned builder always does, under any name")
 	fs.StringVar(&s.GVisorMirrorNPM, "gvisor-mirror-npm", "", "docker-gvisor: npm_config_registry every build gets as a build argument, the cell's read-only npm mirror (http://mirror.cell.internal:8080/npm/)")
@@ -491,6 +496,9 @@ func parseSettings(fs *flag.FlagSet, args []string) (settings, error) {
 	if s.GVisorClaimLimits != "off" && s.GVisorClaimLimits != "required" {
 		return s, fmt.Errorf("gvisor claim limits must be off or required")
 	}
+	if s.GVisorTemplateBuildRuntime != "" && s.GVisorTemplateBuildRuntime != "runc" {
+		return s, fmt.Errorf("-gvisor-template-build-runtime: %q is neither empty nor runc", s.GVisorTemplateBuildRuntime)
+	}
 	if s.GVisorClaimLimitBackend != "cgroupfs" && s.GVisorClaimLimitBackend != "systemd" {
 		return s, fmt.Errorf("gvisor claim limit backend must be cgroupfs or systemd")
 	}
@@ -537,11 +545,10 @@ func boundKeyFile(cert string) string { return filepath.Join(filepath.Dir(cert),
 // re-run hosts), which starts from the environment template like a Run host.
 var fleetBoundKey = regexp.MustCompile(`^(?:(?:run|template|setup):([^/\s:]{1,128})/[^/\s]{1,128}|run:([^/\s:]{1,128})/[^/\s]{1,128}/(?:base|pr)|suite:([^/\s:]{1,128})/[^/\s]{1,128}/[0-9]{1,4})$`)
 
-// bakeAdoptOrg is the org whose bake a host made from a template may adopt,
-// or "" (nothing is adopted). Only a fleet host (its seal unit is installed,
-// which nothing but cell-host.sh install --fleet-bootstrap does), enrolled by
-// a fleet token (owner kodus), whose hub-given bound key names an org.
-func bakeAdoptOrg(sealUnit, cert, owner string) string {
+// fleetHostBoundKey is the hub-given key a fleet host is bound to, or "":
+// only a fleet host (its seal unit is installed), enrolled by a fleet token
+// (owner kodus), whose key is one fleetBoundKey matches.
+func fleetHostBoundKey(sealUnit, cert, owner string) string {
 	if owner != string(protocol.CellOwnerKodus) {
 		return ""
 	}
@@ -552,7 +559,30 @@ func bakeAdoptOrg(sealUnit, cert, owner string) string {
 	if err != nil || len(b) > 512 {
 		return ""
 	}
-	m := fleetBoundKey.FindStringSubmatch(strings.TrimSpace(string(b)))
+	key := strings.TrimSpace(string(b))
+	if !fleetBoundKey.MatchString(key) {
+		return ""
+	}
+	return key
+}
+
+// templateBuildRuntime is the runtime of the build sections on this host:
+// the asked one only on a fleet host bound to an environment template,
+// whose claims build main's code of the one org the host serves; "" (gVisor)
+// on every other host, a Run's and a suite's above all.
+func templateBuildRuntime(asked, sealUnit, cert, owner string) string {
+	if asked == "" || !strings.HasPrefix(fleetHostBoundKey(sealUnit, cert, owner), "template:") {
+		return ""
+	}
+	return asked
+}
+
+// bakeAdoptOrg is the org whose bake a host made from a template may adopt,
+// or "" (nothing is adopted). Only a fleet host (its seal unit is installed,
+// which nothing but cell-host.sh install --fleet-bootstrap does), enrolled by
+// a fleet token (owner kodus), whose hub-given bound key names an org.
+func bakeAdoptOrg(sealUnit, cert, owner string) string {
+	m := fleetBoundKey.FindStringSubmatch(fleetHostBoundKey(sealUnit, cert, owner))
 	if m == nil {
 		return ""
 	}

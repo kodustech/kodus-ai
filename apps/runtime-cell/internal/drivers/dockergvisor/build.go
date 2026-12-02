@@ -412,6 +412,15 @@ func mirrorBuildArgs(project map[string]string, cfg Config) map[string]string {
 	return buildmirror.Mirror{GoProxy: cfg.MirrorGoProxy, NPM: cfg.MirrorNPM, PyPI: cfg.MirrorPyPI, Artifacts: cfg.MirrorArtifacts}.Args(project)
 }
 
+// builderRuntime is the OCI runtime a build section runs under:
+// BuilderRuntime when set (a template host's), else the machines' Runtime.
+func (d *Driver) builderRuntime() string {
+	if d.cfg.BuilderRuntime != "" {
+		return d.cfg.BuilderRuntime
+	}
+	return d.cfg.Runtime
+}
+
 // builderTrusted reports whether the builds' RUN steps trust the cell CA:
 // the cell's own builder, given the cell's trust files.
 func (d *Driver) builderTrusted() bool {
@@ -439,7 +448,7 @@ func (d *Driver) buildRun(ctx context.Context, ref driver.MachineRef, b sandbox.
 	}
 	run := dockercli.BuildRun{
 		CgroupParent: parent, DockerfileDir: dockerfileDir,
-		Image: d.cfg.BuilderImage, Runtime: d.cfg.Runtime, Network: network, Address: builderAddress(subnet, lane).String(), Resolv: resolv,
+		Image: d.cfg.BuilderImage, Runtime: d.builderRuntime(), Network: network, Address: builderAddress(subnet, lane).String(), Resolv: resolv,
 		Context: b.Context, Dockerfile: b.Dockerfile, Target: b.Target, Args: args, Tag: tag, Out: out,
 		PidsLimit: d.cfg.PidsLimit, MemLimit: mem, CPUs: cpus, RegistryMirror: d.cfg.MirrorRegistry, DiskSize: d.cfg.ContainerDiskSize,
 		Labels: toLabels(map[string]string{driver.TagCell: d.cfg.CellID, driver.TagClaim: ref.Tags[driver.TagClaim], driver.TagHardExpires: ref.Tags[driver.TagHardExpires]}),

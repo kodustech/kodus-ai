@@ -583,3 +583,38 @@ func TestFleetBoundKeyAcceptsOneSideOfARun(t *testing.T) {
 		}
 	}
 }
+
+// A build section leaves gVisor only on a Kodus fleet host bound to an environment template: never on a Run's, a side's,
+// a suite shard's or a setup's host, never on a customer cell, never when the flag is not set.
+func TestTemplateBuildRuntimeOnlyOnATemplateHost(t *testing.T) {
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "cert.pem")
+	unit := filepath.Join(dir, "kodus-cell-seal.service")
+	key := func(v string) {
+		if err := os.WriteFile(boundKeyFile(cert), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key("template:org-2/env-1\n")
+	if got := templateBuildRuntime("runc", unit, cert, "kodus"); got != "" {
+		t.Fatalf("a host without the seal unit builds under %q", got)
+	}
+	if err := os.WriteFile(unit, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := templateBuildRuntime("runc", unit, cert, "kodus"); got != "runc" {
+		t.Fatalf("a template host: %q", got)
+	}
+	if got := templateBuildRuntime("", unit, cert, "kodus"); got != "" {
+		t.Fatalf("a template host without the flag: %q", got)
+	}
+	if got := templateBuildRuntime("runc", unit, cert, "customer"); got != "" {
+		t.Fatalf("a customer cell: %q", got)
+	}
+	for _, k := range []string{"run:org-1/run-9", "run:org-1/run-9/pr", "run:org-1/run-9/base", "suite:org-3/suite-run-1/2", "setup:org-4/0123456789abcdef0123456789abcdef", "template:org-2", "template:org-2/env-1/x", "warm:org-2/env-1"} {
+		key(k + "\n")
+		if got := templateBuildRuntime("runc", unit, cert, "kodus"); got != "" {
+			t.Fatalf("key %q builds under %q", k, got)
+		}
+	}
+}

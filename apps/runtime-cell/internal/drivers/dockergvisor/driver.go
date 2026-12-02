@@ -160,6 +160,11 @@ type Config struct {
 	// Runtime is the gVisor backend's OCI runtime ("runsc" when empty): its
 	// machines' and the cell's helper containers on a claim.
 	Runtime string
+	// BuilderRuntime is the OCI runtime of a project's build sections when it
+	// is not Runtime: "runc" only on a fleet host bound to an environment
+	// template (main's code of one org, on a host of that org alone;
+	// docs/runtime/proposal-boat-boundaries.md item 3). Empty: Runtime.
+	BuilderRuntime string
 	// Host is what the host gives the backends (KVM, arch); probed when nil.
 	Host        *isolation.Host
 	HolderImage string

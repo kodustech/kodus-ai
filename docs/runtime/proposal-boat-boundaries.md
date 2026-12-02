@@ -1,6 +1,6 @@
 # Proposal: let boat hold more of the Run boundary
 
-Status: approved by the owner 2026-12-02. Items 1 and 2 are built, off by default (`boat.network`, `perRun.ownHostPerSide`; `knobs.md`); item 3 waits for its two numbers.
+Status: approved by the owner 2026-12-02. Items 1 and 2 are built, off by default (`boat.network`, `perRun.ownHostPerSide`; `knobs.md`). Of item 3, the template host's builds may leave gVisor (`-gvisor-template-build-runtime`, approved for the boat dev pool); Run hosts wait for the second number.
 Evidence: `host-providers.md` 13.1 (spikes of 2026-12-02).
 
 ## What a Run host holds today
@@ -26,6 +26,9 @@ One boat VM per Run (or one per side when the pair does not fit one host), one o
    signals only exist inside the VM (spike to do). If the cost is large and the verdict can rest on what the hub or a
    host of ours measures from outside, gVisor becomes a pool knob that boat pools may turn off. Shared and self-hosted
    cells keep gVisor or Firecracker: there, the VM is not one org's.
+   First number, measured 2026-12-02: gVisor costs a build 1.8x to 3.2x, and 4x to 7x on layer-heavy steps (COPY,
+   export). A template host builds main's code of one org on that org's host, with no PR code: its builds may run under
+   runc (rootless BuildKit, Docker's AppArmor profile off; the only flag rootlesskit needs, measured on boat).
 
 ## Not adopted, with the measurement
 
