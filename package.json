@@ -283,7 +283,7 @@
         "@nestjs/terminus": "^12.2.0",
         "@nestjs/typeorm": "^12.0.3",
         "@node-saml/passport-saml": "^5.1.1",
-        "@octokit/auth-app": "^8.2.0",
+        "@octokit/auth-app": "^8.3.1",
         "@octokit/auth-oauth-app": "^9.0.3",
         "@octokit/plugin-enterprise-server": "^20.0.0",
         "@octokit/rest": "^22.0.1",
