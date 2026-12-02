@@ -22,7 +22,12 @@ describe('GithubService.getChangedFilesSinceLastCommit', () => {
         patch: '@@ -1 +1 @@\n-a\n+b',
     });
 
-    const makeService = (compareFiles: ReturnType<typeof file>[]) => {
+    const makeService = (
+        compareFiles: ReturnType<typeof file>[],
+        prFiles: Array<{ filename: string; patch?: string }> = [
+            { filename: 'zz/own.ts' },
+        ],
+    ) => {
         const service = new GithubService(
             { findOne: jest.fn() } as any,
             {} as any,
@@ -47,7 +52,7 @@ describe('GithubService.getChangedFilesSinceLastCommit', () => {
                           commit: { author: { date: '2026-01-02' } },
                       },
                   ]
-                : [{ filename: 'zz/own.ts' }],
+                : prFiles,
         );
         const compareCommitsWithBasehead = jest
             .fn()
@@ -159,6 +164,36 @@ describe('GithubService.getChangedFilesSinceLastCommit', () => {
             expect(files.map((f: { filename: string }) => f.filename)).toEqual([
                 'src/new-in-pr.ts',
             ]);
+        });
+    });
+
+    // A merge of the base branch sits in the A...head range, so the compare
+    // patch also carries the base branch's hunks. Only the PR's own lines can
+    // receive a line comment; GitHub answers 422 for the others (#2838).
+    describe('a compare patch that also carries merged-in hunks', () => {
+        const owned =
+            '@@ -1,2 +1,3 @@\n context\n+added by the pull request\n context';
+        const merged =
+            '@@ -460,3 +460,7 @@\n context\n+came in with the merge\n context';
+
+        it('keeps the hunks the pull request owns', async () => {
+            const { service } = makeService(
+                [{ ...file('zz/own.ts'), patch: `${owned}\n${merged}` }],
+                [{ filename: 'zz/own.ts', patch: owned }],
+            );
+
+            const files = await read(service);
+
+            expect(files[0].patch).toBe(owned);
+        });
+
+        it('drops a file whose change came only from the merge', async () => {
+            const { service } = makeService(
+                [{ ...file('zz/own.ts'), patch: merged }],
+                [{ filename: 'zz/own.ts', patch: owned }],
+            );
+
+            await expect(read(service)).resolves.toEqual([]);
         });
     });
 });
