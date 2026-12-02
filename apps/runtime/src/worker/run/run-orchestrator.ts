@@ -1629,7 +1629,7 @@ async function baseAhead(run: RunScope, firstBase: Promise<AcquireTry>, plan: Ag
         } catch {
             break;
         }
-        if ('claimFailure' in out) break;
+        if ('claimFailure' in out || 'pastDeadline' in out) break;
         rounds.push(out);
         if (out.leaked || out.violation) break;
     }
