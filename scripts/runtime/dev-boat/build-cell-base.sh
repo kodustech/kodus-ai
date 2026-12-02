@@ -61,8 +61,8 @@ done
 # ---- boat calls: the only place that knows the CLI syntax -------------------
 boat() { HOME="$BOAT_HOME" "$BOAT_BIN" "$@"; }
 boat_new() { boat new --from "$FROM" --type large --no-env --json; }
-boat_exec() { local id=$1; shift; boat exec "$id" -- "$@"; }   # one short command
-boat_push() { boat push "$1" "$2" "$3"; }                       # id local remote
+boat_exec() { local id=$1; shift; boat exec --timeout 300 "$id" -- "$@"; }   # one command, at most 5 min
+boat_push() { boat scp "$2" "$1:$3"; }                          # id local-file remote-path (boat push copies directories only)
 boat_stop() { boat stop "$1"; }
 boat_snapshot() { boat snapshot "$1" "$2"; }                    # id name
 # ------------------------------------------------------------------------------
