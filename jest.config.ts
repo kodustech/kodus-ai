@@ -67,6 +67,14 @@ export default {
         ],
     },
     moduleNameMapper: {
+        // @ai-sdk/provider-utils >= 5.0.79 validates with Zod Mini and imports
+        // `zod/v4/locales/en.js`. zod's `./v4/locales/*` export maps BOTH the
+        // import and the require condition to the `.js` file, which is ESM
+        // (zod is `type: module`), so Jest's require() of it fails. zod ships
+        // the CommonJS twin as `.cjs` next to it; point Jest there. Node itself
+        // is unaffected (it loads ESM through require()).
+        '^zod/v4/locales/(.*)\\.js$':
+            '<rootDir>/node_modules/zod/v4/locales/$1.cjs',
         // e2b SDK mock — the real package depends on chalk v5+ (ESM-only)
         // which Jest cannot parse. Map to a stub to prevent ESM parse errors.
         '^e2b$': '<rootDir>/test/__mocks__/e2b.ts',

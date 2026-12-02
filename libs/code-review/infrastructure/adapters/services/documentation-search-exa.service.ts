@@ -53,6 +53,15 @@ type ResultLike = {
 const EXA_CONCURRENCY = 5;
 const exaCallLimiter = pLimit(EXA_CONCURRENCY);
 
+/**
+ * Deadline for one Exa search (exa-js >= 2.26 per-request `timeout`). The
+ * client sets none by default, so a request that never answers held one of the
+ * five limiter slots for good. Typical latency is 1-3s; past this the call
+ * rejects with `ExaTimeoutError` and takes the existing failure path (no
+ * documentation item).
+ */
+const EXA_SEARCH_TIMEOUT_MS = 30_000;
+
 @Injectable()
 export class DocumentationSearchExaService {
     private readonly logger = createLogger(DocumentationSearchExaService.name);
@@ -230,9 +239,11 @@ export class DocumentationSearchExaService {
             // landing pages and same-named companies instead of API docs, so
             // the agent got plausible marketing copy in place of the spec.
             const response = await exaCallLimiter(() =>
-                this.exaClient!.search(packageScopedQuery, {
-                    type: 'auto',
-                }),
+                this.exaClient!.search(
+                    packageScopedQuery,
+                    { type: 'auto' },
+                    { timeout: EXA_SEARCH_TIMEOUT_MS },
+                ),
             );
 
             const formattedSnippet = await this.formatDocumentationForPrompt({

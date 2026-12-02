@@ -76,9 +76,10 @@ import {
 const IDLE_TIMEOUT_MS = 300_000; // 5 minutes — default for conversation flow
 
 /**
- * What a joiner's `Sandbox.connect` sets the E2B timeout to (the SDK's
- * default), and the least a sandbox held again gets back when a release's
- * idle timeout landed after the joiner connected.
+ * What a joiner's `Sandbox.connect` sets the E2B timeout to, and the least a
+ * sandbox held again gets back when a release's idle timeout landed after the
+ * joiner connected. Sent explicitly: e2b >= 2.51 no longer presets 5 minutes
+ * on connect and leaves the value to the API's default instead.
  */
 const JOINER_MIN_TIMEOUT_MS = 300_000;
 
@@ -1681,7 +1682,10 @@ export class SandboxLeaseManager
 
         let e2bSandbox: Sandbox;
         try {
-            e2bSandbox = await Sandbox.connect(sandboxId, { apiKey });
+            e2bSandbox = await Sandbox.connect(sandboxId, {
+                apiKey,
+                timeoutMs: JOINER_MIN_TIMEOUT_MS,
+            });
         } catch (err) {
             // Sandbox no longer exists in E2B (idle-kill timer fired,
             // reaper killed it, or it hit ceiling). Clean up the stale

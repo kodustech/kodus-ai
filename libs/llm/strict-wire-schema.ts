@@ -74,11 +74,62 @@ function makeStrictRequired(node: any): void {
     ]) {
         const child = node[key];
         if (child && typeof child === 'object') {
-            if (key === 'properties' || key === '$defs' || key === 'definitions') {
+            if (
+                key === 'properties' ||
+                key === '$defs' ||
+                key === 'definitions'
+            ) {
                 Object.values(child).forEach(makeStrictRequired);
             } else {
                 makeStrictRequired(child);
             }
+        }
+    }
+}
+
+/**
+ * zod >= 4.5 `toJSONSchema` compacts a union whose members are bare types into
+ * a type array: `.nullable()` on a string went from
+ * `{ anyOf: [{ type: 'string' }, { type: 'null' }] }` to
+ * `{ type: ['string', 'null'] }`, and `z.union([z.string(), z.number()])` the
+ * same way. Both say the same thing, but this is the schema strict structured
+ * output decoders compile (OpenAI json_schema, Anthropic and Bedrock
+ * `output_config.format`, Gemini `responseJsonSchema`), and the dependency bump
+ * alone should not change the wire the review pipeline was measured with.
+ * Expand every type array back into the `anyOf` zod emitted before, in place.
+ */
+export function expandTypeArrayUnions(node: any): void {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return;
+    if (Array.isArray(node.type) && !('anyOf' in node)) {
+        const anyOf = node.type.map((type: unknown) => ({ type }));
+        const rest = { ...node };
+        delete rest.type;
+        for (const key of Object.keys(node)) delete node[key];
+        // zod's old key order: `$schema` (root only), `anyOf`, then the rest.
+        Object.assign(
+            node,
+            '$schema' in rest ? { $schema: rest.$schema } : {},
+            { anyOf },
+            rest,
+        );
+    }
+    // Only subschemas: a `default`/`const`/`enum` value is data, not schema.
+    for (const key of [
+        'items',
+        'additionalProperties',
+        'not',
+        'anyOf',
+        'oneOf',
+        'allOf',
+        'prefixItems',
+    ]) {
+        const child = node[key];
+        if (Array.isArray(child)) child.forEach(expandTypeArrayUnions);
+        else expandTypeArrayUnions(child);
+    }
+    for (const key of ['properties', '$defs', 'definitions']) {
+        if (node[key] && typeof node[key] === 'object') {
+            Object.values(node[key]).forEach(expandTypeArrayUnions);
         }
     }
 }
@@ -107,6 +158,7 @@ export function zodToStrictWireSchema<T extends z.ZodType>(
         target: 'draft-7',
         io: 'output',
     }) as any;
+    expandTypeArrayUnions(wire);
     makeStrictRequired(wire);
 
     return jsonSchema(wire, {
