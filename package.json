@@ -294,7 +294,6 @@
         "@sentry/node": "^11.22.0",
         "@sentry/opentelemetry": "^11.22.0",
         "@types/archiver": "^8.0.0",
-        "@types/nodemailer": "^8.0.2",
         "ai": "^7.0.187",
         "ajv": "^8.20.0",
         "amqp-connection-manager": "^5.0.1",
