@@ -248,6 +248,10 @@ export class TriggeringTemplateResolver implements TemplateResolver {
         return name;
     }
 
+    peek(req: Parameters<TemplateResolver['resolve']>[0]) {
+        return this.inner.peek?.(req) ?? this.inner.resolve(req);
+    }
+
     build(req: Parameters<NonNullable<TemplateResolver['build']>>[0]) {
         return this.inner.build?.(req) ?? Promise.resolve(null);
     }

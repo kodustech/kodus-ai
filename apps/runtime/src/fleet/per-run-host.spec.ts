@@ -175,7 +175,7 @@ describe('the perRun host workflow', () => {
             expect(createdBeforeReady).toBe(0);
         });
 
-        it("ends the Run's demand `template_failed` when the build ends failed, with no host made", async () => {
+        const failsWhileWaiting = async (reason: string) => {
             const w = world({ provider: 'boat', base: BASE, template: null });
             const templates = await building(w);
             w.runEndsAt(w.clock.t + 60 * 60_000);
@@ -183,11 +183,34 @@ describe('the perRun host workflow', () => {
             const asked = w.clock.t;
             w.deps.sleep = async (ms) => {
                 await sleep(ms);
-                if (w.clock.t - asked >= 5 * 60_000) await templates.fail(key, 'build_error', 'setup-1');
+                if (w.clock.t - asked >= 5 * 60_000) await templates.fail(key, reason, 'setup-1');
             };
+            return w;
+        };
+
+        it("ends the Run's demand `template_failed` when the environment's own setup failed, with no host made and the pool's breaker untouched", async () => {
+            const w = await failsWhileWaiting('bake_failed');
             expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_failed' });
             expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
             expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)?.failure).toBe('template_failed');
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+            expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures ?? 0).toBe(0);
+        });
+
+        it('a build that failed for the platform (not the environment) boots the host cold, as before', async () => {
+            const w = await failsWhileWaiting('build_error:boom');
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual([BASE]);
+        });
+
+        it('the check after the wait never triggers a build', async () => {
+            const w = await failsWhileWaiting('bake_failed');
+            const resolve = jest.fn(w.deps.templates.resolve.bind(w.deps.templates));
+            const peek = jest.fn(w.deps.templates.peek!.bind(w.deps.templates));
+            w.deps.templates = { resolve, peek, build: w.deps.templates.build!.bind(w.deps.templates) };
+            await runPerRunHost(w.input, w.deps);
+            expect(peek).toHaveBeenCalledTimes(1);
+            expect(resolve).toHaveBeenCalledTimes(1);
         });
 
         it('stops waiting when the Run stops asking, and makes no host', async () => {

@@ -127,7 +127,10 @@ const BOAT = 'boat-eu-perrun';
                 [org, BOAT],
             );
             expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true, awaitingTemplate: true });
-            await db.query(`UPDATE runtime.runtime_env_templates SET state = 'ready' WHERE org_id = $1`, [org]);
+            // A build on another cell base than the pool's is not the one the Run's host waits for.
+            await db.query(`UPDATE runtime.runtime_env_templates SET cell_base = 'kodus-cell-old' WHERE org_id = $1`, [org]);
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
+            await db.query(`UPDATE runtime.runtime_env_templates SET state = 'ready', cell_base = '' WHERE org_id = $1`, [org]);
             expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
         }));
 

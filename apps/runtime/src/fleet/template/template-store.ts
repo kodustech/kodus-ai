@@ -307,6 +307,10 @@ export class StoreTemplateResolver implements TemplateResolver {
         return req.environmentId ? this.store.readyName(req.organizationId, req.environmentId, req.poolId, req.cellBase ?? '') : null;
     }
 
+    peek(req: { organizationId: string; environmentId: string | null; poolId: string; cellBase?: string }) {
+        return this.resolve(req);
+    }
+
     async build(req: { organizationId: string; environmentId: string | null; poolId: string; cellBase?: string }) {
         if (!req.environmentId) return null;
         const cellBase = req.cellBase ?? '';

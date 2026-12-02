@@ -44,7 +44,12 @@ export interface TemplateResolver {
      * Absent: a Run host never waits for a template.
      */
     build?(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string; cellBase?: string }): Promise<'building' | { failed: string } | null>;
+    /** `resolve` without the build trigger: a read that never starts a build (the check after a wait). Absent: `resolve`. */
+    peek?(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string; cellBase?: string }): Promise<string | null>;
 }
+
+/** The start of a build failure that is the environment's own (its recipe or setup did not bake); any other failure is the platform's. */
+export const ENVIRONMENT_FAILURE = 'bake_failed';
 
 export interface PerRunTiming {
     /** Between provider reads while the host boots. */
@@ -182,7 +187,7 @@ class RunNoLongerAsks extends Error {}
  * The environment's template is being built (the Run that triggered it, or an earlier one, started it): the host is not
  * made yet. The Run's demand stays unmet, so its acquire keeps getting `no_capacity` (hostStarting) and waits within the
  * Run's own budget; checked every `serveCheckMs`, durable. When the build ends ready the host starts from it; when it ends
- * failed the demand fails `template_failed` (the Run says the environment's setup failed); when the Run stops asking,
+ * failed with the environment's own failure (`bake_failed`) the demand fails `template_failed` (the Run says the environment's setup failed; the pool's breaker is not touched), and any other failure boots cold; when the Run stops asking,
  * or `maxRunMinutes` pass, nothing more is waited for (the host then builds cold, as before).
  */
 async function waitForTemplate(
@@ -203,9 +208,11 @@ async function waitForTemplate(
         if (s.build !== 'building') {
             // Nothing was waited for: a template that is simply absent, or a failure from before this Run, keeps the cold boot.
             if (!waitedMs) return { template: null, waitedMs };
-            const ready = await d.step('template.after', () => d.templates.resolve(req), FLEET_STEP_RETRY);
+            // A read that never triggers: after a failed build a triggering resolve could start another one and wait for its row.
+            const ready = await d.step('template.after', () => (d.templates.peek ?? d.templates.resolve).call(d.templates, req), FLEET_STEP_RETRY);
             if (ready) return { template: ready, waitedMs };
-            if (s.build) throw new HostFailed('template_failed');
+            // Only the environment's own failure (its setup did not bake) is told to the Run; a platform failure (provider, save, watchdog) boots cold as before.
+            if (s.build && s.build.failed.startsWith(ENVIRONMENT_FAILURE)) throw new HostFailed('template_failed');
             return { template: null, waitedMs };
         }
         if (!s.asked) throw new RunNoLongerAsks();
@@ -221,7 +228,8 @@ async function recordFailure(input: PerRunHostInput, failure: HostFailure, d: Pe
     d.metrics?.hostFailed(failure);
     const writes: Array<[string, () => Promise<void>]> = [
         ['demand.fail', () => d.store.failDemand(poolId, boundKey, failure)],
-        ['pool.failed', () => d.store.recordPoolOutcome(poolId, { ok: false, reason: failure })],
+        // The environment's own setup failure is the environment's, not the pool's: it never trips the breaker every tenant shares.
+        ...(failure === 'template_failed' ? [] : [['pool.failed', () => d.store.recordPoolOutcome(poolId, { ok: false, reason: failure })] as [string, () => Promise<void>]]),
         ['host.failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: failure })],
     ];
     let first: unknown;
