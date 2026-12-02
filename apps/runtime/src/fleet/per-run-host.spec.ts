@@ -207,7 +207,7 @@ describe('the perRun host workflow', () => {
             const w = await failsWhileWaiting('bake_failed');
             const resolve = jest.fn(w.deps.templates.resolve.bind(w.deps.templates));
             const peek = jest.fn(w.deps.templates.peek!.bind(w.deps.templates));
-            w.deps.templates = { resolve, peek, build: w.deps.templates.build!.bind(w.deps.templates) };
+            w.deps.templates = { resolve, peek, build: w.deps.templates.build!.bind(w.deps.templates) } as typeof w.deps.templates;
             await runPerRunHost(w.input, w.deps);
             expect(peek).toHaveBeenCalledTimes(1);
             expect(resolve).toHaveBeenCalledTimes(1);
