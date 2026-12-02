@@ -309,7 +309,9 @@ func TestARegistryBuildPushingPastTheImageBoundIsStoppedWhileItRuns(t *testing.T
 
 // The registry a pull request's image failed its push to is read before Stop
 // removes it: an OOM kill of its container (the page cache of the blobs a push
-// writes is charged to its cgroup) shows in the build's log, with its last lines.
+// writes is charged to its cgroup) shows in the build's log, with its last lines,
+// and in the build's error, which reaches the hub when the cell's log is gone
+// with its host.
 func TestAPushTheRegistryFailedSaysHowTheRegistryEnded(t *testing.T) {
 	d, docker := registryDriver(t)
 	seedRegistry(t, d)
@@ -320,11 +322,15 @@ func TestAPushTheRegistryFailedSaysHowTheRegistryEnded(t *testing.T) {
 	docker.registryState = &dockercli.ContainerState{Status: "exited", ExitCode: 137, OOMKilled: true}
 	docker.registryLog = "level=info msg=\"response completed\" http.request.method=PATCH\nKilled"
 	build := sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}
-	if _, _, err := d.runBuild(context.Background(), machine("claim-pr1", bakeEnv), build, "kodus-build/pr1-api:claim", "net", "resolv", bakeSubnet, nil); err == nil {
+	_, _, err := d.runBuild(context.Background(), machine("claim-pr1", bakeEnv), build, "kodus-build/pr1-api:claim", "net", "resolv", bakeSubnet, nil)
+	if err == nil {
 		t.Fatal("a build whose image never reached the registry was taken")
 	}
 	if len(docker.registries) == 0 {
 		t.Fatal("the build did not go through the registry")
+	}
+	if !strings.Contains(err.Error(), "the build's registry: exited, exit code 137, killed for memory: true; work disk free: ") {
+		t.Fatalf("the error does not say how the registry ended: %v", err)
 	}
 	out := logs.String()
 	for _, want := range []string{`"msg":"build.export.failed"`, `"registryStatus":"exited"`, `"registryExitCode":137`, `"registryOOMKilled":true`, `Killed`} {

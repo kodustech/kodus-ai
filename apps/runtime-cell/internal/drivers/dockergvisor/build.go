@@ -742,9 +742,11 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 	// step ran: building it again, from cold or not, pushes the same layers to
 	// the same registry (2026-11-30: a 6.34 GB layer's push failed, the cold
 	// rebuild that followed ran the Run past its 45 minutes). It ends now, with
-	// what the registry and the disk said, read before Stop removes them.
+	// what the registry and the disk said, read before Stop removes them, in
+	// the error too: the cell's log goes with its host, the error reaches the
+	// hub (2026-12-02: a template's push failed and nothing said why).
 	if a.err != nil && exportFailed(a) {
-		d.logExportFailure(ctx, ref, b, a, reg)
+		a.err = fmt.Errorf("%w\n%s", a.err, d.logExportFailure(ctx, ref, b, a, reg))
 	}
 	// A RUN that dies with SIGSEGV (exit 139) under gVisor is the sandbox's
 	// flake more often than the code's: once, it runs again as it was. Only
@@ -1290,8 +1292,9 @@ func exportFailed(a *buildAttempt) bool {
 
 // logExportFailure says why an image did not reach its registry: the
 // registry container's state (an OOM kill of its cgroup shows here), its last
-// log lines, and the work disk's free bytes.
-func (d *Driver) logExportFailure(ctx context.Context, ref driver.MachineRef, b sandbox.Build, a *buildAttempt, reg *registry.Registry) {
+// log lines, and the work disk's free bytes. It returns that state as one
+// line for the build's error.
+func (d *Driver) logExportFailure(ctx context.Context, ref driver.MachineRef, b sandbox.Build, a *buildAttempt, reg *registry.Registry) string {
 	free := int64(-1)
 	if n, err := buildstate.FreeBytes(d.workDir()); err == nil {
 		free = n
@@ -1300,11 +1303,22 @@ func (d *Driver) logExportFailure(ctx context.Context, ref driver.MachineRef, b 
 	if f, failed := a.steps.Failure(); failed {
 		attrs = append(attrs, "step", f.Step, "lines", f.Lines)
 	}
+	line := fmt.Sprintf("work disk free: %s", gbOrUnknown(free))
 	if reg != nil {
 		h := reg.Health(ctx)
 		attrs = append(attrs, "registryStatus", h.Status, "registryExitCode", h.ExitCode, "registryOOMKilled", h.OOMKilled, "registryLog", h.LogTail)
+		line = fmt.Sprintf("the build's registry: %s, exit code %d, killed for memory: %t; %s", h.Status, h.ExitCode, h.OOMKilled, line)
 	}
 	d.log().Warn("build.export.failed", attrs...)
+	return line
+}
+
+// gbOrUnknown is a byte count in GB to one decimal, or "unknown" below zero.
+func gbOrUnknown(n int64) string {
+	if n < 0 {
+		return "unknown"
+	}
+	return fmt.Sprintf("%.1f GB", float64(n)/1e9)
 }
 
 // exitSegfault is the status of a process ended by SIGSEGV (128 + 11).
