@@ -1,4 +1,5 @@
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
+import { ProviderError } from '@libs/runtime/fleet/provider-error';
 import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
 
 import type { KeptBuildHostStore } from './kept-build-hosts';
@@ -31,8 +32,9 @@ export class KeptBuildHostSweep {
                 ended.push(h.providerId);
                 d.log('template.kept_host_expired', { environmentId: h.environmentId, poolId: h.poolId, state: h.state });
             } catch (e) {
-                // Kept and tried again on the next pass: a row is never dropped while its host may still exist.
-                d.log('template.kept_host_expire_failed', { poolId: h.poolId, error: (e as Error).name });
+                // Kept and tried again on the next pass: a row is never dropped while its host may still exist. The provider's code
+                // goes in its own field: the logger reduces an `error` field to a kind, and a refusal repeated every pass needs its cause.
+                d.log('template.kept_host_expire_failed', { poolId: h.poolId, providerId: h.providerId, ...providerCause(e) });
             }
         }
         for (const h of await d.store.all()) {
@@ -46,9 +48,14 @@ export class KeptBuildHostSweep {
                 }
             } catch (e) {
                 // An unanswered read changes nothing; the next tick asks again.
-                d.log('template.kept_host_read_failed', { poolId: h.poolId, error: (e as Error)?.name ?? 'unknown' });
+                d.log('template.kept_host_read_failed', { poolId: h.poolId, providerId: h.providerId, ...providerCause(e) });
             }
         }
         return ended;
     }
+}
+
+/** A provider refusal's kind and code (`unauthorized`/`http_403`), or the error's name: never its message. */
+function providerCause(e: unknown): { cause: string; code?: string } {
+    return e instanceof ProviderError ? { cause: e.kind, code: e.code } : { cause: (e as Error)?.name ?? 'unknown' };
 }

@@ -282,6 +282,19 @@ describe('the kept host sweep', () => {
         expect(w.kept.rows).toHaveLength(1);
         expect(await sweep.tick()).toHaveLength(1);
     });
+
+    // dev 2026-12-02: a refused destroy was logged every pass as `error: {kind: unexpected}` (the logger reduces an `error` field),
+    // so the cause of a host that never ends could not be read.
+    it('logs the provider\'s kind and code when a destroy is refused, never under the error field', async () => {
+        const w = world();
+        await buildEnvironmentTemplate(w.req, w.deps);
+        w.kept.now += 8 * DAY;
+        w.provider.failNext('destroy', new ProviderError('unauthorized', 'http_403', { status: 403 }));
+        const logs: { msg: string; fields: Record<string, unknown> }[] = [];
+        await new KeptBuildHostSweep({ store: w.kept, provider: w.provider, pools: pools(w), log: (msg, fields) => void logs.push({ msg, fields }) }).tick();
+        const line = logs.find((l) => l.msg === 'template.kept_host_expire_failed');
+        expect(line?.fields).toEqual({ poolId: 'boat-eu-perrun', providerId: w.kept.rows[0].providerId, cause: 'unauthorized', code: 'http_403' });
+    });
 });
 
 describe('BoatSetupHost with a kept host', () => {
