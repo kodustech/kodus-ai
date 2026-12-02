@@ -98,6 +98,13 @@ describe('fail fast does not judge the environment', () => {
         expect(isEnvironmentFailure(failedWith(noAnswer))).toBe(true);
         expect(isEnvironmentFailure(failedWith(noAnswer.replace('The request failed without a response', 'Error: connect ECONNREFUSED 127.0.0.1:5001')))).toBe(true);
     });
+    it('classifies a local request that timed out waiting for an answer as environment, a remote one as not', () => {
+        const timedOut = (url: string) => `\`cy.request()\` timed out waiting \`30000ms\` for a response from your server.\n\nThe request we sent was:\n\nMethod: GET\nURL: ${url}\n\nNo response was received within the timeout.`;
+        expect(isEnvironmentFailure(failedWith(timedOut('http://127.0.0.1:5001/p/us-central1/iam-api/healthz')))).toBe(true);
+        expect(isEnvironmentFailure(failedWith(timedOut('http://localhost:9093/v1/x'), noAnswer))).toBe(true);
+        expect(isEnvironmentFailure(failedWith(timedOut('http://api.example.test/x')))).toBe(false);
+        expect(isEnvironmentFailure(failedWith(timedOut('http://127.0.0.1:5001/x'), 'AssertionError: expected 3 to equal 4'))).toBe(false);
+    });
     it('matches the other loopback spellings: [::1] and localhost with or without a port', () => {
         for (const url of ['http://[::1]:5001/x', 'http://localhost:5001/x', 'http://localhost/x']) expect(isEnvironmentFailure(failedWith(noAnswer.replace('http://127.0.0.1:5001/p/us-central1/iam-api/x', url)))).toBe(true);
     });

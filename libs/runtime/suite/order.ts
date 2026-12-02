@@ -45,11 +45,13 @@ export interface FailFastInput {
 }
 
 const LOOPBACK_FAILED_REQUEST = /failed trying to load:\s*https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|::1)(?::\d+)?/;
+/** Cypress's other spelling of a request to a service that does not answer: it waited and got nothing (`cy.request()` timed out waiting ... URL: http://127.0.0.1:...). */
+const LOOPBACK_TIMED_OUT = /`cy\.request\(\)` timed out waiting[\s\S]*?URL:\s*https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|::1)(?::\d+)?/;
 const NO_ANSWER = /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up)\b|without a response/;
 
 /**
- * A spec red only because a request to a service on this host (127.0.0.1) got no answer: reset, refused, timed out or
- * "failed without a response". That is a service still cold or gone, not the build: fail fast does not count it
+ * A spec red only because a request to a service on this host (127.0.0.1) got no answer: reset, refused, timed out
+ * (`cy.request()` waited and got nothing) or "failed without a response". That is a service still cold or gone, not the build: fail fast does not count it
  * (the incident of Run 107549ae, where two such specs and one real failure cut a 74-spec suite after 8).
  */
 export function isEnvironmentFailure(r: SpecResult): boolean {
@@ -57,7 +59,7 @@ export function isEnvironmentFailure(r: SpecResult): boolean {
     if (r.status !== 'failed' || failed.length === 0) return false;
     return failed.every((t) => {
         const error = [...t.attempts].reverse().find((a) => a.status === 'failed')?.error ?? '';
-        return LOOPBACK_FAILED_REQUEST.test(error) && NO_ANSWER.test(error);
+        return (LOOPBACK_FAILED_REQUEST.test(error) && NO_ANSWER.test(error)) || LOOPBACK_TIMED_OUT.test(error);
     });
 }
 

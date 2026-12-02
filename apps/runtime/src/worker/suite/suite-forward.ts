@@ -94,10 +94,12 @@ export const FORWARD_DOWN_PREFIX = 'forward_down';
 export const forwardDownCause = (down: readonly string[]): string => `${FORWARD_DOWN_PREFIX}: ${down.join(', ')} did not answer from the suite container`;
 
 const LOOPBACK_REQUEST = /failed trying to load:\s*https?:\/\/127\.0\.0\.1:\d+/;
+const LOOPBACK_TIMED_OUT = /`cy\.request\(\)` timed out waiting[\s\S]*?URL:\s*https?:\/\/127\.0\.0\.1:\d+/;
 const RESET = /\b(?:ECONNRESET|ECONNREFUSED|socket hang up)\b/;
 
 /**
- * A spec whose every failed test failed on a request to 127.0.0.1 that was reset or refused: what a dead forward looks like.
+ * A spec whose every failed test failed on a request to 127.0.0.1 that was reset, refused or never answered (`cy.request()` timed
+ * out waiting): what a dead forward looks like.
  * It is only a suspicion (a test can reset its own connection): the engine probes the forwarded ports before it believes it.
  */
 export function isForwardReset(r: SpecResult): boolean {
@@ -105,7 +107,7 @@ export function isForwardReset(r: SpecResult): boolean {
     if (r.status !== 'failed' || failed.length === 0) return false;
     return failed.every((t) => {
         const error = [...t.attempts].reverse().find((a) => a.status === 'failed')?.error ?? '';
-        return LOOPBACK_REQUEST.test(error) && RESET.test(error);
+        return (LOOPBACK_REQUEST.test(error) && RESET.test(error)) || LOOPBACK_TIMED_OUT.test(error);
     });
 }
 

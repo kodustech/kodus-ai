@@ -7,6 +7,7 @@ import { LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
 import { DIAGNOSTICS_COMMAND, directModeOf, downServicesOf, loopbackPortsOf, downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
 
 const reset = (url: string, code = 'ECONNRESET') => `\`cy.request()\` failed trying to load:\n\n${url}\n\nWe received this error at the network level:\n\n  > Error: read ${code}`;
+const timedOut = (url: string) => `\`cy.request()\` timed out waiting \`30000ms\` for a response from your server.\n\nThe request we sent was:\n\nMethod: GET\nURL: ${url}\n\nNo response was received within the timeout.`;
 const spec = (errors: Array<string | undefined>, status: 'failed' | 'passed' = 'failed'): SpecResult => ({
     spec: 'a.cy.ts',
     status,
@@ -180,7 +181,14 @@ describe('a spec red because the forwarded port reset the connection', () => {
         expect(isForwardReset(spec([reset('http://127.0.0.1:9099/identitytoolkit', 'ECONNREFUSED'), reset('http://127.0.0.1:9093/v1/x')]))).toBe(true);
     });
 
+    it('is one when a request to 127.0.0.1 timed out waiting for an answer (an emulator that hangs, not one that resets)', () => {
+        expect(isForwardReset(spec([timedOut('http://127.0.0.1:5001/p/us-central1/iam-api/healthz')]))).toBe(true);
+        expect(isForwardReset(spec([timedOut('http://127.0.0.1:9093/v1/x'), reset('http://127.0.0.1:9099/y')]))).toBe(true);
+        expect(isForwardReset(spec([timedOut('http://example.test/x')]))).toBe(false);
+    });
+
     it('is not one when a test failed for its own reason, or the spec passed', () => {
+        expect(isForwardReset(spec([timedOut('http://127.0.0.1:5001/x'), 'expected 3 got 4']))).toBe(false);
         expect(isForwardReset(spec([reset('http://127.0.0.1:5001/x'), 'expected 3 got 4']))).toBe(false);
         expect(isForwardReset(spec([undefined], 'passed'))).toBe(false);
         expect(isForwardReset(spec([reset('http://example.test/x')]))).toBe(false);
