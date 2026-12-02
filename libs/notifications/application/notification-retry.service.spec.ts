@@ -18,7 +18,9 @@ jest.mock('@libs/core/log/logger', () => ({
 
 describe('NotificationRetryService.tick', () => {
     let deliveryRepo: jest.Mocked<INotificationDeliveryRepository>;
-    let dispatcher: jest.Mocked<Pick<NotificationDispatcherService, 'redeliver'>>;
+    let dispatcher: jest.Mocked<
+        Pick<NotificationDispatcherService, 'redeliver'>
+    >;
     let lockService: jest.Mocked<Pick<DistributedLockService, 'acquire'>>;
     let lock: jest.Mocked<Pick<DistributedLock, 'release'>>;
     let service: NotificationRetryService;
@@ -34,13 +36,15 @@ describe('NotificationRetryService.tick', () => {
         dispatcher = { redeliver: jest.fn().mockResolvedValue(undefined) };
         lock = { release: jest.fn().mockResolvedValue(undefined) };
         lockService = {
-            acquire: jest.fn().mockResolvedValue(lock as DistributedLock),
+            acquire: jest
+                .fn()
+                .mockResolvedValue(lock as unknown as DistributedLock),
         };
 
         service = new NotificationRetryService(
             deliveryRepo,
-            dispatcher as NotificationDispatcherService,
-            lockService as DistributedLockService,
+            dispatcher as unknown as NotificationDispatcherService,
+            lockService as unknown as DistributedLockService,
         );
     });
 

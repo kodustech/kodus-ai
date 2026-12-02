@@ -168,6 +168,7 @@ const skip = process.env.SKIP_INTEGRATION === 'true';
             );
             return { ds, oauth, mcp };
         };
+        type Pod = Awaited<ReturnType<typeof pod>>;
 
         const connectionStatus = async (ds: DataSource) =>
             (
@@ -241,10 +242,7 @@ const skip = process.env.SKIP_INTEGRATION === 'true';
             await admin.destroy();
         });
 
-        const seed = async (
-            pod: Awaited<ReturnType<typeof pod>>,
-            tokens: Record<string, unknown>,
-        ) => {
+        const seed = async (pod: Pod, tokens: Record<string, unknown>) => {
             await pod.oauth.saveOAuthState(
                 ORG,
                 INT,

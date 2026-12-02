@@ -1,4 +1,7 @@
-import { IMessageBrokerService } from '@libs/core/domain/contracts/message-broker.service.contracts';
+import {
+    IMessageBrokerService,
+    MessagePayload,
+} from '@libs/core/domain/contracts/message-broker.service.contracts';
 import { MetricsCollectorService } from '@libs/core/infrastructure/metrics/metrics-collector.service';
 import { IOutboxMessageRepository } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
 
@@ -28,7 +31,10 @@ describe('NotificationService.emit', () => {
 
     beforeEach(() => {
         messageBroker = {
-            transformMessageToMessageBroker: jest.fn((args) => args.message),
+            // Passes the message through, so a spec reads what emit built.
+            transformMessageToMessageBroker: jest.fn(
+                (args) => args.message as MessagePayload,
+            ),
         };
         outboxRepository = { create: jest.fn().mockResolvedValue(undefined) };
         metricsCollector = { recordCounter: jest.fn() };
