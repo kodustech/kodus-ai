@@ -191,6 +191,12 @@ func (t *Tracker) Line(line string) {
 		s.Cached = true
 	case rest == "CANCELED":
 		s.Canceled = true
+	case (rest == "ERROR" || strings.HasPrefix(rest, "ERROR:")) && isCacheImport(s.Name):
+		// A cache the build imports that is not there yet (the environment's
+		// first build) or cannot be read: BuildKit goes on without it, so the
+		// step is done, not the build's failure. Taken for one, it hid the
+		// step that did fail (an export's push, 2026-12-02).
+		s.done = true
 	case rest == "ERROR" || strings.HasPrefix(rest, "ERROR:"):
 		s.Errored = true
 		if t.failedFirst == 0 {
@@ -427,6 +433,10 @@ func cleanLine(line string) string {
 	clipped, _ := redact.Clip(line, MaxLine)
 	return clipped
 }
+
+// isCacheImport: BuildKit's step that reads a cache the build imports
+// (--import-cache), "importing cache manifest from <ref>".
+func isCacheImport(name string) bool { return strings.HasPrefix(name, "importing cache manifest") }
 
 func isLongPhase(name string) bool {
 	for _, p := range longPhases {

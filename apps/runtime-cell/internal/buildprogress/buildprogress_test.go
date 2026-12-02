@@ -438,3 +438,40 @@ func TestATrackerReadsPaddedStepNumbersAsTheProjects(t *testing.T) {
 		t.Error("BuildKit's own step read as the project's")
 	}
 }
+
+// The environment's first build imports a cache that is not there yet:
+// BuildKit prints ERROR for that step and goes on. The failure is the step
+// that failed after it, the export's push (template build, 2026-12-02).
+func TestACacheImportThatFindsNothingIsNotTheFailure(t *testing.T) {
+	tr := New()
+	feed(tr, `#3 importing cache manifest from registry.example/kodus-ci/o-1/e-2/cache:s-3
+#3 ERROR: failed to configure registry cache importer: registry.example/kodus-ci/o-1/e-2/cache:s-3: not found
+#8 [app 4/9] RUN npm install --no-audit --no-fund --ignore-scripts
+#8 DONE 179.3s
+#19 exporting to image
+#19 pushing layers
+#19 934.7 error: failed to copy: write tcp 10.0.0.9:57232->10.0.0.8:5000: write: broken pipe
+#19 ERROR: failed to push 10.0.0.8:5000/kodus/app:tag: failed to copy: write: no route to host
+error: failed to solve: failed to push 10.0.0.8:5000/kodus/app:tag: failed to copy: write: no route to host
+`)
+	f, ok := tr.Failure()
+	if !ok || f.Step != "exporting to image" {
+		t.Fatalf("failure %+v", f)
+	}
+	if s := tr.Summary(5); s.Errored != 1 {
+		t.Fatalf("errored steps: the push only, not the cache miss: %+v", s)
+	}
+}
+
+// A build whose only ERROR is the cache import's ran: no failure.
+func TestABuildWhoseCacheImportMissedHasNoFailure(t *testing.T) {
+	tr := New()
+	feed(tr, `#3 importing cache manifest from registry.example/cache:s-3
+#3 ERROR: failed to configure registry cache importer: registry.example/cache:s-3: not found
+#8 [app 2/2] RUN true
+#8 DONE 0.4s
+`)
+	if f, ok := tr.Failure(); ok {
+		t.Fatalf("failure %+v", f)
+	}
+}
