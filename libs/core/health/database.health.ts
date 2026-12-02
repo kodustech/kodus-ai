@@ -4,6 +4,16 @@ import {
     MongooseHealthIndicator,
 } from '@nestjs/terminus';
 
+/**
+ * Terminus 12 resolves a failed check as `down` (with a `message`) instead of
+ * throwing a HealthCheckError, and may also answer `degraded`. Only `up`
+ * counts as healthy here: none of these checks opts into `degraded`.
+ */
+const isUp = (entry: { status: string }): boolean => entry.status === 'up';
+
+/** Time the full health check gives each database ping. */
+const DATABASE_CHECK_TIMEOUT_MS = 5000;
+
 @Injectable()
 export class DatabaseHealthIndicator {
     constructor(
@@ -26,12 +36,11 @@ export class DatabaseHealthIndicator {
      */
     async isPostgresHealthy(timeoutMs = 3000) {
         try {
-            const postgres = await this.typeOrmHealthIndicator.pingCheck(
-                'postgres',
-                { timeout: timeoutMs },
-            );
+            const postgres = await this.typeOrmHealthIndicator
+                .pingCheck('postgres')
+                .withTimeout(timeoutMs);
             return {
-                status: postgres.postgres.status === 'up' ? 'up' : 'down',
+                status: isUp(postgres.postgres) ? 'up' : 'down',
                 postgres: postgres.postgres,
             };
         } catch (error) {
@@ -45,22 +54,24 @@ export class DatabaseHealthIndicator {
         }
     }
 
+    /**
+     * Both databases, pinged at the same time: one slow database answers
+     * within one timeout instead of the sum of both.
+     */
     async isDatabaseHealthy() {
-        const postgres = await this.typeOrmHealthIndicator.pingCheck(
-            'postgres',
-            {
-                timeout: 5000,
-            },
-        );
-        const mongo = await this.mongooseHealthIndicator.pingCheck('mongodb', {
-            timeout: 5000,
-        });
+        const [postgres, mongo] = await Promise.all([
+            this.typeOrmHealthIndicator
+                .pingCheck('postgres')
+                .withTimeout(DATABASE_CHECK_TIMEOUT_MS),
+            this.mongooseHealthIndicator
+                .pingCheck('mongodb')
+                .withTimeout(DATABASE_CHECK_TIMEOUT_MS),
+        ]);
 
         return {
             database: {
                 status:
-                    postgres.postgres.status === 'up' &&
-                    mongo.mongodb.status === 'up'
+                    isUp(postgres.postgres) && isUp(mongo.mongodb)
                         ? 'up'
                         : 'down',
                 postgres: postgres.postgres,
