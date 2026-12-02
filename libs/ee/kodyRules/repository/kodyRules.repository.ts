@@ -465,7 +465,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             .findOneAndUpdate(
                 { _id: uuid },
                 { $set: updateData },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
         return updated
@@ -481,7 +481,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             .findOneAndUpdate(
                 { _id: uuid },
                 { $push: { rules: newRule } },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -524,7 +524,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             .findOneAndUpdate(
                 { '_id': uuid, 'rules.uuid': { $eq: ruleId } },
                 { $set: setFields },
-                { new: true, projection },
+                { returnDocument: 'after', projection },
             )
             .lean()
             .exec();
@@ -570,7 +570,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
                   .findOneAndUpdate(
                       filter,
                       { $set: setFields },
-                      { new: true, projection },
+                      { returnDocument: 'after', projection },
                   )
                   .lean()
                   .exec();
@@ -692,7 +692,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
                     },
                 },
                 {
-                    new: true,
+                    returnDocument: 'after',
                     arrayFilters: [
                         {
                             'elem.repositoryId': repositoryId,

@@ -35,7 +35,7 @@ export class PullRequestMessagesRepository implements IPullRequestMessagesReposi
     ): Promise<PullRequestMessagesEntity> {
         const updated = await this.pullRequestMessagesModel
             .findByIdAndUpdate(pullRequestMessages.uuid, pullRequestMessages, {
-                new: true,
+                returnDocument: 'after',
             })
             .lean();
         return mapSimpleModelToEntity(updated, PullRequestMessagesEntity);

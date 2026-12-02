@@ -122,7 +122,7 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                             ? {}
                             : { $unset: { modelId: '' } }),
                     },
-                    { upsert: true, new: true },
+                    { upsert: true, returnDocument: 'after' },
                 )
                 .lean()
                 .exec();
@@ -172,7 +172,7 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
             .findOneAndUpdate(
                 { organizationId, ...sameRepository(repository) },
                 { $set: { enabled, ...(nextRunAt ? { nextRunAt } : {}) } },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .lean()
             .exec();

@@ -2417,7 +2417,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                     },
                 },
                 {
-                    new: true,
+                    returnDocument: 'after',
                 },
             )
             .exec();
@@ -2811,7 +2811,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         'files.$.suggestions': suggestionWithId,
                     },
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -2859,7 +2859,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 filter,
                 { $set: updateData },
                 {
-                    new: true,
+                    returnDocument: 'after',
                     projection: { files: 0, commits: 0, prLevelSuggestions: 0 },
                 },
             )
@@ -2886,7 +2886,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 $push: { prLevelSuggestions: { $each: suggestions } },
                 $set: { updatedAt: new Date().toISOString() },
             },
-            { new: true },
+            { returnDocument: 'after' },
         );
         return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
     }
@@ -2916,7 +2916,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         },
                     ),
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -3058,7 +3058,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                               { 'file.suggestions.id': suggestionId },
                               { 'suggestion.id': suggestionId },
                           ],
-                    new: true,
+                    returnDocument: 'after',
                     // Callers that only need to know a suggestion was written
                     // skip the whole PR document coming back. Paths asked for
                     // win: dropping them would hand back only the id.
