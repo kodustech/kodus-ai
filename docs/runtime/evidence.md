@@ -17,7 +17,7 @@ What reaches the hub today is: `claim.failed` (kind, signature, reason clipped t
 | 7 | ready timeout (`boot_timeout`) | hub `claim.service.ts` | last `claim.progress` phases | everything the cell was doing |
 | 8 | disk (`cell_disk_full`, `disk_capacity`, `disk_top_writer`, `size_*`) | `agent/disk_watch.go` | signature, reason | per-path usage beyond the top writer |
 | 9 | workload change on a ready claim (OOM, exit, restart) | `agent/workload_watch.go` | `workload_state` blocker row, one line | service log tail, kernel lines |
-| 10 | suite shard failure, service down | `suite-engine.ts` `diagnoseService` | cgroup memory numbers, only when the exec in the dead service answers with exit 0 | all of it when the service is gone: nothing is stored (`recordShardDiagnostics` is also a no-op without a shard row) |
+| 10 | suite shard failure, service down | `suite-engine.ts` `diagnoseService` | cgroup memory numbers, only when the exec in the dead service answers with exit 0 | when the service is gone the read cannot happen: an explicit marker `{service, unreadable: <reason>}` is stored instead (`no_answer`, `exit_nonzero`, `error`, `empty`; the `environment_down` stop adds `no_target`, `probe_failed`, `answering`), and `recordShardDiagnostics` creates an empty shard row when the host was never planned. The reader and the Run suite tab show both |
 | 11 | data reset failure | `agent/data_reset.go` | reason only | the reset's output |
 | 12 | fleet host lost (`cell_lost`) | hub `claim.service.ts` | one fixed sentence | the whole journal and docker state, by definition |
 | 13 | `claim_not_ready`, `claim_ready_refused` | hub / agent | one fixed sentence | cell log |

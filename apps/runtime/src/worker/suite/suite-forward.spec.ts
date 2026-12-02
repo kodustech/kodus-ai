@@ -4,6 +4,7 @@ import { join } from 'path';
 
 import { LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
 
+import { isEnvironmentFailure } from '@libs/runtime/suite';
 import { DIAGNOSTICS_COMMAND, directModeOf, downServicesOf, loopbackPortsOf, downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
 
 const reset = (url: string, code = 'ECONNRESET') => `\`cy.request()\` failed trying to load:\n\n${url}\n\nWe received this error at the network level:\n\n  > Error: read ${code}`;

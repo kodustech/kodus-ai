@@ -49,7 +49,7 @@ export class PgSuiteReader implements RuntimeSuiteReader {
         const x = runs.rows[0];
         if (!x) return null;
         const [shards, results, hosts] = await Promise.all([
-            this.db.query(`SELECT shard, specs, started_at, finished_at FROM runtime.runtime_suite_shards WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY shard`, [organizationId, suiteRunId]),
+            this.db.query(`SELECT shard, specs, started_at, finished_at, diagnostics FROM runtime.runtime_suite_shards WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY shard`, [organizationId, suiteRunId]),
             this.db.query(
                 `SELECT phase, shard, spec, status, duration_ms, error_signature, tests, artifacts
                    FROM runtime.runtime_suite_results WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY phase, spec`,
@@ -86,7 +86,7 @@ export class PgSuiteReader implements RuntimeSuiteReader {
         };
         return {
             run,
-            shards: shards.rows.map((s) => ({ shard: s.shard, specs: s.specs, ...(s.started_at ? { startedAt: iso(s.started_at)! } : {}), ...(s.finished_at ? { finishedAt: iso(s.finished_at)! } : {}) })),
+            shards: shards.rows.map((s) => ({ shard: s.shard, specs: s.specs, ...(s.started_at ? { startedAt: iso(s.started_at)! } : {}), ...(s.finished_at ? { finishedAt: iso(s.finished_at)! } : {}), ...(Array.isArray(s.diagnostics) && s.diagnostics.length ? { diagnostics: s.diagnostics } : {}) })),
             ...(hosts ? { hosts: hosts.flatMap((h) => suiteHostOf(h)) } : {}),
             results: results.rows.map(
                 (r): StoredSuiteResultRecord => ({

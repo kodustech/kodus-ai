@@ -136,7 +136,11 @@ export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | '
         }
     }
     async recordShardDiagnostics(organizationId: string, suiteRunId: string, shard: number, diagnostics: ServiceDiagnostics) {
-        const row = this.runs.get(suiteRunId)?.organizationId === organizationId ? this.plans.get(suiteRunId)?.get(shard) : undefined;
+        if (this.runs.get(suiteRunId)?.organizationId !== organizationId) return;
+        const m = this.plans.get(suiteRunId) ?? new Map<number, StoredSuiteShard>();
+        this.plans.set(suiteRunId, m);
+        if (!m.has(shard)) m.set(shard, { shard, specs: [], state: 'planned' });
+        const row = m.get(shard);
         if (row && !(row.diagnostics ?? []).some((d) => d.claimId === diagnostics.claimId && d.service === diagnostics.service)) row.diagnostics = [...(row.diagnostics ?? []), diagnostics];
     }
     async shards(organizationId: string, suiteRunId: string) {

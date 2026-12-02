@@ -193,8 +193,12 @@ export class PgSuiteRuns {
         return r.rows.map((x) => ({ shard: x.shard, state: x.state, specs: x.specs, ...(x.diagnostics ? { diagnostics: x.diagnostics } : {}) }));
     }
 
-    /** Appends the diagnostics of a service the shard found down (a shard with no row is left alone; the same claim and service twice is appended once). */
+    /** Appends the diagnostics of a service the shard found down (a shard with no row, such as the fresh or main host that was never planned, gets an empty one first, so nothing is dropped; the same claim and service twice is appended once). */
     async recordShardDiagnostics(organizationId: string, suiteRunId: string, shard: number, diagnostics: ServiceDiagnostics): Promise<void> {
+        await this.pool.query(
+            `INSERT INTO runtime.runtime_suite_shards (suite_run_id, shard, organization_id, specs) VALUES ($2, $3, $1, '[]'::jsonb) ON CONFLICT (suite_run_id, shard) DO NOTHING`,
+            [organizationId, suiteRunId, shard],
+        );
         await this.pool.query(
             `UPDATE runtime.runtime_suite_shards SET diagnostics = COALESCE(diagnostics, '[]'::jsonb) || $4::jsonb, updated_at = now()
               WHERE organization_id = $1 AND suite_run_id = $2 AND shard = $3

@@ -10,6 +10,7 @@ import {
     failureGroups,
     mainLine,
     selectionBanner,
+    serviceDownLines,
     specCounts,
     specRows,
     suiteFacts,
@@ -696,5 +697,23 @@ describe("the specs table", () => {
         expect(specRows(rows, "all", "checks OUT").map((r) => r.spec)).toEqual([
             "e2e/slow.spec.js",
         ]);
+    });
+});
+
+describe("serviceDownLines", () => {
+    it("says what a service found down reported, or why nothing could be read", () => {
+        const lines = serviceDownLines(
+            run({
+                servicesDown: [
+                    { shard: 0, service: "firebase", memoryCurrent: 2147483648, memoryMax: 2147483648, oomKill: 2, top: [{ pid: 1, rssKb: 1048576, elapsedSec: 5, name: "java" }] },
+                    { shard: 1, service: "environment_down", top: [], unreadable: "no_target" },
+                ],
+            }),
+        );
+        expect(lines.map((l) => l.text)).toEqual([
+            "firebase stopped answering on shard 0: memory 2048 MiB of 2048 MiB, 2 OOM kills, biggest process java (1024 MiB).",
+            "A local service stopped answering on shard 1; no diagnostics: no forwarded service could be named.",
+        ]);
+        expect(serviceDownLines(run())).toEqual([]);
     });
 });

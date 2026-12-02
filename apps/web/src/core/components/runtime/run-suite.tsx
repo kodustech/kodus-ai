@@ -36,6 +36,7 @@ import {
     attemptsLine,
     failureGroups,
     mainLine,
+    serviceDownLines,
     specCounts,
     specResultLabel,
     specRows,
@@ -607,6 +608,21 @@ export const RunSuiteTab = ({
                             />
                         )),
                     )}
+                </section>
+            )}
+
+            {serviceDownLines(suite).length > 0 && (
+                <section
+                    aria-label="Services found down"
+                    className="flex flex-col gap-2">
+                    <Heading variant="h2" className="text-base">
+                        Services found down
+                    </Heading>
+                    <ul className="text-text-secondary flex flex-col gap-1 text-sm">
+                        {serviceDownLines(suite).map((l) => (
+                            <li key={l.key}>{l.text}</li>
+                        ))}
+                    </ul>
                 </section>
             )}
 

@@ -1,5 +1,5 @@
 import type { Claim } from '@libs/runtime/environment';
-import { LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
+import { isEnvironmentFailure, LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
 
 // The suite container answers localhost through a Node forwarder (libs/runtime/api/application/recipe-author/authored-dockerfile-e2e.ts
 // `addLocalhostForward`): it listens on 127.0.0.1:<port> for each port the recipe exposes and pipes every connection to the
@@ -73,13 +73,13 @@ export function probeCommand(targets: readonly ForwardTarget[], o: { gate?: bool
 /** True when the probe ran in a container without Kodus's forwarder (absent line: the forwarder is taken to be there, as before). */
 export const directModeOf = (stdout: string): boolean => stdout.split('\n').some((l) => l.trim() === 'mode direct');
 
-/** The ports a spec's failed tests tried on 127.0.0.1, from the errors `isForwardReset` matched. */
+/** The ports a spec's failed tests tried on this host (127.0.0.1, localhost, [::1]), from the errors `isForwardReset` matched. */
 export function loopbackPortsOf(r: SpecResult): number[] {
     const ports = new Set<number>();
     for (const t of r.tests) {
         if (t.status !== 'failed') continue;
         const error = [...t.attempts].reverse().find((a) => a.status === 'failed')?.error ?? '';
-        for (const m of error.matchAll(/https?:\/\/127\.0\.0\.1:(\d+)/g)) ports.add(Number(m[1]));
+        for (const m of error.matchAll(/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)/g)) ports.add(Number(m[1]));
     }
     return [...ports];
 }
@@ -93,23 +93,13 @@ export function downTargetsOf(stdout: string): string[] {
 export const FORWARD_DOWN_PREFIX = 'forward_down';
 export const forwardDownCause = (down: readonly string[]): string => `${FORWARD_DOWN_PREFIX}: ${down.join(', ')} did not answer from the suite container`;
 
-const LOOPBACK_REQUEST = /failed trying to load:\s*https?:\/\/127\.0\.0\.1:\d+/;
-const LOOPBACK_TIMED_OUT = /`cy\.request\(\)` timed out waiting[\s\S]*?URL:\s*https?:\/\/127\.0\.0\.1:\d+/;
-const RESET = /\b(?:ECONNRESET|ECONNREFUSED|socket hang up)\b/;
-
 /**
- * A spec whose every failed test failed on a request to 127.0.0.1 that was reset, refused or never answered (`cy.request()` timed
- * out waiting): what a dead forward looks like.
+ * A spec whose every failed test failed on a request to a service on this host (127.0.0.1, localhost, [::1]) that was reset, refused,
+ * timed out or never answered: what a dead forward looks like. It is the same matcher fail fast uses (`isEnvironmentFailure`, one
+ * definition in libs/runtime/suite/order.ts), so the `environment_down` stop and the forward probe can never disagree about a message.
  * It is only a suspicion (a test can reset its own connection): the engine probes the forwarded ports before it believes it.
  */
-export function isForwardReset(r: SpecResult): boolean {
-    const failed = r.tests.filter((t) => t.status === 'failed');
-    if (r.status !== 'failed' || failed.length === 0) return false;
-    return failed.every((t) => {
-        const error = [...t.attempts].reverse().find((a) => a.status === 'failed')?.error ?? '';
-        return (LOOPBACK_REQUEST.test(error) && RESET.test(error)) || LOOPBACK_TIMED_OUT.test(error);
-    });
-}
+export const isForwardReset = (r: SpecResult): boolean => isEnvironmentFailure(r);
 
 /** The services a probe's down lines name: `<service>:<port>` as is, `127.0.0.1:<port>` as the service that owns the port. Each once. */
 export function downServicesOf(down: readonly string[], targets: readonly ForwardTarget[]): string[] {
@@ -155,6 +145,8 @@ export interface ServiceDiagnostics {
     oom?: number;
     oomKill?: number;
     top: ServiceProcess[];
+    /** The read did not happen: why, in one word (`no_answer`, `exit_nonzero`, `error`). Present means every number above is absent. */
+    unreadable?: string;
 }
 
 /** `[[dd-]hh:]mm:ss` as seconds. */

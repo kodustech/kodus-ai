@@ -52,7 +52,7 @@ import type { PgSuiteSpecStats } from './pg-suite-spec-stats';
 import type { SuiteArtifactKeeper } from './suite-artifacts';
 import { cleanSpecResult } from './result-hygiene';
 import { execInService } from './suite-environment';
-import { DIAGNOSTICS_COMMAND, directModeOf, downServicesOf, downTargetsOf, loopbackPortsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
+import { DIAGNOSTICS_COMMAND, type ServiceDiagnostics, directModeOf, downServicesOf, downTargetsOf, loopbackPortsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand } from './suite-forward';
 import type { Canary } from '../canary/canary';
 import type { SuiteShardHost } from '../../shared/persistence/suite-demand';
 import type { RunClaims } from '../run/ports';
@@ -1153,7 +1153,7 @@ export class SuiteEngine {
         const first = col.phase === 'shard' && col.shard !== FRESH_HOST_SHARD ? ctx.shards.get(col.shard) : undefined;
         if (first) first.lastResultAt = this.d.clock.now();
         await this.d.runs.recordResults(ctx.req.organizationId, ctx.req.suiteRunId, { phase: col.phase, shard: col.shard }, fresh.map((r) => ({ spec: r.spec, status: r.status, durationMs: r.durationMs, ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests })));
-        this.checkFailFast(ctx, col);
+        await this.checkFailFast(ctx, col, key);
     }
 
     /** True when `p` looks like a dead forward and the probe confirms it: the command is then stopped and the spec is left for `infra`. */
@@ -1185,11 +1185,40 @@ export class SuiteEngine {
 
     private async diagnoseService(ctx: RunCtx, col: Collector, service: string, key: string): Promise<void> {
         const r = await settled(this.d.env.exec(col.claimId, { stepId: `${key}:diag:${service}`, command: DIAGNOSTICS_COMMAND, service, timeoutMs: DIAGNOSTICS_TIMEOUT_MS }), 'suite_forward_diagnostics', { claimId: col.claimId });
-        if (!r || !answered(r) || r.exitCode !== 0) return;
-        const diagnostics = { ...parseServiceDiagnostics(service, r.stdout), claimId: col.claimId };
-        this.d.log?.({ msg: 'suite.service_down', claimId: col.claimId, shard: col.shard, service, memoryCurrent: diagnostics.memoryCurrent, memoryMax: diagnostics.memoryMax, oom: diagnostics.oom, oomKill: diagnostics.oomKill, top: diagnostics.top });
+        // A service that cannot be read leaves an explicit marker, never nothing: the dead service is often the one that cannot answer.
+        if (!r) return this.storeDiagnostics(ctx, col, { service, top: [], unreadable: 'error' });
+        if (!answered(r)) return this.storeDiagnostics(ctx, col, { service, top: [], unreadable: 'no_answer' });
+        if (r.exitCode !== 0) return this.storeDiagnostics(ctx, col, { service, top: [], unreadable: 'exit_nonzero' });
+        const diagnostics = parseServiceDiagnostics(service, r.stdout);
+        if (diagnostics.top.length === 0 && diagnostics.memoryCurrent === undefined) diagnostics.unreadable = 'empty';
+        await this.storeDiagnostics(ctx, col, diagnostics);
+    }
+
+    private async storeDiagnostics(ctx: RunCtx, col: Collector, d: ServiceDiagnostics): Promise<void> {
+        const diagnostics = { ...d, claimId: col.claimId };
+        this.d.log?.({ msg: 'suite.service_down', claimId: col.claimId, shard: col.shard, service: d.service, memoryCurrent: diagnostics.memoryCurrent, memoryMax: diagnostics.memoryMax, oom: diagnostics.oom, oomKill: diagnostics.oomKill, top: diagnostics.top, ...(diagnostics.unreadable ? { unreadable: diagnostics.unreadable } : {}) });
         const stored = this.d.runs.recordShardDiagnostics?.(ctx.req.organizationId, ctx.req.suiteRunId, col.shard, diagnostics);
         if (stored) await settled(stored, 'suite_forward_diagnostics', { claimId: col.claimId });
+    }
+
+    /**
+     * The `environment_down` stop asks the same question the forward gate asks before it believes it: probe the forwarded ports the
+     * failing specs reached and read the services found down. A stop that cannot say which service leaves a marker with the reason.
+     */
+    private async confirmEnvironmentDown(ctx: RunCtx, col: Collector, key: string): Promise<void> {
+        const all = ctx.forwards.get(col.claimId) ?? [];
+        const hit = new Set([...col.done.values()].filter((r) => isForwardReset(r)).flatMap((r) => loopbackPortsOf(r)));
+        const targets = ctx.direct.has(col.claimId) ? all.filter((t) => hit.has(t.port)) : all;
+        const mark = async (reason: string) => {
+            if (ctx.diagnosed.has(`${col.claimId}|environment_down`)) return;
+            ctx.diagnosed.add(`${col.claimId}|environment_down`);
+            await this.storeDiagnostics(ctx, col, { service: 'environment_down', top: [], unreadable: reason });
+        };
+        if (targets.length === 0) return mark('no_target');
+        const down = await this.probeForwards(ctx, col, targets, key);
+        if (!down) return mark('probe_failed');
+        if (down.length === 0) return mark('answering');
+        await this.diagnoseDown(ctx, col, targets, down, key);
     }
 
     private cancelled(ctx: RunCtx): boolean {
@@ -1208,10 +1237,14 @@ export class SuiteEngine {
     }
 
     /** More than 25% of the first batch red: stop every shard's command; what did not run is `not_run` and the classifier sees a mass failure (6.1). */
-    private checkFailFast(ctx: RunCtx, col: Pick<Collector, 'phase' | 'shard'>): void {
+    private async checkFailFast(ctx: RunCtx, col: Collector, key: string): Promise<void> {
         if (!this.failsFast(ctx, col) || ctx.stop.signal.aborted) return;
         const decision = failFast({ allSpecs: ctx.inputs.specs.map((s) => s.path), finished: ctx.finished });
         if (!decision.stop) return;
+        if (decision.cause === 'environment_down') {
+            await this.confirmEnvironmentDown(ctx, col, key);
+            if (ctx.stop.signal.aborted) return;
+        }
         for (const spec of decision.notRun) {
             ctx.skipped.add(spec);
             if (decision.cause === 'environment_down') ctx.environmentDown.add(spec);

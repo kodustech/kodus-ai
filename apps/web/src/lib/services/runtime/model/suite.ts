@@ -594,3 +594,47 @@ export const specCounts = (
     }
     return counts;
 };
+
+const UNREADABLE_TEXT: Record<string, string> = {
+    no_target: "no forwarded service could be named",
+    probe_failed: "the probe of the forwarded ports could not run",
+    answering: "every forwarded service answered when the suite stopped",
+    no_answer: "the service did not answer the read",
+    exit_nonzero: "the read in the service failed",
+    empty: "the service printed nothing readable",
+    error: "the read errored",
+};
+
+const mib = (n: number) => `${Math.round(n / 1048576)} MiB`;
+
+/** One line per service a shard found not answering: its memory and biggest process, or why it could not be read. */
+export const serviceDownLines = (
+    run: RuntimeSuiteRun,
+): Array<{ key: string; text: string }> =>
+    (run.servicesDown ?? []).map((d, i) => {
+        const who =
+            d.service === "environment_down" ? "A local service" : d.service;
+        const key = `${d.shard}-${d.service}-${i}`;
+        if (d.unreadable) {
+            const why = UNREADABLE_TEXT[d.unreadable] ?? d.unreadable;
+            return {
+                key,
+                text: `${who} stopped answering on shard ${d.shard}; no diagnostics: ${why}.`,
+            };
+        }
+        const parts = [
+            d.memoryCurrent !== undefined
+                ? `memory ${mib(d.memoryCurrent)}${d.memoryMax ? ` of ${mib(d.memoryMax)}` : ""}`
+                : undefined,
+            d.oomKill
+                ? `${d.oomKill} OOM kill${d.oomKill === 1 ? "" : "s"}`
+                : undefined,
+            d.top?.[0]
+                ? `biggest process ${d.top[0].name} (${mib(d.top[0].rssKb * 1024)})`
+                : undefined,
+        ].filter(Boolean);
+        return {
+            key,
+            text: `${who} stopped answering on shard ${d.shard}${parts.length ? `: ${parts.join(", ")}` : ""}.`,
+        };
+    });

@@ -95,6 +95,18 @@ export interface RuntimeSuiteShardView {
     specMs: number | null;
 }
 
+/** A service the run found down, with what it said about itself; `unreadable` (a reason word) when the read failed. */
+export interface RuntimeSuiteServiceDownView {
+    shard: number;
+    service: string;
+    memoryCurrent?: number;
+    memoryMax?: number | null;
+    oom?: number;
+    oomKill?: number;
+    top?: Array<{ pid: number; rssKb: number; elapsedSec: number; name: string }>;
+    unreadable?: string;
+}
+
 export interface RuntimeSuiteRunView {
     suiteRunId: string;
     environmentId: string;
@@ -123,6 +135,8 @@ export interface RuntimeSuiteRunView {
     /** Hosts the first pass used (one per shard that held specs). */
     hosts: number;
     shards: RuntimeSuiteShardView[];
+    /** Services a shard found not answering, in shard order. Absent when none. */
+    servicesDown?: RuntimeSuiteServiceDownView[];
     failures: RuntimeSuiteFailureView[];
     /** The specs that passed in the first pass, in order. */
     passed: string[];

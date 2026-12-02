@@ -157,6 +157,23 @@ describe('the Run page suite tab: what a run says', () => {
         expect(view.totals).toEqual({ passed: 2, failed: 2, skipped: 0, notRun: 0 });
     });
 
+    it('lists the services a shard found down, with the read or the reason it could not be read, and no claim id', () => {
+        const base = stored();
+        const s: StoredSuiteRun = {
+            ...base,
+            shards: [
+                { ...base.shards[0], diagnostics: [{ service: 'firebase', claimId: 'c1', memoryCurrent: 10, memoryMax: null, oomKill: 1, top: [{ pid: 1, rssKb: 5, elapsedSec: 2, name: 'java' }] }] },
+                { ...base.shards[1], diagnostics: [{ service: 'environment_down', claimId: 'c2', top: [], unreadable: 'no_target' }] },
+                ...base.shards.slice(2),
+            ],
+        };
+        expect(runSuiteView(s).servicesDown).toEqual([
+            { shard: 0, service: 'firebase', memoryCurrent: 10, memoryMax: null, oomKill: 1, top: [{ pid: 1, rssKb: 5, elapsedSec: 2, name: 'java' }] },
+            { shard: 1, service: 'environment_down', top: [], unreadable: 'no_target' },
+        ]);
+        expect(runSuiteView(base).servicesDown).toBeUndefined();
+    });
+
     it('offers "Re-run failed" once the run ended and left a red or unreported spec, never while it runs or when all passed', () => {
         expect(view.canRetry).toBe(true);
         expect(runSuiteView(stored({ run: { state: 'running', finishedAt: undefined } })).canRetry).toBe(false);

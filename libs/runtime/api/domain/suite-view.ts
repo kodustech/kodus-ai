@@ -114,6 +114,7 @@ export function runSuiteView(s: StoredSuiteRun): RuntimeSuiteRunView {
                 specMs: rows.length ? ms : null,
             };
         });
+    const servicesDown = s.shards.flatMap((sh) => (sh.diagnostics ?? []).map(({ claimId: _claim, ...d }) => ({ shard: sh.shard, ...d })));
     const ended = run.finishedAt ? Date.parse(run.finishedAt) - Date.parse(run.requestedAt) : NaN;
     return {
         suiteRunId: run.suiteRunId,
@@ -136,6 +137,7 @@ export function runSuiteView(s: StoredSuiteRun): RuntimeSuiteRunView {
         ...(run.firstPassMs !== undefined && run.rerunMs !== undefined ? { machine: { firstPassMs: run.firstPassMs, rerunMs: run.rerunMs } } : {}),
         hosts: shards.length,
         shards,
+        ...(servicesDown.length > 0 ? { servicesDown } : {}),
         failures,
         passed: [...first.values()].filter((r) => r.status === 'passed').map((r) => r.spec).sort(),
         specRows: specRowsOf(first, failures),

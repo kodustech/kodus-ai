@@ -81,6 +81,10 @@ const run: SuiteRunRecord = {
         expect(s1.diagnostics).toBeUndefined();
         await store.recordShardDiagnostics('org-a', run.suiteRunId, 0, { ...app, claimId: 'c2' });
         expect((await store.shards('org-a', run.suiteRunId))[0].diagnostics).toHaveLength(3);
+        // A host that was never planned (the fresh or main host) gets an empty row instead of losing the record.
+        const marker = { service: 'db', claimId: 'c9', top: [], unreadable: 'no_answer' };
+        await store.recordShardDiagnostics('org-a', run.suiteRunId, 62, marker);
+        expect((await store.shards('org-a', run.suiteRunId)).find((s) => s.shard === 62)).toEqual({ shard: 62, state: 'planned', specs: [], diagnostics: [marker] });
     });
 
     it('keeps one result per spec and phase however often a shard reports it, and a rerun is its own phase', async () => {

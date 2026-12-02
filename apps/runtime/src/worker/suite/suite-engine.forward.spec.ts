@@ -125,7 +125,76 @@ describe('a suite service that forwards its own ports, without Kodus\'s forwarde
         await w.engine.run(baselineRequest(), w.inputs());
         expect(await statusOf(w, 'sr-b')).toEqual({ 'a.cy.ts': 'infra', 'b.cy.ts': 'infra' });
         const shard0 = (await w.runs.shards(ORG, 'sr-b')).find((x) => x.shard === 0)!;
-        expect(shard0.diagnostics?.[0]).toEqual({ service: 'firebase', claimId: expect.any(String), top: [] });
+        expect(shard0.diagnostics?.[0]).toEqual({ service: 'firebase', claimId: expect.any(String), top: [], unreadable: 'empty' });
+    });
+});
+
+describe('the environment_down stop', () => {
+    // 14 specs red on a localhost request that timed out (ETIMEDOUT, a form the forward probe used to ignore): the stop must probe and read the service like the gate does.
+    const many = Array.from({ length: 14 }, (_, i) => `e${String(i).padStart(2, '0')}.cy.ts`);
+    const ETIMEDOUT = { fail: '`cy.request()` failed trying to load:\n\nhttp://localhost:5001/shop/x\n\nError: connect ETIMEDOUT 127.0.0.1:5001' };
+    const failing = () => Object.fromEntries(many.map((n) => [n, { ms: 60_000, pr: [ETIMEDOUT] }]));
+    const MEMORY = ['current 100', 'max 200', 'proc 41 1800000 00:20:11 java'].join('\n');
+    const shardZero = async (w: ReturnType<typeof world>) => (await w.runs.shards(ORG, 'sr-1')).find((x) => x.shard === 0)!;
+    const notRunCauses = async (w: ReturnType<typeof world>) => (await w.runs.results(ORG, 'sr-1')).filter((r) => r.status === 'not_run').map((r) => r.errorSignature);
+    const inputs = (w: ReturnType<typeof world>) => ({ ...w.inputs(), specs: many.map((path) => ({ path, sizeBytes: 100 })) });
+
+    it('probes the forwarded ports and stores the diagnostics of the service found down before it stops', async () => {
+        // The gate and the probes of the red specs answer; once ten results are stored (the batch the stop judges) firebase is found down.
+        let recorded = 0;
+        const w = world({ specs: failing(), diagnostics: (svc) => (svc === 'firebase' ? MEMORY : ''), forwardDown: () => (recorded >= 10 ? ['firebase:5001'] : []) });
+        const record = w.runs.recordResults.bind(w.runs);
+        w.runs.recordResults = async (org, id, from, rows) => {
+            recorded += rows.length;
+            await record(org, id, from, rows);
+        };
+        await w.engine.run(prRequest(), inputs(w));
+        const causes = await notRunCauses(w);
+        expect(causes.length).toBeGreaterThan(0);
+        expect(causes.every((c) => c === 'environment_down')).toBe(true);
+        expect((await shardZero(w)).diagnostics).toEqual([expect.objectContaining({ service: 'firebase', memoryCurrent: 100, memoryMax: 200 })]);
+    });
+
+    it('stores a marker saying why when it has no service to ask (a localhost port no forward target owns)', async () => {
+        const w = world({ specs: Object.fromEntries(many.map((n) => [n, { ms: 60_000, pr: [{ fail: ETIMEDOUT.fail.replace('5001', '7777') }] }])), forwarder: false });
+        await w.engine.run(prRequest(), inputs(w));
+        expect((await notRunCauses(w)).length).toBeGreaterThan(0);
+        expect((await shardZero(w)).diagnostics).toEqual([{ service: 'environment_down', claimId: expect.any(String), top: [], unreadable: 'no_target' }]);
+    });
+
+    it('stores a marker when every forwarded service answers at the stop', async () => {
+        const w = world({ specs: failing() });
+        await w.engine.run(prRequest(), inputs(w));
+        expect((await notRunCauses(w)).length).toBeGreaterThan(0);
+        expect((await shardZero(w)).diagnostics).toEqual([expect.objectContaining({ service: 'environment_down', unreadable: 'answering' })]);
+    });
+});
+
+describe('a service found down whose diagnostics cannot be read', () => {
+    const down = () => ['firebase:5001'];
+    const shard0 = async (w: ReturnType<typeof world>) => (await w.runs.shards(ORG, 'sr-b')).find((x) => x.shard === 0)!;
+
+    it('stores an unreadable marker with the reason when the exec exits non-zero', async () => {
+        const w = world({ specs: { 'a.cy.ts': {} }, forwardDown: down });
+        const exec = w.cell.exec.bind(w.cell);
+        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => (req.stepId.includes(':diag:') ? { ...(await exec(claimId, req)), exitCode: 1 } : exec(claimId, req))) as typeof exec;
+        await w.engine.run(baselineRequest(), w.inputs());
+        expect((await shard0(w)).diagnostics?.[0]).toEqual({ service: 'firebase', claimId: expect.any(String), top: [], unreadable: 'exit_nonzero' });
+    });
+
+    it('stores an unreadable marker when the exec throws', async () => {
+        const w = world({ specs: { 'a.cy.ts': {} }, forwardDown: down });
+        const exec = w.cell.exec.bind(w.cell);
+        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => (req.stepId.includes(':diag:') ? Promise.reject(new Error('gone')) : exec(claimId, req))) as typeof exec;
+        await w.engine.run(baselineRequest(), w.inputs());
+        expect((await shard0(w)).diagnostics?.[0]).toEqual({ service: 'firebase', claimId: expect.any(String), top: [], unreadable: 'error' });
+    });
+
+    it('creates the shard row when there is none (a host that was never planned) instead of dropping the diagnostics', async () => {
+        const w = world({ specs: { 'a.cy.ts': {} } });
+        await w.runs.create({ suiteRunId: 'sr-x', organizationId: ORG, environmentId: ENV, repositoryId: 'repo-1', mode: 'baseline', state: 'running', mainSha: MAIN, requestedAt: new Date(0) } as never);
+        await w.runs.recordShardDiagnostics(ORG, 'sr-x', 62, { service: 'db', top: [], unreadable: 'no_answer' });
+        expect(await w.runs.shards(ORG, 'sr-x')).toEqual([{ shard: 62, specs: [], state: 'planned', diagnostics: [{ service: 'db', top: [], unreadable: 'no_answer' }] }]);
     });
 });
 
