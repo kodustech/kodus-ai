@@ -12,7 +12,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { join, posix, relative } from 'path';
-import * as ts from 'typescript';
+import * as ts from '@typescript/typescript6';
 
 const ROOT = join(__dirname, '..');
 
