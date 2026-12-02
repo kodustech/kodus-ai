@@ -5,6 +5,7 @@ import {
 
 import {
     GITLAB_502_MAX_DELAY_MS,
+    GITLAB_502_MAX_TOTAL_WAIT_MS,
     GITLAB_DEFAULT_RETRY_AFTER_MS,
     GITLAB_MAX_RETRY_AFTER_MS,
     gitlab502DelayMs,
@@ -304,16 +305,36 @@ describe('gitlabRequestHandler', () => {
         expect(fetchMock).toHaveBeenCalledTimes(3);
     });
 
-    it('gives up on a persistent 502 after ten requests', async () => {
+    // The exhausted 502 is retried again by with429Retry and the queue, so
+    // one call must not wait long: 250+500+1000+2000+4000, then the 2250 ms
+    // left of the 10 s budget, then give up.
+    it('gives up on a persistent 502 once its waits reach 10 s', async () => {
         jest.useFakeTimers({ now: 1_000_000 });
         fetchMock.mockImplementation(async () => jsonResponse(502, {}));
 
         const run = gitlabRequestHandler('user', options()).catch((e) => e);
-        await jest.advanceTimersByTimeAsync(10 * GITLAB_502_MAX_DELAY_MS);
+        await jest.advanceTimersByTimeAsync(GITLAB_502_MAX_TOTAL_WAIT_MS - 1);
+        expect(fetchMock).toHaveBeenCalledTimes(6);
+        await jest.advanceTimersByTimeAsync(1);
         const error = await run;
 
         expect(error.name).toBe('GitbeakerRetryError');
-        expect(fetchMock).toHaveBeenCalledTimes(10);
+        expect(error.message).toContain('after 7 attempts');
+        expect(fetchMock).toHaveBeenCalledTimes(7);
+    });
+
+    it('spends at most the 10 s budget on a long Retry-After', async () => {
+        jest.useFakeTimers({ now: 1_000_000 });
+        fetchMock.mockImplementation(async () =>
+            jsonResponse(502, {}, { 'retry-after': '25' }),
+        );
+
+        const run = gitlabRequestHandler('user', options()).catch((e) => e);
+        await jest.advanceTimersByTimeAsync(GITLAB_502_MAX_TOTAL_WAIT_MS);
+        const error = await run;
+
+        expect(error.name).toBe('GitbeakerRetryError');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
     it('derives the 502 wait from Retry-After, capped', () => {
@@ -324,9 +345,9 @@ describe('gitlabRequestHandler', () => {
         expect(gitlab502DelayMs(0, new Headers({ 'retry-after': '5' }))).toBe(
             5_000,
         );
-        expect(
-            gitlab502DelayMs(0, new Headers({ 'retry-after': '600' })),
-        ).toBe(GITLAB_502_MAX_DELAY_MS);
+        expect(gitlab502DelayMs(0, new Headers({ 'retry-after': '600' }))).toBe(
+            GITLAB_502_MAX_DELAY_MS,
+        );
         expect(
             gitlab502DelayMs(0, new Headers({ 'retry-after': 'soon' })),
         ).toBe(250);

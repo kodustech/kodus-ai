@@ -41,8 +41,11 @@ const logger = createLogger('gitlab-request-handler');
  *
  * A 502 is retried with gitbeaker 44's backoff: `Retry-After` when GitLab
  * sends one, else 250ms doubling per attempt (43.x waited `2 ** i * 0.25` ms,
- * so its ten tries all landed inside the same outage). Each wait is capped
- * at `GITLAB_502_MAX_DELAY_MS` so a call gives up within ~90s.
+ * so its ten tries all landed inside the same outage). The waits of one call
+ * add up to at most `GITLAB_502_MAX_TOTAL_WAIT_MS`: the exhausted 502 is still
+ * a `GitbeakerRetryError`, which `with429Retry` and the queue retry again, so
+ * a longer wait here multiplies (92 s per call ran up to 4 times per wrapper,
+ * holding a worker slot for minutes on one host's outage).
  */
 
 /** Used when a 429 carries no `Retry-After`: GitLab's limits are per minute. */
@@ -58,6 +61,9 @@ const RETRY_502_ATTEMPTS = 10;
 
 /** Longest single wait between 502 retries (gitbeaker 44 has no cap). */
 export const GITLAB_502_MAX_DELAY_MS = 30_000;
+
+/** Longest total wait between the 502 retries of one call. */
+export const GITLAB_502_MAX_TOTAL_WAIT_MS = 10_000;
 
 /** `Retry-After` in ms (delta seconds or an HTTP date), unclamped; `null`
  *  when the header is missing or unreadable. */
@@ -265,7 +271,10 @@ export const gitlabRequestHandler: RequestHandlerFn = async (
     const tokenKey = cooldownKey(url.origin, opts.headers);
     const endpointKey = `${tokenKey}|${method} ${gitlabRouteOf(url.pathname)}`;
 
-    for (let i = 0; i < RETRY_502_ATTEMPTS; i += 1) {
+    let waited502Ms = 0;
+    // Ends by returning, or by throwing once the attempts or the wait budget
+    // run out.
+    for (let i = 0; ; i += 1) {
         const request = new Request(url, { ...opts, method, mode });
         await rateLimit();
         // Checked after the limiter: a call queued there can wake up after
@@ -320,14 +329,18 @@ export const gitlabRequestHandler: RequestHandlerFn = async (
         // Release the connection before asking again, without waiting on it:
         // a cancel that never settles must not hold the retry.
         void response.body?.cancel().catch(() => undefined);
-        if (i < RETRY_502_ATTEMPTS - 1) {
-            await delay(gitlab502DelayMs(i, response.headers));
+        const wait = Math.min(
+            gitlab502DelayMs(i, response.headers),
+            GITLAB_502_MAX_TOTAL_WAIT_MS - waited502Ms,
+        );
+        if (i === RETRY_502_ATTEMPTS - 1 || wait <= 0) {
+            throw new GitbeakerRetryError(
+                `Could not successfully complete this request after ${i + 1} attempts, last status code: 502. Verify the status of the endpoint.`,
+            );
         }
+        await delay(wait);
+        waited502Ms += wait;
     }
-
-    throw new GitbeakerRetryError(
-        `Could not successfully complete this request after ${RETRY_502_ATTEMPTS} retries, last status code: 502. Verify the status of the endpoint.`,
-    );
 };
 
 export const gitlabRequesterFn = createRequesterFn(
