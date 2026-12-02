@@ -19,11 +19,11 @@ export interface UnreachableSide {
 
 /**
  * A round that got no answer after its reset (its reset itself worked): the link was lost or the machine did not answer, and the ready check never saw the
- * app answer. An OOM or a crash the cell reported is not this: that is the machine the PR took down, which the gate reads
+ * app answer. A cell that could not be reached (`cellFault`) is the platform's fault, never the app not answering. An OOM or a crash the cell reported is not this: that is the machine the PR took down, which the gate reads
  * (pr_destabilizes_machine), so those rounds keep their own path.
  */
 export const unreachableRound = (s: GateStep): boolean =>
-    s.afterReset === true && !s.timedOut && s.given === undefined && s.vmHealth !== 'oom' && s.vmHealth !== 'crashed' && (s.transport === 'lost' || s.vmHealth !== 'ok') && s.readyStatus === undefined;
+    s.afterReset === true && s.cellFault !== true && !s.timedOut && s.given === undefined && s.vmHealth !== 'oom' && s.vmHealth !== 'crashed' && (s.transport === 'lost' || s.vmHealth !== 'ok') && s.readyStatus === undefined;
 
 /** The trailing unreachable rounds of a side, and what the cell read of its exited service. */
 function trailing(steps: readonly GateStep[], side: 'base' | 'pr'): { rounds: number; exited?: GateStep['exited'] } {
@@ -42,15 +42,14 @@ function trailing(steps: readonly GateStep[], side: 'base' | 'pr'): { rounds: nu
 }
 
 /**
- * The side whose last UNREACHABLE_ROUNDS recorded rounds are all unreachable, across probes (base first).
- * A PR that is lost in every round while the base answers is the gate's pr_destabilizes_machine (run-path.md), so the
- * PR side stops the replay only when the base's last round was unreachable too: then nothing answered, and it is no PR's doing.
+ * The side whose last UNREACHABLE_ROUNDS recorded rounds are all unreachable, across probes. Only the base stops the replay:
+ * a PR that is lost in every round while the base answers (or answered once in between: one blip of the base is not the base being down)
+ * is the gate's pr_destabilizes_machine (run-path.md). `both`: the PR did not answer on its last round either, so nothing answered.
  */
 export function unreachableSideOf(steps: readonly GateStep[]): UnreachableSide | undefined {
     const base = trailing(steps, 'base');
     const pr = trailing(steps, 'pr');
     if (base.rounds >= UNREACHABLE_ROUNDS) return { side: 'base', rounds: base.rounds, ...(pr.rounds >= 1 ? { both: true } : {}), ...(base.exited ? { exited: base.exited } : {}) };
-    if (pr.rounds >= UNREACHABLE_ROUNDS && base.rounds >= 1) return { side: 'pr', rounds: pr.rounds, both: true, ...(pr.exited ? { exited: pr.exited } : {}) };
     return undefined;
 }
 

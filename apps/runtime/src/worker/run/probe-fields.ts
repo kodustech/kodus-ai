@@ -68,6 +68,7 @@ export function toGateStep(args: {
             ...(round === 1 ? { warmup: true } : {}),
             ...exitedOf(result),
             ...(args.afterReset ? { afterReset: true } : {}),
+            ...(result.code === 'cell_unavailable' ? { cellFault: true } : {}),
             ...(args.readyStatus !== undefined ? { readyStatus: args.readyStatus } : {}),
         };
     }

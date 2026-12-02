@@ -49,6 +49,8 @@ export interface GateStep {
     exited?: { name: string; exitCode: number; logTail: string[] };
     /** The round got past its machine.reset: a round whose reset failed never asked whether the app answered. */
     afterReset?: boolean;
+    /** The round got no answer because the cell could not be reached (cell_unavailable): the platform's fault, never the app not answering. */
+    cellFault?: boolean;
 }
 
 export type Verdict = SharedVerdict;
