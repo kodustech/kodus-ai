@@ -1,0 +1,39 @@
+# Proposal: let boat hold more of the Run boundary
+
+Status: proposal, not built. It changes rows of `host-providers.md` 12.1 and needs the owner's approval.
+Evidence: `host-providers.md` 13.1 (spikes of 2026-12-02).
+
+## What a Run host holds today
+
+One boat VM per Run (or one per side when the pair does not fit one host), one org. Inside it:
+
+| Thing | Who could misuse it if PR code got out of gVisor | Already narrowed by |
+| --- | --- | --- |
+| The image store grant | PR code | `planGrant` (`libs/runtime/fleet/image-store.ts:116`): the PR side pushes only its own sha's repository; `main` and `cache` are pull-only (S-52). Cache poisoning from a Run is already closed |
+| The cell's hub identity for the claim | PR code, to send the hub evidence it made up | Nothing but gVisor |
+| The base side, when both sides share the host | PR code, to make base look like PR | Nothing but gVisor |
+| Egress | PR code, to send data out | The cell's egress control, inside the same VM |
+
+## Proposal
+
+1. **boat network policy as a second egress fence on every boat Run host.** The fleet creates the host with
+   `allow` = hub, image store, the git host; when the hub binds a claim, the fleet replaces it with that list plus the
+   claim's `egressAllow` (`network set`, applied in about 1 s). Inbound `boat-only`. The cell's own egress stays: two
+   fences, one of them out of the VM's reach. Needs `network.write` on the fleet's key.
+2. **Base and PR on separate boat hosts, always.** Today they share one when the pair fits (`hub-environment-runtime.ts:527`).
+   Costs one more host per Run ($0.072/h).
+3. **Then decide gVisor on boat pools**, from two numbers: what gVisor costs a build (spike running) and which verdict
+   signals only exist inside the VM (spike to do). If the cost is large and the verdict can rest on what the hub or a
+   host of ours measures from outside, gVisor becomes a pool knob that boat pools may turn off. Shared and self-hosted
+   cells keep gVisor or Firecracker: there, the VM is not one org's.
+
+## Not adopted, with the measurement
+
+- Hosts that come back "with services up" through boat `resume`: kept the running machine 1 time in 4.
+- Reset between rounds by boat `fork`: always a cold boot (about 22 s to a database answering), no faster than our reset.
+- A running environment restored from memory stays a Firecracker feature (restore 10 to 32 ms), with a CPU template.
+
+## Open
+
+- Whether the fleet's key may hold `network.write` (it is as sensitive as the rest of that key: 12.1).
+- How the IPv6-only path between sandboxes fits a host of ours that measures from outside (item 3).
