@@ -80,7 +80,7 @@
         "format": "pnpm run format:server && pnpm run format:web",
         "format:server": "prettier --write \"{apps/api,apps/worker,apps/webhooks,libs,core,shared,test}/**/*.ts\"",
         "format:web": "cd apps/web && pnpm format",
-        "lint": "eslint \"{apps,libs,core,shared,test}/**/*.ts\" --fix --cache",
+        "lint": "oxlint --disable-nested-config --fix apps libs test",
         "start": "node scripts/build/nest-app.js api --watch --start --debug=0.0.0.0:9229",
         "start:dev:all": "npx concurrently -n \"API,WH,WK\" -c \"cyan,magenta,yellow\" \"pnpm run start:dev:api\" \"pnpm run start:dev:webhooks\" \"pnpm run start:dev:worker\"",
         "start:dev:api": "node scripts/build/nest-app.js api --watch",
