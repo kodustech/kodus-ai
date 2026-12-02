@@ -1,11 +1,18 @@
 import type { RunState, RuntimeRun, RunUncovered } from "../contracts";
 import { isFailingOutcome } from "../labels";
 import { baseVersionLabel } from "./base-version";
-import { bootFailureDetailOf, isKodusSideBootFailure, timedOutForCapacity } from "./boot-failure";
+import {
+    bootFailureDetailOf,
+    isKodusSideBootFailure,
+    timedOutForCapacity,
+} from "./boot-failure";
 import { capacityWaitSentence, stillWaitingForCapacity } from "./capacity-wait";
 import { ENVIRONMENT_SECTION, environmentHref } from "./environment";
 import type { Finding } from "./findings";
-import { firstRegressionOfFinding, regressionSentence } from "./pull-request-runs";
+import {
+    firstRegressionOfFinding,
+    regressionSentence,
+} from "./pull-request-runs";
 import { code, codeList, type RichText } from "./rich-text";
 import type { RunFacts } from "./run-facts";
 import type { RunPaths } from "./run-paths";
@@ -178,7 +185,9 @@ const exercisedSentence = (
         ];
     }
     if (exercised.reason === "no_source_map")
-        return ["Changed lines exercised: not measurable for a bundled build without source maps."];
+        return [
+            "Changed lines exercised: not measurable for a bundled build without source maps.",
+        ];
     return [
         exercised.language
             ? `Changed lines exercised: not measured for ${exercised.language}.`
@@ -273,7 +282,19 @@ const summaryFor = (
         RuntimeRun,
         "state" | "environmentId" | "uncovered" | "verdictState" | "baseBranch"
     > &
-        Partial<Pick<RuntimeRun, "bootFailure" | "bootFailureDetail" | "noRuntimeEffect" | "phase" | "capacityWait">>,
+        Partial<
+            Pick<
+                RuntimeRun,
+                | "bootFailure"
+                | "bootFailureDetail"
+                | "noRuntimeEffect"
+                | "phase"
+                | "capacityWait"
+                | "timeoutCause"
+                | "budgetCause"
+                | "providerQuota"
+            >
+        >,
     runPaths: Pick<
         RunPaths,
         "paths" | "untested" | "testedCount" | "totalCount"
@@ -467,7 +488,10 @@ const summaryFor = (
                 return {
                     headline: budget.headline,
                     explanation: [[budget.explanation]],
-                    todo: { text: [budget.todo], ...(budget.again ? { action: RUN_AGAIN } : {}) },
+                    todo: {
+                        text: [budget.todo],
+                        ...(budget.again ? { action: RUN_AGAIN } : {}),
+                    },
                 };
             }
             if (run.providerQuota) {
