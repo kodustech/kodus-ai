@@ -179,7 +179,9 @@ export class WorkerHealthGuardService
                 this.handleChannelDeath(name);
             });
 
-            wrapper.on('error', (err: Error, info?: { name?: string }) => {
+            // amqp-connection-manager types the payload as `unknown`.
+            wrapper.on('error', (cause: unknown, info?: { name?: string }) => {
+                const err = cause as Error;
                 this.logger.error({
                     message: `Channel "${name}" error: ${err?.message}`,
                     context: WorkerHealthGuardService.name,
