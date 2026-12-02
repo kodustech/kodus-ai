@@ -133,8 +133,11 @@ describe('/mcp/env tools', () => {
             exec: jest.fn().mockResolvedValue({ stepId: 's1', state: 'running' }),
         };
         const a = app(TEAM_KEY, service);
-        await post(a, call('env_up', { environmentId: 'env-a', commits: { billing: sha } }));
-        await post(a, call('env_exec', { sessionId: 's', command: 'pnpm test', repository: 'billing' }));
+        // Each answer is checked first: a call that never reached the service says why, not only that it did not.
+        const up = await post(a, call('env_up', { environmentId: 'env-a', commits: { billing: sha } }));
+        expect({ status: up.status, error: up.body?.error, isError: up.body?.result?.isError }).toEqual({ status: 200, error: undefined, isError: undefined });
+        const exec = await post(a, call('env_exec', { sessionId: 's', command: 'pnpm test', repository: 'billing' }));
+        expect({ status: exec.status, error: exec.body?.error, isError: exec.body?.result?.isError }).toEqual({ status: 200, error: undefined, isError: undefined });
         expect(service.up.mock.calls[0][1]).toEqual({ environmentId: 'env-a', commits: { billing: sha } });
         expect(service.exec.mock.calls[0][1]).toEqual({ sessionId: 's', command: 'pnpm test', repository: 'billing' });
     });
