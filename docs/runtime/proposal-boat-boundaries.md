@@ -1,6 +1,6 @@
 # Proposal: let boat hold more of the Run boundary
 
-Status: approved by the owner 2026-12-02. Items 1 and 2 are built, off by default (`boat.network`, `perRun.ownHostPerSide`; `knobs.md`). Of item 3, the template host's builds may leave gVisor (`-gvisor-template-build-runtime`, approved for the boat dev pool); Run hosts wait for the second number.
+Status: approved by the owner 2026-12-02. Items 1 and 2 are built, off by default (`boat.network`, `perRun.ownHostPerSide`; `knobs.md`), and both are on in the boat dev pool since 2026-12-02: its Run hosts are born with `inbound: boat-only` and an `allow` list, and the fleet's key holds `network.write`. Of item 3, the template host's builds may leave gVisor (`-gvisor-template-build-runtime`, approved for the boat dev pool); Run hosts wait for the second number.
 Evidence: `host-providers.md` 13.1 (spikes of 2026-12-02).
 
 ## What a Run host holds today
@@ -30,6 +30,18 @@ One boat VM per Run (or one per side when the pair does not fit one host), one o
    export). A template host builds main's code of one org on that org's host, with no PR code: its builds may run under
    runc (rootless BuildKit, Docker's AppArmor profile off; the only flag rootlesskit needs, measured on boat).
 
+## What the dev pool's list holds, and what it leaves open
+
+The class list covers what a host needs before any claim: the hub, the image store, the git host's API, the registry
+mirror, and the artifact upstreams of the cell's mirror (`apps/runtime-cell/internal/mirror/artifacts.go`). Measured on a
+probe host with the list applied: a name off the list gets REFUSED from boat's DNS on any server, an IP off the list gets
+its TLS cut, any port other than 80/443 is refused.
+
+- A boat domain entry opens the whole domain on 80 and 443. `storage.googleapis.com` is one of the mirror's upstreams (the
+  Firebase emulator bundles), so on these hosts any bucket under it is reachable, not only the two the mirror reads. The
+  cell's own egress control still names the two; boat's fence does not. A narrower entry needs boat to take a path, or
+  the mirror to fetch the bundles from a host of ours.
+
 ## Not adopted, with the measurement
 
 - Hosts that come back "with services up" through boat `resume`: kept the running machine 1 time in 4.
@@ -38,5 +50,4 @@ One boat VM per Run (or one per side when the pair does not fit one host), one o
 
 ## Open
 
-- Whether the fleet's key may hold `network.write` (it is as sensitive as the rest of that key: 12.1).
 - How the IPv6-only path between sandboxes fits a host of ours that measures from outside (item 3).
