@@ -332,6 +332,9 @@ type Driver struct {
 	// remote is the build cache's store off the cell; nil: none.
 	remote    remoteCache
 	transfers remoteTransfers
+	// cacheManifest asks the registry for a cache reference's manifest (nil:
+	// dockercli.CacheManifestDigest); tests replace it.
+	cacheManifest func(ctx context.Context, ref string, insecure bool, token string) (string, error)
 	// share is the org's registry of baked images (pushes), sharePull where
 	// pulls go (share itself, or a mirror); nil: bakes are not shared.
 	share, sharePull imageShare

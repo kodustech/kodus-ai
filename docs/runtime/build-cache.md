@@ -267,16 +267,16 @@ at most 8 phases (slowest first), taken after the remainder is added, so it show
 
 The cache fails silently by nature (a missed import is a slow build, a failed export is a cold build one PR later), so the
 cell says what it did and the hub and worker turn a bad answer into something a person sees. Source of truth:
-`libs/runtime/protocol/messages.ts` `BuildCacheSchema`; reading rules: `libs/runtime/environment/build-cache-signal.ts`.
+`libs/runtime/protocol/messages.ts` `BuildCacheSchema` (inside `BuildStepsSchema`); reading rules: `libs/runtime/environment/build-cache-signal.ts`.
 
-**The field.** `claim.ready timing.buildCache`, one entry for the boot or one per service:
+**The field.** `claim.ready timing.buildSteps.buildCache` (see "The signal" in section 7), one entry per service:
 `input` (`cold`, `state_seed`, `state_overlay`, `none`: what the build began from; `none`: no build ran), `imported`
 (`hit`, `not_found`, `error`, `off`) and `exported` (`landed`, `failed`, `off`). A cell that sends none changes nothing below.
 
 | Where | What it shows | Never |
 |---|---|---|
 | Hub, `claim.ready` log | `buildCacheInput`, `buildCacheImported`, `buildCacheExported`: the distinct values over the services joined with `+`; `cacheGranted` (the claim's grant names `cache` with a pull right) | a service name (repository text) |
-| Setup record | `bootTiming.buildCache`; a setup that seeds (default branch, template) whose export is not `landed` ends its `boot` step detail with "the build cache was not saved", plus a `setup.build_cache_not_saved` warning | fail the setup |
+| Setup record | `bootTiming.buildSteps.buildCache`; a setup that seeds (default branch, template) whose export is not `landed` ends its `boot` step detail with "the build cache was not saved", plus a `setup.build_cache_not_saved` warning | fail the setup |
 | Template build | `template.cache_not_saved` warning and `cacheNotSaved: true` in the build result (read from the template setup's record); the template is still saved and ready | fail or retry the build |
 | Run | `buildCache[]` on the projection, per side (and service), apart from `bootTiming` | a service name uncleaned |
 
@@ -292,3 +292,48 @@ Run is never failed or slowed by any of this.
 build was never asked to import (the grant reached the claim but the cell did not use it). Pinned by
 `image-store.grant-matrix.spec.ts` (who is granted what), `run-build-cache-signal.spec.ts` (the alarm) and the setup, template
 and hub specs named in the commit.
+
+## 7. Path and its tests
+
+The registry build cache (shared-image-store.md step 3) is a chain of links, and four of them broke in a row on
+2026-12-02 without a sign: the export sent uncompressed layers and a big upload was cut, so no cache manifest was written
+for days while BuildKit printed `writing cache image manifest ... done` (`ignore-error=true` hides the failure); the
+tracker took an import's "not found" ERROR for the build's failed step; the hub never granted a Run's base side the cache
+repository; a build on a state overlay never imported the cache. Paths are relative to `apps/runtime-cell/`; a test is
+`file:Name` in `internal/`. "none" means no test before this section; "added" is a test written with it.
+
+| # | Link | Code | Test |
+|---|---|---|---|
+| 1 | Grant read from `claim.acquire` | `agent/image_store.go` `grantOf` :37 | `agent/image_store_test.go:TestAClaimsStoreGrantAndPRImagesReachItsBoot` |
+| 2 | The cache repository open in the claim's egress policy | `agent/egress_policy.go` :72 | `agent/egress_rules_test.go` (store grant with cache scope, pull right) |
+| 3 | The grant names a `cache` repo with pull, live | `dockergvisor/cache_grant.go` `cacheGrantOf` :38 | `cache_grant_test.go:TestAClaimWithoutACacheGrantUsesNoRegistryCache` |
+| 4 | Reference: host, repository, tag per service, no attribute injection | `cache_grant.go` `cacheRefOf` :63 | `cache_grant_test.go:TestTheCacheRefIsTheGrantsCacheRepositoryWithATagPerService` |
+| 5 | Import decision per cache input (cold, state_seed, state_overlay, local inputs) x setup or not | `build.go` `importsRemoteCache` :1442, call :983 | `cache_grant_test.go:TestImportsRemoteCache`; added `cache_report_test.go:TestRegistryCacheDecisionMatrix` (kind x input x push right), `TestRegistryCacheOnTheStateOfASeedingSetupAndAnOverlayRun` (through a boot on a kept state) |
+| 6 | Export decision: seeding setup with the push right only; a PR or Run side never | `cache_grant.go` `attachRemoteCache` :112 | `cache_grant_test.go:TestAPRSideImportsMainsCacheAndNeverExportsIt`, `TestASeedingSetupExportsOnlyWithThePushRight`; added: the matrix above |
+| 7 | `--import-cache` spec | `dockercli/dockercli.go` `registryCacheSpec` :963, :1100 | `dockercli/buildkitd_mirror_test.go:TestRunBuildPassesTheRegistryCacheAndTheDockerConfig` (combined); added `dockercli/cache_spec_test.go:TestTheRegistryImportSpecIsExactAndInsecureIsMarkedOnBoth`, `TestNoRegistryCacheNoFlagsAndLocalCacheStaysLocal` |
+| 8 | BuildKit import, hit and not found | BuildKit | none; added `dockercli/cache_smoke_test.go:TestSmokeRegistryBuildCache` (opt in), output recorded in `buildprogress/testdata/cache-import-{miss,hit}.txt` |
+| 9 | Tracker reads the import step (not found is not the failure; hit; refused is an error) | `buildprogress/buildprogress.go` :224, `CacheImport` :420 | `buildprogress_test.go:TestACacheImportThatFindsNothingIsNotTheFailure`, `TestABuildWhoseCacheImportMissedHasNoFailure`; added `buildprogress/cache_import_test.go` (recorded miss and hit, refused, none) |
+| 10 | `--export-cache` spec: mode, compression, force-compression, oci-mediatypes, ignore-error | `dockercli.go` :1106 | string in `buildkitd_mirror_test.go` above; added `cache_spec_test.go:TestTheRegistryExportSpecIsExact` |
+| 11 | The export puts zstd layers in the registry (the cut-upload defect) | BuildKit | none; added in the smoke test: the cache manifest must carry `+zstd` layers (dropping `force-compression=true` fails it) |
+| 12 | The cache manifest is in the registry after the export | `dockergvisor/cache_report.go` `verifyCacheExport` :91, `dockercli/cache_manifest.go` | none (BuildKit's "done" proved nothing); added `cache_report_test.go:TestTheSeedingBuildVerifiesItsExportInTheRegistry`, `TestAFailedSeedingBuildSaysItsExportFailed`, `dockercli/cache_manifest_test.go`, and the smoke test against a real registry |
+| 13 | The next build hits | BuildKit | none; added in the smoke test: the second build, on a builder with no state, reports both layers `CACHED` and the import `read`. The hit rate in the log: `cache_grant_test.go:TestBuildTimingSaysTheRemoteCacheImportExportAndHitRate` |
+| 14 | What reaches the hub | `cache_report.go` :43-:79, `build.go` `addBuildSteps` :354, `agent/manifest.go` `readyBuildSteps` :112 | none; added `cache_report_test.go:TestImportedWord`, `TestTheBuildReportSaysWhatTheImportFound`, `TestAddBuildStepsKeepsTheLatestCacheReportOfAService`, `agent/build_cache_test.go`, fixtures `libs/runtime/protocol/fixtures/claim-ready-build-cache*.json` (Go and TS) |
+| 15 | The hub grants a Run's base side the cache repository | hub (`libs/runtime/fleet/image-store.ts`) | not the cell's: `libs/runtime/fleet/image-store.spec.ts` |
+
+Of the 15 links, 5 had no test at all (8, 11, 12, 13, 14) and 5 were covered in part (5, 6: no full matrix; 7, 10: the spec only inside one combined string; 9: the miss but not the hit); each has one now. 1 to 4 were covered, and 15 is the hub's.
+
+**The signal.** `claim.ready` `timing.buildSteps.buildCache` is one entry per service built, `{ service, input, imported,
+exported }` (zod `BuildCacheSchema` in `libs/runtime/protocol/messages.ts`; Go `protocol.ReadyTimingBuildStepsBuildCacheItem`),
+sent only to a hub that accepts `readyBuildSteps`:
+
+- `input`: `cold` (no BuildKit state, the registry cache is the only one), `state_seed`, `state_overlay`, or `none` (a local cache the registry plays no part in).
+- `imported`: `hit` when the import was attached and a step came from a cache (`CACHED`); `not_found` when the import step said
+  the cache is not there, or was read and no step used it; `error` when it failed another way (a refused token) or the builder printed nothing of it; `off` when none was attached. A `hit` on a state overlay can be the state's layers, not the registry's, unless the import step failed (then it says so).
+- `exported`: `landed` when a HEAD of the exact reference the build exported to, with the grant's token, found a manifest; `failed` when an export was attached and none was found (or the build failed first); `off` when none was attached. The check never fails a build; it logs `build.cache.export.missing` (reason `no_manifest` or `unreadable`) and `build.cache.report` (warn when the import errored or the export failed). The token is never logged.
+
+A manifest that existed before the build and an export that failed would still read `landed`; the check proves presence, not freshness.
+
+**The opt-in test** (never run by `go test`; needs Docker):
+`KGR_CACHE_E2E=1 go test -tags dockersmoke -run TestSmokeRegistryBuildCache -v ./internal/dockercli/`
+(`KGR_BUILDKIT_IMAGE`, default `moby/buildkit:rootless`; `KGR_REGISTRY_IMAGE`, default `registry:2`). It uses the cell's own
+`RunBuild`, so the specs are the cell's, on runc.

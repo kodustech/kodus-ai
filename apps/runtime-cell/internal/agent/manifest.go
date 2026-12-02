@@ -102,8 +102,9 @@ func (a *Agent) readyTiming(c *claims.Claim) *protocol.ReadyTiming {
 
 // Bounds of claim.ready timing.buildSteps (the protocol schema's).
 const (
-	maxReadyStepCount = 100_000
-	maxReadySlowest   = 8
+	maxReadyStepCount  = 100_000
+	maxReadySlowest    = 8
+	maxReadyBuildCache = 64
 )
 
 // readyBuildSteps is a boot's build steps as claim.ready carries them,
@@ -117,7 +118,41 @@ func readyBuildSteps(s driver.BuildSteps) *protocol.ReadyTimingBuildSteps {
 		}
 		out.Slowest = append(out.Slowest, protocol.ReadyTimingBuildStepsSlowestItem{Service: st.Service, Name: st.Name, Ms: max(st.Ms, 0)})
 	}
+	for _, c := range s.Cache {
+		if len(out.BuildCache) == maxReadyBuildCache || c.Service == "" || !validBuildCache(c) {
+			continue
+		}
+		out.BuildCache = append(out.BuildCache, protocol.ReadyTimingBuildStepsBuildCacheItem{
+			Service:  c.Service,
+			Input:    protocol.ReadyTimingBuildStepsBuildCacheItemInput(c.Input),
+			Imported: protocol.ReadyTimingBuildStepsBuildCacheItemImported(c.Imported),
+			Exported: protocol.ReadyTimingBuildStepsBuildCacheItemExported(c.Exported),
+		})
+	}
 	return out
+}
+
+// validBuildCache is whether the entry says only words of the protocol: one that does not would make the hub refuse
+// the whole claim.ready (its decoder is strict), and a cache report is never worth that.
+func validBuildCache(c driver.BuildCache) bool {
+	switch protocol.ReadyTimingBuildStepsBuildCacheItemInput(c.Input) {
+	case protocol.ReadyTimingBuildStepsBuildCacheItemInputCold, protocol.ReadyTimingBuildStepsBuildCacheItemInputStateSeed,
+		protocol.ReadyTimingBuildStepsBuildCacheItemInputStateOverlay, protocol.ReadyTimingBuildStepsBuildCacheItemInputNone:
+	default:
+		return false
+	}
+	switch protocol.ReadyTimingBuildStepsBuildCacheItemImported(c.Imported) {
+	case protocol.ReadyTimingBuildStepsBuildCacheItemImportedHit, protocol.ReadyTimingBuildStepsBuildCacheItemImportedNotFound,
+		protocol.ReadyTimingBuildStepsBuildCacheItemImportedError, protocol.ReadyTimingBuildStepsBuildCacheItemImportedOff:
+	default:
+		return false
+	}
+	switch protocol.ReadyTimingBuildStepsBuildCacheItemExported(c.Exported) {
+	case protocol.ReadyTimingBuildStepsBuildCacheItemExportedLanded, protocol.ReadyTimingBuildStepsBuildCacheItemExportedFailed,
+		protocol.ReadyTimingBuildStepsBuildCacheItemExportedOff:
+		return true
+	}
+	return false
 }
 
 // bootPhases is where the claim's boot spent its time, in words, for a hub

@@ -365,6 +365,19 @@ func addBuildSteps(acc driver.BuildSteps, service string, s buildprogress.Summar
 		phases = append(phases, driver.BootPhase{Name: p.Name, Ms: p.Ms, Running: p.Running})
 	}
 	acc.Phases = driver.MergePhases(-1, acc.Phases, phases)
+	if c := s.Cache; c != nil {
+		// The latest build of a service says what its cache did (a build that ran again replaces the first).
+		entry := driver.BuildCache{Service: svc, Input: c.Input, Imported: c.Imported, Exported: c.Exported}
+		replaced := false
+		for i := range acc.Cache {
+			if acc.Cache[i].Service == svc {
+				acc.Cache[i], replaced = entry, true
+			}
+		}
+		if !replaced {
+			acc.Cache = append(acc.Cache, entry)
+		}
+	}
 	sort.SliceStable(acc.Slowest, func(i, j int) bool { return acc.Slowest[i].Ms > acc.Slowest[j].Ms })
 	if len(acc.Slowest) > slowestSteps {
 		acc.Slowest = acc.Slowest[:slowestSteps]
@@ -969,6 +982,9 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	// the seeding setup's export (cache_grant.go).
 	stopGrant := d.attachRemoteCache(ctx, ref, b.Service, &a.run, importsRemoteCache(a.cacheInput, d.peek(ref.MachineID).setup))
 	a.err = d.d.RunBuild(dockercli.WithOutput(bctx, alsoTo(alsoTo(dockercli.OutputFrom(ctx), a.steps.Line), mark)), a.run)
+	// BuildKit says its export is done whether the registry holds it or not (ignore-error): ask the registry, while the
+	// grant's token is still the claim's.
+	exported := d.verifyCacheExport(ctx, ref, b.Service, a.run, a.err)
 	stopGrant()
 	if stall := unstall(); stall != nil && a.err != nil {
 		a.err, a.stalled = stall, true
@@ -983,6 +999,8 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 		a.prep = append(a.prep, buildprogress.Phase{Name: PhaseBuilderBoot, Ms: max(n-bootAt.UnixNano(), 0) / int64(time.Millisecond)})
 	}
 	a.ran = withPhases(a.steps.Summary(slowestSteps), a.prep...)
+	a.ran.Cache = cacheReportOf(a.cacheInput, a.run, a.ran, a.steps.CacheImport(), exported)
+	d.logCacheReport(ref, b.Service, a.ran.Cache)
 	d.logBuildSteps(ref.MachineID, b.Service, a.ran, a.err)
 	a.daemon = d.logBuilderLog(ref.MachineID, b.Service, out, a.err)
 	a.oom = a.err != nil && !a.overDisk && ctx.Err() == nil && killedAtMemoryLimit(a.err)

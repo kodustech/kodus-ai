@@ -67,7 +67,33 @@ type Summary struct {
 	Slowest []Step `json:"slowest"`
 	// Phases are every phase of the build, slowest first (Phases).
 	Phases []Phase `json:"-"`
+	// Cache is what the build's registry cache did, set by the driver (nil: it
+	// did not say). Not part of what a build logs as its steps.
+	Cache *CacheReport `json:"-"`
 }
+
+// CacheReport is what a build's registry cache did: the cache input it
+// started from (cold, state_seed, state_overlay or none), how its import
+// ended (hit, not_found, error, off) and whether its export landed
+// (landed, failed, off). The values are the protocol's (buildSteps.buildCache).
+type CacheReport struct {
+	Input, Imported, Exported string
+}
+
+// ImportOutcome is how the build's cache import step ended, as BuildKit's
+// output says it.
+type ImportOutcome int
+
+const (
+	// ImportNone: no import step was printed.
+	ImportNone ImportOutcome = iota
+	// ImportRead: the step ended without an error; the manifest was read.
+	ImportRead
+	// ImportNotFound: the step said the cache is not there ("not found").
+	ImportNotFound
+	// ImportFailed: the step failed for another reason (auth, network).
+	ImportFailed
+)
 
 // Tracker turns progress lines into steps. Safe for concurrent use.
 type Tracker struct {
@@ -77,6 +103,10 @@ type Tracker struct {
 	// out is what each step printed that a failure may need.
 	out  map[int]*stepOutput
 	kept int
+	// importID is the cache import step (0: none seen); importErr the line it
+	// failed with, lowercased ("": it did not fail).
+	importID  int
+	importErr string
 	// failedFirst is the first step that reported ERROR (0: none).
 	failedFirst int
 	// solveFailed: buildctl reported the solve failed (a line outside the
@@ -205,6 +235,7 @@ func (t *Tracker) Line(line string) {
 		// step is done, not the build's failure. Taken for one, it hid the
 		// step that did fail (an export's push, 2026-12-02).
 		s.done = true
+		t.importID, t.importErr = id, strings.ToLower(rest)
 	case rest == "ERROR" || strings.HasPrefix(rest, "ERROR:"):
 		s.Errored = true
 		if t.failedFirst == 0 {
@@ -222,6 +253,9 @@ func (t *Tracker) Line(line string) {
 		t.printed(id, printed.ReplaceAllString(rest, ""))
 	case s.Name == "":
 		s.Name = cleanName(rest)
+		if isCacheImport(s.Name) && t.importID == 0 {
+			t.importID = id
+		}
 		t.output(id).cacheMount = strings.Contains(rest, "--mount=type=cache")
 	default:
 		t.status(id, rest, now)
@@ -386,6 +420,24 @@ func (t *Tracker) step(id int) *Step {
 	t.steps[id] = s
 	t.order = append(t.order, id)
 	return s
+}
+
+// CacheImport is how the build's cache import ended. A cache that is not there
+// yet (the environment's first build) is ImportNotFound; BuildKit goes on
+// without it either way, so it is a fact about the cache, never a failure.
+func (t *Tracker) CacheImport() ImportOutcome {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case t.importID == 0:
+		return ImportNone
+	case t.importErr == "":
+		return ImportRead
+	case strings.Contains(t.importErr, "not found") || strings.Contains(t.importErr, "manifest unknown"):
+		return ImportNotFound
+	default:
+		return ImportFailed
+	}
 }
 
 // Summary counts the steps and names the slowest n that ran (cached steps

@@ -200,6 +200,17 @@ type BuildSteps struct {
 	// Phases are the builds in words (BootTiming.Phases), every one of
 	// them: the boot merges them with its own and keeps the slowest.
 	Phases []BootPhase
+	// Cache is what each service's registry cache did (BuildCache), the
+	// latest build of each service.
+	Cache []BuildCache
+}
+
+// BuildCache is what one service's registry build cache did in a boot, in
+// the protocol's words (buildSteps.buildCache): Input is cold, state_seed,
+// state_overlay or none; Imported hit, not_found, error or off; Exported
+// landed, failed or off.
+type BuildCache struct {
+	Service, Input, Imported, Exported string
 }
 
 // BuildStep is one step of one service's build.

@@ -4,7 +4,7 @@ import type { BlockerKind, CellOwner, ClaimConsumer, ClaimSide, Expose as Shared
 import type { EvidenceRef, Probe, ProbeResult } from '@libs/runtime/probe';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
-import type { BootPhases, BuildCacheReport, BuildSteps, CellFeature, ClaimCanary, ExitedService, ClaimRunIdentity, EvidenceRequest, ExercisedRequest, ExercisedResult, FailureBundle } from '@libs/runtime/protocol';
+import type { BootPhases, BuildSteps, CellFeature, ClaimCanary, ExitedService, ClaimRunIdentity, EvidenceRequest, ExercisedRequest, ExercisedResult, FailureBundle } from '@libs/runtime/protocol';
 
 // The one door every consumer uses to get "this app up at this SHA"
 // (docs §5, ADR-002). The control plane never talks to a cloud or a machine:
@@ -145,7 +145,7 @@ export interface Claim {
     /** The hub granted this claim a read of the environment's build cache (its image store grant names `cache`): a build that imports nothing then is a cache that does not reach it. */
     cacheGranted?: boolean;
     /** How long the claim took on the cell (claim.ready.timing), in ms; absent from a cell that does not send it. */
-    timing?: { prepareMs: number; bootMs?: number; buildMs?: number; upMs?: number; seedMs?: number; readyMs?: number; snapshotMs?: number; buildSteps?: BuildSteps; buildCache?: BuildCacheReport; phases?: BootPhases };
+    timing?: { prepareMs: number; bootMs?: number; buildMs?: number; upMs?: number; seedMs?: number; readyMs?: number; snapshotMs?: number; buildSteps?: BuildSteps; phases?: BootPhases };
     /**
      * A sandbox claim that planned tool layers on a cell that keeps them: what the cell held of each
      * (hit: mounted read-only, with where its CLI is; miss: the caller installs). Never content.

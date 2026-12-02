@@ -22,10 +22,10 @@ describe('reading how the template host\'s setup ended (setup record)', () => {
         expect(await probe(rec({ cellId: 'cell-tpl' })).read(req)).toEqual({ state: 'done', fingerprint: FP, ref: 'default_branch', cellId: 'cell-tpl' });
     });
     it("carries cacheSaved: false when the template setup's export did not land, and nothing when it landed or was not reported", async () => {
-        const timing = (buildCache: unknown) => ({ prepareMs: 1, buildCache }) as EnvironmentSetupRecord['bootTiming'];
-        expect(await probe(rec({ bootTiming: timing({ input: 'cold', imported: 'hit', exported: 'failed' }) })).read(req)).toMatchObject({ state: 'done', cacheSaved: false });
+        const timing = (buildCache: unknown) => ({ prepareMs: 1, buildSteps: { steps: 1, done: 1, cached: 0, errored: 0, slowest: [], buildCache } }) as EnvironmentSetupRecord['bootTiming'];
+        expect(await probe(rec({ bootTiming: timing([{ service: 'a', input: 'cold', imported: 'hit', exported: 'failed' }]) })).read(req)).toMatchObject({ state: 'done', cacheSaved: false });
         expect(await probe(rec({ bootTiming: timing([{ service: 'a', input: 'cold', imported: 'hit', exported: 'landed' }, { service: 'b', input: 'cold', imported: 'hit', exported: 'off' }]) })).read(req)).toMatchObject({ cacheSaved: false });
-        expect(await probe(rec({ bootTiming: timing({ input: 'cold', imported: 'hit', exported: 'landed' }) })).read(req)).not.toHaveProperty('cacheSaved');
+        expect(await probe(rec({ bootTiming: timing([{ service: 'a', input: 'cold', imported: 'hit', exported: 'landed' }]) })).read(req)).not.toHaveProperty('cacheSaved');
         expect(await probe(rec({})).read(req)).not.toHaveProperty('cacheSaved');
     });
     it('reports another ref when the setup did not boot the default branch', async () => {

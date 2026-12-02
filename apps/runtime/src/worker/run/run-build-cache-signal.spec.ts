@@ -1,5 +1,5 @@
 import { isBlocked } from '@libs/runtime/environment';
-import type { BuildCacheReport } from '@libs/runtime/protocol';
+import type { BuildCacheReport } from '@libs/runtime/environment';
 
 import { shopRunRequest } from '../../e2e/fixtures';
 import { runRuntimeRun } from './run-orchestrator';
@@ -41,7 +41,7 @@ async function runWith(sides: { base?: SideCache; pr?: SideCache }, opts: { temp
         const c = await acquire(r);
         const s = sides[r.ref.side as 'base' | 'pr'];
         if (isBlocked(c) || !s) return c;
-        return { ...c, timing: { prepareMs: 1_000, ...(s.cache ? { buildCache: s.cache } : {}) }, ...(s.granted ? { cacheGranted: true } : {}) };
+        return { ...c, timing: { prepareMs: 1_000, ...(s.cache ? { buildSteps: { steps: 1, done: 1, cached: 0, errored: 0, slowest: [], buildCache: s.cache } } : {}) }, ...(s.granted ? { cacheGranted: true } : {}) };
     };
     const req = shopRunRequest();
     await seed(projection, req);
@@ -50,9 +50,9 @@ async function runWith(sides: { base?: SideCache; pr?: SideCache }, opts: { temp
     return { run: (await projection.get(req.runId))!, logged, alarms, hasReady, req };
 }
 
-const HIT: BuildCacheReport = { input: 'cold', imported: 'hit', exported: 'off' };
-const MISS: BuildCacheReport = { input: 'cold', imported: 'not_found', exported: 'off' };
-const OFF: BuildCacheReport = { input: 'state_overlay', imported: 'off', exported: 'off' };
+const HIT: BuildCacheReport = [{ service: 'app', input: 'cold', imported: 'hit', exported: 'off' }];
+const MISS: BuildCacheReport = [{ service: 'app', input: 'cold', imported: 'not_found', exported: 'off' }];
+const OFF: BuildCacheReport = [{ service: 'app', input: 'state_overlay', imported: 'off', exported: 'off' }];
 
 describe('the build cache signal of a Run', () => {
     it('keeps each side per side, apart from bootTiming, with a service name cleaned', async () => {
@@ -62,7 +62,7 @@ describe('the build cache signal of a Run', () => {
         ];
         const { run } = await runWith({ base: { cache: HIT }, pr: { cache: perService } });
         expect(run.buildCache).toEqual([
-            { side: 'base', ...HIT },
+            { side: 'base', ...HIT[0] },
             { side: 'pr', service: 'api', input: 'state_seed', imported: 'hit', exported: 'off' },
             { side: 'pr', service: 'web', input: 'cold', imported: 'not_found', exported: 'off' },
         ]);
@@ -79,11 +79,11 @@ describe('the build cache signal of a Run', () => {
         ['off', OFF],
     ])('ALARM: the cache was granted, the template is ready and the import answered %s', async (_n, cache) => {
         const { alarms } = await runWith({ base: { cache: HIT, granted: true }, pr: { cache, granted: true } });
-        expect(alarms).toEqual([expect.objectContaining({ level: 'warn', alarm: true, side: 'pr', buildCacheInput: cache === MISS ? 'cold' : 'state_overlay', buildCacheImported: cache.imported })]);
+        expect(alarms).toEqual([expect.objectContaining({ level: 'warn', alarm: true, side: 'pr', buildCacheInput: cache === MISS ? 'cold' : 'state_overlay', buildCacheImported: cache[0].imported })]);
     });
 
     it('the alarm names each side that missed, and never a service name', async () => {
-        const { alarms } = await runWith({ base: { cache: MISS, granted: true }, pr: { cache: [{ service: 'secret-service-name', ...MISS }], granted: true } });
+        const { alarms } = await runWith({ base: { cache: MISS, granted: true }, pr: { cache: [{ ...MISS[0], service: 'secret-service-name' }], granted: true } });
         expect(alarms.map((a) => a.side).sort()).toEqual(['base', 'pr']);
         expect(JSON.stringify(alarms)).not.toContain('secret-service-name');
     });

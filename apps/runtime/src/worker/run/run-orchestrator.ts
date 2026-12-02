@@ -1041,7 +1041,7 @@ async function bootSides(run: RunScope, planEarly: boolean): Promise<BootedSides
         // Where each side's builds spent their time, from a cell whose hub accepted the steps.
         const buildSteps = [buildStepsOf('base', base.timing, canaries), buildStepsOf('pr', pr.timing, canaries)].filter((b) => b !== undefined);
         tally.buildSteps = buildSteps;
-        // What the build cache did on each side (claim.ready timing.buildCache), apart from the phases and the steps.
+        // What the build cache did on each side (claim.ready timing.buildSteps.buildCache), apart from the phases and the steps.
         const buildCache = [...buildCacheOf('base', base.timing, canaries), ...buildCacheOf('pr', pr.timing, canaries)];
         await deps.step('boot:time', async () =>
             deps.projection.upsert(req.runId, {
@@ -1068,7 +1068,7 @@ export async function alarmWhenCacheNotReaching(deps: Pick<RunDeps, 'step' | 'te
     if (!deps.templates) return;
     const missed = (['base', 'pr'] as const).flatMap((side) => {
         const c = sides[side];
-        return !isBlocked(c) && c.cacheGranted === true && cacheNotReaching(c.timing?.buildCache) ? [{ side, claim: c }] : [];
+        return !isBlocked(c) && c.cacheGranted === true && cacheNotReaching(c.timing?.buildSteps?.buildCache) ? [{ side, claim: c }] : [];
     });
     if (!missed.length) return;
     const templates = deps.templates;
@@ -1082,7 +1082,7 @@ export async function alarmWhenCacheNotReaching(deps: Pick<RunDeps, 'step' | 'te
     });
     if (!ready) return;
     for (const { side, claim } of missed) {
-        deps.log?.warn({ msg: 'run.build_cache_not_reaching', alarm: true, runId: req.runId, orgId: req.organizationId, environmentId: req.environment.environmentId, side, claimId: claim.claimId, ...buildCacheLogFields(claim.timing?.buildCache) });
+        deps.log?.warn({ msg: 'run.build_cache_not_reaching', alarm: true, runId: req.runId, orgId: req.organizationId, environmentId: req.environment.environmentId, side, claimId: claim.claimId, ...buildCacheLogFields(claim.timing?.buildSteps?.buildCache) });
     }
 }
 

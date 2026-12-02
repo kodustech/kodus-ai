@@ -973,7 +973,7 @@ export class ClaimService {
         }
         const { manifest, observer, timing } = outcome.body;
         // The phases as numbers; the build steps (names) go with the claim to the Run, not into this line.
-        const { buildSteps, buildCache, phases: named, ...phases } = timing ?? { prepareMs: 0 };
+        const { buildSteps, phases: named, ...phases } = timing ?? { prepareMs: 0 };
         // The image store's grant names the build cache for this claim: a build that imports nothing then is a cache that does not reach it.
         const cacheGranted = !!store?.grant.repos.some((r) => r.scope === 'cache' && r.pull);
         this.log('info', 'claim.ready', {
@@ -984,9 +984,9 @@ export class ClaimService {
             // A phase named from a Dockerfile line is repository text: telemetry says "build step" (telemetryPhaseName).
             ...(named?.length ? { slowestPhases: named.slice(0, 3).map((p) => `${telemetryPhaseName(p.name)}:${p.ms}`) } : {}),
             ...(buildSteps ? { buildSteps: buildSteps.steps, buildStepsCached: buildSteps.cached, slowestBuildStepMs: buildSteps.slowest[0]?.ms ?? 0 } : {}),
-            // What the build cache did (claim.ready timing.buildCache): where the build began, what its import answered, whether its export landed.
-            ...buildCacheLogFields(buildCache),
-            ...(buildCache ? { cacheGranted } : {}),
+            // What the build cache did (claim.ready timing.buildSteps.buildCache): where the build began, what its import answered, whether its export landed.
+            ...buildCacheLogFields(buildSteps?.buildCache),
+            ...(buildSteps?.buildCache ? { cacheGranted } : {}),
             services: manifest.services.length,
             seedSha: manifest.seedSha,
         });

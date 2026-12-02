@@ -671,28 +671,6 @@ export const BuildStepsSchema = z.strictObject({
 export type BuildSteps = z.infer<typeof BuildStepsSchema>;
 
 /**
- * claim.ready timing.buildCache: what the build cache did for the boot's image
- * builds, so a cache that does not work is seen at once instead of as a slow
- * build (docs/runtime/build-cache.md "Signals"). `input`: what the build began
- * from (cold: nothing, state_seed: the environment's seeded build state,
- * state_overlay: that state plus an overlay, none: no build ran). `imported`:
- * what the import of the shared cache answered (hit, not_found: the repository
- * held none, error, off: not asked). `exported`: whether the cache this build
- * made reached the store (landed, failed, off: not asked to seed). One entry for
- * the boot, or one per service.
- */
-export const BuildCacheSchema = z.strictObject({
-    input: z.enum(['cold', 'state_seed', 'state_overlay', 'none']),
-    imported: z.enum(['hit', 'not_found', 'error', 'off']),
-    exported: z.enum(['landed', 'failed', 'off']),
-});
-export type BuildCache = z.infer<typeof BuildCacheSchema>;
-export const BuildCacheByServiceSchema = BuildCacheSchema.extend({ service: z.string().min(1).max(128) });
-export type BuildCacheByService = z.infer<typeof BuildCacheByServiceSchema>;
-export const BuildCacheReportSchema = z.union([BuildCacheSchema, z.array(BuildCacheByServiceSchema).min(1).max(16)]);
-export type BuildCacheReport = z.infer<typeof BuildCacheReportSchema>;
-
-/**
  * claim.ready timing.phases and claim.failed phases: where the boot spent its
  * time, in words a person reads at a glance ("yarn install", "export layers",
  * "pull image", "compose up", "first healthy"), slowest first, at most 8.
@@ -1175,8 +1153,6 @@ export const MessageBodySchemas = {
                 snapshotMs: ms.optional(),
                 // Only to a hub whose hello ack accepts readyBuildSteps.
                 buildSteps: BuildStepsSchema.optional(),
-                // What the build cache did for the boot's builds (BuildCacheSchema); an older cell sends none.
-                buildCache: BuildCacheReportSchema.optional(),
                 // Only to a hub whose hello ack accepts bootPhases.
                 phases: BootPhasesSchema.optional(),
             })

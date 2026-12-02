@@ -176,7 +176,7 @@ export interface RuntimeRunProjection {
      */
     buildSteps?: RunBuildSteps[];
     /**
-     * What the build cache did for each side's builds (claim.ready timing.buildCache, docs/runtime/build-cache.md "Signals"),
+     * What the build cache did for each side's builds (claim.ready timing.buildSteps.buildCache, docs/runtime/build-cache.md "Signals"),
      * for the sides whose cell sent it; one entry per service when the cell reported per service.
      */
     buildCache?: RunBuildCache[];

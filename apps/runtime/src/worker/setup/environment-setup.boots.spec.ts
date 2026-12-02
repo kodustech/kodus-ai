@@ -1,5 +1,5 @@
 import type { RuntimeEnvironmentSetupRequested } from '@libs/runtime/api/domain/runtime-commands';
-import type { Claim, EnvironmentRuntime } from '@libs/runtime/environment';
+import type { BuildCacheReport, Claim, EnvironmentRuntime } from '@libs/runtime/environment';
 
 import { testSetupService } from '../../testing/setup-service';
 import { capacityBlocked } from '../env/hub-environment-runtime';
@@ -99,23 +99,23 @@ describe('setup boots', () => {
     // The build cache is what makes the next PR build fast: a seeding setup whose export did not land says so on its boot
     // step, and the setup still ends active (the environment boots without it).
     describe('the build cache signal', () => {
-        const withCache = (buildCache: NonNullable<NonNullable<Claim['timing']>['buildCache']>) => ({ ...TIMING, buildCache });
+        const withCache = (buildCache: BuildCacheReport) => ({ ...TIMING, buildSteps: { steps: 1, done: 1, cached: 0, errored: 0, slowest: [], buildCache } });
         const bootDetail = (rec: { steps: Array<{ name: string; detail?: string }> }) => rec.steps.find((s) => s.name === 'boot')!.detail ?? '';
 
         it.each([
-            ['failed', { input: 'cold', imported: 'hit', exported: 'failed' }],
-            ['off', { input: 'cold', imported: 'hit', exported: 'off' }],
+            ['failed', [{ service: 'a', input: 'cold', imported: 'hit', exported: 'failed' }]],
+            ['off', [{ service: 'a', input: 'cold', imported: 'hit', exported: 'off' }]],
         ] as const)('a default-branch setup whose export is %s says "the build cache was not saved" on its boot step, and stays active', async (_n, cache) => {
             const rec = await testSetupService({ envForSetup: () => env(ready(withCache(cache))) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
             expect(rec.refSource).toBe('default_branch');
             expect(rec.state).toBe('active');
             expect(bootDetail(rec)).toContain('the build cache was not saved');
             // The record shows the signal itself too (its bootTiming is the claim's timing).
-            expect(rec.bootTiming?.buildCache).toEqual(cache);
+            expect(rec.bootTiming?.buildSteps?.buildCache).toEqual(cache);
         });
 
         it('says nothing when the export landed, when the cell sent no signal, or when no build ran', async () => {
-            for (const timing of [withCache({ input: 'cold', imported: 'not_found', exported: 'landed' }), TIMING, withCache({ input: 'none', imported: 'off', exported: 'off' })]) {
+            for (const timing of [withCache([{ service: 'a', input: 'cold', imported: 'not_found', exported: 'landed' }]), TIMING, withCache([{ service: 'a', input: 'none', imported: 'off', exported: 'off' }])]) {
                 const rec = await testSetupService({ envForSetup: () => env(ready(timing)) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
                 expect(bootDetail(rec)).not.toContain('not saved');
             }

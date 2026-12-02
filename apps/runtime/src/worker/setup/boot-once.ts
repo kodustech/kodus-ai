@@ -252,8 +252,8 @@ async function recordBootedClaim(run: SetupRun, b: BootAttempt, claim: Claim): P
     if (claim.timing) rec.bootTiming = claim.timing;
     // A boot that seeds the build cache (the default branch's, a template's) whose export did not land: the next PR build starts cold.
     // Said on the boot step and in a warning, never a failure of the setup (the environment boots without it).
-    const unsaved = rec.refSource === 'default_branch' && cacheNotSaved(claim.timing?.buildCache);
-    if (unsaved) setupLogger.warn({ msg: 'setup.build_cache_not_saved', environmentId: rec.environmentId, template: run.cmd.key.startsWith('template:'), ...buildCacheLogFields(claim.timing?.buildCache) });
+    const unsaved = rec.refSource === 'default_branch' && cacheNotSaved(claim.timing?.buildSteps?.buildCache);
+    if (unsaved) setupLogger.warn({ msg: 'setup.build_cache_not_saved', environmentId: rec.environmentId, template: run.cmd.key.startsWith('template:'), ...buildCacheLogFields(claim.timing?.buildSteps?.buildCache) });
     await run.journal.done(b.step, `cell ${claim.cellId}${unsaved ? `; ${CACHE_NOT_SAVED_DETAIL}` : ''}`);
     rec.boots = withSetupBoot(rec.boots, b.step, 'ready');
 }
