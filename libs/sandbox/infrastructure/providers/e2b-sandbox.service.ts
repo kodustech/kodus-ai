@@ -1386,7 +1386,9 @@ export class E2BSandboxService implements ISandboxProvider {
             context: E2BSandboxService.name,
             metadata: { sandboxId },
         });
-        return Sandbox.connect(sandboxId, { apiKey });
+        // e2b >= 2.51 no longer presets a timeout on connect; keep the 5 minutes
+        // the SDK used to send instead of depending on the API's default.
+        return Sandbox.connect(sandboxId, { apiKey, timeoutMs: 300_000 });
     }
 
     private async installDependencies(sandbox: Sandbox): Promise<void> {
@@ -1712,8 +1714,10 @@ export class E2BSandboxService implements ISandboxProvider {
                     lifecycle: { onTimeout: 'pause', autoResume: true }, // SBX-03: pause not kill; autoResume must be explicit
                     // envd (which runs commands as any user, root included)
                     // answers only with the access token the SDK holds, so
-                    // a process inside the sandbox cannot use it. SDK
-                    // default, pinned because the privilege drop relies on it.
+                    // a process inside the sandbox cannot use it. The privilege
+                    // drop relies on it. Since e2b 2.51 every sandbox is created
+                    // secured (v2 endpoint) and this option is deprecated and
+                    // ignored; kept so a downgrade cannot silently lose it.
                     secure: true,
                 });
                 return { sandbox, usedTemplate: true };
