@@ -154,10 +154,10 @@ step 7 "verify the binary on the host"
 if [ "$DRY" = 1 ]; then
   log "would: sha256sum $HOST_BIN equals the built one; $HOST_BIN -version starts with '$VERSION ($SHA)'"
 else
-  REMOTE_SUM=$(boat_exec "$HOST_ID" sha256sum "$HOST_BIN") || die "sha256sum failed"
+  REMOTE_SUM=$(boat_exec "$HOST_ID" sudo sha256sum "$HOST_BIN") || die "sha256sum failed"
   REMOTE_SUM=${REMOTE_SUM%% *}
   [ "$REMOTE_SUM" = "$LOCAL_SUM" ] || die "host binary sha256 $REMOTE_SUM != built $LOCAL_SUM"
-  GOT=$(boat_exec "$HOST_ID" "$HOST_BIN" -version) || die "cell -version failed"
+  GOT=$(boat_exec "$HOST_ID" sudo "$HOST_BIN" -version) || die "cell -version failed"
   log "cell -version: $GOT"
   if [ "$MODE" = build ]; then
     case "$GOT" in "$VERSION ($SHA)"*) ;; *) die "version '$GOT' does not start with '$VERSION ($SHA)'" ;; esac
