@@ -25,7 +25,7 @@ class FakeSetupHosts implements SetupHostPort {
     readonly events: string[] = [];
     /** What each setup host was created from, in order. */
     readonly from: string[] = [];
-    bake: { ok: true; fingerprint: string; ref: 'default_branch'; sha?: string } | { ok: false; reason: string } = { ok: true, fingerprint: FP, ref: 'default_branch' };
+    bake: { ok: true; fingerprint: string; ref: 'default_branch'; sha?: string; cacheSaved?: false } | { ok: false; reason: string } = { ok: true, fingerprint: FP, ref: 'default_branch' };
     constructor(private readonly provider: FakeHostProvider) {}
     async boot(req: { hostId: string; base: string; from?: string }) {
         this.booted.push(req.hostId);
@@ -66,6 +66,22 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(name);
         expect(w.hosts.sealed).toEqual(w.hosts.booted);
         expect(w.hosts.destroyed).toEqual(w.hosts.booted);
+    });
+
+    it('a template whose build cache was not saved is still ready, says so in its result and in a warning, and a saved one says nothing', async () => {
+        const w = world();
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        w.hosts.bake = { ok: true, fingerprint: FP, ref: 'default_branch', cacheSaved: false };
+        const r = await buildEnvironmentTemplate(w.req, { ...w.deps, log: (m, f) => void logs.push([m, f]) });
+        expect(r).toMatchObject({ ok: true, reused: false, cacheNotSaved: true });
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', FP, BASE));
+        expect(logs).toEqual([['template.cache_not_saved', expect.objectContaining({ environmentId: 'env-shop', warning: 'the build cache was not saved' })]]);
+
+        const saved = world();
+        const savedLogs: string[] = [];
+        const ok = await buildEnvironmentTemplate(saved.req, { ...saved.deps, log: (m) => void savedLogs.push(m) });
+        expect(ok).not.toHaveProperty('cacheNotSaved');
+        expect(savedLogs).toEqual([]);
     });
 
     it("replaces the environment's older template: the new one is the one Runs start from, the old snapshot is deleted", async () => {

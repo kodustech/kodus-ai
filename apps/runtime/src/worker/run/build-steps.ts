@@ -1,5 +1,6 @@
 import type { ClaimTiming } from '@libs/runtime/environment';
-import type { RunBuildSteps } from '@libs/runtime/run';
+import type { RunBuildCache, RunBuildSteps } from '@libs/runtime/run';
+import { buildCacheEntries } from '@libs/runtime/environment';
 import { redactPatterns } from '@libs/runtime/redaction';
 
 import { type Canary, redactCanaries } from '../canary/canary';
@@ -31,8 +32,8 @@ export function buildStepsOf(side: 'base' | 'pr', timing: ClaimTiming | undefine
 }
 
 /** A side's timing as bootTiming keeps it: the phases only, the steps live in `buildSteps`. */
-export function phasesOf(timing: ClaimTiming): Omit<ClaimTiming, 'buildSteps'> {
-    const { buildSteps: _steps, ...phases } = timing;
+export function phasesOf(timing: ClaimTiming): Omit<ClaimTiming, 'buildSteps' | 'buildCache'> {
+    const { buildSteps: _steps, buildCache: _cache, ...phases } = timing;
     return phases;
 }
 
@@ -42,4 +43,15 @@ export function slowestForLog(all: RunBuildSteps[], n = 3): Array<{ side: string
         .flatMap((b) => b.slowest.map((s) => ({ side: b.side, service: s.service, ms: s.ms })))
         .sort((a, b) => b.ms - a.ms)
         .slice(0, n);
+}
+
+/** One side's build cache signal for the projection, one entry per service when the cell sent it so; none from a cell that sent nothing. */
+export function buildCacheOf(side: 'base' | 'pr', timing: ClaimTiming | undefined, canaries: Canary[] = []): RunBuildCache[] {
+    return buildCacheEntries(timing?.buildCache).map((e) => ({
+        side,
+        ...(e.service ? { service: clean(e.service, MAX_SERVICE, canaries) } : {}),
+        input: e.input,
+        imported: e.imported,
+        exported: e.exported,
+    }));
 }

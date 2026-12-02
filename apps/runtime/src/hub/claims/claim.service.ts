@@ -1,5 +1,5 @@
 import { type ClaimState, isClaimStateIn, isFinalClaimState, LIVE_CLAIM_STATES, MACHINE_HOLDING_CLAIM_STATES, OPEN_CLAIM_STATES } from '@libs/runtime/contracts/enums';
-import { type AcquireRequest, type Blocked, type Claim, claimCeilingSeconds, isolationUnavailable, machineMinutesExhausted, prImageUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
+import { type AcquireRequest, type Blocked, buildCacheLogFields, type Claim, claimCeilingSeconds, isolationUnavailable, machineMinutesExhausted, prImageUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
 import { LATEST_IMAGE } from '@libs/runtime/gate/gate';
 import { type BootPhases, type ClaimRepo, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
@@ -836,7 +836,7 @@ export class ClaimService {
         } finally {
             stopRefresh?.();
         }
-        const result = await this.readyOutcome(session, ids, req, at, deadlines, hold, approvals, outcome);
+        const result = await this.readyOutcome(session, ids, req, at, deadlines, hold, approvals, outcome, store);
         if (!layers || 'status' in result) return result;
         const toolLayers = await this.layers.settle({ ids: { cellId, claimId, orgId: req.organizationId }, layers, asked: req.sandboxEgress ?? [], states: outcome.type === 'ready' ? outcome.body.toolLayers : undefined, build: true });
         return { ...result, toolLayers };
@@ -909,6 +909,7 @@ export class ClaimService {
         hold: boolean,
         approvals: boolean,
         outcome: ReadyOutcome,
+        store?: PreparedImageStore,
     ): Promise<Claim | Blocked> {
         const { cellId, claimId } = ids;
         const { leaseExpiresAt, hardExpiresAt } = deadlines;
@@ -972,7 +973,9 @@ export class ClaimService {
         }
         const { manifest, observer, timing } = outcome.body;
         // The phases as numbers; the build steps (names) go with the claim to the Run, not into this line.
-        const { buildSteps, phases: named, ...phases } = timing ?? { prepareMs: 0 };
+        const { buildSteps, buildCache, phases: named, ...phases } = timing ?? { prepareMs: 0 };
+        // The image store's grant names the build cache for this claim: a build that imports nothing then is a cache that does not reach it.
+        const cacheGranted = !!store?.grant.repos.some((r) => r.scope === 'cache' && r.pull);
         this.log('info', 'claim.ready', {
             ...ids,
             waitedMs,
@@ -981,6 +984,9 @@ export class ClaimService {
             // A phase named from a Dockerfile line is repository text: telemetry says "build step" (telemetryPhaseName).
             ...(named?.length ? { slowestPhases: named.slice(0, 3).map((p) => `${telemetryPhaseName(p.name)}:${p.ms}`) } : {}),
             ...(buildSteps ? { buildSteps: buildSteps.steps, buildStepsCached: buildSteps.cached, slowestBuildStepMs: buildSteps.slowest[0]?.ms ?? 0 } : {}),
+            // What the build cache did (claim.ready timing.buildCache): where the build began, what its import answered, whether its export landed.
+            ...buildCacheLogFields(buildCache),
+            ...(buildCache ? { cacheGranted } : {}),
             services: manifest.services.length,
             seedSha: manifest.seedSha,
         });
@@ -1007,6 +1013,7 @@ export class ClaimService {
             observer: { id: observer.id, state: observer.state },
             manifest: { services: manifest.services, expose: manifest.expose, imageId: manifest.imageId, seedSha: manifest.seedSha },
             ...(timing ? { timing } : {}),
+            ...(cacheGranted ? { cacheGranted } : {}),
             ...(evicted ? { buildStateEvictedAt: evicted } : {}),
         };
     }

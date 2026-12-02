@@ -55,6 +55,7 @@ import { HubCellDataPurger, HubClaimReleaser, HubClient, HubEgressPolicyPusher, 
 import { EVIDENCE_CONFIG, EVIDENCE_STORE, RuntimeEvidenceService } from './evidence/evidence.service';
 import { PgRunClaims } from './persistence/pg-run-claims';
 import { PgStabilityHistory } from './run/pg-stability-history';
+import { PgEnvTemplates } from '../shared/persistence/env-templates';
 import { PgKeptCheckResults } from './run/pg-kept-check-results';
 import { AmqpPublishRequester } from './publish/amqp-publish-requester';
 import { SealedSecretOpener, SECRET_OPENER } from './secrets/sealed-tokens';
@@ -234,6 +235,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                             pastPlans: new StepPastPlans(projection, async (id) => (await DBOS.listWorkflowSteps(id))?.map((s) => ({ name: s.name, output: s.output }))),
                             stability: new PgStabilityHistory(pool),
                             keptCheckResults: new PgKeptCheckResults(pool),
+                            templates: new PgEnvTemplates(pool),
                             claims: new PgRunClaims(pool),
                             releaser: new HubClaimReleaser(hub),
                             publisher: new AmqpPublishRequester(amqp),

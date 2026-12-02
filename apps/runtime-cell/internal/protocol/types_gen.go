@@ -475,6 +475,7 @@ type ReadyTiming struct {
 	ReadyMs    *int64                 `json:"readyMs,omitempty"`
 	SnapshotMs *int64                 `json:"snapshotMs,omitempty"`
 	BuildSteps *ReadyTimingBuildSteps `json:"buildSteps,omitempty"`
+	BuildCache json.RawMessage        `json:"buildCache,omitempty"`
 	Phases     []BootPhase            `json:"phases,omitempty"`
 }
 

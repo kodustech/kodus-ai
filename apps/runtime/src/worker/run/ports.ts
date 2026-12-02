@@ -232,6 +232,11 @@ export interface RunDeps {
     pastPlans?: PastPlans;
     /** The probes' stability history (ADR-050); absent: every probe starts with the table's default and nothing is recorded. */
     stability?: StabilityHistory;
+    /**
+     * Whether the environment has a ready template (runtime_env_templates): with the build cache granted to a side, a ready
+     * template means the cache is expected to reach it (run-orchestrator.ts, the build cache alarm). Absent: no alarm.
+     */
+    templates?: { hasReady(organizationId: string, environmentId: string): Promise<boolean> };
     /** Where each Run's kept-check outcomes go (runtime_kept_check_results); absent: they stay on the Run only. */
     keptCheckResults?: KeptCheckResults;
 }

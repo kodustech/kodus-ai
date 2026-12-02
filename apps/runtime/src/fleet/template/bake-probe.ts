@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 
+import { cacheNotSaved } from '@libs/runtime/environment';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 import { boundKeyOfTemplate } from '@libs/runtime/placement/candidate-pools';
 import { templateKeyOf } from '@libs/runtime/run/build-inputs';
@@ -55,6 +56,6 @@ export class SetupRecordBakeProbe implements BakeProbe {
         if (rec.state === 'blocked') return { state: 'failed', reason: 'bake_failed' };
         const fingerprint = bakeFingerprintOf(rec);
         if (!fingerprint) return { state: 'failed', reason: 'bake_failed' };
-        return { state: 'done', fingerprint, ref: rec.refSource === 'default_branch' ? 'default_branch' : 'other', ...(rec.sha ? { sha: rec.sha } : {}), ...(rec.cellId ? { cellId: rec.cellId } : {}) };
+        return { state: 'done', fingerprint, ref: rec.refSource === 'default_branch' ? 'default_branch' : 'other', ...(rec.sha ? { sha: rec.sha } : {}), ...(rec.cellId ? { cellId: rec.cellId } : {}), ...(cacheNotSaved(rec.bootTiming?.buildCache) ? { cacheSaved: false as const } : {}) };
     }
 }

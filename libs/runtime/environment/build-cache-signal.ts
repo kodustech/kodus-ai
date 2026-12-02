@@ -1,0 +1,42 @@
+import type { BuildCache, BuildCacheReport } from '@libs/runtime/protocol';
+
+// What a boot's build cache did (claim.ready timing.buildCache, docs/runtime/build-cache.md "Signals"). Pure reading of
+// the cell's report, shared by the hub's log, the setup record and the Run's alarm, so each says the same thing.
+
+/** One entry per service, or one for the whole boot (service undefined). A report from a cell is untrusted: anything else reads as none. */
+export function buildCacheEntries(report: BuildCacheReport | undefined): Array<BuildCache & { service?: string }> {
+    if (!report) return [];
+    return (Array.isArray(report) ? report : [report]).filter((e) => !!e && typeof e === 'object');
+}
+
+/** A build ran for this entry (`input` none: nothing was built, so nothing was imported or exported). */
+const built = (e: BuildCache) => e.input !== 'none';
+
+/** The values an entry set holds of one field, in first-seen order, joined with `+` (never a service name: it is repository text). */
+function valuesOf<K extends keyof BuildCache>(entries: BuildCache[], field: K): string | undefined {
+    const seen = [...new Set(entries.map((e) => e[field]))];
+    return seen.length ? seen.join('+') : undefined;
+}
+
+/** The report as log fields: each field's distinct values over the services. Empty when the cell sent none. */
+export function buildCacheLogFields(report: BuildCacheReport | undefined): { buildCacheInput?: string; buildCacheImported?: string; buildCacheExported?: string } {
+    const entries = buildCacheEntries(report);
+    if (!entries.length) return {};
+    return { buildCacheInput: valuesOf(entries, 'input'), buildCacheImported: valuesOf(entries, 'imported'), buildCacheExported: valuesOf(entries, 'exported') };
+}
+
+/**
+ * A build that was asked to seed the cache (a default-branch setup or a template) whose export did not land, 'off'
+ * included: the cache the next PR build needs was not saved. False when the cell said nothing or built nothing.
+ */
+export function cacheNotSaved(report: BuildCacheReport | undefined): boolean {
+    return buildCacheEntries(report).some((e) => built(e) && e.exported !== 'landed');
+}
+
+/** A build that ran and imported nothing: the cache it was granted did not reach it (not_found, or never asked: off). */
+export function cacheNotReaching(report: BuildCacheReport | undefined): boolean {
+    return buildCacheEntries(report).some((e) => built(e) && (e.imported === 'not_found' || e.imported === 'off'));
+}
+
+/** The words a setup step and a template log carry when the cache was not saved. */
+export const CACHE_NOT_SAVED_DETAIL = 'the build cache was not saved';

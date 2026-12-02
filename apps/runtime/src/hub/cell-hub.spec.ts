@@ -1778,6 +1778,31 @@ describe('CellHub', () => {
             expect(JSON.stringify(line)).not.toContain('go build');
         });
 
+        it('the build cache signal reaches the claim and the claim.ready line, as values and never a service name', async () => {
+            const ctx = setup();
+            const c = await ctx.connect('cell-a', 'kodus', { ...CURRENT_CELL, features: [...CURRENT_CELL.features!, 'readyBuildSteps'] });
+            const buildCache = [
+                { service: 'repo-text-service', input: 'cold', imported: 'not_found', exported: 'failed' },
+                { service: 'other-service', input: 'state_overlay', imported: 'hit', exported: 'landed' },
+            ];
+            const claim: any = await ctx.acquireOn(c, 'cell-a', 'org-a', 'ready', { timing: { prepareMs: 5_000, buildCache } });
+            expect(claim.timing.buildCache).toEqual(buildCache);
+            const line = ctx.logs.find((l) => l.msg === 'claim.ready')!;
+            expect(line).toMatchObject({ buildCacheInput: 'cold+state_overlay', buildCacheImported: 'not_found+hit', buildCacheExported: 'failed+landed' });
+            expect(JSON.stringify(line)).not.toContain('repo-text-service');
+        });
+
+        it('a whole-boot build cache report is logged as it is, and a cell that sends none logs none', async () => {
+            const ctx = setup();
+            const c = await ctx.connect('cell-a', 'kodus', { ...CURRENT_CELL, features: [...CURRENT_CELL.features!, 'readyBuildSteps'] });
+            await ctx.acquireOn(c, 'cell-a', 'org-a', 'ready', { timing: { prepareMs: 5_000, buildCache: { input: 'state_seed', imported: 'off', exported: 'landed' } } });
+            expect(ctx.logs.find((l) => l.msg === 'claim.ready')).toMatchObject({ buildCacheInput: 'state_seed', buildCacheImported: 'off', buildCacheExported: 'landed' });
+            const none = setup();
+            const d = await none.connect('cell-a', 'kodus', CURRENT_CELL);
+            await none.acquireOn(d, 'cell-a', 'org-a', 'ready', { timing: { prepareMs: 5_000 } });
+            expect(none.logs.find((l) => l.msg === 'claim.ready')).not.toHaveProperty('buildCacheInput');
+        });
+
         it("an older cell's ready, without buildSteps or without timing, binds as before", async () => {
             const ctx = setup();
             const c = await ctx.connect('cell-a', 'kodus', CURRENT_CELL);

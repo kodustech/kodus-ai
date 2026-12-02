@@ -59,6 +59,8 @@ export interface RunDependenciesOptions {
     stability?: StabilityHistory;
     /** Each Run's kept-check outcomes (runtime_kept_check_results); absent: they stay on the Run only. */
     keptCheckResults?: KeptCheckResults;
+    /** Whether an environment has a ready template (the build cache alarm of a Run's boot); absent: no alarm. */
+    templates?: RunDeps['templates'];
     /** The EnvironmentRuntime of a Run or a setup: the hub client in production, a fake in tests. */
     environment: (ctx: EnvironmentContext) => EnvironmentRuntime;
     /** Explicit development/test fake path only; production environments must implement claim renewal. */
@@ -219,6 +221,7 @@ export class RunDependenciesFactory implements RunDepsFactory {
             ...(this.deps.pastPlans ? { pastPlans: this.deps.pastPlans } : {}),
             ...(this.deps.stability ? { stability: this.deps.stability } : {}),
             ...(this.deps.keptCheckResults ? { keptCheckResults: this.deps.keptCheckResults } : {}),
+            ...(this.deps.templates ? { templates: this.deps.templates } : {}),
             ...(this.deps.suite ? { suite: this.deps.suite(this) } : {}),
         };
     }

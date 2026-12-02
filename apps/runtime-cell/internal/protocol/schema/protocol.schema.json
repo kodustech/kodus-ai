@@ -1492,6 +1492,95 @@
               ],
               "additionalProperties": false
             },
+            "buildCache": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "input": {
+                      "type": "string",
+                      "enum": [
+                        "cold",
+                        "state_seed",
+                        "state_overlay",
+                        "none"
+                      ]
+                    },
+                    "imported": {
+                      "type": "string",
+                      "enum": [
+                        "hit",
+                        "not_found",
+                        "error",
+                        "off"
+                      ]
+                    },
+                    "exported": {
+                      "type": "string",
+                      "enum": [
+                        "landed",
+                        "failed",
+                        "off"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "input",
+                    "imported",
+                    "exported"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "input": {
+                        "type": "string",
+                        "enum": [
+                          "cold",
+                          "state_seed",
+                          "state_overlay",
+                          "none"
+                        ]
+                      },
+                      "imported": {
+                        "type": "string",
+                        "enum": [
+                          "hit",
+                          "not_found",
+                          "error",
+                          "off"
+                        ]
+                      },
+                      "exported": {
+                        "type": "string",
+                        "enum": [
+                          "landed",
+                          "failed",
+                          "off"
+                        ]
+                      },
+                      "service": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      }
+                    },
+                    "required": [
+                      "input",
+                      "imported",
+                      "exported",
+                      "service"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              ]
+            },
             "phases": {
               "maxItems": 8,
               "type": "array",

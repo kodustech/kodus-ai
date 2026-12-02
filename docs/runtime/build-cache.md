@@ -262,3 +262,33 @@ The agent then adds `not measured`: the claim's time from acquire to ready (or t
 second or more. BuildKit steps that ran side by side add up to more than the wall time, so it is a lower bound; it
 is never negative. A Run whose `not measured` grows has a step nobody times: name it here. The claim.* frames still carry
 at most 8 phases (slowest first), taken after the remainder is added, so it shows when it is among the slowest.
+
+## Signals
+
+The cache fails silently by nature (a missed import is a slow build, a failed export is a cold build one PR later), so the
+cell says what it did and the hub and worker turn a bad answer into something a person sees. Source of truth:
+`libs/runtime/protocol/messages.ts` `BuildCacheSchema`; reading rules: `libs/runtime/environment/build-cache-signal.ts`.
+
+**The field.** `claim.ready timing.buildCache`, one entry for the boot or one per service:
+`input` (`cold`, `state_seed`, `state_overlay`, `none`: what the build began from; `none`: no build ran), `imported`
+(`hit`, `not_found`, `error`, `off`) and `exported` (`landed`, `failed`, `off`). A cell that sends none changes nothing below.
+
+| Where | What it shows | Never |
+|---|---|---|
+| Hub, `claim.ready` log | `buildCacheInput`, `buildCacheImported`, `buildCacheExported`: the distinct values over the services joined with `+`; `cacheGranted` (the claim's grant names `cache` with a pull right) | a service name (repository text) |
+| Setup record | `bootTiming.buildCache`; a setup that seeds (default branch, template) whose export is not `landed` ends its `boot` step detail with "the build cache was not saved", plus a `setup.build_cache_not_saved` warning | fail the setup |
+| Template build | `template.cache_not_saved` warning and `cacheNotSaved: true` in the build result (read from the template setup's record); the template is still saved and ready | fail or retry the build |
+| Run | `buildCache[]` on the projection, per side (and service), apart from `bootTiming` | a service name uncleaned |
+
+**The alarm.** `run.build_cache_not_reaching` (warn, `alarm: true`, with `side`, `claimId` and the three values above) fires
+once per side when all hold: that side's claim was granted the cache (`Claim.cacheGranted`), the environment has a ready
+template (`runtime_env_templates`, `RunDeps.templates`), and a build ran on the side (`input` is not `none`) whose `imported`
+is `not_found` or `off`: the cache the template should have seeded is not reaching the Run. No ready template means no
+alarm (nothing was seeded yet); a template read that fails logs `run.build_cache_template_unread` and raises nothing. The
+Run is never failed or slowed by any of this.
+
+**What to do when it fires.** `not_found`: the seeding build's export did not land (look for `template.cache_not_saved` or
+`setup.build_cache_not_saved` on that environment) or the repository name differs between export and import. `off`: the
+build was never asked to import (the grant reached the claim but the cell did not use it). Pinned by
+`image-store.grant-matrix.spec.ts` (who is granted what), `run-build-cache-signal.spec.ts` (the alarm) and the setup, template
+and hub specs named in the commit.

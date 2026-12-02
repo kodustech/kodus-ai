@@ -176,6 +176,11 @@ export interface RuntimeRunProjection {
      */
     buildSteps?: RunBuildSteps[];
     /**
+     * What the build cache did for each side's builds (claim.ready timing.buildCache, docs/runtime/build-cache.md "Signals"),
+     * for the sides whose cell sent it; one entry per service when the cell reported per service.
+     */
+    buildCache?: RunBuildCache[];
+    /**
      * The commands the agent ran on the base machine to look around before it
      * wrote its probes, in order. Each one's output (redacted, bounded) is
      * evidence at {orgId}/{runId}/base/{stepId}/output; the model's own
@@ -217,6 +222,15 @@ export interface RunBuildSteps {
     errored: number;
     /** The steps that ran longest (cached ones did not run), slowest first, at most 8. */
     slowest: Array<{ service: string; name: string; ms: number }>;
+}
+
+/** One side's build cache signal (see `buildCache`). */
+export interface RunBuildCache {
+    side: 'base' | 'pr';
+    service?: string;
+    input: 'cold' | 'state_seed' | 'state_overlay' | 'none';
+    imported: 'hit' | 'not_found' | 'error' | 'off';
+    exported: 'landed' | 'failed' | 'off';
 }
 
 /** One command the agent ran on the base machine while it explored (see `exploration`). */

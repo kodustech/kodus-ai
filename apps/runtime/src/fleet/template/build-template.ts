@@ -1,5 +1,6 @@
 import { randomBytes } from 'crypto';
 
+import { CACHE_NOT_SAVED_DETAIL } from '@libs/runtime/environment';
 import { ProviderError } from '@libs/runtime/fleet/provider-error';
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import type { HostPool } from '@libs/runtime/fleet/pool';
@@ -36,7 +37,7 @@ export interface SetupHostPort {
     /** Starts a setup host from the cell base, enrolled with a token bound to the template. */
     boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef }): Promise<{ providerId: string; source: TemplateSource }>;
     /** Waits for the environment's setup on that host; what it baked, and on which ref. */
-    waitForBake(req: { hostId: string; organizationId: string; environmentId: string }): Promise<{ ok: true; fingerprint: string; ref: 'default_branch'; sha?: string } | { ok: false; reason: string }>;
+    waitForBake(req: { hostId: string; organizationId: string; environmentId: string }): Promise<{ ok: true; fingerprint: string; ref: 'default_branch'; sha?: string; /** false: the build's cache export did not land (the setup record's timing.buildCache). */ cacheSaved?: false } | { ok: false; reason: string }>;
     /** Stops the cell and removes its identity, the token file and /tmp, so the saved disk holds none. */
     seal(hostId: string): Promise<void>;
     destroy(hostId: string): Promise<void>;
@@ -75,7 +76,7 @@ export interface BuildTemplateRequest {
 
 /** `source`: what the setup host was created from; absent when no host was made (reused, refused, or the boot itself threw). */
 export type BuildTemplateResult =
-    | { ok: true; name: string; reused: boolean; source?: TemplateSource }
+    | { ok: true; name: string; reused: boolean; source?: TemplateSource; /** true: the template is ready but its build cache was not saved, so a PR build starts cold. */ cacheNotSaved?: true }
     | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'provider_blocked' | 'superseded'; cause?: string; source?: TemplateSource };
 
 /** Why a step threw, safe to log and store: a provider's code, or one of this module's own error words; never a free message. */
@@ -240,6 +241,8 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         }
         if (image.state !== 'ready') return await fail('save_failed');
         retired = (await d.store.promote(key, bake.sha)).filter((older) => older !== name);
-        return { ok: true, name, reused: false, ...(source ? { source } : {}) };
+        // Ready, never failed for it; the warning says the next PR build starts without the cache this one should have left.
+        if (bake.cacheSaved === false) d.log?.('template.cache_not_saved', { environmentId: req.environmentId, poolId: req.poolId, warning: CACHE_NOT_SAVED_DETAIL });
+        return { ok: true, name, reused: false, ...(source ? { source } : {}), ...(bake.cacheSaved === false ? { cacheNotSaved: true as const } : {}) };
     }
 }

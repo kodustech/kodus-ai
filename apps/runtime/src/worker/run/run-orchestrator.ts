@@ -8,7 +8,7 @@ import { exercisedSummaryOf } from '@libs/runtime/run/exercised-lines';
 import { isKeptCheckNotRun } from '@libs/runtime/contracts/kept-check';
 import type { ReportExercised } from '@libs/runtime/run/run-report';
 import type { RunCapacityTimeline, RuntimeRunProjection } from '@libs/runtime/run/run-projection';
-import { AcquireRequest, Blocked, Claim, isBlocked, isCapacityWait, readyDeadlineOf, readyTimeoutMinutes } from '@libs/runtime/environment';
+import { AcquireRequest, Blocked, buildCacheLogFields, cacheNotReaching, Claim, isBlocked, isCapacityWait, readyDeadlineOf, readyTimeoutMinutes } from '@libs/runtime/environment';
 import {
     GateStep,
     LATEST_IMAGE,
@@ -77,7 +77,7 @@ import { externalVerificationPlan } from './external-verification';
 import { keptOutcomesOf, type PlayedKeptCheck } from './kept-checks';
 import { planReportOf } from './plan-report';
 import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, uncoveredByMemberNotBooted, uncoveredOf, buildReport, observedOf } from './report';
-import { buildStepsOf, phasesOf } from './build-steps';
+import { buildCacheOf, buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
 import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
 import { replayIntentProbes, replayKeptChecks, replayProbes } from './replay-probes';
@@ -1041,17 +1041,49 @@ async function bootSides(run: RunScope, planEarly: boolean): Promise<BootedSides
         // Where each side's builds spent their time, from a cell whose hub accepted the steps.
         const buildSteps = [buildStepsOf('base', base.timing, canaries), buildStepsOf('pr', pr.timing, canaries)].filter((b) => b !== undefined);
         tally.buildSteps = buildSteps;
+        // What the build cache did on each side (claim.ready timing.buildCache), apart from the phases and the steps.
+        const buildCache = [...buildCacheOf('base', base.timing, canaries), ...buildCacheOf('pr', pr.timing, canaries)];
         await deps.step('boot:time', async () =>
             deps.projection.upsert(req.runId, {
                 bootMs,
                 phaseMs: { boot: baseMs, apply: applyMs },
                 ...(base.timing || pr.timing ? { bootTiming } : {}),
                 ...(buildSteps.length ? { buildSteps } : {}),
+                ...(buildCache.length ? { buildCache } : {}),
                 ...coldBuildOf({ base, pr }),
             }),
         );
     }
+    await alarmWhenCacheNotReaching(deps, req, { base, pr });
     return { booted, base, pr, baseMs, applyMs };
+}
+
+/**
+ * ALARM: a side whose build was granted the environment's build cache, whose environment has a ready template, and whose
+ * build imported none of it (`not_found`, or never asked: `off`). The cache the template should have seeded is not reaching
+ * the Run: the PR build pays for it in minutes, and nothing else says so (docs/runtime/build-cache.md "Signals"). Only a log:
+ * the Run goes on. A template that cannot be read says so and raises nothing.
+ */
+export async function alarmWhenCacheNotReaching(deps: Pick<RunDeps, 'step' | 'templates' | 'log'>, req: Pick<RuntimeRunRequested, 'runId' | 'organizationId' | 'environment'>, sides: { base: Claim | Blocked; pr: Claim | Blocked }): Promise<void> {
+    if (!deps.templates) return;
+    const missed = (['base', 'pr'] as const).flatMap((side) => {
+        const c = sides[side];
+        return !isBlocked(c) && c.cacheGranted === true && cacheNotReaching(c.timing?.buildCache) ? [{ side, claim: c }] : [];
+    });
+    if (!missed.length) return;
+    const templates = deps.templates;
+    const ready = await deps.step('boot:cache_template', async () => {
+        try {
+            return await templates.hasReady(req.organizationId, req.environment.environmentId);
+        } catch (e) {
+            deps.log?.warn({ msg: 'run.build_cache_template_unread', runId: req.runId, error: safeFailure(e) });
+            return false;
+        }
+    });
+    if (!ready) return;
+    for (const { side, claim } of missed) {
+        deps.log?.warn({ msg: 'run.build_cache_not_reaching', alarm: true, runId: req.runId, orgId: req.organizationId, environmentId: req.environment.environmentId, side, claimId: claim.claimId, ...buildCacheLogFields(claim.timing?.buildCache) });
+    }
 }
 
 /**
