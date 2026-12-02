@@ -9,7 +9,7 @@ import { type ResponseDiff, responseDiffOf, type ResponseSample, statusChangeOf,
 import { redactPatterns } from '@libs/runtime/redaction';
 
 import { Canary, CanaryLeakError, containsCanary, redactCanaries, redactDeep } from '../canary/canary';
-import { answered, exitedMessage, type ReadyTarget, RUN_READY_INTERVAL_MS, waitUntilReady } from '../env/ready-check';
+import { answered, exitedMessage, type ReadyTarget, RUN_READY_INTERVAL_MS, STARTING_STATUSES, waitUntilReady } from '../env/ready-check';
 import { checkClaimLease, type ClaimLeaseFailed, throwClaimLeaseFailure } from '../env/claim-liveness';
 import type { StepRunner } from './ports';
 import { playGiven } from './given';
@@ -167,6 +167,11 @@ export interface ReplayArgs {
     /** The 5xx each claim's ready check ended on in this replay (its steady state): the one gateway status a later reset may call stable. */
     steadyErrors?: Map<string, number>;
     /**
+     * The gateway status (502, 503, 504) each claim's ready check waited out to its deadline without accepting it as stable: a start that is
+     * slower than the wait looks the same. Only a second such wait on the same status makes it the app's steady state (steadyErrors).
+     */
+    startingErrors?: Map<string, number>;
+    /**
      * When the Run's time is up (epoch ms), derived by the caller from durable facts (the Run's start), never read from the
      * process clock at replay. A round that starts, or a ready wait that is still going, at or after it ends `pastDeadline`.
      */
@@ -178,7 +183,7 @@ export interface ReplayArgs {
 }
 
 /** What a round needs from the replay's arguments. */
-type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'steadyErrors' | 'deadlineAt' | 'cancellation'>;
+type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'steadyErrors' | 'startingErrors' | 'deadlineAt' | 'cancellation'>;
 
 /** The step name of one round: the same whether the replay or playFirstBaseRound plays it, so its stepId and evidence are the same. */
 const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr', round: number) => `probe:${args.index}:${args.probe.id}:${side}:${round}`;
@@ -256,9 +261,17 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         if (readiness.ready && readyStatus !== undefined && readyStatus < 500) {
             args.answeredClaims?.add(claims[side]);
             args.steadyErrors?.delete(claims[side]);
+            args.startingErrors?.delete(claims[side]);
         } else if (readyStatus !== undefined && readyStatus >= 500 && !readiness.exited) {
-            // It waited out its deadline on this 5xx, or accepted it as stable: that is what this app answers.
-            args.steadyErrors?.set(claims[side], readyStatus);
+            // It accepted this 5xx as stable, or waited out its deadline on it: that is what this app answers. Except a gateway status
+            // (502, 503, 504) it only waited out: a start slower than the wait answers it the same way, so it is the app's steady state
+            // only once a second wait ended on it too (an app that always answers 500 is still not waited for twice).
+            const waitedOut = readiness.stableError === undefined && STARTING_STATUSES.has(readyStatus);
+            if (waitedOut && args.startingErrors?.get(claims[side]) !== readyStatus) {
+                args.startingErrors?.set(claims[side], readyStatus);
+            } else {
+                args.steadyErrors?.set(claims[side], readyStatus);
+            }
         }
         // The app died: the probe would reach nothing. The round ends as a lost transport with what the cell read of the service.
         if (readiness.exited) {
@@ -355,7 +368,7 @@ export function playFirstBaseRound(args: Omit<RoundArgs, 'claims'> & { baseClaim
 export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
     const { probe, step } = args;
     throwIfStopped(args.cancellation);
-    const roundArgs: RoundArgs = { ...args, answeredClaims: args.answeredClaims ?? new Set<string>(), steadyErrors: args.steadyErrors ?? new Map<string, number>() };
+    const roundArgs: RoundArgs = { ...args, answeredClaims: args.answeredClaims ?? new Set<string>(), steadyErrors: args.steadyErrors ?? new Map<string, number>(), startingErrors: args.startingErrors ?? new Map<string, number>() };
     const maxRounds = args.maxRoundsPerSide ?? 4;
     const steps: GateStep[] = [];
     const rounds = { base: 0, pr: 0 };

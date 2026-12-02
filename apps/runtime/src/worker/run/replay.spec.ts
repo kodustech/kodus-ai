@@ -210,6 +210,50 @@ describe('ready check after the reset', () => {
     });
 });
 
+describe("a slow start after a reset is not taken for the app's steady 503", () => {
+    // A start slower than the health wait answers 503 the whole wait, exactly as an app whose health path is 503. Round 2 must not
+    // call the same 503 stable after six tries on the strength of round 1's timeout alone.
+    const play = async (starts: Record<number, number>) => {
+        const resets = new Map<string, number>();
+        const tries = new Map<string, number>();
+        const env = {
+            reset: async (c: string) => void resets.set(c, (resets.get(c) ?? 0) + 1),
+            probe: async (c: string, p: { id: string }, stepId: string) => {
+                if (p.id !== 'run-ready') return { stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status: 400, headers: {}, body: '' }, requests: [] };
+                const key = `${c}:${resets.get(c)}`;
+                const n = (tries.get(key) ?? 0) + 1;
+                tries.set(key, n);
+                const need = starts[resets.get(c) ?? 0] ?? 1;
+                return { stepId, http: { status: n < need ? 503 : 200, headers: {}, body: '' } };
+            },
+        } as any;
+        let clock = 0;
+        const out = await replayProbe({
+            run: RUN,
+            index: 0,
+            probe,
+            claims: { base: 'b', pr: 'p' },
+            pinnedImageId: 'img',
+            env,
+            step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner,
+            ready: { service: 'web', port: 3000, path: '/health', waitSeconds: 30 },
+            now: () => clock,
+            sleep: async (ms) => void (clock += ms),
+        });
+        return out.steps.filter((x) => x.side === 'base').map((x) => x.readyStatus);
+    };
+
+    it('a first wait that ended on 503 does not make a later 503 stable: the app is waited for until it answers', async () => {
+        // Round 1: 503 for the whole wait. Round 2: 503 for 10 tries, then it answers.
+        expect(await play({ 1: 1_000, 2: 11 })).toEqual([503, 200]);
+    });
+
+    it('a second wait that ended on the same 503 makes it the steady state', async () => {
+        const statuses = await play({ 1: 1_000, 2: 1_000, 3: 1_000 });
+        expect(statuses.slice(0, 2)).toEqual([503, 503]);
+    });
+});
+
 describe('an app that died after the reset', () => {
     // Behavior: the round ends at the first try that finds the service exited, says why on the Run page, and never sends the probe at the dead app.
     it('ends the round with the exit code and log lines and sends no probe', async () => {
