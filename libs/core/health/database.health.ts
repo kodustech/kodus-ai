@@ -4,7 +4,33 @@ import {
     MongooseHealthIndicator,
 } from '@nestjs/terminus';
 
+import { createLogger } from '@libs/core/log/logger';
+
 import { isUp } from './indicator-status';
+
+const logger = createLogger('DatabaseHealthIndicator');
+
+/**
+ * What a failed ping shows. The health routes are public (`excludePaths` in
+ * jwt-auth.guard.ts) and terminus 12 puts the driver error in the body: host,
+ * IP, port and database user (`connect ECONNREFUSED 10.0.3.15:5432`,
+ * `password authentication failed for user "..."`). The body says only which
+ * database is down, or the timeout; the driver error goes to the log.
+ */
+const failureWithoutDetails = (database: string) => (failure: unknown) => {
+    const error =
+        failure instanceof Error ? failure : new Error(String(failure));
+    const message = error.message;
+    if (/^timeout of \d+ms exceeded$/.test(message)) {
+        return { message, code: undefined };
+    }
+    logger.warn({
+        message: `${database} health check failed`,
+        context: 'DatabaseHealthIndicator',
+        error,
+    });
+    return { message: `${database} is not available`, code: undefined };
+};
 
 /** Time the full health check gives each database ping. */
 const DATABASE_CHECK_TIMEOUT_MS = 5000;
@@ -33,7 +59,8 @@ export class DatabaseHealthIndicator {
         try {
             const postgres = await this.typeOrmHealthIndicator
                 .pingCheck('postgres')
-                .withTimeout(timeoutMs);
+                .withTimeout(timeoutMs)
+                .withFailureData(failureWithoutDetails('postgres'));
             return {
                 status: isUp(postgres.postgres) ? 'up' : 'down',
                 postgres: postgres.postgres,
@@ -43,7 +70,7 @@ export class DatabaseHealthIndicator {
                 status: 'down' as const,
                 postgres: {
                     status: 'down',
-                    message: error instanceof Error ? error.message : 'unknown',
+                    message: failureWithoutDetails('postgres')(error).message,
                 },
             };
         }
@@ -57,10 +84,12 @@ export class DatabaseHealthIndicator {
         const [postgres, mongo] = await Promise.all([
             this.typeOrmHealthIndicator
                 .pingCheck('postgres')
-                .withTimeout(DATABASE_CHECK_TIMEOUT_MS),
+                .withTimeout(DATABASE_CHECK_TIMEOUT_MS)
+                .withFailureData(failureWithoutDetails('postgres')),
             this.mongooseHealthIndicator
                 .pingCheck('mongodb')
-                .withTimeout(DATABASE_CHECK_TIMEOUT_MS),
+                .withTimeout(DATABASE_CHECK_TIMEOUT_MS)
+                .withFailureData(failureWithoutDetails('mongodb')),
         ]);
 
         return {

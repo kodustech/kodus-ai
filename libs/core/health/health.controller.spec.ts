@@ -59,8 +59,15 @@ describe('HealthController (HTTP, Terminus 12)', () => {
         expect(mongo.db.command).toHaveBeenCalledWith({ ping: 1 });
     });
 
-    it('answers 503 and says which database failed', async () => {
-        postgres.query.mockRejectedValue(new Error('connection refused'));
+    it('answers 503 and says which database failed, without the driver error', async () => {
+        postgres.query.mockRejectedValue(
+            Object.assign(
+                new Error(
+                    'password authentication failed for user "kodus_app" at 10.0.3.15:5432',
+                ),
+                { code: '28P01' },
+            ),
+        );
 
         const res = await request(app.getHttpServer()).get('/health/ready');
 
@@ -69,8 +76,12 @@ describe('HealthController (HTTP, Terminus 12)', () => {
         expect(res.body.details.database.status).toBe('down');
         expect(res.body.details.database.postgres).toMatchObject({
             status: 'down',
-            message: 'connection refused',
+            message: 'postgres is not available',
         });
+        expect(res.body.details.database.postgres.code).toBeUndefined();
+        expect(JSON.stringify(res.body)).not.toMatch(
+            /kodus_app|10\.0\.3\.15|28P01/,
+        );
         expect(res.body.details.database.mongodb.status).toBe('up');
     });
 
