@@ -688,10 +688,12 @@ Rules:
 - **Customer data at rest in boat.** A template holds the environment's seeded data and images. boat's snapshots "can
   be stored outside the EU" ([Security]), so until legal signs off a boat pool admits only Kodus's org
   (`admission.allowOrgs`), and the template step refuses any other org.
-- **CPU.** boat runs sandboxes on AMD Ryzen 9 9950X and Ryzen 7 9700X machines and promises no CPU model. A
-  Firecracker memory snapshot restores only on the CPU it was taken on (`vmsnap.HostFingerprint`), so the template
-  holds a memory snapshot only if the spike shows both models restore it; otherwise the template holds the disk only
-  and the cell boots the microVM cold, then resets in under a second as today.
+- **CPU.** boat runs sandboxes on AMD machines and promises no CPU model. A Firecracker memory snapshot restores only
+  on the CPU it was taken on (`vmsnap.HostFingerprint`), so the template holds a memory snapshot only if it restores on
+  every model boat gives; otherwise the template holds the disk only and the cell boots the microVM cold, then resets
+  in under a second as today. Measured 2026-12-02 (13.1): three models in one afternoon (family 26 models 68 and 2,
+  family 25 model 160); the family 25 machine lacks `avx512_vp2intersect`, `avx_vnni`, `movdir64b` and `movdiri`, so a
+  snapshot needs a CPU template masked to the set all three share.
 - **The plan.** A saved snapshot needs a paid plan: the $20 plan includes 10, then $0.056 a day each from the wallet.
   The free trial has none. With one template per environment, ten environments fit the $20 plan.
 - **runsc after a restore.** On a docker-gvisor host restored from a snapshot, `docker info` did not list `runsc` until
@@ -903,7 +905,9 @@ install and every hybrid org runs today, renamed; an air-gapped install needs no
   Runs a day; past that a start is refused with `rate_limited` (paid starts from the wallet are off by default).
   `xlarge` needs the $100 plan. The adapter reads `GET /limits` (`canStart`, `starts.{minute,hour,day}.remaining`,
   `machineTypes[].available`) for the pool's status; it never spends a start to find out.
-- Never used: `exec`, `prompt`, `host` (public URLs), `desktop`, `fork`, boat environments. The key is scoped to
+- Never used: `exec`, `prompt`, `host` (public URLs), `desktop`, `fork`, boat environments. `fork` and
+  `stop`/`resume` do not carry a running machine reliably (measured 2026-12-02, 13.1): a kept host is worth its disk,
+  not its memory. The key is scoped to
   create, read, update and delete of sandboxes and saved snapshots, if boat's scopes allow that cut (spike item).
 - The conformance suite runs on responses **recorded from the documented shapes, not from the live API**
   (`providers/boat/recorded/`). A live test runs only with `RUNTIME_BOAT_LIVE_TEST=1` and a key; it is skipped by
@@ -1007,7 +1011,7 @@ utilization under 20% for a day.
 | --- | --- | --- | --- | --- |
 | Who is root on the host | Our cell, and boat (its agent runs commands as a sudo user, port 8911) and any holder of our boat API key | Our cell; AWS as hypervisor | Our cell; whoever has the room | The customer |
 | PR code boundary | Our microVM + nftables + egress on the host; boat's VM is only the floor | microVM, or gVisor; security group to the egress | microVM or gVisor | As today |
-| Egress | Open at boat; ours is the only fence, and it is the cell's | Ours + security groups + DNS firewall (`aws-cell`) | Ours + the site's firewall | Ours + theirs |
+| Egress | Open at boat by default; ours is the only fence, and it is the cell's. boat can enforce a per-sandbox policy from outside the VM (13.1), not used yet: it needs `network.write` on the key | Ours + security groups + DNS firewall (`aws-cell`) | Ours + the site's firewall | Ours + theirs |
 | Data that leaves to the provider | Checkout, build, service data and injected secrets in the Run host's memory and disk while the Run lives, nothing kept after (`snapshots: false`, `monitoring: false`, delete on destroy); the environment template (default branch build, images, seeded data, no secrets, no identity) at rest in boat's saved snapshots, which needs legal sign-off | Same, in our account | Same, on owned hardware | Never leaves the customer |
 | Provider credential | boat key in runtime-fleet only; it can exec on every host, so it is as sensitive as a root key to the fleet: its own boat organization, rotated on a schedule (boat keys live 90 days by default), never logged | runtime-fleet's IAM role, scoped by tag; hosts hold ECR pull only | Provider API key or PXE server, in runtime-fleet only | None |
 | Co-tenancy | boat's L0 shares physical hosts with other boat customers ("A sandbox's vCPUs are not dedicated physical cores") | Our instances; one thread per core on shared cells | Ours | Theirs |
@@ -1079,6 +1083,21 @@ trial cannot run it):
 6. Time from create to the cell's first hello, from a template; reset and ready times; cost per Run.
 7. Whether a scoped key can be cut to sandboxes and saved snapshots only.
 8. Two Runs from a PR on demo-shop through `@kody runtime`; a PR that tries to leave the allow-list is blocked.
+
+### 13.1 Spike results, 2026-12-02
+
+Throwaway hosts, public images only. Each line is what was measured, not what boat documents.
+
+| Question | Result |
+| --- | --- |
+| `stop` then `resume` keeps the running machine | 1 in 4. The one kept (uptime, container start times and an in-memory counter continued) came back on the same physical machine in 1.6 s; the other 3 came back on another machine in 7.6 to 10.4 s, cold booted, containers recreated by boat's agent, Postgres in crash recovery. The disk survived every time |
+| `fork` keeps the running machine | Never. Ready in 3.4 to 6.7 s from the source's last disk snapshot, cold boot; Postgres answered about 22 s after the fork started |
+| Firecracker memory snapshot restores on another boat machine | Yes, on four physical machines: restore 10 to 32 ms, first response 0.3 to 1.6 s; CPU caveat in 8.2 |
+| boat network policy confines a sandbox | Yes. `network set <id> allow --allow <IPv6 of another sandbox>`: that sandbox answers, the internet, Docker Hub and DNS do not; a domain entry allows only that domain and filters DNS by it; Docker containers inside obey it (enforced outside the VM, where the sandbox's sudo does not reach); a change applies to a running sandbox in about 1 s |
+| boat inbound policy | `--inbound boat-only --allow-from <IPv6>` keeps every other sandbox out; `boat exec` keeps working |
+| Sandbox to sandbox path | Global IPv6 only (the IPv4 `sshEndpoint` is NAT); the guest `ufw` denies inbound until the port is opened |
+| Caveat for any confinement check | Ports 80 and 443 answer for every address through boat's proxy, which refuses hosts outside the policy (403): a bare TCP connect or `curl http://<ip>` succeeds while confined. Judge with TLS or a Host header |
+| Key scopes | The fleet's key had 18 actions and no `network.write`; a policy change returns 403 `api_key_action_forbidden` |
 
 **Release.** Steps 3 and 5 change durable workflow code (the worker's acquire records demand; the fleet's host
 workflow is new): deploy them with a new `RUNTIME_RELEASE_VERSION`.
