@@ -106,3 +106,41 @@ func TestAnUnreadableContextHasNoFingerprint(t *testing.T) {
 		t.Fatal("a missing context got a fingerprint")
 	}
 }
+
+// The manifests digest moves with a dependency manifest only: a source change
+// moves the fingerprint and keeps it, a lockfile change moves both, and the
+// build's own settings (args) never reach it.
+func TestTheManifestsDigestFollowsOnlyTheDependencyManifests(t *testing.T) {
+	dir := project(t)
+	writeFile(t, filepath.Join(dir, "package.json"), `{"name":"a"}`)
+	writeFile(t, filepath.Join(dir, "packages", "x", "package.json"), `{"name":"x"}`)
+	writeFile(t, filepath.Join(dir, "node_modules_like", "notes.txt"), "n")
+	facts := func() Facts {
+		t.Helper()
+		f, err := FactsOf(sandbox.Build{Context: dir, Dockerfile: "Dockerfile"}, "buildkit@sha256:abc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	base := facts()
+	if base.ManifestFiles != 2 || base.Manifests == "" {
+		t.Fatalf("facts %+v", base)
+	}
+	writeFile(t, filepath.Join(dir, "src", "main.go"), "package main\n// changed\n")
+	src := facts()
+	if src.Manifests != base.Manifests || src.Fingerprint == base.Fingerprint {
+		t.Fatalf("a source change: manifests %v fingerprint %v", src.Manifests != base.Manifests, src.Fingerprint != base.Fingerprint)
+	}
+	withArgs, err := FactsOf(sandbox.Build{Context: dir, Dockerfile: "Dockerfile", Args: map[string]string{"npm_config_registry": "http://mirror:1"}}, "buildkit@sha256:abc")
+	if err != nil || withArgs.Manifests != src.Manifests {
+		t.Fatalf("args reached the manifests digest: %v", err)
+	}
+	writeFile(t, filepath.Join(dir, "packages", "x", "package.json"), `{"name":"x","version":"2"}`)
+	if m := facts(); m.Manifests == src.Manifests || m.Fingerprint == src.Fingerprint {
+		t.Fatalf("a manifest change kept a digest")
+	}
+	if got := fp(t, sandbox.Build{Context: dir, Dockerfile: "Dockerfile"}); got != facts().Fingerprint {
+		t.Fatalf("Of and FactsOf disagree")
+	}
+}

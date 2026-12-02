@@ -110,11 +110,15 @@ func (d *Driver) build(ctx context.Context, ref driver.MachineRef, builds []sand
 	leaders := map[string]*buildUnit{}
 	for i, b := range builds {
 		u := &buildUnit{b: b, tag: builtTag(ref.MachineID, b.Service), done: make(chan struct{})}
-		var err error
-		if u.fp, err = buildfingerprint.Of(b, d.cfg.BuilderImage); err != nil {
+		facts, err := buildfingerprint.FactsOf(b, d.cfg.BuilderImage)
+		if err != nil {
 			d.log().Warn("build.fingerprint.failed", "machine", ref.MachineID, "service", b.Service, "err", err)
-			u.fp = ""
+		} else {
+			// Two builds of one environment with equal manifests digests should share their dependency-install step's
+			// cache: a miss with equal digests is the cache's, not the commit's. Digests and a count only.
+			d.log().Info("build.manifests", "machine", ref.MachineID, "service", b.Service, "manifests", facts.Manifests[:16], "files", facts.ManifestFiles)
 		}
+		u.fp = facts.Fingerprint
 		u.key = sharedBuildKey(u.fp, b.Secrets)
 		if lead, ok := leaders[u.key]; ok && u.key != "" {
 			u.leader = lead

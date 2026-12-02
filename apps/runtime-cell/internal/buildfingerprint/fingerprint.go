@@ -52,7 +52,36 @@ const fingerprintVersion = "kodus-build-v2"
 // its target string), and only regular files are opened, without following
 // and without blocking, so a planted FIFO or device cannot hang the cell.
 func Of(b sandbox.Build, builderImage string) (string, error) {
+	f, err := FactsOf(b, builderImage)
+	return f.Fingerprint, err
+}
+
+// Facts is what one walk of a build's context yields: the fingerprint (Of),
+// and a digest of the dependency manifests alone (Manifests, ManifestFiles).
+// The manifests digest covers only the sent entries named in manifestNames,
+// by path, mode and content, and nothing of the build's own settings, so two
+// builds of one environment at different commits compare: equal digests mean
+// a dependency-install step keyed on those files should hit the other's cache.
+type Facts struct {
+	Fingerprint   string
+	Manifests     string
+	ManifestFiles int
+}
+
+// manifestNames are the base names of the files a dependency install reads.
+var manifestNames = map[string]bool{
+	"package.json": true, "package-lock.json": true, "npm-shrinkwrap.json": true, ".npmrc": true,
+	"yarn.lock": true, ".yarnrc.yml": true, "pnpm-lock.yaml": true, "pnpm-workspace.yaml": true,
+	"bun.lock": true, "bun.lockb": true, "go.mod": true, "go.sum": true,
+	"requirements.txt": true, "poetry.lock": true, "pyproject.toml": true, "uv.lock": true, "Pipfile.lock": true,
+	"Gemfile": true, "Gemfile.lock": true, "composer.json": true, "composer.lock": true, "Cargo.toml": true, "Cargo.lock": true,
+}
+
+// FactsOf is Of with the manifests digest, from the same walk.
+func FactsOf(b sandbox.Build, builderImage string) (Facts, error) {
 	h := sha256.New()
+	mh := sha256.New()
+	manifests := 0
 	write := func(parts ...string) {
 		for _, p := range parts {
 			fmt.Fprintf(h, "%d:%s", len(p), p)
@@ -90,15 +119,25 @@ func Of(b sandbox.Build, builderImage string) (string, error) {
 		if sent, err := filter.admit(rel, e, write); !sent || err != nil {
 			return err
 		}
-		return hashEntry(path, rel, e, &total, write)
+		w := write
+		if e.Type().IsRegular() && manifestNames[e.Name()] {
+			manifests++
+			w = func(parts ...string) {
+				write(parts...)
+				for _, p := range parts {
+					fmt.Fprintf(mh, "%d:%s", len(p), p)
+				}
+			}
+		}
+		return hashEntry(path, rel, e, &total, w)
 	})
 	if err != nil {
 		if errors.Is(err, ErrNone) {
-			return "", err
+			return Facts{}, err
 		}
-		return "", fmt.Errorf("%w: %v", ErrNone, err) //nolint:errorlint // ErrNone is the contract; the walk's cause is detail, not something callers match
+		return Facts{}, fmt.Errorf("%w: %v", ErrNone, err) //nolint:errorlint // ErrNone is the contract; the walk's cause is detail, not something callers match
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return Facts{Fingerprint: hex.EncodeToString(h.Sum(nil)), Manifests: hex.EncodeToString(mh.Sum(nil)), ManifestFiles: manifests}, nil
 }
 
 // hashEntry hashes one entry the build is sent; total counts the bytes of
