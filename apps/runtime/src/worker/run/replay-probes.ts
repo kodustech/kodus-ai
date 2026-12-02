@@ -26,6 +26,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 import { redactCanaries } from '../canary/canary';
 import type { StabilityOutcome } from './ports';
 import { probeProofOf } from './probe-proof';
+import { exitedNoteOf } from './unreachable';
 import { replayProbe, type RoundOut } from './replay';
 import {
     givenWithRunIdentity,
@@ -40,6 +41,12 @@ import type { ReadySides, RunScope, TestedRun } from './run-orchestrator';
 
 // The replay of a Run's probes, moved out of run-orchestrator.ts without a change: the planned probes, the repository's
 // kept checks and the intent probes. Step names and their order are the replay's identity (DBOS), so none changed.
+
+/** An undecided probe says which side's service exited after its reset, with its code (unreachable.ts); a decided one says what it decided. */
+const reasonNamingExit = (reason: string, verdict: string, steps: Parameters<typeof exitedNoteOf>[0], clean: (text: string) => string): string => {
+    const note = verdict === 'inconclusive' ? exitedNoteOf(steps, clean) : undefined;
+    return note ? `${note}; ${reason}` : reason;
+};
 
 const withFirstBaseRound = (out: RoundOut | undefined) => (out ? { firstBaseRound: out } : {});
 
@@ -152,7 +159,7 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
             findingKind: decision.findingKind,
             // Every finding starts unintended; only the diff (above) or the intent classifier below can downgrade it.
             intent: decision.verdict === 'finding' ? (intendedChange ? 'intended' : 'unintended') : undefined,
-            reason: intendedChange ? redactPatterns(decision.reason).text : decision.reason,
+            reason: reasonNamingExit(intendedChange ? redactPatterns(decision.reason).text : decision.reason, decision.verdict, steps, (text) => redactCanaries(redactPatterns(text).text, canaries)),
             ...(intendedChange ? { intendedChange } : {}),
             differingFields: decision.differingFields,
             ...(decision.coldStart?.length ? { coldStart: decision.coldStart } : {}),

@@ -79,7 +79,7 @@ import { planReportOf } from './plan-report';
 import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, uncoveredByMemberNotBooted, uncoveredOf, buildReport, observedOf } from './report';
 import { buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
-import { unreachableReason, type UnreachableSide } from './unreachable';
+import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
 import { replayIntentProbes, replayKeptChecks, replayProbes } from './replay-probes';
 import { observed, settled, settledCleanup } from '../../shared/observability/degrade';
 import { type PhaseEstimates, phaseEstimates } from './run-estimates';
@@ -1955,7 +1955,9 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     });
     await recordKeptOutcomes(run, kept);
     // halted keeps the computed verdict in verdictState, and the check follows it.
-    return finishRun(run, leak || ctx.securityViolation ? 'halted' : verdict.verdictState, verdict);
+    // A partly tested Run says which side's service exited after its reset (the probes it could not decide carry it too).
+    const exitNote = verdict.verdictState === 'partly_tested' ? exitedNoteOf(allSteps, (text) => redactCanaries(redactPatterns(text).text, canaries)) : undefined;
+    return finishRun(run, leak || ctx.securityViolation ? 'halted' : verdict.verdictState, verdict, exitNote);
 }
 
 /**

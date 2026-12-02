@@ -105,6 +105,12 @@ describe('proveSideFromSteps', () => {
         expect(proveSideFromSteps('base', steps, claim, pinned)).toEqual(expected);
     });
 
+    it('a side whose service the cell read as exited says so, and is still not proved', () => {
+        const exited = { name: 'web', exitCode: 137, logTail: ['Killed'] };
+        expect(proveSideFromSteps('pr', [step('pr', 1, {}, { vmHealth: 'unreachable', exited }), step('pr', 2, {}, { vmHealth: 'unreachable' })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_exited'));
+        expect(proveSideFromSteps('pr', [step('pr', 1, {}, { transport: 'lost', exited })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_exited'));
+    });
+
     it.each(['oom', 'crashed', 'unreachable'] as const)('a machine lost as %s is never proved: no record says the app itself died', (vmHealth) => {
         expect(proveSideFromSteps('pr', [step('pr', 1, {}, { vmHealth }), step('pr', 2, {}, { vmHealth })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_death_not_recorded'));
         expect(proveSideFromSteps('pr', [step('pr', 1, {}, { timedOut: true })], claim, IMAGE)).toEqual(unproved('machine_lost', 'app_death_not_recorded'));

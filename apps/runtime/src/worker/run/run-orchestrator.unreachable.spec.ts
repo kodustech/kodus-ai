@@ -3,6 +3,7 @@ import { FakeEnvironmentRuntime } from '@libs/runtime/environment';
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import { shopRunRequest } from '../../e2e/fixtures';
 import { runRuntimeRun } from './run-orchestrator';
+import { exitedNoteOf } from './unreachable';
 import { inMemoryRunDeps } from './testing';
 
 // A side whose app never answers after its resets (a heavy app that dies and stays down): the Run stops after two
@@ -48,12 +49,12 @@ describe('a side that never answers after its reset ends the Run early', () => {
     });
 
     // run-path.md: a PR lost in every round while the base is healthy goes to the gate (pr_destabilizes_machine), with no cutoff.
-    // The verdict is the one the Run had before the cutoff existed: the gate's finding is held as unproven (no app death recorded
-    // in this fake), which I checked by running this case with the cutoff disabled: the same two probe verdicts, the same uncovered.
+    // The verdict is the one the Run had before the cutoff existed: the gate's finding is held as unproven (a service's exit is on record
+    // in this fake, but an exit never makes a lost machine decisive), the same two probe verdicts and the same uncovered.
     it('a PR unreachable while the base answers is not cut off: every probe is played and the gate decides', async () => {
         const { run } = await runWithDeadSide('pr');
         expect(run.reason ?? '').not.toContain('did not answer again');
-        expect((run as any).probes.map((p: any) => p.reason)).toEqual(['unproven: pr app_death_not_recorded', 'unproven: pr app_death_not_recorded']);
+        expect((run as any).probes.map((p: any) => p.reason)).toEqual(['unproven: pr app_exited', 'unproven: pr app_exited']);
         expect(run.uncovered!.every((u) => u.reason === 'no_probe')).toBe(true);
     });
 
@@ -61,5 +62,19 @@ describe('a side that never answers after its reset ends the Run early', () => {
         const { result, run } = await runWithDeadSide(undefined);
         expect(result.state).toBe('regression');
         expect(run.reason ?? '').not.toContain('did not answer again');
+    });
+});
+
+describe('exitedNoteOf', () => {
+    const lost = (side: 'base' | 'pr', over: Record<string, unknown>) => ({ side, afterReset: true, exited: { name: 'web', exitCode: 137, logTail: ['Killed'] }, ...over }) as any;
+
+    it("names each side's service with its exit code, the PR first, from the last round that recorded one", () => {
+        const steps = [lost('pr', { exited: { name: 'web', exitCode: 1, logTail: [] } }), lost('pr', {}), lost('base', { exited: { name: 'api', exitCode: 2, logTail: [] } })];
+        expect(exitedNoteOf(steps)).toBe("the PR's web exited with code 137 after its reset; main's api exited with code 2 after its reset");
+    });
+
+    it('is undefined when no round recorded an exit, or the exit was not after a reset', () => {
+        expect(exitedNoteOf([lost('pr', { exited: undefined })])).toBeUndefined();
+        expect(exitedNoteOf([lost('pr', { afterReset: false })])).toBeUndefined();
     });
 });

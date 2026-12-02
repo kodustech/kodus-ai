@@ -127,10 +127,11 @@ describe('a Run on a heavy pilot app', () => {
             expect((out.run.probes ?? []).map((p) => p.verdict)).toEqual(['inconclusive', 'inconclusive']);
         });
 
-        // Gap: the exit code and the log tail stay in the round's evidence file; nothing on the Run (its reason, probes, uncovered) names 137.
-        it.failing('says on the Run that the PR app exited with 137', async () => {
+        // The exit code is on the Run, not only in the round's evidence file: the probes' reason and the Run's reason name it.
+        it('says on the Run that the PR app exited with 137', async () => {
             const out = await runHeavy({ pr: killed });
-            expect(JSON.stringify(out.run)).toContain('exited with code 137');
+            expect(out.run.reason).toContain("the PR's web exited with code 137 after its reset");
+            expect((out.run.probes ?? []).every((p) => p.reason.includes("the PR's web exited with code 137 after its reset"))).toBe(true);
         });
     });
 

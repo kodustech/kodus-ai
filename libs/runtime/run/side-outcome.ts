@@ -33,6 +33,7 @@ export const UNPROVED_WHY = [
     'image_not_pinned',
     'all_rounds_unhealthy',
     'app_death_not_recorded',
+    'app_exited',
     'boot_not_attributed',
     'boot_time_only',
     'boot_egress_denied',
@@ -78,8 +79,9 @@ const row = (overrides: Partial<Record<SideOutcomeKind, PairClass>>): Record<Sid
 
 /**
  * The one table both the Runtime (sealProbeVerdict) and the publisher (isProvedFinding) read. A kind added to SIDE_OUTCOME_KINDS
- * without a row is a compile error. machine_lost is never decisive in this wave: GateStep carries no record that the app itself
- * died (as against the host or the cell), so a lost machine cannot back a finding (follow-up: a cell-side app-died field).
+ * without a row is a compile error. machine_lost is never decisive in this wave: a lost machine cannot back a finding. A round
+ * can carry the cell's read of the service that exited (GateStep.exited: exit code, log tail), which names the cause (`app_exited`)
+ * but does not make the side decisive: an exit 137 is as much the host's memory as the PR's (follow-up: a cell-side app-died field).
  * A base that booted and a PR that did not are decisive only because proveBoot gives boot_failed to a PR only when a base
  * built the same way (cold, from the recipe) booted: a base from prepared images never ran the build or the cold start the PR did.
  */
@@ -123,7 +125,11 @@ export function proveSideFromSteps(side: ProbeSide, steps: GateStep[], claim: { 
     if (!pinnedImageId) return unproved('image_mismatch', 'image_not_pinned');
     const pin = concretePin(pinnedImageId, observer);
     const healthy = mine.filter(healthyStep);
-    if (healthy.length === 0) return mine.every(machineLostStep) ? unproved('machine_lost', 'app_death_not_recorded') : unproved('stopped', 'all_rounds_unhealthy');
+    if (healthy.length === 0) {
+        // The cell read a service that exited after the reset: the app's death is on record, so it is said, never "not recorded".
+        if (mine.some((s) => s.exited)) return unproved('machine_lost', 'app_exited');
+        return mine.every(machineLostStep) ? unproved('machine_lost', 'app_death_not_recorded') : unproved('stopped', 'all_rounds_unhealthy');
+    }
     if (healthy.some((s) => s.imageId !== pin)) return unproved('image_mismatch', 'image_not_pinned');
     return proved({ side, kind: 'answered', claimId: claim.claimId.slice(0, 128), imageId: pin.slice(0, 128), rounds: mine.length, healthyRounds: healthy.length });
 }

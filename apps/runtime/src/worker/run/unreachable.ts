@@ -54,6 +54,20 @@ export function unreachableSideOf(steps: readonly GateStep[]): UnreachableSide |
     return undefined;
 }
 
+/**
+ * What the Run says of a side whose service exited after its reset, from the rounds already recorded (each side's last one that
+ * carries the cell's read): "the PR's web exited with code 137 after its reset". For the verdicts the gate decides (inconclusive,
+ * a machine the PR lost) when the cutoff above did not stop the replay. Undefined when no round recorded an exit.
+ */
+export function exitedNoteOf(steps: readonly GateStep[], clean: (text: string) => string = (t) => t): string | undefined {
+    const notes: string[] = [];
+    for (const side of ['pr', 'base'] as const) {
+        const last = steps.filter((s) => s.side === side && s.afterReset === true && s.exited).pop();
+        if (last?.exited) notes.push(`${side === 'pr' ? "the PR's" : "main's"} ${last.exited.name} exited with code ${last.exited.exitCode} after its reset`);
+    }
+    return notes.length ? clean(notes.join('; ')).slice(0, 500) : undefined;
+}
+
 /** What the Run says when it stops: the side named, never the PR's regression, with the service's exit and log when the cell read one. */
 export function unreachableReason(u: UnreachableSide, clean: (text: string) => string = (t) => t): string {
     const what = u.both ? "neither the PR's app nor main's app answered again" : `${u.side === 'pr' ? "the PR's app" : "main's app"} did not answer again`;

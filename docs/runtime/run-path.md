@@ -150,7 +150,7 @@ Then grep the runtime-worker log for `runId`: `run.enqueued`, `run.phase`, `run.
 | `invalid gate input: ...` | Steps from two probes, repeated round, no pinned image: a worker bug; check `report->'probes'` step ids. |
 | `a step ran on an image other than the one pinned for the run` | A step reported another image than `runtime_runs.image_id`. |
 | `no observer step on one side; internal evidence never decides` | A side's rounds all failed before the observer answered; look at step errors (step 14). |
-| `transport, timeout or machine health failed on both sides ...` | `vm_unhealthy`, `timeout`, `transport_lost` rounds. A PR lost in every round while base is healthy is `pr_destabilizes_machine`, not this. |
+| `transport, timeout or machine health failed on both sides ...` | `vm_unhealthy`, `timeout`, `transport_lost` rounds. A PR lost in every round while base is healthy is `pr_destabilizes_machine`, not this. When the cell read a service that exited, the reason starts `the PR's web exited with code 137 after its reset;` (`unreachable.ts`: `exitedNoteOf`), a `partly_tested` Run carries the same sentence as its reason, and a side held unproven says `unproven: pr app_exited` (never decisive: an exit is not proof the PR caused it). |
 | `the base itself varies on <fields>, which the verdict rests on` | Decisive field (`status`, `json`, `db_count`...) unstable on base. Probe or app nondeterminism. |
 | `more than N fields vary between base rounds`, `no behavior field is left to compare ...` | Too many masked fields or only build-identity fields. |
 | `the PR differs only where earlier Runs saw the base vary (...)` | Uses `runtime_stability` history. |
