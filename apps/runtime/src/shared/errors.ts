@@ -26,6 +26,9 @@ export class MemberCleanupPendingError extends CellUnavailableError {
     }
 }
 
+/** The hub answered 404: it does not know what the call names (yet). Same message as any other non-2xx answer. */
+export class HubNotFound extends Error {}
+
 /** The hub refused an internal request with a structured 409 response. */
 export class HubRefused extends Error {
     constructor(readonly body: { code: string; message: string }) {

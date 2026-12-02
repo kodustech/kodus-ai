@@ -21,7 +21,7 @@ import { repositoryAliasOf } from '@libs/runtime/contracts/workspace';
 import { SETUP_FAILED_PREFIX } from '@libs/runtime/blockers/catalog';
 import { type CellDirectory, type CellLocation, type CellRefusal, type CellWant, isCellRefusal } from '../../shared/persistence/cell-directory';
 import { claimIdFor, isSetupChildSuffix } from '../../shared/claim-id';
-import { CellUnavailableError, HubRefused, HubUnreachableError, MemberCleanupPendingError, NoCellConnectedError } from '../../shared/errors';
+import { CellUnavailableError, HubNotFound, HubRefused, HubUnreachableError, MemberCleanupPendingError, NoCellConnectedError } from '../../shared/errors';
 export { HubRefused } from '../../shared/errors';
 import { type PhysicalAdmissionTicket, ticketOfSide } from '../../shared/admission/admission-contract';
 import type { CellDataPurger, ClaimReleaser, RunEventSink } from '../run/ports';
@@ -179,6 +179,7 @@ export class HubClient {
             }
             throw new HubRefused({ code: String(body.code ?? 'refused'), message: String(body.message ?? res.text.slice(0, 500)) });
         }
+        if (res.status === 404) throw new HubNotFound(`hub ${path} answered 404: ${res.text.slice(0, 500)}`);
         if (res.status < 200 || res.status >= 300) throw new Error(`hub ${path} answered ${res.status}: ${res.text.slice(0, 500)}`);
         let parsed: unknown;
         try {
@@ -570,14 +571,17 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         return { repo: { ...this.run.repo, fullName: ws.primary.fullName }, repoToken: open(ws.primary[side].sealedToken), ...(repos.length ? { repos } : {}) };
     }
 
-    /** Best effort: a hub that does not know the claim yet, or is unreachable, is "no progress". */
+    /**
+     * Best effort: a hub that does not know the claim yet, or is unreachable, is "no progress". The first is the
+     * normal state before the cell takes the claim (asked every few seconds), so only the second is counted.
+     */
     async progress(req: { organizationId: string; idempotencyKey: string }): Promise<ClaimProgress | null> {
         const claimId = claimIdFor(req.organizationId, req.idempotencyKey);
         try {
             const url = (await this.hub.replicaForClaim(claimId)) ?? this.hub.hubBaseUrl;
             return await this.hub.post<ClaimProgress>(url, `/internal/claims/${encodeURIComponent(claimId)}/progress`, { organizationId: req.organizationId }, this.run.correlationId, TIMEOUT.short);
         } catch (e) {
-            degrade('acquire_progress', e, { claimId });
+            if (!(e instanceof HubNotFound)) degrade('acquire_progress', e, { claimId });
             return null;
         }
     }

@@ -730,4 +730,14 @@ describe('HubEnvironmentClient best-effort reads count their failure', () => {
         await expect(rt.progress({ organizationId: 'org-a', idempotencyKey: 'run-1:base:1' })).resolves.toBeNull();
         expect(counted).toEqual(['acquire_progress']);
     });
+
+    // dev 2026-12-02: the worker counted acquire_progress every 3 s while a host booted, for a claim the hub did not know yet.
+    it('a progress read for a claim the hub does not know yet is no progress and is not counted', async () => {
+        const counted: string[] = [];
+        configureDegrade({ log: { write: () => undefined }, metrics: { recordDegraded: () => undefined, recordDegradeSinkFailed: () => undefined } });
+        configureDegrade({ log: { write: () => undefined }, metrics: { recordDegraded: (f) => void counted.push(f), recordDegradeSinkFailed: () => undefined } });
+        const rt = runtime(client(async () => ({ status: 404, text: '{"message":"no progress for this claim"}' })));
+        await expect(rt.progress({ organizationId: 'org-a', idempotencyKey: 'run-1:base:1' })).resolves.toBeNull();
+        expect(counted).toEqual([]);
+    });
 });
