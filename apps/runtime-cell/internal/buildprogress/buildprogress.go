@@ -54,6 +54,9 @@ type Step struct {
 	Errored  bool   `json:"errored,omitempty"`
 	Canceled bool   `json:"canceled,omitempty"`
 	done     bool
+	// unpacking: a step that ended (DONE or CACHED) and printed again, its
+	// layers pulled and unpacked for a later step. Running until its next end.
+	unpacking bool
 }
 
 // Summary is what a build's steps came to.
@@ -214,13 +217,19 @@ func (t *Tracker) Line(line string) {
 	}
 	now := t.now()
 	t.seen(id, now)
-	// A step BuildKit printed again after its DONE runs again: a RUN whose parent
-	// layers come from an imported cache re-prints its header and unpacks the next
-	// layer, silent for minutes. Left done, the stall watch read that silence as
-	// outside the project's steps and stopped the build (dev 2026-12-02, a setup
-	// on a fresh cell with the registry cache: "printed nothing for 5m7s").
-	if s.done && !s.Cached && !doneIn.MatchString(rest) && rest != "CACHED" && rest != "CANCELED" && rest != "ERROR" && !strings.HasPrefix(rest, "ERROR:") {
-		s.done = false
+	// A step BuildKit printed again after its DONE or its CACHED runs again: a
+	// step whose layers come from an imported cache is CACHED at once, and its
+	// layers are pulled and unpacked later, for the step that needs them, under
+	// its number (its header re-printed, "sha256:... 1.2GB", "extracting ..."),
+	// silent for minutes. Left ended, the stall watch read that silence as
+	// outside the project's steps and stopped the build (dev 2026-12-02, twice:
+	// a DONE step, then a CACHED one: "printed nothing for 5m7s").
+	terminal := doneIn.MatchString(rest) || rest == "CACHED" || rest == "CANCELED" || rest == "ERROR" || strings.HasPrefix(rest, "ERROR:")
+	if (s.done || s.Cached) && !s.Errored && !s.Canceled && !terminal {
+		s.done, s.unpacking = false, true
+	}
+	if terminal {
+		s.unpacking = false
 	}
 	switch {
 	case doneIn.MatchString(rest):
@@ -292,7 +301,7 @@ func (t *Tracker) ProjectStepRunning() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, s := range t.steps {
-		if s.done || s.Cached || s.Errored || s.Canceled {
+		if !s.running() {
 			continue
 		}
 		if projectStep.MatchString(s.Name) {
@@ -301,11 +310,16 @@ func (t *Tracker) ProjectStepRunning() bool {
 	}
 	// A running step that mounts a build cache is a RUN of the project whatever its name reads like.
 	for id, o := range t.out {
-		if s := t.steps[id]; o.cacheMount && s != nil && !s.done && !s.Cached && !s.Errored && !s.Canceled {
+		if s := t.steps[id]; o.cacheMount && s != nil && s.running() {
 			return true
 		}
 	}
 	return false
+}
+
+// running: the step has not ended, or ended and is unpacking its layers again.
+func (s *Step) running() bool {
+	return s.unpacking || !(s.done || s.Cached || s.Errored || s.Canceled)
 }
 
 // longPhases are the names of BuildKit's own steps that write for minutes

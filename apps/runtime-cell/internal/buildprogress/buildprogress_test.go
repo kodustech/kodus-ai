@@ -480,6 +480,50 @@ func TestABuildWhoseCacheImportMissedHasNoFailure(t *testing.T) {
 // re-prints the step and unpacks the next layer in silence. The step is running
 // again until its next DONE (dev 2026-12-02: a setup stopped as builder_failed
 // after 5 min of that silence).
+// A step CACHED from an imported cache unpacks its layers later, for the step
+// that needs them, under its own number: running until its next end, or the
+// stall watch reads the silence of a long unpack as a builder that hung (dev
+// 2026-12-02: "printed nothing for 5m7s outside the project's steps").
+func TestACachedStepThatUnpacksItsLayersLaterIsRunning(t *testing.T) {
+	tr := New()
+	feed(tr, `#11 [stage-0  6/13] RUN --mount=type=cache,target=/root/.npm npm install
+#11 CACHED
+`)
+	if tr.ProjectStepRunning() {
+		t.Fatal("a cached step that printed nothing more was read as running")
+	}
+	feed(tr, `#11 sha256:aaa 433.06MB / 1.24GB 101.6s
+#11 extracting sha256:bbb
+#11 extracting sha256:bbb 4.1s done
+#11 DONE 137.7s
+#11 [stage-0  6/13] RUN --mount=type=cache,target=/root/.npm npm install
+#11 extracting sha256:ccc
+#11 extracting sha256:ccc 14.6s done
+`)
+	if !tr.ProjectStepRunning() {
+		t.Fatal("the cached step unpacking its layers was read as finished")
+	}
+	feed(tr, "#11 DONE 180.2s\n")
+	if tr.ProjectStepRunning() {
+		t.Fatal("the step is still running after its last DONE")
+	}
+	if sum := tr.Summary(5); sum.Cached != 1 || sum.Done != 0 || len(sum.Slowest) != 0 {
+		t.Fatalf("a cached step that unpacked later counts as cached, not as a step that ran: %+v", sum)
+	}
+}
+
+// A failed or canceled step that prints again stays ended.
+func TestAFailedStepThatPrintsAgainStaysEnded(t *testing.T) {
+	tr := New()
+	feed(tr, `#7 [stage-0  3/13] RUN npm ci
+#7 ERROR: process "/bin/sh -c npm ci" did not complete successfully: exit code: 1
+#7 [stage-0  3/13] RUN npm ci
+`)
+	if tr.ProjectStepRunning() {
+		t.Fatal("a failed step was read as running again")
+	}
+}
+
 func TestAStepPrintedAgainAfterItsDoneIsRunningAgain(t *testing.T) {
 	tr := New()
 	feed(tr, `#11 [stage-0  6/13] RUN --mount=type=cache,target=/root/.npm npm install
