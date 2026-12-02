@@ -62,7 +62,16 @@ done
 # ---- boat calls: the only place that knows the CLI syntax -------------------
 boat() { HOME="$BOAT_HOME" "$BOAT_BIN" --no-update "$@"; }
 boat_new() { boat new --from "$FROM" --type large --no-env --name "build-$TO" --json; }
-boat_exec() { local id=$1; shift; boat exec --timeout 300 "$id" -- "$@"; }   # one command, at most 5 min
+# boat exec answers one JSON object (stdout, stderr, exitCode): print the command's stdout, and its stderr to
+# stderr, and return its exit code.
+boat_exec() {
+  local id=$1 out
+  shift
+  out=$(boat exec --json --timeout 300 "$id" -- "$@") || return $?
+  printf '%s' "$out" | jq -r '.stdout // ""'
+  printf '%s' "$out" | jq -r '.stderr // ""' >&2
+  return "$(printf '%s' "$out" | jq -r '.exitCode // 1')"
+}
 boat_push() { boat scp "$2" "$1:$3"; }                          # id local-file remote-path (boat push copies directories only)
 boat_stop() { boat stop "$1"; }
 boat_snapshot() { boat snapshot "$1" "$2"; }                    # id name
