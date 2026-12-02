@@ -1100,7 +1100,10 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		args = append(args, "--import-cache", registryCacheSpec(b.RemoteCacheFrom, b.RemoteCacheInsecure, ""))
 	}
 	if b.RemoteCacheTo != "" {
-		args = append(args, "--export-cache", registryCacheSpec(b.RemoteCacheTo, b.RemoteCacheInsecure, ",mode=max,compression=zstd,oci-mediatypes=true,ignore-error=true"))
+		// force-compression: the image output above is uncompressed, and BuildKit reuses a layer's existing blob
+		// instead of compressing it for the cache, so without it the cache would carry every layer as a raw tar
+		// (compression=zstd alone is ignored for layers this build made).
+		args = append(args, "--export-cache", registryCacheSpec(b.RemoteCacheTo, b.RemoteCacheInsecure, ",mode=max,compression=zstd,force-compression=true,oci-mediatypes=true,ignore-error=true"))
 	}
 	if b.CacheTo != "" {
 		// zstd: several times faster than gzip on a large cache, and it stays on the cell's disk.

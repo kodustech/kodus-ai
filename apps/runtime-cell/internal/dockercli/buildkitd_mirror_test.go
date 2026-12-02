@@ -244,7 +244,7 @@ func TestRunBuildPassesTheRegistryCacheAndTheDockerConfig(t *testing.T) {
 	for _, want := range []string{
 		"-v /cfg/1:" + BuilderDockerConfig + ":ro", "-e DOCKER_CONFIG=" + BuilderDockerConfig,
 		"--import-cache type=registry,ref=store.example:5000/kodus-ci/o-a/e-b/cache:s-1 ",
-		"--export-cache type=registry,ref=store.example:5000/kodus-ci/o-a/e-b/cache:s-1,mode=max,compression=zstd,oci-mediatypes=true,ignore-error=true",
+		"--export-cache type=registry,ref=store.example:5000/kodus-ci/o-a/e-b/cache:s-1,mode=max,compression=zstd,force-compression=true,oci-mediatypes=true,ignore-error=true",
 	} {
 		if !strings.Contains(j+" ", want) {
 			t.Fatalf("args lack %q:\n%s", want, j)
