@@ -515,7 +515,7 @@ Then, in RunsOn's order (it frees quota before spending it):
    hosts after the oldest launching host's start).
 
 `stopped` hosts (RunsOn's stopped pool, an EBS-warmed AWS instance) are an option for classes whose provider has
-`stop`/`resume`. boat's stop keeps nothing on a `snapshots: false` host, so a boat pool uses `warm` only.
+`stop`/`resume`. boat's stop keeps nothing on a `snapshots: false` host, so a boat pool uses `warm` only. The one stopped host a boat pool keeps is a template build host created with snapshots on (§8.2.3).
 
 ### 7.2 One host's life in a `pooled` pool
 
@@ -751,6 +751,54 @@ Decided items this touches (read; none of them is reopened, two are narrowed):
 | Apply the changed files over main's baked image is rejected (a compiled frontend would serve main's old output) | monorepo-speed-and-targeting.md Decided 2, reopened gated in incremental-pr-side.md | **Not touched.** Nothing is applied over an image: the side runs its own build, over the template's cache. incremental-pr-side.md (not built yet) lists "the base side when main moved past the bake" as out of scope; this section makes that case routine and answers it with the ordinary build. A measurement of that build on a template many commits behind is still to take. |
 | A preview's state is never carried to another sha (persistent-state D3) | persistent-state.md | **Not touched.** That is preview state; a template holds the default branch's build state and seed data, which were always carried to the next build (§8.2 "A build starts from the environment's previous template"). |
 | A template holds the default branch only (S-52) and the build must report the requested fingerprint | §8.2, template AGENTS.md | **Kept.** The bake is still the default branch's head at build time, and must report the key. |
+
+#### 8.2.3 Kept build hosts (built, off by default)
+
+A template build created from a saved snapshot starts with a **cold Docker data root**: the snapshot carries the cell's
+state directory, not Docker's images or the BuildKit cache (§8.2, "A build starts from the environment's previous
+template" keeps the catalog and the build state, not the layers), and the remote registry cache does not land yet, so the
+build step (about 15 of 20 minutes) rebuilds every layer. boat keeps the disk of a **stopped** sandbox (at least 14 days,
+free of compute) with Docker's images, runsc registration and BuildKit cache intact (measured on `large`: resume 1.2-1.6 s
+to ready, a rebuild showed `CACHED` layers; stop returns in 0.5 s and the host reaches `stopped` after about 46 s). So a pool
+may keep an environment's build host stopped between builds:
+
+```yaml
+perRun:
+  keepBuildHost: { maxHosts: 4, idleDays: 7 }   # absent: off, a setup host is destroyed after its build as before
+```
+
+- **Key.** One row per organization, environment and pool (`runtime_kept_build_hosts`, migration 69): the primary key is the
+  key, so a host is never offered to another organization, environment or pool, and an environment never has two. It also
+  records the cell base; a host of another base is not taken (its disk holds the old cell) and is ended by the sweep.
+- **Keep.** Only a build that ended `ok` and promoted its template. After the seal, the save and the promotion, the cell is
+  retired at the hub, the row is written `stopping` (refused when the pool already keeps `maxHosts` others or the environment
+  has another host: then the host is destroyed), `provider.stop` is called and the build **awaits `stopped`** (`get`, 30 x 3 s;
+  boat's `archiving` is the port's `stopping`) before the row turns `stopped`. A stop that fails or does not settle destroys the
+  host and drops the row. Only a host created `saveable` (snapshots on) survives a stop; a `--no-snapshots` host is erased, and
+  Run hosts keep `snapshots: false` and are never kept.
+- **Resume.** A build takes the row once (`stopped`, same cell base, kept less than `idleDays`): `in_use` is busy, so a build that
+  finds the host busy or missing creates a host exactly as before. The hub enrolls a host id once (`already_registered`), so the
+  resumed host is enrolled under the build's new `tpl-` id with a fresh `kcf_` token bound to `template:<org>/<env>`; the provider
+  keeps its old `host` label (`hostTag`), which the orphan pass spares through the row and the watchdog maps to the build's id. A
+  resume takes no `files`, so the boat adapter writes the bootstrap file again with `PUT /sandboxes/{id}/files` after
+  `POST /sandboxes/{id}/resume`, and the build waits for the cell to connect (18 x 10 s). The resume starts from `stopped` only.
+- **A resumed host may be cold.** If boat restores the host from its snapshot (another node, or past its stop data), Docker's cache
+  is gone and the build simply builds cold; nothing depends on the cache being there.
+- **Failure.** A resume that fails (not stopped, gone, `snapshot_data_expired`, no capacity, a cell that does not connect) destroys
+  the host, drops the row and ends the build with `watchdog:kept_resume_failed:<why>`, which `holds` does not back off from: the
+  next rebuild pass creates a host as today. A build on a kept host that fails destroys it and drops the row, and stores `@template`,
+  so the next attempt starts from the cell base.
+- **Expiry and cost.** A stopped host costs no compute; the cost is the saved-disk side. `KeptBuildHostSweep` (every 10 minutes)
+  destroys a host unused for `idleDays` (default 7, under boat's 14 days of stop data; the schema caps it at 13), one of a pool
+  that stopped keeping hosts or moved to another cell base, and a row stuck `in_use` or `stopping` for 6 hours; it drops the row of
+  a stopped host boat no longer has. A destroy that fails keeps the row.
+- **What it narrows, not reverses.** "A setup host serves one setup of one org" (the consequences under §12.1, "a boat host never holds two orgs' claims") holds: the build host is still enrolled once,
+  as its own `tpl-` host with a token bound to `template:<org>/<env>`, and never serves any other key. What is reused is the
+  provider's disk of that organization and environment, as a Run host reuses a template's disk. The new setup is still a clean
+  setup claim (§8.2: it never restores the previous bake's volumes), and the previous snapshot is still deleted only after the new
+  template is promoted.
+- **Not proven live.** The cell's boot unit must pick up the bootstrap file written after boot; if it does not, a resume ends
+  `not_registered` and the build creates a host next time. See `dev-boat.md`.
 
 #### 8.2.1 A Run host uses the template's bake
 

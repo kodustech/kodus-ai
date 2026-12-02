@@ -45,6 +45,10 @@ Re-running is safe: it rewrites the files and applies the pool again.
 
 Every Run on the dev pool waits about five minutes for a host made from the environment's template. To keep a ready host per environment, edit `scripts/runtime/dev-boat/boat-dev.yaml.tmpl`: replace its `perRun:` line with the commented one below it (`warm: { perEnvironment: 1, idleMinutes: 30, maxHosts: 2 }`), re-run the script (it applies the pool), and run the environment once so its template is built and its Run is seen. The next Run of that environment binds a warm host. Each waiting host bills $0.072 an hour for at most `idleMinutes`; boat's 12 starts a minute, 60 an hour and 200 a day are shared with Runs (the top-up leaves a reserve). Remove the line and re-apply to turn it off: waiting hosts are taken back within a minute. See `host-providers.md` 7.0.1.
 
+### Kept build hosts (off)
+
+A template build starts with a cold Docker cache. With `keepBuildHost: { maxHosts: 2, idleDays: 7 }` inside the pool's `perRun` (see the comment in `boat-dev.yaml.tmpl`), the build host of a good template build is stopped, not destroyed, and resumed for the same environment's next build, so its images and BuildKit cache survive. A stopped host bills no compute. Remove the setting and re-apply to turn it off: the sweep destroys the kept hosts within ten minutes. To prove it live: build an environment's template twice (change its recipe between them), and read `template.built` (`source: kept` on the second) and the build time. Open until it is run: the cell's boot unit must pick up the bootstrap file written after a resume; if it does not, the second build logs `template.kept_resume_failed why=not_registered` and the next one creates a host. See `host-providers.md` 8.2.3.
+
 ## The cell base
 
 `BOAT_CELL_BASE` is one variable at the top of the script (default `kodus-cell-dev-1c9857d97-gvisor-v54`). Pass `--cell-base <snapshot>` to use another one, or bump the default when a new cell image is published, then re-run. The name must be a saved snapshot boat still holds (`boat snapshots`): a default boat no longer holds leaves the pool with hosts that never boot.
