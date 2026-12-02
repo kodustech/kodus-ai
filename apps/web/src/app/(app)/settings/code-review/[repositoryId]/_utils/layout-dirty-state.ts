@@ -1,37 +1,56 @@
 type DirtyFieldTree = Record<string, unknown>;
 
+/**
+ * react-hook-form's dirtyFields mirrors the form values: `true` on a dirty
+ * leaf, nested objects, and arrays for list fields (with `undefined` holes
+ * for untouched items), e.g. `{ customAgents: { value: [{ name: true }] } }`.
+ * Returns the path of the first dirty leaf, skipping `excludeKeys` at any
+ * depth.
+ */
+function firstDirtyPath(
+    value: unknown,
+    path: string,
+    excludeKeys?: string[],
+): string | null {
+    if (value === true) {
+        return path;
+    }
+    if (Array.isArray(value)) {
+        for (let index = 0; index < value.length; index++) {
+            const found = firstDirtyPath(
+                value[index],
+                path ? `${path}.${index}` : String(index),
+                excludeKeys,
+            );
+            if (found) {
+                return found;
+            }
+        }
+        return null;
+    }
+    if (typeof value === "object" && value !== null) {
+        for (const key of Object.keys(value)) {
+            if (excludeKeys?.includes(key)) {
+                continue;
+            }
+            const found = firstDirtyPath(
+                (value as DirtyFieldTree)[key],
+                path ? `${path}.${key}` : key,
+                excludeKeys,
+            );
+            if (found) {
+                return found;
+            }
+        }
+    }
+    return null;
+}
+
 export function hasDirtyFieldsOutsidePromptOverrides(
     value: DirtyFieldTree,
     excludeKeys?: string[],
 ): boolean {
-    for (const key of Object.keys(value)) {
-        if (excludeKeys?.includes(key)) {
-            continue;
-        }
-
-        const fieldValue = value[key];
-        if (
-            typeof fieldValue === "object" &&
-            fieldValue !== null &&
-            !Array.isArray(fieldValue)
-        ) {
-            if (
-                hasDirtyFieldsOutsidePromptOverrides(
-                    fieldValue as DirtyFieldTree,
-                    excludeKeys,
-                )
-            ) {
-                return true;
-            }
-            continue;
-        }
-
-        if (fieldValue === true) {
-            return true;
-        }
-    }
-
-    return false;
+    return firstDirtyPath(value, "", excludeKeys) !== null;
 }
 
 export function findFirstDirtyFieldOutsidePromptOverrides(
@@ -39,36 +58,7 @@ export function findFirstDirtyFieldOutsidePromptOverrides(
     prefix = "",
     excludeKeys?: string[],
 ): string | null {
-    for (const key of Object.keys(value)) {
-        if (excludeKeys?.includes(key)) {
-            continue;
-        }
-
-        const path = prefix ? `${prefix}.${key}` : key;
-        const fieldValue = value[key];
-
-        if (
-            typeof fieldValue === "object" &&
-            fieldValue !== null &&
-            !Array.isArray(fieldValue)
-        ) {
-            const found = findFirstDirtyFieldOutsidePromptOverrides(
-                fieldValue as DirtyFieldTree,
-                path,
-                excludeKeys,
-            );
-            if (found) {
-                return found;
-            }
-            continue;
-        }
-
-        if (fieldValue === true) {
-            return path;
-        }
-    }
-
-    return null;
+    return firstDirtyPath(value, prefix, excludeKeys);
 }
 
 export function shouldBlockCodeReviewLayoutNavigation({

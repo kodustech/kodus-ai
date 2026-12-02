@@ -852,7 +852,7 @@ export class LocalSandboxService implements ISandboxProvider {
 
                 if (validated.length === 1) {
                     try {
-                        const { stdout, stderr } = await execFileAsync(
+                        const pending = execFileAsync(
                             validated[0].program,
                             validated[0].args,
                             {
@@ -862,6 +862,12 @@ export class LocalSandboxService implements ISandboxProvider {
                                 env: sandboxEnv(),
                             },
                         );
+                        // No input, as for the first stage of a pipeline: a
+                        // command that falls back to stdin (a bare `cat`,
+                        // busybox grep without a path) would otherwise wait
+                        // for it until the timeout and read as "no output".
+                        pending.child.stdin?.end();
+                        const { stdout, stderr } = await pending;
                         return {
                             stdout,
                             stderr: stderr || '',

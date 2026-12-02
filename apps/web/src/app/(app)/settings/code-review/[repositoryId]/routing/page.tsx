@@ -286,7 +286,7 @@ function RoutingSettings() {
         organization.reset();
     };
     const refreshStatus = () =>
-        queryClient.fetchQuery({
+        queryClient.query({
             queryKey: routingStatusQueryKey(teamId),
             queryFn: getLLMConfigStatus,
             staleTime: 0,

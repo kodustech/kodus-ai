@@ -2,8 +2,10 @@
 
 import { IssueSeverityLevelBadge } from "@components/system/issue-severity-level-badge";
 import { Badge } from "@components/ui/badge";
-import { DataTableColumnHeader } from "@components/ui/data-table";
-import type { ColumnDef } from "@tanstack/react-table";
+import {
+    DataTableColumnHeader,
+    type DataTableColumnDef,
+} from "@components/ui/data-table";
 
 import type { SuggestionsExplorerItem } from "../../_services/analytics/review/explorer-fetch";
 
@@ -23,7 +25,7 @@ const statusClass = (item: SuggestionsExplorerItem) =>
         ? "text-success"
         : "text-text-tertiary";
 
-export const columns: ColumnDef<SuggestionsExplorerItem>[] = [
+export const columns: DataTableColumnDef<SuggestionsExplorerItem>[] = [
     {
         accessorKey: "severity",
         header: ({ column }) => (

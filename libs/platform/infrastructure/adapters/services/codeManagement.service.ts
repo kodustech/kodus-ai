@@ -713,7 +713,12 @@ export class CodeManagementService implements ICodeManagementService {
         params: any,
         type?: PlatformType,
     ): Promise<CreateAuthIntegrationResult> {
-        ({ type, params } = await this.route(params, type));
+        // A new connection is none of the workspace's: routing would name the
+        // platform's only connection, and the provider would rewrite it.
+        const addsConnection = params?.newConnection === true && !!type;
+        if (!addsConnection) {
+            ({ type, params } = await this.route(params, type));
+        }
 
         const codeManagementService =
             this.platformIntegrationFactory.getCodeManagementService(type);
