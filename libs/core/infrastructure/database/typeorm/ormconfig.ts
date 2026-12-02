@@ -7,6 +7,7 @@ import { SeederOptions } from 'typeorm-extension';
 import MainSeeder from './seed/main.seeder';
 import { ENTITIES } from './entities';
 import { KodusDataSource } from './kodus-data-source';
+import { sortedMigrationFiles } from './migration-files';
 import { resolveSessionConnection } from './postgres-connection-env';
 
 const env = process.env.API_DATABASE_ENV ?? process.env.API_NODE_ENV;
@@ -55,7 +56,7 @@ const optionsDataBase: DataSourceOptions = {
     // Required for CREATE INDEX CONCURRENTLY (must run outside transactions)
     migrationsTransactionMode: 'each',
     entities: ENTITIES,
-    migrations: [join(__dirname, './migrations/*{.ts,.js}')],
+    migrations: sortedMigrationFiles(join(__dirname, 'migrations')),
     ...(urlControlsSsl ? {} : { ssl: useSSL }),
     extra: {
         max: 10,
