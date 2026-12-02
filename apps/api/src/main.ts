@@ -36,6 +36,7 @@ import { environment } from '@libs/ee/configs/environment';
 import { initPyroscope } from '@libs/core/infrastructure/config/profiling/pyroscope';
 import { reportExceptionToSentry } from '@libs/core/infrastructure/config/log/sentry';
 import { configureLongFetchTimeouts } from '@libs/core/infrastructure/http/fetch-timeouts';
+import { applyServerKeepAlive } from '@libs/core/infrastructure/http/server-keep-alive';
 import { NEST_APP_OPTIONS } from '@libs/core/infrastructure/nest/nest-app-options';
 
 // Bump undici HTTP timeouts before any fetch() happens so long-running
@@ -295,6 +296,8 @@ async function bootstrap() {
         console.log(
             `[API] - Running in ${environment.API_CLOUD_MODE ? 'CLOUD' : 'SELF-HOSTED'} mode`,
         );
+        // Idle connections must outlive the load balancer's (server-keep-alive.ts).
+        applyServerKeepAlive(app.getHttpServer());
         await app.listen(apiPort, host, () => {
             console.log(`[API] - Ready on http://${host}:${apiPort}`);
         });
