@@ -46,7 +46,10 @@ export interface PlanReuseInput {
 /** The key of a plan's input: two Runs with the same key ask the planner the same question. */
 export function planReuseKey(input: PlanReuseInput): string {
     // insertionOrderJson, not canonicalJson: the shipped key keeps the targets' key order.
-    return sha256Hex(insertionOrderJson([input.plannerVersion, input.headSha, input.baseSha, input.environmentId, [...input.entryPoints].sort(), input.targets, sha256Hex(input.recipe ?? '')]));
+    // The recipe is appended only when there is one, so a key made without it keeps the value shipped releases stored.
+    const parts: unknown[] = [input.plannerVersion, input.headSha, input.baseSha, input.environmentId, [...input.entryPoints].sort(), input.targets];
+    if (input.recipe !== undefined) parts.push(sha256Hex(input.recipe));
+    return sha256Hex(insertionOrderJson(parts));
 }
 
 /** A plan that may stand for a later Run: accepted, with probes or cannotProve lines, and made for this key. */
