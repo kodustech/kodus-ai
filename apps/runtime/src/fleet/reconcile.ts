@@ -187,7 +187,14 @@ async function topUpWarm(p: StoredPool, warm: WarmRow[], idlePass: boolean, out:
     const cfg = p.pool.perRun.warm!;
     if (!idlePass || warm.length >= cfg.maxHosts) return;
     const provider = d.providerFor(p.pool.provider);
-    const quotas = await provider?.quotas(p.pool.hostClass).catch(() => null);
+    // A warm host spends a start the Runs may need: with the provider's budget unread, no warm host is made this pass.
+    let quotas: Awaited<ReturnType<NonNullable<typeof provider>['quotas']>> | undefined;
+    try {
+        quotas = await provider?.quotas(p.pool.hostClass);
+    } catch (e) {
+        d.log('fleet.warm.quotas_unread', { poolId: p.poolId, error: (e as Error).name });
+        return;
+    }
     const s = quotas?.startsRemaining;
     if (s && ((s.minute !== null && s.minute < WARM_START_RESERVE.minute) || (s.hour !== null && s.hour < WARM_START_RESERVE.hour) || (s.day !== null && s.day < WARM_START_RESERVE.day))) return;
     const base = cellBaseOf(p.pool.hostClass) ?? '';
