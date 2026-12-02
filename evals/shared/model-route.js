@@ -48,6 +48,7 @@ const BYOK_PROVIDER = {
     openai_compatible: 'openai_compatible',
     'openai-compatible': 'openai_compatible',
     openrouter: 'open_router',
+    amazon_bedrock: 'amazon_bedrock',
 };
 
 /** A model the eval cannot run the way production would: not measured. */
@@ -67,7 +68,7 @@ function loadEncrypt() {
     return encrypt;
 }
 
-function storedByokConfig({ provider, model, apiKey, baseURL, reasoningEffort, openrouterProviderOrder }) {
+function storedByokConfig({ provider, model, apiKey, baseURL, region, reasoningEffort, openrouterProviderOrder }) {
     const byokProvider = openrouterProviderOrder?.length ? 'open_router' : BYOK_PROVIDER[provider];
     if (!byokProvider) {
         throw new NotAProductionRoute(`provider '${provider}' has no BYOK route in production`);
@@ -79,9 +80,11 @@ function storedByokConfig({ provider, model, apiKey, baseURL, reasoningEffort, o
             {
                 id: 'eval-credential',
                 provider: byokProvider,
-                apiKey: encrypt(apiKey),
+                // Bedrock has no apiKey: its Bedrock API key goes in the settings, as the app saves it.
+                ...(byokProvider === 'amazon_bedrock' ? {} : { apiKey: encrypt(apiKey) }),
                 // Where resolveModelSlot reads them (resolve-model-slot.ts).
                 settings: {
+                    ...(byokProvider === 'amazon_bedrock' ? { awsRegion: region || 'us-east-1', awsBearerToken: encrypt(apiKey) } : {}),
                     ...(baseURL ? { baseURL } : {}),
                     ...(openrouterProviderOrder?.length
                         ? { openrouterProviderOrder, openrouterAllowFallbacks: false }
@@ -175,6 +178,7 @@ function resolveRoute(config) {
                 model: spec.doModel || modelId,
                 apiKey: key,
                 baseURL: spec.baseURL,
+                region: spec.region,
                 reasoningEffort: effort,
                 openrouterProviderOrder: spec.openrouterProviderOrder,
             }),

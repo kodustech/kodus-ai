@@ -145,6 +145,8 @@ const TIER0 = {
     // `deepseek-flash` is DeepSeek's id for the newest V4.1 Flash snapshot.
     'deepseek-v4.1-flash': { provider: 'openai_compatible', doModel: 'deepseek-flash', keyEnvs: ['API_DEEPSEEK_API_KEY'], baseURL: 'https://api.deepseek.com' },
     'kimi-k3.1-pro': { provider: 'openai_compatible', keyEnvs: ['API_MOONSHOT_API_KEY'], baseURL: 'https://api.moonshot.ai/v1' },
+    // Amazon Ergo 1.0 on Bedrock, through the global inference profile (the base id is not served on demand).
+    'amazon-ergo-1.0': { provider: 'amazon_bedrock', doModel: 'global.amazon.ergo-1.0', region: 'us-east-1', keyEnvs: ['AWS_BEARER_TOKEN_BEDROCK'] },
     'claude-opus-5-5': { provider: 'anthropic', keyEnvs: ['API_ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY', 'BYOK_ANTHROPIC_API_KEY'] },
     'qwen3.8-max-0902': { provider: 'openai_compatible', keyEnvs: ['QWEN_API_KEY'], baseURL: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1' },
     'glm-5.3@fireworks': { provider: 'openai_compatible', doModel: 'accounts/fireworks/models/glm-5p3', keyEnvs: ['API_FIREWORKS_API_KEY'], baseURL: 'https://api.fireworks.ai/inference/v1' },
