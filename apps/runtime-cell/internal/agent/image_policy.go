@@ -131,6 +131,47 @@ func (a *Agent) tellShared(s driver.SharedBake) {
 	})
 }
 
+// bakeFailureReason names why a bake ended with no image, in one of the words
+// image.bake_failed allows.
+func bakeFailureReason(err error) protocol.ImageBakeFailedBodyReason {
+	switch {
+	case errors.Is(err, driver.ErrResourceCleanupPending):
+		return protocol.ImageBakeFailedBodyReasonCleanupPending
+	case errors.Is(err, context.DeadlineExceeded):
+		return protocol.ImageBakeFailedBodyReasonTimeout
+	}
+	return protocol.ImageBakeFailedBodyReasonError
+}
+
+// bakeFailed records a bake the hub accepted and that ended with no image: the
+// seal refuses from now on (host_seal.go), and the hub is told (image.bake_failed,
+// only a hub whose hello ack accepts bakeOutcome: an older one's strict decoder
+// refuses the message). Delivered until acked, like image.shared.
+func (a *Agent) bakeFailed(spec driver.BakeSpec, reason protocol.ImageBakeFailedBodyReason, log *slog.Logger) {
+	why := string(reason)
+	a.bakeFailedWhy.Store(&why)
+	if !a.hubAccepts(protocol.FeatureBakeOutcome) {
+		log.Info("image.bake_failed.skipped", "why", "the hub does not accept bakeOutcome", "reason", why)
+		return
+	}
+	body := &protocol.ImageBakeFailedBody{OrgID: spec.OrgID, EnvironmentID: spec.EnvironmentID, Sha: spec.SHA, RecipeSha: spec.RecipeSHA, Reason: reason}
+	if spec.RefsDigest != "" {
+		body.RefsDigest = &spec.RefsDigest
+	}
+	a.goTracked(func(ctx context.Context) {
+		_ = a.outbox.Deliver(ctx, outbox.Frame{Kind: "image.bake_failed", Body: body, Log: log})
+	})
+}
+
+// bakeFailure is the reason of the last bake that ended with no image, empty
+// when none did (or a later bake made one).
+func (a *Agent) bakeFailure() string {
+	if p := a.bakeFailedWhy.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
 // bakeSource checks who asks for the bake (S-52): the cell must take work and
 // bake at all, and a claim that asks must be a setup claim that never ran PR
 // code, of the bake's environment and commit. It returns that claim, nil
@@ -201,8 +242,10 @@ func (a *Agent) runBake(ctx context.Context, spec driver.BakeSpec, log *slog.Log
 		}
 		a.m.bakes.Inc("failed")
 		log.Error("bake.failed", "err", err)
+		a.bakeFailed(spec, bakeFailureReason(err), log)
 		return
 	}
+	a.bakeFailedWhy.Store(nil)
 	a.origin.Add(img.ImageID, provenance.Image{OrgID: spec.OrgID, EnvironmentID: spec.EnvironmentID, SHA: spec.SHA}, true)
 	if a.cfg.Parts.BakeCatalog != nil {
 		if err := a.cfg.Parts.BakeCatalog.AcknowledgeBake(ctx, img.ImageID); err != nil {

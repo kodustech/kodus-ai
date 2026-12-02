@@ -60,6 +60,17 @@ func NewID() string {
 // nack with code "internal".
 type Handler func(ctx context.Context, m *protocol.Message) error
 
+// ackBody is what AckWith returns: the handler's answer is an ack that carries
+// a body (the cell.seal ack's bakeImagesKept), not the empty one.
+type ackBody struct{ body *protocol.AckBody }
+
+func (e *ackBody) Error() string { return "hubclient: ack with a body" }
+
+// AckWith answers ack with the given body. Only for a field the hub's hello
+// ack accepts (feature-gated by the caller): an older hub's strict decoder
+// refuses an ack with a field it does not know.
+func AckWith(b *protocol.AckBody) error { return &ackBody{body: b} }
+
 // deferred is what Later returns: the answer comes from run, which the
 // connection starts off the read loop.
 type deferred struct {
@@ -255,6 +266,10 @@ func (c *Conn) deliver(m *protocol.Message) {
 func (c *Conn) reply(ctx context.Context, re string, typ protocol.MessageType, claim string, err error) {
 	h := protocol.Header{Re: re, ClaimID: claim}
 	var body any = &protocol.AckBody{}
+	var withBody *ackBody
+	if errors.As(err, &withBody) {
+		body, err = withBody.body, nil
+	}
 	if err != nil {
 		var n *NackError
 		if !errors.As(err, &n) {
@@ -344,3 +359,12 @@ func (c *Conn) Close(reason string) error {
 }
 
 var _ Sender = (*Conn)(nil)
+
+// AckBodyOf reports the body an AckWith answer carries (tests of handlers).
+func AckBodyOf(err error) (*protocol.AckBody, bool) {
+	var a *ackBody
+	if errors.As(err, &a) {
+		return a.body, true
+	}
+	return nil, false
+}

@@ -61,6 +61,7 @@
             "step.stream",
             "image.bake",
             "image.shared",
+            "image.bake_failed",
             "image.pushed",
             "toollayer.built",
             "toollayer.failed",
@@ -4590,6 +4591,51 @@
       ],
       "additionalProperties": false
     },
+    "image.bake_failed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "environmentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "recipeSha": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "refsDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "timeout",
+            "cleanup_pending",
+            "error"
+          ]
+        }
+      },
+      "required": [
+        "orgId",
+        "environmentId",
+        "recipeSha",
+        "sha",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
     "image.pushed": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -5171,6 +5217,16 @@
             "max"
           ],
           "additionalProperties": false
+        },
+        "bakeImagesKept": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "bakeImagesWanted": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
         }
       },
       "additionalProperties": false

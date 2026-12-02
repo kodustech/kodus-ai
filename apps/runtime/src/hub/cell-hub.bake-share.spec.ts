@@ -131,6 +131,25 @@ describe('shared baked environments at the hub', () => {
         expect(await ctx.store.sharedImages('org-b', 'shop', 64)).toEqual([]);
     });
 
+    // A bake the hub accepted that ended with no image was a cell log, lost with the host: the hub now logs it.
+    it('logs a bake that the cell reports as failed after the ack, and refuses it from a cell that did not name bakeOutcome or speaks for another org', async () => {
+        const ctx = setup();
+        const a = await ctx.connect('cell-a', [...SHARING, 'bakeOutcome']);
+        await ctx.bake(a, { key: 'setup:1' });
+        const body = { orgId: 'org-a', environmentId: 'shop', recipeSha: 'r1', sha: SHA, reason: 'timeout' };
+        await a.onMessage(frame('cell-a', 'image.bake_failed', body));
+        expect(a.sock.last()).toMatchObject({ type: 'ack' });
+        expect(ctx.logs.find((l) => l.msg === 'bake.failed')).toMatchObject({ level: 'warn', cellId: 'cell-a', orgId: 'org-a', environmentId: 'shop', sha: SHA, reason: 'timeout' });
+
+        const plain = await ctx.connect('cell-c', SHARING);
+        await plain.onMessage(frame('cell-c', 'image.bake_failed', body));
+        expect(plain.sock.last()).toMatchObject({ type: 'nack', body: { code: 'feature_not_named' } });
+
+        const b = await ctx.connect('cell-b', [...SHARING, 'bakeOutcome']);
+        await b.onMessage(frame('cell-b', 'image.bake_failed', body));
+        expect(b.sock.last()).toMatchObject({ type: 'nack', body: { code: 'wrong_org' } });
+    });
+
     it('refuses image.shared from a cell whose hello named no bakeShare', async () => {
         const ctx = setup();
         const a = await ctx.connect('cell-a', BASE_FEATURES);

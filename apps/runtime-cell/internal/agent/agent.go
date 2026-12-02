@@ -81,6 +81,10 @@ type Agent struct {
 	// sealKeep writes the bakes' images to the state directory before a
 	// template's seal (host_seal.go).
 	sealKeep sealKeep
+	// bakeFailedWhy is the reason word of the last bake that ended with no
+	// image (image_policy.go runBake); a bake that makes one clears it. The seal
+	// refuses while it is set.
+	bakeFailedWhy atomic.Pointer[string]
 	// evidence captures what a step leaves: logs, egress, the cast.
 	evidence *evidence.Collector
 	coverage *coverage.Counter
@@ -402,6 +406,10 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 		}
 		// Only a driver that reads the services' state, and the claim's memory events, can watch a workload.
 		if feature == protocol.FeatureWorkloadWatch && (a.cfg.Parts.ServiceStates == nil || a.cfg.Parts.Health == nil) {
+			continue
+		}
+		// Only a cell that bakes has a bake to report as failed, and a seal to count the kept images for.
+		if feature == protocol.FeatureBakeOutcome && !a.cfg.Parts.Bakes() {
 			continue
 		}
 		// Only a driver that runs the project's own containers can target one.

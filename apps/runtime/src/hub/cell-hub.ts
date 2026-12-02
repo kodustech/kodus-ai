@@ -43,7 +43,7 @@ export { CELL_CERT_HOURS } from './enrollment/cell-identity.service';
 export { CellUnavailableError, ClaimScopeError } from './hub-types';
 export type { CellCredential, ClaimRef, HubLogLine, IssuedIdentity, PeerCert, SocketLike } from './hub-types';
 
-const CELL_TO_HUB: ReadonlySet<MessageType> = new Set(['hello', 'heartbeat', 'claim.ready', 'claim.failed', 'claim.progress', 'step.result', 'step.stream', 'blocked', 'egress.blocked', 'image.shared', 'toollayer.built', 'toollayer.failed', 'image.pushed', 'org.purged', 'ack', 'nack']);
+const CELL_TO_HUB: ReadonlySet<MessageType> = new Set(['hello', 'heartbeat', 'claim.ready', 'claim.failed', 'claim.progress', 'step.result', 'step.stream', 'blocked', 'egress.blocked', 'image.shared', 'image.bake_failed', 'toollayer.built', 'toollayer.failed', 'image.pushed', 'org.purged', 'ack', 'nack']);
 
 /** How often a heartbeat's memory is written to the cell's session when only committed moved. */
 const MEMORY_PERSIST_MS = 5 * 60_000;
@@ -356,6 +356,19 @@ export class CellHub {
                     return this.connections.nack(conn, msg.id, refused.code, refused.message);
                 }
                 this.log('info', 'image.shared', fields);
+                this.connections.ack(conn, msg.id);
+                return;
+            }
+            case 'image.bake_failed': {
+                // A bake the hub accepted ended with no image: said at the hub, where the cell's own log is lost with its host.
+                const body = msg.body as MessageBody<'image.bake_failed'>;
+                const refused = this.images.recordBakeFailed({ cellId: conn.cred.cellId, owner: conn.cred.owner, orgId: conn.cred.orgId, features: conn.features }, body);
+                const fields = { cellId: conn.cred.cellId, orgId: body.orgId, environmentId: body.environmentId, sha: body.sha, reason: body.reason };
+                if (refused) {
+                    this.log('warn', 'image.bake_failed.refused', { ...fields, code: refused.code });
+                    return this.connections.nack(conn, msg.id, refused.code, refused.message);
+                }
+                this.log('warn', 'bake.failed', fields);
                 this.connections.ack(conn, msg.id);
                 return;
             }

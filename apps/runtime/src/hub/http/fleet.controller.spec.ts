@@ -125,6 +125,20 @@ describe('the hub fleet routes', () => {
             expect(sent).toEqual([{ cellId: 'cell-tpl-1', type: 'cell.seal' }]);
         });
 
+        it('hands back the baked image counts the cell\'s seal ack carries (feature bakeOutcome), so the fleet can refuse an empty template', async () => {
+            const { store, controller } = withConnections({ type: 'ack', body: { bakeImagesKept: 0, bakeImagesWanted: 2 } });
+            await register(store, controller, 'tpl-1', 'template:org-a/env-1');
+            expect(await controller.seal({ socket: undefined }, 'tpl-1')).toEqual({ cellId: 'cell-tpl-1', bakeImagesKept: 0, bakeImagesWanted: 2 });
+        });
+
+        it('forwards the cell\'s bake_failed_<reason> refusal as the cell code of a 409', async () => {
+            const { store, controller } = withConnections({ type: 'nack', body: { code: 'bake_failed_timeout' } });
+            await register(store, controller, 'tpl-1', 'template:org-a/env-1');
+            const e = await controller.seal({ socket: undefined }, 'tpl-1').then(() => undefined, (x: { getStatus(): number; getResponse(): unknown }) => x);
+            expect(e?.getStatus()).toBe(409);
+            expect(e?.getResponse()).toEqual({ code: 'refused', cellCode: 'bake_failed_timeout' });
+        });
+
         it('refuses a host whose cell is bound to a Run or to nothing, and never asks its cell', async () => {
             const { store, controller, sent } = withConnections();
             await register(store, controller, 'run-1', 'run:org-a/r-1');

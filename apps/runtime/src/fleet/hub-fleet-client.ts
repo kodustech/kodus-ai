@@ -15,6 +15,29 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 /** What a cell refuses cell.seal for while it is still working (`cellSeal` in the cell): the fleet asks again later. */
 const SEAL_BUSY = new Set(['bake_running', 'claim_live']);
 
+/** The cell's nack of cell.seal for a bake that ended with no image: `bake_failed_<reason>`. */
+const BAKE_FAILED_CODE = /^bake_failed_[a-z_]{1,40}$/;
+
+/** What the cell's seal ack said about the baked images (feature bakeOutcome); both absent from a cell that does not say. */
+export interface SealCounts {
+    bakeImagesKept?: number;
+    bakeImagesWanted?: number;
+}
+
+function sealCountsOf(text: string): SealCounts {
+    if (!text) return {};
+    let b: { bakeImagesKept?: unknown; bakeImagesWanted?: unknown };
+    try {
+        b = JSON.parse(text);
+    } catch (e) {
+        throw new Error('hub_bad_answer', { cause: e });
+    }
+    return {
+        ...(typeof b.bakeImagesKept === 'number' && Number.isInteger(b.bakeImagesKept) && b.bakeImagesKept >= 0 ? { bakeImagesKept: b.bakeImagesKept } : {}),
+        ...(typeof b.bakeImagesWanted === 'number' && Number.isInteger(b.bakeImagesWanted) && b.bakeImagesWanted >= 0 ? { bakeImagesWanted: b.bakeImagesWanted } : {}),
+    };
+}
+
 /** The cell's own nack code the hub put in its 409 (`{ code: 'refused', cellCode }`), when there is one. */
 function cellCodeOf(text: string): string | undefined {
     try {
@@ -101,12 +124,14 @@ export class HubFleetClient implements HubFleetPort {
 
     /**
      * Asks the hub to have the template host's cell seal itself; resolves once the cell acked. A cell that is still working
-     * (a bake in progress, a claim live) throws `seal_busy_<its code>`, to be asked again; any other refusal `seal_refused_<status>`.
+     * (a bake in progress, a claim live) throws `seal_busy_<its code>`, to be asked again; a bake that ended with no image `bake_failed_<reason>`; any other refusal `seal_refused_<status>`.
      */
-    async seal(hostId: string) {
+    async seal(hostId: string): Promise<SealCounts> {
         const res = await this.call(`${this.hubInternalUrl}/internal/fleet/hosts/${encodeURIComponent(hostId)}/seal`);
-        if (res.status === 200) return;
+        if (res.status === 200) return sealCountsOf(res.text);
         const cellCode = cellCodeOf(res.text);
+        // A bake the cell accepted ended with no image (cell.seal nack bake_failed_<reason>): the build fails on it, named.
+        if (res.status === 409 && cellCode && BAKE_FAILED_CODE.test(cellCode)) throw new Error(cellCode);
         throw new Error(res.status === 409 && cellCode && SEAL_BUSY.has(cellCode) ? `seal_busy_${cellCode}` : `seal_refused_${res.status}`);
     }
 

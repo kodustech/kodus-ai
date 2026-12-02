@@ -3,6 +3,7 @@ import { parseHostPool } from '@libs/runtime/fleet/pool';
 import { ProviderError } from '@libs/runtime/fleet/provider-error';
 
 import { InMemoryTemplateStore } from '../testing';
+import type { SealCounts } from './boat-setup-host';
 import { buildEnvironmentTemplate, type SetupHostPort } from './build-template';
 import { templateNameOf } from './template-name';
 
@@ -25,7 +26,7 @@ class FakeSetupHosts implements SetupHostPort {
     readonly events: string[] = [];
     /** What each setup host was created from, in order. */
     readonly from: string[] = [];
-    bake: { ok: true; fingerprint: string; ref: 'default_branch'; sha?: string; cacheSaved?: false } | { ok: false; reason: string } = { ok: true, fingerprint: FP, ref: 'default_branch' };
+    bake: { ok: true; baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; cacheSaved?: false } | { ok: false; reason: string } = { ok: true, fingerprint: FP, ref: 'default_branch' };
     constructor(private readonly provider: FakeHostProvider) {}
     async boot(req: { hostId: string; base: string; from?: string }) {
         this.booted.push(req.hostId);
@@ -36,8 +37,11 @@ class FakeSetupHosts implements SetupHostPort {
     async waitForBake() {
         return this.bake;
     }
+    /** What the cell's seal ack says about the baked images (feature bakeOutcome); none from a cell that does not say. */
+    sealCounts: SealCounts | undefined;
     async seal(hostId: string) {
         this.sealed.push(hostId);
+        return this.sealCounts;
     }
     async destroy(hostId: string) {
         this.destroyed.push(hostId);
@@ -251,6 +255,74 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         expect(r).toEqual({ ok: false, reason: 'build_error', cause: 'unexpected', source: 'base' });
         expect(w.store.rows.map((x) => x.state)).toEqual(['failed']);
         expect(w.hosts.destroyed).toEqual(w.hosts.booted);
+    });
+});
+
+// dev, 2026-11-26 (empty catalog) and 2026-11-29 (Docker images dropped): a template saved with no baked image, promoted over
+// the previous good one, and every Run host of the environment built cold for 20 minutes. The cell's seal ack now says
+// how many baked images the disk keeps; a setup that baked must leave at least one, and a bake the cell reports as
+// failed ends the build before the save.
+describe('a template whose bake left no image is never promoted', () => {
+    const baked = { ok: true as const, baked: true as const, fingerprint: FP, ref: 'default_branch' as const };
+
+    it('refuses template_empty when the setup baked and the cell kept none of the images its catalog names, and promotes nothing', async () => {
+        const w = world();
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        w.hosts.bake = baked;
+        w.hosts.sealCounts = { bakeImagesKept: 0, bakeImagesWanted: 2 };
+        const r = await buildEnvironmentTemplate(w.req, { ...w.deps, log: (m, f) => void logs.push([m, f]) });
+        expect(r).toEqual({ ok: false, reason: 'template_empty', cause: 'wanted_2', source: 'base' });
+        expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', 'template_empty:wanted_2']]);
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBeNull();
+        expect(w.provider.savedImages.size).toBe(0);
+        expect(w.hosts.destroyed).toEqual(w.hosts.booted);
+        expect(logs).toEqual([['template.empty', expect.objectContaining({ environmentId: 'env-shop', wanted: 2 })]]);
+    });
+
+    it('keeps the environment\'s previous good template when the new one is empty', async () => {
+        const w = world();
+        const first = await buildEnvironmentTemplate(w.req, w.deps);
+        expect(first).toMatchObject({ ok: true });
+        const NEXT = 'c'.repeat(64);
+        w.hosts.bake = { ...baked, fingerprint: NEXT };
+        w.hosts.sealCounts = { bakeImagesKept: 0, bakeImagesWanted: 1 };
+        const r = await buildEnvironmentTemplate({ ...w.req, fingerprint: NEXT }, w.deps);
+        expect(r).toMatchObject({ ok: false, reason: 'template_empty' });
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', FP, BASE));
+    });
+
+    it.each([
+        ['at least one image is kept', { bakeImagesKept: 1, bakeImagesWanted: 2 }, true],
+        ['the catalog names none (a recipe that builds no image)', { bakeImagesKept: 0, bakeImagesWanted: 0 }, true],
+        ['the cell does not say (an older cell or hub)', undefined, true],
+        ['the cell says kept 0 and not how many it wanted', { bakeImagesKept: 0 }, false],
+    ])('a setup that baked is promoted when %s', async (_why, counts, promoted) => {
+        const w = world();
+        w.hosts.bake = baked;
+        w.hosts.sealCounts = counts;
+        const r = await buildEnvironmentTemplate(w.req, w.deps);
+        expect(r.ok).toBe(promoted);
+    });
+
+    it('does not apply the count to a setup that did not bake', async () => {
+        const w = world();
+        w.hosts.sealCounts = { bakeImagesKept: 0, bakeImagesWanted: 3 };
+        expect(await buildEnvironmentTemplate(w.req, w.deps)).toMatchObject({ ok: true });
+    });
+
+    it('ends the build bake_failed with the cell\'s reason when it refuses the seal for a bake that ended with no image, and saves nothing', async () => {
+        const w = world();
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        w.hosts.bake = baked;
+        w.hosts.seal = async () => {
+            throw new Error('bake_failed_timeout');
+        };
+        const r = await buildEnvironmentTemplate(w.req, { ...w.deps, log: (m, f) => void logs.push([m, f]) });
+        expect(r).toEqual({ ok: false, reason: 'bake_failed', cause: 'timeout', source: 'base' });
+        expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', 'bake_failed:timeout']]);
+        expect(w.provider.savedImages.size).toBe(0);
+        expect(w.hosts.destroyed).toEqual(w.hosts.booted);
+        expect(logs).toEqual([['template.bake_failed', expect.objectContaining({ environmentId: 'env-shop', reason: 'timeout' })]]);
     });
 });
 

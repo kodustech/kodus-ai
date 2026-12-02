@@ -863,9 +863,18 @@ type DiskReclaimer interface {
 // BakeImageKeeper keeps the images of the cell's bakes as files in the cell's
 // state directory, the part of a host's disk a provider's saved snapshot keeps
 // (boat keeps it, and not Docker's image store), so a host made from an
-// environment template finds them (KeepBakeImages returns how many it wrote).
+// environment template finds them (KeepBakeImages returns how many it wrote,
+// how many are kept and how many the catalog names).
 type BakeImageKeeper interface {
-	KeepBakeImages(ctx context.Context) (int, error)
+	KeepBakeImages(ctx context.Context) (BakeImagesKept, error)
+}
+
+// BakeImagesKept is what one KeepBakeImages left: Wrote tarballs written by
+// the call, Kept tarballs present at its end (written now or before), Wanted
+// the images the bake catalog names. Kept below Wanted is images the saved
+// disk will not have.
+type BakeImagesKept struct {
+	Wrote, Kept, Wanted int
 }
 
 // Diagnoser is a driver that can tell why a setup failed when its blocker

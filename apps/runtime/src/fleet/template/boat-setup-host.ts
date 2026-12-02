@@ -14,7 +14,7 @@ import type { KeptHostRef, SetupHostPort } from './build-template';
 // on the host). No exec is used here; whatever implements HostSealer decides how the seal reaches the host.
 
 /** `cellId`: the cell the setup ran on (its record); a bake counts only on the template host's own cell. */
-export type BakeState = { state: 'running' } | { state: 'done'; fingerprint: string; ref: 'default_branch' | 'other'; sha?: string; cellId?: string; cacheSaved?: false } | { state: 'failed'; reason: string };
+export type BakeState = { state: 'running' } | { state: 'done'; /** The setup's bake was accepted by its cell (the record's imageId is set): the cell must hold what it baked. */ baked?: true; fingerprint: string; ref: 'default_branch' | 'other'; sha?: string; cellId?: string; cacheSaved?: false } | { state: 'failed'; reason: string };
 
 /** How the environment's setup on its template host ended, read from the setup records (never from the host). */
 export interface BakeProbe {
@@ -23,7 +23,16 @@ export interface BakeProbe {
 
 /** Makes the host's disk safe to save: no identity, no token file, no /tmp, cell stopped. */
 export interface HostSealer {
-    seal(req: { hostId: string; providerId: string }): Promise<void>;
+    seal(req: { hostId: string; providerId: string }): Promise<SealCounts | void>;
+}
+
+/**
+ * What the cell's seal ack said about the baked images (feature bakeOutcome): `bakeImagesKept` tarballs the saved disk keeps,
+ * `bakeImagesWanted` images its bake catalog names. Absent from a cell (or a hub) that does not say.
+ */
+export interface SealCounts {
+    bakeImagesKept?: number;
+    bakeImagesWanted?: number;
 }
 
 export interface BoatSetupHostDeps {
@@ -108,7 +117,7 @@ export class BoatSetupHost implements SetupHostPort {
                 // A setup that ran on another cell baked nothing here: saving this host would keep an empty template.
                 const own = (await this.deps.hub.connection(req.hostId)).cellId;
                 if (!s.cellId || !own || s.cellId !== own) return { ok: false as const, reason: 'bake_elsewhere' };
-                return s.ref === 'default_branch' ? { ok: true as const, fingerprint: s.fingerprint, ref: 'default_branch' as const, ...(s.sha ? { sha: s.sha } : {}), ...(s.cacheSaved === false ? { cacheSaved: false as const } : {}) } : { ok: false as const, reason: 'not_default_branch' };
+                return s.ref === 'default_branch' ? { ok: true as const, ...(s.baked ? { baked: true as const } : {}), fingerprint: s.fingerprint, ref: 'default_branch' as const, ...(s.sha ? { sha: s.sha } : {}), ...(s.cacheSaved === false ? { cacheSaved: false as const } : {}) } : { ok: false as const, reason: 'not_default_branch' };
             }
             if (s.state === 'failed') return { ok: false as const, reason: s.reason };
             await this.deps.poll.sleep(this.deps.poll.intervalMs ?? 10_000);
@@ -119,9 +128,10 @@ export class BoatSetupHost implements SetupHostPort {
     async seal(hostId: string) {
         const providerId = await this.providerIdOf(hostId);
         if (!providerId) throw new Error('setup_host_gone');
-        await this.deps.sealer.seal({ hostId, providerId });
+        const counts = await this.deps.sealer.seal({ hostId, providerId });
         // The sealed host's cell identity is revoked at the hub: nothing that was on the disk opens a session again.
         await this.deps.hub.retire(hostId);
+        return counts;
     }
 
     /** The build is over and its host stays: the cell is retired at the hub and the host is handed back, never destroyed here. */

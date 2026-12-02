@@ -12,6 +12,8 @@ How to read the columns:
 - **Visible at the hub**: `yes` = a blocker kind, a setup step, a template row failure or a `template.*` / `claim.*` log on the hub, worker or fleet process. `cell-only` = a log or metric on the cell host, lost when the host is destroyed (a fleet host's log goes with it: commit `f23f91454c`). `partial` = the symptom reaches the hub, the cause does not.
 - **Found in**: the date of the incident in a comment or commit, and what finding it cost, when the repository says.
 
+> Update 2026-12-02 (branch `kr-bake-signal`): findings 2 and 4 of the top ten are built. The cell reports a bake that failed after the ack (`image.bake_failed`, feature `bakeOutcome`, logged at the hub as `bake.failed`) and refuses `cell.seal` with `bake_failed_<reason>`, so the build ends `bake_failed:<reason>` before the save; the seal's ack carries `bakeImagesKept` and `bakeImagesWanted`, and `buildEnvironmentTemplate` refuses `template_empty` when the setup baked and none of the wanted images is kept. Not done: the setup record itself still says `active` (the setup finished before the bake), and a failed seal start (`cell.seal.failed`) still shows only as `seal_timeout`.
+
 ## The table
 
 | # | Link | Code | Tests | Visible at the hub | Found in (real failures) |

@@ -21,6 +21,10 @@ describe('reading how the template host\'s setup ended (setup record)', () => {
     it('is done with the fingerprint and the default branch when the template setup is active', async () => {
         expect(await probe(rec({ cellId: 'cell-tpl' })).read(req)).toEqual({ state: 'done', fingerprint: FP, ref: 'default_branch', cellId: 'cell-tpl' });
     });
+    it('says baked when the setup record holds the image its accepted bake set, so the build can hold the cell to what it baked', async () => {
+        expect(await probe(rec({ bakeRefsDigest: `sha256:${FP}`, imageId: 'baked' })).read(req)).toMatchObject({ state: 'done', baked: true });
+        expect(await probe(rec({ bakeRefsDigest: `sha256:${FP}` })).read(req)).not.toHaveProperty('baked');
+    });
     it("carries cacheSaved: false when the template setup's export did not land, and nothing when it landed or was not reported", async () => {
         const timing = (buildCache: unknown) => ({ prepareMs: 1, buildSteps: { steps: 1, done: 1, cached: 0, errored: 0, slowest: [], buildCache } }) as EnvironmentSetupRecord['bootTiming'];
         expect(await probe(rec({ bootTiming: timing([{ service: 'a', input: 'cold', imported: 'hit', exported: 'failed' }]) })).read(req)).toMatchObject({ state: 'done', cacheSaved: false });

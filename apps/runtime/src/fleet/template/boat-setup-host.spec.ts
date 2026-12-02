@@ -132,6 +132,14 @@ describe('the live setup host on boat (docs/runtime/host-providers.md §8.2)', (
         expect(w.retired).toEqual(['tpl-1']);
     });
 
+    it('hands back what the sealer reports about the baked images, after retiring the cell', async () => {
+        const w = world();
+        await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
+        (w.host as any).deps.sealer = { seal: async () => ({ bakeImagesKept: 0, bakeImagesWanted: 1 }) };
+        expect(await w.host.seal('tpl-1')).toEqual({ bakeImagesKept: 0, bakeImagesWanted: 1 });
+        expect(w.retired).toEqual(['tpl-1']);
+    });
+
     it('destroys the provider host and retires the cell, also after a restart (host found by its tag)', async () => {
         const w = world();
         const { providerId } = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });

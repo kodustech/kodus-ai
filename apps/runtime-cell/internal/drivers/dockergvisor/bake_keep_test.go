@@ -44,11 +44,12 @@ func TestAHostMadeFromATemplateLoadsTheBakeImagesTheTemplateKept(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("an image no bake names"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := d.KeepBakeImages(ctx); err != nil || n != len(g.Images) {
-		t.Fatalf("kept %d of %d images: %v", n, len(g.Images), err)
+	if n, err := d.KeepBakeImages(ctx); err != nil || n.Wrote != len(g.Images) || n.Kept != len(g.Images) || n.Wanted != len(g.Images) {
+		t.Fatalf("kept %+v of %d images: %v", n, len(g.Images), err)
 	}
-	if n, err := d.KeepBakeImages(ctx); err != nil || n != 0 {
-		t.Fatalf("a second keep wrote %d images again: %v", n, err)
+	// Already on disk: nothing is written again, and they still count as kept (the seal's ack says so).
+	if n, err := d.KeepBakeImages(ctx); err != nil || n.Wrote != 0 || n.Kept != len(g.Images) {
+		t.Fatalf("a second keep wrote %d images again, kept %d: %v", n.Wrote, n.Kept, err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatalf("the tarball of an image no bake names was kept: %v", err)
@@ -123,8 +124,8 @@ func TestKeepBakeImagesWritesTheOthersWhenOneImageFailsToSave(t *testing.T) {
 	if err == nil {
 		t.Fatal("a missing image was not reported")
 	}
-	if n != 2 {
-		t.Fatalf("kept %d images, want 2 (all but the lost one): %v", n, err)
+	if n.Wrote != 2 || n.Kept != 2 || n.Wanted != 3 {
+		t.Fatalf("kept %+v, want 2 of 3 (all but the lost one): %v", n, err)
 	}
 	for name, fp := range fps {
 		_, statErr := os.Stat(filepath.Join(d.keptImagesDir(), keptImageFile(g.Images[fp])))
@@ -156,7 +157,7 @@ func TestKeepBakeImagesWritesAgainAnEmptyTarball(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, err := d.KeepBakeImages(ctx); err != nil || n != len(g.Images) {
-		t.Fatalf("wrote %d of %d empty tarballs again: %v", n, len(g.Images), err)
+	if n, err := d.KeepBakeImages(ctx); err != nil || n.Wrote != len(g.Images) {
+		t.Fatalf("wrote %d of %d empty tarballs again: %v", n.Wrote, len(g.Images), err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/provenance"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 )
 
@@ -116,14 +117,19 @@ type recKeeper struct {
 	n       int
 	release chan struct{}
 	err     error
+	// out is what a keep reports; nil is one image written and kept of one wanted.
+	out *driver.BakeImagesKept
 }
 
-func (k *recKeeper) KeepBakeImages(context.Context) (int, error) {
+func (k *recKeeper) KeepBakeImages(context.Context) (driver.BakeImagesKept, error) {
 	<-k.release
 	k.mu.Lock()
 	k.n++
 	k.mu.Unlock()
-	return 1, k.err
+	if k.out != nil {
+		return *k.out, k.err
+	}
+	return driver.BakeImagesKept{Wrote: 1, Kept: 1, Wanted: 1}, k.err
 }
 func (k *recKeeper) count() int { k.mu.Lock(); defer k.mu.Unlock(); return k.n }
 

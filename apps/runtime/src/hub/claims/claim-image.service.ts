@@ -89,6 +89,20 @@ export class ClaimImageService {
         return undefined;
     }
 
+    /**
+     * image.bake_failed (feature bakeOutcome): a bake the cell accepted ended without an image. The hub records nothing in
+     * its store (the seal that follows is refused by the cell, which fails the template build); it is a hub log line and
+     * a refusal for a cell that did not name the feature or speaks for another org. The answer is the refusal, or undefined.
+     */
+    recordBakeFailed(conn: { cellId: string; owner: 'kodus' | 'customer'; orgId?: string | null; features: readonly string[] }, body: MessageBody<'image.bake_failed'>): { code: string; message: string } | undefined {
+        if (!conn.features.includes('bakeOutcome')) return { code: 'feature_not_named', message: 'image.bake_failed is sent only by a cell whose hello names bakeOutcome' };
+        if (conn.owner === 'customer' && body.orgId !== conn.orgId) {
+            this.metrics.recordProtocolViolation({ cellId: conn.cellId, code: 'bake_failed_wrong_org' });
+            return { code: 'wrong_org', message: "a customer's cell reports only its own org's bakes" };
+        }
+        return undefined;
+    }
+
     /** The environment is removed: its shared images' records go. */
     forgetSharedImages(organizationId: string, environmentId: string): Promise<number> {
         return this.store.removeSharedImages(organizationId, environmentId);

@@ -1,4 +1,4 @@
-import type { HostSealer } from './boat-setup-host';
+import type { HostSealer, SealCounts } from './boat-setup-host';
 
 // The live HostSealer of a template's setup host (docs/runtime/host-providers.md §8.2): no exec on the host. The hub
 // asks the host's own cell to seal itself (cell.seal; the cell starts its seal unit, which stops the cell and removes
@@ -10,10 +10,10 @@ import type { HostSealer } from './boat-setup-host';
 export interface HubSealPort {
     /**
      * Resolves once the host's cell acked cell.seal; throws an Error whose message is a short code: `seal_busy_<why>` while
-     * the cell is still working (a bake in progress, a claim live), `seal_refused_<status>` when the hub refused for good
-     * (not a template host, not a fleet install), `hub_unreachable` when it could not be reached.
+     * the cell is still working (a bake in progress, a claim live), `bake_failed_<reason>` when the cell's bake ended with no image,
+     * `seal_refused_<status>` when the hub refused for good (not a template host, not a fleet install), `hub_unreachable` when it could not be reached.
      */
-    seal(hostId: string): Promise<void>;
+    seal(hostId: string): Promise<SealCounts | void>;
     connection(hostId: string): Promise<{ cellId: string | null; connected: boolean }>;
 }
 
@@ -29,16 +29,16 @@ export class HubHostSealer implements HostSealer {
         },
     ) {}
 
-    async seal(req: { hostId: string; providerId: string }): Promise<void> {
-        await this.askUntilTaken(req.hostId);
+    async seal(req: { hostId: string; providerId: string }): Promise<SealCounts | void> {
+        const counts = await this.askUntilTaken(req.hostId);
         for (let i = 0; i < this.deps.poll.attempts; i++) {
             await this.deps.poll.sleep(this.deps.poll.intervalMs ?? 3_000);
-            if (!(await this.deps.hub.connection(req.hostId)).connected) return;
+            if (!(await this.deps.hub.connection(req.hostId)).connected) return counts;
         }
         throw new Error('seal_timeout');
     }
 
-    private async askUntilTaken(hostId: string): Promise<void> {
+    private async askUntilTaken(hostId: string): Promise<SealCounts | void> {
         const busy = this.deps.busy ?? BUSY_DEFAULT;
         for (let i = 1; ; i++) {
             try {

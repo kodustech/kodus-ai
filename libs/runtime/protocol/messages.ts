@@ -429,6 +429,11 @@ export const CELL_FEATURES = [
     // cell unless the hub runs in dev itself (RUNTIME_DEV_ALLOW_INSECURE_CELLS=1). A cell that does not name it counts
     // as not dev, so current fleets keep working. At the end, like the features before it: an older hub's trim drops it first.
     'devCell',
+    // image.bake_failed (cell to hub: a bake the hub accepted ended without an image, with a reason word) and the
+    // cell.seal ack's bakeImagesKept (how many baked images the cell holds as tarballs for the saved disk). Sent only to
+    // a hub whose hello ack accepts it: an older hub's strict decoder refuses the message and the ack field. At the end,
+    // like the features before it.
+    'bakeOutcome',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -440,6 +445,10 @@ export type CellFeature = (typeof CELL_FEATURES)[number];
  * CELL_FEATURES: the trim drops from the end.
  */
 export const HELLO_FEATURES_OLDER_HUB_MAX = 32;
+
+/** Why a bake that was accepted ended with no image (image.bake_failed): the 90 min bake ceiling, the driver's cleanup that is still pending, any other error. */
+export const BAKE_FAILURE_REASONS = ['timeout', 'cleanup_pending', 'error'] as const;
+export type BakeFailureReason = (typeof BAKE_FAILURE_REASONS)[number];
 
 /**
  * claim.exercised (feature exercisedLines): which of the PR's changed lines
@@ -501,7 +510,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */
@@ -1306,6 +1315,17 @@ export const MessageBodySchemas = {
         refsDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
         images: z.array(SharedImageSchema).min(1).max(MAX_SHARED_IMAGES),
     }),
+    // Cell to hub, unsolicited (feature bakeOutcome, only to a hub that accepts it): a bake the cell accepted (image.bake
+    // acked) ended without an image. The key is the image.bake's own; `reason` is a short word (BAKE_FAILURE_REASONS).
+    // The hub logs it and the cell then refuses cell.seal with bake_failed_<reason>, so a template is never saved on it.
+    'image.bake_failed': z.strictObject({
+        orgId: id,
+        environmentId: id,
+        recipeSha: z.string().min(1).max(128),
+        sha: z.string().regex(/^[0-9a-f]{40}$/),
+        refsDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
+        reason: z.enum(BAKE_FAILURE_REASONS),
+    }),
     // Cell to hub, on the claim that built the PR side (feature imageStore, only to a hub that accepts it): the images it
     // pushed to the PR's repository by fingerprint and digest, with what the push cost, or `failed` with a short code.
     // The hub records the digest for the suite's shards, which pull it by digest. Never a name, a path or a layer.
@@ -1445,6 +1465,11 @@ export const MessageBodySchemas = {
         version: z.number().int().min(1).optional(),
         accepts: z.array(CellFeatureNameSchema).max(64).optional(),
         cellProtocols: z.strictObject({ min: z.number().int().min(1), max: z.number().int().min(1) }).optional(),
+        // Only on the ack of cell.seal, and only to a hub that accepts bakeOutcome: how many baked images the cell holds
+        // as tarballs in its state directory (the saved disk keeps that directory), and how many images its bake catalog
+        // names (bakeImagesWanted). Kept 0 with wanted above 0 is a template with no image: the fleet refuses to promote it.
+        bakeImagesKept: z.number().int().min(0).max(1_000).optional(),
+        bakeImagesWanted: z.number().int().min(0).max(1_000).optional(),
     }),
     'nack': z.strictObject({
         code: z.string().min(1).max(64),

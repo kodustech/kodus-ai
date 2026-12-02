@@ -39,6 +39,7 @@ const (
 	MessageTypeStepStream      MessageType = "step.stream"
 	MessageTypeImageBake       MessageType = "image.bake"
 	MessageTypeImageShared     MessageType = "image.shared"
+	MessageTypeImageBakeFailed MessageType = "image.bake_failed"
 	MessageTypeImagePushed     MessageType = "image.pushed"
 	MessageTypeToollayerBuilt  MessageType = "toollayer.built"
 	MessageTypeToollayerFailed MessageType = "toollayer.failed"
@@ -1371,6 +1372,23 @@ type ImageSharedBody struct {
 	Images        []ClaimAcquireBodySharedImagesItem `json:"images"`
 }
 
+type ImageBakeFailedBodyReason string
+
+const (
+	ImageBakeFailedBodyReasonTimeout        ImageBakeFailedBodyReason = "timeout"
+	ImageBakeFailedBodyReasonCleanupPending ImageBakeFailedBodyReason = "cleanup_pending"
+	ImageBakeFailedBodyReasonError          ImageBakeFailedBodyReason = "error"
+)
+
+type ImageBakeFailedBody struct {
+	OrgID         string                    `json:"orgId"`
+	EnvironmentID string                    `json:"environmentId"`
+	RecipeSha     string                    `json:"recipeSha"`
+	Sha           string                    `json:"sha"`
+	RefsDigest    *string                   `json:"refsDigest,omitempty"`
+	Reason        ImageBakeFailedBodyReason `json:"reason"`
+}
+
 type ImagePushedBodyImagesItem struct {
 	Fingerprint string `json:"fingerprint"`
 	Digest      string `json:"digest"`
@@ -1499,9 +1517,11 @@ type AckBodyCellProtocols struct {
 }
 
 type AckBody struct {
-	Version       *int64                `json:"version,omitempty"`
-	Accepts       []string              `json:"accepts,omitempty"`
-	CellProtocols *AckBodyCellProtocols `json:"cellProtocols,omitempty"`
+	Version          *int64                `json:"version,omitempty"`
+	Accepts          []string              `json:"accepts,omitempty"`
+	CellProtocols    *AckBodyCellProtocols `json:"cellProtocols,omitempty"`
+	BakeImagesKept   *int64                `json:"bakeImagesKept,omitempty"`
+	BakeImagesWanted *int64                `json:"bakeImagesWanted,omitempty"`
 }
 
 type NackBody struct {
@@ -1556,6 +1576,8 @@ func newBody(t MessageType) (any, bool) {
 		return new(ImageBakeBody), true
 	case MessageTypeImageShared:
 		return new(ImageSharedBody), true
+	case MessageTypeImageBakeFailed:
+		return new(ImageBakeFailedBody), true
 	case MessageTypeImagePushed:
 		return new(ImagePushedBody), true
 	case MessageTypeToollayerBuilt:
@@ -1643,6 +1665,8 @@ func bodyType(body any) (MessageType, bool) {
 		return MessageTypeImageBake, true
 	case ImageSharedBody, *ImageSharedBody:
 		return MessageTypeImageShared, true
+	case ImageBakeFailedBody, *ImageBakeFailedBody:
+		return MessageTypeImageBakeFailed, true
 	case ImagePushedBody, *ImagePushedBody:
 		return MessageTypeImagePushed, true
 	case ToollayerBuiltBody, *ToollayerBuiltBody:

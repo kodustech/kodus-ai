@@ -8,6 +8,8 @@ import (
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubclient"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 )
 
 // HostSealer starts the host's seal (cell-host.sh seal) detached from this
@@ -37,7 +39,13 @@ func (a *Agent) cellSeal() error {
 	if _, _, baking := a.origin.Counts(); baking > 0 {
 		return nack("bake_running", "a bake is in progress on this cell; seal after it has recorded its images")
 	}
-	if k := a.cfg.Parts.BakeKeeper; k != nil && !a.sealKeep.ready(a, k) {
+	// A bake the hub asked and the cell accepted ended with no image: a template saved now would hold none (the setup
+	// stays active at the hub). The seal is refused with the reason, so the fleet fails the build and promotes nothing.
+	if reason := a.bakeFailure(); reason != "" {
+		return nack("bake_failed_"+reason, "a bake this cell accepted ended without an image (%s): a template saved now would hold none", reason)
+	}
+	k := a.cfg.Parts.BakeKeeper
+	if k != nil && !a.sealKeep.ready(a, k) {
 		return nack("bake_running", "the bakes' images are being written to the state directory; seal after")
 	}
 	a.goTracked(func(ctx context.Context) {
@@ -56,6 +64,14 @@ func (a *Agent) cellSeal() error {
 		}
 		a.log.Info("cell.seal", "started", true)
 	})
+	// The ack says how many baked images the saved disk will keep, to a hub that reads it: a keep that failed
+	// (cell.seal.bake_images_failed) still lets the seal go, and the fleet refuses to promote a template with none.
+	if k != nil && a.hubAccepts(protocol.FeatureBakeOutcome) {
+		kept, wanted := a.sealKeep.counts()
+		a.log.Info("cell.seal.bake_images_kept", "kept", kept, "wanted", wanted)
+		k64, w64 := int64(kept), int64(wanted)
+		return hubclient.AckWith(&protocol.AckBody{BakeImagesKept: &k64, BakeImagesWanted: &w64})
+	}
 	return nil
 }
 
@@ -76,6 +92,15 @@ type sealKeep struct {
 	running bool
 	done    bool
 	set     string
+	// kept and wanted: the last keep's tarballs present and images the catalog names.
+	kept, wanted int
+}
+
+// counts answers what the last finished keep left.
+func (s *sealKeep) counts() (kept, wanted int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.kept, s.wanted
 }
 
 // bakedSet names the images the cell has baked, in an order of its own.
@@ -99,12 +124,12 @@ func (s *sealKeep) ready(a *Agent, k driver.BakeImageKeeper) bool {
 		a.goTracked(func(ctx context.Context) {
 			n, err := k.KeepBakeImages(context.WithoutCancel(ctx))
 			if err != nil {
-				a.log.Error("cell.seal.bake_images_failed", "alarm", true, "wrote", n, "err", err)
+				a.log.Error("cell.seal.bake_images_failed", "alarm", true, "wrote", n.Wrote, "kept", n.Kept, "wanted", n.Wanted, "err", err)
 			} else {
-				a.log.Info("cell.seal.bake_images", "wrote", n)
+				a.log.Info("cell.seal.bake_images", "wrote", n.Wrote, "kept", n.Kept, "wanted", n.Wanted)
 			}
 			s.mu.Lock()
-			s.running, s.done, s.set = false, true, set
+			s.running, s.done, s.set, s.kept, s.wanted = false, true, set, n.Kept, n.Wanted
 			s.mu.Unlock()
 		})
 	}

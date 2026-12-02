@@ -71,7 +71,7 @@ export class FleetInternalController {
     async seal(@Req() req: { socket?: unknown }, @Param('hostId') hostId: string) {
         const r = await this.fleet.seal(parseBody(HostId, hostId), callerOf(req));
         if (r.ok === false) throw new HttpException({ code: r.reason, ...(r.code ? { cellCode: r.code } : {}) }, SEAL_STATUS[r.reason]);
-        return { cellId: r.cellId };
+        return { cellId: r.cellId, ...(r.bakeImagesKept !== undefined ? { bakeImagesKept: r.bakeImagesKept } : {}), ...(r.bakeImagesWanted !== undefined ? { bakeImagesWanted: r.bakeImagesWanted } : {}) };
     }
 
     /** Whether the host's cell is connected: after a seal the fleet waits for it to be gone. */

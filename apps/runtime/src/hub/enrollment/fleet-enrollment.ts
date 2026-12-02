@@ -17,7 +17,8 @@ export type MintResult =
     | { ok: false; reason: 'unknown_pool' | 'static_pool' | 'already_registered' };
 
 export type SealResult =
-    | { ok: true; cellId: string }
+    // bakeImagesKept, bakeImagesWanted: the ack's counts (feature bakeOutcome): the baked images the saved disk will keep, and the ones the cell's catalog names. Absent from a cell that does not say.
+    | { ok: true; cellId: string; bakeImagesKept?: number; bakeImagesWanted?: number }
     // not_template: the cell is not a template's setup host (its bound key is not template:<org>/<env>); the hub never asks it.
     | { ok: false; reason: 'no_cell' | 'not_template' | 'not_connected' | 'refused'; code?: string };
 
@@ -45,8 +46,13 @@ export class FleetEnrollment {
             this.log('warn', 'fleet.host_seal_refused', { hostId, cellId: cell.cellId, code, by });
             return { ok: false, reason: 'refused', code };
         }
-        this.log('info', 'fleet.host_sealing', { hostId, cellId: cell.cellId, by });
-        return { ok: true, cellId: cell.cellId };
+        const counts = (reply.body ?? {}) as { bakeImagesKept?: number; bakeImagesWanted?: number };
+        const kept = {
+            ...(typeof counts.bakeImagesKept === 'number' ? { bakeImagesKept: counts.bakeImagesKept } : {}),
+            ...(typeof counts.bakeImagesWanted === 'number' ? { bakeImagesWanted: counts.bakeImagesWanted } : {}),
+        };
+        this.log('info', 'fleet.host_sealing', { hostId, cellId: cell.cellId, by, ...kept });
+        return { ok: true, cellId: cell.cellId, ...kept };
     }
 
     /** Whether the host's cell is connected now: the fleet waits for it to go after a seal. */

@@ -13,6 +13,17 @@ describe('why a template host could not be sealed', () => {
         expect(await msg(client(async () => ({ status: 409, text: '{"code":"refused","cellCode":"bake_running"}' })).seal('h'))).toBe('seal_busy_bake_running');
         expect(await msg(client(async () => ({ status: 409, text: '{"code":"refused","cellCode":"claim_live"}' })).seal('h'))).toBe('seal_busy_claim_live');
     });
+    it('is bake_failed_<reason> when the cell refuses the seal for a bake that ended with no image, so the build says why', async () => {
+        expect(await msg(client(async () => ({ status: 409, text: '{"code":"refused","cellCode":"bake_failed_timeout"}' })).seal('h'))).toBe('bake_failed_timeout');
+        expect(await msg(client(async () => ({ status: 409, text: '{"code":"refused","cellCode":"bake_failed_cleanup_pending"}' })).seal('h'))).toBe('bake_failed_cleanup_pending');
+        // Any other cell word starting alike is not a bake word.
+        expect(await msg(client(async () => ({ status: 409, text: '{"code":"refused","cellCode":"bake_failed"}' })).seal('h'))).toBe('seal_refused_409');
+    });
+    it('hands back what the cell\'s seal ack said about the baked images, and nothing from a hub or cell that does not say', async () => {
+        expect(await client(async () => ({ status: 200, text: '{"cellId":"c1","bakeImagesKept":0,"bakeImagesWanted":2}' })).seal('h')).toEqual({ bakeImagesKept: 0, bakeImagesWanted: 2 });
+        expect(await client(async () => ({ status: 200, text: '{"cellId":"c1"}' })).seal('h')).toEqual({});
+        expect(await client(async () => ({ status: 200, text: '{"cellId":"c1","bakeImagesKept":-1,"bakeImagesWanted":"2"}' })).seal('h')).toEqual({});
+    });
     it('is hub_timeout when the hub does not answer in time and hub_unreachable when it cannot be reached', async () => {
         expect(await msg(client(async () => Promise.reject(new Error('hub request timed out'))).seal('h'))).toBe('hub_timeout');
         expect(await msg(client(async () => Promise.reject(new Error('connect ECONNREFUSED 10.0.0.1:443'))).connection('h'))).toBe('hub_unreachable');

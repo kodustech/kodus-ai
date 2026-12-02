@@ -6,7 +6,7 @@ import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import type { HostPool } from '@libs/runtime/fleet/pool';
 
 import type { KeptBuildHostKey, KeptBuildHostStore } from './kept-build-hosts';
-import { KeptResumeError } from './boat-setup-host';
+import { KeptResumeError, type SealCounts } from './boat-setup-host';
 import { templateNameOf } from './template-name';
 import { PROVIDER_BLOCKED_FAILURE, type TemplateStore } from './template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template-watchdog';
@@ -37,9 +37,9 @@ export interface SetupHostPort {
     /** Starts a setup host from the cell base, enrolled with a token bound to the template. */
     boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef }): Promise<{ providerId: string; source: TemplateSource }>;
     /** Waits for the environment's setup on that host; what it baked, and on which ref. */
-    waitForBake(req: { hostId: string; organizationId: string; environmentId: string }): Promise<{ ok: true; fingerprint: string; ref: 'default_branch'; sha?: string; /** false: the build's cache export did not land (the setup record's timing.buildSteps.buildCache). */ cacheSaved?: false } | { ok: false; reason: string }>;
+    waitForBake(req: { hostId: string; organizationId: string; environmentId: string }): Promise<{ ok: true; /** The setup's bake was accepted: a template of it must hold images. */ baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; /** false: the build's cache export did not land (the setup record's timing.buildSteps.buildCache). */ cacheSaved?: false } | { ok: false; reason: string }>;
     /** Stops the cell and removes its identity, the token file and /tmp, so the saved disk holds none. */
-    seal(hostId: string): Promise<void>;
+    seal(hostId: string): Promise<SealCounts | void>;
     destroy(hostId: string): Promise<void>;
     /**
      * Optional (a port without it never keeps a host): ends the build's hold on the host without destroying it: the cell is retired
@@ -77,7 +77,7 @@ export interface BuildTemplateRequest {
 /** `source`: what the setup host was created from; absent when no host was made (reused, refused, or the boot itself threw). */
 export type BuildTemplateResult =
     | { ok: true; name: string; reused: boolean; source?: TemplateSource; /** true: the template is ready but its build cache was not saved, so a PR build starts cold. */ cacheNotSaved?: true }
-    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'provider_blocked' | 'superseded'; cause?: string; source?: TemplateSource };
+    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'template_empty' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'provider_blocked' | 'superseded'; cause?: string; source?: TemplateSource };
 
 /** Why a step threw, safe to log and store: a provider's code, or one of this module's own error words; never a free message. */
 function causeOf(e: unknown): string {
@@ -232,8 +232,25 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         if (bake.ref !== 'default_branch') return await fail('not_default_branch');
         if (bake.fingerprint !== (req.inputKey ?? req.fingerprint)) return await fail('fingerprint_mismatch');
         if (!(await d.store.stillBuilding(key, hostId))) return SUPERSEDED;
-        await d.setupHosts.seal(hostId);
+        let counts: SealCounts | void;
+        try {
+            counts = await d.setupHosts.seal(hostId);
+        } catch (e) {
+            // The cell's bake ended with no image (cell.seal nack bake_failed_<reason>): nothing is saved or promoted, and the row says why.
+            const why = e instanceof Error ? /^bake_failed_([a-z_]{1,40})$/.exec(e.message)?.[1] : undefined;
+            if (why) {
+                d.log?.('template.bake_failed', { environmentId: req.environmentId, poolId: req.poolId, reason: why });
+                return await fail('bake_failed', why);
+            }
+            throw e;
+        }
         sealed = true;
+        // The saved disk keeps the baked images only as tarballs the cell wrote before the seal. A bake that was accepted whose images
+        // are not there (dev 2026-11-26 empty catalog, 2026-11-29 images dropped) is no template: every Run host would build cold.
+        if (bake.baked && counts && counts.bakeImagesKept === 0 && (counts.bakeImagesWanted ?? 1) > 0) {
+            d.log?.('template.empty', { environmentId: req.environmentId, poolId: req.poolId, wanted: counts.bakeImagesWanted });
+            return await fail('template_empty', counts.bakeImagesWanted !== undefined ? `wanted_${counts.bakeImagesWanted}` : undefined);
+        }
         let image = await images.save({ providerId, name });
         for (let i = 0; image.state === 'saving' && i < d.poll.attempts; i++) {
             await d.poll.sleep(d.poll.intervalMs ?? 10_000);

@@ -16,6 +16,7 @@ import (
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/bakecatalog"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
 // A boat saved snapshot keeps a host's files, the cell's state directory among
@@ -55,11 +56,14 @@ func keptImageFile(ref string) string {
 // bake names any more. The current generations' images go first and a failed
 // one does not stop the rest (an older bake's image Docker lost must not cost
 // the current one). It returns how many tarballs it wrote and every failure,
-// joined.
-func (d *Driver) KeepBakeImages(ctx context.Context) (int, error) {
+// joined. Kept counts every tarball present when it ends, written now or
+// before; Wanted the images the catalog names: Kept 0 with Wanted above 0 is a
+// template with no image (the seal reports it, the fleet refuses to promote it).
+func (d *Driver) KeepBakeImages(ctx context.Context) (driver.BakeImagesKept, error) {
+	var out driver.BakeImagesKept
 	c, err := d.catalogFor(ctx)
 	if err != nil {
-		return 0, err
+		return out, err
 	}
 	want := map[string]string{}
 	var order []string // current generations' images first
@@ -85,31 +89,32 @@ func (d *Driver) KeepBakeImages(ctx context.Context) (int, error) {
 		}
 		return nil
 	}); err != nil {
-		return 0, err
+		return out, err
 	}
 	for i := range older {
 		add(older[i])
 	}
+	out.Wanted = len(order)
 	dir := d.keptImagesDir()
 	if err := d.dirs.privateRoot(dir); err != nil {
-		return 0, err
+		return out, err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, fmt.Errorf("dockergvisor: kept bake images: %w", err)
+		return out, fmt.Errorf("dockergvisor: kept bake images: %w", err)
 	}
 	for _, e := range entries {
 		if _, ok := want[e.Name()]; !ok {
 			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
-				return 0, fmt.Errorf("dockergvisor: kept bake images: %w", err)
+				return out, fmt.Errorf("dockergvisor: kept bake images: %w", err)
 			}
 		}
 	}
-	wrote := 0
 	var errs []error
 	for _, file := range order {
 		ref, path := want[file], filepath.Join(dir, file)
 		if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+			out.Kept++
 			continue
 		}
 		part := path + ".part"
@@ -123,9 +128,10 @@ func (d *Driver) KeepBakeImages(ctx context.Context) (int, error) {
 			errs = append(errs, fmt.Errorf("dockergvisor: keep bake image %s: %w", ref, err))
 			continue
 		}
-		wrote++
+		out.Wrote++
+		out.Kept++
 	}
-	return wrote, errors.Join(errs...)
+	return out, errors.Join(errs...)
 }
 
 // keptLoad is one adopted bake image's load: pending until done is closed,

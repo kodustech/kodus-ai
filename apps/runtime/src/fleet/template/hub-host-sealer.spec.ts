@@ -22,6 +22,19 @@ describe('HubHostSealer', () => {
         expect(calls).toEqual(['seal:tpl-1', 'connection:tpl-1', 'connection:tpl-1', 'connection:tpl-1']);
     });
 
+    // The cell's seal ack says how many baked images the saved disk keeps (feature bakeOutcome); the build refuses an empty template.
+    it('hands back what the cell said about the baked images, once the cell has gone', async () => {
+        const hub: HubSealPort = { seal: async () => ({ bakeImagesKept: 0, bakeImagesWanted: 2 }), connection: async () => ({ cellId: 'c', connected: false }) };
+        const sealer = new HubHostSealer({ hub, poll: { sleep: async () => undefined, attempts: 3 } });
+        await expect(sealer.seal({ hostId: 'tpl-1', providerId: 'i-1' })).resolves.toEqual({ bakeImagesKept: 0, bakeImagesWanted: 2 });
+    });
+
+    it('does not ask again, nor wait, for a bake that ended with no image', async () => {
+        const { calls, sealer } = make([], new Error('bake_failed_error'));
+        await expect(sealer.seal({ hostId: 'tpl-1', providerId: 'i-1' })).rejects.toThrow('bake_failed_error');
+        expect(calls).toEqual(['seal:tpl-1']);
+    });
+
     it('fails with seal_timeout when the cell never disconnects, so no snapshot is taken', async () => {
         const { sealer } = make([true, true, true]);
         await expect(sealer.seal({ hostId: 'tpl-1', providerId: 'i-1' })).rejects.toThrow('seal_timeout');

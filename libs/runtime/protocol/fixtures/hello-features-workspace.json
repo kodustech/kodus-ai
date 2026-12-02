@@ -61,7 +61,8 @@
         "imageStore",
         "longSetup",
         "workloadWatch",
-        "devCell"
+        "devCell",
+        "bakeOutcome"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,
