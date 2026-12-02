@@ -40,6 +40,7 @@ export interface BoatSetupHostDeps {
     tokenTtlSeconds?: number;
     /** How long a resumed host has to connect its cell again before it is given up (default 18 x 10 s). */
     registerWait?: { attempts: number; intervalMs: number };
+    log?(msg: string, fields: Record<string, unknown>): void;
 }
 
 /** A kept host that could not be resumed and enrolled (docs/runtime/host-providers.md §8.2.3). The host is already destroyed; the build ends so the next attempt creates one. */
@@ -153,8 +154,9 @@ export class BoatSetupHost implements SetupHostPort {
         } catch (e) {
             why = e instanceof ProviderError ? e.code : 'resume_failed';
         }
-        await d.hub.retire(hostId).catch(() => undefined);
-        await d.provider.destroy(kept.providerId).catch(() => undefined);
+        // The build ends on the resume's own reason; a retire or a destroy that fails here is logged, and the sweep ends what is left.
+        await d.hub.retire(hostId).catch((e: unknown) => d.log?.('template.kept_resume_retire_failed', { error: (e as Error)?.name ?? 'unknown' }));
+        await d.provider.destroy(kept.providerId).catch((e: unknown) => d.log?.('template.kept_resume_destroy_failed', { error: e instanceof ProviderError ? e.code : ((e as Error)?.name ?? 'unknown') }));
         throw new KeptResumeError(why);
     }
 

@@ -122,7 +122,13 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     req.begun?.();
     if (!began) return { ok: false, reason: 'already_building' };
     // The environment's own stopped host, if one waits: claimed once, so a build that finds it busy or missing creates a host as before.
-    const taken = keeping ? await d.kept!.take(keptKey, d.cellBase, hostId, keepCfg!.idleDays * 86_400_000).catch(() => null) : null;
+    // A store that cannot be read means no kept host: the build creates one, as before, and says why.
+    const taken = keeping
+        ? await d.kept!.take(keptKey, d.cellBase, hostId, keepCfg!.idleDays * 86_400_000).catch((e: unknown) => {
+              d.log?.('template.kept_take_failed', { environmentId: req.environmentId, poolId: req.poolId, cause: causeOf(e) });
+              return null;
+          })
+        : null;
     let source: TemplateSource | undefined;
     const fail = async (reason: Exclude<BuildTemplateResult, { ok: true }>['reason'], cause?: string) => {
         await d.store.fail(key, `${cause ? `${reason}:${cause}` : reason}${source === 'template' || source === 'kept' ? TEMPLATE_SOURCED_FAILURE : ''}`, hostId);
@@ -172,8 +178,10 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         if (!retained) {
             await d.setupHosts.destroy(hostId).finally(async () => {
                 // A host released for keeping is no longer the port's to find; the provider is asked for it by id. The row of a host taken or resumed goes with it.
-                if (keeping && providerId) await d.provider.destroy(providerId).catch(() => undefined);
-                for (const id of new Set([taken?.providerId, providerId])) if (id) await d.kept?.drop(keptKey, id).catch(() => undefined);
+                if (keeping && providerId)
+                    await d.provider.destroy(providerId).catch((e: unknown) => d.log?.('template.kept_destroy_failed', { environmentId: req.environmentId, poolId: req.poolId, cause: causeOf(e) }));
+                for (const id of new Set([taken?.providerId, providerId]))
+                    if (id) await d.kept?.drop(keptKey, id).catch((e: unknown) => d.log?.('template.kept_drop_failed', { environmentId: req.environmentId, poolId: req.poolId, cause: causeOf(e) }));
             });
         }
     }

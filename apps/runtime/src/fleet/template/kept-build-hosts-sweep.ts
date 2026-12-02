@@ -44,8 +44,9 @@ export class KeptBuildHostSweep {
                     ended.push(h.providerId);
                     d.log('template.kept_host_gone', { environmentId: h.environmentId, poolId: h.poolId });
                 }
-            } catch {
-                // An unanswered read changes nothing.
+            } catch (e) {
+                // An unanswered read changes nothing; the next tick asks again.
+                d.log('template.kept_host_read_failed', { poolId: h.poolId, error: (e as Error)?.name ?? 'unknown' });
             }
         }
         return ended;

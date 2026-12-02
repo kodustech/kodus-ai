@@ -110,6 +110,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                     installation: c.installation,
                     bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa },
                     poll,
+                    log,
                 }),
                 this.requester,
             );
