@@ -48,13 +48,26 @@ export type EarlyPlan =
 /** A side as its first acquire answered: its claim when it is ready, else nothing to plan on. */
 export type FirstSide = { ready: Claim } | { ready?: undefined };
 
+/**
+ * The cell's phases that follow a PR claim's checkout: once one is reported (started or done) the claim holds a
+ * machine and its repository fetch succeeded, so the PR is building (`compose` on a driver that boots the project
+ * itself; `upload` where the checkout's upload is the boot; `recipe` after it). `network`, `machines` and `fetch`
+ * alone are not: the fetch can still refuse the token.
+ */
+export const PR_BUILD_PHASES: ReadonlySet<string> = new Set(['upload', 'compose', 'recipe']);
+
+/** Whether the PR claim's progress (claim.progress phases, started or done) says its build began. */
+export function prBuildBegun(phases: ReadonlyArray<{ phase: string }>): boolean {
+    return phases.some((x) => PR_BUILD_PHASES.has(x.phase));
+}
+
 /** How often the PR's preparation is asked whether its build started. */
 export const PR_BUILD_POLL_MS = 2_000;
 
 export async function planWhileThePrBoots(args: {
     base: Promise<FirstSide>;
     pr: Promise<FirstSide>;
-    /** Whether the PR side's build has started (the cell's `compose` phase); absent: the plan waits for the PR's claim. */
+    /** Whether the PR side's build has started (`prBuildBegun`: the cell reports `compose`, `upload` or `recipe` started); absent: the plan waits for the PR's claim. */
     prBuildStarted?: () => Promise<boolean>;
     /**
      * The lease check of the claims known when the plan starts: the base, and

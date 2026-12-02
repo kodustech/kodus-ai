@@ -84,7 +84,7 @@ import { replayIntentProbes, replayKeptChecks, replayProbes } from './replay-pro
 import { observed, settled, settledCleanup } from '../../shared/observability/degrade';
 import { type PhaseEstimates, phaseEstimates } from './run-estimates';
 import { addTokens, finishedLine, newTally, phaseLine, type RunTally } from './run-log';
-import { type EarlyPlan, type FirstBaseRounds, type FirstSide, planWhileThePrBoots } from './early-plan';
+import { type EarlyPlan, type FirstBaseRounds, type FirstSide, planWhileThePrBoots, prBuildBegun } from './early-plan';
 
 // The body of the Run workflow. Every transition and every
 // side effect is one step, so DBOS resumes a Run from its last checkpoint.
@@ -1528,7 +1528,7 @@ function startEarlyPlan(run: RunScope, first: { base: Promise<AcquireTry>; pr: P
                       prBuildStarted: async () => {
                           // Progress is best effort: unreadable reads as "not started yet", so the plan waits for the next look.
                           const p = await settled(deps.env.progress!({ organizationId: req.organizationId, idempotencyKey: acquireKey(req, 'pr') }), 'acquire_progress', { runId: req.runId }, null);
-                          return !!p?.phases.some((x) => x.phase === 'compose');
+                          return !!p && prBuildBegun(p.phases);
                       },
                   }
                 : {}),
