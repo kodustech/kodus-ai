@@ -126,7 +126,8 @@ export function planGrant(ask: GrantScopeAsk, prefix: string): GrantRepo[] | nul
             // imports (the cell exports only a claim the hub asked to seed, the default branch's), and never a PR repository.
             return [repo('main', true, false), repo('cache', true, ask.side !== 'pr')];
         case 'run':
-            return ask.side === 'pr' ? [repo('main', true, false), repo('cache', true, false), repo('pr', true, true)] : [repo('main', true, false)];
+            // Both sides build the project and both read main's build cache; only the PR side writes (its own repository).
+            return ask.side === 'pr' ? [repo('main', true, false), repo('cache', true, false), repo('pr', true, true)] : [repo('main', true, false), repo('cache', true, false)];
         case 'suite':
             return [repo('pr', true, false), repo('main', true, false)];
     }

@@ -34,8 +34,8 @@ describe('who may read and write what', () => {
         expect(summary(planGrant(ask(`run:${ORG}/r1`, 'pr'), 'p'))).toEqual(['cache:r', 'main:r', 'pr:rw']);
     });
 
-    it('the base side of a Run only reads main', () => {
-        expect(summary(planGrant(ask(`run:${ORG}/r1`, 'base'), 'p'))).toEqual(['main:r']);
+    it('the base side of a Run reads main and the build cache, and writes nothing', () => {
+        expect(summary(planGrant(ask(`run:${ORG}/r1`, 'base'), 'p'))).toEqual(['cache:r', 'main:r']);
     });
 
     it('a suite shard reads its PR repository and main and writes nothing', () => {

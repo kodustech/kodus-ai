@@ -268,3 +268,22 @@ func TestBuildTimingAlwaysSaysTheCacheInputAndTheLayerHitRate(t *testing.T) {
 		t.Fatalf("a build with no remote cache reported one: %+v", e)
 	}
 }
+
+func TestImportsRemoteCache(t *testing.T) {
+	cases := []struct {
+		input string
+		setup bool
+		want  bool
+	}{
+		{"cold", false, true},
+		{"state_seed", true, true},
+		{stateOverlay, false, true},
+		{stateOverlay, true, false},
+		{"exported", false, false},
+	}
+	for _, c := range cases {
+		if got := importsRemoteCache(c.input, c.setup); got != c.want {
+			t.Errorf("importsRemoteCache(%q, setup=%v) = %v, want %v", c.input, c.setup, got, c.want)
+		}
+	}
+}

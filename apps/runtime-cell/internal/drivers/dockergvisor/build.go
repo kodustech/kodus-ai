@@ -967,7 +967,7 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	mark := func(string) { firstLine.CompareAndSwap(0, d.clock.Now().UnixNano()) }
 	// The registry cache the claim's grant allows: main's cache when no local one starts the build, and
 	// the seeding setup's export (cache_grant.go).
-	stopGrant := d.attachRemoteCache(ctx, ref, b.Service, &a.run, a.cacheInput == "cold" || a.cacheInput == "state_seed")
+	stopGrant := d.attachRemoteCache(ctx, ref, b.Service, &a.run, importsRemoteCache(a.cacheInput, d.peek(ref.MachineID).setup))
 	a.err = d.d.RunBuild(dockercli.WithOutput(bctx, alsoTo(alsoTo(dockercli.OutputFrom(ctx), a.steps.Line), mark)), a.run)
 	stopGrant()
 	if stall := unstall(); stall != nil && a.err != nil {
@@ -1417,6 +1417,13 @@ func (d *Driver) maxImageBytes() int64 {
 
 // slowestSteps is how many of a build's steps build.steps names.
 const slowestSteps = 8
+
+// importsRemoteCache is whether a build imports the registry cache. A build with no state of its own does, and so
+// does a Run's build on a state overlay: the state was made for another commit and may lack the layer, and the
+// import fetches only a manifest unless a layer hits. A setup on its own state does not: the state is its cache.
+func importsRemoteCache(cacheInput string, setup bool) bool {
+	return cacheInput == "cold" || cacheInput == "state_seed" || (cacheInput == stateOverlay && !setup)
+}
 
 // stateOverlay names the cache input of a build that reads the environment's
 // BuildKit state through a disposable overlay.
