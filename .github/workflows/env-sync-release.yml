@@ -75,7 +75,7 @@ jobs:
             - name: Regenerate installer artifacts from schema
               working-directory: kodus-ai
               run: |
-                  TS_NODE_COMPILER=@typescript/typescript6 npx ts-node scripts/env/generate.ts \
+                  npx ts-node scripts/env/generate.ts \
                       --apply \
                       --installer \
                       --installer-out=../kodus-installer/.env.example \

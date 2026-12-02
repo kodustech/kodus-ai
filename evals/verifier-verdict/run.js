@@ -46,7 +46,7 @@
 // throwaway key is enough; same line as every other engine-loading eval.
 if (!process.env.API_CRYPTO_KEY) process.env.API_CRYPTO_KEY = '0'.repeat(64);
 
-require('../shared/register-ts');
+require('ts-node/register/transpile-only');
 require('tsconfig-paths/register');
 
 const fs = require('fs');

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-require('../shared/register-ts');
+require('ts-node/register/transpile-only');
 require('tsconfig-paths/register');
 /**
  * Writes each case's COMPLETE diff into its dataset, from the local clone.

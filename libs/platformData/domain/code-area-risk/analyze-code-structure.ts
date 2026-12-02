@@ -1,8 +1,4 @@
-// TypeScript 7 (the native port) ships no JavaScript compiler API: the
-// `typescript` package exposes only its version. `@typescript/typescript6` is
-// the official compatibility package that re-exports the TypeScript 6.0 API
-// for programmatic consumers, so this parser stays byte-for-byte the one it was.
-import * as ts from '@typescript/typescript6';
+import * as ts from 'typescript';
 
 export interface CodeStructureResult {
     functions: number;

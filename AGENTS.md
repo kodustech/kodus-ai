@@ -13,7 +13,7 @@ AI-powered code review platform. Monorepo with 4 NestJS/Next.js apps and 20 shar
 
 ## Stack
 
-- Node.js 24, TypeScript 7 (`tsc` only; tools that need the compiler API use `@typescript/typescript6`), pnpm workspaces
+- Node.js 24, TypeScript 7 for `tsc` (`@typescript/native`), with `typescript` installed as `@typescript/typescript6` for tools that need the compiler API (Nest CLI, ts-node), pnpm workspaces
 - Backend: NestJS with `@golevelup/nestjs-rabbitmq`
 - Frontend: Next.js 15 (App Router + Turbopack), Radix UI + TailwindCSS 4, React Query v5
 - Databases: PostgreSQL (TypeORM) + MongoDB (Mongoose)

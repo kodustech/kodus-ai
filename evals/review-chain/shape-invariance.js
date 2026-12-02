@@ -20,7 +20,7 @@
 // is a caller-specific decision (liftEmptyArray, on the shard path only), pinned
 // in structured-review-call.spec / structured-output-repair.spec — not a
 // general shape-invariant, so it is deliberately out of this relation.
-require('../shared/register-ts');
+require('ts-node/register/transpile-only');
 require('tsconfig-paths/register');
 
 const GATE = process.argv.includes('--gate');

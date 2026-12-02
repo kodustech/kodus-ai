@@ -70,14 +70,12 @@ class CopySkillsPlugin {
 }
 
 module.exports = function (options, webpack) {
-    // Apps build through scripts/build/nest-app.js (the Nest CLI needs the
-    // TypeScript compiler API, which TypeScript 7 does not ship). Watch mode
-    // is its `--watch` argument; options.watch is kept for any caller that
-    // sets it.
+    // Detect watch mode from BOTH the options field (set by `nest start
+    // --watch`) and the CLI argv (set by `nest build --watch`). Nest CLI
+    // doesn't populate options.watch in the build path, so we'd silently
+    // skip the dev plugin block if we relied on it alone.
     const isWatchMode =
         Boolean(options.watch) || process.argv.includes('--watch');
-    // Set when the driver runs the app itself (`--start`, what `nest start`
-    // did), so the bundle is not started twice.
     const isNestCliStart = process.env.NEST_CLI_START === 'true';
     const isProduction = process.env.NODE_ENV === 'production';
     const debugPort = process.env.DEBUG_PORT || 9229;
@@ -89,7 +87,13 @@ module.exports = function (options, webpack) {
           ? 'hidden-source-map'
           : 'source-map';
 
-    const plugins = [...options.plugins];
+    // The Nest CLI adds fork-ts-checker when no CLI plugin is registered: a
+    // full type-check of the monorepo in a child process on every (re)build,
+    // which the dev containers' memory limit kills. Types are checked by
+    // `pnpm typecheck` (TypeScript 7), not by the build.
+    const plugins = options.plugins.filter(
+        (plugin) => plugin.constructor.name !== 'ForkTsCheckerWebpackPlugin',
+    );
     plugins.push(new CopyDictionariesPlugin());
     plugins.push(new CopySkillsPlugin());
 
@@ -104,10 +108,12 @@ module.exports = function (options, webpack) {
         );
 
         if (!isNestCliStart) {
-            // `name` is the emitted asset: the path-prefixed output
-            // filename (e.g. "apps/api/main.js") the build driver sets,
-            // the same per project, which makes this work for
-            // api/webhooks/worker uniformly.
+            // `name` must match the webpack entrypoint name. Nest CLI's
+            // monorepo build sets the entrypoint name to the
+            // path-prefixed output filename (e.g. "apps/api/main.js"),
+            // NOT webpack's usual default of "main". options.output
+            // .filename happens to be that same string per-project,
+            // which makes this work for api/webhooks/worker uniformly.
             plugins.push(
                 new RunScriptWebpackPlugin({
                     name: options.output.filename,

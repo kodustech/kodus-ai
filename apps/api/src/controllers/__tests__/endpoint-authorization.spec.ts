@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as ts from '@typescript/typescript6';
+import * as ts from 'typescript';
 
 /**
  * Guard-rail: every HTTP handler in a controller MUST be authorized in one of

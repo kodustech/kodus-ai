@@ -76,8 +76,6 @@ function executionEvidence(row) {
 
 async function main() {
     require('dotenv/config');
-    // TypeScript 7 has no JS API; ts-node needs the TypeScript 6 compat package.
-    process.env.TS_NODE_COMPILER ??= '@typescript/typescript6';
     require('ts-node/register/transpile-only');
     require('tsconfig-paths/register');
     const { Client } = require('pg');

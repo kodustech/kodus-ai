@@ -11,7 +11,7 @@
  * (largest remainder), seeded. Split by PR, ~40 items to test, per repo.
  * existingCode and language come from production's enrichDeterministic.
  */
-require('../shared/register-ts');
+require('ts-node/register/transpile-only');
 require('tsconfig-paths/register');
 const fs = require('fs');
 const path = require('path');
