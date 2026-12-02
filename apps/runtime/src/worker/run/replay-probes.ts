@@ -40,7 +40,9 @@ import { phase, routeFilesOf, runEvidence } from './run-helpers';
 import type { ReadySides, RunScope, TestedRun } from './run-orchestrator';
 
 // The replay of a Run's probes, moved out of run-orchestrator.ts without a change: the planned probes, the repository's
-// kept checks and the intent probes. Step names and their order are the replay's identity (DBOS), so none changed.
+// kept checks and the intent probes. Step names and their order are the replay's identity (DBOS). The unreachable cutoff adds the step
+// `uncovered:unreachable` (run-orchestrator.ts) and makes a Run's later steps depend on it, so this release needs a new RUNTIME_RELEASE_VERSION
+// (docs/runtime/run-path.md, section 5).
 
 /** An undecided probe says which side's service exited after its reset, with its code (unreachable.ts); a decided one says what it decided. */
 const reasonNamingExit = (reason: string, verdict: string, steps: Parameters<typeof exitedNoteOf>[0], clean: (text: string) => string): string => {

@@ -210,6 +210,7 @@
             "apps/runtime/src/worker/run/run-suite-stage.spec.ts",
             "apps/runtime/src/worker/run/run-transition.spec.ts",
             "apps/runtime/src/worker/run/stability-history.spec.ts",
+            "apps/runtime/src/worker/run/unreachable.spec.ts",
             "apps/runtime/src/worker/run/verdict-proof.spec.ts",
             "apps/runtime/src/worker/run/vm-health.spec.ts",
             "apps/runtime/src/worker/runtime-worker.admission-wiring.spec.ts",
