@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,6 +46,9 @@ type preflightProbes struct {
 	hostState func(policy string) hostcheck.State
 	// runtimeVersion runs a runtime binary's --version.
 	runtimeVersion func(ctx context.Context, path string) (string, error)
+	// declaredRuntimes are the runtimes /etc/docker/daemon.json declares
+	// (nil: not read).
+	declaredRuntimes func() ([]string, error)
 	// microvm is microvm.Prerequisites.
 	microvm func(microvm.Firecracker) []string
 	// netDocker, lookupHost and httpClient are what -network reaches
@@ -58,11 +63,35 @@ func hostPreflightProbes() preflightProbes {
 	return preflightProbes{
 		host: probeHost(), getenv: os.Getenv, docker: preflightDocker{}, free: preflight.FreeBytes, now: time.Now,
 		clock: preflight.KernelClockSynced, memTotal: readMemTotalMB,
-		hostState:      func(policy string) hostcheck.State { return hostcheck.Probe(nil, "/", policy) },
-		runtimeVersion: runtimeVersion,
-		microvm:        microvm.Prerequisites,
-		netDocker:      preflightDocker{},
+		hostState:        func(policy string) hostcheck.State { return hostcheck.Probe(nil, "/", policy) },
+		runtimeVersion:   runtimeVersion,
+		declaredRuntimes: func() ([]string, error) { return declaredDockerRuntimes(dockerDaemonConfig) },
+		microvm:          microvm.Prerequisites,
+		netDocker:        preflightDocker{},
 	}
+}
+
+// dockerDaemonConfig is the daemon's config file on a Linux host.
+const dockerDaemonConfig = "/etc/docker/daemon.json"
+
+// declaredDockerRuntimes are the names under "runtimes" in a daemon.json.
+func declaredDockerRuntimes(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var cfg struct {
+		Runtimes map[string]json.RawMessage `json:"runtimes"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(cfg.Runtimes))
+	for n := range cfg.Runtimes {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // runPreflight is `cell preflight`: exit 0 when no check failed (warnings
@@ -175,7 +204,7 @@ func checkDockerGVisorHost(ctx context.Context, r *preflight.Report, st settings
 		r.Add(preflight.HostPolicy(p.hostState(policy)))
 	}
 	g := preflight.GVisor{
-		Runtime: "runsc", RuntimeVersion: p.runtimeVersion,
+		Runtime: "runsc", RuntimeVersion: p.runtimeVersion, DeclaredRuntimes: p.declaredRuntimes,
 		DockerDataRoot: st.DockerDataRoot, DiskMinFreeGB: st.DiskMinFreeGB,
 	}
 	if st.GVisorBuildState {

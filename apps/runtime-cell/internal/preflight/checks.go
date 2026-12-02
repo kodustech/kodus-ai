@@ -78,6 +78,11 @@ type GVisor struct {
 	// RuntimeVersion runs the runtime's binary with --version (nil: not
 	// reported). No runtime code depends on the version; it is reported.
 	RuntimeVersion func(ctx context.Context, path string) (string, error)
+	// DeclaredRuntimes are the runtime names the daemon's config file
+	// (/etc/docker/daemon.json "runtimes") declares (nil: not read). Only
+	// used to tell "never registered" from "declared on disk, not loaded
+	// by the running dockerd".
+	DeclaredRuntimes func() ([]string, error)
 	// ClaimLimits are -gvisor-claim-limits required's; nil when off.
 	ClaimLimits *ClaimLimits
 	// DockerDataRoot and DiskMinFreeGB are -docker-data-root and
@@ -185,6 +190,12 @@ func checkRunsc(ctx context.Context, d Docker, g GVisor, info dockercli.CgroupDa
 		return fail(NameRunsc, "the daemon's runtimes are unreadable: "+oneLine(err.Error()), fix)
 	}
 	if !slices.Contains(names, g.Runtime) {
+		if g.DeclaredRuntimes != nil {
+			if declared, derr := g.DeclaredRuntimes(); derr == nil && slices.Contains(declared, g.Runtime) {
+				return fail(NameRunsc, fmt.Sprintf("runtime %s is declared in /etc/docker/daemon.json but the running Docker daemon does not have it loaded (it has %s): dockerd started before that file was in place, as on a host restored from a snapshot", g.Runtime, strings.Join(names, ", ")),
+					"`sudo systemctl reload docker` (a SIGHUP; running containers stay up) and run preflight again; if "+g.Runtime+" is still missing, `sudo systemctl restart docker`")
+			}
+		}
 		return fail(NameRunsc, fmt.Sprintf("Docker has no runtime named %s (it has %s)", g.Runtime, strings.Join(names, ", ")), fix)
 	}
 	if infoErr != nil {

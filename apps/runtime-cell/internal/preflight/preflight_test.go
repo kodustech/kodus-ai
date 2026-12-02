@@ -140,6 +140,32 @@ func TestADockerWithoutRunscFailsNamingWhatItHasAndHowToRegisterIt(t *testing.T)
 	}
 }
 
+// A runsc that daemon.json declares but the running dockerd lacks (dockerd
+// started before the file was in place, as on a snapshot restore) is its own
+// named failure that says to reload Docker, not the generic "install runsc".
+func TestRunscDeclaredInDaemonJSONButNotLoadedIsANamedFailure(t *testing.T) {
+	d := healthyDocker()
+	d.runtimes = []string{"io.containerd.runc.v2", "runc"}
+	g := gvisorSettings()
+	g.DeclaredRuntimes = func() ([]string, error) { return []string{"runsc"}, nil }
+	r := byName(CheckGVisor(context.Background(), d, g, plenty))[NameRunsc]
+	if r.Status != Fail || !strings.Contains(r.Reason, "declared in /etc/docker/daemon.json") || !strings.Contains(r.Reason, "does not have it loaded") ||
+		!strings.Contains(r.Fix, "systemctl reload docker") || strings.Contains(r.Fix, "runsc install") {
+		t.Fatalf("runsc %+v", r)
+	}
+	// Not declared, or the file unreadable: the generic failure.
+	for _, decl := range []func() ([]string, error){
+		func() ([]string, error) { return []string{"other"}, nil },
+		func() ([]string, error) { return nil, errors.New("no such file") },
+	} {
+		g.DeclaredRuntimes = decl
+		r = byName(CheckGVisor(context.Background(), d, g, plenty))[NameRunsc]
+		if r.Status != Fail || !strings.Contains(r.Fix, "runsc install") {
+			t.Fatalf("runsc %+v", r)
+		}
+	}
+}
+
 func TestRunscReportsItsPathAndVersionWhenItRuns(t *testing.T) {
 	g := gvisorSettings()
 	g.RuntimeVersion = func(_ context.Context, path string) (string, error) {
