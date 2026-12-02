@@ -147,6 +147,8 @@ export interface ServiceDiagnostics {
     top: ServiceProcess[];
     /** The read did not happen: why, in one word (`no_answer`, `exit_nonzero`, `error`). Present means every number above is absent. */
     unreadable?: string;
+    /** What the cell reported of the claim's workload (`signature: one-line message`, e.g. `app:oom_killed:137:2: ...`): the cause when the read above cannot say. Never log text. */
+    cause?: string[];
 }
 
 /** `[[dd-]hh:]mm:ss` as seconds. */

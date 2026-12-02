@@ -2,7 +2,7 @@ import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-comm
 import { suiteDigestOf } from '@libs/runtime/suite';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteRuns, InMemorySuiteSpecStats, SuiteClock, type FakeSuiteWorld } from './testing';
-import { type SuiteConfig, SuiteEngine, type SuiteInputs } from './suite-engine';
+import { CLAIM_WAIT_LOG_MS, type SuiteConfig, SuiteEngine, type SuiteInputs } from './suite-engine';
 
 // docs/runtime/e2e-suites.md section 4: the suite container answers localhost through a forwarder to the services the
 // recipe exposes. A service that is not answering is the environment's fault: its specs are `infra`, never red tests,
@@ -270,5 +270,81 @@ describe('a PR run whose service dies in the middle of a shard', () => {
         const out = await w.engine.run(prRequest(), w.inputs());
         expect(w.cell.acquires.filter((a) => a.shard === 62)).toHaveLength(1);
         expect(out.firstPass.map((s) => s.status)).toEqual(['passed', 'passed', 'passed']);
+    });
+});
+
+describe('a down service whose container is already gone', () => {
+    const down = () => ['firebase:5001'];
+    const deadExec = (w: ReturnType<typeof world>) => {
+        const exec = w.cell.exec.bind(w.cell);
+        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => ((req as { stepId: string }).stepId.includes(':diag:') ? { ...(await exec(claimId, req)), exitCode: 1 } : exec(claimId, req))) as typeof exec;
+    };
+    const run = async (workloadStates: (org: string, claimId: string, limit: number) => Promise<Array<{ signature: string; message: string }>>) => {
+        const w = world({ specs: { 'a.cy.ts': {} }, forwardDown: down });
+        deadExec(w);
+        const engine = new SuiteEngine({ env: w.cell, runs: w.runs, stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(w.clock), clock: w.clock, baselines: w.baselines, claims: { forRun: async () => [], workloadStates } });
+        await engine.run(baselineRequest(), w.inputs());
+        return (await w.runs.shards(ORG, 'sr-b')).find((x) => x.shard === 0)!;
+    };
+
+    it('names the cause from the claim workload_state rows next to the unreadable marker', async () => {
+        const asked: Array<[string, string, number]> = [];
+        const shard = await run(async (org, claimId, limit) => {
+            asked.push([org, claimId, limit]);
+            return [{ signature: 'app:oom_killed:137:2', message: 'service app oom killed (exit 137)' }, { signature: 'cgroup:oom_kill:1', message: '' }];
+        });
+        expect(shard.diagnostics).toEqual([{ service: 'firebase', claimId: expect.any(String), top: [], unreadable: 'exit_nonzero', cause: ['app:oom_killed:137:2: service app oom killed (exit 137)', 'cgroup:oom_kill:1'] }]);
+        expect(asked[0]![0]).toBe(ORG);
+        expect(asked[0]![2]).toBe(8);
+    });
+
+    it('keeps at most 8 entries of at most 240 characters, one line each', async () => {
+        const shard = await run(async () => Array.from({ length: 12 }, (_, i) => ({ signature: `app:exited:1:${i}`, message: `line one\nline two ${'x'.repeat(400)}` })));
+        const cause = shard.diagnostics![0]!.cause!;
+        expect(cause).toHaveLength(8);
+        expect(cause.every((c) => c.length <= 240 && !c.includes('\n'))).toBe(true);
+    });
+
+    it('still stores the marker, without a cause, when the rows cannot be read', async () => {
+        const shard = await run(async () => {
+            throw new Error('pg down');
+        });
+        expect(shard.diagnostics).toEqual([{ service: 'firebase', claimId: expect.any(String), top: [], unreadable: 'exit_nonzero' }]);
+    });
+});
+
+describe('a shard waiting for its claim', () => {
+    it('logs suite.claim_waiting at the log pace with the waited time, and stops when the claim comes', async () => {
+        let ticks: Array<() => void> = [];
+        const paces: number[] = [];
+        const ticker = (ms: number, fn: () => void) => {
+            paces.push(ms);
+            ticks.push(fn);
+            return () => {
+                ticks = ticks.filter((t) => t !== fn);
+            };
+        };
+        const lines: Array<Record<string, unknown>> = [];
+        const w = world({ specs: { 'a.cy.ts': {} } });
+        let release!: () => void;
+        const held = new Promise<void>((r) => (release = r));
+        let holding = 0;
+        const acquire = w.cell.acquire.bind(w.cell);
+        w.cell.acquire = async (r) => {
+            holding++;
+            await held;
+            return acquire(r);
+        };
+        const engine = new SuiteEngine({ env: w.cell, runs: w.runs, stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(w.clock), clock: w.clock, baselines: w.baselines, ticker, log: (l) => lines.push(l) });
+        const done = engine.run(baselineRequest(), w.inputs());
+        while (holding === 0) await new Promise((r) => setImmediate(r));
+        expect(paces).toContain(CLAIM_WAIT_LOG_MS);
+        w.clock.t += 2 * CLAIM_WAIT_LOG_MS;
+        for (const t of [...ticks]) t();
+        const waiting = lines.filter((l) => l.msg === 'suite.claim_waiting');
+        expect(waiting).toEqual([expect.objectContaining({ suiteRunId: 'sr-b', shard: 0, idempotencyKey: expect.stringContaining('sr-b'), waitedMs: 2 * CLAIM_WAIT_LOG_MS })]);
+        release();
+        await done;
+        expect(ticks).toEqual([]);
     });
 });

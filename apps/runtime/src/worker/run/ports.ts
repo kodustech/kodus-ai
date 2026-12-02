@@ -54,6 +54,11 @@ export interface RunClaims {
     /** Security violations the cell reported on these claims of the org (the hub records them): side and alert kind. */
     securityViolations(organizationId: string, claimIds: string[]): Promise<{ claimId: string; side: string; signature: string }[]>;
     /**
+     * What the cell told the hub about a ready claim's workload (blockers of kind `workload_state`): the signature and the one-line
+     * message, oldest first, at most `limit`. Never log text.
+     */
+    workloadStates?(organizationId: string, claimId: string, limit: number): Promise<{ signature: string; message: string }[]>;
+    /**
      * The hard ceiling the hub gave the claim's boot round (runtime_claims.hard_expires_at), of the
      * org's claim only; undefined when the hub has recorded no round of it yet (a first acquire).
      */

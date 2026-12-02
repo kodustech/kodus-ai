@@ -152,7 +152,7 @@ export interface SuiteEngineDeps {
      * ends, beyond the ones this engine knows. A restarted process lost its list, and an acquire in flight when the run ended has
      * no entry yet; the hub's rows are the whole truth. Absent: only the claims this engine took are released.
      */
-    claims?: Pick<RunClaims, 'forRun'>;
+    claims?: Pick<RunClaims, 'forRun'> & Partial<Pick<RunClaims, 'workloadStates'>>;
     /**
      * The spec queue of the run (section 6, dynamic queue): the first pass seeds it with every spec and each shard pulls the next
      * ones until it is empty, so a slow shard never becomes the tail and a lost shard's claims go back to the others after a lease.
@@ -226,6 +226,11 @@ const HOST_POLL_MS = 5_000;
 export const PR_IMAGE_WAIT_MS = 30 * 60_000;
 /** The demand row lives 120 s unless asked again; the engine asks again at this pace while the run lives. */
 const DEMAND_REFRESH_MS = 45_000;
+/** A shard waiting for its claim says so at this pace (a fresh host waited 20 minutes in silence). */
+export const CLAIM_WAIT_LOG_MS = 60_000;
+/** The workload_state entries a down service's diagnostics keep, and the longest one. */
+const CAUSE_MAX_ENTRIES = 8;
+const CAUSE_MAX_CHARS = 240;
 const READ_TIMEOUT_MS = 60_000;
 /** The read of a down service's memory facts is short: the service may be hung. */
 const DIAGNOSTICS_TIMEOUT_MS = 10_000;
@@ -628,6 +633,24 @@ export class SuiteEngine {
         return (this.d.ticker ?? intervalTicker)(DEMAND_REFRESH_MS, () => void settled(this.keepDemand(ctx), 'suite_demand'));
     }
 
+    /**
+     * A bounded line at the log pace for as long as a shard waits for its claim (the hub holds the acquire while the host boots or
+     * the PR image builds): the run, the shard, the acquire's key and how long it has waited. Stopped by the returned function.
+     */
+    private logClaimWaiting(ctx: RunCtx, shard: number, idempotencyKey: string): () => void {
+        const since = this.d.clock.now();
+        return (this.d.ticker ?? intervalTicker)(CLAIM_WAIT_LOG_MS, () => this.d.log?.({ msg: 'suite.claim_waiting', suiteRunId: ctx.req.suiteRunId, shard, idempotencyKey, waitedMs: this.d.clock.now() - since }));
+    }
+
+    private watchClaimWait(ctx: RunCtx, shard: number, idempotencyKey: string): () => void {
+        const stopDemand = this.keepDemandWhileWaiting(ctx);
+        const stopLog = this.logClaimWaiting(ctx, shard, idempotencyKey);
+        return () => {
+            stopDemand();
+            stopLog();
+        };
+    }
+
     /** The shards whose host is up; waits until each asked shard is up or failed, or the wait runs out. */
     private async waitForHosts(ctx: RunCtx, asked: readonly number[]): Promise<number[]> {
         const { clock } = this.d;
@@ -648,7 +671,7 @@ export class SuiteEngine {
         ctx.demandShards.add(shard);
         await this.requestDemand(ctx, [shard]);
         if (!(await this.waitForHosts(ctx, [shard])).includes(shard) || this.cancelled(ctx)) return undefined;
-        const stopKeeping = this.keepDemandWhileWaiting(ctx);
+        const stopKeeping = this.watchClaimWait(ctx, shard, `suite:${req.suiteRunId}:${shard}:${attempt}`);
         const claim = await acquireSuiteClaim(this.d.env, {
             organizationId: req.organizationId,
             environmentId: req.environmentId,
@@ -714,7 +737,7 @@ export class SuiteEngine {
         }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side)));
         // A claim that boots for long (the PR build on its host) is not waited for once siblings have taken all of its specs.
         const drained = new Promise<'drained'>((resolve) => ctx.drained.set(shard.shard, () => resolve('drained')));
-        const stopKeeping = this.keepDemandWhileWaiting(ctx);
+        const stopKeeping = this.watchClaimWait(ctx, shard.shard, `suite:${req.suiteRunId}:${shard.shard}`);
         const claim = await Promise.race([acquiring, drained]).finally(stopKeeping);
         if (claim === 'drained') {
             // It still comes up some day: released the moment it does.
@@ -1183,20 +1206,30 @@ export class SuiteEngine {
         await Promise.all(services.map((service) => this.diagnoseService(ctx, col, service, key)));
     }
 
+    /** What the cell reported of the claim's workload, as `signature: message` (the hub's rows, never log text); empty when it cannot be read. */
+    private async workloadCause(ctx: RunCtx, col: Collector): Promise<string[]> {
+        const read = this.d.claims?.workloadStates?.(ctx.req.organizationId, col.claimId, CAUSE_MAX_ENTRIES);
+        if (!read) return [];
+        const rows = (await settled(read, 'suite_forward_diagnostics', { claimId: col.claimId })) ?? [];
+        return rows.slice(0, CAUSE_MAX_ENTRIES).map((x) => `${x.signature}${x.message ? `: ${x.message}` : ''}`.replace(/\s+/g, ' ').slice(0, CAUSE_MAX_CHARS));
+    }
+
     private async diagnoseService(ctx: RunCtx, col: Collector, service: string, key: string): Promise<void> {
+        const cause = await this.workloadCause(ctx, col);
+        const store = (d: ServiceDiagnostics) => this.storeDiagnostics(ctx, col, cause.length > 0 ? { ...d, cause } : d);
         const r = await settled(this.d.env.exec(col.claimId, { stepId: `${key}:diag:${service}`, command: DIAGNOSTICS_COMMAND, service, timeoutMs: DIAGNOSTICS_TIMEOUT_MS }), 'suite_forward_diagnostics', { claimId: col.claimId });
         // A service that cannot be read leaves an explicit marker, never nothing: the dead service is often the one that cannot answer.
-        if (!r) return this.storeDiagnostics(ctx, col, { service, top: [], unreadable: 'error' });
-        if (!answered(r)) return this.storeDiagnostics(ctx, col, { service, top: [], unreadable: 'no_answer' });
-        if (r.exitCode !== 0) return this.storeDiagnostics(ctx, col, { service, top: [], unreadable: 'exit_nonzero' });
+        if (!r) return store({ service, top: [], unreadable: 'error' });
+        if (!answered(r)) return store({ service, top: [], unreadable: 'no_answer' });
+        if (r.exitCode !== 0) return store({ service, top: [], unreadable: 'exit_nonzero' });
         const diagnostics = parseServiceDiagnostics(service, r.stdout);
         if (diagnostics.top.length === 0 && diagnostics.memoryCurrent === undefined) diagnostics.unreadable = 'empty';
-        await this.storeDiagnostics(ctx, col, diagnostics);
+        await store(diagnostics);
     }
 
     private async storeDiagnostics(ctx: RunCtx, col: Collector, d: ServiceDiagnostics): Promise<void> {
         const diagnostics = { ...d, claimId: col.claimId };
-        this.d.log?.({ msg: 'suite.service_down', claimId: col.claimId, shard: col.shard, service: d.service, memoryCurrent: diagnostics.memoryCurrent, memoryMax: diagnostics.memoryMax, oom: diagnostics.oom, oomKill: diagnostics.oomKill, top: diagnostics.top, ...(diagnostics.unreadable ? { unreadable: diagnostics.unreadable } : {}) });
+        this.d.log?.({ msg: 'suite.service_down', claimId: col.claimId, shard: col.shard, service: d.service, memoryCurrent: diagnostics.memoryCurrent, memoryMax: diagnostics.memoryMax, oom: diagnostics.oom, oomKill: diagnostics.oomKill, top: diagnostics.top, ...(diagnostics.unreadable ? { unreadable: diagnostics.unreadable } : {}), ...(diagnostics.cause ? { cause: diagnostics.cause } : {}) });
         const stored = this.d.runs.recordShardDiagnostics?.(ctx.req.organizationId, ctx.req.suiteRunId, col.shard, diagnostics);
         if (stored) await settled(stored, 'suite_forward_diagnostics', { claimId: col.claimId });
     }
