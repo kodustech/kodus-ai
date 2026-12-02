@@ -228,7 +228,7 @@ export class CellMemoryBook {
             const [aside] = s.setAside.splice(mine, 1);
             return hold(Math.max(aside.mb, this.needOf(r, c)), 0);
         }
-        const needMb = this.needOf(r, c);
+        let needMb = this.needOf(r, c);
         if (needMb > r.allocatableMb) return { kind: 'too_large', needMb, allocatableMb: r.allocatableMb };
         // A Run's two claims are admitted together: the first sets the other's memory aside, so two
         // Runs never each hold a base while both PR builds wait for memory the bases hold.
@@ -239,8 +239,15 @@ export class CellMemoryBook {
         // Both sides live at once in a Run: when a cell cannot hold them together the Run is refused here,
         // unless another cell can (the caller knows), where this one still takes the claim alone.
         if (needMb + siblingMb > r.allocatableMb) {
-            if (!opts.pairFitsElsewhere) return { kind: 'pair_too_large', needMb: needMb + siblingMb, allocatableMb: r.allocatableMb, ownMb: needMb, otherMb: siblingMb };
-            siblingMb = 0;
+            if (!opts.pairFitsElsewhere) {
+                // No other cell holds the pair: a base the hub cannot tell from a cold build (a multi-repository Run, bootsBake unset) was counted at what it
+                // asked, where it used to count at the ready size. A pair that fits at that old count is not refused here: the cell settles the base's real size.
+                const own = this.needOf(r, { ...c, bootsBake: true });
+                const sibling = siblingMb ? this.needOf(r, { ...c, side: otherSide(c.side)!, sizeMb: c.sizeMb, bootsBake: true }) : 0;
+                if (own + sibling > r.allocatableMb) return { kind: 'pair_too_large', needMb: needMb + siblingMb, allocatableMb: r.allocatableMb, ownMb: needMb, otherMb: siblingMb };
+                needMb = own;
+                siblingMb = sibling;
+            } else siblingMb = 0;
         }
         const freeMb = r.allocatableMb - r.committedMb - this.pendingMb(s);
         const waiter = s.waiters.get(c.claimId);

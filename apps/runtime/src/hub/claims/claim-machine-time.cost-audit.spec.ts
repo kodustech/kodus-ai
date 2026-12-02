@@ -197,8 +197,8 @@ describe('claim memory the hub meters against what the cell commits (cost audit)
             repoToken: 'tok',
         });
 
-    // KNOWN DEFECT (cost-audit): the hub meters every Run base side at the ready size from admission; the cell commits its build size unless it takes a pool machine or a local bake (agent/memory.go claimMemoryNeed).
-    it.failing("a Run's base side that booted cold is metered at its build size until it is ready, as its cell commits it", async () => {
+    // A base the hub cannot tell from a cold build (image `latest`) is metered at its build size, as its cell commits it unless it takes a pool machine or a local bake (agent/memory.go claimMemoryNeed).
+    it("a Run's base side that booted cold is metered at its build size until it is ready, as its cell commits it", async () => {
         const t = await harness();
         await heartbeatWith(t, { allocatableMb: 14_745, committedMb: 0, bootMb: 12_288, readyMb: 2_048 });
         const pending = baseAcquire(t);

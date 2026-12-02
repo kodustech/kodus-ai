@@ -182,6 +182,18 @@ describe('CellMemoryBook', () => {
             expect(book.admit('cell', cold('r2', 'base', 7_168), 3)).toMatchObject({ kind: 'wait', needMb: 14_336 });
         });
 
+        it('a pair that fits only at the ready size of its base is not refused as too large when nothing is known to boot the base from a bake (multi-repository)', () => {
+            const book = new CellMemoryBook();
+            book.report('cell', { allocatableMb: 14_745, committedMb: 0, bootMb: 12_288, readyMb: 2_048 }, [], 0);
+            const base = { claimId: 'r9:base', runId: 'r9', side: 'base' as const, consumer: 'runtime' as const, sizeMb: 12_288 };
+            // 12288 + 12288 does not fit 14745; the base at its ready size (2048) beside the PR's 12288 does.
+            expect(book.admit('cell', base, 1)).toEqual({ kind: 'admitted', needMb: 2_048, siblingMb: 12_288 });
+            // A pair that fits at neither count is still refused.
+            const tiny = new CellMemoryBook();
+            tiny.report('cell', { allocatableMb: 12_300, committedMb: 0, bootMb: 12_288, readyMb: 2_048 }, [], 0);
+            expect(tiny.admit('cell', base, 1)).toMatchObject({ kind: 'pair_too_large' });
+        });
+
         it('counts a base that boots from a bake at the ready size (bootsBake)', () => {
             const book = new CellMemoryBook();
             book.report('cell', big(0), [], 0);
