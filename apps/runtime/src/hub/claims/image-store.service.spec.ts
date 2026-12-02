@@ -208,6 +208,31 @@ describe('a Run-mode shard that must wait for the PR image', () => {
         expect(prepared).toMatchObject({ prImages: [{ digest: image.digest }] });
     });
 
+    // dev 2026-12-02: an earlier Run of the sha left the row failed (builder_ended); this Run's PR side waited 18 min for a template
+    // rebuild before it could build, and the shards, believing the old row after the grace, refused all 74 specs.
+    it('waits past the grace for this Run\'s builder when the builder_ended row was left by an earlier attempt', async () => {
+        const ctx = setup({ waitMs: 40 * 60_000 });
+        await ctx.pending();
+        await ctx.book.failPendingOf('builder', 'builder_ended');
+        ctx.onPoll((n) => {
+            if (n === 18) {
+                void ctx.book.startPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder2', expiresAt: '2099-01-01T00:00:00.000Z' });
+                ctx.claims.set('builder2', 'bound');
+            }
+            if (n === 25) void ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder2', state: 'ready', images: [image] });
+        });
+        const prepared = await ctx.service.prepare(session, run, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(prepared).toMatchObject({ prImages: [{ digest: image.digest }] });
+    });
+
+    it('refuses an earlier attempt\'s builder_ended row at the cap, with its cause, when no builder comes', async () => {
+        const ctx = setup({ waitMs: 5 * 60_000 });
+        await ctx.pending();
+        await ctx.book.failPendingOf('builder', 'builder_ended');
+        expect(await ctx.service.prepare(session, run, { claimId: 'shard-0', cellId: 'cell-s' })).toEqual({ unavailable: 'builder_ended' });
+        expect(ctx.polls()).toBe(5);
+    });
+
     it('still builds when the PR side built nothing (its images were already in the host)', async () => {
         const ctx = setup();
         await ctx.pending();

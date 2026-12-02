@@ -275,7 +275,11 @@ export class ImageStoreService {
                 }
                 // A row an earlier attempt of this PR left failed (never seen pending here) or a builder that ended silently is the
                 // new builder's to restart: believed only after a grace. A push failure this shard watched is believed at once.
-                if ((row.reason !== 'builder_ended' && sawPending) || elapsed >= PR_IMAGE_STALE_GRACE_MS) {
+                // A builder that ended before this wait began is an earlier Run's: this Run's own PR side may still be waiting for its
+                // host (dev 2026-12-02: a template rebuild held it 18 min, the grace refused the shards and 74 specs were not_run), so
+                // that row is believed only at the cap, as a wait for an image that never comes is.
+                const earlierBuilder = row.reason === 'builder_ended' && !sawPending;
+                if (!earlierBuilder && ((row.reason !== 'builder_ended' && sawPending) || elapsed >= PR_IMAGE_STALE_GRACE_MS)) {
                     this.deps.metrics.imageStorePrImage(waited ? 'waited_failed' : 'failed');
                     return refuse(row.reason ?? 'failed', row);
                 }
