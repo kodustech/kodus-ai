@@ -46,7 +46,9 @@ UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 
 DC=(docker compose -f docker-compose.dev.yml)
 [[ $BILLING -eq 1 && -f "$ROOT/docker-compose.billing.yml" ]] && DC+=(-f docker-compose.billing.yml)
-DC+=(-f "$FLEET_DIR/compose.fleet.yml" -f "$FLEET_DIR/compose.web-origin.yml" --profile runtime --profile runtime-fleet)
+DC+=(-f "$FLEET_DIR/compose.fleet.yml" -f "$FLEET_DIR/compose.web-origin.yml" --profile runtime --profile runtime-fleet --profile runtime-secrets)
+# runtime-openbao runs as the host user so it reads the 0600 files dev-openbao.sh writes.
+export RUNTIME_OPENBAO_UID="$(id -u)"
 cd "$ROOT"
 
 ORG_SQL="SELECT id || E'\\t' || name FROM organizations ORDER BY name;"
@@ -146,6 +148,7 @@ if [[ $DRY -eq 1 ]]; then
   step "dry run: rendered to $OUT (compose.fleet.yml, compose.web-origin.yml, boat-dev.yaml); nothing else was touched"
   echo "would: 1. write $FLEET_DIR/boat.env (mode 600) from BOAT_API_KEY${KEY_OP:+ or op read $KEY_OP}"
   echo "would: 2. run scripts/runtime/dev-ca.sh .runtime-certs (hub SAN $PUBLIC_HOST) if the certs are missing or the host changed"
+  echo "would: 2b. run scripts/runtime/dev-openbao.sh .runtime-certs if .runtime-certs/openbao/api.env is missing, and start runtime-openbao (profile runtime-secrets)"
   echo "would: 3. write $FLEET_DIR/compose.fleet.yml and compose.web-origin.yml, and .runtime-certs/pools/boat-dev.yaml"
   if [[ $SKIP_LLM -eq 1 ]]; then echo "would: 4. skip the LLM preflight (--skip-llm-check)"
   else echo "would: 4. LLM preflight: API_LLM_PROVIDER and its key set in .env/.env.local (names only), else stop"; fi
@@ -184,6 +187,11 @@ if [[ -n "$IMAGE_STORE" ]]; then
   [[ -f "$CERTS/image-store-signing.key" ]] || ( umask 077; openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$CERTS/image-store-signing.key" )
   grep -q '^RUNTIME_IMAGE_STORE_SIGNING_KEY=' "$CERTS/container.env" || printf 'RUNTIME_IMAGE_STORE_SIGNING_KEY=/certs/image-store-signing.key\n' >>"$CERTS/container.env"
 fi
+
+# The Runtime's secret store (docs/runtime/sandbox.md "Secrets: OpenBao"): generated once, kept on reruns (its storage
+# is encrypted under the unseal key it holds).
+if [[ -f "$CERTS/openbao/api.env" ]]; then step "OpenBao material already present"
+else step "generating the OpenBao material"; "$ROOT/scripts/runtime/dev-openbao.sh" "$CERTS"; fi
 
 # 5. Compose overrides and pool file ----------------------------------------------------------------
 step "writing the compose overrides and the pool file (base $BOAT_CELL_BASE)"

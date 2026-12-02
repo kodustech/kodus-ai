@@ -96,6 +96,14 @@ services:
     kodus-api:
         <<: *app-service-defaults
         container_name: kodus_api
+        env_file:
+            - path: ${ENV_FILE:-.env}
+            - path: .env.local
+              required: false
+            # The Runtime's secret store, written by scripts/runtime/dev-openbao.sh (profile runtime-secrets); absent:
+            # the API runs without a store and the Secrets screen says so.
+            - path: ${RUNTIME_CERTS_DIR:-./.runtime-certs}/openbao/api.env
+              required: false
         # An init reaps zombies: a restart never leaves one the daemon cannot kill.
         init: true
         depends_on:
@@ -207,6 +215,8 @@ services:
             - pnpm_store:/usr/src/app/.pnpm-store
             - logs_data:/usr/src/app/logs
             - runtime_streams:/data/runtime-streams:ro
+            # The OpenBao AppRole and CA that openbao/api.env names (/certs/openbao/...).
+            - ${RUNTIME_CERTS_DIR:-./.runtime-certs}:/certs:ro
 
     worker:
         <<: *app-service-defaults
@@ -951,7 +961,7 @@ services:
     # The Runtime's secret store (docs/runtime/sandbox.md "Secrets: OpenBao"), off by default:
     #   scripts/runtime/dev-openbao.sh   (once: TLS, unseal key, AppRole ids, Postgres password)
     #   RUNTIME_OPENBAO_UID=$(id -u) docker compose -f docker-compose.dev.yml --profile runtime-secrets up -d runtime-openbao
-    # then add .runtime-certs/openbao/api.env to the API's env. Storage is the dev Postgres, database
+    # the API loads .runtime-certs/openbao/api.env by itself when it exists (kodus-api env_file). Storage is the dev Postgres, database
     # kodus_openbao with its own role; static-key auto-unseal; self-initialized on the first start (KV v2
     # at runtime-kv, the API and injector policies and AppRoles). No root token survives the init.
     # Unmodified upstream image (MPL-2.0), pinned by digest.
