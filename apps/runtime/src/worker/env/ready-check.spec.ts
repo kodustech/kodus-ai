@@ -103,6 +103,26 @@ describe('ready check', () => {
         expect(r.tries).toBe(3);
     });
 
+    it("ends at the caller's deadline without asking again, and is not ready", async () => {
+        let clock = 0;
+        const probe = jest.fn(async () => answered(503));
+        const r = await waitUntilReady({
+            env: { probe } as any,
+            claimId: 'c',
+            target: { service: 'web', port: 80, path: '/h', waitSeconds: 600 },
+            who: { id: 'run-ready', purpose: 'p' },
+            stepIdOf: (i) => `s${i}`,
+            now: () => clock,
+            sleep: async (ms) => {
+                clock += ms;
+            },
+            intervalMs: 1_000,
+            deadlineAt: 3_000,
+        });
+        expect(r).toMatchObject({ ready: false, pastDeadline: true, tries: 3 });
+        expect(probe).toHaveBeenCalledTimes(3);
+    });
+
     describe('a stable 5xx after a reset', () => {
         const run = (answers: Array<number | 'down'>, acceptStableError: boolean, waitSeconds = 600, intervalMs?: number, started: { answeredBefore?: boolean; bootMs?: number; steadyStatus?: number } = { answeredBefore: true, steadyStatus: 503 }) => {
             let clock = 0;

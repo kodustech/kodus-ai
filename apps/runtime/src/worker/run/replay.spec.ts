@@ -7,7 +7,7 @@ import { SCENARIOS } from '../../fake-cell/scenarios';
 import { RecordedLlmGateway } from '../agent/llm-gateway';
 import { RuntimeAgent } from '../agent/runtime-agent';
 import type { StepRunner } from './ports';
-import { replayProbe } from './replay';
+import { replayProbe, RunDeadlineError } from './replay';
 import { stableStepId } from './step-id';
 
 const RUN = { runId: '7d0f3c1e-5b8a-4c2e-9f1d-2a3b4c5d6e7f', attempt: 1 };
@@ -290,6 +290,29 @@ describe('a Run stopped while a round is in flight', () => {
         const env = { reset: jest.fn(), probe: jest.fn() } as any;
         await expect(replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner, cancellation: () => ctl.signal })).rejects.toThrow();
         expect(env.reset).not.toHaveBeenCalled();
+    });
+});
+
+describe("the Run's own deadline", () => {
+    const calls: string[] = [];
+    const env = {
+        reset: async (c: string) => void calls.push(`reset:${c}`),
+        probe: async (c: string, _p: unknown, stepId: string) => (calls.push(`probe:${c}`), { stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status: 200, headers: {}, body: '{}' }, requests: [] }),
+    };
+    const play = (now: () => number) =>
+        replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: env as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner, now, deadlineAt: 1_000 });
+
+    beforeEach(() => void (calls.length = 0));
+
+    it('starts no round, resets nothing and sends nothing once the deadline is reached', async () => {
+        await expect(play(() => 1_000)).rejects.toBeInstanceOf(RunDeadlineError);
+        expect(calls).toEqual([]);
+    });
+
+    it('plays the rounds as before while the deadline is ahead', async () => {
+        const out = await play(() => 999);
+        expect(out.decision.kind).toBe('verdict');
+        expect(calls.length).toBeGreaterThan(0);
     });
 });
 

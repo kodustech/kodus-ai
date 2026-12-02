@@ -123,6 +123,8 @@ export interface ReadyWaitResult {
     last?: ProbeOutcome;
     /** Ready because the app answered this same 5xx STABLE_ERROR_TRIES times in a row (acceptStableError only). */
     stableError?: number;
+    /** The wait ended at the caller's deadline (waitUntilReady's deadlineAt), not on an answer: nothing was asked after it. */
+    pastDeadline?: boolean;
     /** The public service ran and stopped (or restarts in a loop): no wait brings it back, so the wait ended at once. */
     exited?: ExitedService;
 }
@@ -179,6 +181,8 @@ export async function waitUntilReady(args: {
     steadyStatus?: number;
     /** Between two tries; HEALTH_RETRY_INTERVAL_SECONDS when unset. */
     intervalMs?: number;
+    /** When the caller's own time runs out (epoch ms on `now`): no try is made at or after it, the wait ends `pastDeadline`. */
+    deadlineAt?: number;
     /** The Run's cancellation (read at each try): a stopped Run throws the cancellation instead of asking again. */
     cancellation?: () => AbortSignal | undefined;
 }): Promise<ReadyWaitResult> {
@@ -194,9 +198,14 @@ export async function waitUntilReady(args: {
     let stableError: number | undefined;
     let exited: ExitedService | undefined;
     let sameSince = startedAt;
+    let pastDeadline = false;
     for (;;) {
         throwIfStopped(args.cancellation);
         const at = args.now();
+        if (args.deadlineAt !== undefined && at >= args.deadlineAt) {
+            pastDeadline = true;
+            break;
+        }
         last = await env.probe(claimId, probe, args.stepIdOf(tries));
         tries++;
         if (!notAnsweringYet(last)) break;
@@ -223,11 +232,12 @@ export async function waitUntilReady(args: {
         throwIfStopped(args.cancellation);
     }
     return {
-        ready: exited === undefined && (answered(last) || stableError !== undefined),
+        ready: !pastDeadline && exited === undefined && (answered(last) || stableError !== undefined),
         tries,
         waitedMs: args.now() - startedAt,
         last,
         ...(stableError !== undefined ? { stableError } : {}),
         ...(exited ? { exited } : {}),
+        ...(pastDeadline ? { pastDeadline } : {}),
     };
 }

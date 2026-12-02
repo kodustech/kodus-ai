@@ -69,7 +69,7 @@ import { checkClaimLease, type ClaimLeaseFailed, throwClaimLeaseFailure } from '
 import { isCancellation } from '../workflow-cancellation';
 import { type SecurityViolation, SecurityViolationError } from './security-violation';
 import { bootProofOf } from './probe-proof';
-import { playFirstBaseRound, type RoundOut } from './replay';
+import { playFirstBaseRound, RunDeadlineError, type RoundOut } from './replay';
 import { givenWithRunIdentity, type RunIdentityMismatch, runIdentityMismatchOf, runIdentityOf, withRunIdentity } from './run-identity';
 import { stableStepId } from './step-id';
 import { claimIdFor } from '../../shared/claim-id';
@@ -829,6 +829,8 @@ export interface RunScope {
     reportingAt?: number;
     /** When both sides had room: the machines' 45 minutes (RUN_TIMEOUT_MS) count from here. Set once booted. */
     roomAt?: string;
+    /** When the Run's time is up (epoch ms): roomAt (or the start) plus RUN_TIMEOUT_MS, derived from durable records when testing starts. */
+    deadlineAt?: number;
     /** The plan the agent makes while the PR side boots (early-plan.ts); absent once taken or dropped, or when the plan is given. */
     early?: { result: Promise<EarlyPlan>; abort: AbortController };
     /** The first base rounds played with that plan while the PR built (early-plan.ts), once the plan is taken. */
@@ -883,6 +885,8 @@ export interface TestedRun {
     intentChecks?: NonNullable<RuntimeRunProjection['intentChecks']>;
     /** A side whose app did not answer after its reset on the last rounds: the replay stopped and the Run ends partly tested (unreachable.ts). */
     unreachable?: UnreachableSide;
+    /** The replay reached the Run's deadline (RunDeadlineError): no new round was started, the Run ends timed_out with what was decided. */
+    pastDeadline?: boolean;
 }
 
 /** The step 'start' (when the Run left the queue) and the Run's canaries, derived again on every replay. */
@@ -1259,6 +1263,17 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
     });
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, run.canaries);
     return finishRun(run, 'partly_tested', decideRunVerdict({ entryPoints: ids, probes: [] }), unreachableReason(u, clean));
+}
+
+/**
+ * The Run's own 45 min (RUN_TIMEOUT_MS) ended while it tested: no round is started past it. It ends timed_out as the sweeper
+ * ends one (cause ran_too_long, reason `45 min`), with the probes decided so far on the page; none of them is a verdict of the Run.
+ */
+async function ranTooLong(run: RunScope, t: TestedRun): Promise<RunResult> {
+    const { deps, req, canaries } = run;
+    deps.log?.info({ msg: 'run.replay.past_deadline', runId: req.runId, decided: t.verdicts.length });
+    const probes = redactDeep(t.verdicts.map(sealProbe), canaries);
+    return finishRun(run, 'timed_out', undefined, `${Math.round(RUN_TIMEOUT_MS / 60_000)} min`, { timeoutCause: 'ran_too_long', ...(probes.length ? { probes } : {}) });
 }
 
 /** What a cold base's acquire says about a PR's boot failure when it is none of these: the claim never started. */
@@ -1753,6 +1768,8 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
  */
 async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPlan | undefined): Promise<TestedRun> {
     const { deps, req, startedAt, ctx } = run;
+    // The same 45 min the sweeper counts (runPastLimit), from records a replay reads back: never the process clock.
+    run.deadlineAt = Date.parse(run.roomAt ?? startedAt.at) + RUN_TIMEOUT_MS;
     await transition(deps, req, 'testing');
     const testingAt = await deps.step('testing:at', async () => deps.now().getTime());
     await progress(deps, req, startedAt.at, 'testing', { bootMs: ready.baseMs, applyMs: ready.applyMs });
@@ -1785,6 +1802,8 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
     } catch (e) {
         if (e instanceof SecurityViolationError) {
             ctx.securityViolation = { side: e.side, signature: e.signature };
+        } else if (e instanceof RunDeadlineError) {
+            t.pastDeadline = true;
         } else {
             const site = canaryLeakSite(e);
             if (!site) throw e;
@@ -2069,6 +2088,7 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
             const ready = await settleBoot(run, booted);
             if ('finished' in ready) return ready.finished;
             const tested = await testSides(run, ready, providedPlan);
+            if (tested.pastDeadline) return await ranTooLong(run, tested);
             if (tested.unreachable && !tested.verdicts.some((v) => v.verdict === 'finding')) return await sideUnreachable(run, tested, tested.unreachable);
             return await reportVerdict(run, ready, tested);
         } catch (e) {

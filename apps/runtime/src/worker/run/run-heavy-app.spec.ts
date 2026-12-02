@@ -172,9 +172,8 @@ describe('a Run on a heavy pilot app', () => {
             expect(runPastLimit({ state: 'testing', bootingAt, capacityWait: null }, at(46))).toBe(true);
         });
 
-        // Gap: the orchestrator never checks the 45 min itself (only the sweeper does, from outside); the Run goes on until
-        // its machines' leases end, and its probes come back "a step ran on an image other than the one pinned".
-        it.failing('past the budget the Run ends timed_out with the ran_too_long cause and a reason that names the time', async () => {
+        // The Run stops starting rounds at its own 45 min (from the start recorded in a step), as the sweeper would end it.
+        it('past the budget the Run ends timed_out with the ran_too_long cause and a reason that names the time', async () => {
             const out = await runHeavy({ base: beyond, pr: beyond });
             expect(out.result?.state).toBe('timed_out');
             expect(out.run.timeoutCause).toBe('ran_too_long');

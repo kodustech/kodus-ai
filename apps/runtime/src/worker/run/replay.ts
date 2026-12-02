@@ -99,8 +99,19 @@ function baselineShots(result: ProbeOutcome, refs: Array<{ type: string }>): Bro
         .map((s) => ({ step: s.index, screenshot: s.screenshot! }));
 }
 
-/** What one round recorded: the gate's step and what the replay applies from it, or a claim that could not run it. */
-export type RoundOut = ClaimLeaseFailed | { gate: GateStep; leaked: boolean; violation?: string; lane?: ReplayLane; text?: ResponseSample['text']; baseline?: BrowserBaseline };
+/** The Run's own time (RUN_TIMEOUT_MS) was up when a round was about to ask the machine: thrown by the replay, the Run ends timed_out. */
+export class RunDeadlineError extends Error {
+    constructor() {
+        super('the Run reached its time limit');
+        this.name = 'RunDeadlineError';
+    }
+}
+
+/**
+ * What one round recorded: the gate's step and what the replay applies from it, a claim that could not run it, or the
+ * Run's deadline reached before it asked the machine anything (recorded in the round's step, so a resumed workflow stops at the same round).
+ */
+export type RoundOut = ClaimLeaseFailed | { pastDeadline: true } | { gate: GateStep; leaked: boolean; violation?: string; lane?: ReplayLane; text?: ResponseSample['text']; baseline?: BrowserBaseline };
 
 export interface ReplayArgs {
     /** workflowID and attempt: the stepId of each round is derived from them, so a retried step keeps it. */
@@ -155,6 +166,11 @@ export interface ReplayArgs {
     answeredClaims?: Set<string>;
     /** The 5xx each claim's ready check ended on in this replay (its steady state): the one gateway status a later reset may call stable. */
     steadyErrors?: Map<string, number>;
+    /**
+     * When the Run's time is up (epoch ms), derived by the caller from durable facts (the Run's start), never read from the
+     * process clock at replay. A round that starts, or a ready wait that is still going, at or after it ends `pastDeadline`.
+     */
+    deadlineAt?: number;
     /** The Run's cancellation (read at each call): a stopped Run's round throws it before another call to the machine or a write of evidence. */
     cancellation?: () => AbortSignal | undefined;
     /** The rounds already recorded for earlier probes, in order: a side unreachable across probes stops the replay (unreachable.ts). */
@@ -162,7 +178,7 @@ export interface ReplayArgs {
 }
 
 /** What a round needs from the replay's arguments. */
-type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'steadyErrors' | 'cancellation'>;
+type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'steadyErrors' | 'deadlineAt' | 'cancellation'>;
 
 /** The step name of one round: the same whether the replay or playFirstBaseRound plays it, so its stepId and evidence are the same. */
 const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr', round: number) => `probe:${args.index}:${args.probe.id}:${side}:${round}`;
@@ -175,6 +191,8 @@ const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr'
  */
 async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number, knownBaseline: BrowserBaseline | undefined, sideHasLane: boolean): Promise<RoundOut> {
     const { probe, claims } = args;
+    // The Run's time is up: no reset, no ready wait and no probe. The round's step records it, so a replay stops at the same place.
+    if (args.deadlineAt !== undefined && (args.now ?? Date.now)() >= args.deadlineAt) return { pastDeadline: true };
     // Every call to the machine and every write of evidence first asks whether the Run was stopped: a stopped Run's round writes nothing.
     const stopped = args.cancellation;
     const env = new Proxy(args.env, {
@@ -226,10 +244,13 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
             answeredBefore: args.answeredClaims?.has(claims[side]) === true,
             ...(args.steadyErrors?.has(claims[side]) ? { steadyStatus: args.steadyErrors.get(claims[side]) } : {}),
             intervalMs: RUN_READY_INTERVAL_MS,
+            ...(args.deadlineAt !== undefined ? { deadlineAt: args.deadlineAt } : {}),
             now,
             sleep,
             ...(stopped ? { cancellation: stopped } : {}),
         });
+        // The reset or the wait used up the Run's time: the probe would measure an app still starting.
+        if (readiness.pastDeadline) return { pastDeadline: true };
         const last = readiness.last;
         if (last && !isEnvError(last) && last.http) readyStatus = last.http.status;
         if (readiness.ready && readyStatus !== undefined && readyStatus < 500) {
@@ -361,6 +382,8 @@ export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
     // What a round's recorded result changes, in the order one round after the other would.
     const applyRound = async ({ side, out }: { side: 'base' | 'pr'; out: RoundOut }) => {
         if ('claimFailure' in out) throwClaimLeaseFailure(out.claimFailure);
+        // Thrown outside the step, from what the step recorded, so a resumed workflow stops at the same round.
+        if ('pastDeadline' in out) throw new RunDeadlineError();
         // From the recorded step, so a resumed workflow diffs against the same round.
         if (out.baseline && !baseline) baseline = out.baseline;
         // Thrown outside the step, so a resumed workflow replays the recorded leak and halts the same way.
