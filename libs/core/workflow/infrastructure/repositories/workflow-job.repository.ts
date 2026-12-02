@@ -23,6 +23,18 @@ import { IJobExecutionHistory } from '@libs/core/workflow/domain/interfaces/job-
 import { WorkflowJobModel } from './schemas/workflow-job.model';
 import { stripNulCharsWithReport } from './strip-nul';
 
+/**
+ * Keys of a CLI review payload (CliReviewJobPayload) that only the running
+ * review reads. A row still carrying any of them has not been trimmed.
+ */
+const CLI_REVIEW_RUN_ONLY_PAYLOAD_KEYS = [
+    'input',
+    'userEmail',
+    'cliAuth',
+    'gitContext',
+    'isTrialMode',
+];
+
 @Injectable()
 export class WorkflowJobRepository implements IWorkflowJobRepository {
     private readonly logger = createLogger(WorkflowJobRepository.name);
@@ -513,6 +525,56 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
             lastUpdatedAt: row.lastUpdatedAt ?? undefined,
             lastId: row.lastId ?? undefined,
         };
+    }
+
+    /**
+     * CLI review jobs are never deleted: a try.kodus.io share link
+     * (/r/<jobId>) reads the row. The link shows `publicPr`, `publicDiff`
+     * and `metadata.result`; the rest of the payload (the review input, the
+     * user's email, the CLI credentials, git context) is only read while the
+     * review runs. Past `olderThan` the payload keeps `organizationAndTeamData`,
+     * `publicPr` and `publicDiff` and drops everything else. `updatedAt` is
+     * left as it was. Returns how many rows one batch trimmed; fewer than
+     * `batchSize` means none is left.
+     */
+    async trimCliReviewPayloadsOlderThan(params: {
+        olderThan: Date;
+        batchSize: number;
+    }): Promise<number> {
+        const raw = await this.repository.query(
+            `WITH batch AS (
+                    SELECT j."uuid"
+                      FROM "kodus_workflow"."workflow_jobs" j
+                     WHERE j."workflowType"::text = $1
+                       AND j."status" IN ($2, $3, $4)
+                       AND j."updatedAt" < $5
+                       AND j."payload" ?| $6::text[]
+                     LIMIT $7
+             ),
+             trimmed AS (
+                UPDATE "kodus_workflow"."workflow_jobs" w
+                   SET "payload" = jsonb_strip_nulls(jsonb_build_object(
+                           'organizationAndTeamData', w."payload" -> 'organizationAndTeamData',
+                           'publicPr', w."payload" -> 'publicPr',
+                           'publicDiff', w."payload" -> 'publicDiff'))
+                  FROM batch b
+                 WHERE w."uuid" = b."uuid"
+             RETURNING w."uuid"
+             )
+             SELECT count(*)::int AS "trimmed" FROM trimmed`,
+            [
+                WorkflowType.CLI_CODE_REVIEW,
+                JobStatus.COMPLETED,
+                JobStatus.FAILED,
+                JobStatus.CANCELLED,
+                params.olderThan,
+                CLI_REVIEW_RUN_ONLY_PAYLOAD_KEYS,
+                params.batchSize,
+            ],
+        );
+        const row = (Array.isArray(raw) ? raw[0] : raw) as
+            { trimmed: number } | undefined;
+        return row?.trimmed ?? 0;
     }
 
     async failIfProcessing(

@@ -27,6 +27,12 @@ export const WORKFLOW_JOB_RETENTION_BATCH_SIZE = 2000;
 const PAUSE_BETWEEN_BATCHES_MS = 500;
 /** A run stops here; the next day picks up where it left off. */
 const RUN_BUDGET_MS = 30 * 60 * 1000;
+/**
+ * CLI review rows rewrite a payload of ~240 KB each, so batches are smaller
+ * and the step gets its own budget ahead of the deletes.
+ */
+export const CLI_PAYLOAD_TRIM_BATCH_SIZE = 200;
+const CLI_PAYLOAD_TRIM_BUDGET_MS = 5 * 60 * 1000;
 
 /**
  * Deletes finished workflow jobs older than WORKFLOW_JOB_RETENTION_DAYS.
@@ -61,12 +67,37 @@ export class WorkflowJobRetentionService {
             return;
         }
 
+        const olderThan = new Date(
+            Date.now() - WORKFLOW_JOB_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+        );
+
+        // CLI review jobs are kept for their share links, but past the
+        // retention window only what the link shows stays in the payload.
+        try {
+            const trim = await this.trimCliPayloads({
+                olderThan,
+                budgetMs: CLI_PAYLOAD_TRIM_BUDGET_MS,
+                pauseMs: PAUSE_BETWEEN_BATCHES_MS,
+            });
+            this.logger.log({
+                message: 'CLI review payload trim finished',
+                context: WorkflowJobRetentionService.name,
+                metadata: {
+                    ...trim,
+                    retentionDays: WORKFLOW_JOB_RETENTION_DAYS,
+                },
+            });
+        } catch (error) {
+            this.logger.error({
+                message: 'CLI review payload trim failed',
+                context: WorkflowJobRetentionService.name,
+                error: error as Error,
+            });
+        }
+
         try {
             const result = await this.run({
-                olderThan: new Date(
-                    Date.now() -
-                        WORKFLOW_JOB_RETENTION_DAYS * 24 * 60 * 60 * 1000,
-                ),
+                olderThan,
                 budgetMs: RUN_BUDGET_MS,
                 pauseMs: PAUSE_BETWEEN_BATCHES_MS,
             });
@@ -88,6 +119,39 @@ export class WorkflowJobRetentionService {
         } finally {
             await lock.release().catch(() => undefined);
         }
+    }
+
+    /**
+     * Trims CLI review payloads batch after batch until one comes back short
+     * (nothing older is left) or the time budget runs out.
+     */
+    async trimCliPayloads(params: {
+        olderThan: Date;
+        budgetMs: number;
+        pauseMs: number;
+        now?: () => number;
+        sleep?: (ms: number) => Promise<void>;
+    }): Promise<{ trimmed: number; batches: number; finished: boolean }> {
+        const now = params.now ?? Date.now;
+        const pause = params.sleep ?? sleep;
+        const deadline = now() + params.budgetMs;
+
+        let trimmed = 0;
+        let batches = 0;
+        while (now() < deadline && !cronRunGate.stopping) {
+            const count =
+                await this.jobRepository.trimCliReviewPayloadsOlderThan({
+                    olderThan: params.olderThan,
+                    batchSize: CLI_PAYLOAD_TRIM_BATCH_SIZE,
+                });
+            trimmed += count;
+            batches += 1;
+            if (count < CLI_PAYLOAD_TRIM_BATCH_SIZE) {
+                return { trimmed, batches, finished: true };
+            }
+            await pause(params.pauseMs);
+        }
+        return { trimmed, batches, finished: false };
     }
 
     /**
@@ -184,7 +248,12 @@ export class WorkflowJobRetentionService {
         try {
             return await this.distributedLockService.acquire(
                 'CRON:WORKFLOW_JOB_RETENTION',
-                { ttl: RUN_BUDGET_MS + 5 * 60 * 1000 },
+                {
+                    ttl:
+                        CLI_PAYLOAD_TRIM_BUDGET_MS +
+                        RUN_BUDGET_MS +
+                        5 * 60 * 1000,
+                },
             );
         } catch (error) {
             this.logger.error({

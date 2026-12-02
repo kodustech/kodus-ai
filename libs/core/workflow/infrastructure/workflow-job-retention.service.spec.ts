@@ -1,4 +1,5 @@
 import {
+    CLI_PAYLOAD_TRIM_BATCH_SIZE as TRIM_FULL,
     WORKFLOW_JOB_RETENTION_BATCH_SIZE as FULL,
     WorkflowJobRetentionService,
 } from './workflow-job-retention.service';
@@ -172,5 +173,74 @@ describe('WorkflowJobRetentionService.run', () => {
             await expect(run(broken)).rejects.toThrow('boom');
             expect(broken).toHaveBeenCalledTimes(1);
         });
+    });
+});
+
+describe('WorkflowJobRetentionService.trimCliPayloads', () => {
+    const serviceTrimming = (batches: number[]) => {
+        const trimCliReviewPayloadsOlderThan = jest.fn(
+            async () => batches.shift() ?? 0,
+        );
+        return new WorkflowJobRetentionService(
+            { trimCliReviewPayloadsOlderThan } as any,
+            {} as any,
+        );
+    };
+
+    it('keeps trimming until a batch comes back short, because no old CLI payload is left', async () => {
+        await expect(
+            serviceTrimming([TRIM_FULL, 3]).trimCliPayloads({
+                olderThan: new Date(),
+                budgetMs: 60_000,
+                pauseMs: 0,
+                sleep: async () => undefined,
+            }),
+        ).resolves.toEqual({
+            trimmed: TRIM_FULL + 3,
+            batches: 2,
+            finished: true,
+        });
+    });
+
+    it('stops at its own time budget and leaves the rest for the next run', async () => {
+        let clock = 0;
+        await expect(
+            serviceTrimming([TRIM_FULL, TRIM_FULL, TRIM_FULL]).trimCliPayloads({
+                olderThan: new Date(),
+                budgetMs: 1_000,
+                pauseMs: 600,
+                now: () => clock,
+                sleep: async (ms) => {
+                    clock += ms;
+                },
+            }),
+        ).resolves.toEqual({
+            trimmed: TRIM_FULL * 2,
+            batches: 2,
+            finished: false,
+        });
+    });
+});
+
+describe('WorkflowJobRetentionService.purgeFinishedJobs', () => {
+    it('still deletes old jobs when trimming CLI payloads fails', async () => {
+        const trimCliReviewPayloadsOlderThan = jest
+            .fn()
+            .mockRejectedValue(new Error('trim broke'));
+        const deleteFinishedOlderThan = jest.fn(async () => ({
+            deleted: 1,
+            candidates: 1,
+        }));
+        const release = jest.fn(async () => undefined);
+        const service = new WorkflowJobRetentionService(
+            { trimCliReviewPayloadsOlderThan, deleteFinishedOlderThan } as any,
+            { acquire: jest.fn(async () => ({ release })) } as any,
+        );
+
+        await service.purgeFinishedJobs();
+
+        expect(trimCliReviewPayloadsOlderThan).toHaveBeenCalledTimes(1);
+        expect(deleteFinishedOlderThan).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(1);
     });
 });
