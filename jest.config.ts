@@ -1,8 +1,21 @@
 import { createRequire } from 'module';
+import * as vm from 'node:vm';
 const require = createRequire(import.meta.url);
 
+// NestJS 12 ships ESM only. Jest loads it through require(esm), which it
+// supports from Node 24.9 with the VM modules API on; without them every spec
+// that imports @nestjs/* fails with "Must use import to load ES Module".
+// `pnpm run test` (and the other test scripts) pass the flag.
+const SourceTextModule = (vm as Record<string, unknown>).SourceTextModule as
+    { prototype: { hasAsyncGraph?: unknown } } | undefined;
+if (typeof SourceTextModule?.prototype.hasAsyncGraph !== 'function') {
+    throw new Error(
+        'Run jest on Node >= 24.9 with NODE_OPTIONS=--experimental-vm-modules ' +
+            '(pnpm run test sets it; see .nvmrc).',
+    );
+}
+
 export default {
-    preset: 'ts-jest',
     testEnvironment: 'node',
     // Jest defaults to one worker per core but one: a full local run takes
     // every core and, with the dev stack up, the machine's memory. Half the
