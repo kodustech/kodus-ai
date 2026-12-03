@@ -4,7 +4,7 @@
 #
 #   build-cell-base.sh --from <base> --to <new-name> [--build | --cell-binary <path>]
 #                      [--allow-no-build-state] [--dry-run] [--smoke] [--template-build-runtime runc]
-#                      [--workload-runtime runc]
+#                      [--workload-runtime runc] [--swap-gb N]
 #
 # --template-build-runtime runc: adds -gvisor-template-build-runtime runc to CELL_ARGS (every cell.env), so a host of
 # this base bound to an environment template builds outside gVisor; every other host keeps gVisor (the cell decides by
@@ -12,6 +12,9 @@
 # --workload-runtime runc: adds -gvisor-workload-runtime runc, so a fleet host of one org (a Run's, a suite's, a
 # setup's, a template's or a warm one) runs the compose services and their builds outside gVisor: the boat VM is the
 # isolation (proposal-boat-boundaries.md item 3). A host of this base that is not such a fleet host refuses to start.
+# --swap-gb N: a boot unit makes and enables an N GiB swapfile before the cell starts (swap-ensure.sh). The cell lets
+# each capped compose service swap as much as its memory cap; boat's own 2 GiB swapfile leaves a service at its cap
+# OOM-killed while the host has memory free. gvisor only.
 #
 # Names are boat saved snapshots: kodus-cell-<release>-<backend>-vN
 # (dev: kodus-cell-dev-<sha9>-gvisor-vN). --build is the default.
@@ -57,7 +60,7 @@ NAME_RE='^kodus-cell-[a-z0-9-]+-v[0-9]+$'
 MODULE=github.com/kodustech/kodus-ai/apps/runtime-cell
 HOST_BIN=/opt/kodus-cell/current/bin/cell
 STAGE=/home/user/stage
-FROM="" TO="" BIN="" MODE=build DRY=0 ALLOW_NO_STATE=0 SMOKE=0 TEMPLATE_RT="" WORKLOAD_RT=""
+FROM="" TO="" BIN="" MODE=build DRY=0 ALLOW_NO_STATE=0 SMOKE=0 TEMPLATE_RT="" WORKLOAD_RT="" SWAP_GB=""
 HOST_ID=""
 BACKEND=gvisor KIT_IMAGE="" KIT_DIR="" KIT_DIGEST="" STATE_GB=60 DATA_GB=20 HOST_POLICY=dedicated SKIP_COSIGN=0 VERIFY=0
 FC_NAME_RE='^kodus-cell-[a-z0-9-]+-fc-v[0-9]+$'
@@ -81,6 +84,7 @@ while [ $# -gt 0 ]; do
     --allow-no-build-state) ALLOW_NO_STATE=1; shift ;;
     --template-build-runtime) TEMPLATE_RT=${2:-}; shift 2 ;;
     --workload-runtime) WORKLOAD_RT=${2:-}; shift 2 ;;
+    --swap-gb) SWAP_GB=${2:-}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --smoke) SMOKE=1; shift ;;
     --host) USE_HOST=$2; shift 2 ;;
@@ -387,6 +391,17 @@ if [ "$FC" = 0 ]; then
   run "push docker-runtimes-ensure.sh -> $STAGE/" boat_push "$HOST_ID" "$HERE/docker-runtimes-ensure.sh" "$STAGE/docker-runtimes-ensure.sh"
   run "install kodus-docker-runtimes.service and require docker info to list runsc" boat_exec "$HOST_ID" sudo bash "$STAGE/docker-runtimes-ensure.sh" install \
     || die "runsc is not registered in the running dockerd (see the lines above)"
+fi
+
+if [ -n "$SWAP_GB" ]; then
+  [ "$FC" = 0 ] || die "--swap-gb is for a gvisor base"
+  step "8c" "a ${SWAP_GB} GiB swapfile at boot (swap-ensure.sh)"
+  [ -f "$HERE/swap-ensure.sh" ] || die "swap-ensure.sh is not next to this script"
+  run "push swap-ensure.sh -> $STAGE/" boat_push "$HOST_ID" "$HERE/swap-ensure.sh" "$STAGE/swap-ensure.sh"
+  run "install kodus-swap.service and require the swapfile active" boat_exec "$HOST_ID" sudo bash "$STAGE/swap-ensure.sh" install "$SWAP_GB" \
+    || die "the swapfile is not active (see the lines above)"
+  # The file is made again at boot: keep it out of the snapshot.
+  run "swapoff and remove the swapfile before the snapshot" boat_exec "$HOST_ID" sudo sh -c 'swapoff /var/lib/kodus-swap/swapfile && rm -f /var/lib/kodus-swap/swapfile'
 fi
 
 step 9 "preflight (a sealed host fails hub and egress-container by design)"
