@@ -83,6 +83,7 @@ const RunPolicyForm = ({
     ownEnvironment?: RepositoryMembership;
 }) => {
     const initial = draftOf(repository);
+    if (initial.mode === "off") initial.mode = "on_request";
     const [draft, setDraft] = useState(initial);
     const update = useUpdateRuntimeRepositorySettings();
     const canEdit = usePermission(
@@ -171,11 +172,8 @@ export const RuntimeRoutingSection = ({
     );
 
     return (
-        <section
-            id="runtime-routing"
-            aria-label="Kody Runtime"
-            className="scroll-mt-32">
-            <Heading variant="h3">Kody Runtime</Heading>
+        <div className="mt-3">
+            <Heading variant="h3">Environment run rules</Heading>
             {settings.isLoading || environments.isLoading ? (
                 <Skeleton className="mt-3 h-28 w-full" />
             ) : settings.isError || !settings.data ? (
@@ -228,6 +226,6 @@ export const RuntimeRoutingSection = ({
                     </p>
                 )}
             </div>
-        </section>
+        </div>
     );
 };

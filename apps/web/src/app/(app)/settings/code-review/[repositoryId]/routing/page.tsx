@@ -6,6 +6,7 @@ import { RuntimeRoutingSection } from "@components/runtime/repository-runtime-se
 import { Button } from "@components/ui/button";
 import { Card, CardContent, CardHeader } from "@components/ui/card";
 import { Heading } from "@components/ui/heading";
+import { Label } from "@components/ui/label";
 import { Link } from "@components/ui/link";
 import { Page } from "@components/ui/page";
 import {
@@ -20,6 +21,7 @@ import { toast } from "@components/ui/toaster/use-toast";
 import { getLLMConfigStatus } from "@services/organizationParameters/fetch";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
+import { runtimeKeys } from "@services/runtime/queries";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, LockKeyholeIcon } from "lucide-react";
 import {
@@ -64,6 +66,57 @@ import {
     useUltraModeInUse,
     type Mode,
 } from "./_components/use-review-routing";
+
+function RuntimeEnabledRow({ disabled }: { disabled: boolean }) {
+    const form = useFormContext<CodeReviewFormType>();
+    return (
+        <Controller
+            name="runtimeEnabled.value"
+            control={form.control}
+            render={({ field }) => (
+                <div className="grid items-start gap-3 py-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
+                    <div className="flex flex-wrap items-center gap-2 sm:pt-2.5">
+                        <Label htmlFor="runtime-enabled">
+                            Run Kody Runtime
+                        </Label>
+                        <OverrideIndicatorForm
+                            fieldName="runtimeEnabled"
+                            disabled={disabled}
+                        />
+                    </div>
+                    <div className="flex flex-col gap-2">
+                        <Select
+                            value={
+                                field.value === undefined
+                                    ? ""
+                                    : field.value
+                                      ? "on"
+                                      : "off"
+                            }
+                            disabled={disabled || field.disabled}
+                            onValueChange={(value) =>
+                                field.onChange(value === "on")
+                            }>
+                            <SelectTrigger
+                                id="runtime-enabled"
+                                className="w-full sm:max-w-80">
+                                <SelectValue placeholder="Use environment policy" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                <SelectItem value="on">On</SelectItem>
+                                <SelectItem value="off">Off</SelectItem>
+                            </SelectContent>
+                        </Select>
+                        <p className="text-text-secondary text-sm">
+                            Allow Runtime on pull requests. Each environment
+                            sets its triggers.
+                        </p>
+                    </div>
+                </div>
+            )}
+        />
+    );
+}
 
 type ModeField =
     | "reviewMode.value"
@@ -235,27 +288,6 @@ function RoutingSettings() {
         repositoryId,
     );
     const showRuntime = runtimeReleased && canReadRuntime && !directoryId;
-    const runtimeRouting = showRuntime ? (
-        globalScope ? (
-            <section
-                id="runtime-routing"
-                aria-label="Kody Runtime"
-                className="grid items-start gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]">
-                <Heading variant="h3">Kody Runtime</Heading>
-                <p className="text-text-secondary text-sm">
-                    Choose a repository in the settings scope to set when
-                    Runtime runs.
-                </p>
-            </section>
-        ) : (
-            <RuntimeRoutingSection repositoryId={repositoryId} />
-        )
-    ) : null;
-    const standaloneRuntime = runtimeRouting && (
-        <Card color="lv1">
-            <CardContent className="pt-6">{runtimeRouting}</CardContent>
-        </Card>
-    );
     const ultraInUse = useUltraModeInUse();
     const organization = useOrganizationRouting({
         ultraInUse,
@@ -294,22 +326,27 @@ function RoutingSettings() {
         window.addEventListener("hashchange", scrollToAnchor);
         return () => window.removeEventListener("hashchange", scrollToAnchor);
     }, [organization.ready]);
-    const reviewDirty = !!(
+    const reviewRoutingDirty = !!(
         dirtyFields.reviewMode ||
         dirtyFields.riskReviewRouting ||
         dirtyFields.byokModelId ||
         dirtyFields.byokModel
     );
+    const runtimeDirty = !!dirtyFields.runtimeEnabled;
+    const reviewDirty = reviewRoutingDirty || runtimeDirty;
+    const runtimeOnlyChange =
+        runtimeDirty && !reviewRoutingDirty && !organization.dirty;
     const anyDirty = reviewDirty || organization.dirty;
     const reset = () => {
         form.resetField("reviewMode");
+        form.resetField("runtimeEnabled.value");
         form.resetField("riskReviewRouting");
         form.resetField("byokModelId");
         form.resetField("byokModel");
         organization.reset();
     };
     const refreshStatus = () =>
-        queryClient.query({
+        queryClient.fetchQuery({
             queryKey: routingStatusQueryKey(teamId),
             queryFn: getLLMConfigStatus,
             staleTime: 0,
@@ -327,7 +364,52 @@ function RoutingSettings() {
         let providerDisconnected = false;
         let reviewSavedFirst = false;
         setSaving(true);
+        const saveReview = async () => {
+            if (!reviewDirty) return;
+            const result = await saveSettings(data, {
+                prepare: (current) => {
+                    const config = unformatConfig(current);
+                    return {
+                        savedFormData: current,
+                        codeReviewConfig: {
+                            ...(reviewRoutingDirty && {
+                                reviewMode: config.reviewMode ?? "balanced",
+                                riskReviewRouting: config.riskReviewRouting,
+                                ...(dirtyFields.byokModelId
+                                    ? { byokModelId: config.byokModelId }
+                                    : {}),
+                            }),
+                            ...(runtimeDirty && {
+                                runtimeEnabled: config.runtimeEnabled,
+                            }),
+                        },
+                    };
+                },
+            });
+            if (runtimeDirty && !result.centralizedPr) {
+                await queryClient.invalidateQueries({
+                    queryKey: runtimeKeys.all,
+                });
+            }
+            return result;
+        };
         try {
+            if (runtimeOnlyChange) {
+                if (!canEdit)
+                    throw new RoutingSettingsError(
+                        "You cannot edit review settings.",
+                    );
+                const result = await saveReview();
+                toast(
+                    result?.centralizedPr
+                        ? getCentralizedPrToastPayload(
+                              result.centralizedPr,
+                              "Routing change proposed.",
+                          )
+                        : { description: "Settings saved", variant: "success" },
+                );
+                return;
+            }
             const freshStatus = await refreshStatus();
             if (!hasRoutingProvider(freshStatus)) {
                 toast({
@@ -361,26 +443,6 @@ function RoutingSettings() {
             const modeFirst =
                 !!(dirtyFields.reviewMode || dirtyFields.riskReviewRouting) &&
                 organization.breaksUltraTrio;
-            const saveReview = () =>
-                reviewDirty
-                    ? saveSettings(data, {
-                          prepare: (current) => {
-                              const config = unformatConfig(current);
-                              return {
-                                  savedFormData: current,
-                                  codeReviewConfig: {
-                                      reviewMode:
-                                          config.reviewMode ?? "balanced",
-                                      riskReviewRouting:
-                                          config.riskReviewRouting,
-                                      ...(dirtyFields.byokModelId
-                                          ? { byokModelId: config.byokModelId }
-                                          : {}),
-                                  },
-                              };
-                          },
-                      })
-                    : Promise.resolve(undefined);
             let result = modeFirst ? await saveReview() : undefined;
             if (modeFirst) reviewSavedFirst = true;
             if (modeFirst && result?.centralizedPr) {
@@ -463,6 +525,28 @@ function RoutingSettings() {
     };
     const submit = () =>
         reviewDirty ? form.handleSubmit(save)() : save(form.getValues());
+    const runtimeRouting = showRuntime && (
+        <section
+            id="runtime-routing"
+            aria-label="Kody Runtime"
+            className="scroll-mt-32">
+            <RuntimeEnabledRow disabled={!canEdit || saving} />
+            {!globalScope && (
+                <details className="border-card-lv3 border-t pt-4 text-sm">
+                    <summary className="text-text-secondary cursor-pointer">
+                        Run rules and environments
+                    </summary>
+                    <RuntimeRoutingSection repositoryId={repositoryId} />
+                </details>
+            )}
+        </section>
+    );
+    const standaloneRuntime = runtimeRouting && (
+        <Card color="lv1">
+            <CardContent className="pt-6">{runtimeRouting}</CardContent>
+        </Card>
+    );
+
     if (
         (!llmConfigStatus && isCheckingProvider) ||
         (!llmConfigStatus && !providerStatusError)
@@ -489,6 +573,15 @@ function RoutingSettings() {
                             Choose how Kody reviews each PR.
                         </Page.Description>
                     </Page.TitleContainer>
+                    {showRuntime && (
+                        <Page.SaveActions
+                            isDirty={runtimeOnlyChange}
+                            isSaving={saving || isSubmitting}
+                            canSave={canEdit && isValid}
+                            onSave={submit}
+                            onReset={reset}
+                        />
+                    )}
                 </Page.Header>
                 <Page.Content>
                     <Card color="lv1">

@@ -151,10 +151,11 @@ jest.mock("src/app/(app)/settings/_components/context", () => ({
 }));
 jest.mock("@components/runtime/repository-runtime-settings", () => ({
     RuntimeRoutingSection: ({ repositoryId }: { repositoryId: string }) => (
-        <section aria-label="Kody Runtime">scope {repositoryId}</section>
+        <div>scope {repositoryId}</div>
     ),
 }));
 jest.mock("@services/runtime/queries", () => ({
+    runtimeKeys: { all: ["runtime"] },
     useRuntimeEnvironments: () => mockRuntimeEnvironments(),
     useRuntimeSettings: () => mockRuntimeSettings(),
 }));
@@ -858,18 +859,55 @@ describe("the Kody Runtime section", () => {
         ).not.toBeInTheDocument();
     });
 
-    it("points from organization review mode to the repository scope", async () => {
+    it("saves the global Runtime preference from Review mode", async () => {
         mockRuntimeReleased = true;
         mount(false);
-        await screen.findByRole("combobox", { name: "Default model" });
         const reviewMode = screen.getByRole("region", { name: "Review mode" });
         const runtime = within(reviewMode).getByRole("region", {
             name: "Kody Runtime",
         });
-        expect(runtime).toHaveTextContent(
-            "Choose a repository in the settings scope",
+        fireEvent.click(
+            within(runtime).getByRole("combobox", { name: "Run Kody Runtime" }),
         );
-        expect(within(runtime).queryByRole("combobox")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("option", { name: "On" }));
+        const saveButton = screen.getByRole("button", {
+            name: "Save settings",
+        });
+        await waitFor(() => expect(saveButton).toBeEnabled());
+        fireEvent.click(saveButton);
+        await waitFor(() =>
+            expect(save).toHaveBeenCalledWith(
+                { runtimeEnabled: true },
+                "team",
+                "global",
+                undefined,
+            ),
+        );
+    });
+
+    it("saves an explicit repository Off over an inherited On", async () => {
+        mockRuntimeReleased = true;
+        mockRepo = "repo-1";
+        mount(false, false, { runtimeEnabled: leaf(true) });
+        const runtime = screen.getByRole("combobox", {
+            name: "Run Kody Runtime",
+        });
+        expect(runtime).toHaveTextContent("On");
+        fireEvent.click(runtime);
+        fireEvent.click(screen.getByRole("option", { name: "Off" }));
+        const saveButton = screen.getByRole("button", {
+            name: "Save settings",
+        });
+        await waitFor(() => expect(saveButton).toBeEnabled());
+        fireEvent.click(saveButton);
+        await waitFor(() =>
+            expect(save).toHaveBeenCalledWith(
+                { runtimeEnabled: false },
+                "team",
+                "repo-1",
+                undefined,
+            ),
+        );
     });
 
     it("keeps repository Runtime settings available without a review provider", async () => {

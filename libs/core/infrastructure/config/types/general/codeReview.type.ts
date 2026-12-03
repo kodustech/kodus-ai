@@ -934,6 +934,7 @@ export type CodeReviewConfig = {
     ignoredTitleKeywords: string[];
     baseBranches: string[];
     automatedReviewActive: boolean;
+    runtimeEnabled?: boolean;
     showStatusFeedback?: boolean;
     reviewCadence: ReviewCadence;
     summary: SummaryConfig;

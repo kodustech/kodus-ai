@@ -252,7 +252,9 @@ export const RunPolicy = ({
                         <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                        {RUNTIME_MODE_OPTIONS.map((option) => (
+                        {RUNTIME_MODE_OPTIONS.filter(
+                            ({ value }) => value !== "off",
+                        ).map((option) => (
                             <SelectItem key={option.value} value={option.value}>
                                 {option.label}
                             </SelectItem>

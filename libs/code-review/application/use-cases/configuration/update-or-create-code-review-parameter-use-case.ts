@@ -237,6 +237,12 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                     'Use byokModelId or byokModel, not both.',
                 );
             }
+            if (
+                (body.directoryId || body.directoryPath) &&
+                (configValue.runtimeEnabled !== undefined || body.inheritFields?.includes('runtimeEnabled'))
+            ) {
+                throw new BadRequestException('Runtime is configured at the global or repository scope.');
+            }
             let directoryPath = body.directoryPath;
             let directoryId = body.directoryId;
             let previousFolders: Array<{ path: string }> | undefined;
@@ -1179,6 +1185,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             | 'riskCriteria'
             | 'riskReviewRouting'
             | 'reviewMode'
+            | 'runtimeEnabled'
         >,
     ) {
         for (const key of [
@@ -1187,6 +1194,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             'riskCriteria',
             'riskReviewRouting',
             'reviewMode',
+            'runtimeEnabled',
         ] as const) {
             if (owned[key] !== undefined)
                 Object.assign(delta, { [key]: owned[key] });

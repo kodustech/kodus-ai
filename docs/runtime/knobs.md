@@ -576,6 +576,7 @@ Stored in the product Postgres, written through the API (`apps/api/src/controlle
 | `idleMinutes` / `ceilingMinutes` | same | int 5..60 (15) / 30..120 (120) | preview idle stop; ceiling of one start | no |
 | `monthlyMachineMinutes` | same | int 60..1,000,000 or null; null = no cap | org monthly preview machine minutes | no |
 | repo `mode` | PUT `/runtime/settings/repositories/:repositoryId`, `runtime-settings.controller.ts:146`, dto `runtime.dto.ts:399`; `settings.use-cases.ts:40-57` | off, on_request, rules; default `off` | when the Runtime runs for the repo; leaving off creates the environment and asks a setup | YES per repo (off by default) |
+| `runtimeEnabled` | Code Review → Routing → Review mode | boolean, unset by default | a repository override wins over the Global value. Off skips PR Runs. On uses the target environment’s trigger policy, with On request as the fallback. When unset, the existing environment policy applies. | no |
 | repo `rules` | same | trigger rules array, `[]` | which PRs run in mode `rules` (`domain/trigger-rules.ts`) | with mode rules |
 | repo `whoCanAsk` | same | maintainers, writers, anyone_in_org; `writers` | who may ask `@kody runtime` | no |
 | repo `runOnAgentPullRequests` / `runOnNewPushes` | same | bool, false / false | run on agent-authored PRs; on every new push | no |

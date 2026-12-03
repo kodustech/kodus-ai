@@ -14,7 +14,7 @@ import { RuntimeRunEnqueuer } from '../application/runtime-run-enqueuer.service'
 import { RuntimePullRequestTriggerUseCase, UNREADABLE_REPOSITORY_WARNING_WINDOW_MS } from '../application/use-cases/pull-request-trigger.use-case';
 import { ASKED_RUNS_REACHED_DETAIL } from '../application/asked-runs';
 import { COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY } from '../domain/trigger-rules';
-import type { PullRequestHead, RuntimeGitPort, RuntimeRepoTokenIssuer, RuntimeRepositorySettingsRecord } from '../domain/ports';
+import type { PullRequestHead, RuntimeGitPort, RuntimeRepoTokenIssuer, RuntimeRepositorySettingsRecord, RuntimeReviewSettingsReader } from '../domain/ports';
 import { CodeManagementRepoTokenIssuer } from '../infrastructure/repo-token-issuer.adapter';
 import { BASE_SHA, clock, config, FakeOutbox, NOW, ORG, REPO, run, SECRET, SHA, runtimeReleaseGate, storeWith, TEAM } from './fixtures';
 import { InMemoryPublicationStore, InMemoryRunTargetStore } from '@libs/runtime-publish/testing';
@@ -47,6 +47,7 @@ const rules = (patch: Partial<RuntimeRepositorySettingsRecord> = {}): RuntimeRep
 
 async function setup(opts: {
     settings?: RuntimeRepositorySettingsRecord[];
+    reviewSettings?: RuntimeReviewSettingsReader;
     runs?: ReturnType<typeof run>[];
     head?: PullRequestHead | null;
     setupState?: 'active' | 'setting_up' | 'blocked' | null;
@@ -120,6 +121,7 @@ async function setup(opts: {
         runtimeReleaseGate(opts.released ?? true),
         opts.suiteCi as any,
         opts.descriptions,
+        opts.reviewSettings,
     );
     const requested = () => outbox.rows.filter((r) => r.payload.event_name === 'runtime.run.requested').map((r) => RuntimeRunRequestedSchema.parse(stripType(r.payload.payload)));
     const cancels = () => outbox.rows.filter((r) => r.payload.event_name === 'runtime.run.cancel_requested').map((r) => RuntimeRunCancelRequestedSchema.parse(stripType(r.payload.payload)));
@@ -200,6 +202,24 @@ describe('Runtime PR trigger (PR 2)', () => {
         const s = await setup({ released: false, runs: [run({ state: 'testing' })], head: { headSha: SHA, baseSha: BASE_SHA, fork: false, state: 'closed' } });
         await expect(s.useCase.execute(event({ event: 'closed' }))).resolves.toEqual({ action: 'cancelled', reason: 'pr_closed' });
         expect(s.cancels()).toHaveLength(1);
+    });
+
+    it('honors the review preference before running matching environment rules', async () => {
+        const s = await setup({ reviewSettings: { load: async () => () => false } });
+        await expect(s.useCase.execute(event())).resolves.toEqual({ action: 'skipped', reason: 'off' });
+        expect(s.requested()).toHaveLength(0);
+        expect(s.pool.onPullRequest).not.toHaveBeenCalled();
+    });
+
+    it('enables a prepared environment on request without activating automatic tests', async () => {
+        const s = await setup({
+            settings: [],
+            canWrite: true,
+            reviewSettings: { load: async () => () => true },
+        });
+        await expect(s.useCase.execute(event())).resolves.toEqual({ action: 'skipped', reason: 'on_request_only' });
+        await expect(s.useCase.execute(event({ event: 'comment', commenter: { id: '42', login: 'maria' } })))
+            .resolves.toMatchObject({ action: 'enqueued', trigger: 'comment' });
     });
 
     it('a PR that matches a rule enqueues a Run with its publish target, from the outbox envelope', async () => {

@@ -1,4 +1,6 @@
 import { forwardRef, Module } from '@nestjs/common';
+import { ParametersModule } from '@libs/organization/modules/parameters.module';
+import { CodeReviewRuntimeSettingsReader } from './infrastructure/code-review-runtime-settings.reader';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { OUTBOX_MESSAGE_REPOSITORY_TOKEN, type IOutboxMessageRepository } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
@@ -122,6 +124,7 @@ import {
     RUNTIME_RUN_STREAM_STORE,
     RUNTIME_TEAM_REPOSITORIES,
     RUNTIME_SETTINGS_STORE,
+    RUNTIME_REVIEW_SETTINGS,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
     RUNTIME_ENVIRONMENT_REPOSITORY_STORE,
     RUNTIME_ENVIRONMENT_SETUP_READER,
@@ -335,6 +338,7 @@ const useCases = [
         forwardRef(() => GithubModule),
         forwardRef(() => IntegrationConfigModule),
         forwardRef(() => OrganizationModule),
+        forwardRef(() => ParametersModule),
         forwardRef(() => McpCoreModule),
     ],
     providers: [
@@ -516,6 +520,7 @@ const useCases = [
         },
         { provide: RUNTIME_TEAM_REPOSITORIES, useClass: IntegrationConfigTeamRepositories },
         { provide: RUNTIME_ORG_REPOSITORIES, useClass: IntegrationConfigOrgRepositories },
+        { provide: RUNTIME_REVIEW_SETTINGS, useClass: CodeReviewRuntimeSettingsReader },
         TypeOrmRuntimeSettingsStore,
         { provide: RUNTIME_SETTINGS_STORE, useExisting: TypeOrmRuntimeSettingsStore },
         { provide: RUNTIME_PREVIEW_SETTINGS_STORE, useExisting: TypeOrmRuntimeSettingsStore },

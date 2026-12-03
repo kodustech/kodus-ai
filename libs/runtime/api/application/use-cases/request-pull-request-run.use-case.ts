@@ -20,6 +20,8 @@ import {
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
     RUNTIME_RUN_PROJECTION_STORE,
     RUNTIME_SETTINGS_STORE,
+    RUNTIME_REVIEW_SETTINGS,
+    type RuntimeReviewSettingsReader,
     type ProductEnvironmentStore,
     type RunProjectionReader,
     type RuntimeApiConfig,
@@ -27,7 +29,7 @@ import {
     type RuntimeGitPort,
     type RuntimeSettingsStore,
 } from '../../domain/ports';
-import { repositoryModeOf as modeOf } from '../../domain/trigger-rules';
+import { effectiveRuntimeMode, repositoryModeOf as modeOf } from '../../domain/trigger-rules';
 import { askedRunsReached, askedRunsReachedError } from '../asked-runs';
 import { membersOr, RuntimeEnvironmentMembers, type EnvironmentMembership } from '../environment-members.service';
 import type { RuntimeAuthorization } from '../run-access.service';
@@ -47,8 +49,8 @@ type PullRequestRunQueued = { runId: string; attempt: number; state: 'queued' };
  * its state and the fork come from the Git API, never from the caller. It
  * needs Create on RuntimeRun for every repository of the environment, an
  * environment whose setup finished (and that triggers on the repository when
- * none is named: 409 otherwise), Kody Runtime not `off` for the environment
- * (its primary's mode; a member's own mode does not count), and the PR under its daily count
+ * none is named: 409 otherwise), Runtime enabled for the PR repository under
+ * its environment's run policy, and the PR under its daily count
  * of Runs asked by hand (shared with `@kody runtime` and Run again: 429). One
  * live Run per head: a second click while it runs is refused; the runId is
  * derived from the head and the attempt, so a repeated request is the same Run.
@@ -75,6 +77,8 @@ export class RequestPullRequestRunUseCase {
         // Required by Nest; made without it (the older tests), a repository's environment is the one it is the primary of.
         @Inject(RuntimeEnvironmentMembers)
         private readonly members?: RuntimeEnvironmentMembers,
+        @Inject(RUNTIME_REVIEW_SETTINGS)
+        private readonly reviewSettings?: RuntimeReviewSettingsReader,
     ) {}
 
     async execute(input: { user: Partial<IUser>; body: unknown }): Promise<PullRequestRunQueued & { runs?: Array<PullRequestRunQueued & { environmentId: string }> }> {
@@ -108,11 +112,19 @@ export class RequestPullRequestRunUseCase {
         const repoIds = [...new Set([...held.values()].flat().map((r) => r.repositoryId))];
         await this.authorization.ensure({ user: input.user, action: Action.Create, resource: ResourceType.RuntimeRun, repoIds });
 
-        // An environment runs by its primary's mode; a member's own settings govern only the environment it is the primary of.
-        const settingsOf = new Map((await this.settings.listRepositories(organizationId)).map((s) => [s.repositoryId, s]));
-        const allowed = chosen.filter((m) => modeOf(settingsOf.get(m.env.repositoryId)) !== 'off');
+        const [rows, enabled] = await Promise.all([
+            this.settings.listRepositories(organizationId),
+            this.reviewSettings?.load(organizationId, chosen.map(({ env }) => env.teamId)),
+        ]);
+        const settingsOf = new Map(rows.map((s) => [s.repositoryId, s]));
+        const allowed = chosen.filter(({ env }) => effectiveRuntimeMode(
+            modeOf(settingsOf.get(env.repositoryId)),
+            enabled?.(env.teamId, repositoryId),
+        ) !== 'off');
         if (!allowed.length) {
-            throw new ConflictException(chosen[0].member.role === 'primary' ? 'Kody Runtime is off for this repository' : 'Kody Runtime is off for this environment');
+            const first = chosen[0];
+            const repositoryOff = enabled?.(first.env.teamId, repositoryId) === false || first.member.role === 'primary';
+            throw new ConflictException(repositoryOff ? 'Kody Runtime is off for this repository' : 'Kody Runtime is off for this environment');
         }
         const ready: EnvironmentMembership[] = [];
         for (const m of allowed) {

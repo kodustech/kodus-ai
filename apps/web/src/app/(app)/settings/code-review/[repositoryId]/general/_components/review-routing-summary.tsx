@@ -14,7 +14,10 @@ import {
     useRuntimeSettings,
 } from "@services/runtime/queries";
 import { ArrowUpRight } from "lucide-react";
-import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
+import {
+    useCodeReviewConfig,
+    useFeatureFlags,
+} from "src/app/(app)/settings/_components/context";
 import { useCodeReviewRouteParams } from "src/app/(app)/settings/_hooks";
 import { isReleasedTo } from "src/core/config/feature-flags";
 
@@ -23,9 +26,16 @@ import {
     useReviewRouting,
 } from "../../routing/_components/use-review-routing";
 
-function RepositoryRuntimeStatus({ repositoryId }: { repositoryId: string }) {
+function RepositoryRuntimeStatus({
+    repositoryId,
+    enabled,
+}: {
+    repositoryId: string;
+    enabled?: boolean;
+}) {
     const settings = useRuntimeSettings();
     const environments = useRuntimeEnvironments();
+    if (enabled === false) return <>Off</>;
     if (settings.isLoading || environments.isLoading) return <>Loading…</>;
     if (
         settings.isError ||
@@ -36,17 +46,17 @@ function RepositoryRuntimeStatus({ repositoryId }: { repositoryId: string }) {
         return <>Status unavailable</>;
     }
     const repositories = settings.data.repositories;
-    const enabled = environments.data.filter(
+    const destinations = environments.data.filter(
         (env) =>
             env.managed &&
             environmentRepositoriesOf(env).some(
                 (repo) => repo.repositoryId === repositoryId && repo.triggers,
             ),
     );
-    if (!enabled.length) {
+    if (!destinations.length) {
         return (
             <>
-                Off{" "}
+                {enabled === true ? "On" : "Off"}{" "}
                 <span className="text-text-secondary ml-3 font-normal">
                     No environments enabled
                 </span>
@@ -55,21 +65,25 @@ function RepositoryRuntimeStatus({ repositoryId }: { repositoryId: string }) {
     }
     return (
         <ul className="flex flex-col gap-1">
-            {enabled.map((env) => (
-                <li key={env.environmentId}>
-                    {runtimeModeLabel(
-                        modeOf(
-                            repositories.find(
-                                (repo) =>
-                                    repo.repositoryId === env.repositoryId,
-                            ),
-                        ),
-                    )}{" "}
-                    <span className="text-text-secondary ml-3 font-normal">
-                        {environmentName(env)}
-                    </span>
-                </li>
-            ))}
+            {destinations.map((env) => {
+                const mode = modeOf(
+                    repositories.find(
+                        (repo) => repo.repositoryId === env.repositoryId,
+                    ),
+                );
+                return (
+                    <li key={env.environmentId}>
+                        {runtimeModeLabel(
+                            enabled === true && mode === "off"
+                                ? "on_request"
+                                : mode,
+                        )}{" "}
+                        <span className="text-text-secondary ml-3 font-normal">
+                            {environmentName(env)}
+                        </span>
+                    </li>
+                );
+            })}
         </ul>
     );
 }
@@ -77,6 +91,7 @@ function RepositoryRuntimeStatus({ repositoryId }: { repositoryId: string }) {
 export function ReviewRoutingSummary() {
     const { repositoryId, directoryId } = useCodeReviewRouteParams();
     const routing = useReviewRouting();
+    const enabled = useCodeReviewConfig()?.runtimeEnabled?.value;
     const runtimeReleased = isReleasedTo("kodyRuntime", useFeatureFlags());
     const canReadRuntime = usePermission(
         Action.Read,
@@ -127,10 +142,17 @@ export function ReviewRoutingSummary() {
                         <dt className="text-text-secondary">Kody Runtime</dt>
                         <dd className="text-text-primary min-w-0 font-medium break-words">
                             {repositoryId === "global" ? (
-                                "Set per repository"
+                                enabled === undefined ? (
+                                    "Use environment policy"
+                                ) : enabled ? (
+                                    "On"
+                                ) : (
+                                    "Off"
+                                )
                             ) : (
                                 <RepositoryRuntimeStatus
                                     repositoryId={repositoryId}
+                                    enabled={enabled}
                                 />
                             )}
                         </dd>

@@ -11,7 +11,7 @@ import { RuntimePullRequestObservedSchema, type RuntimePullRequestObserved } fro
 
 import { deterministicUuid } from '../../domain/deterministic-id';
 import { decideForkRun } from '../../domain/fork-policy';
-import { decideRun, type RepositoryTriggerSettings } from '../../domain/trigger-rules';
+import { decideRun, effectiveRuntimeMode, type RepositoryTriggerSettings } from '../../domain/trigger-rules';
 import { ASKED_RUNS_REACHED_DETAIL, askedRunsReached } from '../asked-runs';
 import { membersOr, RuntimeEnvironmentMembers, type EnvironmentMembership } from '../environment-members.service';
 import { RuntimePoolController } from '../pool-controller.service';
@@ -22,6 +22,8 @@ import {
     RUNTIME_RELEASE_GATE,
     RUNTIME_RUN_PROJECTION_STORE,
     RUNTIME_SETTINGS_STORE,
+    RUNTIME_REVIEW_SETTINGS,
+    type RuntimeReviewSettingsReader,
     repositoryAccessProblemOf,
     type ProductEnvironmentStore,
     type PullRequestDiff,
@@ -137,6 +139,8 @@ export class RuntimePullRequestTriggerUseCase {
         @Optional()
         @Inject(RuntimePullRequestDescriptions)
         private readonly descriptions?: Pick<RuntimePullRequestDescriptions, 'remember'>,
+        @Inject(RUNTIME_REVIEW_SETTINGS)
+        private readonly reviewSettings?: RuntimeReviewSettingsReader,
     ) {}
 
     /**
@@ -365,10 +369,16 @@ export class RuntimePullRequestTriggerUseCase {
         const settingsOf = (repositoryId: string) => settingsRows.find((r) => r.repositoryId === repositoryId);
         const repoSettings = settingsOf(ev.repository.id);
         Object.assign(facts, { repoSettings, settingsRead: true });
-        if (!orgTeam || !repo) return { action: 'skipped', reason: triggerSettings(repoSettings).mode === 'off' ? 'off' : 'no_environment' };
+        if (!orgTeam || !repo) {
+            const preference = await this.reviewSettings?.load(ev.organizationId, [ev.teamId]);
+            const mode = effectiveRuntimeMode(triggerSettings(repoSettings).mode, preference?.(ev.teamId, ev.repository.id));
+            return { action: 'skipped', reason: mode === 'off' ? 'off' : 'no_environment' };
+        }
         // One Run per environment whose membership of this repository triggers.
         const triggering = memberships.filter((m) => m.member.triggers);
         if (!triggering.length) return { action: 'skipped', reason: 'not_triggering' };
+
+        const enabled = await this.reviewSettings?.load(ev.organizationId, triggering.map(({ env }) => env.teamId));
 
         // The diff is the PR's, the same for every environment: read once.
         let diff: PullRequestDiff | undefined;
@@ -376,8 +386,16 @@ export class RuntimePullRequestTriggerUseCase {
             (diff ??= await this.git.getPullRequestDiff({ ...o, ...repo, prNumber: ev.prNumber, headSha: h.headSha }));
         const outcomes: Array<EnvironmentOutcome & { environmentId: string }> = [];
         for (const membership of triggering) {
-            // When an environment runs is its primary's settings: a member's own row governs only the environment it is the primary of.
-            const outcome = await this.decideFor(ev, membership, head, settingsOf(membership.env.repositoryId), diffOf, facts);
+            // The PR repository controls enablement; the environment's primary supplies trigger rules.
+            const outcome = await this.decideFor(
+                ev,
+                membership,
+                head,
+                settingsOf(membership.env.repositoryId),
+                diffOf,
+                facts,
+                enabled?.(membership.env.teamId, ev.repository.id),
+            );
             outcomes.push({ ...outcome, environmentId: membership.env.environmentId });
         }
         if (outcomes.length === 1) {
@@ -395,10 +413,11 @@ export class RuntimePullRequestTriggerUseCase {
         envSettings: RuntimeRepositorySettingsRecord | undefined,
         diffOf: (orgTeam: OrgTeam, head: PullRequestHead) => Promise<PullRequestDiff>,
         facts: DecisionFacts,
+        enabled?: boolean,
     ): Promise<EnvironmentOutcome> {
         const trigger = triggerSettings(envSettings);
-        // A member's PR in an environment whose primary is off: the environment is off, not the member.
-        if (trigger.mode === 'off') return { action: 'skipped', reason: member.role === 'primary' ? 'off' : 'environment_off' };
+        trigger.mode = effectiveRuntimeMode(trigger.mode, enabled);
+        if (trigger.mode === 'off') return { action: 'skipped', reason: enabled === false || member.role === 'primary' ? 'off' : 'environment_off' };
         const key = { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber };
         const orgTeam: OrgTeam = { organizationId: ev.organizationId, teamId: env.teamId };
         const repo: Repo = { repositoryId: ev.repository.id, repositoryName: member.repositoryName };

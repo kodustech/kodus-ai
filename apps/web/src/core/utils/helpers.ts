@@ -189,6 +189,7 @@ export const codeReviewConfigRemovePropertiesNotInType = (
         "automatedReviewActive",
         "showStatusFeedback",
         "reviewMode",
+        "runtimeEnabled",
         "riskAssessmentActive",
         "riskCriteria",
         "riskReviewRouting",

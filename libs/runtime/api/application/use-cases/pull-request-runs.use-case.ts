@@ -7,9 +7,10 @@ import { AuthorizationService } from '@libs/identity/infrastructure/adapters/ser
 import {
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
     RUNTIME_SETTINGS_STORE,
+    RUNTIME_REVIEW_SETTINGS,
+    type RuntimeReviewSettingsReader,
     type ProductEnvironment,
     type ProductEnvironmentStore,
-    type RuntimeRepositorySettingsRecord,
     type RuntimeSettingsStore,
 } from '../../domain/ports';
 import {
@@ -26,7 +27,7 @@ import {
 } from '../../domain/pull-request-runs';
 import { primaryOf, RuntimeEnvironmentMembers, type EnvironmentMembership } from '../environment-members.service';
 import type { RuntimeAuthorization } from '../run-access.service';
-import { repositoryModeOf as modeOf } from '../../domain/trigger-rules';
+import { effectiveRuntimeMode, repositoryModeOf as modeOf } from '../../domain/trigger-rules';
 
 const ID_MAX = 128;
 
@@ -57,9 +58,6 @@ export function pullRequestsOf(body: unknown): PullRequestRef[] {
 /** A single environment reads as it did before membership, without its role; `triggers` stays, as "Run on this PR" reads it. */
 const stripMembership = ({ role: _role, ...view }: PullRequestEnvironmentView): PullRequestEnvironmentView => view;
 
-/** Settings rows written before the mode existed: in the pilot means on request. */
-const isOn = (settings: RuntimeRepositorySettingsRecord | undefined) => modeOf(settings) !== 'off';
-
 /**
  * POST /runtime/pull-request-runs — the Runtime state of a page of pull
  * requests in one call: per PR its environment, its latest Run and the latest
@@ -80,6 +78,8 @@ export class ListPullRequestRunsUseCase {
         // Required by Nest; made without it (the older tests), a repository's environment is the one it is the primary of.
         @Inject(RuntimeEnvironmentMembers)
         private readonly members?: RuntimeEnvironmentMembers,
+        @Inject(RUNTIME_REVIEW_SETTINGS)
+        private readonly reviewSettings?: RuntimeReviewSettingsReader,
     ) {}
 
     /**
@@ -153,7 +153,10 @@ export class ListPullRequestRunsUseCase {
             this.settings.listRepositories(organizationId),
         ]);
         const environmentIds = [...new Set([...byRepository.values()].flat().map((m) => m.env.environmentId))];
-        const setups = await this.runs.setupStates(organizationId, environmentIds);
+        const [setups, enabled] = await Promise.all([
+            this.runs.setupStates(organizationId, environmentIds),
+            this.reviewSettings?.load(organizationId, [...byRepository.values()].flatMap((members) => members.map(({ env }) => env.teamId))),
+        ]);
         const settingsByRepository = new Map(repositorySettings.map((s) => [s.repositoryId, s]));
         // A Run of another org never reaches the answer, even if a store returned it; nor one of an environment the caller cannot read whole.
         const grouped = groupPullRequestRuns(
@@ -172,8 +175,7 @@ export class ListPullRequestRunsUseCase {
                     environmentId: env.environmentId,
                     name: env.repositoryName,
                     ready: setups.get(env.environmentId) === 'active',
-                    // On by the environment's primary: a member's own mode governs only the environment it is the primary of.
-                    on: isOn(settingsByRepository.get(env.repositoryId)),
+                    on: effectiveRuntimeMode(modeOf(settingsByRepository.get(env.repositoryId)), enabled?.(env.teamId, pr.repositoryId)) !== 'off',
                     role: member.role,
                     triggers: member.triggers,
                     repositoryIds: held.get(env.environmentId) ?? [env.repositoryId],

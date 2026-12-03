@@ -895,6 +895,10 @@ class CodeReviewConfigWithoutLLMProviderDto {
     @IsBoolean()
     automatedReviewActive?: boolean;
 
+    @ValidateIf((_object, value) => value !== undefined)
+    @IsBoolean()
+    runtimeEnabled?: boolean;
+
     @IsOptional()
     @IsIn(SELECTABLE_REVIEW_MODES)
     reviewMode?: (typeof SELECTABLE_REVIEW_MODES)[number];

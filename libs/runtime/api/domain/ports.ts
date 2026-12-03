@@ -35,6 +35,7 @@ export const RUNTIME_LLM_PROVIDER = Symbol.for('RuntimeApi.LlmProvider');
 export const RUNTIME_LLM_USAGE_STORE = Symbol.for('RuntimeApi.LlmUsageStore');
 export const RUNTIME_TEAM_REPOSITORIES = Symbol.for('RuntimeApi.TeamRepositories');
 export const RUNTIME_SETTINGS_STORE = Symbol.for('RuntimeApi.SettingsStore');
+export const RUNTIME_REVIEW_SETTINGS = Symbol.for('RuntimeApi.ReviewSettings');
 export const RUNTIME_PRODUCT_ENVIRONMENT_STORE = Symbol.for('RuntimeApi.ProductEnvironments');
 export const RUNTIME_ENVIRONMENT_REPOSITORY_STORE = Symbol.for('RuntimeApi.EnvironmentRepositories');
 export const RUNTIME_ORG_REPOSITORIES = Symbol.for('RuntimeApi.OrgRepositories');
@@ -707,6 +708,13 @@ export interface RuntimeSettingsStore {
     setPartlyTestedCheck(organizationId: string, check: PartlyTestedCheck | null): Promise<void>;
     listRepositories(organizationId: string): Promise<RuntimeRepositorySettingsRecord[]>;
     upsertRepository(organizationId: string, settings: RuntimeRepositorySettingsRecord): Promise<void>;
+}
+
+export interface RuntimeReviewSettingsReader {
+    load(
+        organizationId: string,
+        teamIds: readonly string[],
+    ): Promise<(teamId: string, repositoryId: string) => boolean | undefined>;
 }
 
 /** An environment row of the product Postgres (`runtime_environments`, §8). */

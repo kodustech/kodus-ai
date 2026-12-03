@@ -185,3 +185,9 @@ export function decideRun(settings: RepositoryTriggerSettings, pr: PullRequestFa
     const rule = settings.rules.findIndex((r) => r.conditions.every((c) => conditionHolds(c, pr)));
     return rule >= 0 ? { run: true, rule } : { run: false, reason: 'rule_not_matched' };
 }
+
+/** A review setting gates the PR repository. Existing environment rules determine how it runs. */
+export function effectiveRuntimeMode(legacy: RuntimeMode, enabled: boolean | undefined): RuntimeMode {
+    if (enabled === false) return 'off';
+    return enabled === true && legacy === 'off' ? 'on_request' : legacy;
+}
