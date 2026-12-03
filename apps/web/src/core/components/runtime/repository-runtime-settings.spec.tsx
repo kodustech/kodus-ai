@@ -139,7 +139,7 @@ describe("the Kody Runtime section of Code Review routing", () => {
 
         expect(screen.queryByRole("table")).not.toBeInTheDocument();
         expect(
-            screen.getByRole("heading", { name: "Run policy for shop" }),
+            screen.getByText("This policy applies to PRs routed to shop."),
         ).toBeInTheDocument();
         expect(
             screen.getByRole("combobox", { name: "When it runs" }),

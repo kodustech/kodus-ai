@@ -234,13 +234,28 @@ function RoutingSettings() {
         ResourceType.CodeReviewSettings,
         repositoryId,
     );
-    const runtimeRouting =
-        runtimeReleased &&
-        canReadRuntime &&
-        repositoryId !== "global" &&
-        !directoryId ? (
+    const showRuntime = runtimeReleased && canReadRuntime && !directoryId;
+    const runtimeRouting = showRuntime ? (
+        globalScope ? (
+            <section
+                id="runtime-routing"
+                aria-label="Kody Runtime"
+                className="grid items-start gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]">
+                <Heading variant="h3">Kody Runtime</Heading>
+                <p className="text-text-secondary text-sm">
+                    Choose a repository in the settings scope to set when
+                    Runtime runs.
+                </p>
+            </section>
+        ) : (
             <RuntimeRoutingSection repositoryId={repositoryId} />
-        ) : null;
+        )
+    ) : null;
+    const standaloneRuntime = runtimeRouting && (
+        <Card color="lv1">
+            <CardContent className="pt-6">{runtimeRouting}</CardContent>
+        </Card>
+    );
     const ultraInUse = useUltraModeInUse();
     const organization = useOrganizationRouting({
         ultraInUse,
@@ -459,7 +474,7 @@ function RoutingSettings() {
                 </Page.Header>
                 <Page.Content>
                     <Spinner />
-                    {runtimeRouting}
+                    {standaloneRuntime}
                 </Page.Content>
             </Page.Root>
         );
@@ -542,7 +557,7 @@ function RoutingSettings() {
                             )}
                         </CardContent>
                     </Card>
-                    {runtimeRouting}
+                    {standaloneRuntime}
                 </Page.Content>
             </Page.Root>
         );
@@ -771,6 +786,11 @@ function RoutingSettings() {
                                 )}
                             </p>
                         </details>
+                        {runtimeRouting && (
+                            <div className="border-card-lv3 mt-4 border-t pt-4">
+                                {runtimeRouting}
+                            </div>
+                        )}
                     </CardContent>
                 </Card>
                 {(!globalScope || scopePin || legacyPin) && (
@@ -797,7 +817,6 @@ function RoutingSettings() {
                         )}
                     />
                 )}
-                {runtimeRouting}
             </Page.Content>
         </Page.Root>
     );

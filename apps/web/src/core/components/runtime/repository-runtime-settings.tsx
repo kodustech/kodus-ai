@@ -3,12 +3,6 @@
 import { useState } from "react";
 import NextLink from "next/link";
 import { RuntimeErrorState } from "@components/runtime/empty-state";
-import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardHeader,
-} from "@components/ui/card";
 import { Heading } from "@components/ui/heading";
 import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
@@ -126,15 +120,10 @@ const RunPolicyForm = ({
 
     return (
         <div>
-            <Heading variant="h3" className="text-sm">
-                {ownEnvironment
-                    ? `Run policy for ${ownEnvironment.name}`
-                    : "Run policy for its own environment"}
-            </Heading>
             <p className="text-text-secondary mt-1 text-sm">
                 {ownEnvironment
-                    ? "Applies to all pull requests routed to this environment."
-                    : "Choosing On request or Rules creates an environment with this repository as primary."}
+                    ? `This policy applies to PRs routed to ${ownEnvironment.name}.`
+                    : "Turn on Runtime here to create an environment with this repository as primary."}
             </p>
             <RunPolicy
                 draft={draft}
@@ -182,74 +171,63 @@ export const RuntimeRoutingSection = ({
     );
 
     return (
-        <Card
-            color="lv1"
+        <section
             id="runtime-routing"
-            role="region"
             aria-label="Kody Runtime"
             className="scroll-mt-32">
-            <CardHeader>
-                <Heading variant="h3">Kody Runtime</Heading>
-                <CardDescription>
-                    Choose where pull requests from this repository are tested.
-                </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-6">
-                <div className="grid items-start gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]">
-                    <Heading variant="h3" className="text-sm">
-                        Environments
-                    </Heading>
-                    {environments.isLoading ? (
-                        <Skeleton className="h-6 w-full sm:max-w-80" />
-                    ) : environments.isError ? (
-                        <RuntimeErrorState
-                            what="the environments for this repository"
-                            error={environments.error}
-                            onRetry={() => environments.refetch()}
-                        />
-                    ) : memberships.length ? (
-                        <div>
-                            <ul className="divide-card-lv3 -mt-3 divide-y">
-                                {memberships.map((membership) => (
-                                    <EnvironmentTrigger
-                                        key={membership.environmentId}
-                                        membership={membership}
-                                        repositoryId={repositoryId}
-                                        canManage={canManageEnvironments}
-                                    />
-                                ))}
-                            </ul>
-                            <p className="text-text-secondary text-xs">
-                                Each environment uses the run policy of its
-                                primary repository.
-                            </p>
-                        </div>
-                    ) : (
-                        <p className="text-text-secondary text-sm">
-                            Add this repository to an environment to route its
-                            pull requests there.
+            <Heading variant="h3">Kody Runtime</Heading>
+            {settings.isLoading || environments.isLoading ? (
+                <Skeleton className="mt-3 h-28 w-full" />
+            ) : settings.isError || !settings.data ? (
+                <RuntimeErrorState
+                    what="the Runtime settings"
+                    error={settings.error}
+                    onRetry={() => settings.refetch()}
+                />
+            ) : (
+                <RunPolicyForm
+                    key={JSON.stringify([repositoryId, repository])}
+                    repositoryId={repositoryId}
+                    repository={repository}
+                    ownEnvironment={ownEnvironment}
+                />
+            )}
+            <div className="border-card-lv3 mt-4 grid items-start gap-3 border-t pt-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
+                <Heading variant="h3" className="text-sm">
+                    Where PRs run
+                </Heading>
+                {environments.isLoading ? (
+                    <Skeleton className="h-6 w-full sm:max-w-80" />
+                ) : environments.isError ? (
+                    <RuntimeErrorState
+                        what="the environments for this repository"
+                        error={environments.error}
+                        onRetry={() => environments.refetch()}
+                    />
+                ) : memberships.length ? (
+                    <div>
+                        <ul className="divide-card-lv3 -mt-3 divide-y">
+                            {memberships.map((membership) => (
+                                <EnvironmentTrigger
+                                    key={membership.environmentId}
+                                    membership={membership}
+                                    repositoryId={repositoryId}
+                                    canManage={canManageEnvironments}
+                                />
+                            ))}
+                        </ul>
+                        <p className="text-text-secondary text-xs">
+                            Each environment uses the run policy of its primary
+                            repository.
                         </p>
-                    )}
-                </div>
-                <div className="border-card-lv3 border-t pt-6">
-                    {settings.isLoading || environments.isLoading ? (
-                        <Skeleton className="h-28 w-full" />
-                    ) : settings.isError || !settings.data ? (
-                        <RuntimeErrorState
-                            what="the Runtime settings"
-                            error={settings.error}
-                            onRetry={() => settings.refetch()}
-                        />
-                    ) : (
-                        <RunPolicyForm
-                            key={JSON.stringify([repositoryId, repository])}
-                            repositoryId={repositoryId}
-                            repository={repository}
-                            ownEnvironment={ownEnvironment}
-                        />
-                    )}
-                </div>
-            </CardContent>
-        </Card>
+                    </div>
+                ) : (
+                    <p className="text-text-secondary text-sm">
+                        Add this repository to an environment to route its pull
+                        requests there.
+                    </p>
+                )}
+            </div>
+        </section>
     );
 };

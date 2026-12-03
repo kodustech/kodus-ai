@@ -1,17 +1,88 @@
 "use client";
 
 import { Link } from "@components/ui/link";
+import { usePermission } from "@services/permissions/hooks";
+import { Action, ResourceType } from "@services/permissions/types";
+import { runtimeModeLabel } from "@services/runtime/labels";
+import {
+    environmentName,
+    environmentRepositoriesOf,
+} from "@services/runtime/model/environment-repositories";
+import { modeOf } from "@services/runtime/model/rules";
+import {
+    useRuntimeEnvironments,
+    useRuntimeSettings,
+} from "@services/runtime/queries";
 import { ArrowUpRight } from "lucide-react";
+import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
 import { useCodeReviewRouteParams } from "src/app/(app)/settings/_hooks";
+import { isReleasedTo } from "src/core/config/feature-flags";
 
 import {
     modeLabel,
     useReviewRouting,
 } from "../../routing/_components/use-review-routing";
 
+function RepositoryRuntimeStatus({ repositoryId }: { repositoryId: string }) {
+    const settings = useRuntimeSettings();
+    const environments = useRuntimeEnvironments();
+    if (settings.isLoading || environments.isLoading) return <>Loading…</>;
+    if (
+        settings.isError ||
+        environments.isError ||
+        !settings.data ||
+        !environments.data
+    ) {
+        return <>Status unavailable</>;
+    }
+    const repositories = settings.data.repositories;
+    const enabled = environments.data.filter(
+        (env) =>
+            env.managed &&
+            environmentRepositoriesOf(env).some(
+                (repo) => repo.repositoryId === repositoryId && repo.triggers,
+            ),
+    );
+    if (!enabled.length) {
+        return (
+            <>
+                Off{" "}
+                <span className="text-text-secondary ml-3 font-normal">
+                    No environments enabled
+                </span>
+            </>
+        );
+    }
+    return (
+        <ul className="flex flex-col gap-1">
+            {enabled.map((env) => (
+                <li key={env.environmentId}>
+                    {runtimeModeLabel(
+                        modeOf(
+                            repositories.find(
+                                (repo) =>
+                                    repo.repositoryId === env.repositoryId,
+                            ),
+                        ),
+                    )}{" "}
+                    <span className="text-text-secondary ml-3 font-normal">
+                        {environmentName(env)}
+                    </span>
+                </li>
+            ))}
+        </ul>
+    );
+}
+
 export function ReviewRoutingSummary() {
     const { repositoryId, directoryId } = useCodeReviewRouteParams();
     const routing = useReviewRouting();
+    const runtimeReleased = isReleasedTo("kodyRuntime", useFeatureFlags());
+    const canReadRuntime = usePermission(
+        Action.Read,
+        ResourceType.CodeReviewSettings,
+        repositoryId,
+    );
     const rows = routing.active
         ? [
               {
@@ -51,6 +122,20 @@ export function ReviewRoutingSummary() {
                         </dd>
                     </div>
                 ))}
+                {runtimeReleased && canReadRuntime && !directoryId && (
+                    <div className="grid grid-cols-1 gap-2 py-3 sm:grid-cols-[12rem_minmax(0,1fr)] sm:items-start">
+                        <dt className="text-text-secondary">Kody Runtime</dt>
+                        <dd className="text-text-primary min-w-0 font-medium break-words">
+                            {repositoryId === "global" ? (
+                                "Set per repository"
+                            ) : (
+                                <RepositoryRuntimeStatus
+                                    repositoryId={repositoryId}
+                                />
+                            )}
+                        </dd>
+                    </div>
+                )}
             </dl>
         </div>
     );
