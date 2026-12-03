@@ -840,6 +840,8 @@ export interface RunOptions {
     forkApproved?: boolean;
     /** When the Run entered the fair queue (the approval time for a fork); defaults to requestedAt. */
     queuedAt?: string;
+    /** Called once the Run's state, comment and check are final and before the workflow waits for its e2e suite, which may go on past it. */
+    onRunEnded?: () => Promise<void>;
 }
 
 /** A span around one part of the Run, under the Run's correlation id. */
@@ -874,6 +876,8 @@ export interface RunScope {
     firstBaseRounds?: FirstBaseRounds;
     /** The e2e suite stage, started as soon as the Run is admitted and joined at the verdict (startSuiteStage); absent when there is none to run. */
     suite?: { result: Promise<SuiteStageResult | undefined>; abort: AbortController };
+    /** finishRun ran (the Run's state, comment and check are final): the workflow may now only wait for its suite. */
+    finished?: boolean;
     /** What the diff's parsers read, once per Run in the step `diff:analysis` (diffAnalysisOf). */
     diff?: DiffAnalysis;
 }
@@ -964,6 +968,9 @@ function bootFailureFor(run: RunScope, side: 'base' | 'pr', claim: Blocked, at: 
 async function finishRun(run: RunScope, state: RunState, verdict?: VerdictOutcome | { verdictState: 'could_not_boot' }, rawReason?: string, patch?: Partial<RuntimeRunProjection>): Promise<RunResult> {
     const { deps, req, canaries, ctx, tally, startedAt } = run;
     run.leases.stop();
+    run.finished = true;
+    // A halt for safety (a leak, a security violation) stops the suite too; any other end leaves it to its own end and its own check.
+    if (state === 'halted' || ctx.securityViolation) run.suite?.abort.abort();
     const reason = rawReason === undefined ? undefined : redactCanaries(rawReason, canaries);
     const verdictState = verdict?.verdictState;
     const moved = await transition(deps, req, state, { ...(verdictState ? { verdictState } : {}), ...(reason ? { reason } : {}), ...patch });
@@ -1334,10 +1341,10 @@ function suiteVerdictInput(suite: ReturnType<typeof suiteVerdictParts>) {
 async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide): Promise<RunResult> {
     const { deps, req, canaries } = run;
     deps.log?.info({ msg: 'run.replay.side_unreachable', runId: req.runId, side: u.side, rounds: u.rounds });
-    // What the probes decided before the cutoff (a probe both sides answered the same settles its entry point) and the repository's e2e suite count.
-    let probes = redactDeep(t.classified.map(sealProbe), canaries);
-    const suite = suiteVerdictParts(await joinSuiteStage(run));
-    if (suite.findings.length) probes = [...probes, ...redactDeep(suite.findings, canaries)];
+    // What the probes decided before the cutoff (a probe both sides answered the same settles its entry point). The Run does not wait for
+    // the repository's e2e suite: it goes on beside the Run and publishes its own check (docs/runtime/e2e-suites.md 10.2).
+    const probes = redactDeep(t.classified.map(sealProbe), canaries);
+    const suite = suiteVerdictParts(undefined);
     const decided = decideRunVerdict({ entryPoints: t.verdictEntryPoints, probes, ...suiteVerdictInput(suite) });
     // The Run stopped early: it is never a green one, whatever the probes before the cutoff settled.
     const verdict = decided.verdictState === 'no_regressions' ? { ...decided, verdictState: 'partly_tested' as const, forcedNeutral: [...decided.forcedNeutral, 'a side stopped answering'] } : decided;
@@ -1358,10 +1365,8 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
 async function ranTooLong(run: RunScope, t: TestedRun): Promise<RunResult> {
     const { deps, req, canaries } = run;
     deps.log?.info({ msg: 'run.replay.past_deadline', runId: req.runId, decided: t.verdicts.length });
-    // The probes decided so far, classified (testSides), and the suite's own findings: none of them is a verdict of the Run.
-    let probes = redactDeep(t.classified.map(sealProbe), canaries);
-    const suite = suiteVerdictParts(await joinSuiteStage(run));
-    if (suite.findings.length) probes = [...probes, ...redactDeep(suite.findings, canaries)];
+    // The probes decided so far, classified (testSides): none of them is a verdict of the Run. It does not wait for its e2e suite, which publishes its own check.
+    const probes = redactDeep(t.classified.map(sealProbe), canaries);
     return finishRun(run, 'timed_out', undefined, `${Math.round(RUN_TIMEOUT_MS / 60_000)} min`, { timeoutCause: 'ran_too_long', ...(probes.length ? { probes } : {}) });
 }
 
@@ -1950,6 +1955,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     const { plan, verdicts, allSteps } = t;
     let leak = t.leak;
     const unverifiedClaims = markUnbackedClaims(plan.claims, allSteps).filter((c) => !c.backedByProbe);
+    // Only a leak or a security violation stops the suite; an unreachable side only ends the replay (the suite uses its own hosts).
     ctx.stoppedEarly = !!leak || !!ctx.securityViolation || !!t.unreachable;
     tally.probesDecided = verdicts.filter((v) => v.verdict !== 'inconclusive').length;
     run.reportingAt = await deps.step('reporting:at', async () => {
@@ -1985,7 +1991,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     }
     ctx.dependencyChangeUntested = t.dependency.length > 0 && !verdicts.some((v) => t.dependency.some((d) => d.id === v.entryPoint));
     // The repository's own e2e suite, after the probes: its regressions are findings, its undecided failures hold a green Run back.
-    const stage = await joinSuiteStage(run);
+    const stage = await joinSuiteStage(run, !!leak || !!ctx.securityViolation);
     // A canary in an artifact the suite kept is a sighting like any other: the Run halts.
     if (stage?.leaked) leak ??= 'exec_output';
     const suite = suiteVerdictParts(stage);
@@ -2126,11 +2132,11 @@ function suiteInnerStep(deps: RunDeps): StepRunner {
     };
 }
 
-/** The suite's result for the verdict: waited for here, and never after a halt (the suite is stopped and its result dropped). */
-async function joinSuiteStage(run: RunScope): Promise<SuiteStageResult | undefined> {
+/** The suite's result for the verdict: waited for here, and never after a halt for safety (the suite is stopped and its result dropped). */
+async function joinSuiteStage(run: RunScope, halted = false): Promise<SuiteStageResult | undefined> {
     const started = run.suite;
     if (!started) return undefined;
-    if (run.ctx.stoppedEarly) {
+    if (halted) {
         await stopSuiteStage(run);
         return undefined;
     }
@@ -2144,6 +2150,20 @@ async function stopSuiteStage(run: RunScope): Promise<void> {
     if (!started) return;
     run.suite = undefined;
     started.abort.abort();
+    await observed(started.result);
+}
+
+/**
+ * The end of the workflow with a suite still running. The Run and the suite start on the same PR but are isolated: only a
+ * cancellation of the Run (a new head, a user cancel) or a halt for safety stops the suite; every other end of the Run (errored,
+ * timed_out, could_not_boot, skipped, a thrown error) lets it run to its own end and publish its own check. The wait is bounded by
+ * the suite's own deadline, and the Run's state, comment and check are already final (finishRun).
+ */
+async function settleSuiteStage(run: RunScope, cancelled: boolean): Promise<void> {
+    if (cancelled || run.ctx.securityViolation) return stopSuiteStage(run);
+    const started = run.suite;
+    if (!started) return;
+    run.suite = undefined;
     await observed(started.result);
 }
 
@@ -2172,6 +2192,7 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
         const queueTimeoutMs = runQueueTimeoutOf(run.startedAt, deps);
         if (run.startedAt.waited > queueTimeoutMs) return finishRun(run, 'timed_out', undefined, `${Math.round(queueTimeoutMs / 60_000)} min in the queue`, { timeoutCause: 'capacity' });
 
+        let cancelled = false;
         try {
             let providedPlan: AgentPlan | undefined;
             if (req.trigger === 'external_finding' || req.externalVerification) {
@@ -2194,7 +2215,10 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
             if (tested.unreachable && !tested.verdicts.some((v) => v.verdict === 'finding')) return await sideUnreachable(run, tested, tested.unreachable);
             return await reportVerdict(run, ready, tested);
         } catch (e) {
-            if (isCancellation(e)) throw e;
+            if (isCancellation(e)) {
+                cancelled = true;
+                throw e;
+            }
             await dropEarlyPlan(run);
             if (e instanceof RunAbort) return finishRun(run, e.state, undefined, e.reason, e.state === 'errored' ? { errorCause: 'internal', ...e.patch } : e.patch);
             // A spent budget is named as such (the planner's refusal carries its scope), not as an unreachable LLM.
@@ -2216,7 +2240,9 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
             run.leases.stop();
             // Never a step left running past the workflow.
             await stopEarlyPlan(run);
-            await stopSuiteStage(run);
+            // The Run's own work is over: its admission slot goes back before it waits for a suite that goes on.
+            if (run.finished && !cancelled) await run.opts.onRunEnded?.();
+            await settleSuiteStage(run, cancelled);
         }
     });
 }

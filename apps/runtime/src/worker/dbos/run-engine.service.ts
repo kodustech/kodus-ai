@@ -372,6 +372,13 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         const executionId = opts.forkApproved ? approvedRunWorkflowId(req.runId) : req.runId;
         const decision = await dbosStep('admission:execute', () => this.admission!.begin(ref, executionId));
         let completed = false;
+        // Once, by whichever comes first: the Run's end (its e2e suite may go on past it) or the workflow's return.
+        let admissionFinished = false;
+        const finishOnce = async () => {
+            if (admissionFinished) return;
+            admissionFinished = true;
+            await dbosStep('admission:finish', () => this.finishAdmission(ref, executionId));
+        };
         try {
             if (decision.status === 'refused') {
                 const state = terminalAdmission(decision.reason);
@@ -381,12 +388,12 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             }
             const result = await runRuntimeRun(req, {
                 ...this.depsFactory.forRun(req, decision.ticket), step: dbosStep, cancellationSignal: () => DBOS.stepStatus?.cancelSignal,
-            }, { ...opts, noCapacityWait: true });
+            }, { ...opts, noCapacityWait: true, onRunEnded: finishOnce });
             completed = true;
             return result;
         } finally {
             // A thrown SDK ownership conflict may belong to a stale execution, not a terminal workflow.
-            if (completed) await dbosStep('admission:finish', () => this.finishAdmission(ref, executionId));
+            if (completed) await finishOnce();
         }
     }
 
