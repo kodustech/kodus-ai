@@ -176,6 +176,24 @@ export function suiteShardCeiling(declared: number | undefined, committedByCusto
 }
 /** Where a runner writes its result files when the recipe names no `results.junit`. */
 export const DEFAULT_SUITE_RESULTS_GLOB = 'results/*.xml';
+/**
+ * Where each runner writes what a failed spec leaves behind (docs/runtime/e2e-suites.md section 7): the recipe author writes
+ * them into `results.artifacts`. Cypress takes a screenshot of a failed test by default and records a video only when the
+ * repository's own config turns `video` on; Playwright writes under `test-results` only as its own config asks. Kodus never
+ * changes either config.
+ */
+export const DEFAULT_SUITE_ARTIFACT_DIRS: Readonly<Record<string, readonly string[]>> = {
+    cypress: ['cypress/screenshots', 'cypress/videos'],
+    playwright: ['test-results'],
+};
+/**
+ * What the worker keeps when a recipe names no `results.artifacts`: screenshots only. Videos stay off unless the recipe names
+ * them (section 13: a video can show a rendered secret and is never scanned), and Playwright's `test-results` mixes videos and
+ * traces, so it has no default.
+ */
+export const FALLBACK_SUITE_ARTIFACT_DIRS: Readonly<Record<string, readonly string[]>> = {
+    cypress: ['cypress/screenshots'],
+};
 /** The probe roles (docs/runtime/probe-roles.md): the credential a route needs, which the worker reads from the environment at run time. */
 export const ROLE_LIMITS = { roles: 8 } as const;
 export const ROLE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;

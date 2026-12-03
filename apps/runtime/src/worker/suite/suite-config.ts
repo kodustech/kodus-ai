@@ -1,4 +1,4 @@
-import { DEFAULT_SUITE_RESULTS_GLOB, suiteShardCeiling, type Recipe } from '@libs/runtime/protocol/recipe';
+import { DEFAULT_SUITE_RESULTS_GLOB, FALLBACK_SUITE_ARTIFACT_DIRS, suiteShardCeiling, type Recipe } from '@libs/runtime/protocol/recipe';
 
 import type { SetupRecipeOrigin } from '@libs/runtime/contracts/runtime-commands';
 
@@ -42,7 +42,8 @@ export function suiteConfigOf(recipe: Pick<Recipe, 'suite'>, opts: { origin?: Se
             shardTimeoutMs: s.timeoutSeconds?.shard !== undefined ? s.timeoutSeconds.shard * 1000 : DEFAULT_SHARD_TIMEOUT_MS,
             ...(s.timeoutSeconds?.spec !== undefined ? { specTimeoutMs: s.timeoutSeconds.spec * 1000 } : {}),
             maxShards: suiteShardCeiling(s.shards, opts.origin !== 'authored' && opts.origin !== 'inferred'),
-            ...(s.results?.artifacts.length ? { artifacts: s.results.artifacts } : {}),
+            // A recipe that names no artifact directory still keeps its runner's screenshots (never videos: e2e-suites.md section 13).
+            ...artifactsOf(s),
             gate: s.gate,
         },
         specsGlob: s.specs,
@@ -51,4 +52,11 @@ export function suiteConfigOf(recipe: Pick<Recipe, 'suite'>, opts: { origin?: Se
         ...(s.fullRunFiles !== undefined ? { fullRunFiles: s.fullRunFiles } : {}),
         baseline: s.baseline,
     };
+}
+
+/** `suite.results.artifacts`, or the runner's screenshot directory when the recipe names none. */
+function artifactsOf(s: NonNullable<Recipe['suite']>): { artifacts?: readonly string[] } {
+    const named = s.results?.artifacts ?? [];
+    const dirs = named.length ? named : (FALLBACK_SUITE_ARTIFACT_DIRS[s.runner] ?? []);
+    return dirs.length ? { artifacts: [...dirs] } : {};
 }

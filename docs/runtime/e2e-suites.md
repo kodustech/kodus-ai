@@ -738,7 +738,8 @@ reason, like `MachineMinutesChanged`.
   secret, so videos are off unless `artifacts` names them, are kept only for failed specs, and are served through
   signed short-lived URLs like screenshots (`signEvidenceUrl`). The recipe author writes `results.artifacts` by runner (Cypress
   `cypress/screenshots` and `cypress/videos`, Playwright `test-results`), so a failed spec's files are kept; naming a directory
-  does not turn video recording on, the repository's own config decides. A Cypress `.mp4` is kept like a webm (20 MiB, not
+  does not turn video recording on, the repository's own config decides. A recipe that names no `results.artifacts` still
+  keeps the runner's screenshots (Cypress `cypress/screenshots`), never its videos (`FALLBACK_SUITE_ARTIFACT_DIRS`). A Cypress `.mp4` is kept like a webm (20 MiB, not
   scanned). Files of a failed spec that were left out are counted by reason on its result and the suite page says so.
 - **Host isolation.** One host per shard, destroyed after the suite run (`snapshots: false`). The template is main,
   built from the default branch (S-52); a PR's code never enters a template.

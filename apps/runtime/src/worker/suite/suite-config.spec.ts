@@ -39,6 +39,18 @@ describe('the suite block of a recipe as the engine reads it', () => {
         expect(c.ignore).toEqual(['docs/**']);
     });
 
+    // A recipe written without `results.artifacts` once kept no screenshot of a failing login: the runner's screenshots are
+    // kept; videos only when the recipe names them (a video can show a rendered secret and is never scanned).
+    it('keeps the screenshots of failed specs where the runner writes them when the recipe names no artifact directory, never its videos', () => {
+        const base = 'suite:\n  runner: cypress\n  command: npx cypress run --spec "{specs}"\n  specs: "cypress/e2e/**/*.cy.ts"\n';
+        expect(suiteConfigOf(recipeWith(base))!.config.artifacts).toEqual(['cypress/screenshots']);
+        expect(suiteConfigOf(recipeWith(`${base}  results: { junit: "results/*.xml" }\n`))!.config.artifacts).toEqual(['cypress/screenshots']);
+        expect(suiteConfigOf(recipeWith(`${base}  results: { artifacts: [cypress/screenshots, cypress/videos] }\n`))!.config.artifacts).toEqual(['cypress/screenshots', 'cypress/videos']);
+        expect(suiteConfigOf(recipeWith(`${base}  results: { artifacts: [out/shots] }\n`))!.config.artifacts).toEqual(['out/shots']);
+        const pw = 'suite:\n  runner: playwright\n  command: npx playwright test {specs}\n  specs: "e2e/**/*.spec.ts"\n';
+        expect(suiteConfigOf(recipeWith(pw))!.config).not.toHaveProperty('artifacts');
+    });
+
     it('takes the compose service the suite runs in, and none when the recipe names none', () => {
         const base = 'suite:\n  runner: cypress\n  command: npx cypress run --spec "{specs}"\n  specs: "cypress/e2e/**/*.cy.ts"\n';
         expect(suiteConfigOf(recipeWith(`${base}  service: e2e\n`))!.config.service).toBe('e2e');
