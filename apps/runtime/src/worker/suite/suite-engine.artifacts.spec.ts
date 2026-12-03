@@ -50,6 +50,23 @@ describe('the artifacts of a suite run', () => {
         expect(row?.artifacts).toEqual([{ name: 'cypress/screenshots/red.cy.ts/fail.png', key: 'org-a/sr-1/pr/x/suite-artifact', contentType: 'image/png', bytes: 7 }]);
     });
 
+    it('records, per failed spec, how many files were left out and why, and not the files of passed specs or of no spec', async () => {
+        const keeper = new FakeKeeper(() => ({
+            dropped: [
+                { path: 'cypress/videos/red.cy.ts.mp4', reason: 'too_large' },
+                { path: 'cypress/videos/red.cy.ts/b.mp4', reason: 'too_large' },
+                { path: 'cypress/screenshots/red.cy.ts/c.png', reason: 'budget' },
+                { path: 'cypress/screenshots/o1.cy.ts/ok.png', reason: 'passed_spec' },
+                { path: 'cypress/screenshots/readme.png', reason: 'unattributed' },
+            ],
+        }));
+        const w = world({ specs: { ...oks, 'red.cy.ts': { pr: [{ fail: 'boom' }] } } }, keeper);
+        await w.engine.run(pr, w.inputs());
+        const rows = await w.runs.results(ORG, 'sr-1');
+        expect(rows.find((r) => r.spec === 'red.cy.ts' && r.phase === 'shard')?.artifactsDropped).toEqual({ too_large: 2, budget: 1 });
+        expect(rows.filter((r) => r.phase === 'shard' && r.spec !== 'red.cy.ts').every((r) => r.artifactsDropped === undefined)).toBe(true);
+    });
+
     it('asks for nothing when no spec failed, on a baseline, and when the recipe names no artifact directory', async () => {
         const green = new FakeKeeper();
         const g = world({ specs: oks }, green);

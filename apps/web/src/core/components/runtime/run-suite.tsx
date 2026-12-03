@@ -33,6 +33,7 @@ import { repositoryIdsOfRun } from "@services/runtime/model/environment-reposito
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
 import {
     artifactLabel,
+    droppedArtifactsLine,
     attemptsLine,
     failureGroups,
     mainLine,
@@ -113,6 +114,17 @@ const RetryFailedButton = ({ run }: { run: RuntimeRun }) => {
     );
 };
 
+const DroppedArtifacts = ({
+    dropped,
+}: {
+    dropped: Record<string, number> | undefined;
+}) => {
+    const line = droppedArtifactsLine(dropped);
+    return line ? (
+        <span className="text-text-tertiary text-xs">{line}</span>
+    ) : null;
+};
+
 const ArtifactLinks = ({
     runId,
     failure,
@@ -120,7 +132,7 @@ const ArtifactLinks = ({
     runId: string;
     failure: RuntimeSuiteFailure;
 }) =>
-    failure.artifacts.length > 0 ? (
+    failure.artifacts.length > 0 || failure.artifactsDropped ? (
         <div className="flex flex-wrap gap-x-4 gap-y-1">
             {failure.artifacts.map((a) => (
                 <MintedEvidenceLink
@@ -136,6 +148,7 @@ const ArtifactLinks = ({
                     {artifactLabel(a.name)}
                 </MintedEvidenceLink>
             ))}
+            <DroppedArtifacts dropped={failure.artifactsDropped} />
         </div>
     ) : null;
 
@@ -522,6 +535,11 @@ const SpecsTable = ({
                                                             )}
                                                         </div>
                                                     )}
+                                                    <DroppedArtifacts
+                                                        dropped={
+                                                            r.artifactsDropped
+                                                        }
+                                                    />
                                                 </div>
                                             </TableCell>
                                         </TableRow>

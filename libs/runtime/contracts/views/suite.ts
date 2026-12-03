@@ -51,6 +51,8 @@ export interface RuntimeSuiteFailureView {
     /** The changed files of the PR that reach this spec through the coverage map; empty when the run did not say. */
     reachedBy: string[];
     artifacts: RuntimeSuiteArtifactView[];
+    /** Files of this spec that were not kept, by reason (`too_large`, `budget`, `unsupported_type`, `secret_in_archive`, ...); absent when none were left out. */
+    artifactsDropped?: Record<string, number>;
 }
 
 /** One spec of the first pass, as the specs table shows it. */
@@ -66,6 +68,8 @@ export interface RuntimeSuiteSpecView {
     tests: Array<{ title: string; status: string; attempts: Array<'passed' | 'failed' | 'skipped'> }>;
     /** Names of the files kept for it (trace, video, screenshot). */
     artifacts: string[];
+    /** Files of this spec that were not kept, by reason; absent when none were left out. */
+    artifactsDropped?: Record<string, number>;
 }
 
 /** Where one host's time went, in instants; a field the run did not record is absent. */

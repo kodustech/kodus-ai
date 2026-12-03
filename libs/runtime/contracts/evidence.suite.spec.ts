@@ -33,7 +33,9 @@ describe('the suite-artifact evidence type', () => {
         expect(suiteArtifactLimit('a/trace.zip')).toEqual({ contentType: 'application/zip', maxBytes: 20 * MIB });
         expect(suiteArtifactLimit('a/out.log')).toEqual({ contentType: 'text/plain', maxBytes: 256 * 1024 });
         expect(suiteArtifactLimit('a/dump.json')).toEqual({ contentType: 'application/json', maxBytes: 1 * MIB });
-        expect(suiteArtifactLimit('a/run.mp4')).toBeUndefined();
+        // Cypress records mp4; it is kept like a webm, with the same ceiling.
+        expect(suiteArtifactLimit('a/run.mp4')).toEqual({ contentType: 'video/mp4', maxBytes: 20 * MIB });
+        expect(suiteArtifactLimit('a/run.mov')).toBeUndefined();
         expect(suiteArtifactLimit('a/noext')).toBeUndefined();
     });
 

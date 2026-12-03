@@ -1489,6 +1489,14 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         CREATE INDEX IF NOT EXISTS runtime_host_logs_captured_idx ON runtime.runtime_host_logs (captured_at);
         CREATE INDEX IF NOT EXISTS runtime_host_logs_claims_idx ON runtime.runtime_host_logs USING gin (claim_ids);`,
     },
+    {
+        version: 71,
+        name: 'the artifacts a suite run could not keep for a failed spec, by reason',
+        // docs/runtime/e2e-suites.md section 7: a file of a failed spec that was left out (over its size, over the suite's budget, of a
+        // kind the evidence does not hold, a trace holding a secret, unreadable) is counted per spec and reason, so the suite page can
+        // say "2 artifacts not kept: over the size limit" instead of showing nothing. `{ "too_large": 2 }`; null: nothing was left out.
+        sql: `ALTER TABLE runtime.runtime_suite_results ADD COLUMN IF NOT EXISTS artifacts_dropped jsonb;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

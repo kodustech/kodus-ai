@@ -97,4 +97,18 @@ describe('the suite block the author writes from CI (e2e-suites.md section 3)', 
         expect(suite.shards).toBeUndefined();
         expect(suite.command).toBe('npx playwright test --reporter=list {specs}');
     });
+
+    it('names the directories a failed Cypress spec leaves screenshots and videos in, so they are kept', async () => {
+        const ev = await evidence({ '.github/workflows/e2e.yml': CYPRESS_MATRIX, 'cypress.config.ts': CONFIG });
+        const out = appendSuiteBlock(BASE, ev);
+        expect(suiteOf(out.recipe).results).toEqual({ junit: DEFAULT_SUITE_RESULTS_GLOB, artifacts: ['cypress/screenshots', 'cypress/videos'] });
+        // Kodus never turns video recording on in the customer's config: it only names where a video would be.
+        expect(out.recipe).not.toMatch(/video\s*[:=]\s*true/);
+    });
+
+    it('names test-results for a Playwright suite', async () => {
+        const wf = 'jobs:\n  pw:\n    steps:\n      - run: npx playwright test\n';
+        const ev = await evidence({ '.github/workflows/pw.yml': wf, 'playwright.config.ts': "export default { testDir: './e2e' };" });
+        expect(suiteOf(appendSuiteBlock(BASE, ev).recipe).results?.artifacts).toEqual(['test-results']);
+    });
 });

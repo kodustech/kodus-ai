@@ -13,6 +13,17 @@ import type { CiEvidence } from './ci-evidence';
  * reads to show which keys were inferred.
  */
 
+/**
+ * Where each runner writes what a failed spec leaves behind, so `results.artifacts` names them (without it nothing is kept:
+ * docs/runtime/e2e-suites.md section 7). Cypress takes a screenshot of a failed test by default and records a video only when
+ * the repository's own config turns `video` on; Playwright writes its screenshots, videos and traces under `test-results`
+ * only as its own config asks. Kodus never changes either config.
+ */
+export const DEFAULT_SUITE_ARTIFACT_DIRS = {
+    cypress: ['cypress/screenshots', 'cypress/videos'],
+    playwright: ['test-results'],
+} as const;
+
 export interface SuiteBlock {
     /** The YAML to append: the comment and the `suite:` map. */
     yaml: string;
@@ -47,10 +58,11 @@ export function suiteBlockOf(evidence: Pick<CiEvidence, 'suiteCandidate' | 'suit
     if (Object.keys(env).length) suite.env = env;
     // The service Kody wrote for a Cypress suite (authored-dockerfile-e2e.ts): the app's own image has no Cypress app or browser.
     if (opts.service && c.runner === 'cypress') suite.service = opts.service;
-    suite.results = { junit: DEFAULT_SUITE_RESULTS_GLOB };
+    const artifacts: readonly string[] = DEFAULT_SUITE_ARTIFACT_DIRS[c.runner as keyof typeof DEFAULT_SUITE_ARTIFACT_DIRS] ?? [];
+    suite.results = { junit: DEFAULT_SUITE_RESULTS_GLOB, ...(artifacts.length ? { artifacts: [...artifacts] } : {}) };
 
     const keys = Object.keys(suite);
-    const header = `# suite: origin inferred from ${c.source.file} job ${c.source.job}; keys: ${keys.join(', ')}. Edit it freely; results.junit is the engine's default glob.`;
+    const header = `# suite: origin inferred from ${c.source.file} job ${c.source.job}; keys: ${keys.join(', ')}. Edit it freely; results.junit is the engine's default glob and results.artifacts names where failed specs leave screenshots, videos and traces.`;
     const body = yaml.dump({ suite }, { lineWidth: -1 });
     return { yaml: `${header}\n${body}`, keys };
 }

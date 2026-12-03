@@ -4,7 +4,7 @@ import { afterLostClaim, batchSize, MAIN_HISTORY_RUNS, type MainObservation, QUE
 import type { CoverageMapRecord } from './coverage-collector';
 import { POLL_STATES, SURVIVOR } from './detached-exec';
 import type { BaselineRecord, PgSuiteBaselines } from './pg-suite-baselines';
-import type { PgSuiteRuns, StoredSuiteResult, SuiteArtifactRef, SuiteRunEnd, StoredSuiteRun, StoredSuiteShard, SuitePhase, SuiteResultRow, SuiteRunRecord, SuiteRunState, SuiteShardPlan } from './pg-suite-runs';
+import type { PgSuiteRuns, StoredSuiteResult, SuiteArtifactRef, SuiteArtifactsDropped, SuiteRunEnd, StoredSuiteRun, StoredSuiteShard, SuitePhase, SuiteResultRow, SuiteRunRecord, SuiteRunState, SuiteShardPlan } from './pg-suite-runs';
 import type { ServiceDiagnostics } from './suite-forward';
 import type { MainRecord, PgSuiteMainResults, StoredMainResult } from './pg-suite-main-results';
 import type { LostClaims, PgSuiteQueue, QueueCounts, QueueLeftover } from './pg-suite-queue';
@@ -150,10 +150,13 @@ export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | '
     async recordResults(organizationId: string, suiteRunId: string, from: { phase: SuitePhase; shard: number }, results: readonly SuiteResultRow[]) {
         for (const r of results) this.rows.set(`${suiteRunId}|${from.phase}|${r.spec}`, { ...r, phase: from.phase, shard: from.shard, organizationId, suiteRunId, at: this.clock.now() });
     }
-    async recordArtifacts(organizationId: string, suiteRunId: string, from: { phase: SuitePhase; shard: number }, rows: ReadonlyArray<{ spec: string; artifacts: readonly SuiteArtifactRef[] }>) {
+    async recordArtifacts(organizationId: string, suiteRunId: string, from: { phase: SuitePhase; shard: number }, rows: ReadonlyArray<{ spec: string; artifacts: readonly SuiteArtifactRef[]; dropped?: SuiteArtifactsDropped }>) {
         for (const x of rows) {
             const row = this.rows.get(`${suiteRunId}|${from.phase}|${x.spec}`);
-            if (row && row.organizationId === organizationId) row.artifacts = [...x.artifacts];
+            if (row && row.organizationId === organizationId) {
+                if (x.artifacts.length > 0) row.artifacts = [...x.artifacts];
+                if (x.dropped) row.artifactsDropped = { ...x.dropped };
+            }
         }
     }
     async results(organizationId: string, suiteRunId: string): Promise<StoredSuiteResult[]> {

@@ -197,6 +197,17 @@ describe('the Run page suite tab: what a run says', () => {
         expect(JSON.stringify(v)).not.toContain('suite-artifact');
     });
 
+    it('says what was left out of a failed spec, by reason, on the spec row and on its failure', () => {
+        const s = withClassification(
+            stored({ results: [row('shard', 'checkout.spec.ts', [test('applies a discount code', 'failed')], { artifactsDropped: { too_large: 2, budget: 1 } }), row('shard', 'cart.spec.ts', [test('adds an item', 'passed')])] }),
+            { ...CLASSIFICATION, tests: [CLASSIFICATION.tests[1]] },
+        );
+        const v = runSuiteView(s);
+        expect(v.failures[0].artifactsDropped).toEqual({ too_large: 2, budget: 1 });
+        expect(v.specRows.find((x) => x.spec === 'checkout.spec.ts')?.artifactsDropped).toEqual({ too_large: 2, budget: 1 });
+        expect(v.specRows.find((x) => x.spec === 'cart.spec.ts')).not.toHaveProperty('artifactsDropped');
+    });
+
     it('a run with no classification yet shows no failures, not a guess', () => {
         const running = runSuiteView(stored({ run: { state: 'running', finishedAt: undefined } }));
         expect(running.failures).toEqual([]);

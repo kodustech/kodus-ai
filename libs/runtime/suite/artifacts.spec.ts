@@ -38,9 +38,9 @@ describe('what is kept', () => {
     });
 
     it('drops what no spec owns, what is of a type the evidence does not hold, and what is over its kind\'s size', () => {
-        const r = plan([file('x/readme.png', 10), file('s/cypress/e2e/cart.cy.ts/run.mp4', 10), file('s/cypress/e2e/cart.cy.ts/big.png', 3 * MIB), file('s/cypress/e2e/cart.cy.ts/ok.png', 10)]);
+        const r = plan([file('x/readme.png', 10), file('s/cypress/e2e/cart.cy.ts/run.mov', 10), file('s/cypress/e2e/cart.cy.ts/big.png', 3 * MIB), file('s/cypress/e2e/cart.cy.ts/ok.png', 10)]);
         expect(r.keep.map((k) => k.path)).toEqual(['s/cypress/e2e/cart.cy.ts/ok.png']);
-        expect(Object.fromEntries(r.drop.map((d) => [d.path, d.reason]))).toEqual({ 'x/readme.png': 'unattributed', 's/cypress/e2e/cart.cy.ts/run.mp4': 'unsupported_type', 's/cypress/e2e/cart.cy.ts/big.png': 'too_large' });
+        expect(Object.fromEntries(r.drop.map((d) => [d.path, d.reason]))).toEqual({ 'x/readme.png': 'unattributed', 's/cypress/e2e/cart.cy.ts/run.mov': 'unsupported_type', 's/cypress/e2e/cart.cy.ts/big.png': 'too_large' });
     });
 
     it('stops at the suite budget: what fits is kept in path order, the rest is dropped as over budget, never partly stored', () => {

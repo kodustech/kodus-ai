@@ -726,7 +726,10 @@ reason, like `MachineMinutesChanged`.
   mode for a fork without it.
 - **Artifacts.** Redacted like other evidence (S-51), canaries watched; a video or screenshot can show a rendered
   secret, so videos are off unless `artifacts` names them, are kept only for failed specs, and are served through
-  signed short-lived URLs like screenshots (`signEvidenceUrl`).
+  signed short-lived URLs like screenshots (`signEvidenceUrl`). The recipe author writes `results.artifacts` by runner (Cypress
+  `cypress/screenshots` and `cypress/videos`, Playwright `test-results`), so a failed spec's files are kept; naming a directory
+  does not turn video recording on, the repository's own config decides. A Cypress `.mp4` is kept like a webm (20 MiB, not
+  scanned). Files of a failed spec that were left out are counted by reason on its result and the suite page says so.
 - **Host isolation.** One host per shard, destroyed after the suite run (`snapshots: false`). The template is main,
   built from the default branch (S-52); a PR's code never enters a template.
 - **Main re-run.** Runs the default-branch tests against the default-branch build: no PR code.

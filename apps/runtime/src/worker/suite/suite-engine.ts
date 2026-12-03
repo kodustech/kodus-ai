@@ -3,6 +3,7 @@ import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-comm
 import { type AcquireRequest, type Blocked, type Claim, type EnvironmentRuntime, isBlocked, prImageUnavailableMessage } from '@libs/runtime/environment';
 import type { EnvError, StepResult } from '@libs/runtime/environment';
 import {
+    artifactOwner,
     balanceSpecs,
     type BaselineEvidence,
     type Classification,
@@ -47,7 +48,7 @@ import { type DetachedOutcome, runDetached, safeResultsGlob } from './detached-e
 import type { BaselineSpec, PgSuiteBaselines } from './pg-suite-baselines';
 import type { PgSuiteMainResults } from './pg-suite-main-results';
 import type { PgSuiteQueue } from './pg-suite-queue';
-import type { PgSuiteRuns, SuitePhase, SuiteRunState, SuiteSpecStatus } from './pg-suite-runs';
+import type { PgSuiteRuns, SuiteArtifactsDropped, SuitePhase, SuiteRunState, SuiteSpecStatus } from './pg-suite-runs';
 import type { PgSuiteSpecStats } from './pg-suite-spec-stats';
 import type { SuiteArtifactKeeper } from './suite-artifacts';
 import { cleanSpecResult } from './result-hygiene';
@@ -409,6 +410,23 @@ interface RunCtx {
 /** The test's last failed attempt as a signature: what makes two failures "the same". */
 const signatureOf = (t: TestResult) => errorSignature([...t.attempts].reverse().find((a) => a.status === 'failed')?.error);
 
+/** Reasons that are no loss of evidence: a passed spec's files are never kept, and a file of no spec is no spec's. */
+const NOT_A_LOSS = new Set(['passed_spec', 'unattributed']);
+
+/** The files left out of each failed spec, counted by reason; the owner of a file is found as the keeper found it. */
+export function droppedOf(dropped: ReadonlyArray<{ path: string; reason: string }>, specs: readonly string[]): Map<string, SuiteArtifactsDropped> {
+    const bySpec = new Map<string, SuiteArtifactsDropped>();
+    for (const d of dropped) {
+        if (NOT_A_LOSS.has(d.reason)) continue;
+        const spec = artifactOwner(d.path, specs);
+        if (!spec) continue;
+        const counts = bySpec.get(spec) ?? {};
+        counts[d.reason] = (counts[d.reason] ?? 0) + 1;
+        bySpec.set(spec, counts);
+    }
+    return bySpec;
+}
+
 export class SuiteEngine {
     constructor(private readonly d: SuiteEngineDeps) {}
 
@@ -611,7 +629,13 @@ export class SuiteEngine {
             ctx.artifactBytes += kept.keptBytes;
             const bySpec = new Map<string, Array<{ name: string; key: string; contentType: string; bytes: number }>>();
             for (const a of kept.artifacts) bySpec.set(a.spec, [...(bySpec.get(a.spec) ?? []), { name: a.name, key: a.key, contentType: a.contentType, bytes: a.bytes }]);
-            if (bySpec.size > 0) await settled(this.d.runs.recordArtifacts(ctx.req.organizationId, ctx.req.suiteRunId, { phase: 'shard', shard: shard.shard }, [...bySpec].map(([spec, artifacts]) => ({ spec, artifacts }))), 'suite_artifacts', { claimId });
+            // What was left out of a failed spec, by reason: the page says so instead of showing a spec with fewer files than it left.
+            const droppedBySpec = droppedOf(kept.dropped, shard.planned);
+            const specs = new Set([...bySpec.keys(), ...droppedBySpec.keys()]);
+            if (specs.size > 0) {
+                const rows = [...specs].map((spec) => ({ spec, artifacts: bySpec.get(spec) ?? [], ...(droppedBySpec.has(spec) ? { dropped: droppedBySpec.get(spec)! } : {}) }));
+                await settled(this.d.runs.recordArtifacts(ctx.req.organizationId, ctx.req.suiteRunId, { phase: 'shard', shard: shard.shard }, rows), 'suite_artifacts', { claimId });
+            }
             if (kept.leaked) {
                 ctx.leaked = true;
                 ctx.stop.abort();

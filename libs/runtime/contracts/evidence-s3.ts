@@ -103,7 +103,7 @@ export function s3ObjectLocation(cfg: S3EvidenceConfig, objectKey: string, opts:
     return { origin: `${u.protocol}//${cfg.bucket}.${u.host}`, path: `${base}/${objectKey}` };
 }
 
-const EXT: Record<string, string> = { 'application/json': 'json', 'text/plain': 'txt', 'image/png': 'png', 'video/webm': 'webm', 'application/zip': 'zip' };
+const EXT: Record<string, string> = { 'application/json': 'json', 'text/plain': 'txt', 'image/png': 'png', 'video/webm': 'webm', 'video/mp4': 'mp4', 'application/zip': 'zip' };
 
 /** The content type an evidence type is served as; anything the worker does not type is bytes. */
 export function evidenceServedType(type: string): string {

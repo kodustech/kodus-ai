@@ -73,6 +73,8 @@ export interface StoredSuiteResultRecord {
     errorSignature?: string;
     tests: StoredSuiteTest[];
     artifacts: Array<{ name: string; key: string; contentType: string; bytes: number }>;
+    /** Files of the failed spec that were not kept, by reason; absent when none were left out. */
+    artifactsDropped?: Record<string, number>;
 }
 
 export interface StoredSuiteRun {

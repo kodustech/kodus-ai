@@ -243,6 +243,31 @@ export const artifactLabel = (name: string): string => {
     return name;
 };
 
+const DROP_WHY: Record<string, string> = {
+    too_large: "over the size limit",
+    budget: "over the run's artifact budget",
+    unsupported_type: "a file type that is not kept",
+    secret_in_archive: "a trace that held a secret",
+    archive_unreadable: "a trace that could not be read",
+    read_failed: "could not be read from the host",
+    store_failed: "could not be stored",
+};
+
+/** A short line for the files of a failed spec that were left out, by reason; undefined when none were. */
+export const droppedArtifactsLine = (
+    dropped: Record<string, number> | undefined,
+): string | undefined => {
+    const entries = Object.entries(dropped ?? {}).filter(([, n]) => n > 0);
+    if (entries.length === 0) return undefined;
+    const total = entries.reduce((sum, [, n]) => sum + n, 0);
+    const why = entries
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([reason]) => DROP_WHY[reason] ?? "another reason")
+        .filter((w, i, all) => all.indexOf(w) === i)
+        .join(", ");
+    return `${total} ${total === 1 ? "artifact" : "artifacts"} not kept: ${why}`;
+};
+
 const WHY_NOTE =
     "Usually Kody runs only the specs a change can affect, from what full runs on main taught it about which code each spec exercises. It runs every spec when dependencies or test configuration change, when it has not learned that yet, or right after it caught a spec it should have run.";
 

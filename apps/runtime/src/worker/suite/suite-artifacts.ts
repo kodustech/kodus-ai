@@ -1,4 +1,4 @@
-import { type EvidenceContentType, suiteArtifactKey, suiteArtifactLimit } from '@libs/runtime/contracts/evidence';
+import { type SuiteArtifactContentType, suiteArtifactKey, suiteArtifactLimit } from '@libs/runtime/contracts/evidence';
 import type { EnvError, EnvironmentRuntime, StepResult } from '@libs/runtime/environment';
 import { redactPatterns } from '@libs/runtime/redaction';
 import { type ArtifactDropReason, type ArtifactFile, planArtifacts } from '@libs/runtime/suite';
@@ -89,7 +89,7 @@ export interface KeptArtifact {
     spec: string;
     name: string;
     key: string;
-    contentType: EvidenceContentType;
+    contentType: SuiteArtifactContentType;
     bytes: number;
 }
 
@@ -102,7 +102,7 @@ export interface KeepResult {
 }
 
 /** Text the evidence reads for secrets and canaries: not the bytes of an image or a video. */
-const isText = (contentType: EvidenceContentType) => contentType === 'text/plain' || contentType === 'application/json';
+const isText = (contentType: SuiteArtifactContentType) => contentType === 'text/plain' || contentType === 'application/json';
 
 export class SuiteArtifactKeeper {
     constructor(private readonly d: { source: SuiteArtifactSource; store: Pick<EvidenceStore, 'put'> }) {}

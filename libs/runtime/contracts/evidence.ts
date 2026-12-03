@@ -45,6 +45,12 @@ export const EVIDENCE_TYPES: readonly EvidenceType[] = [...new Set<EvidenceType>
 export const EVIDENCE_CONTENT_TYPES = ['application/json', 'text/plain', 'image/png', 'video/webm', 'application/zip'] as const;
 export type EvidenceContentType = (typeof EVIDENCE_CONTENT_TYPES)[number];
 
+/**
+ * A suite artifact's content type: the worker writes it itself (a cell never gets a grant for it), so it may be a type a cell cannot
+ * upload and the protocol schema does not list. Cypress records `.mp4`.
+ */
+export type SuiteArtifactContentType = EvidenceContentType | 'video/mp4';
+
 const KIB = 1_024;
 const MIB = 1_024 * KIB;
 
@@ -72,17 +78,18 @@ export function evidenceUploadLimit(type: EvidenceUploadType): { contentType: Ev
 /** The most artifact bytes one suite run keeps, all specs and shards together (docs/runtime/e2e-suites.md section 7). */
 export const SUITE_ARTIFACT_BUDGET_BYTES = 200 * MIB;
 
-const SUITE_ARTIFACT_KINDS: Record<string, { contentType: EvidenceContentType; maxBytes: number }> = {
+const SUITE_ARTIFACT_KINDS: Record<string, { contentType: SuiteArtifactContentType; maxBytes: number }> = {
     png: { contentType: 'image/png', maxBytes: 2 * MIB },
     webm: { contentType: 'video/webm', maxBytes: 20 * MIB },
+    mp4: { contentType: 'video/mp4', maxBytes: 20 * MIB },
     zip: { contentType: 'application/zip', maxBytes: 20 * MIB },
     log: { contentType: 'text/plain', maxBytes: 256 * KIB },
     txt: { contentType: 'text/plain', maxBytes: 256 * KIB },
     json: { contentType: 'application/json', maxBytes: 1 * MIB },
 };
 
-/** The content type and byte ceiling of a suite artifact by its file extension; undefined for a kind the evidence does not hold (an mp4, no extension). */
-export function suiteArtifactLimit(path: string): { contentType: EvidenceContentType; maxBytes: number } | undefined {
+/** The content type and byte ceiling of a suite artifact by its file extension; undefined for a kind the evidence does not hold (no extension, an unknown one). */
+export function suiteArtifactLimit(path: string): { contentType: SuiteArtifactContentType; maxBytes: number } | undefined {
     const ext = /\.([A-Za-z0-9]+)$/.exec(path)?.[1]?.toLowerCase();
     return ext ? SUITE_ARTIFACT_KINDS[ext] : undefined;
 }

@@ -51,7 +51,7 @@ export class PgSuiteReader implements RuntimeSuiteReader {
         const [shards, results, hosts] = await Promise.all([
             this.db.query(`SELECT shard, specs, started_at, finished_at, diagnostics FROM runtime.runtime_suite_shards WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY shard`, [organizationId, suiteRunId]),
             this.db.query(
-                `SELECT phase, shard, spec, status, duration_ms, error_signature, tests, artifacts
+                `SELECT phase, shard, spec, status, duration_ms, error_signature, tests, artifacts, artifacts_dropped
                    FROM runtime.runtime_suite_results WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY phase, spec`,
                 [organizationId, suiteRunId],
             ),
@@ -98,6 +98,7 @@ export class PgSuiteReader implements RuntimeSuiteReader {
                     ...(r.error_signature ? { errorSignature: r.error_signature } : {}),
                     tests: r.tests ?? [],
                     artifacts: r.artifacts ?? [],
+                    ...(r.artifacts_dropped && Object.keys(r.artifacts_dropped).length ? { artifactsDropped: r.artifacts_dropped } : {}),
                 }),
             ),
         };

@@ -85,11 +85,16 @@ export interface SuiteArtifactRef {
     bytes: number;
 }
 
+/** What was left out of a failed spec's artifacts, by reason (`too_large`, `budget`, `unsupported_type`, ...), as a count each. */
+export type SuiteArtifactsDropped = Record<string, number>;
+
 export interface StoredSuiteResult extends SuiteResultRow {
     phase: SuitePhase;
     shard: number;
     /** The artifacts kept for a failed spec (docs section 7); absent when none were. */
     artifacts?: SuiteArtifactRef[];
+    /** Files of the failed spec that were not kept, by reason; absent when none were left out. */
+    artifactsDropped?: SuiteArtifactsDropped;
 }
 
 const runOf = (x: Record<string, any>): StoredSuiteRun => ({
@@ -221,21 +226,24 @@ export class PgSuiteRuns {
     }
 
     /** Adds the kept artifacts to the results already recorded for these specs (a spec with no row is left alone). */
-    async recordArtifacts(organizationId: string, suiteRunId: string, from: { phase: SuitePhase; shard: number }, rows: ReadonlyArray<{ spec: string; artifacts: readonly SuiteArtifactRef[] }>): Promise<void> {
+    async recordArtifacts(organizationId: string, suiteRunId: string, from: { phase: SuitePhase; shard: number }, rows: ReadonlyArray<{ spec: string; artifacts: readonly SuiteArtifactRef[]; dropped?: SuiteArtifactsDropped }>): Promise<void> {
         if (rows.length === 0) return;
+        // A spec with files left out and none kept (`artifacts` empty) keeps the column as it is; `dropped` is written as given.
         await this.pool.query(
-            `UPDATE runtime.runtime_suite_results t SET artifacts = r.artifacts
-               FROM jsonb_to_recordset($4::jsonb) AS r(spec text, artifacts jsonb)
+            `UPDATE runtime.runtime_suite_results t
+                SET artifacts = CASE WHEN jsonb_array_length(r.artifacts) > 0 THEN r.artifacts ELSE t.artifacts END,
+                    artifacts_dropped = r.dropped
+               FROM jsonb_to_recordset($4::jsonb) AS r(spec text, artifacts jsonb, dropped jsonb)
               WHERE t.suite_run_id = $1 AND t.organization_id = $2 AND t.phase = $3 AND t.spec = r.spec`,
-            [suiteRunId, organizationId, from.phase, JSON.stringify(rows.map((x) => ({ spec: x.spec, artifacts: x.artifacts })))],
+            [suiteRunId, organizationId, from.phase, JSON.stringify(rows.map((x) => ({ spec: x.spec, artifacts: x.artifacts, dropped: x.dropped ?? null })))],
         );
     }
 
     async results(organizationId: string, suiteRunId: string): Promise<StoredSuiteResult[]> {
         const r = await this.pool.query(
-            `SELECT phase, shard, spec, status, duration_ms, error_signature, tests, artifacts FROM runtime.runtime_suite_results WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY phase, spec`,
+            `SELECT phase, shard, spec, status, duration_ms, error_signature, tests, artifacts, artifacts_dropped FROM runtime.runtime_suite_results WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY phase, spec`,
             [organizationId, suiteRunId],
         );
-        return r.rows.map((x) => ({ phase: x.phase, shard: x.shard, spec: x.spec, status: x.status, durationMs: x.duration_ms, ...(x.error_signature ? { errorSignature: x.error_signature } : {}), tests: x.tests, ...(x.artifacts ? { artifacts: x.artifacts } : {}) }));
+        return r.rows.map((x) => ({ phase: x.phase, shard: x.shard, spec: x.spec, status: x.status, durationMs: x.duration_ms, ...(x.error_signature ? { errorSignature: x.error_signature } : {}), tests: x.tests, ...(x.artifacts ? { artifacts: x.artifacts } : {}), ...(x.artifacts_dropped ? { artifactsDropped: x.artifacts_dropped } : {}) }));
     }
 }

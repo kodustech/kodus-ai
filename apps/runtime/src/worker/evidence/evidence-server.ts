@@ -38,9 +38,9 @@ export interface EvidenceServerOptions {
 }
 
 /** Types the Run page embeds by signed URL (<img>, <video>); every other one stays same-origin. */
-const MEDIA_TYPES = new Set(['image/png', 'video/webm']);
+const MEDIA_TYPES = new Set(['image/png', 'video/webm', 'video/mp4']);
 
-const TYPE_EXT: Record<string, string> = { 'application/json': 'json', 'text/plain': 'txt', 'image/png': 'png', 'video/webm': 'webm', 'application/zip': 'zip' };
+const TYPE_EXT: Record<string, string> = { 'application/json': 'json', 'text/plain': 'txt', 'image/png': 'png', 'video/webm': 'webm', 'video/mp4': 'mp4', 'application/zip': 'zip' };
 
 const TEXT: Record<number, string> = {
     400: 'bad request',

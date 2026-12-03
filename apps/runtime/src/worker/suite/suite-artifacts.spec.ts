@@ -50,6 +50,17 @@ describe('keeping the artifacts of failed specs', () => {
         expect(out.dropped).toEqual([{ path: 'cypress/screenshots/cypress/e2e/profile.cy.ts/ok.png', reason: 'passed_spec' }]);
     });
 
+    it('keeps a Cypress mp4 as video/mp4, unscanned like a webm, and counts the files it had to leave out', async () => {
+        const store = new InMemoryEvidenceStore();
+        const mp4 = Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 1, 2]);
+        const path = 'cypress/videos/cypress/e2e/cart.cy.ts.mp4';
+        const source = new FakeSource({ [path]: mp4, 'cypress/videos/cypress/e2e/cart.cy.ts.mov': Buffer.from('x') });
+        const out = await new SuiteArtifactKeeper({ source, store }).keep(input());
+        expect(store.objects.get(keyOf(path))).toEqual({ body: mp4, contentType: 'video/mp4' });
+        expect(out.artifacts.map((a) => [a.name, a.contentType])).toEqual([[path, 'video/mp4']]);
+        expect(out.dropped).toEqual([{ path: 'cypress/videos/cypress/e2e/cart.cy.ts.mov', reason: 'unsupported_type' }]);
+    });
+
     it('redacts a secret in a text artifact before it is stored', async () => {
         const store = new InMemoryEvidenceStore();
         const source = new FakeSource({ 'cypress/screenshots/cypress/e2e/cart.cy.ts/out.log': Buffer.from(`aws_access_key_id = ${AWS_KEY}\nrequest failed\n`) });

@@ -4,6 +4,7 @@ import type {
     RuntimeSuiteRun,
 } from "../contracts";
 import {
+    droppedArtifactsLine,
     artifactLabel,
     attemptsLine,
     environmentSuiteFacts,
@@ -85,6 +86,17 @@ const run = (over: Partial<RuntimeSuiteRun> = {}): RuntimeSuiteRun => ({
     passed: [],
     canRetry: true,
     ...over,
+});
+
+describe("droppedArtifactsLine", () => {
+    it("says how many files were not kept and why, and nothing when none were left out", () => {
+        expect(droppedArtifactsLine({ too_large: 2 })).toBe("2 artifacts not kept: over the size limit");
+        expect(droppedArtifactsLine({ budget: 1 })).toBe("1 artifact not kept: over the run's artifact budget");
+        expect(droppedArtifactsLine({ too_large: 1, unsupported_type: 2 })).toBe("3 artifacts not kept: a file type that is not kept, over the size limit");
+        expect(droppedArtifactsLine({ surprise: 1 })).toBe("1 artifact not kept: another reason");
+        expect(droppedArtifactsLine({})).toBeUndefined();
+        expect(droppedArtifactsLine(undefined)).toBeUndefined();
+    });
 });
 
 describe("the verdict banner, written from the structured fields", () => {

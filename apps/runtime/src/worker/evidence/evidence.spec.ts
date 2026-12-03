@@ -105,6 +105,15 @@ describe('dev evidence store, server and route', () => {
         expect((await get(har)).headers.get('cross-origin-resource-policy')).toBe('same-origin');
     });
 
+    it('serves a suite artifact stored as mp4 as a video of its own type, embeddable by its signed URL, never as bytes', async () => {
+        const mp4 = evidenceKey({ organizationId: 'org-a', runId: 'run-5', side: 'pr', stepId: STEP, type: 'suite-artifact' });
+        await store.put(mp4, Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]), 'video/mp4');
+        const res = await fetch(signEvidenceUrl({ baseUrl: base, key: mp4, secret: SECRET, ttlSeconds: 300 }).url);
+        expect(res.headers.get('content-type')).toBe('video/mp4');
+        expect(res.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+        expect(res.headers.get('content-disposition')).toMatch(/^attachment; filename=".*\.mp4"$/);
+    });
+
     it('GET /runtime/runs/:id/evidence/:stepId, configured as in the dev compose, mints a URL the server answers', async () => {
         const r = run();
         const key = evidenceKey({ organizationId: r.organizationId, runId: r.runId, side: 'pr', stepId: STEP, type: 'output' });

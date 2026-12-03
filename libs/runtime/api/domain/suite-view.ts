@@ -29,6 +29,13 @@ const lastFailedError = (t: { attempts: Array<{ status: string; error?: string }
     return e ? e.slice(0, SUITE_ERROR_VIEW_MAX) : undefined;
 };
 
+/** The counts of several rows added up by reason; undefined when nothing was left out. */
+function droppedTotals(rows: ReadonlyArray<Record<string, number> | undefined>): Record<string, number> | undefined {
+    const total: Record<string, number> = {};
+    for (const row of rows) for (const [reason, n] of Object.entries(row ?? {})) total[reason] = (total[reason] ?? 0) + n;
+    return Object.keys(total).length ? total : undefined;
+}
+
 const testOf = (results: readonly StoredSuiteResultRecord[], phase: StoredSuiteResultRecord['phase'], spec: string, title: string) => results.find((r) => r.phase === phase && r.spec === spec)?.tests.find((t) => t.title === title);
 
 /** The host that lists main's spec files (worker spec-lister LIST_HOST_SHARD); shards above the plan's re-run failures. */
@@ -42,7 +49,7 @@ function specRowsOf(first: Map<string, StoredSuiteResultRecord>, failures: reado
             const retried = r.status === 'passed' && tests.some((t) => t.attempts.includes('failed'));
             const group = failures.find((f) => f.spec === r.spec)?.group;
             const result = (retried ? 'flaky' : FIRST_PASS_STATUSES.has(r.status) ? r.status : 'infra') as RuntimeSuiteSpecView['result'];
-            return { spec: r.spec, shard: r.shard, result, ...(group ? { group } : {}), durationMs: r.durationMs, tests, artifacts: r.artifacts.map((a) => a.name) };
+            return { spec: r.spec, shard: r.shard, result, ...(group ? { group } : {}), durationMs: r.durationMs, tests, artifacts: r.artifacts.map((a) => a.name), ...(r.artifactsDropped ? { artifactsDropped: r.artifactsDropped } : {}) };
         })
         .sort((a, b) => a.spec.localeCompare(b.spec));
 }
@@ -80,6 +87,7 @@ export function runSuiteView(s: StoredSuiteRun): RuntimeSuiteRunView {
         const tries = [...(prFirst?.attempts ?? []), ...(prRerun?.attempts ?? [])];
         const mainRan = results.some((r) => r.phase === 'rerun_main' && r.spec === t.spec);
         const artifacts = [...new Map(results.filter((r) => r.spec === t.spec).flatMap((r) => r.artifacts).map((a) => [a.key, a])).values()];
+        const artifactsDropped = droppedTotals(results.filter((r) => r.spec === t.spec).map((r) => r.artifactsDropped));
         const error = lastFailedError(prRerun) ?? lastFailedError(prFirst);
         return {
             spec: t.spec,
@@ -94,6 +102,7 @@ export function runSuiteView(s: StoredSuiteRun): RuntimeSuiteRunView {
                 : {}),
             reachedBy: reachedOf(t.spec),
             artifacts: artifacts.map((a) => ({ name: a.name, contentType: a.contentType, bytes: a.bytes })),
+            ...(artifactsDropped ? { artifactsDropped } : {}),
         };
     });
     failures.sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group));
