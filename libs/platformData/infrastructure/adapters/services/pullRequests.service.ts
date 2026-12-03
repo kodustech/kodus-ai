@@ -288,11 +288,13 @@ export class PullRequestsService implements IPullRequestsService {
         prNumber: number,
         repositoryId: string,
         organizationAndTeamData: OrganizationAndTeamData,
+        projection?: Record<string, 0 | 1>,
     ): Promise<PullRequestsEntity | null> {
         return this.pullRequestsRepository.findByNumberAndRepositoryId(
             prNumber,
             repositoryId,
             organizationAndTeamData,
+            projection,
         );
     }
 

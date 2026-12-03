@@ -893,6 +893,40 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
         }
     }
 
+    async findPreviousPullRequestExecution(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        excludeUuid: string;
+        before?: Date;
+    }): Promise<AutomationExecutionEntity | null> {
+        const queryBuilder = this.automationExecutionRepository
+            .createQueryBuilder('automation_execution')
+            .where(
+                'automation_execution.team_automation_id = :teamAutomationId',
+                { teamAutomationId: params.teamAutomationId },
+            )
+            .andWhere('automation_execution.repositoryId = :repositoryId', {
+                repositoryId: params.repositoryId,
+            })
+            .andWhere(
+                'automation_execution.pullRequestNumber = :pullRequestNumber',
+                { pullRequestNumber: params.pullRequestNumber },
+            )
+            .andWhere('automation_execution.uuid != :excludeUuid', {
+                excludeUuid: params.excludeUuid,
+            });
+        if (params.before) {
+            queryBuilder.andWhere('automation_execution.createdAt < :before', {
+                before: params.before,
+            });
+        }
+        const result = await queryBuilder
+            .orderBy('automation_execution.createdAt', 'DESC')
+            .getOne();
+        return mapSimpleModelToEntity(result, AutomationExecutionEntity);
+    }
+
     async hasPullRequestExecutionWithDataKey(params: {
         teamAutomationId: string;
         repositoryId: string;
