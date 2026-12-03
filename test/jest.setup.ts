@@ -81,3 +81,39 @@ jest.mock('@libs/core/observability', () => {
         StorageEnum: { INMEMORY: 'memory', MONGODB: 'mongodb' },
     };
 });
+
+// mongodb 7.x loads its default `os` runtime adapter with a native `import('os')`
+// (node_modules/mongodb/lib/runtime_adapters.js). Jest runs CommonJS without
+// --experimental-vm-modules and does not transform node_modules, so that import
+// rejects. The driver swallows the rejection, sends a handshake with an empty
+// client metadata document, and mongod refuses it with "Missing required
+// sub-document 'driver' in the client metadata document": every spec that opens
+// a real Mongo connection fails at connect time. Hand the driver its `os`
+// adapter (the option it documents for this) so the dynamic import never runs.
+// The root `mongodb` and mongoose's own nested copy are separate modules, and
+// connection_string.js reads `resolveRuntimeAdapters` off the module object
+// at call time, so wrapping that export in each copy is enough.
+// A driver copy without runtime_adapters predates the dynamic import and needs nothing.
+const runtimeAdaptersOf = (from?: string) => {
+    try {
+        return require.resolve('mongodb/lib/runtime_adapters', from ? { paths: [from] } : undefined);
+    } catch {
+        return undefined;
+    }
+};
+for (const from of [undefined, require.resolve('mongoose')]) {
+    const path = runtimeAdaptersOf(from);
+    if (!path) continue;
+    const adapters = require(path);
+    const resolveRuntimeAdapters = adapters.resolveRuntimeAdapters;
+    adapters.resolveRuntimeAdapters = (options: {
+        runtimeAdapters?: { os?: unknown };
+    }) =>
+        resolveRuntimeAdapters({
+            ...options,
+            runtimeAdapters: {
+                ...options?.runtimeAdapters,
+                os: options?.runtimeAdapters?.os ?? require('os'),
+            },
+        });
+}
