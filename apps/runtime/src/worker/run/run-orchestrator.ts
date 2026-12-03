@@ -41,7 +41,6 @@ import {
     RunState,
     RuntimeRunRequested,
     type SuiteStageResult,
-    suiteVerdictParts,
     VerdictOutcome,
     VerdictState,
 } from '@libs/runtime/run';
@@ -121,7 +120,7 @@ export interface RunStart {
 /** The queue budget a Run decides by: its checkpoint's, never the config of a later process. */
 export const runQueueTimeoutOf = (started: RunStart, deps: Pick<RunDeps, 'queueTimeoutMs'>) => started.queueTimeoutMs ?? queueTimeoutOf(deps);
 export const RUN_TIMEOUT_MS = 45 * 60_000;
-/** What the Run keeps for itself when it runs the e2e suite: the exercised read, the verdict and the publish after the stage. */
+/** What the Run keeps for itself when the e2e suite runs beside it: the time to publish after the suite's deadline. */
 export const SUITE_STAGE_MARGIN_MS = 5 * 60_000;
 /**
  * What a Run's suite stage may take, counted from the Run's start (docs/runtime/e2e-suites.md 12.1): the PR image's own build and push
@@ -874,7 +873,7 @@ export interface RunScope {
     early?: { result: Promise<EarlyPlan>; abort: AbortController };
     /** The first base rounds played with that plan while the PR built (early-plan.ts), once the plan is taken. */
     firstBaseRounds?: FirstBaseRounds;
-    /** The e2e suite stage, started as soon as the Run is admitted and joined at the verdict (startSuiteStage); absent when there is none to run. */
+    /** The e2e suite stage, started as soon as the Run is admitted and settled after the Run ends (startSuiteStage, settleSuiteStage); absent when there is none to run. */
     suite?: { result: Promise<SuiteStageResult | undefined>; abort: AbortController };
     /** finishRun ran (the Run's state, comment and check are final): the workflow may now only wait for its suite. */
     finished?: boolean;
@@ -1323,15 +1322,6 @@ async function prBootNotAttributed(run: RunScope, b: BootedSides, pr: Blocked, r
     return finishRun(run, 'partly_tested', decideRunVerdict({ entryPoints: ids, probes: [] }), reason);
 }
 
-/** What the suite's result adds to the Run's verdict input (the findings are added to the probes apart). */
-function suiteVerdictInput(suite: ReturnType<typeof suiteVerdictParts>) {
-    return {
-        ...(suite.unclassified ? { suiteUnclassified: suite.unclassified } : {}),
-        ...(suite.specsNotRun ? { suiteSpecsNotRun: suite.specsNotRun, ...(suite.specsNotRunPlatform ? { suiteSpecsNotRunPlatform: true } : {}), ...(suite.specsNotRunWhy ? { suiteSpecsNotRunWhy: suite.specsNotRunWhy } : {}) } : {}),
-        ...(suite.notRun ? { suiteNotRun: true, ...(suite.notRunWhy ? { suiteNotRunWhy: suite.notRunWhy } : {}) } : {}),
-    };
-}
-
 /**
  * A side that did not answer after its reset on the last rounds, the app dead or stuck on that machine: the replay stopped, and
  * the Run ends partly tested with no finding (the same end as a PR boot that is not attributed), every behavior entry point not
@@ -1344,8 +1334,7 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
     // What the probes decided before the cutoff (a probe both sides answered the same settles its entry point). The Run does not wait for
     // the repository's e2e suite: it goes on beside the Run and publishes its own check (docs/runtime/e2e-suites.md 10.2).
     const probes = redactDeep(t.classified.map(sealProbe), canaries);
-    const suite = suiteVerdictParts(undefined);
-    const decided = decideRunVerdict({ entryPoints: t.verdictEntryPoints, probes, ...suiteVerdictInput(suite) });
+    const decided = decideRunVerdict({ entryPoints: t.verdictEntryPoints, probes });
     // The Run stopped early: it is never a green one, whatever the probes before the cutoff settled.
     const verdict = decided.verdictState === 'no_regressions' ? { ...decided, verdictState: 'partly_tested' as const, forcedNeutral: [...decided.forcedNeutral, 'a side stopped answering'] } : decided;
     await deps.step('uncovered:unreachable', async () => {
@@ -1990,12 +1979,8 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         probes = redactDeep(probes, canaries);
     }
     ctx.dependencyChangeUntested = t.dependency.length > 0 && !verdicts.some((v) => t.dependency.some((d) => d.id === v.entryPoint));
-    // The repository's own e2e suite, after the probes: its regressions are findings, its undecided failures hold a green Run back.
-    const stage = await joinSuiteStage(run, !!leak || !!ctx.securityViolation);
-    // A canary in an artifact the suite kept is a sighting like any other: the Run halts.
-    if (stage?.leaked) leak ??= 'exec_output';
-    const suite = suiteVerdictParts(stage);
-    if (suite.findings.length) probes = [...probes, ...redactDeep(suite.findings, canaries)];
+    // The Run does not wait for the repository's e2e suite: it goes on beside the Run and publishes its own check (docs/runtime/e2e-suites.md
+    // 10.2). The verdict is what the probes decide; a halt for safety (a leak, a security violation) stops the suite in finishRun.
     const exercised = await exercisedOnPr(run, pr);
     // Every kept check of the request has an outcome, from the final verdicts (after intent): a halt leaves the rest skipped.
     const kept = req.keptChecks?.length ? keptOutcomesOf(req.keptChecks, t.kept, probes) : undefined;
@@ -2009,7 +1994,6 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         identityMismatch: !!ready.identityMismatch,
         ...(exercised ? { exercised: exercised.summary } : {}),
         ...(kept ? { keptChecksNotRun: kept.filter(isKeptCheckNotRun).length } : {}),
-        ...suiteVerdictInput(suite),
     });
     tally.findings = verdict.findings.length;
     if (ctx.securityViolation) await securityViolationEvent(deps, req, ctx.securityViolation);
@@ -2069,7 +2053,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
  * The e2e suite stage (docs/runtime/e2e-suites.md sections 10.2 and 12): only for a request that carries the suite section, on a
  * worker that has the stage. It needs nothing the Run learns while it boots and tests (the PR head, the merge base, the environment
  * and the suite's own tokens are all in the request), so it starts right after the Run is admitted and runs beside the boot, the
- * probes and the intent phases; reportVerdict joins it.
+ * probes and the intent phases; the verdict never waits for it.
  *
  * Durability: the whole stage is ONE step of the workflow, started at a fixed place, whatever the timing of the rest (the early
  * plan's pattern: DBOS accepts concurrent steps "as long as they are started in a deterministic order"). The suite's own steps
@@ -2087,7 +2071,7 @@ function startSuiteStage(run: RunScope): void {
     const abort = new AbortController();
     // The suite's own time (design 12.1, suiteDeadlineOf): the PR image's build, then the shards at their cap, ending in time for the
     // verdict and the publish that follow. It starts before the machines have room, so the count is from the Run's start. The Run
-    // joins it in `reporting`, which the 45 min sweep (runPastLimit) does not read.
+    // settles it after the Run ended, which the 45 min sweep (runPastLimit) does not read.
     const deadlineAt = suiteDeadlineOf(run.startedAt.at);
     const result = deps
         .step('suite:stage', async (): Promise<SuiteStageResult> => {
@@ -2108,7 +2092,7 @@ function startSuiteStage(run: RunScope): void {
                 return { status: 'unavailable', reason: 'stage_failed' };
             }
         })
-        // A cancellation reaches the workflow where the stage is joined; nothing is an unhandled rejection meanwhile.
+        // A cancellation reaches the workflow where the stage is settled; nothing is an unhandled rejection meanwhile.
         .then((r): SuiteStageResult | undefined => r);
     void observed(result);
     run.suite = { result, abort };
@@ -2123,25 +2107,13 @@ function suiteInnerStep(deps: RunDeps): StepRunner {
             try {
                 return await fn();
             } catch (e) {
-                // A message the schema refuses is refused the same way every time: retried, it only held the Run's join for ten minutes.
+                // A message the schema refuses is refused the same way every time: retried, it only held the workflow for ten minutes.
                 if (isCancellation(e) || e instanceof ZodError || n >= attempts) throw e;
                 const wait = 5_000 * 2 ** (n - 1);
                 await (deps.sleep ? deps.sleep(wait) : new Promise<void>((r) => setTimeout(r, wait)));
             }
         }
     };
-}
-
-/** The suite's result for the verdict: waited for here, and never after a halt for safety (the suite is stopped and its result dropped). */
-async function joinSuiteStage(run: RunScope, halted = false): Promise<SuiteStageResult | undefined> {
-    const started = run.suite;
-    if (!started) return undefined;
-    if (halted) {
-        await stopSuiteStage(run);
-        return undefined;
-    }
-    run.suite = undefined;
-    return started.result;
 }
 
 /** Stops the suite stage the Run started and waits for its step to end: no step is left running past the workflow. */

@@ -85,7 +85,7 @@ main's side of a re-run comes from.
 6. **Re-run** (section 9): the failed specs run again on the PR (on the shard host that already holds the PR build,
    no new build) **and** on main (one host from the template, no build), in parallel.
 7. The classifier labels each failure `regression`, `pre_existing`, `flaky`, `infra` or `unclassified`.
-8. The result publishes (section 10): a check always; a Kody finding only for `regression`, in Run mode.
+8. The result publishes (section 10): its own check always (the Run's verdict never carries it, 10.2).
 
 ## 3. How the suite is declared
 
@@ -619,27 +619,30 @@ the suite run starts, updated at each phase (first pass, re-run), closed with th
   signature, and tells the author to use GitHub's Re-run on the check.
 - Links: the Run page (`apps/web .../runtime/runs/[runId]`) for Run mode, a new suite page for CI mode (section 13).
 
-### 10.2 The Run verdict (Run mode)
+### 10.2 The Run and the suite are independent (Run mode)
 
-The suite is a **stage of the Run**. It uses its own hosts (the shard hosts of its setup template), never the Run's claims,
-and needs only the request (the PR head, the merge base, the environment and the suite's tokens), so it starts as soon as
-the Run is admitted and runs beside the Run's boot, probes and intent phases; the verdict joins it. One workflow step
-(`suite:stage`) holds the whole stage, so its inner steps never reorder the Run's own step ids. The Run and the suite start
-on the same PR but are isolated: they may exchange results, but one never brings the other down. Only the Run's own
-cancellation (a new head or a user cancel) or a halt for safety (a leak or a security violation) stops the suite. Every other
-end of the Run before its verdict (`errored` for any cause, `timed_out`, `could_not_boot`, skipped, a side that stopped answering, a
-thrown error) lets the suite run to its own end and publish its own check (10.1): the Run finishes first (state, comment, check,
-claims, admission slot), then the workflow waits for the suite's step, bounded by the suite's deadline, so no step is left running
-past the workflow. A Run that ends without a verdict does not wait for the suite and does not carry its findings. Its output enters the Run as follows:
+The suite is a **stage that runs beside the Run**, not a part of its verdict (decided 2026-12-03). It uses its own hosts (the
+shard hosts of its setup template), never the Run's claims, and needs only the request (the PR head, the merge base, the
+environment and the suite's tokens), so it starts as soon as the Run is admitted and runs beside the Run's boot, probes and
+intent phases. One workflow step (`suite:stage`) holds the whole stage, so its inner steps never reorder the Run's own step ids.
 
-- A `regression` becomes a `Finding` of a new kind `e2e_regression` (`FindingKind` in `contracts/enums.ts`), with the spec,
-  the error, the artifacts and the class evidence (PR failed twice, main passed). Verdict state `regression`.
-- `flaky`, `pre_existing`, `unclassified`: no finding. They appear in the report section "E2E suite" only.
-- No regression and nothing unclassified: contributes to `no_regressions`. Unclassified with no regression: the Run
-  becomes `partly_tested` (the existing state for "could not cover everything", `run-state.ts:36,307`), never
-  `no_regressions` with part of the suite unknown.
-- Specs no shard ran (`unclassified/not_run`, e.g. the PR image never came) are not failures: they never count as "e2e failures not classified". The Run is `partly_tested` with the cause "N e2e tests did not run (cause)" (the engine's stored cause), and when that is the only thing holding it its check is `neutral`, whatever the org's partly tested fallback. The suite's own check titles them "N specs did not run (cause)".
-- The Kody comment/check of the Run shows the suite line; the suite's own check (10.1) is the detail.
+The Run (boot, probes, replay, intent) publishes its own verdict (state, comment, check) as soon as its own testing ends, and
+never waits for the suite. The suite publishes only through its own check (10.1, `Kody Runtime e2e (<environment>)`). They may
+exchange data, but neither waits on nor brings down the other:
+
+- No suite finding, count or failure to finish enters the Run's verdict. The Run is what its probes decide, as if the repository
+  had no suite: a suite regression is not a Run finding (the kind `e2e_regression` is no longer produced by the Run), an
+  undecided or missing suite does not make the Run `partly_tested` or neutral.
+- Only the Run's own cancellation (a new head or a user cancel) or a halt for safety (a leak or a security violation) stops the
+  suite. Every other end of the Run (a verdict, `errored` for any cause, `timed_out`, `could_not_boot`, skipped, a side that
+  stopped answering, a thrown error) lets the suite run to its own end and publish its own check.
+- The Run finishes first (state, comment, check, claims, admission slot freed by `onRunEnded`); then the workflow settles the
+  suite's step (`settleSuiteStage`), bounded by the suite's deadline, so no step is left running past the workflow.
+- A canary found in a suite artifact is the suite's own: the engine stops the suite and ends it `failed` (a security outcome, never
+  green or neutral, `concludeLeaked`), shown in its own check. It does not halt the Run, which no longer waits for it.
+
+The suite's classes (`regression`, `flaky`, `pre_existing`, `unclassified`, specs that did not run) and their cause words are
+shown in the suite's own check and on the Run page's e2e suite tab, not in the Run's verdict.
 
 ### 10.3 CI mode
 
@@ -659,8 +662,8 @@ SuiteEngine(request) -> SuiteResult
 |---|---|---|---|
 | Trigger | `RuntimeRunRequested` on a PR whose environment has a `suite` block, enabled for runs | PR event / `@kody runtime e2e` / a GitHub `check_suite` request | Template `ready` for a new main sha |
 | Sides | PR (suite), main/PR claims of the Run for probes | PR only | main only |
-| Publishes | the suite check + the Run's check/comment + findings | the suite check only | nothing on GitHub; the baseline row and the environment page |
-| Verdict | yes (10.2) | no | no |
+| Publishes | the suite check; the Run's own check/comment and findings come from its probes, independent of the suite | the suite check only | nothing on GitHub; the baseline row and the environment page |
+| Kody verdict | the Run's own, from its probes (10.2), never from the suite | no | no |
 | Billing | the Run's usage + suite machine-minutes | suite machine-minutes | suite machine-minutes, labelled `baseline` |
 
 The engine is a plain TypeScript module under `apps/runtime/src/worker/suite/` with ports (like `RunDeps`): the
@@ -676,7 +679,7 @@ as one step group; CI mode and baseline start it from their own command (`Runtim
 |---|---|---|
 | per spec | none unless the recipe sets `timeout.spec` | the runner's own, plus a host-side cap on each queue pull (6.2) |
 | per shard | 25 min, from the shard's own claim ready (a late shard gets the full cap, never past the Run's deadline) | engine kills the shard, `not_run` for the rest; an early finisher's second command (6.6) takes what is left of the cap |
-| suite stage in Run mode | 82 min from the Run's start, less 5 min for the verdict (77): `RUN_TIMEOUT_MS` 45 (the PR image's build and push) + shard cap 25 + re-run 12 (`SUITE_STAGE_BUDGET_MS`, `run-orchestrator.ts`); hard bound 90 (`SUITE_STAGE_HARD_MS`) | a flat 40 min cut a suite whose first shard was ready at +35 min. The shard's PR image wait ends at this deadline (the hub is sent it as `prImageDeadlineAt`), or at once when the image's builder is gone with no hold left; there is no separate 30 min cap. The Run joins the suite in `reporting`, which the 45 min sweep does not read |
+| suite stage in Run mode | 82 min from the Run's start, less 5 min for the verdict (77): `RUN_TIMEOUT_MS` 45 (the PR image's build and push) + shard cap 25 + re-run 12 (`SUITE_STAGE_BUDGET_MS`, `run-orchestrator.ts`); hard bound 90 (`SUITE_STAGE_HARD_MS`) | a flat 40 min cut a suite whose first shard was ready at +35 min. The shard's PR image wait ends at this deadline (the hub is sent it as `prImageDeadlineAt`), or at once when the image's builder is gone with no hold left; there is no separate 30 min cap. The workflow settles the suite after the Run ended, which the 45 min sweep does not read |
 | re-run phase | 12 min | 9.4 |
 | suite run total | 60 min | then `timed_out` |
 | exec polling | each poll under 600 s | protocol cap |
@@ -868,8 +871,8 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
 14. **Risk-first order and fail fast**. Test first: within a bin, failed-before then diff-covering then the rest by
     duration; balance unchanged; 3 of the first 10 specs failing (over 25%) stops the first pass and marks the rest
     `not_run`, 2 of 10 does not; reds on a dead local service and a shard's first spec are not counted.
-15. **Publish**: check slot, summary (with the selection reason), annotations (over 50 paged), conclusion rules; the Run
-    finding `e2e_regression` and verdict states (`partly_tested` when unclassified).
+15. **Publish**: check slot, summary (with the selection reason), annotations (over 50 paged), conclusion rules; the suite's own
+    check conclusion (the Run's verdict no longer reads it, 10.2).
 16. **Run orchestrator stage and CI mode trigger**; one engine, both modes' publish differences tested.
 17. **API, web, usage**: suite tab and page (selected vs full, why), settings, usage line (`baseline | pr | rerun |
     shadow`), org ceiling.

@@ -12,9 +12,9 @@ import { LlmBudgetExceededError, LlmUnavailableError } from '../agent/llm-gatewa
 import { runRuntimeRun } from './run-orchestrator';
 import { inMemoryRunDeps } from './testing';
 
-// docs/runtime/e2e-suites.md section 10.2: in Run mode the suite is a stage of the Run, after the probes. A regression of the
-// suite is a finding of kind e2e_regression and the verdict regression; flaky, pre-existing and the rest are no finding; an
-// undecided failure with no regression makes the Run partly tested, never no_regressions with part of the suite unknown.
+// docs/runtime/e2e-suites.md section 10.2: in Run mode the suite is a stage that runs beside the Run and is independent of it. The
+// Run's verdict is what its probes decide, as if the repository had no suite: nothing the suite finds, or fails to finish, enters
+// it, and the Run never waits for it. The suite publishes only through its own check.
 
 type Answers = NonNullable<FakeEnvironment['probes']>[string];
 const json = (status: number, body: string) => () => ({ http: { status, headers: {}, body } });
@@ -57,36 +57,33 @@ describe('the suite as a stage of the Run', () => {
         expect((await run(undefined)).result.state).toBe('no_regressions');
     });
 
-    it('a regression of the suite is a finding of kind e2e_regression, the verdict regression and a failed check', async () => {
+    it('a regression of the suite is no finding of the Run: the suite reports it in its own check', async () => {
         const { result, projection, check } = await run(stageOf({ status: 'ran', state: 'failed', classification: classification(test('cypress/e2e/a.cy.ts', 'regression')) }));
-        expect(result.state).toBe('regression');
-        expect(projection.findings!.map((f) => f.findingKind)).toEqual(['e2e_regression']);
-        expect(projection.findings![0]).toMatchObject({ entryPoint: 'cypress/e2e/a.cy.ts', verdict: 'finding' });
-        expect(check?.check?.conclusion).toBe('failure');
+        expect(result.state).toBe('no_regressions');
+        expect(projection.findings ?? []).toEqual([]);
+        expect(check?.check?.conclusion).toBe('success');
     });
 
-    it('flaky, pre-existing and unconfirmed failures are no finding and leave the Run as its probes made it, except the unconfirmed one, which holds it back from green', async () => {
-        const quiet = await run(stageOf({ status: 'ran', state: 'passed', classification: classification(test('a.cy.ts', 'flaky'), test('b.cy.ts', 'pre_existing')) }));
-        expect(quiet.result.state).toBe('no_regressions');
-        expect(quiet.projection.findings ?? []).toEqual([]);
-        const undecided = await run(stageOf({ status: 'ran', state: 'neutral', classification: classification(test('a.cy.ts', 'unclassified'), test('b.cy.ts', 'failed_unconfirmed')) }));
-        expect(undecided.result.state).toBe('partly_tested');
-        expect(undecided.check?.check?.conclusion).not.toBe('success');
-    });
-
-    it('a suite that could not run, or ended before it finished, makes the Run partly tested and never fails it', async () => {
-        for (const outcome of [{ status: 'unavailable' as const }, { status: 'ran' as const, state: 'timed_out' as const }, { status: 'ran' as const, state: 'errored' as const }]) {
-            const { result } = await run(stageOf(outcome));
-            expect(result.state).toBe('partly_tested');
+    it('whatever the suite classified or ended as, the Run is what its probes say', async () => {
+        const outcomes: SuiteStageResult[] = [
+            { status: 'ran', state: 'passed', classification: classification(test('a.cy.ts', 'flaky'), test('b.cy.ts', 'pre_existing')) },
+            { status: 'ran', state: 'neutral', classification: classification(test('a.cy.ts', 'unclassified'), test('b.cy.ts', 'failed_unconfirmed')) },
+            { status: 'unavailable' },
+            { status: 'ran', state: 'timed_out' },
+            { status: 'ran', state: 'errored' },
+        ];
+        for (const outcome of outcomes) {
+            const { result, projection } = await run(stageOf(outcome));
+            expect(result.state).toBe('no_regressions');
+            expect(projection.findings ?? []).toEqual([]);
         }
         const thrown = await run(stageOf(() => { throw new Error('the broker is down'); }));
-        expect(thrown.result.state).toBe('partly_tested');
+        expect(thrown.result.state).toBe('no_regressions');
     });
 
-    it('a canary found in an artifact of the suite halts the Run, as a canary anywhere else does', async () => {
-        const { result, check } = await run(stageOf({ status: 'ran', state: 'failed', leaked: true }));
-        expect(result.state).toBe('halted');
-        expect(check?.check?.conclusion).not.toBe('success');
+    it('a canary found in an artifact of the suite is the suite\'s own: it ends failed in its check, and the Run (its own probes) is not halted by it', async () => {
+        const { result } = await run(stageOf({ status: 'ran', state: 'failed', leaked: true }));
+        expect(result.state).toBe('no_regressions');
     });
 
     it('hands the stage the Run\'s canaries, so the artifacts it keeps are watched for them', async () => {
@@ -157,7 +154,7 @@ describe('the suite as a stage of the Run', () => {
 // The suite starts with the Run, not after its probes (docs/runtime/e2e-suites.md sections 2.2, 11 and 12): the stage runs while
 // the Run boots, probes and judges intent, and the verdict joins it. The suite is one step of the workflow (as the early plan is),
 // so which of its inner steps ran when never decides the order of the Run's own step ids.
-describe('the suite runs beside the Run, joined before the verdict', () => {
+describe('the suite runs beside the Run and the verdict never waits for it', () => {
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
     /** The shop whose base side takes `ms` to boot, and the order in which the Run reached the machines and the stage. */
@@ -203,11 +200,36 @@ describe('the suite runs beside the Run, joined before the verdict', () => {
         expect(both.result).toMatchObject({ state: 'no_regressions' });
     });
 
-    it('still waits for a suite that outlasts the Run, and the verdict carries its result', async () => {
-        const stage: SuiteStage = { run: async () => (await sleep(150), { status: 'ran', state: 'failed', classification: classification(test('cypress/e2e/a.cy.ts', 'regression')) }) };
-        const { result, projection } = await runWith(slowBoot(1, []), stage);
-        expect(result).toMatchObject({ state: 'regression' });
-        expect(projection.findings!.map((f) => f.findingKind)).toEqual(['e2e_regression']);
+    it('publishes its verdict without waiting for a suite that outlasts it, then the workflow waits for the suite', async () => {
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const events: string[] = [];
+        let verdictStepRan = false;
+        const stage: SuiteStage = { run: async () => (await gate, events.push('suite:ended'), { status: 'ran', state: 'failed', classification: classification(test('cypress/e2e/a.cy.ts', 'regression')) }) };
+        const { result, projection } = await runWith(slowBoot(1, []), stage, undefined, undefined, (h) => {
+            const step = h.deps.step;
+            h.deps.step = async (name, fn) => {
+                const out = await step(name, fn);
+                if (name === 'verdict') {
+                    verdictStepRan = true;
+                    events.push('verdict');
+                }
+                return out;
+            };
+            // The suite is released only once the Run's own end is published.
+            const poll = setInterval(() => {
+                if (verdictStepRan) (clearInterval(poll), setTimeout(release, 20));
+            }, 5);
+        });
+        expect(result).toMatchObject({ state: 'no_regressions' });
+        expect(projection.findings ?? []).toEqual([]);
+        expect(events).toEqual(['verdict', 'suite:ended']);
+    });
+
+    it('a suite that never ends before the verdict step does not hold the verdict (the suite is bounded by its own deadline)', async () => {
+        const stage: SuiteStage = { run: async () => (await sleep(80), { status: 'ran', state: 'timed_out' }) };
+        const { result } = await runWith(slowBoot(1, []), stage);
+        expect(result).toMatchObject({ state: 'no_regressions' });
     });
 
     it("a suite that throws leaves the Run's own probe results as they are", async () => {
@@ -216,7 +238,7 @@ describe('the suite runs beside the Run, joined before the verdict', () => {
         const verdicts = (p: typeof ok.projection) => (p.probes ?? []).map((x) => ({ probeId: x.probeId, verdict: x.verdict, reason: x.reason }));
         expect(verdicts(broken.projection)).toEqual(verdicts(ok.projection));
         expect(verdicts(ok.projection).length).toBeGreaterThan(0);
-        expect(broken.result).toMatchObject({ state: 'partly_tested' });
+        expect(broken.result).toMatchObject({ state: 'no_regressions' });
     });
 
     it('a Run that is cancelled while it boots cancels its suite and ends only when the suite has stopped', async () => {
@@ -350,13 +372,13 @@ describe('the suite runs beside the Run, joined before the verdict', () => {
             expect(w.seen.ended).toBe('stopped');
         });
 
-        it('a Run that reaches its verdict still joins the suite: the verdict carries its result', async () => {
+        it('a Run that reaches its verdict does not wait for the suite: its state is final first, the suite ends on its own, the workflow returns after it', async () => {
             const w = watchedSuite();
             const { result } = await runWith(shop(), w.stage, undefined, undefined, w.arrange);
             expect(result).toMatchObject({ state: 'no_regressions' });
             expect(w.seen.ended).toBe('finished');
-            // The Run's own end comes after the suite's: it was joined, not left behind.
-            expect(w.seen.runStateAtEnd).not.toBe('no_regressions');
+            // The Run's own verdict was published before the suite ended.
+            expect(w.seen.runStateAtEnd).toBe('no_regressions');
         });
     });
 });
