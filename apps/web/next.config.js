@@ -1,14 +1,5 @@
 const path = require('path');
 
-let withBundleAnalyzer = (config) => config;
-
-if (process.env.ANALYZE === 'true') {
-    // Só carrega o bundle analyzer se a variável ANALYZE for 'true'
-    withBundleAnalyzer = require('@next/bundle-analyzer')({
-        enabled: true,
-    });
-}
-
 // Pin the project root to the monorepo root so Next/Turbopack can resolve
 // `@libs/*` imports (which traverse to `../../libs/*`). Pinning this
 // explicitly — instead of letting Next auto-detect via lockfile — keeps
@@ -77,10 +68,15 @@ const nextConfig = {
     // Runs through `babel-plugin-react-compiler`, which costs ~13s per build.
     // Next 16.3 ships the native Rust port behind
     // `experimental.turbopackRustReactCompiler`, but it hard-throws when the
-    // build is not Turbopack — and `build-analyze` still runs `--webpack` —
-    // so it stays off until the analyzer moves off webpack.
+    // build is not Turbopack. Every script now builds with Turbopack
+    // (`build-analyze` runs `next analyze`), so turning it on is a separate,
+    // measured change.
     reactCompiler: true,
     experimental: {
+        // TypeScript 7 ships no JS compiler API (only the `tsc` binary), so
+        // Next must read tsconfig and type-check through the CLI. Without this
+        // `next build` fails with "TypeScript API missing".
+        useTypeScriptCli: true,
         // Tree-shake barrel-heavy packages: import only the icons/helpers a
         // module actually uses instead of pulling the whole package into the
         // chunk. lucide-react is imported in ~223 files; date-fns in ~18;
@@ -218,4 +214,4 @@ const nextConfig = {
     // needed at all.
 };
 
-module.exports = withBundleAnalyzer(nextConfig);
+module.exports = nextConfig;

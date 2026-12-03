@@ -320,7 +320,9 @@ export function estimateTextTokens(
         worstCase?: boolean;
     },
 ): number {
-    if (!text) {
+    // A non-string (an object with a huge `length` from parsed input) is not
+    // text, and must not set the bound of the character loop.
+    if (typeof text !== 'string' || !text) {
         return 0;
     }
     const worstCase = options?.worstCase === true;

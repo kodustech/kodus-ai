@@ -27,6 +27,8 @@ const buildController = (
         null as any, // centralizedConfigDownloadZipUseCase
         null as any, // centralizedConfigInitUseCase
         null as any, // codeBaseConfigService
+        null as any, // connectionAccess
+        null as any, // connectionScope
     );
 
 describe('ParametersController › createOrUpdate with code_review_config', () => {

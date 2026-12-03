@@ -528,7 +528,9 @@ const formSchema = z
 
 export const RegisterPageContent = () => {
     const form = useForm<z.infer<typeof formSchema>>({
-        resolver: zodResolver(formSchema, { async: true }, { mode: "async" }),
+        // Zod 4's parseAsync always runs with `async: true`; resolvers 7 types the
+        // second argument as Zod 4's ParseContext, which has no `async` key.
+        resolver: zodResolver(formSchema, undefined, { mode: "async" }),
         mode: "all",
         defaultValues: {
             name: "",

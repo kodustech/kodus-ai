@@ -1,5 +1,6 @@
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
+import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { createLogger } from '@libs/core/log/logger';
 import pLimit from 'p-limit';
 
@@ -25,6 +26,7 @@ import {
     isFileMatchingGlobCaseInsensitive,
 } from '@libs/common/utils/glob-utils';
 import {
+    CreateAuthIntegrationResult,
     CreateAuthIntegrationStatus,
     IntegrationCategory,
     IntegrationConfigKey,
@@ -1376,6 +1378,7 @@ export class BitbucketCloudService implements Omit<
                 team: {
                     uuid: organizationAndTeamData.teamId,
                 },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -1690,6 +1693,7 @@ export class BitbucketCloudService implements Omit<
                         uuid: organizationAndTeamData.organizationId,
                     },
                     team: { uuid: organizationAndTeamData.teamId },
+                    ...connectionScope(organizationAndTeamData),
                     status: true,
                     platform: PlatformType.BITBUCKET,
                 }),
@@ -3362,7 +3366,8 @@ export class BitbucketCloudService implements Omit<
         username?: string;
         email?: string;
         host?: string;
-    }): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+        newConnection?: boolean;
+    }): Promise<CreateAuthIntegrationResult> {
         try {
             let res: {
                 success: boolean;
@@ -3383,6 +3388,7 @@ export class BitbucketCloudService implements Omit<
                     username: params.username,
                     email: params.email,
                     host: params.host,
+                    newConnection: params.newConnection,
                 });
             } else if (params && params?.authMode === AuthMode.BASIC) {
                 // Basic is how a Data Center host authenticates (#2570): there
@@ -3477,6 +3483,7 @@ export class BitbucketCloudService implements Omit<
                     uuid: params.organizationAndTeamData.organizationId,
                 },
                 team: { uuid: params.organizationAndTeamData.teamId },
+                ...connectionScope(params.organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -3559,6 +3566,7 @@ export class BitbucketCloudService implements Omit<
                         uuid: organizationAndTeamData.organizationId,
                     },
                     team: { uuid: organizationAndTeamData.teamId },
+                    ...connectionScope(organizationAndTeamData),
                     platform: PlatformType.BITBUCKET,
                 })
             )?.uuid;
@@ -4210,6 +4218,7 @@ export class BitbucketCloudService implements Omit<
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -4245,7 +4254,8 @@ export class BitbucketCloudService implements Omit<
         token: string;
         email?: string;
         host?: string;
-    }): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+        newConnection?: boolean;
+    }): Promise<CreateAuthIntegrationResult> {
         try {
             const { organizationAndTeamData, token, username, email } = params;
 
@@ -4287,11 +4297,16 @@ export class BitbucketCloudService implements Omit<
                 host: params.host,
             };
 
-            await this.handleIntegration(authDetails, organizationAndTeamData);
+            const integrationId = await this.handleIntegration(
+                authDetails,
+                organizationAndTeamData,
+                { newConnection: params?.newConnection },
+            );
 
             return {
                 success: true,
                 status: CreateAuthIntegrationStatus.SUCCESS,
+                integrationId,
             };
         } catch (err) {
             const linkError = toIntegrationLinkError(err, 'Bitbucket Cloud');
@@ -4353,18 +4368,26 @@ export class BitbucketCloudService implements Omit<
         }
     }
 
+    /** Saves the credentials on their connection; answers its id. */
     async handleIntegration(
         authDetails: BitbucketAuthDetail,
         organizationAndTeamData: OrganizationAndTeamData,
-    ): Promise<void> {
-        await this.integrationService.saveCodeManagementAuth(
-            organizationAndTeamData,
-            PlatformType.BITBUCKET,
-            authDetails,
-            // A Data Center credential before this one: its repository ids
-            // are that server's, and the team must pick Cloud's.
-            { resetsSelection: (previous) => isDataCenterAuth(previous) },
-        );
+        options: { newConnection?: boolean } = {},
+    ): Promise<string | undefined> {
+        const integration =
+            await this.integrationService.saveCodeManagementAuth(
+                organizationAndTeamData,
+                PlatformType.BITBUCKET,
+                authDetails,
+                {
+                    // A Data Center credential before this one on the same
+                    // connection: its repository ids are that server's, and it
+                    // must pick Cloud's.
+                    resetsSelection: (previous) => isDataCenterAuth(previous),
+                    newConnection: options.newConnection,
+                },
+            );
+        return integration?.uuid;
     }
 
     async addAccessToken(
@@ -5678,7 +5701,21 @@ export class BitbucketCloudService implements Omit<
                     return;
                 }
 
-                for (const repo of repositories) {
+                // The hook URL is shared: a repository another connection
+                // still lists keeps it.
+                const integrationId = (
+                    authDetails as { integrationId?: string }
+                ).integrationId;
+                const listedElsewhere = integrationId
+                    ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
+                          params.organizationAndTeamData.organizationId,
+                          integrationId,
+                      )
+                    : new Set<string>();
+
+                for (const repo of (repositories ?? []).filter(
+                    (r) => !listedElsewhere.has(String(r?.id)),
+                )) {
                     try {
                         const existingHooks = await bitbucketAPI.webhooks
                             .listForRepo({

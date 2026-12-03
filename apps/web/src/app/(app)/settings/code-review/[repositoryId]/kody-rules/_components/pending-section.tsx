@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Button } from "@components/ui/button";
 import {
     Collapsible,
@@ -28,11 +28,16 @@ import {
 } from "@services/kodyRules/types";
 import { isCentralizedPrResponse } from "@services/parameters/types";
 import { ArrowRightIcon, ChevronDownIcon } from "lucide-react";
-import PierreDiff from "src/app/(app)/pull-requests/[repositoryId]/[prNumber]/_components/pierre-diff";
 import { cn } from "src/core/utils/components";
 
 import { getCentralizedPrToastPayload } from "../../../_utils/centralized-pr-feedback";
 import { OriginBadge } from "./origin-badge";
+
+// @pierre/diffs is ~450 KB raw; only expanded pending rows draw a diff.
+const PierreDiff = lazy(
+    () =>
+        import("src/app/(app)/pull-requests/[repositoryId]/[prNumber]/_components/pierre-diff"),
+);
 
 // How many items the block shows before "See all" — enough to see what is
 // waiting without pushing the active list below the fold.
@@ -386,15 +391,24 @@ export const PendingSection = ({
                                                 review carefully.
                                             </div>
                                         ) : (
-                                            <PierreDiff
-                                                fileName={
-                                                    target.title ||
-                                                    entityNoun(r)
-                                                }
-                                                oldCode={buildDiffDoc(target)}
-                                                newCode={buildDiffDoc(r)}
-                                                diffStyle="unified"
-                                            />
+                                            <Suspense
+                                                fallback={
+                                                    <div className="flex items-center justify-center py-8">
+                                                        <div className="border-text-tertiary/30 border-t-text-tertiary size-4 animate-spin rounded-full border-2" />
+                                                    </div>
+                                                }>
+                                                <PierreDiff
+                                                    fileName={
+                                                        target.title ||
+                                                        entityNoun(r)
+                                                    }
+                                                    oldCode={buildDiffDoc(
+                                                        target,
+                                                    )}
+                                                    newCode={buildDiffDoc(r)}
+                                                    diffStyle="unified"
+                                                />
+                                            </Suspense>
                                         )}
 
                                         <div className="flex flex-wrap justify-end gap-2">

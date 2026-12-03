@@ -24,6 +24,7 @@ import {
     SaveCodeManagementAuthOptions,
 } from '@libs/integrations/domain/integrations/contracts/integration.repository.contracts';
 import { IntegrationEntity } from '@libs/integrations/domain/integrations/entities/integration.entity';
+import { connectionToUpdateAmong } from '@libs/integrations/domain/integrations/utils/connection-to-update';
 import { IIntegration } from '@libs/integrations/domain/integrations/interfaces/integration.interface';
 
 import { AuthIntegrationModel } from './schemas/authIntegration.model';
@@ -31,8 +32,9 @@ import { IntegrationModel } from './schemas/integration.model';
 
 // Setups that raced before the team lock left duplicate pairs behind. Before
 // reads had an order, Postgres returned the lowest id, and the team's
-// repository selection was saved against that pair. Reads and setup keep
-// picking it (active first), so those teams stay ready for reviews.
+// repository selection was saved against that pair. A read that names no
+// connection keeps picking it (active first), so those teams stay ready for
+// reviews.
 const FIRST_ACTIVE: FindOptionsOrder<IntegrationModel> = {
     status: 'DESC',
     uuid: 'ASC',
@@ -46,6 +48,11 @@ export class IntegrationRepository implements IIntegrationRepository {
     ) {}
 
     async find(filter?: Partial<IIntegration>): Promise<IntegrationEntity[]> {
+        // An id left undefined drops out of the where clause and widens the
+        // read to every organization (or every team of it).
+        if (!filter?.organization?.uuid) return [];
+        if (filter.team && !filter.team.uuid) return [];
+
         try {
             const {
                 organization,
@@ -81,6 +88,7 @@ export class IntegrationRepository implements IIntegrationRepository {
                     ...authIntegrationCondition,
                 },
                 relations: ['authIntegration'],
+                order: { createdAt: 'ASC' },
             };
 
             const integration =
@@ -199,7 +207,7 @@ export class IntegrationRepository implements IIntegrationRepository {
     }
 
     async saveCodeManagementAuth(
-        { organizationId, teamId }: OrganizationAndTeamData,
+        { organizationId, teamId, integrationId }: OrganizationAndTeamData,
         platform: PlatformType,
         authDetails: Record<string, unknown>,
         options: SaveCodeManagementAuthOptions = {},
@@ -217,16 +225,22 @@ export class IntegrationRepository implements IIntegrationRepository {
 
                 const organization = { uuid: organizationId };
                 const team = { uuid: teamId };
-                const existing = await manager.findOne(IntegrationModel, {
-                    where: { organization, team, platform },
-                    relations: { authIntegration: true },
-                    order: FIRST_ACTIVE,
-                });
+                // Read under the lock, so a concurrent connect sees this one.
+                const existing = connectionToUpdateAmong(
+                    await manager.find(IntegrationModel, {
+                        where: { organization, team, platform },
+                        relations: { authIntegration: true },
+                        order: { createdAt: 'ASC' },
+                    }),
+                    { integrationId, newConnection: options.newConnection },
+                );
                 const previous = existing?.authIntegration?.authDetails;
                 if (previous && options.resetsSelection?.(previous)) {
+                    // Only this connection's: its repository ids are the old
+                    // server's. The workspace's other connections keep theirs.
                     await manager.query(
-                        'DELETE FROM integration_configs WHERE team_id = $1 AND "configKey" = $2',
-                        [teamId, IntegrationConfigKey.REPOSITORIES],
+                        'DELETE FROM integration_configs WHERE integration_id = $1 AND "configKey" = $2',
+                        [existing.uuid, IntegrationConfigKey.REPOSITORIES],
                     );
                 }
                 const authIntegration = await manager.save(

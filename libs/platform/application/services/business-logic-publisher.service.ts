@@ -386,7 +386,10 @@ export class BusinessLogicPublisher {
         const run = buildRun(request, result, {
             trigger: input.trigger,
             headSha: input.headSha,
-            author: detectAuthor(input.commits, input.authorLogin),
+            author: detectAuthor(input.commits, input.authorLogin, {
+                body: request.pullRequest?.body,
+                headRef: request.pullRequest?.headRef,
+            }),
             pendingSince: input.pendingSince,
             previewId: input.previewId,
         });

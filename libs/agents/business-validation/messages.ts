@@ -3,6 +3,7 @@ import type {
     Task,
     TaskReference,
 } from './business-validation.types';
+import { RERUN_COMMAND } from './render';
 import { referenceLabel } from './task-references';
 
 /**
@@ -176,6 +177,35 @@ The model that checks business logic is set to write up to ${answerTokens} token
     return `## 🤔 Too large for the model
 
 The task, the pull request description and this PR's changes don't fit the input window of the model that checks business logic (${contextWindowTokens} tokens): not one changed file fits beside the task. Nothing was checked. A model with a larger window in the Business Logic settings, or a shorter task, lets Kody read the code.`;
+}
+
+/** The judge's model that ran out of time, and the limit it had (#2747). */
+export interface JudgeTimeout {
+    /** The team's own model; absent when Kodus runs the judge. */
+    model?: string;
+    seconds: number;
+    /** The repository or directory sets its own model, which wins over Routing. */
+    overridden?: boolean;
+}
+
+export function judgeTimeoutMessage({
+    model,
+    seconds,
+    overridden,
+}: JudgeTimeout): string {
+    if (!model) {
+        return `## ⏱️ The model didn't answer in time
+
+The model that checks business logic didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. This is usually temporary: run \`${RERUN_COMMAND}\` to check it again.`;
+    }
+    if (overridden) {
+        return `## ⏱️ The model didn't answer in time
+
+\`${model}\`, the model this repository's code review settings use, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. That model wins over Routing, so pick a faster one in the repository's (or directory's) code review settings. Then run \`${RERUN_COMMAND}\`.`;
+    }
+    return `## ⏱️ The model didn't answer in time
+
+\`${model}\`, the model that checks business logic, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. The same model will likely run out of time again: pick a faster model for Business Rules in the code review settings (Routing). Then run \`${RERUN_COMMAND}\`.`;
 }
 
 export function judgeFailedMessage(): string {

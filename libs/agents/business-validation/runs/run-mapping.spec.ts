@@ -682,3 +682,33 @@ describe('sameResult (#2423)', () => {
         );
     });
 });
+
+describe('detectAuthor · an agent that leaves no trailer', () => {
+    const person = [{ message: 'feat: export', authorName: 'dana' }];
+
+    it('names Claude Code from the line it adds to the PR description', () => {
+        expect(
+            detectAuthor(person, 'dana', {
+                body: 'Adds the export.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)',
+            }),
+        ).toMatchObject({ kind: 'agent', agent: 'Claude Code' });
+    });
+
+    it("names the agent from its branch prefix, as Codex's and Cursor's are", () => {
+        expect(
+            detectAuthor(person, 'dana', { headRef: 'codex/export-csv' }),
+        ).toMatchObject({ kind: 'agent', agent: 'Codex' });
+        expect(
+            detectAuthor(person, 'dana', { headRef: 'cursor/fix-header-1a2b' }),
+        ).toMatchObject({ kind: 'agent', agent: 'Cursor' });
+    });
+
+    it('keeps a person who only mentions an agent in the description', () => {
+        expect(
+            detectAuthor(person, 'dana', {
+                body: 'Fixes the Claude provider timeout.',
+                headRef: 'fix/claude-timeout',
+            }),
+        ).toMatchObject({ kind: 'person' });
+    });
+});

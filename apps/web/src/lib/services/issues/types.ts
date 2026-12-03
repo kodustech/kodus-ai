@@ -76,7 +76,13 @@ export type IssueListItem = {
     createdAt: string;
     filePath: string;
     label: IssueCategory;
-    repository: { name: string; id: string };
+    repository: {
+        name: string;
+        id: string;
+        platform?: string;
+        /** The Git instance; set on deep scan findings. */
+        host?: string;
+    };
     severity: SeverityLevel;
     status: IssueStatus;
     title: string;

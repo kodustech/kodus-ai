@@ -3,7 +3,16 @@ import {
     TooltipContent,
     TooltipTrigger,
 } from "@components/ui/tooltip";
-import { ColumnDef } from "@tanstack/react-table";
+import {
+    columnOrderingFeature,
+    columnPinningFeature,
+    columnSizingFeature,
+    columnVisibilityFeature,
+    metaHelper,
+    rowSelectionFeature,
+    tableFeatures,
+    type ColumnDef,
+} from "@tanstack/react-table";
 import {
     addDays,
     eachWeekOfInterval,
@@ -15,6 +24,21 @@ import { pluralize } from "src/core/utils/string";
 
 type Type = [string, Array<{ date: string; prCount: number }>];
 
+/**
+ * Sticky "developer" column: pinning (start/end, v9's logical names for
+ * left/right), ordering for `getIsLastColumn`, sizing for widths and offsets.
+ */
+export const teamActivityTableFeatures = tableFeatures({
+    columnVisibilityFeature,
+    columnOrderingFeature,
+    columnPinningFeature,
+    columnSizingFeature,
+    rowSelectionFeature,
+    columnMeta: metaHelper<{ align?: "left" | "center" | "right" }>(),
+});
+
+type Features = typeof teamActivityTableFeatures;
+
 const prsClassname = "bg-(--color-danger)";
 const commitsClassname = "bg-[hsl(244,100%,78%)]";
 
@@ -24,7 +48,7 @@ export const getColumns = ({
 }: {
     startDate: string;
     endDate: string;
-}): ColumnDef<Type>[] => {
+}): ColumnDef<Features, Type>[] => {
     const interval = eachWeekOfInterval({
         start: new Date(startDate),
         end: new Date(endDate),
@@ -154,7 +178,7 @@ export const getColumns = ({
                         </>
                     );
                 },
-            } satisfies ColumnDef<Type>;
+            } satisfies ColumnDef<Features, Type>;
         }),
     ];
 };
