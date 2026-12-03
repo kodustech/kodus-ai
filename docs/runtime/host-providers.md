@@ -698,6 +698,9 @@ Rules:
 - **Replacement.** A new template is recorded in `runtime_env_templates` (org, environment, fingerprint, snapshot name,
   state). Once it is `ready`, the older one of that environment is marked replaced and its saved snapshot deleted. A
   name is at most 63 characters (`^[a-z0-9][a-z0-9-]{0,62}$`), so org and environment go in as short hashes.
+- **A save boat cancelled is asked once more.** A save whose archival boat reports `status=cancelled` (the machine kept)
+  is removed and asked again once (`template.save_retry`); a second failure, or any other, fails the build `save_failed:<status>`
+  (`timeout` when it is still saving after the polls) and the environment waits the 30-minute failure backoff.
 - **A build starts from the environment's previous template.** When the environment has a ready template on the same
   pool and the same cell base as the pool's now, the setup host is created `from` that template's snapshot, not from the
   cell base. Its disk already holds the images, the build cache (`cache/env/<key>`), the build state and the registry

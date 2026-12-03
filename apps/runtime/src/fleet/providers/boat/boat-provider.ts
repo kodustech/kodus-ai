@@ -176,7 +176,7 @@ export class BoatHostProvider implements HostProvider {
 
     readonly images: HostImagePort = {
         save: async ({ providerId, name }): Promise<SavedImage> => {
-            const r = await this.call<{ snapshot?: { name: string; status: string } }>('POST', '/saved-snapshots', { sandboxId: providerId, name });
+            const r = await this.call<{ snapshot?: { name: string; status: string; error?: string } }>('POST', '/saved-snapshots', { sandboxId: providerId, name });
             return imageOf(r.snapshot ?? { name, status: 'saving' });
         },
         get: async (name): Promise<SavedImage | null> => {
@@ -229,4 +229,12 @@ function hostOf(s: BoatSandbox): ProviderHost {
     };
 }
 
-const imageOf = (s: { name: string; status: string }): SavedImage => ({ name: s.name, state: s.status === 'ready' ? 'ready' : s.status === 'failed' ? 'failed' : 'saving' });
+/**
+ * A saved snapshot's state, and for a failed one the archival's own status as a bounded word (boat's error reads "archival snapshot
+ * <id> did not complete (status=cancelled); machine kept alive"): only `[a-z_]` survives, never the error text.
+ */
+const imageOf = (s: { name: string; status: string; error?: string }): SavedImage => {
+    const state = s.status === 'ready' ? 'ready' : s.status === 'failed' ? 'failed' : 'saving';
+    const reason = state === 'failed' ? /\(status=([a-z_]{1,20})\)/.exec(s.error ?? '')?.[1] : undefined;
+    return { name: s.name, state, ...(reason ? { reason } : {}) };
+};

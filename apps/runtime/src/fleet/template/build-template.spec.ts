@@ -167,6 +167,28 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', old, BASE));
     });
 
+    it('a save the provider cancelled is asked once more and the template is ready', async () => {
+        const w = world();
+        const save = w.provider.images.save.bind(w.provider.images);
+        let calls = 0;
+        w.provider.images.save = async (r) => (++calls === 1 ? { name: r.name, state: 'failed', reason: 'cancelled' } : save(r));
+        expect((await buildEnvironmentTemplate(w.req, w.deps)).ok).toBe(true);
+        expect(calls).toBe(2);
+    });
+
+    it('a save cancelled twice fails once, naming the cancel, and a plain failure is never asked again', async () => {
+        const w = world();
+        let calls = 0;
+        w.provider.images.save = async ({ name }) => (calls++, { name, state: 'failed', reason: 'cancelled' });
+        expect(await buildEnvironmentTemplate(w.req, w.deps)).toMatchObject({ ok: false, reason: 'save_failed', cause: 'cancelled' });
+        expect(calls).toBe(2);
+        const v = world();
+        let plain = 0;
+        v.provider.images.save = async ({ name }) => (plain++, { name, state: 'failed' });
+        await buildEnvironmentTemplate(v.req, v.deps);
+        expect(plain).toBe(1);
+    });
+
     it("the template's name fits boat's saved-snapshot names and keeps the org's id out of it", () => {
         const name = templateNameOf('org-with-a-very-long-identifier-0000000000000000', 'env-with-a-long-id-11111111', FP);
         expect(name).toMatch(/^[a-z0-9][a-z0-9-]{0,62}$/);

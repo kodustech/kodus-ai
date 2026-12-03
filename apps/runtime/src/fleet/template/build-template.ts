@@ -94,6 +94,8 @@ const isAccountRefusal = (e: unknown): boolean => e instanceof ProviderError && 
 
 /** Ends the stored failure of a build that started from the previous template: the next attempt starts from the cell base. */
 export const TEMPLATE_SOURCED_FAILURE = '@template';
+/** A provider's saved-image `reason` for a save it cancelled while keeping the machine: the one failure the build asks again for. */
+export const SAVE_CANCELLED = 'cancelled';
 
 export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: BuildTemplateDeps): Promise<BuildTemplateResult> {
     // Customer data at rest in the provider needs legal sign-off: until then the pool's admission list is the gate.
@@ -251,12 +253,24 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
             d.log?.('template.empty', { environmentId: req.environmentId, poolId: req.poolId, wanted: counts.bakeImagesWanted });
             return await fail('template_empty', counts.bakeImagesWanted !== undefined ? `wanted_${counts.bakeImagesWanted}` : undefined);
         }
-        let image = await images.save({ providerId, name });
-        for (let i = 0; image.state === 'saving' && i < d.poll.attempts; i++) {
-            await d.poll.sleep(d.poll.intervalMs ?? 10_000);
-            image = (await images.get(name)) ?? { name, state: 'failed' };
+        const saveImage = async () => {
+            let image = await images.save({ providerId, name });
+            for (let i = 0; image.state === 'saving' && i < d.poll.attempts; i++) {
+                await d.poll.sleep(d.poll.intervalMs ?? 10_000);
+                image = (await images.get(name)) ?? { name, state: 'failed' };
+            }
+            return image;
+        };
+        let image = await saveImage();
+        // The provider cancelled the save and kept the machine (boat, dev 2026-12-03: "archival snapshot ... did not complete
+        // (status=cancelled); machine kept alive"): the bake is fine, so the failed name is removed and the save is asked once more
+        // instead of holding the environment for the failure backoff.
+        if (image.state === 'failed' && image.reason === SAVE_CANCELLED) {
+            d.log?.('template.save_retry', { environmentId: req.environmentId, poolId: req.poolId, reason: image.reason });
+            await images.remove(name).catch(() => undefined);
+            image = await saveImage();
         }
-        if (image.state !== 'ready') return await fail('save_failed');
+        if (image.state !== 'ready') return await fail('save_failed', image.state === 'saving' ? 'timeout' : image.reason);
         retired = (await d.store.promote(key, bake.sha)).filter((older) => older !== name);
         // Ready, never failed for it; the warning says the next PR build starts without the cache this one should have left.
         if (bake.cacheSaved === false) d.log?.('template.cache_not_saved', { environmentId: req.environmentId, poolId: req.poolId, warning: CACHE_NOT_SAVED_DETAIL });

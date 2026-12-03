@@ -45,7 +45,9 @@ export class RecordedBoat {
     readonly calls: Array<{ method: string; path: string; headers: Record<string, string>; body?: any }> = [];
     private readonly idempotency = new Map<string, { body: string; id: string }>();
     private readonly failures: Array<{ route: string; answer: Answer }> = [];
-    private readonly saved = new Map<string, { name: string; status: string; sourceSandboxId: string; createdAt: string }>();
+    private readonly saved = new Map<string, { name: string; status: string; sourceSandboxId: string; createdAt: string; error?: string }>();
+    /** Set: the next save read settles as failed with this error (boat's archival message), instead of ready. */
+    saveError?: string;
     /** The commands run on a sandbox (POST /sandboxes/{id}/commands). */
     readonly commands: Array<{ id: string; command: string; timeoutSeconds: number }> = [];
     private seq = 0;
@@ -204,7 +206,8 @@ export class RecordedBoat {
             const snap = this.saved.get(decodeURIComponent(path.slice('/saved-snapshots/'.length)));
             if (!snap) return notFound;
             // A save settles between two reads here; on boat it takes seconds to minutes.
-            snap.status = 'ready';
+            if (this.saveError && snap.status === 'saving') Object.assign(snap, { status: 'failed', error: this.saveError });
+            else if (snap.status === 'saving') snap.status = 'ready';
             return { status: 200, body: { ok: true, type: 'snapshot.saved', snapshot: { ...snap } } };
         }
         if (route === 'DELETE /saved-snapshots/{name}') {

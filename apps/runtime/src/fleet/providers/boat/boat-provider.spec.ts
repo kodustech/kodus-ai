@@ -177,6 +177,17 @@ describe('the boat adapter', () => {
         expect(await provider.images.get('kodus-env-a-b-c')).toBeNull();
     });
 
+    it("a failed save keeps only the archival's status word as its reason, never boat's message", async () => {
+        const { provider, boat } = make();
+        const h = await provider.create(request());
+        boat.saveError = 'archival snapshot 24826cb3 did not complete (status=cancelled); machine kept alive';
+        await provider.images.save({ providerId: h.providerId, name: 'kodus-env-a-b-c' });
+        expect(await provider.images.get('kodus-env-a-b-c')).toEqual({ name: 'kodus-env-a-b-c', state: 'failed', reason: 'cancelled' });
+        boat.saveError = 'disk full';
+        await provider.images.save({ providerId: h.providerId, name: 'kodus-env-d-e-f' });
+        expect(await provider.images.get('kodus-env-d-e-f')).toEqual({ name: 'kodus-env-d-e-f', state: 'failed' });
+    });
+
     it('never puts the token or a boat message in an error', async () => {
         const { boat, provider } = make();
         boat.failNext('POST /sandboxes', { status: 400, body: { ok: false, code: 'invalid_files', message: 'files[0] kcf_test-token is bad', error: { code: 'invalid_files', message: 'kcf_test-token', status: 400 } } });
