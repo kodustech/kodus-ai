@@ -106,8 +106,8 @@ function errorCode(e) {
  * Stops at the first step that fails, takes a screenshot of it, and marks
  * the rest skipped. Never evaluates anything from the probe in the page.
  */
-export async function playSteps({ steps, origin, page, shoot, now, deadline, checkActive = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
-    const out = [];
+export async function playSteps({ steps, origin, page, shoot, now, deadline, checkActive = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), out = [] }) {
+    // `out` is the caller's, so a run cut short still has the steps played so far.
     let failed = false;
     const left = () => Math.max(0, deadline - now());
     for (let index = 0; index < steps.length; index++) {

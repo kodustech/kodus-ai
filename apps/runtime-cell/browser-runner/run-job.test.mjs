@@ -194,3 +194,35 @@ test('elapsed timestamps stay integer milliseconds for the Go decoder', async ()
     assert.ok(result.console.every((s) => Number.isInteger(s.at)));
     assert.ok(result.network.every((s) => Number.isInteger(s.at) && Number.isInteger(s.ms)));
 });
+
+const hardJob = (evidence = 'full') => ({ ...input(evidence), steps: [{ screenshot: 'first' }, { goto: '/' }, { screenshot: 'last' }] });
+
+test('a deadline expiring mid-run still returns a failed result with the partial files', async () => {
+    let expire;
+    const f = fakePlaywright();
+    f.browser.version = () => '131.0.1';
+    let entered = false;
+    f.page.goto = () => { entered = true; return new Promise(() => {}); };
+    const pending = execute(f, hardJob(), { setTimer: (fn) => { expire = fn; return 1; }, clearTimer: () => {} });
+    while (!entered) await new Promise((resolve) => setImmediate(resolve));
+    f.page.emit('console', { type: () => 'log', text: () => 'before the stall' });
+    f.advance(30_001); expire();
+    const { result, files } = await pending;
+    assert.match(result.failure, /^runner failed: runner deadline/);
+    assert.equal(result.browserVersion, '131.0.1');
+    assert.deepEqual(result.steps.map((s) => [s.ok, s.error]), [[true, undefined], [false, 'timeout'], [false, 'skipped']]);
+    assert.ok(result.console.some((c) => c.text === 'before the stall') && result.console.some((c) => c.level === 'error' && /runner deadline/.test(c.text)));
+    assert.deepEqual(files.map(([name]) => name).sort(), ['har.json', 'screenshot-0.png', 'trace.zip', 'video.webm']);
+    assert.equal(f.calls.filter(([name]) => name === 'trace.stop').length, 1);
+    assert.equal(f.calls.filter(([name]) => name === 'browser.close').length, 1);
+});
+
+test('a step error that escapes the step player still returns a failed result with the partial files', async () => {
+    const f = fakePlaywright({ requests: [{}] });
+    const out = await execute(f, hardJob(), { sleep: async () => { throw new Error('Target crashed'); } });
+    assert.match(out.result.failure, /Target crashed/);
+    assert.equal(out.result.steps.length, 3);
+    assert.ok(out.result.steps.every((s) => s.ok === false || s.index < 3));
+    assert.equal(out.result.networkComplete, true);
+    assert.ok(out.files.some(([name]) => name === 'screenshot-0.png') && out.files.some(([name]) => name === 'video.webm') && out.files.some(([name]) => name === 'trace.zip'));
+});

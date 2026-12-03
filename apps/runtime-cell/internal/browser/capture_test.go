@@ -413,3 +413,63 @@ func TestCaptureKeepsTheResultWithinAFrame(t *testing.T) {
 		t.Fatalf("the HAR was dropped: %v", out.Dropped)
 	}
 }
+
+// A runner that failed mid-round (a deadline, a crash) still answers: the steps
+// played, the console, the requests that finished and the files so far.
+func TestCaptureKeepsThePartialEvidenceOfARunnerFailure(t *testing.T) {
+	rr := map[string]any{
+		"t0Epoch":        t0.UnixMilli(),
+		"videoStartMs":   10,
+		"browserVersion": "131.0.6778.33",
+		"failure":        "runner failed: runner deadline token " + secret,
+		"steps": []map[string]any{
+			{"index": 0, "kind": "goto", "ok": true, "startMs": 50, "endMs": 300},
+			{"index": 1, "kind": "waitFor", "ok": false, "startMs": 300, "endMs": 30_000, "error": "timeout"},
+			{"index": 2, "kind": "screenshot", "ok": false, "startMs": 30_000, "endMs": 30_000, "error": "skipped"},
+			{"index": 3, "kind": "expectText", "ok": false, "startMs": 30_000, "endMs": 30_000, "error": "skipped"},
+		},
+		"console": []map[string]any{{"level": "error", "text": "runner failed: runner deadline", "at": 30_000}},
+		"network": []map[string]any{
+			{"method": "GET", "url": "http://app.kody.internal:3000/", "at": 60, "complete": true, "status": 200, "ms": 20},
+			{"method": "GET", "url": "http://app.kody.internal:3000/slow", "at": 100, "complete": false},
+		},
+		"networkComplete": false, "networkTruncated": false,
+	}
+	body, _ := json.Marshal(rr)
+	r := &fakeRunner{stream: tarOf(t, entry{"result.json", body}, entry{"video.webm", webm()}, entry{"har.json", harJSON()})}
+	out, err := newCapture(r, nil).Run(context.Background(), Request{Probe: ordersProbe(), Spec: RunSpec{ClaimID: "claim-1", Workload: "m-1", Service: "app", Port: 3000}, T0: t0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.RunnerFailed || out.BrowserVersion != "131.0.6778.33" {
+		t.Fatalf("outcome %+v", out)
+	}
+	if s := out.Browser.Steps; len(s) != 4 || !s[0].Ok || s[1].Ok || *s[1].Error != protocol.BrowserStepErrorTimeout || *s[2].Error != protocol.BrowserStepErrorSkipped {
+		t.Fatalf("steps %+v", s)
+	}
+	if len(out.Browser.Network) != 1 || out.Browser.Network[0].Status != 200 {
+		t.Fatalf("network %+v", out.Browser.Network)
+	}
+	if len(out.Browser.Console) != 1 || strings.Contains(out.Browser.Console[0].Text, secret) {
+		t.Fatalf("console %+v", out.Browser.Console)
+	}
+	kept := map[protocol.EvidenceUploadType]bool{}
+	for _, a := range out.Artifacts {
+		kept[a.Type] = true
+	}
+	if !kept["video"] || !kept["har"] {
+		t.Fatalf("artifacts %v (dropped %v)", kept, out.Dropped)
+	}
+}
+
+// Without the runner's own word that it failed, an incomplete network stays a rejected round.
+func TestCaptureStillRejectsAnIncompleteNetworkOfARunnerThatDidNotFail(t *testing.T) {
+	var rr map[string]any
+	_ = json.Unmarshal(resultWithNetwork(t, "x", true), &rr)
+	rr["networkComplete"] = false
+	body, _ := json.Marshal(rr)
+	r := &fakeRunner{stream: tarOf(t, entry{"result.json", body})}
+	if _, err := newCapture(r, nil).Run(context.Background(), Request{Probe: ordersProbe(), Spec: RunSpec{Port: 3000}, T0: t0}); err == nil {
+		t.Fatal("an incomplete network without a runner failure was accepted")
+	}
+}

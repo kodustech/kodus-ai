@@ -42,6 +42,10 @@ type Outcome struct {
 	Requests  []protocol.RequestLogEntry
 	Artifacts []Artifact
 	Dropped   []string
+	// BrowserVersion is the Chromium the round ran on, as the runner read it.
+	BrowserVersion string
+	// RunnerFailed: the runner stopped mid-round; the result is the partial one.
+	RunnerFailed bool
 }
 
 // Capture plays one browser probe round.
@@ -190,6 +194,10 @@ type runnerResult struct {
 	} `json:"network"`
 	NetworkComplete  *bool `json:"networkComplete"`
 	NetworkTruncated *bool `json:"networkTruncated"`
+	// Failure is set when the runner itself failed mid-round (a deadline, a
+	// crash): the steps, console and files are what was captured until then.
+	Failure        *string `json:"failure"`
+	BrowserVersion *string `json:"browserVersion"`
 }
 
 var stepErrors = map[string]protocol.BrowserStepError{}
@@ -293,7 +301,12 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 	}
 	// The runner's clock against the round's: one clock for both sides' lanes.
 	offset := max(*rr.T0Epoch-req.T0.UnixMilli(), 0)
-	out := &Outcome{Browser: &protocol.BrowserResult{Network: []protocol.BrowserNetworkEntry{}, Console: []protocol.BrowserConsoleEntry{}}, Requests: []protocol.RequestLogEntry{}, Dropped: f.dropped}
+	out := &Outcome{Browser: &protocol.BrowserResult{Network: []protocol.BrowserNetworkEntry{}, Console: []protocol.BrowserConsoleEntry{}}, Requests: []protocol.RequestLogEntry{}, Dropped: f.dropped, RunnerFailed: rr.Failure != nil}
+	if rr.BrowserVersion != nil {
+		out.BrowserVersion, _ = redact.Clip(*rr.BrowserVersion, 64)
+	}
+	// A failed round's network was cut short: only the requests that completed are kept.
+	partial := rr.Failure != nil
 	var textRedactions int64
 	usedShots := map[int64]bool{}
 	for i, s := range rr.Steps {
@@ -362,10 +375,13 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 		}
 	}
 	if rr.Network != nil {
-		if rr.NetworkComplete == nil || !*rr.NetworkComplete || rr.NetworkTruncated == nil || *rr.NetworkTruncated || len(rr.Network) > maxEntries {
+		if !partial && (rr.NetworkComplete == nil || !*rr.NetworkComplete || rr.NetworkTruncated == nil || *rr.NetworkTruncated || len(rr.Network) > maxEntries) {
 			return nil, errors.New("browser: incomplete network measurement")
 		}
 		for _, n := range rr.Network {
+			if partial && (n.Complete == nil || !*n.Complete || n.Status == nil || n.Ms == nil) {
+				continue
+			}
 			if n.At == nil || n.Complete == nil || !*n.Complete || n.Status == nil || *n.Status < 100 || *n.Status > 599 || n.Ms == nil || *n.Ms < 0 || *n.At < 0 || *n.At > maxSinceT0 || *n.Ms > maxSinceT0 || !validNetworkMethod(n.Method) {
 				return nil, errors.New("browser: invalid network measurement")
 			}

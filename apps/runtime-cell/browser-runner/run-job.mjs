@@ -3,12 +3,33 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { checkJob, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
+import { checkJob, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
 import {installNetworkGuard,NetworkPolicyError,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
 const MAX_LINES = 500;
 const MAX_TEXT = 2_048;
+/** Stopping the trace of a run that already failed must not hold the round. */
+const TRACE_STOP_MS = 5_000;
+const MAX_VERSION = 64;
+
+/** The steps of a run that stopped: those played, the one cut short, the rest skipped. */
+function closeOutSteps(job, played, nowMs, hardError) {
+    const steps = [...played];
+    for (let index = steps.length; index < job.steps.length; index++) {
+        const kind = kindOf(job.steps[index]);
+        if (index === played.length) {
+            const startMs = played.at(-1)?.endMs ?? 0;
+            steps.push({ index, kind, ok: false, startMs, endMs: Math.max(startMs, nowMs), error: hardError });
+        } else {
+            const at = steps.at(-1).endMs;
+            steps.push({ index, kind, ok: false, startMs: at, endMs: at, error: 'skipped' });
+        }
+    }
+    return steps;
+}
+
+const failureText = (e) => `runner failed: ${String(e?.message ?? e).slice(0, MAX_TEXT - 16)}`;
 
 /** Both modes measure requests directly; a response is complete only after its body finishes. */
 function observeNetwork(context, now) {
@@ -90,7 +111,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const now = () => Math.max(0, Math.floor(clock() - t0));
     const work = await mkdtemp(join(workRoot, 'run-'));
     let browser; let context; let networkGuard; let traceStarted = false; let ended = false;
-    let steps; let videoStartMs; let network; let finishNetwork;
+    let steps; let videoStartMs; let network; let finishNetwork; let browserVersion; let pageOpen = false;
+    const played = [];
     const shots = [];
     const consoleLines = [];
     const listeners = [];
@@ -113,6 +135,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
                 '--disable-features=Translate,OptimizationHints,MediaRouter',
             ],
         });
+        try { browserVersion = String(browser.version?.() ?? '').slice(0, MAX_VERSION) || undefined; } catch { browserVersion = undefined; }
         // A launch/context resolving after the outer deadline still owns a process to close.
         if (ended) { await browser.close(); browser = undefined; active(); }
         active();
@@ -130,6 +153,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         active();
         if (full) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
         const page = await context.newPage(); active();networkGuard.bindPage(page);
+        pageOpen = true;
         if (full) videoStartMs = now();
         const onConsole = (m) => { if (!ended && consoleLines.length < MAX_LINES) consoleLines.push({ level: m.type().slice(0, 16), text: m.text().slice(0, MAX_TEXT), at: now() }); };
         const onError = (e) => { if (!ended && consoleLines.length < MAX_LINES) consoleLines.push({ level: 'error', text: String(e?.message ?? e).slice(0, MAX_TEXT), at: now() }); };
@@ -142,7 +166,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             const png = await page.screenshot({ animations: 'disabled', caret: 'hide', scale: 'css', timeout: Math.max(1, Math.min(10_000, job.timeoutMs - now())) });
             active(); shots.push(png); return n;
         };
-        steps = await playSteps({ steps: job.steps, origin: job.origin, page, shoot, now, deadline: job.timeoutMs, checkActive:active });
+        steps = await playSteps({ steps: job.steps, origin: job.origin, page, shoot, now, deadline: job.timeoutMs, checkActive:active, out: played });
         active();
         await observed.drain(job.timeoutMs, sleep);
         active();
@@ -150,19 +174,22 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     };
     let output;
     try {
-        let failure;
+        let failure; let closeFailure;
         try { await Promise.race([execute(), expired, denied]); } catch (e) { failure = e; }
         finally {
             ended = true;
             clearTimer(timer);
-            if (finishNetwork) finishNetwork();
+            if (finishNetwork) { network = finishNetwork(); finishNetwork = undefined; }
             for (const remove of listeners) remove();
-            if (context && traceStarted && !failure) await context.tracing.stop({ path: join(work, 'trace.zip') }).catch((e) => log('trace.failed', { err: String(e?.message ?? e).slice(0, 200) }));
-            try { if (context) await context.close(); } catch (e) { failure ??= e; }
-            try { if (browser) await browser.close(); } catch (e) { failure ??= e; }
+            if (context && traceStarted) await stopTrace(context, join(work, 'trace.zip'), log);
+            try { if (context) await context.close(); } catch (e) { closeFailure ??= e; }
+            try { if (browser) await browser.close(); } catch (e) { closeFailure ??= e; }
         }
+        // A denial of the network policy is the round's refusal, never a partial result.
         networkGuard?.check();
-        if (failure) throw failure;
+        if (closeFailure) throw closeFailure;
+        // Only a failure while the page was open has evidence worth keeping.
+        if (failure && (failure instanceof JobError || !pageOpen)) throw failure;
         const files = shots.map((png, i) => [`screenshot-${i}.png`, png]);
         if (full) {
             const videos = await readdir(join(work, 'video')).catch(() => []);
@@ -173,11 +200,27 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
                 if (data) files.push([name, data]);
             }
         }
-        output = { result: { t0Epoch, ...(full ? { videoStartMs } : {}), steps, console: consoleLines, ...network }, files };
+        if (failure) {
+            // The runner failed, not the job: what was captured so far is the evidence.
+            const hard = /deadline/.test(String(failure?.message)) ? 'timeout' : 'error';
+            consoleLines.push({ level: 'error', text: failureText(failure), at: now() });
+            log('runner.partial', { err: String(failure?.message ?? failure).slice(0, 200), files: files.length });
+            output = { result: { t0Epoch, ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), failure: failureText(failure), steps: closeOutSteps(job, played, now(), hard), console: consoleLines, ...(network ?? { network: [], networkComplete: false, networkTruncated: false }) }, files };
+        } else output = { result: { t0Epoch, ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), steps, console: consoleLines, ...network }, files };
     } finally {
         try{await rm(work, { recursive: true, force: true });}
         finally{await networkGuard?.finish();}
     }
     networkGuard?.check();
     return output;
+}
+
+async function stopTrace(context, path, log) {
+    let timer;
+    const bound = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), TRACE_STOP_MS); timer.unref?.(); });
+    try {
+        const r = await Promise.race([context.tracing.stop({ path }).then(() => 'ok'), bound]);
+        if (r === 'timeout') log('trace.failed', { err: 'trace stop timed out' });
+    } catch (e) { log('trace.failed', { err: String(e?.message ?? e).slice(0, 200) }); }
+    finally { clearTimeout(timer); }
 }

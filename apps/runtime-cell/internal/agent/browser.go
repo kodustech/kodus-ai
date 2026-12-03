@@ -71,6 +71,11 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 		a.sendStepResult(ctx, c, "probe.run", res)
 		return
 	}
+	if out.RunnerFailed {
+		c.Log.Warn("browser.runner.partial", "step", b.StepID, "browser", out.BrowserVersion)
+	} else if out.BrowserVersion != "" {
+		c.Log.Info("browser.version", "step", b.StepID, "browser", out.BrowserVersion)
+	}
 	for _, d := range out.Dropped {
 		c.Log.Info("browser.artifact.dropped", "step", b.StepID, "why", d)
 	}
