@@ -124,7 +124,7 @@ export class CellHub {
         this.hubMetrics.observeCells(() => this.connections.views(), () => now().getTime());
         this.identity = new CellIdentityService(store, opts.ca, this.hubMetrics, this.log, now);
         this.imageStore = opts.imageStore
-            ? new ImageStoreService({ ...opts.imageStore, claimState: async (id) => (await store.claim(id))?.state ?? null, claimOf: (id) => store.claim(id), metrics: this.hubMetrics, log: this.log, now })
+            ? new ImageStoreService({ ...opts.imageStore, claimState: async (id) => (await store.claim(id))?.state ?? null, claimOf: (id) => store.claim(id), sessionOf: (cellId) => store.session(cellId), metrics: this.hubMetrics, log: this.log, now })
             : undefined;
         this.claims = new ClaimService(store, this.connections, metrics, this.hubMetrics, this.log, { readyTimeoutMs: opts.readyTimeoutMs, now, machineMinutes: opts.machineMinutes, secrets: opts.secrets, sandboxMemoryMb: opts.sandboxMemoryMb, imageStore: this.imageStore, bootPhasesOf: (claimId, orgId) => this.progress.get(claimId, orgId)?.bootPhases });
         this.images = new ClaimImageService(store, this.connections, metrics, now);
@@ -222,7 +222,14 @@ export class CellHub {
 
     /** Ends the PR image rows of builders released long enough ago that their push can no longer report (see ImageStoreService.sweepHeldBuilders). */
     async sweepHeldPrImages(): Promise<string[]> {
-        return (await this.imageStore?.sweepHeldBuilders()) ?? [];
+        return (
+            (await this.imageStore?.sweepHeldBuilders(async (cellId, claimId, imageStoreGrant) => {
+                // The claim is released: its own lease is repeated as it is, so the cell is told the credential alone.
+                const held = await this.store.claim(claimId);
+                const leaseExpiresAt = held?.leaseExpiresAt ?? new Date((this.opts.now?.() ?? new Date()).getTime() + 60_000).toISOString();
+                return this.connections.request(cellId, 'claim.renew', { leaseExpiresAt, imageStoreGrant }, claimId);
+            })) ?? []
+        );
     }
 
     // ---- connections and frames ----

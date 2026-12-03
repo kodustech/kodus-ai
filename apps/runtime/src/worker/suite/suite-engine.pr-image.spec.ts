@@ -60,6 +60,22 @@ describe('a Run-mode suite and the PR image its PR side publishes', () => {
         expect(out.firstPass.map((s) => s.status)).toEqual(Array(4).fill('passed'));
     });
 
+    it('hands the hub the suite deadline as the PR image wait bound, and a shard held 50 min for the image still boots inside it', async () => {
+        // No fixed 30 min from the shard's own acquire: the bound is the suite's deadline, which the hub is told too.
+        const w = world({ ...ok, blocked: () => w.clock.now() < t0 + 50 * MIN });
+        const t0 = w.clock.now();
+        const deadlineAt = t0 + 80 * MIN;
+        const out = await w.engine.run(request(), w.inputs({ deadlineAt }));
+        expect(out.firstPass.map((s) => s.status)).toEqual(Array(4).fill('passed'));
+        expect(w.cell.acquires.every((a) => a.prImageDeadlineAt === deadlineAt)).toBe(true);
+    });
+
+    it('a CI-mode suite sends no PR image deadline', async () => {
+        const ci = world(ok);
+        await ci.engine.run(request({ mode: 'ci' }), ci.inputs({ deadlineAt: ci.clock.now() + 80 * MIN }));
+        expect(ci.cell.acquires.some((a) => a.prImageDeadlineAt !== undefined)).toBe(false);
+    });
+
     it('does not turn the specs into infra when the PR image is not there: they are not_run with the cause, and no fresh host is asked', async () => {
         const w = world({ ...ok, prImageUnavailable: () => 'push_failed' });
         const out = await w.engine.run(request(), w.inputs({ deadlineAt: w.clock.now() + 45 * MIN }));

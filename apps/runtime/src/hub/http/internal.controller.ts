@@ -49,6 +49,8 @@ const AcquireBody = z.strictObject({
     skipBake: z.boolean().optional(),
     // A Run-mode suite shard: wait for the PR image the Run's PR side publishes, and never build the PR itself.
     awaitPrImage: z.boolean().optional(),
+    // With awaitPrImage: the suite's deadline (epoch ms); the hub's wait for the image ends there at the latest.
+    prImageDeadlineAt: z.number().int().positive().optional(),
     // A Run's claim: the setup's measured boot, which stretches the ready wait (readyTimeoutMinutes); the hub clamps it.
     setupBootMs: z.number().int().positive().max(86_400_000).optional(),
     recipe: ClaimRecipeSchema.optional(),

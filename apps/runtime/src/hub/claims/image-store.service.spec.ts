@@ -1,5 +1,6 @@
 import type { ClaimState } from '@libs/runtime/contracts/enums';
 import { ImageStoreConfigSchema } from '@libs/runtime/fleet/image-store';
+import { RUNTIME_LIMITS } from '@libs/runtime/health/stuck';
 import { FakeImageStoreProvider } from '@libs/runtime/fleet/testing';
 
 import type { CellSession } from '../hub-store';
@@ -29,7 +30,8 @@ function setup(over: { waitMs?: number; start?: string } = {}) {
         pools: { imageStoreOf: async () => ImageStoreConfigSchema.parse({ provider: 'fake' }) },
         providerFor: () => new FakeImageStoreProvider(),
         claimState: async (id) => claims.get(id) ?? null,
-        claimOf: async (id) => (claims.has(id) ? { state: claims.get(id)!, readyAt: readyAt.get(id) ?? null, releasedAt: releasedAt.get(id) ?? null, stateChangedAt: null } : null),
+        claimOf: async (id) => (claims.has(id) ? { state: claims.get(id)!, readyAt: readyAt.get(id) ?? null, releasedAt: releasedAt.get(id) ?? null, stateChangedAt: null, cellId: 'cell-s' } : null),
+        sessionOf: async () => ({ ...session, boundKey: 'run:org/run-1' }),
         metrics: { imageStoreGrant: () => undefined, imageStorePrImage: (o) => void outcomes.push(o) },
         log: (level, msg, extra) => void logs.push({ level, msg, extra: extra ?? {} }),
         now: () => new Date(now),
@@ -494,5 +496,97 @@ describe('a Run PR claim for a sha whose PR image is already ready', () => {
         const prepared = (await ctx.service.prepare(session, ask, { claimId: 'shard-0', cellId: 'cell-s' })) as PreparedImageStore | undefined;
         expect(prRepo(prepared)).toMatchObject({ pull: true, push: false });
         expect(prepared?.prImages).toEqual([{ fingerprint: image.fingerprint, digest: image.digest }]);
+    });
+});
+
+// The wait for the PR image is bounded by the suite that asks (prImageDeadlineAt), not by a fixed cap counted from the shard's own acquire:
+// dev 2026-12-02 had 6 suites fail wait_timeout with the image row still pending after 30 min while their builders were booting or pushing.
+describe('a Run-mode shard waits for the PR image while it can still arrive', () => {
+    const readyBy = (ctx: ReturnType<typeof setup>, n: number) =>
+        ctx.onPoll((p) => {
+            if (p === n) void ctx.book.finishPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', state: 'ready', images: [image] });
+        });
+
+    it('goes past the hub cap while the suite has time: the image that comes at minute 40 is taken', async () => {
+        const ctx = setup({ waitMs: 10 * 60_000 });
+        await ctx.pending();
+        readyBy(ctx, 40);
+        const deadline = ctx.now() + 60 * 60_000;
+        const prepared = await ctx.service.prepare(session, { ...ask, awaitPrImage: true, prImageDeadlineAt: deadline }, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(prepared).toMatchObject({ prImages: [{ digest: image.digest }] });
+        expect(ctx.polls()).toBe(40);
+    });
+
+    it('stops at the suite deadline with wait_timeout when the builder is still booting', async () => {
+        const ctx = setup({ waitMs: 60 * 60_000 });
+        await ctx.pending();
+        const prepared = await ctx.service.prepare(session, { ...ask, awaitPrImage: true, prImageDeadlineAt: ctx.now() + 7 * 60_000 }, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(prepared).toEqual({ unavailable: 'wait_timeout' });
+        expect(ctx.polls()).toBe(7);
+    });
+
+    it('keeps waiting on a released builder inside its hold, past the hub cap', async () => {
+        const ctx = setup({ start: FAR, waitMs: 5 * 60_000 });
+        await ctx.service.prepare({ ...session, boundKey: 'run:org/run-1' }, { ...ask, consumer: 'runtime' }, { claimId: 'builder', cellId: 'cell-s' });
+        ctx.readyAt.set('builder', new Date(ctx.now()).toISOString());
+        ctx.claims.set('builder', 'released');
+        ctx.releasedAt.set('builder', new Date(ctx.now()).toISOString());
+        readyBy(ctx, 12);
+        const prepared = await ctx.service.prepare(session, { ...ask, awaitPrImage: true, prImageDeadlineAt: ctx.now() + 60 * 60_000 }, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(prepared).toMatchObject({ prImages: [{ digest: image.digest }] });
+    });
+
+    it('stops at once when the builder is gone and no hold remains, whatever time the suite has left', async () => {
+        const ctx = setup({ waitMs: 60 * 60_000 });
+        await ctx.pending();
+        ctx.claims.set('builder', 'failed');
+        const prepared = await ctx.service.prepare(session, { ...ask, awaitPrImage: true, prImageDeadlineAt: ctx.now() + 60 * 60_000 }, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(prepared).toEqual({ unavailable: 'builder_ended' });
+        expect(ctx.polls()).toBe(0);
+    });
+
+    it('a deadline never lengthens the wait past the suite stage hard bound', async () => {
+        const ctx = setup({ waitMs: 60_000 });
+        await ctx.pending();
+        const prepared = await ctx.service.prepare(session, { ...ask, awaitPrImage: true, prImageDeadlineAt: ctx.now() + 10 * 24 * 3_600_000 }, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(prepared).toEqual({ unavailable: 'wait_timeout' });
+        expect(ctx.polls()).toBe(RUNTIME_LIMITS.suiteStageHardMs / 60_000);
+    });
+});
+
+describe('the push credential of a released builder while its hold lasts', () => {
+    const released = async () => {
+        const ctx = setup({ start: FAR });
+        await ctx.service.prepare({ ...session, boundKey: 'run:org/run-1' }, { ...ask, consumer: 'runtime' }, { claimId: 'builder', cellId: 'cell-s' });
+        ctx.readyAt.set('builder', new Date(ctx.now()).toISOString());
+        ctx.claims.set('builder', 'released');
+        ctx.releasedAt.set('builder', new Date(ctx.now()).toISOString());
+        const rec = (await ctx.book.grantOf('builder'))!;
+        // The last renewal came before the release and ends 5 minutes after it: inside the 25 min hold.
+        await ctx.book.recordGrant({ ...rec, expiresAt: new Date(ctx.now() + 5 * 60_000).toISOString() });
+        return ctx;
+    };
+
+    it('is renewed by the sweep, for the rest of the hold, and sent to the cell', async () => {
+        const ctx = await released();
+        const sent: { cellId: string; claimId: string; expiresAt: string }[] = [];
+        ctx.advance(4 * 60_000);
+        await ctx.service.sweepHeldBuilders(async (cellId, claimId, grant) => void sent.push({ cellId, claimId, expiresAt: grant.expiresAt }));
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toMatchObject({ cellId: 'cell-s', claimId: 'builder' });
+        expect(Date.parse(sent[0].expiresAt)).toBeGreaterThanOrEqual(Date.parse(ctx.releasedAt.get('builder')!) + PR_IMAGE_PUSH_HOLD_MS);
+        // Covered now: the next sweep sends nothing, and the row is still pending.
+        await ctx.service.sweepHeldBuilders(async (cellId, claimId, grant) => void sent.push({ cellId, claimId, expiresAt: grant.expiresAt }));
+        expect(sent).toHaveLength(1);
+        expect((await ctx.book.prImage('org', 'env', SHA))?.state).toBe('pending');
+    });
+
+    it('is not renewed once the hold has passed: the row fails and the credential is revoked', async () => {
+        const ctx = await released();
+        ctx.advance(PR_IMAGE_PUSH_HOLD_MS + 1);
+        const send = jest.fn();
+        await ctx.service.sweepHeldBuilders(send);
+        expect(send).not.toHaveBeenCalled();
+        expect((await ctx.book.prImage('org', 'env', SHA))?.state).toBe('failed');
     });
 });

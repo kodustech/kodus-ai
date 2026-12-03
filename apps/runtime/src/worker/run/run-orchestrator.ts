@@ -86,6 +86,9 @@ import { observed, settled, settledCleanup } from '../../shared/observability/de
 import { type PhaseEstimates, phaseEstimates } from './run-estimates';
 import { addTokens, finishedLine, newTally, phaseLine, type RunTally } from './run-log';
 import { type EarlyPlan, type FirstBaseRounds, type FirstSide, planWhileThePrBoots, prBuildBegun } from './early-plan';
+import { DEFAULT_SHARD_TIMEOUT_MS } from '../suite/suite-config';
+import { RERUN_TIMEOUT_MS } from '../suite/suite-engine';
+import { RUNTIME_LIMITS } from '@libs/runtime/health/stuck';
 
 // The body of the Run workflow. Every transition and every
 // side effect is one step, so DBOS resumes a Run from its last checkpoint.
@@ -120,6 +123,16 @@ export const runQueueTimeoutOf = (started: RunStart, deps: Pick<RunDeps, 'queueT
 export const RUN_TIMEOUT_MS = 45 * 60_000;
 /** What the Run keeps for itself when it runs the e2e suite: the exercised read, the verdict and the publish after the stage. */
 export const SUITE_STAGE_MARGIN_MS = 5 * 60_000;
+/**
+ * What a Run's suite stage may take, counted from the Run's start (docs/runtime/e2e-suites.md 12.1): the PR image's own build and push
+ * (the Run's 45 min boot budget, RUN_TIMEOUT_MS: a builder boots 9-29 min and pushes 6-11 on dev), then the shards at their cap and the
+ * re-run phase. A flat 40 min cut a suite whose first shard was ready at +35 min.
+ */
+export const SUITE_STAGE_BUDGET_MS = RUN_TIMEOUT_MS + DEFAULT_SHARD_TIMEOUT_MS + RERUN_TIMEOUT_MS;
+/** The hard upper bound of the stage, whatever the sum above (the host's maxRunMinutes is 120). The hub clamps its PR image wait to it too. */
+export const SUITE_STAGE_HARD_MS = RUNTIME_LIMITS.suiteStageHardMs;
+/** When a Run's suite stage must end: its start plus the budget (never past the hard bound), less the Run's own tail. */
+export const suiteDeadlineOf = (runStartedAt: string): string => new Date(Date.parse(runStartedAt) + Math.min(SUITE_STAGE_BUDGET_MS, SUITE_STAGE_HARD_MS) - SUITE_STAGE_MARGIN_MS).toISOString();
 
 export interface RunResult {
     state: RunState;
@@ -2066,9 +2079,10 @@ function startSuiteStage(run: RunScope): void {
     if (!deps.suite || !req.suite) return;
     const suite = deps.suite;
     const abort = new AbortController();
-    // The suite shares the Run's 45 minutes (design 12.1) and ends in time for the verdict and the publish that follow it. It starts
-    // before the machines have room, so the count is from the Run's start: never later than the machines' own end.
-    const deadlineAt = new Date(Date.parse(run.startedAt.at) + RUN_TIMEOUT_MS - SUITE_STAGE_MARGIN_MS).toISOString();
+    // The suite's own time (design 12.1, suiteDeadlineOf): the PR image's build, then the shards at their cap, ending in time for the
+    // verdict and the publish that follow. It starts before the machines have room, so the count is from the Run's start. The Run
+    // joins it in `reporting`, which the 45 min sweep (runPastLimit) does not read.
+    const deadlineAt = suiteDeadlineOf(run.startedAt.at);
     const result = deps
         .step('suite:stage', async (): Promise<SuiteStageResult> => {
             try {

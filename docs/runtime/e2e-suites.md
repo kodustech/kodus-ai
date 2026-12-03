@@ -671,7 +671,7 @@ as one step group; CI mode and baseline start it from their own command (`Runtim
 |---|---|---|
 | per spec | none unless the recipe sets `timeout.spec` | the runner's own, plus a host-side cap on each queue pull (6.2) |
 | per shard | 25 min, from the shard's own claim ready (a late shard gets the full cap, never past the Run's deadline) | engine kills the shard, `not_run` for the rest; an early finisher's second command (6.6) takes what is left of the cap |
-| first pass | 40 min | below the per-boot 45 min (`RUN_TIMEOUT_MS`, `run-orchestrator.ts:120`) and the host's `maxRunMinutes` 120 |
+| suite stage in Run mode | 82 min from the Run's start, less 5 min for the verdict (77): `RUN_TIMEOUT_MS` 45 (the PR image's build and push) + shard cap 25 + re-run 12 (`SUITE_STAGE_BUDGET_MS`, `run-orchestrator.ts`); hard bound 90 (`SUITE_STAGE_HARD_MS`) | a flat 40 min cut a suite whose first shard was ready at +35 min. The shard's PR image wait ends at this deadline (the hub is sent it as `prImageDeadlineAt`), or at once when the image's builder is gone with no hold left; there is no separate 30 min cap. The Run joins the suite in `reporting`, which the 45 min sweep does not read |
 | re-run phase | 12 min | 9.4 |
 | suite run total | 60 min | then `timed_out` |
 | exec polling | each poll under 600 s | protocol cap |
