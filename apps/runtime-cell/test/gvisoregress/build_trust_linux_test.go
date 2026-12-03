@@ -32,12 +32,15 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/testpki"
 )
 
-// The hosts of the trusted-build claims: Docker Hub and the PyPI and Alpine
-// file hosts go straight (the build's passthrough, as the recommended list
-// has them), the registries through the injector, the secret's host with
-// its value swapped in.
+// The hosts of the trusted-build claims: the PyPI and Alpine file hosts go
+// straight (the build's passthrough, as the recommended list has them), the
+// registries through the injector, the secret's host with its value swapped
+// in. Docker Hub is not here: as in production (egress-lists.json, tier
+// "mirror"), base images are pulled through the cell's OCI mirror
+// (buildMirror), which follows the registry's redirect to object storage on
+// the platform's side; the netguard denies every S3 endpoint to a claim.
 var (
-	trustPassthrough = []string{"registry-1.docker.io", "auth.docker.io", "production.cloudfront.docker.com", "files.pythonhosted.org", allowed}
+	trustPassthrough = []string{"files.pythonhosted.org", allowed}
 	trustInspected   = []policy.InspectRule{
 		{Host: "registry.npmjs.org", Paths: []string{"/"}, ExceptPaths: []string{"/-/"}},
 		{Host: "pypi.org", Paths: []string{"/simple/", "/pypi/"}},
@@ -137,7 +140,7 @@ func TestATrustedBuildIsInspectedAndGetsItsSecretsAsPlaceholders(t *testing.T) {
 
 	d, err := dockergvisor.New(ctx, dockercli.CLI{}, dockergvisor.Config{
 		CellID: "cell-e2e", HolderImage: "alpine:3.20", WorkDir: filepath.Join(dir, "cell"), EgressContainer: e.name,
-		BuilderImage: builder, BuilderTrustsCellCA: true, Trust: trust,
+		BuilderImage: builder, BuilderTrustsCellCA: true, Trust: trust, MirrorRegistry: buildMirror,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +256,7 @@ func TestATrustedBuildIsInspectedAndGetsItsSecretsAsPlaceholders(t *testing.T) {
 				ClaimID: claim, OrgID: "org-e2e", Phase: policy.PhaseBuild,
 				Sources: append([]string{ref.PrivateAddress}, n.Sources...), SteerTo: n.EgressAddress,
 				Base:    append(append([]string{}, trustPassthrough...), "registry.npmjs.org", "pypi.org"),
-				Inspect: trustInspected, Secrets: []policy.Secret{{ID: "echo", Placeholder: ph, Hosts: []string{echoHost}}},
+				Inspect: trustInspected, ImagePins: buildImagePins, Secrets: []policy.Secret{{ID: "echo", Placeholder: ph, Hosts: []string{echoHost}}},
 				BuildSources: n.Sources, BuildPassthrough: trustPassthrough, BuildTrusted: n.SourcesTrustCellCA,
 				ExpiresAt: time.Now().Add(time.Hour), IssuedAt: time.Now(),
 			}, nil)
