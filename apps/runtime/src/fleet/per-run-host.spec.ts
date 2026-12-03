@@ -578,7 +578,7 @@ describe('the perRun host workflow', () => {
             const [journal, dmesg] = w.provider.execCommands.map((c) => c.command);
             // A cell that never started says only "Dependency failed": the failed units and every unit the cell requires are read too.
             expect(journal).toContain('systemctl --failed');
-            for (const unit of ['kodus-cell', 'kodus-cell-enroll', 'kodus-cell-injector', 'kodus-cell-egress', 'docker', 'kodus-cell-reaper']) expect(journal).toContain(`-u ${unit} `);
+            for (const unit of ['kodus-cell', 'kodus-cell-enroll', 'kodus-cell-injector', 'kodus-cell-egress', 'docker', 'kodus-cell-start-retry', 'kodus-cell-reaper']) expect(journal).toContain(`-u ${unit} `);
             expect(journal).toContain('-o short-iso');
             expect(dmesg).toBe('sudo dmesg -T | tail -200');
             expect(w.provider.execCommands.every((c) => c.timeoutSeconds <= 30)).toBe(true);

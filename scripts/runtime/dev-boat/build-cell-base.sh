@@ -404,6 +404,14 @@ if [ -n "$SWAP_GB" ]; then
   run "swapoff and remove the swapfile before the snapshot" boat_exec "$HOST_ID" sudo sh -c 'swapoff /var/lib/kodus-swap/swapfile && rm -f /var/lib/kodus-swap/swapfile'
 fi
 
+# A unit the cell requires that fails its first start at boot leaves the cell never started: systemd fails its start job with
+# result 'dependency' and the cell's Restart= does not cover that (cell-start-retry.sh). A timer starts it again, bounded.
+step "8d" "start the cell again after a dependency failed at boot (cell-start-retry.sh)"
+[ -f "$HERE/cell-start-retry.sh" ] || die "cell-start-retry.sh is not next to this script"
+run "push cell-start-retry.sh -> $STAGE/" boat_push "$HOST_ID" "$HERE/cell-start-retry.sh" "$STAGE/cell-start-retry.sh"
+run "install kodus-cell-start-retry.timer" boat_exec "$HOST_ID" sudo bash "$STAGE/cell-start-retry.sh" install \
+  || die "kodus-cell-start-retry.timer is not enabled (see the lines above)"
+
 step 9 "preflight (a sealed host fails hub and egress-container by design)"
 if [ "$FC" = 1 ]; then
   log "done in step 8 (the microvm row must be ok; hub, cell-cert and egress rows fail on a sealed host)"
