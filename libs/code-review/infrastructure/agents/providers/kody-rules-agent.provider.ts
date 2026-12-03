@@ -270,6 +270,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
         let shardsErrored = 0;
         const contextWarnings: ReviewWarning[] = [];
         let judgeModelName = 'unknown';
+        let evidenceSkippedTotal = 0;
         if (judgeRules.length > 0) {
             const { byokConfig, main } = await resolveReviewAgentModel(
                 input,
@@ -801,6 +802,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             judgeViolations = result.violations;
             shardsRun = result.shardsRun;
             shardsErrored = result.shardsErrored;
+            evidenceSkippedTotal = evidenceSkipped;
             if (result.providerRefusal) {
                 this.shardLogger.warn({
                     message: `[kody-rules] the model provider refused PR#${input.prNumber} (${result.providerRefusal}); the remaining shards were skipped instead of called`,
@@ -1027,6 +1029,9 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             agentName: this.getIdentity().name,
             turnsUsed: shardsRun,
             durationMs,
+            shardsRun,
+            shardsErrored,
+            evidenceSkipped: evidenceSkippedTotal,
             ...(contextWarnings.length ? { warnings: contextWarnings } : {}),
         };
     }

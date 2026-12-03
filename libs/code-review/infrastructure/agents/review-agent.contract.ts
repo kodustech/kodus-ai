@@ -458,6 +458,12 @@ export interface ReviewAgentOutput {
      *  instead. Carried alongside hitHardLimit for telemetry and for the
      *  "review was cut short" notice. */
     finishReason?: 'max-steps' | 'truncated' | 'no-result' | 'stop';
+    /** Kody Rules only: the judge calls made and how many of them failed.
+     *  A retry of the same commit reuses the rules only when none failed. */
+    shardsRun?: number;
+    shardsErrored?: number;
+    /** Kody Rules only: candidates the evidence time budget left unchecked. */
+    evidenceSkipped?: number;
 }
 
 // ─── Agent-loop contracts (the low-level harness/agent boundary) ─────────────
