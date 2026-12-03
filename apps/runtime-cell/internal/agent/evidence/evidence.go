@@ -13,13 +13,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/asciicast"
@@ -349,6 +354,37 @@ func (e *Collector) Upload(ctx context.Context, c Claim, req *protocol.EvidenceR
 	return &protocol.EvidenceRef{Type: t, Bytes: int64(len(body)), Sha256: hex.EncodeToString(sum[:]), Truncated: truncated, Redactions: redactions}
 }
 
+// requestFailureClass names why a request did not get an answer, from a closed set: the error text itself carries the grant's URL.
+func requestFailureClass(err error) string {
+	var dns *net.DNSError
+	var unknownAuthority x509.UnknownAuthorityError
+	var invalidCert x509.CertificateInvalidError
+	var hostname x509.HostnameError
+	var tlsRecord tls.RecordHeaderError
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &dns):
+		return "dns"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection_refused"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection_reset"
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		return "unreachable"
+	case errors.As(err, &unknownAuthority), errors.As(err, &invalidCert), errors.As(err, &hostname), errors.As(err, &tlsRecord):
+		return "tls"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
+	}
+	return "other"
+}
+
 func (e *Collector) put(ctx context.Context, g *protocol.UploadGrant, ct protocol.EvidenceContentType, body []byte) error {
 	if g.ContentType != ct {
 		return fmt.Errorf("%w: grant is for %s, artifact is %s", errUpload, g.ContentType, ct)
@@ -375,8 +411,8 @@ func (e *Collector) put(ctx context.Context, g *protocol.UploadGrant, ct protoco
 	nc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := nc.Do(hreq)
 	if err != nil {
-		// The error names the URL, which carries the grant's signature.
-		return fmt.Errorf("%w: request failed", errUpload)
+		// The error names the URL, which carries the grant's signature: only its class is kept.
+		return fmt.Errorf("%w: request failed (%s)", errUpload, requestFailureClass(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
