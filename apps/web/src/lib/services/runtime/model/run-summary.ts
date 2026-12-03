@@ -42,6 +42,8 @@ export type RunSummary = {
     hasRecordedVerdict?: boolean;
     /** Whether a historical success still has completed comparisons to inspect. */
     hasRecordedComparisons?: boolean;
+    /** An errored Run whose cause is Kodus's own (not the repository or the settings): the page says so. */
+    kodusSide?: true;
     /** "What you can do"; absent while there is nothing to do yet. */
     todo?: {
         text: RichText;
@@ -90,6 +92,65 @@ const BUDGET_STOPS: Record<
             "Kody stopped before a verdict because the organization reached its daily model budget.",
         todo: "The budget resets at 00:00 UTC; Run again after that.",
         again: true,
+    },
+};
+
+/** What an errored Run says per closed cause (the API serves the same cause; `kodusSide` marks the ones that are ours). */
+const ERROR_CAUSE_SUMMARY: Record<
+    NonNullable<RuntimeRun["errorCause"]>,
+    { headline: string; explanation: string; kodusSide: boolean }
+> = {
+    planner_refused: {
+        headline: "Kody's test planner refused the request",
+        explanation:
+            "The planner that decides what to test refused the request Kody sent. No verdict was reached.",
+        kodusSide: true,
+    },
+    llm_unavailable: {
+        headline: "The model that plans the tests was unavailable",
+        explanation:
+            "Kody could not get an answer from the model, so this Run has no verdict.",
+        kodusSide: true,
+    },
+    budget_exceeded: {
+        headline: "This Run stopped on a model budget",
+        explanation: "Kody stopped before a verdict because a model budget was spent.",
+        kodusSide: false,
+    },
+    provider_quota: {
+        headline: "The model provider ran out of quota",
+        explanation:
+            "Kody could not plan the tests, so this Run has no verdict.",
+        kodusSide: false,
+    },
+    cell_lost: {
+        headline: "A machine was lost while this Run booted",
+        explanation:
+            "The machine that was booting the environment went away, and the second try lost it too. No verdict was reached.",
+        kodusSide: true,
+    },
+    boot_failed: {
+        headline: "A machine could not boot again for this Run",
+        explanation:
+            "After its machine was replaced, the environment did not boot again. No verdict was reached.",
+        kodusSide: false,
+    },
+    no_capacity: {
+        headline: "Kody Runtime had no room for this Run",
+        explanation:
+            "No machine was available to run it, so it stopped before a verdict.",
+        kodusSide: true,
+    },
+    workflow_failed: {
+        headline: "This Run's workflow failed",
+        explanation:
+            "The Run stopped before it finished, and no verdict was reached.",
+        kodusSide: true,
+    },
+    internal: {
+        headline: "This Run could not finish",
+        explanation: "The comparison did not finish. No verdict was reached.",
+        kodusSide: true,
     },
 };
 
@@ -293,6 +354,7 @@ const summaryFor = (
                 | "timeoutCause"
                 | "budgetCause"
                 | "providerQuota"
+                | "errorCause"
             >
         >,
     runPaths: Pick<
@@ -514,24 +576,32 @@ const summaryFor = (
                     },
                 };
             }
+            const cause =
+                run.errorCause && run.errorCause !== "internal"
+                    ? ERROR_CAUSE_SUMMARY[run.errorCause]
+                    : undefined;
             const hasRecordedVerdict =
                 findings.length > 0 ||
                 runPaths.testedCount > 0 ||
                 run.verdictState === "regression" ||
                 run.verdictState === "no_regressions";
             return {
-                headline: "This Run could not finish",
+                headline: cause?.headline ?? "This Run could not finish",
                 hasRecordedVerdict,
+                ...(cause?.kodusSide ? { kodusSide: true as const } : {}),
                 explanation: [
                     [
                         hasRecordedVerdict
                             ? "The comparison did not finish. Recorded check results remain available below; the remaining paths have no verdict."
-                            : "The comparison did not finish. No verdict was reached.",
+                            : (cause?.explanation ??
+                              "The comparison did not finish. No verdict was reached."),
                     ],
                 ],
                 todo: {
                     text: [
-                        "Run again. If it keeps failing, share this Run link with support.",
+                        cause?.kodusSide
+                            ? "Run again. If it repeats, share this Run link with support."
+                            : "Run again. If it keeps failing, share this Run link with support.",
                     ],
                     action: RUN_AGAIN,
                 },

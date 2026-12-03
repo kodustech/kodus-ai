@@ -809,6 +809,17 @@ describe("the verdict's one action", () => {
             expect(of("pull_request").todo?.action).toBeUndefined();
             expect(plainText(of("org_day").todo!.text)).toContain("00:00 UTC");
         });
+        it("names the cause of an errored Run, marks the Kodus-side ones, and keeps the old text without a cause", () => {
+            const refused = summaryOf(partlyTestedRun({ state: "errored", errorCause: "planner_refused" }));
+            expect(refused.headline).toBe("Kody's test planner refused the request");
+            expect(refused.kodusSide).toBe(true);
+            expect(refused.todo?.action).toEqual({ kind: "run_again" });
+            const boot = summaryOf(partlyTestedRun({ state: "errored", errorCause: "boot_failed" }));
+            expect(boot.kodusSide).toBeUndefined();
+            const old = summaryOf(partlyTestedRun({ state: "errored" }));
+            expect(old.headline).toBe("This Run could not finish");
+            expect(old.kodusSide).toBeUndefined();
+        });
         it("says the provider ran out of quota, when it returns in UTC, and that an own model's account is the place to check", () => {
             const s = summaryOf(
                 partlyTestedRun({

@@ -183,6 +183,27 @@ export const BUDGET_CAUSES = ['run', 'pull_request', 'org_day'] as const;
 export type BudgetCause = (typeof BUDGET_CAUSES)[number];
 
 /**
+ * Why an `errored` Run ended, chosen by the worker from the error class or the
+ * step that failed, never from a message. A closed set: the public sentence is
+ * chosen from it, so neither the customer nor support reads free text.
+ * Absent on Runs written before the field: they keep the generic sentence.
+ * - planner_refused: our own API refused the planner request as invalid (400).
+ * - llm_unavailable: the planner or the LLM gateway could not answer.
+ * - budget_exceeded: an LLM budget was spent (see BUDGET_CAUSES for which).
+ * - provider_quota: the organization's model provider ran out of quota.
+ * - cell_lost: a cell was lost while acquiring or re-booting a machine.
+ * - boot_failed: a machine could not boot again after its cell was replaced.
+ * - no_capacity: reserved capacity or admission could not take the Run.
+ * - workflow_failed: the Run's workflow failed or never started (swept).
+ * - internal: any other failure; the fallback.
+ */
+export const ERROR_CAUSES = ['planner_refused', 'llm_unavailable', 'budget_exceeded', 'provider_quota', 'cell_lost', 'boot_failed', 'no_capacity', 'workflow_failed', 'internal'] as const;
+export type ErrorCause = (typeof ERROR_CAUSES)[number];
+
+/** Causes that are Kodus's own problem, not the customer's repository or settings: the page marks them "Kodus side". */
+export const KODUS_SIDE_ERROR_CAUSES: ReadonlySet<ErrorCause> = new Set<ErrorCause>(['planner_refused', 'llm_unavailable', 'cell_lost', 'no_capacity', 'workflow_failed', 'internal']);
+
+/**
  * Why a `timed_out` Run stopped: it waited for the queue or for room on a
  * cell past its budget (Kodus's capacity, nothing to do with the PR), nobody
  * approved its fork in time (nothing ran), or it ran past its limit. Absent

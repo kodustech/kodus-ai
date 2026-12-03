@@ -99,7 +99,8 @@ First query for any Run (replace the id on the host, never paste ids into this f
 
 ```sql
 select state, verdict_state, phase, started_at, finished_at,
-       report->>'reason' as reason, report->'bootFailure' as boot_failure,
+       report->>'reason' as reason, report->>'errorCause' as error_cause,
+       report->'bootFailure' as boot_failure,
        report->'capacityWait' as capacity_wait
 from runtime.runtime_runs where run_id = '<run id>';
 select seq, event->>'type', event->'data' from runtime.runtime_run_events
@@ -142,6 +143,22 @@ Then grep the runtime-worker log for `runId`: `run.enqueued`, `run.phase`, `run.
 | `regression` with finding `pr_destabilizes_machine`, probe id `boot` | 12 | `report->'findings'` reason `the PR does not boot while the base does: <signatures>` | PR side blocked by something not in the cell-fault list. Check `runtime_claim_blockers` for the PR claim. |
 | `regression` with `behavior_change`, `new_endpoint_error`, `e2e_regression` | 14, 15, 17 | `report->'findings'[].differingFields`, `baseStepIds`, `prStepIds`; evidence by step id | Real diff, or an unstable field the gate did not mask. |
 | `halted` (check `failure` titled `Security violation` when `securityEvent.kind='exfiltration'`) | 11, 12, 14, 18 | `report->'securityEvent'`; `runtime_claim_blockers` kind `security_violation`; claim `compromised` | Cell saw a canary or test credential leave to a non-issued host; or a canary in a prompt, output or artifact. |
+
+### Error cause of an `errored` Run (`report->>'errorCause'`)
+
+The public page and API never show an errored Run's free-text reason; they show one fixed sentence per closed cause (`ERROR_CAUSES`, `libs/runtime/contracts/enums.ts`; sentences in `libs/runtime/api/application/run-public-view.ts`), and the Run page marks the Kodus-side ones. The worker sets it from the error class or the step that failed, never from a message. A row with no `errorCause` (written before the field) shows the generic sentence. `internal` is the fallback.
+
+| `errorCause` | Kodus side | Set where | Look at |
+|---|---|---|---|
+| `planner_refused` | yes | `RunPlanRequestRefusedError` (the product answered 400 to the plan request), `run-orchestrator.ts` catch | `reason` has the validation message (field paths, no values); the API's plan DTO limits vs what the worker sent |
+| `llm_unavailable` | yes | `LlmUnavailableError` | product plan route logs; provider status |
+| `budget_exceeded` | no | `LlmBudgetExceededError` (`budgetCause` says which) | org/PR/Run token limits |
+| `provider_quota` | no | `LlmProviderQuotaError` (`providerQuota.resetsAt`) | the organization's own model provider account |
+| `cell_lost` | yes | `cell lost twice while acquiring`, `cell lost while booting ... again` | hub `claim.acquire.unanswered`; cell disconnects |
+| `boot_failed` | no | `the <side> machine could not boot again` | `runtime_claim_blockers` |
+| `no_capacity` | yes | `reserved capacity is unavailable`, `reserved claims cannot cover this Run`, an admission refusal at `executeRun` | `runtime_hosts`, admission store |
+| `workflow_failed` | yes | `finalizeStoppedRun` for an errored stop (sweep: workflow `ERROR`, `never started`; admission failures outside `executeRun`) | DBOS workflow status and error |
+| `internal` | yes | any other error, including the image-pin mismatch aborts | worker log `run.finished`, then the reason text |
 
 ### Gate `inconclusive` reasons (free text in `libs/runtime/gate/gate.ts`; not a closed set)
 

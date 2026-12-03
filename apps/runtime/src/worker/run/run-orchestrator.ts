@@ -51,7 +51,8 @@ import { redactPatterns } from '@libs/runtime/redaction';
 import { ATTR, withRunSpan } from '@libs/runtime/telemetry';
 import { safeFailure } from '@libs/runtime/telemetry/failure';
 
-import { BUDGET_CAUSES, type BudgetCause, type TimeoutCause } from '@libs/runtime/contracts/enums';
+import { BUDGET_CAUSES, type BudgetCause, type ErrorCause, type TimeoutCause } from '@libs/runtime/contracts/enums';
+import { RunPlanRequestRefusedError } from '../agent/http-run-plan';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from '../agent/llm-gateway';
 import type { AgentPlan } from '../agent/runtime-agent';
 import { rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
@@ -437,12 +438,12 @@ async function bootBoth(
     for (const [i, side] of (['base', 'pr'] as const).entries()) {
         let r = first[i];
         if ('error' in r) r = bound(await tryAcquire(deps, req, side, 2, room));
-        if ('error' in r) throw new RunAbort('errored', `cell lost twice while acquiring the ${side} machine: ${r.error}`);
+        if ('error' in r) throw new RunAbort('errored', `cell lost twice while acquiring the ${side} machine: ${r.error}`, { errorCause: 'cell_lost' });
         out[side] = r;
     }
     for (const side of ['base', 'pr'] as const) {
         const r = out[side]!;
-        if (isCapacityWait(r.claim)) throw room.noCapacityWait ? new RunAbort('errored', 'reserved capacity is unavailable; Run again') : waitedPastBudget(deps, req, side, r.claim, r.waitedMs ?? 0, capacityOf(out));
+        if (isCapacityWait(r.claim)) throw room.noCapacityWait ? new RunAbort('errored', 'reserved capacity is unavailable; Run again', { errorCause: 'no_capacity' }) : waitedPastBudget(deps, req, side, r.claim, r.waitedMs ?? 0, capacityOf(out));
     }
     return { base: out.base!, pr: out.pr! };
 }
@@ -514,7 +515,7 @@ async function renewShortLived(
     for (const side of ['base', 'pr'] as const) {
         const first = out[side].claim as Claim;
         if (Date.parse(first.hardExpiresAt) >= runEnd) continue;
-        if (room.noCapacityWait) throw new RunAbort('errored', 'reserved claims cannot cover this Run; Run again');
+        if (room.noCapacityWait) throw new RunAbort('errored', 'reserved claims cannot cover this Run; Run again', { errorCause: 'no_capacity' });
         await beforeRelease?.(side);
         leases.drop(first.claimId);
         await deps.step(`release:${side}:short-lived`, async () => {
@@ -522,9 +523,9 @@ async function renewShortLived(
             deps.log?.info({ msg: 'run.claim.renewed', runId: req.runId, side, claimId: first.claimId, hardExpiresAt: first.hardExpiresAt, runEndsAt: new Date(runEnd).toISOString() });
         });
         const r = await tryAcquire(deps, req, side, 'renewed', room);
-        if ('error' in r) throw new RunAbort('errored', `cell lost while booting the ${side} machine again: ${r.error}`);
+        if ('error' in r) throw new RunAbort('errored', `cell lost while booting the ${side} machine again: ${r.error}`, { errorCause: 'cell_lost' });
         if (isCapacityWait(r.claim)) throw waitedPastBudget(deps, req, side, r.claim, r.waitedMs ?? 0);
-        if (isBlocked(r.claim)) throw new RunAbort('errored', `the ${side} machine could not boot again: ${r.claim.blockers.map((b) => `${b.kind}:${b.signature}`).join(', ')}`);
+        if (isBlocked(r.claim)) throw new RunAbort('errored', `the ${side} machine could not boot again: ${r.claim.blockers.map((b) => `${b.kind}:${b.signature}`).join(', ')}`, { errorCause: 'boot_failed' });
         leases.add(r.claim.claimId);
         if (r.waitedMs) await deps.step(`booting:room:${side}:renewed`, async () => deps.projection.upsert(req.runId, { phase: 'booting', capacityWait: null }));
         const { roundSnapshotId: _old, ...kept } = out[side];
@@ -2158,19 +2159,21 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
         } catch (e) {
             if (isCancellation(e)) throw e;
             await dropEarlyPlan(run);
-            if (e instanceof RunAbort) return finishRun(run, e.state, undefined, e.reason, e.patch);
+            if (e instanceof RunAbort) return finishRun(run, e.state, undefined, e.reason, e.state === 'errored' ? { errorCause: 'internal', ...e.patch } : e.patch);
             // A spent budget is named as such (the planner's refusal carries its scope), not as an unreachable LLM.
             // The closed cause (which budget) is what the comment and the page say; the free-text reason stays internal.
             if (e instanceof LlmBudgetExceededError) {
                 const budgetCause = budgetCauseOf(e);
-                const patch = budgetCause ? { budgetCause } : undefined;
+                const patch = { errorCause: 'budget_exceeded' as const, ...(budgetCause ? { budgetCause } : {}) };
                 if (typeof (e as { reason?: unknown }).reason === 'string') return finishRun(run, 'errored', undefined, (e as unknown as { reason: string }).reason, patch);
                 return finishRun(run, 'errored', undefined, `LLM unavailable: ${e.message}`, patch);
             }
             // The organization's provider has no quota left: its own cause (and when it returns), not an unreachable LLM.
-            if (e instanceof LlmProviderQuotaError) return finishRun(run, 'errored', undefined, `LLM provider quota exhausted${e.resetsAt ? ` until ${e.resetsAt}` : ''}`, { providerQuota: e.resetsAt ? { resetsAt: e.resetsAt } : {} });
-            if (e instanceof LlmUnavailableError) return finishRun(run, 'errored', undefined, `LLM unavailable: ${e.message}`);
-            return finishRun(run, 'errored', undefined, (e as Error)?.message ?? 'unknown error');
+            if (e instanceof LlmProviderQuotaError) return finishRun(run, 'errored', undefined, `LLM provider quota exhausted${e.resetsAt ? ` until ${e.resetsAt}` : ''}`, { errorCause: 'provider_quota', providerQuota: e.resetsAt ? { resetsAt: e.resetsAt } : {} });
+            if (e instanceof LlmUnavailableError) return finishRun(run, 'errored', undefined, `LLM unavailable: ${e.message}`, { errorCause: 'llm_unavailable' });
+            // Our own API refused the plan request as invalid: a Kodus-side defect, not an outage of the model.
+            if (e instanceof RunPlanRequestRefusedError) return finishRun(run, 'errored', undefined, e.message, { errorCause: 'planner_refused' });
+            return finishRun(run, 'errored', undefined, (e as Error)?.message ?? 'unknown error', { errorCause: 'internal' });
         } finally {
             // A cancellation (or a throw past finish) ends the renewals too.
             run.leases.stop();
@@ -2226,11 +2229,13 @@ export async function finalizeStoppedRun(
     reason: string,
     /** A timed_out Run: waited for capacity, or ran too long. Absent for any other stop (an expired fork approval). */
     timeoutCause?: TimeoutCause,
+    /** An errored stop: why, from the caller's code (the workflow failed, admission had no room). Absent: workflow_failed. */
+    errorCause?: ErrorCause,
 ): Promise<boolean> {
     const current = await deps.step('stopped:read', () => deps.projection.get(run.runId));
     if (!current || isTerminal(current.state) || current.publishStartedAt) return false;
     await releaseClaims(deps, run.organizationId, run.runId);
-    const moved = await transition(deps, run, state, { reason, ...(state === 'timed_out' && timeoutCause ? { timeoutCause } : {}) });
+    const moved = await transition(deps, run, state, { reason, ...(state === 'timed_out' && timeoutCause ? { timeoutCause } : {}), ...(state === 'errored' ? { errorCause: errorCause ?? 'workflow_failed' } : {}) });
     if (!moved) return false;
     const published = (await publish(deps, run, state, undefined, reason)) ?? [];
     await deps.step('log:finished', async () => deps.log?.info(finishedLine(run, { state, verdictState: current.verdictState }, { ...newTally(), published })));

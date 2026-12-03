@@ -375,7 +375,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         try {
             if (decision.status === 'refused') {
                 const state = terminalAdmission(decision.reason);
-                await finalizeStoppedRun({ ...this.depsFactory.forStop(req), step: dbosStep }, stoppedRequest(req), state, admissionMessage(decision.reason), admissionTimeoutCause(state));
+                await finalizeStoppedRun({ ...this.depsFactory.forStop(req), step: dbosStep }, stoppedRequest(req), state, admissionMessage(decision.reason), admissionTimeoutCause(state), state === 'errored' ? 'no_capacity' : undefined);
                 completed = true;
                 return { state };
             }

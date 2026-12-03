@@ -256,6 +256,17 @@ export type RuntimeRun = {
     reason?: string;
     /** An errored Run stopped by a spent LLM budget: which one (libs/runtime/contracts/enums.ts BUDGET_CAUSES). */
     budgetCause?: "run" | "pull_request" | "org_day";
+    /** An errored Run: the closed cause the worker chose from code (ERROR_CAUSES in libs/runtime/contracts/enums.ts); absent on older Runs. */
+    errorCause?:
+        | "planner_refused"
+        | "llm_unavailable"
+        | "budget_exceeded"
+        | "provider_quota"
+        | "cell_lost"
+        | "boot_failed"
+        | "no_capacity"
+        | "workflow_failed"
+        | "internal";
     /** An errored Run whose organization model provider ran out of quota: when it returns (ISO), if the provider said. */
     providerQuota?: { resetsAt?: string };
     /** A timed out Run: waited for capacity or ran too long (TIMEOUT_CAUSES); absent reads as ran too long. */

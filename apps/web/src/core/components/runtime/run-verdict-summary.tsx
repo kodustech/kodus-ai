@@ -219,6 +219,12 @@ export const RunVerdictSummary = ({
                         className="text-2xl font-bold">
                         {summary.headline}
                     </Heading>
+                    {summary.kodusSide && (
+                        <p className="text-danger text-xs font-semibold">
+                            Kodus side: not something in your repository or
+                            settings.
+                        </p>
+                    )}
                     {summary.explanation.length > 0 && (
                         <p className="text-text-secondary max-w-3xl text-sm leading-relaxed">
                             {summary.explanation.map((sentence, i) => (

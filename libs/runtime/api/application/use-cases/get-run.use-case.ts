@@ -19,7 +19,7 @@ import {
 } from '../../domain/ports';
 import { RuntimeRunCostService } from '../run-cost.service';
 import { RuntimeRunAccessService, type RuntimePrincipal } from '../run-access.service';
-import { publicRunCheck, publicRunReason } from '../run-public-view';
+import { publicErrorCause, publicRunCheck, publicRunReason } from '../run-public-view';
 
 // The views live in contracts/views/run.ts (the web imports them too); re-exported for the callers that imported them from here.
 export type { FindingFeedbackView, FindingIntentView, ProbeRequestView, RuntimeRunDetail };
@@ -83,8 +83,9 @@ export class GetRuntimeRunUseCase {
     async execute(input: { principal: RuntimePrincipal; runId: string }): Promise<RuntimeRunDetail> {
         const run = await this.access.load(input.principal, input.runId);
         // The probes themselves stay out of the detail: the reproduce route serves a data-only manifest.
-        const { correlationId: _internal, reproduction, published: _requested, publishStartedAt: _requestedAt, reason: rawReason, ...rest } = run;
-        const reason = publicRunReason(run.state, rawReason);
+        const { correlationId: _internal, reproduction, published: _requested, publishStartedAt: _requestedAt, reason: rawReason, errorCause: rawCause, ...rest } = run;
+        const reason = publicRunReason(run.state, rawReason, rawCause);
+        const errorCause = run.state === 'errored' ? publicErrorCause(rawCause) : undefined;
         const userId = input.principal.kind === 'user' ? input.principal.user?.uuid : undefined;
         // The reads after the access check do not depend on each other: one round trip of latency, not five.
         const [votes, marks, target, rows, costs] = await Promise.all([
@@ -100,6 +101,7 @@ export class GetRuntimeRunUseCase {
         return {
             ...rest,
             ...(reason === undefined ? {} : { reason }),
+            ...(errorCause ? { errorCause } : {}),
             reproducible: reproduction?.probes.map((p) => p.probeId) ?? [],
             probeRequests: probeRequestsOf(reproduction),
             check: publicRunCheck(run),

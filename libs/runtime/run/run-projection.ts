@@ -1,4 +1,4 @@
-import type { BudgetCause, TimeoutCause } from '@libs/runtime/contracts/enums';
+import type { BudgetCause, ErrorCause, TimeoutCause } from '@libs/runtime/contracts/enums';
 import type { KeptCheckOutcome } from '@libs/runtime/contracts/kept-check';
 import type { SetupRecipeOrigin } from '@libs/runtime/contracts/runtime-commands';
 import type {
@@ -204,6 +204,8 @@ export interface RuntimeRunProjection {
     coldBuild?: { side: 'base' | 'pr'; cause: 'build_state_evicted'; evictedAt: string };
     /** An errored Run stopped because an LLM budget was spent: which one. Shown as a specific line, never as the generic error. */
     budgetCause?: BudgetCause;
+    /** An errored Run: why, as a closed cause chosen by the worker from code (ERROR_CAUSES). Absent on Runs written before it. */
+    errorCause?: ErrorCause;
     /** An errored Run stopped because the organization's model provider ran out of quota (not Kodus's budget): when it comes back, ISO, if the provider said. */
     providerQuota?: { resetsAt?: string };
     /** A timed_out Run: waited for capacity (queue or a cell's room) or ran too long. Absent: ran too long. */

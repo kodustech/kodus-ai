@@ -6,7 +6,8 @@ import { awaitForkApproval, finalizeStoppedRun, runRuntimeRun } from './run-orch
 import { HmacCanaryVault } from '../canary/canary';
 import { inMemoryRunDeps } from './testing';
 import shopTurns from '../agent/fixtures/shop-orders.json';
-import { LlmProviderQuotaError } from '../agent/llm-gateway';
+import { RunPlanRequestRefusedError } from '../agent/http-run-plan';
+import { LlmProviderQuotaError, LlmUnavailableError } from '../agent/llm-gateway';
 import { RuntimeAgent } from '../agent/runtime-agent';
 
 const seed = async (projection: any, req: ReturnType<typeof shopRunRequest>) =>
@@ -593,6 +594,55 @@ describe('runRuntimeRun', () => {
         expect(run.budgetCause).toBeUndefined();
         expect(run.reason).toContain('quota');
         expect([...h.claims.claims.values()].every((c) => c.released)).toBe(true);
+    });
+
+    describe('the closed cause of an errored Run, chosen from the error class and never from its text', () => {
+        const causeOf = async (failure: Error) => {
+            const h = inMemoryRunDeps();
+            jest.spyOn(h.llm, 'complete').mockRejectedValue(failure);
+            const req = shopRunRequest();
+            await seed(h.projection, req);
+            expect((await runRuntimeRun(req, h.deps)).state).toBe('errored');
+            return (await h.projection.get(req.runId))!.errorCause;
+        };
+
+        it('a 400 refusal of the plan request is planner_refused, not an LLM outage', async () => {
+            expect(await causeOf(new RunPlanRequestRefusedError('field too long'))).toBe('planner_refused');
+        });
+        it('an LLM outage is llm_unavailable', async () => {
+            expect(await causeOf(new LlmUnavailableError('provider down'))).toBe('llm_unavailable');
+        });
+        it('a quota refusal is provider_quota', async () => {
+            expect(await causeOf(new LlmProviderQuotaError('quota'))).toBe('provider_quota');
+        });
+        it('an unknown error is internal whatever its message says', async () => {
+            expect(await causeOf(new Error('LLM unavailable: looks like an outage'))).toBe('internal');
+        });
+        it('a spent budget is budget_exceeded', async () => {
+            const { deps, projection } = inMemoryRunDeps({ maxTokensPerRun: 500 });
+            const req = shopRunRequest();
+            await seed(projection, req);
+            await runRuntimeRun(req, deps);
+            expect((await projection.get(req.runId))!.errorCause).toBe('budget_exceeded');
+        });
+        it('a cell lost twice is cell_lost', async () => {
+            const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
+            env.acquire = async () => {
+                throw new Error('cell_unavailable');
+            };
+            const { deps, projection } = inMemoryRunDeps({ env });
+            const req = shopRunRequest();
+            await seed(projection, req);
+            await runRuntimeRun(req, deps);
+            expect((await projection.get(req.runId))!.errorCause).toBe('cell_lost');
+        });
+        it('a stop that errors the Run is workflow_failed unless the caller names a cause', async () => {
+            const { deps, projection } = inMemoryRunDeps();
+            const req = shopRunRequest();
+            await seed(projection, req);
+            await finalizeStoppedRun(deps, { ...req, headSha: req.pullRequest.headSha }, 'errored', 'workflow failed');
+            expect((await projection.get(req.runId))!.errorCause).toBe('workflow_failed');
+        });
     });
 
     it('errored when the cell is lost twice while acquiring', async () => {
