@@ -86,6 +86,13 @@ describe('the suite as a stage of the Run', () => {
         expect(result.state).toBe('no_regressions');
     });
 
+    it('a canary the suite found still raises the security event, once the suite ends, though the Run did not wait for it', async () => {
+        const { projection } = await run(stageOf({ status: 'ran', state: 'failed', leaked: true }));
+        expect(projection.securityEvent).toMatchObject({ kind: 'canary', where: 'exec_output' });
+        const clean = await run(stageOf({ status: 'ran', state: 'passed' }));
+        expect(clean.projection.securityEvent).toBeUndefined();
+    });
+
     it('hands the stage the Run\'s canaries, so the artifacts it keeps are watched for them', async () => {
         const stage = stageOf({ status: 'ran', state: 'passed' });
         await run(stage);

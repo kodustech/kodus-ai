@@ -2136,7 +2136,10 @@ async function settleSuiteStage(run: RunScope, cancelled: boolean): Promise<void
     const started = run.suite;
     if (!started) return;
     run.suite = undefined;
-    await observed(started.result);
+    const stage = await observed(started.result);
+    // The suite ended itself on a canary in an artifact it kept (its own check fails); the Run no longer waits for
+    // it, so the security event it used to raise through the verdict is raised here, once.
+    if (stage?.leaked) await securityEvent(run.deps, run.req, 'exec_output');
 }
 
 /** Each kept check's outcome of this Run, in one step (the metric reads them); a simulation records none. */
