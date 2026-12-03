@@ -122,25 +122,35 @@ func CompressImageLayers(ctx context.Context, dir string, workers int, run func(
 	if err != nil {
 		return st, err
 	}
-	// manifest.json is rewritten whole under a temporary name, then renamed over the old one.
+	return st, writeManifest(root, out)
+}
+
+// writeManifest rewrites manifest.json whole under a temporary name, then renames it over the old one.
+func writeManifest(root *os.Root, out []byte) error {
 	const tmp = "manifest.json.tmp"
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return st, err
+		return err
 	}
 	if _, err = f.Write(out); err != nil {
 		_ = f.Close()
-		return st, err
+		return err
 	}
 	if err := f.Close(); err != nil {
-		return st, err
+		return err
 	}
-	return st, root.Rename(tmp, "manifest.json")
+	return root.Rename(tmp, "manifest.json")
 }
 
 // gzipBlob writes p's gzip next to it as blobs/sha256/<digest of the gzip bytes>, removes p and
 // returns the new path with the plain and gzip sizes.
 func gzipBlob(ctx context.Context, root *os.Root, p string, n int) (string, int64, int64, error) {
+	return gzipBlobFrom(ctx, root, p, n, func(zw io.Writer, src io.Reader) (int64, error) { return io.Copy(zw, src) })
+}
+
+// gzipBlobFrom is gzipBlob with the step that fills the gzip writer from the layer's bytes: a plain
+// copy for a tar layer, a decompressor for a zstd one. fill returns the uncompressed size.
+func gzipBlobFrom(ctx context.Context, root *os.Root, p string, n int, fill func(zw io.Writer, src io.Reader) (int64, error)) (string, int64, int64, error) {
 	src, err := openRegular(root, p)
 	if err != nil {
 		return "", 0, 0, err
@@ -159,7 +169,7 @@ func gzipBlob(ctx context.Context, root *os.Root, p string, n int) (string, int6
 		_ = root.Remove(tmp)
 		return "", 0, 0, err
 	}
-	rawN, err := io.Copy(zw, &ctxReader{ctx: ctx, r: src})
+	rawN, err := fill(zw, &ctxReader{ctx: ctx, r: src})
 	err = errors.Join(err, zw.Close(), dst.Close())
 	if err != nil {
 		_ = root.Remove(tmp)

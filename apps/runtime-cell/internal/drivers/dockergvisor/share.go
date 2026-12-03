@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/bakecatalog"
@@ -153,6 +154,11 @@ func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.I
 		return "", none, err
 	}
 	tm.ExtractMs = lap()
+	// A zstd layer (reused from the zstd BuildKit cache, saved as stored) becomes gzip before the scan,
+	// which cannot read zstd, and for the shards, which load gzip or plain only.
+	if err := d.convertZstd(ctx, dir, work); err != nil {
+		return "", none, err
+	}
 	if err := work(func() error {
 		return remotecache.CheckImageSecrets(dir, func(r io.Reader) (bool, error) { return redact.ReaderContains(r, secrets) })
 	}); err != nil {
@@ -170,6 +176,33 @@ func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.I
 	// Bytes is the total after compression; RawBytes the same total as docker save wrote it.
 	st.RawBytes = st.Bytes - cs.GzBytes + cs.RawBytes
 	return digest, st, err
+}
+
+// zstdDecoder finds the host's zstd binary; a test swaps it.
+var zstdDecoder = remotecache.HostZstdDecoder
+
+var noZstdOnce sync.Once
+
+// convertZstd gzips the zstd layers of the saved image at dir. A missing binary leaves the layer as it was
+// (the scan then refuses it as unscanned); a failed conversion fails the push; a missing binary is logged once.
+func (d *Driver) convertZstd(ctx context.Context, dir string, work func(func() error) error) error {
+	dec, err := zstdDecoder()
+	if err != nil {
+		dec = nil
+	}
+	cs, cerr := remotecache.ConvertZstdLayers(ctx, dir, pushCompressWorkers, work, dec)
+	switch {
+	case errors.Is(cerr, remotecache.ErrNoZstd):
+		noZstdOnce.Do(func() {
+			d.log().Warn("build.pr_image.zstd_unconvertible", "reason", "no zstd binary on this host, a zstd layer stays zstd and the secret scan refuses it", "err", err)
+		})
+	case cerr != nil:
+		// Layers already converted lost their zstd source: the image is unusable, the push fails.
+		return cerr
+	case cs.Layers > 0:
+		d.log().Info("build.pr_image.zstd_converted", "layers", cs.Layers, "rawBytes", cs.RawBytes, "gzBytes", cs.GzBytes)
+	}
+	return nil
 }
 
 // extractSaved unpacks the archive docker save wrote into dir: directories
