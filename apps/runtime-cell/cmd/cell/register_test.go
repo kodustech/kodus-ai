@@ -645,13 +645,13 @@ func TestWorkloadRuntimeOnlyOnABoundFleetHost(t *testing.T) {
 	if _, err := workloadRuntime("runc", unit, cert, "customer"); err == nil {
 		t.Fatal("a customer cell accepted it")
 	}
-	for _, k := range []string{"run:org-1/run-9", "run:org-1/run-9/pr", "template:org-2/env-1", "setup:org-4/0123456789abcdef", "suite:org-3/suite-run-1/2"} {
+	for _, k := range []string{"run:org-1/run-9", "run:org-1/run-9/pr", "template:org-2/env-1", "setup:org-4/0123456789abcdef", "suite:org-3/suite-run-1/2", "warm:org-2/env-1/0123456789ab"} {
 		key(k + "\n")
 		if got, err := workloadRuntime("runc", unit, cert, "kodus"); err != nil || got != "runc" {
 			t.Fatalf("key %q: %q, %v", k, got, err)
 		}
 	}
-	for _, k := range []string{"", "warm:org-2/env-1", "template:org-2", "garbage"} {
+	for _, k := range []string{"", "warm:org-2/env-1", "warm:org-2/env-1/XYZ", "warm:org-2/env-1/0123456789ab/x", "template:org-2", "garbage"} {
 		key(k + "\n")
 		if _, err := workloadRuntime("runc", unit, cert, "kodus"); err == nil {
 			t.Fatalf("key %q accepted it", k)
@@ -662,5 +662,34 @@ func TestWorkloadRuntimeOnlyOnABoundFleetHost(t *testing.T) {
 	}
 	if _, err := workloadRuntime("runc", unit, cert, "kodus"); err == nil {
 		t.Fatal("a fleet host with no bound key accepted it")
+	}
+}
+
+func TestBuildSectionsFollowTheWorkloadRuntime(t *testing.T) {
+	for _, c := range []struct{ template, workload, want string }{
+		{"", "", ""},
+		{"runc", "", "runc"},
+		{"", "runc", "runc"},
+		{"runc", "runc", "runc"},
+	} {
+		if got := buildSectionRuntime(c.template, c.workload); got != c.want {
+			t.Fatalf("template %q workload %q: %q, want %q", c.template, c.workload, got, c.want)
+		}
+	}
+}
+
+func TestAWarmKeyIsNoBoundKey(t *testing.T) {
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "cert.pem")
+	unit := filepath.Join(dir, "kodus-cell-seal.service")
+	if err := os.WriteFile(unit, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(boundKeyFile(cert), []byte("warm:org-2/env-1/0123456789ab\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A warm host may run its workload outside gVisor; its key is still no bound key (no template host).
+	if got := fleetHostBoundKey(unit, cert, "kodus"); got != "" {
+		t.Fatalf("bound key %q", got)
 	}
 }

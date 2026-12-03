@@ -553,10 +553,24 @@ func boundKeyFile(cert string) string { return filepath.Join(filepath.Dir(cert),
 // re-run hosts), which starts from the environment template like a Run host.
 var fleetBoundKey = regexp.MustCompile(`^(?:(?:run|template|setup):([^/\s:]{1,128})/[^/\s]{1,128}|run:([^/\s:]{1,128})/[^/\s]{1,128}/(?:base|pr)|suite:([^/\s:]{1,128})/[^/\s]{1,128}/[0-9]{1,4})$`)
 
+// fleetWarmKey matches a warm host's key, warm:<org>/<env>/<id>: made ahead from
+// one environment's template and only ever rebound to a Run of that org
+// (libs/runtime/fleet/warm-host.ts), so the VM serves that org alone too.
+var fleetWarmKey = regexp.MustCompile(`^warm:[^/\s:]{1,128}/[^/\s]{1,128}/[a-f0-9]{12}$`)
+
 // fleetHostBoundKey is the hub-given key a fleet host is bound to, or "":
 // only a fleet host (its seal unit is installed), enrolled by a fleet token
 // (owner kodus), whose key is one fleetBoundKey matches.
 func fleetHostBoundKey(sealUnit, cert, owner string) string {
+	if key := fleetHostKey(sealUnit, cert, owner); fleetBoundKey.MatchString(key) {
+		return key
+	}
+	return ""
+}
+
+// fleetHostKey is the raw hub-given key of a fleet host (seal unit installed,
+// owner kodus), unchecked; "" on any other host.
+func fleetHostKey(sealUnit, cert, owner string) string {
 	if owner != string(protocol.CellOwnerKodus) {
 		return ""
 	}
@@ -567,11 +581,7 @@ func fleetHostBoundKey(sealUnit, cert, owner string) string {
 	if err != nil || len(b) > 512 {
 		return ""
 	}
-	key := strings.TrimSpace(string(b))
-	if !fleetBoundKey.MatchString(key) {
-		return ""
-	}
-	return key
+	return strings.TrimSpace(string(b))
 }
 
 // templateBuildRuntime is the runtime of the build sections on this host:
@@ -585,6 +595,16 @@ func templateBuildRuntime(asked, sealUnit, cert, owner string) string {
 	return asked
 }
 
+// buildSectionRuntime is the runtime of a claim's build sections: the template
+// host's (templateBuildRuntime) when set, else the workload's. A host that runs
+// the org's code outside gVisor gains nothing by building the same code under it.
+func buildSectionRuntime(template, workload string) string {
+	if template != "" {
+		return template
+	}
+	return workload
+}
+
 // workloadRuntime is the runtime of the claim's workload containers on this
 // host: the asked one ("runc") only on a fleet host bound to one org (a
 // fleetBoundKey: the VM serves that org alone); "" (gVisor) when nothing is
@@ -594,7 +614,7 @@ func workloadRuntime(asked, sealUnit, cert, owner string) (string, error) {
 	if asked == "" {
 		return "", nil
 	}
-	if fleetHostBoundKey(sealUnit, cert, owner) == "" {
+	if key := fleetHostKey(sealUnit, cert, owner); !fleetBoundKey.MatchString(key) && !fleetWarmKey.MatchString(key) {
 		return "", fmt.Errorf("-gvisor-workload-runtime %s: only a fleet host bound to one org may run its workload outside gVisor (this host has no seal unit, is not enrolled by a fleet token, or holds no bound key)", asked)
 	}
 	return asked, nil

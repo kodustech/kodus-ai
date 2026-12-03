@@ -4,10 +4,14 @@
 #
 #   build-cell-base.sh --from <base> --to <new-name> [--build | --cell-binary <path>]
 #                      [--allow-no-build-state] [--dry-run] [--smoke] [--template-build-runtime runc]
+#                      [--workload-runtime runc]
 #
 # --template-build-runtime runc: adds -gvisor-template-build-runtime runc to CELL_ARGS (every cell.env), so a host of
 # this base bound to an environment template builds outside gVisor; every other host keeps gVisor (the cell decides by
 # its hub-given bound key). gvisor only. The preflight of step 9 then runs with it.
+# --workload-runtime runc: adds -gvisor-workload-runtime runc, so a fleet host of one org (a Run's, a suite's, a
+# setup's, a template's or a warm one) runs the compose services and their builds outside gVisor: the boat VM is the
+# isolation (proposal-boat-boundaries.md item 3). A host of this base that is not such a fleet host refuses to start.
 #
 # Names are boat saved snapshots: kodus-cell-<release>-<backend>-vN
 # (dev: kodus-cell-dev-<sha9>-gvisor-vN). --build is the default.
@@ -53,7 +57,7 @@ NAME_RE='^kodus-cell-[a-z0-9-]+-v[0-9]+$'
 MODULE=github.com/kodustech/kodus-ai/apps/runtime-cell
 HOST_BIN=/opt/kodus-cell/current/bin/cell
 STAGE=/home/user/stage
-FROM="" TO="" BIN="" MODE=build DRY=0 ALLOW_NO_STATE=0 SMOKE=0 TEMPLATE_RT=""
+FROM="" TO="" BIN="" MODE=build DRY=0 ALLOW_NO_STATE=0 SMOKE=0 TEMPLATE_RT="" WORKLOAD_RT=""
 HOST_ID=""
 BACKEND=gvisor KIT_IMAGE="" KIT_DIR="" KIT_DIGEST="" STATE_GB=60 DATA_GB=20 HOST_POLICY=dedicated SKIP_COSIGN=0 VERIFY=0
 FC_NAME_RE='^kodus-cell-[a-z0-9-]+-fc-v[0-9]+$'
@@ -76,6 +80,7 @@ while [ $# -gt 0 ]; do
     --build) MODE=build; shift ;;
     --allow-no-build-state) ALLOW_NO_STATE=1; shift ;;
     --template-build-runtime) TEMPLATE_RT=${2:-}; shift 2 ;;
+    --workload-runtime) WORKLOAD_RT=${2:-}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --smoke) SMOKE=1; shift ;;
     --host) USE_HOST=$2; shift 2 ;;
@@ -360,6 +365,17 @@ if [ -n "$TEMPLATE_RT" ]; then
     run "add -gvisor-template-build-runtime runc to CELL_ARGS of every cell.env" boat_exec "$HOST_ID" sudo sh -c \
       'for f in /etc/kodus/cell/cell.env /opt/kodus-cell/releases/*/cell.env; do [ -f "$f" ] || continue; grep -q -- "-gvisor-template-build-runtime" "$f" || sed -i "s/^CELL_ARGS=\"\(.*\)\"\$/CELL_ARGS=\"\1 -gvisor-template-build-runtime runc\"/" "$f"; grep -q -- "-gvisor-template-build-runtime runc" "$f" || exit 1; done' \
       || die "could not add -gvisor-template-build-runtime to CELL_ARGS"
+  fi
+fi
+if [ -n "$WORKLOAD_RT" ]; then
+  [ "$WORKLOAD_RT" = runc ] || die "--workload-runtime takes runc"
+  [ "$FC" = 0 ] || die "--workload-runtime is for a gvisor base"
+  if [ "$DRY" = 1 ]; then
+    log "would: add -gvisor-workload-runtime runc to CELL_ARGS of every cell.env"
+  else
+    run "add -gvisor-workload-runtime runc to CELL_ARGS of every cell.env" boat_exec "$HOST_ID" sudo sh -c \
+      'for f in /etc/kodus/cell/cell.env /opt/kodus-cell/releases/*/cell.env; do [ -f "$f" ] || continue; grep -q -- "-gvisor-workload-runtime" "$f" || sed -i "s/^CELL_ARGS=\"\(.*\)\"\$/CELL_ARGS=\"\1 -gvisor-workload-runtime runc\"/" "$f"; grep -q -- "-gvisor-workload-runtime runc" "$f" || exit 1; done' \
+      || die "could not add -gvisor-workload-runtime to CELL_ARGS"
   fi
 fi
 
