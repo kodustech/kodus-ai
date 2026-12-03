@@ -146,6 +146,15 @@ describe('PublishSuiteCheckUseCase', () => {
         expect(t.checks.runs.size).toBe(0);
     });
 
+    it('logs one line per delivery with its outcome, and the API a write went through', async () => {
+        logger.log.mockClear();
+        const t = await setup();
+        t.checks.checksApi = false;
+        await t.useCase.execute(onTheWire(finalMsg()));
+        const lines = logger.log.mock.calls.map((c) => c[0].metadata);
+        expect(lines).toEqual(expect.arrayContaining([expect.objectContaining({ event: 'runtime.suite.publish.via', via: 'commit_status' }), expect.objectContaining({ event: 'runtime.suite.publish', suiteRunId: SUITE_ID, key: suitePublishKey(SUITE_ID, 'final'), outcome: 'published' })]));
+    });
+
     it('names the check with the environment when the PR is in a repository that is a member of it', async () => {
         const t = await setup({ target: { workspace: [{ repositoryId: 'repo-primary', alias: 'demo-shop', baseSha: 'c'.repeat(40), headSha: 'd'.repeat(40), source: 'pr' as never }, { repositoryId: 'repo-1', alias: 'widgets', baseSha: 'c'.repeat(40), headSha: HEAD, source: 'pr' as never }] } });
         await t.useCase.execute(onTheWire(finalMsg()));

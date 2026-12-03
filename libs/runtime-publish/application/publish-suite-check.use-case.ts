@@ -59,6 +59,24 @@ export class PublishSuiteCheckUseCase {
     ) {}
 
     async execute(raw: unknown): Promise<PublishOutcome> {
+        const outcome = await this.run(raw);
+        // One line per delivery, whatever the answer: a suite whose check never shows is told apart here (never delivered, refused with a reason, skipped with a reason, published through which API).
+        const m = isRecord(raw) && isRecord(raw.payload) ? raw.payload : isRecord(raw) ? raw : {};
+        this.logger.log({
+            message: 'runtime.suite.publish',
+            context: LOG_CONTEXT,
+            metadata: {
+                event: 'runtime.suite.publish',
+                suiteRunId: typeof m.suiteRunId === 'string' ? m.suiteRunId : undefined,
+                key: typeof m.key === 'string' ? m.key : undefined,
+                outcome: outcome.outcome,
+                reason: 'reason' in outcome ? outcome.reason : undefined,
+            },
+        });
+        return outcome;
+    }
+
+    private async run(raw: unknown): Promise<PublishOutcome> {
         const msg = this.parse(raw);
         if ('outcome' in msg) return msg;
         const completed = msg.check.status === 'completed';
@@ -162,6 +180,7 @@ export class PublishSuiteCheckUseCase {
         const adapter = this.checks.getAdapter(platformType);
         // A connection that cannot create check runs gets the check as a commit status.
         if (adapter.createCommitStatus && adapter.isChecksApiAvailable && !(await adapter.isChecksApiAvailable(organizationAndTeamData))) {
+            this.logVia(msg, 'commit_status', platformType);
             const result = await adapter.createCommitStatus({ organizationAndTeamData, repository: repo, sha: scope.headSha, context: checkName, status, conclusion, description: rendered.title, targetUrl: links.run });
             if (result === 'permission_missing') {
                 await this.publications.complete(msg.key, { status: 'skipped', reason: 'status_permission_missing' });
@@ -171,6 +190,7 @@ export class PublishSuiteCheckUseCase {
             await this.publications.complete(msg.key, { status: 'published', checkRank, commitStatus: true });
             return { outcome: 'published', key: msg.key, action: 'created' };
         }
+        this.logVia(msg, 'checks_api', platformType);
         const pages = pageAnnotations(completed ? msg.report.annotations.map(toAnnotation) : []);
         const output = { title: rendered.title, summary: rendered.summary };
         let checkRunId =
@@ -206,6 +226,11 @@ export class PublishSuiteCheckUseCase {
         }
         await this.publications.complete(msg.key, { status: 'published', checkRank, checkRunId });
         return { outcome: 'published', key: msg.key, action };
+    }
+
+    /** Which API the write goes through (the checks API, or the commit status a token connection falls back to). */
+    private logVia(msg: Pick<RuntimeSuitePublishRequested, 'suiteRunId' | 'key'>, via: 'checks_api' | 'commit_status', platform: string): void {
+        this.logger.log({ message: 'runtime.suite.publish.via', context: LOG_CONTEXT, metadata: { event: 'runtime.suite.publish.via', suiteRunId: msg.suiteRunId, key: msg.key, via, platform } });
     }
 
     private refuse(reason: RefusalReason, msg?: Pick<RuntimeSuitePublishRequested, 'suiteRunId' | 'key' | 'correlationId'>, extra?: Record<string, unknown>): PublishOutcome {
