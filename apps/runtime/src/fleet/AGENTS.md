@@ -44,7 +44,7 @@ runtime-fleet (docs/runtime/host-providers.md §4.1, §7.0): the process that ma
 
 ## Module map
 
-Files (13, tests apart): `egress-hosts.ts`, `fleet-command.ts`, `fleet-engine.ts`, `fleet-metrics.ts`, `fleet-reconciler.ts`, `fleet-store.ts`, `hub-fleet-client.ts`, `main.ts`, `per-run-host.ts`, `pool-apply.ts`, `reconcile.ts`, `runtime-fleet.module.ts`, `testing.ts`
+Files (14, tests apart): `egress-hosts.ts`, `fleet-command.ts`, `fleet-engine.ts`, `fleet-metrics.ts`, `fleet-reconciler.ts`, `fleet-store.ts`, `host-logs.ts`, `hub-fleet-client.ts`, `main.ts`, `per-run-host.ts`, `pool-apply.ts`, `reconcile.ts`, `runtime-fleet.module.ts`, `testing.ts`
 
 Imports these Runtime modules:
 
@@ -57,6 +57,7 @@ Imports these Runtime modules:
 - [`libs/runtime/contracts`](../../../../libs/runtime/contracts/AGENTS.md)
 - [`libs/runtime/fleet`](../../../../libs/runtime/fleet/AGENTS.md)
 - [`libs/runtime/protocol`](../../../../libs/runtime/protocol/AGENTS.md)
+- [`libs/runtime/redaction`](../../../../libs/runtime/redaction/AGENTS.md)
 - [`libs/runtime/run`](../../../../libs/runtime/run/AGENTS.md)
 - [`libs/runtime/run/adapters`](../../../../libs/runtime/run/adapters/AGENTS.md)
 - [`libs/runtime/telemetry`](../../../../libs/runtime/telemetry/AGENTS.md)
