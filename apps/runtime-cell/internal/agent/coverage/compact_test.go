@@ -546,3 +546,28 @@ func TestAMergeThatNeverFitsIsLostOnceNotEveryTwoSeconds(t *testing.T) {
 		}
 	}
 }
+
+// A burst of files fills the mount and the sweep folds none of them (here
+// their processes left no start marker): it is said, once, with the reason,
+// never a full mount with no line.
+func TestAFullMountThatNothingFoldsSaysWhy(t *testing.T) {
+	var logs bytes.Buffer
+	c := claimWith(t, &logs)
+	withFill(t, fakeFill(128<<20, 128<<20, 1000))
+	for pid := 1; pid <= 118; pid++ {
+		name := "coverage-" + strconv.Itoa(pid) + "-1700000000000-0.json"
+		if err := os.WriteFile(filepath.Join(c.Dir, name), fixture(t, "coverage-plain.json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k := &Counter{Clock: clock.NewFake(time.Unix(0, 0))}
+	for range 4 {
+		k.Sweep(context.Background(), c)
+	}
+	if n := strings.Count(logs.String(), "claim.coverage.compact_idle"); n != 1 {
+		t.Fatalf("%d compact_idle logs, want 1: %s", n, logs.String())
+	}
+	if !strings.Contains(logs.String(), `"noStart":118`) {
+		t.Fatalf("reason not named: %s", logs.String())
+	}
+}

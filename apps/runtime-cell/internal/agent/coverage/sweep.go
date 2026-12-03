@@ -3,6 +3,7 @@ package coverage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -54,6 +55,9 @@ type dirState struct {
 	// compactErr: the compaction failure last logged, so a failure that
 	// persists is said once, not every sweep.
 	compactErr string
+	// idle: the reason a compaction of a full directory folded nothing, as
+	// last logged (claim.coverage.compact_idle), so it is said once.
+	idle string
 }
 
 // Sweep keeps a claim's coverage directory from filling (feature
@@ -82,6 +86,7 @@ func (k *Counter) Sweep(ctx context.Context, c Claim) {
 	if files := measureDir(c.Dir).files; files >= SweepFiles || (haveFill && f.Total > 0 && float64(f.Used) >= compactAbove*float64(f.Total)) {
 		switch st, err := tryCompact(ctx, c.Dir, settleAge); {
 		case errors.Is(err, errBusy):
+			k.compactIdle(c, haveFill, f, files, "busy", CompactStats{})
 		case err != nil:
 			k.compactFailed(c, err, files)
 		case st.Merged > 0:
@@ -89,6 +94,8 @@ func (k *Counter) Sweep(ctx context.Context, c Claim) {
 			c.Log.Info("claim.coverage.compacted", "files", st.Merged, "kept", st.Kept, "bytesBefore", st.BytesBefore, "bytesAfter", st.BytesAfter)
 			f, haveFill = fillOf(c.Dir)
 			k.observePressure(c.Dir, f, haveFill)
+		default:
+			k.compactIdle(c, haveFill, f, files, "nothing_folded", st)
 		}
 	}
 	if !haveFill || f.Total == 0 {
@@ -104,6 +111,30 @@ func (k *Counter) Sweep(ctx context.Context, c Claim) {
 			c.Log.Warn("claim.coverage.nearly_full", "usedBytes", f.Used, "totalBytes", f.Total, "freeInodes", f.FreeInodes)
 		})
 	}
+}
+
+// compactIdle says, once per distinct reason, that a sweep of a directory
+// whose mount is full folded nothing and failed with no error: the one way
+// a full mount stays full with no other line (claim.coverage.compact_idle,
+// with the files it kept by reason).
+func (k *Counter) compactIdle(c Claim, haveFill bool, f Fill, files int, why string, st CompactStats) {
+	if !haveFill || f.Total == 0 || (f.Total-min(f.Used, f.Total) >= freeBytesMin && f.FreeInodes >= freeInodesMin) {
+		return
+	}
+	key := fmt.Sprintf("%s/%+v", why, st.Why)
+	k.mu.Lock()
+	d := k.stateLocked(c.Dir)
+	same, released := d.idle == key, d.released
+	if !released {
+		d.idle = key
+	}
+	k.mu.Unlock()
+	if same || released {
+		return
+	}
+	w := st.Why
+	c.Log.Warn("claim.coverage.compact_idle", "why", why, "files", files, "kept", st.Kept, "noStart", w.NoStart, "young", w.Young,
+		"bound", w.Bound, "unreadable", w.Unreadable, "unparsed", w.Unparsed, "conflict", w.Conflict, "alarm", true)
 }
 
 // compactFailed logs a compaction failure once per distinct failure, and

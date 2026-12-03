@@ -50,6 +50,16 @@ type CompactStats struct {
 	// those of the files it read and of the one it wrote.
 	Merged, Kept            int
 	BytesBefore, BytesAfter int64
+	// Why counts, for the last pass, the files it kept by reason.
+	Why KeptWhy
+}
+
+// KeptWhy is why a pass left coverage files as written: no start marker for
+// the pid, younger than minAge (or dated in the future), past the pass's
+// bounds, unreadable, not plain V8 coverage (or half written), or a script
+// of another length or source map than the ones already folded.
+type KeptWhy struct {
+	NoStart, Young, Bound, Unreadable, Unparsed, Conflict int
 }
 
 // interval is [a, b) in UTF-16 units of a script.
@@ -103,7 +113,7 @@ func compact(ctx context.Context, dir string, minAge time.Duration) (CompactStat
 		st, full, err := compactPass(ctx, dir, minAge)
 		total.Merged += st.Merged
 		total.BytesBefore += st.BytesBefore
-		total.Kept, total.BytesAfter = st.Kept, max(total.BytesAfter, st.BytesAfter)
+		total.Kept, total.BytesAfter, total.Why = st.Kept, max(total.BytesAfter, st.BytesAfter), st.Why
 		if err != nil || !full {
 			return total, err
 		}
@@ -142,22 +152,36 @@ func compactPass(ctx context.Context, dir string, minAge time.Duration) (st Comp
 		if err := ctx.Err(); err != nil {
 			return CompactStats{Kept: len(names)}, false, err
 		}
-		if !starts[pidOf(n, "coverage-")] || len(folded) >= maxCompactFiles || read >= maxCompactBytes {
+		if !starts[pidOf(n, "coverage-")] {
 			st.Kept++
+			st.Why.NoStart++
+			continue
+		}
+		if len(folded) >= maxCompactFiles || read >= maxCompactBytes {
+			st.Kept++
+			st.Why.Bound++
 			continue
 		}
 		if info, err := os.Lstat(filepath.Join(dir, n)); err != nil || now.Sub(info.ModTime()) < minAge {
 			st.Kept++
+			st.Why.Young++
 			continue
 		}
 		raw, err := exercised.ReadBounded(filepath.Join(dir, n), maxCompactBytes)
 		if err != nil {
 			st.Kept++
+			st.Why.Unreadable++
 			continue
 		}
 		local, ok := scriptsOf(raw)
-		if !ok || !fits(acc, local) {
+		if !ok {
 			st.Kept++
+			st.Why.Unparsed++
+			continue
+		}
+		if !fits(acc, local) {
+			st.Kept++
+			st.Why.Conflict++
 			continue
 		}
 		for url, s := range local {
