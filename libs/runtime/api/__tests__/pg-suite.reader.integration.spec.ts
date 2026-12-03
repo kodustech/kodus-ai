@@ -83,6 +83,13 @@ const at = (day: number, hour = 10) => new Date(Date.UTC(2026, 10, day, hour));
             expect(got?.shards).toEqual([{ shard: 0, specs: ['a.cy.ts'], diagnostics: [{ service: 'db', top: [], unreadable: 'no_answer' }] }, { shard: 1, specs: [] }]);
         });
 
+        it('reads the blocker a shard stored when its claim was refused', async () => {
+            await run('sr-b');
+            await owner.query(`INSERT INTO runtime.runtime_suite_shards (suite_run_id, shard, organization_id, specs, blocker) VALUES ('sr-b', 0, 'org-a', '["a.cy.ts"]', '{"kind":"resources","signature":"no_capacity","message":"No host had room"}'), ('sr-b', 1, 'org-a', '[]', NULL)`);
+            const got = await reader.get('org-a', 'sr-b');
+            expect(got?.shards).toEqual([{ shard: 0, specs: ['a.cy.ts'], blocker: { kind: 'resources', signature: 'no_capacity', message: 'No host had room' } }, { shard: 1, specs: [] }]);
+        });
+
         it('reads each shard\'s start and end, and the times of the run\'s own hosts only (never another run\'s or org\'s)', async () => {
             await run('sr-h');
             await owner.query(`INSERT INTO runtime.runtime_suite_shards (suite_run_id, shard, organization_id, specs, started_at, finished_at) VALUES ('sr-h', 0, 'org-a', '["a.cy.ts"]', $1, $2)`, [at(10, 10), at(10, 11)]);

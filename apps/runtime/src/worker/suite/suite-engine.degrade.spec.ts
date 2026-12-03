@@ -99,6 +99,16 @@ describe('suite engine degrade', () => {
         expect(counted).toContain('suite_queue');
     });
 
+    it('a blocker write that fails is counted as suite_shard_blocker and does not fail the run', async () => {
+        const w = world({ specs: { 'a.cy.ts': {} }, blocked: () => true });
+        w.runs.recordShardBlocker = async () => {
+            throw new Error('db down');
+        };
+        const out = await w.engine.run({ ...baseline }, w.inputs);
+        expect(out.state).toBeDefined();
+        expect(counted).toContain('suite_shard_blocker');
+    });
+
     it('a shard mark that fails is counted as suite_shard_mark and does not fail the run', async () => {
         const w = world({ specs: { 'a.cy.ts': {} } });
         w.runs.markShard = async () => {

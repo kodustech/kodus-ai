@@ -87,6 +87,21 @@ const run: SuiteRunRecord = {
         expect((await store.shards('org-a', run.suiteRunId)).find((s) => s.shard === 62)).toEqual({ shard: 62, state: 'planned', specs: [], diagnostics: [marker] });
     });
 
+    it('stores the blocker of a shard whose claim was refused: on its row, the last one standing, never across organizations, and on a shard never planned', async () => {
+        await store.create(run);
+        await store.savePlan('org-a', run.suiteRunId, [{ shard: 0, specs: ['a.cy.ts'] }]);
+        const first = { kind: 'resources', signature: 'no_capacity', message: 'No host had room' };
+        await store.recordShardBlocker('org-a', run.suiteRunId, 0, first);
+        await store.recordShardBlocker('org-b', run.suiteRunId, 0, { kind: 'platform', signature: 'x', message: 'other org' });
+        expect((await store.shards('org-a', run.suiteRunId))[0]).toMatchObject({ shard: 0, specs: ['a.cy.ts'], blocker: first });
+        const second = { kind: 'platform', signature: 'repo_fetch', message: 'Could not fetch' };
+        await store.recordShardBlocker('org-a', run.suiteRunId, 0, second);
+        await store.recordShardBlocker('org-a', run.suiteRunId, 62, first);
+        const shards = await store.shards('org-a', run.suiteRunId);
+        expect(shards.find((s) => s.shard === 0)?.blocker).toEqual(second);
+        expect(shards.find((s) => s.shard === 62)).toMatchObject({ specs: [], blocker: first });
+    });
+
     it('keeps one result per spec and phase however often a shard reports it, and a rerun is its own phase', async () => {
         await store.create(run);
         const failed = { spec: 'a.cy.ts', status: 'failed' as const, durationMs: 900, errorSignature: 'timeout', tests: [] };

@@ -342,7 +342,7 @@ describe('a shard waiting for its claim', () => {
         w.clock.t += 2 * CLAIM_WAIT_LOG_MS;
         for (const t of [...ticks]) t();
         const waiting = lines.filter((l) => l.msg === 'suite.claim_waiting');
-        expect(waiting).toEqual([expect.objectContaining({ suiteRunId: 'sr-b', shard: 0, idempotencyKey: expect.stringContaining('sr-b'), waitedMs: 2 * CLAIM_WAIT_LOG_MS })]);
+        expect(waiting).toEqual([expect.objectContaining({ suiteRunId: 'sr-b', 'kodus.organization.id': expect.any(String), shard: 0, idempotencyKey: expect.stringContaining('sr-b'), claimId: expect.stringMatching(/\S/), waitedMs: 2 * CLAIM_WAIT_LOG_MS })]);
         release();
         await done;
         expect(ticks).toEqual([]);

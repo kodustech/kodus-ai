@@ -38,6 +38,7 @@ import {
     failureGroups,
     mainLine,
     serviceDownLines,
+    shardBlockerLines,
     specCounts,
     specResultLabel,
     specRows,
@@ -626,6 +627,21 @@ export const RunSuiteTab = ({
                             />
                         )),
                     )}
+                </section>
+            )}
+
+            {shardBlockerLines(suite).length > 0 && (
+                <section
+                    aria-label="Shards that did not start"
+                    className="flex flex-col gap-2">
+                    <Heading variant="h2" className="text-base">
+                        Shards that did not start
+                    </Heading>
+                    <ul className="text-text-secondary flex flex-col gap-1 text-sm">
+                        {shardBlockerLines(suite).map((l) => (
+                            <li key={l.key}>{l.text}</li>
+                        ))}
+                    </ul>
                 </section>
             )}
 

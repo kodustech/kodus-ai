@@ -1497,6 +1497,13 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         // say "2 artifacts not kept: over the size limit" instead of showing nothing. `{ "too_large": 2 }`; null: nothing was left out.
         sql: `ALTER TABLE runtime.runtime_suite_results ADD COLUMN IF NOT EXISTS artifacts_dropped jsonb;`,
     },
+    {
+        version: 72,
+        name: 'the blocker that stopped a suite shard claim',
+        // docs/runtime/e2e-suites.md section 4: a shard whose claim the hub refused kept no cause, so its specs were `infra` with nothing
+        // to read. The engine stores the catalog's kind, signature and title (redacted, bounded) here; the suite page shows them.
+        sql: `ALTER TABLE runtime.runtime_suite_shards ADD COLUMN IF NOT EXISTS blocker jsonb;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

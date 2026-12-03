@@ -36,6 +36,8 @@ export interface StoredSuiteShardRecord {
     finishedAt?: string;
     /** What each service this shard found down said about itself (or why it could not be read). Absent: none was recorded. */
     diagnostics?: StoredServiceDiagnostics[];
+    /** Why the shard's claim was refused (stored by the Runtime, already redacted). Absent: it was not. */
+    blocker?: { kind: string; signature: string; message: string };
 }
 
 /** The bounded read of a service found down: numbers and process names only, or `unreadable` with a reason word. */
@@ -48,6 +50,7 @@ export interface StoredServiceDiagnostics {
     oomKill?: number;
     top?: Array<{ pid: number; rssKb: number; elapsedSec: number; name: string }>;
     unreadable?: string;
+    cause?: string[];
 }
 
 /** A host the fleet started for one shard of the run (`runtime_hosts`, bound `suite:<org>/<run>/<shard>`): when it was asked for, ready and gone. */

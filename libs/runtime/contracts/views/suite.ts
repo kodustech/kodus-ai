@@ -97,6 +97,15 @@ export interface RuntimeSuiteShardView {
     notRun: number;
     /** The runner's own time over the shard's specs, summed (not wall time); null when none reported a duration. */
     specMs: number | null;
+    /** Why the shard's host never came up (its claim was refused): the catalog's cause, redacted and bounded. Absent when the shard ran. */
+    blocker?: RuntimeSuiteShardBlockerView;
+}
+
+/** The blocker that stopped a shard's claim: the same safe projection a Run's boot failure uses (kind, signature, the catalog's title). */
+export interface RuntimeSuiteShardBlockerView {
+    kind: string;
+    signature: string;
+    message: string;
 }
 
 /** A service the run found down, with what it said about itself; `unreadable` (a reason word) when the read failed. */
@@ -109,6 +118,8 @@ export interface RuntimeSuiteServiceDownView {
     oomKill?: number;
     top?: Array<{ pid: number; rssKb: number; elapsedSec: number; name: string }>;
     unreadable?: string;
+    /** What the cell reported of the claim's workload (`signature: message` lines, bounded): an OOM kill, an exit, a restart. */
+    cause?: string[];
 }
 
 export interface RuntimeSuiteRunView {

@@ -110,7 +110,7 @@ export function runSuiteView(s: StoredSuiteRun): RuntimeSuiteRunView {
     const count = (g: RuntimeSuiteFailureGroup) => failures.filter((f) => f.group === g && f.reason !== 'not_run').length;
 
     const shards = s.shards
-        .filter((sh) => sh.specs.length > 0)
+        .filter((sh) => sh.specs.length > 0 || sh.blocker)
         .map((sh) => {
             const rows = sh.specs.map((spec) => first.get(spec)).filter((r): r is StoredSuiteResultRecord => !!r);
             const ms = rows.reduce((n, r) => n + r.durationMs, 0);
@@ -121,6 +121,7 @@ export function runSuiteView(s: StoredSuiteRun): RuntimeSuiteRunView {
                 failed: rows.filter((r) => r.status === 'failed').length,
                 notRun: sh.specs.length - rows.filter((r) => r.status === 'passed' || r.status === 'failed' || r.status === 'skipped').length,
                 specMs: rows.length ? ms : null,
+                ...(sh.blocker ? { blocker: { kind: sh.blocker.kind, signature: sh.blocker.signature, message: sh.blocker.message } } : {}),
             };
         });
     const servicesDown = s.shards.flatMap((sh) => (sh.diagnostics ?? []).map(({ claimId: _claim, ...d }) => ({ shard: sh.shard, ...d })));
@@ -144,7 +145,7 @@ export function runSuiteView(s: StoredSuiteRun): RuntimeSuiteRunView {
         totals,
         classes: { regression: count('regression'), preExisting: count('pre_existing'), flaky: count('flaky'), unclassified: count('unclassified') },
         ...(run.firstPassMs !== undefined && run.rerunMs !== undefined ? { machine: { firstPassMs: run.firstPassMs, rerunMs: run.rerunMs } } : {}),
-        hosts: shards.length,
+        hosts: shards.filter((sh) => sh.specs > 0).length,
         shards,
         ...(servicesDown.length > 0 ? { servicesDown } : {}),
         failures,

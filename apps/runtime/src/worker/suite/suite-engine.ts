@@ -60,6 +60,9 @@ import type { RunClaims } from '../run/ports';
 import { acquireWaitingForRoom } from '../env/capacity-wait';
 import { CellUnavailableError } from '../../shared/errors';
 import { claimIdFor } from '../../shared/claim-id';
+import { redactPatterns } from '@libs/runtime/redaction';
+import { shardBlockerOf } from '@libs/runtime/run/boot-failure';
+import { redactCanaries } from '../canary/canary';
 import { degrade, observed, settled, settledCleanup } from '../../shared/observability/degrade';
 
 export type { SuiteShardHost };
@@ -148,7 +151,7 @@ export interface SuiteHostDemand {
 
 export interface SuiteEngineDeps {
     env: Pick<EnvironmentRuntime, 'acquire' | 'exec' | 'release'>;
-    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results' | 'closeShards' | 'recordShardDiagnostics'>>;
+    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results' | 'closeShards' | 'recordShardDiagnostics' | 'recordShardBlocker'>>;
     /**
      * The claims the hub still holds for the run (`runtime_claims` by run id, the suite run id): what the run gives back when it
      * ends, beyond the ones this engine knows. A restarted process lost its list, and an acquire in flight when the run ended has
@@ -673,7 +676,8 @@ export class SuiteEngine {
      */
     private logClaimWaiting(ctx: RunCtx, shard: number, idempotencyKey: string): () => void {
         const since = this.d.clock.now();
-        return (this.d.ticker ?? intervalTicker)(CLAIM_WAIT_LOG_MS, () => this.d.log?.({ msg: 'suite.claim_waiting', suiteRunId: ctx.req.suiteRunId, shard, idempotencyKey, waitedMs: this.d.clock.now() - since }));
+        const claimId = claimIdFor(ctx.req.organizationId, idempotencyKey);
+        return (this.d.ticker ?? intervalTicker)(CLAIM_WAIT_LOG_MS, () => this.d.log?.({ msg: 'suite.claim_waiting', suiteRunId: ctx.req.suiteRunId, 'kodus.organization.id': ctx.req.organizationId, shard, idempotencyKey, claimId, waitedMs: this.d.clock.now() - since }));
     }
 
     private watchClaimWait(ctx: RunCtx, shard: number, idempotencyKey: string): () => void {
@@ -759,8 +763,10 @@ export class SuiteEngine {
         // The shard's host is bound to the shard (`suite:<org>/<run>/<shard>`), not to the key: a retry under a new key lands on the same host.
         const baseKey = `suite:${req.suiteRunId}:${shard.shard}`;
         let claim: Claim | Blocked | 'drained';
+        let lastKey: string | undefined;
         for (let attempt = 0; ; attempt++) {
             const idempotencyKey = attempt === 0 ? baseKey : `${baseKey}:${attempt}`;
+            lastKey = idempotencyKey;
             const acquiring = acquireSuiteClaim(this.d.env, {
                 organizationId: req.organizationId,
                 environmentId: req.environmentId,
@@ -793,6 +799,7 @@ export class SuiteEngine {
         if (isBlocked(claim)) {
             // Its specs stay up for the siblings that are still running; what nobody takes is `infra` at the end of the pass.
             shard.blocked = true;
+            await this.recordBlocker(ctx, shard, claim, lastKey ?? baseKey);
             ctx.prImageCause ??= prImageUnavailableMessage(claim);
             // The shard gave up: its host is no longer asked for (keepDemand would hold it idle until the run ends).
             ctx.demandShards.delete(shard.shard);
@@ -819,6 +826,21 @@ export class SuiteEngine {
             if (queued) await settledCleanup(this.d.queue!.release(req.organizationId, req.suiteRunId, shard.shard, new Date(this.d.clock.now())), 'suite_queue');
             await this.markShard(ctx, shard.shard, 'finished');
         }
+    }
+
+    /**
+     * Names why a shard's claim was refused: one structured line and the blocker on the shard's row, in the same safe projection a Run's
+     * boot failure uses (the catalog's kind, signature and title, redacted), never the cell's raw message. A failed write degrades.
+     */
+    private async recordBlocker(ctx: RunCtx, shard: ShardRun, claim: Blocked, idempotencyKey: string): Promise<void> {
+        const first = claim.blockers[0];
+        const claimId = claim.held?.claimId ?? claimIdFor(ctx.req.organizationId, idempotencyKey);
+        const canaries = [...(ctx.inputs.canaries ?? [])];
+        const clean = (text: string) => redactCanaries(redactPatterns(text).text, canaries);
+        const blocker = shardBlockerOf(first, clean);
+        this.d.log?.({ msg: 'suite.shard_blocked', suiteRunId: ctx.req.suiteRunId, 'kodus.organization.id': ctx.req.organizationId, shard: shard.shard, claimId, kind: blocker.kind, signature: blocker.signature, message: blocker.message });
+        const stored = this.d.runs.recordShardBlocker?.(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, blocker);
+        if (stored) await settled(stored, 'suite_shard_blocker', { claimId });
     }
 
     /** The ports the claim's suite container forwards to localhost: the recipe's expose list, which the forwarder was written from. */

@@ -64,6 +64,15 @@ export interface StoredSuiteShard extends SuiteShardPlan {
     state: string;
     /** What the bounded diagnostics of each service the shard found down recorded (numbers and process names only). Absent: none. */
     diagnostics?: ServiceDiagnostics[];
+    /** Why the shard's claim was refused (kind, signature and the catalog's title, redacted). Absent: it was not. */
+    blocker?: SuiteShardBlocker;
+}
+
+/** The safe projection of the blocker that stopped a shard's claim (`shardBlockerOf`, libs/runtime/run/boot-failure.ts). */
+export interface SuiteShardBlocker {
+    kind: string;
+    signature: string;
+    message: string;
 }
 
 /** What a spec ended as: a runner's verdict, or `not_run` (the shard stopped first) and `infra` (the host or the runner, never the PR). */
@@ -194,8 +203,17 @@ export class PgSuiteRuns {
     }
 
     async shards(organizationId: string, suiteRunId: string): Promise<StoredSuiteShard[]> {
-        const r = await this.pool.query(`SELECT shard, state, specs, diagnostics FROM runtime.runtime_suite_shards WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY shard`, [organizationId, suiteRunId]);
-        return r.rows.map((x) => ({ shard: x.shard, state: x.state, specs: x.specs, ...(x.diagnostics ? { diagnostics: x.diagnostics } : {}) }));
+        const r = await this.pool.query(`SELECT shard, state, specs, diagnostics, blocker FROM runtime.runtime_suite_shards WHERE organization_id = $1 AND suite_run_id = $2 ORDER BY shard`, [organizationId, suiteRunId]);
+        return r.rows.map((x) => ({ shard: x.shard, state: x.state, specs: x.specs, ...(x.diagnostics ? { diagnostics: x.diagnostics } : {}), ...(x.blocker ? { blocker: x.blocker } : {}) }));
+    }
+
+    /** The blocker that stopped the shard's claim (a shard with no row gets an empty one first); written again, the last one stands. */
+    async recordShardBlocker(organizationId: string, suiteRunId: string, shard: number, blocker: SuiteShardBlocker): Promise<void> {
+        await this.pool.query(
+            `INSERT INTO runtime.runtime_suite_shards (suite_run_id, shard, organization_id, specs, blocker) VALUES ($2, $3, $1, '[]'::jsonb, $4::jsonb)
+             ON CONFLICT (suite_run_id, shard) DO UPDATE SET blocker = EXCLUDED.blocker, updated_at = now() WHERE runtime_suite_shards.organization_id = EXCLUDED.organization_id`,
+            [organizationId, suiteRunId, shard, JSON.stringify(blocker)],
+        );
     }
 
     /** Appends the diagnostics of a service the shard found down (a shard with no row, such as the fresh or main host that was never planned, gets an empty one first, so nothing is dropped; the same claim and service twice is appended once). */

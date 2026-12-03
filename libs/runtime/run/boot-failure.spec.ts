@@ -1,4 +1,4 @@
-import { BOOT_FAILURE_LINE_MAX, BOOT_FAILURE_TAIL_LINES, bootFailureOf, bootOutputOf, clipMiddle } from './boot-failure';
+import { BOOT_FAILURE_LINE_MAX, BOOT_FAILURE_TAIL_LINES, bootFailureOf, bootOutputOf, clipMiddle, shardBlockerOf } from './boot-failure';
 
 const AT = '2026-11-06T12:00:00.000Z';
 const GO_LINE = '#14 2.31 go: verifying module: github.com/a/b@v1.2.3: Get "https://sum.golang.org/lookup/github.com/a/b@v1.2.3": dial tcp: lookup sum.golang.org: no such host';
@@ -77,6 +77,16 @@ describe('bootFailureOf', () => {
             none,
         );
         expect(out).toEqual({ errorLine: GO_LINE, logTail: ['a', GO_LINE, 'b'] });
+    });
+});
+
+describe('shardBlockerOf', () => {
+    it('keeps the catalog kind, signature and title, never the raw message, and redacts what it keeps', () => {
+        const out = shardBlockerOf({ kind: 'resources', signature: 'no_capacity', message: 'no host for token-SECRET-123\nsecond line' }, (t) => t.replace('SECRET-123', '[redacted]'));
+        expect(out).toEqual({ kind: expect.any(String), signature: 'no_capacity', message: expect.any(String) });
+        expect(JSON.stringify(out)).not.toContain('SECRET-123');
+        expect(JSON.stringify(out)).not.toContain('second line');
+        expect(out.message.length).toBeLessThanOrEqual(200);
     });
 });
 

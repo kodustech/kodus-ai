@@ -147,3 +147,17 @@ export function deniedHostsBootFailureOf(args: { blocker: BlockerInput; hosts: s
         deniedHosts: args.hosts,
     };
 }
+
+/**
+ * What a suite page may say of the blocker that stopped a shard's claim: the catalog's kind, signature and title, run through the same
+ * redaction as a Run's boot failure (`bootFailureOf`). The cell's raw message and log tail never go in.
+ */
+export function shardBlockerOf(blocker: BlockerInput | undefined, clean: (text: string) => string): { kind: BlockerKind; signature: string; message: string } {
+    // A refusal that carried no blocker at all still says that much, instead of storing nothing.
+    if (!blocker) {
+        const signature = 'unknown';
+        return { kind: 'unknown', signature, message: 'The machine did not come up' };
+    }
+    const f = bootFailureOf({ side: 'pr', blocker, at: '', clean });
+    return { kind: f.kind, signature: f.signature, message: f.title };
+}

@@ -164,6 +164,21 @@ describe('the first pass of a suite run', () => {
         expect(Object.values(statusOf(out))).toEqual(['infra', 'infra', 'infra']);
     });
 
+    it('names why a shard was refused: one suite.shard_blocked line and the blocker on the shard, in the safe projection (no raw message)', async () => {
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN } }, blocked: () => true }, { maxShards: 1 });
+        const secret = `ghp_${'a1B2c3D4e5'.repeat(4)}`;
+        w.cell.acquire = async () => ({ status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity', message: `no host left for ${secret}` }] });
+        const lines: Array<Record<string, unknown>> = [];
+        const engine = new SuiteEngine({ env: w.cell, runs: w.runs, stats: w.stats, demand: w.demand, clock: w.clock, log: (l) => lines.push(l) });
+        await engine.run(request(), w.inputs(['a.cy.ts']));
+        const logged = lines.filter((l) => l.msg === 'suite.shard_blocked');
+        expect(logged).toEqual([expect.objectContaining({ suiteRunId: 'sr-1', 'kodus.organization.id': ORG, shard: 0, claimId: expect.any(String), kind: 'resources', signature: 'no_capacity', message: expect.any(String) })]);
+        const stored = (await w.runs.shards(ORG, 'sr-1')).find((s) => s.shard === 0)?.blocker;
+        expect(stored).toEqual({ kind: 'resources', signature: 'no_capacity', message: expect.any(String) });
+        expect(stored!.message.length).toBeGreaterThan(0);
+        expect(JSON.stringify([logged, stored])).not.toContain(secret);
+    });
+
     it('a shard whose claim is blocked has its specs run by the siblings that finish, on the PR build they hold', async () => {
         const w = world({ specs: Object.fromEntries(['a', 'b', 'c'].map((n) => [`${n}.cy.ts`, { ms: 4 * MIN }])), blocked: (r) => r.shard === 1 || r.shard === 62 });
         const out = await w.engine.run(request(), w.inputs(['a', 'b', 'c'].map((n) => `${n}.cy.ts`)));

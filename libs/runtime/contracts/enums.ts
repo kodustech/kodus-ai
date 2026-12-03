@@ -341,6 +341,7 @@ export const DEGRADE_FEATURES = [
     'suite_artifacts',
     'suite_queue',
     'suite_shard_mark',
+    'suite_shard_blocker',
     'suite_cleanup',
     'suite_demand',
     'suite_run_finish',

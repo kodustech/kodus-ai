@@ -73,7 +73,7 @@ export interface SuiteServiceDeps {
     demand(scope: { organizationId: string; suiteRunId: string }): SuiteHostDemand;
     /** The claims the hub holds for a suite run (`PgRunClaims`): what the run gives back when it ends, beyond the ones the engine knows. */
     claims?: Pick<RunClaims, 'forRun'>;
-    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts' | 'latestForPr'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results' | 'recordShardDiagnostics'>>;
+    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts' | 'latestForPr'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results' | 'recordShardDiagnostics' | 'recordShardBlocker'>>;
     /** The spec queue of a run (section 6): the shards pull their specs from it. Absent: the plan is fixed per shard. */
     queue?: Pick<PgSuiteQueue, 'seed' | 'claimNext' | 'renew' | 'complete' | 'release' | 'giveBack' | 'requeueExpired' | 'counts' | 'leftovers'>;
     stats: Pick<PgSuiteSpecStats, 'read' | 'record'>;

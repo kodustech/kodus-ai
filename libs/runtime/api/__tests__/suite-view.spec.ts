@@ -174,6 +174,22 @@ describe('the Run page suite tab: what a run says', () => {
         expect(runSuiteView(base).servicesDown).toBeUndefined();
     });
 
+    it('puts the blocker that stopped a shard on its view, and counts a host only for a shard that held specs', () => {
+        const base = stored();
+        const blocker = { kind: 'resources', signature: 'no_capacity', message: 'No host had room' };
+        const s: StoredSuiteRun = { ...base, shards: [...base.shards, { shard: 5, specs: [], blocker }] };
+        const view = runSuiteView(s);
+        expect(view.shards.find((sh) => sh.shard === 5)).toEqual({ shard: 5, specs: 0, passed: 0, failed: 0, notRun: 0, specMs: null, blocker });
+        expect(view.hosts).toBe(runSuiteView(base).hosts);
+        expect(runSuiteView(base).shards.every((sh) => sh.blocker === undefined)).toBe(true);
+    });
+
+    it('carries the cause the cell reported on a service found down', () => {
+        const base = stored();
+        const s: StoredSuiteRun = { ...base, shards: [{ ...base.shards[0], diagnostics: [{ service: 'app', claimId: 'c1', top: [], cause: ['cgroup:oom_kill:3: the kernel OOM-killed 3 process(es)'] }] }, ...base.shards.slice(1)] };
+        expect(runSuiteView(s).servicesDown).toEqual([{ shard: 0, service: 'app', top: [], cause: ['cgroup:oom_kill:3: the kernel OOM-killed 3 process(es)'] }]);
+    });
+
     it('offers "Re-run failed" once the run ended and left a red or unreported spec, never while it runs or when all passed', () => {
         expect(view.canRetry).toBe(true);
         expect(runSuiteView(stored({ run: { state: 'running', finishedAt: undefined } })).canRetry).toBe(false);

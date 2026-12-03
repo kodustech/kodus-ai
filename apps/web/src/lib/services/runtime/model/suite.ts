@@ -7,7 +7,7 @@ import type {
     RuntimeSuiteUsage,
 } from "../contracts";
 import { formatDurationMs, shortSha } from "../format";
-import type { Tone } from "../labels";
+import { blockerKindLabel, type Tone } from "../labels";
 
 // What the e2e suite screens say (docs/runtime/e2e-suites.md section 13): the Run page's tab, Settings and the Usage line. The API
 // answers structured fields; every sentence is written here. A field the run did not store is said to be absent, never filled in.
@@ -632,6 +632,31 @@ const UNREADABLE_TEXT: Record<string, string> = {
 
 const mib = (n: number) => `${Math.round(n / 1048576)} MiB`;
 
+/** What the cell reported of the workload, as the message part of each `signature: message` line (the signature is a code, not a sentence). */
+const causeSentence = (cause: readonly string[] | undefined): string => {
+    const said = (cause ?? [])
+        .map((c) => {
+            const at = c.indexOf(": ");
+            return (at >= 0 ? c.slice(at + 2) : c).trim();
+        })
+        .filter(Boolean);
+    return said.length ? ` The cell reported: ${said.join("; ")}.` : "";
+};
+
+/** One line per shard whose host never came up: the cause the hub refused it for, in the catalog's words. */
+export const shardBlockerLines = (
+    run: RuntimeSuiteRun,
+): Array<{ key: string; text: string }> =>
+    run.shards
+        .filter((s) => s.blocker)
+        .map((s) => {
+            const b = s.blocker!;
+            return {
+                key: `${s.shard}-${b.signature}`,
+                text: `Shard ${s.shard + 1} did not start (${blockerKindLabel(b.kind)}, ${b.signature}): ${b.message}`,
+            };
+        });
+
 /** One line per service a shard found not answering: its memory and biggest process, or why it could not be read. */
 export const serviceDownLines = (
     run: RuntimeSuiteRun,
@@ -644,7 +669,7 @@ export const serviceDownLines = (
             const why = UNREADABLE_TEXT[d.unreadable] ?? d.unreadable;
             return {
                 key,
-                text: `${who} stopped answering on shard ${d.shard}; no diagnostics: ${why}.`,
+                text: `${who} stopped answering on shard ${d.shard}; no diagnostics: ${why}.${causeSentence(d.cause)}`,
             };
         }
         const parts = [
@@ -660,6 +685,6 @@ export const serviceDownLines = (
         ].filter(Boolean);
         return {
             key,
-            text: `${who} stopped answering on shard ${d.shard}${parts.length ? `: ${parts.join(", ")}` : ""}.`,
+            text: `${who} stopped answering on shard ${d.shard}${parts.length ? `: ${parts.join(", ")}` : ""}.${causeSentence(d.cause)}`,
         };
     });

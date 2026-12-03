@@ -4,7 +4,7 @@ import { afterLostClaim, batchSize, MAIN_HISTORY_RUNS, type MainObservation, QUE
 import type { CoverageMapRecord } from './coverage-collector';
 import { POLL_STATES, SURVIVOR } from './detached-exec';
 import type { BaselineRecord, PgSuiteBaselines } from './pg-suite-baselines';
-import type { PgSuiteRuns, StoredSuiteResult, SuiteArtifactRef, SuiteArtifactsDropped, SuiteRunEnd, StoredSuiteRun, StoredSuiteShard, SuitePhase, SuiteResultRow, SuiteRunRecord, SuiteRunState, SuiteShardPlan } from './pg-suite-runs';
+import type { PgSuiteRuns, StoredSuiteResult, StoredSuiteRun, StoredSuiteShard, SuiteArtifactRef, SuiteArtifactsDropped, SuitePhase, SuiteResultRow, SuiteRunEnd, SuiteRunRecord, SuiteRunState, SuiteShardBlocker, SuiteShardPlan } from './pg-suite-runs';
 import type { ServiceDiagnostics } from './suite-forward';
 import type { MainRecord, PgSuiteMainResults, StoredMainResult } from './pg-suite-main-results';
 import type { LostClaims, PgSuiteQueue, QueueCounts, QueueLeftover } from './pg-suite-queue';
@@ -89,7 +89,7 @@ const ok = (stepId: string, stdout: string): StepResult => ({ stepId, exitCode: 
 
 // ---- in-memory twins of the stores (the same public methods, the same rules the integration specs hold the Postgres ones to)
 
-export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | 'latestForPr' | 'finish' | 'savePlan' | 'markShard' | 'closeShards' | 'shards' | 'recordShardDiagnostics' | 'recordResults' | 'recordArtifacts' | 'results'> {
+export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | 'latestForPr' | 'finish' | 'savePlan' | 'markShard' | 'closeShards' | 'shards' | 'recordShardDiagnostics' | 'recordShardBlocker' | 'recordResults' | 'recordArtifacts' | 'results'> {
     /** Each shard's moments as markShard wrote them, by `<suiteRunId>|<shard>`. */
     readonly moments = new Map<string, { running?: number; finished?: number }>();
     readonly runs = new Map<string, StoredSuiteRun>();
@@ -142,6 +142,13 @@ export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | '
         if (!m.has(shard)) m.set(shard, { shard, specs: [], state: 'planned' });
         const row = m.get(shard);
         if (row && !(row.diagnostics ?? []).some((d) => d.claimId === diagnostics.claimId && d.service === diagnostics.service)) row.diagnostics = [...(row.diagnostics ?? []), diagnostics];
+    }
+    async recordShardBlocker(organizationId: string, suiteRunId: string, shard: number, blocker: SuiteShardBlocker) {
+        if (this.runs.get(suiteRunId)?.organizationId !== organizationId) return;
+        const m = this.plans.get(suiteRunId) ?? new Map<number, StoredSuiteShard>();
+        this.plans.set(suiteRunId, m);
+        if (!m.has(shard)) m.set(shard, { shard, specs: [], state: 'planned' });
+        m.get(shard)!.blocker = blocker;
     }
     async shards(organizationId: string, suiteRunId: string) {
         if (this.runs.get(suiteRunId)?.organizationId !== organizationId) return [];

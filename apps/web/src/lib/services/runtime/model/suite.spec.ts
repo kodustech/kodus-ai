@@ -12,6 +12,7 @@ import {
     mainLine,
     selectionBanner,
     serviceDownLines,
+    shardBlockerLines,
     specCounts,
     specRows,
     suiteFacts,
@@ -727,5 +728,34 @@ describe("serviceDownLines", () => {
             "A local service stopped answering on shard 1; no diagnostics: no forwarded service could be named.",
         ]);
         expect(serviceDownLines(run())).toEqual([]);
+    });
+
+    it("prints what the cell reported of the workload, with and without a memory read", () => {
+        const lines = serviceDownLines(
+            run({
+                servicesDown: [
+                    { shard: 0, service: "app", top: [], cause: ["cgroup:oom_kill:3: the kernel OOM-killed 3 process(es) in the claim's memory budget since ready"] },
+                    { shard: 1, service: "db", top: [], unreadable: "no_answer", cause: ["db:exited:1:0: service db exited (status exited, exit code 1, 0 restarts)"] },
+                ],
+            }),
+        );
+        expect(lines.map((l) => l.text)).toEqual([
+            "app stopped answering on shard 0. The cell reported: the kernel OOM-killed 3 process(es) in the claim's memory budget since ready.",
+            "db stopped answering on shard 1; no diagnostics: the service did not answer the read. The cell reported: service db exited (status exited, exit code 1, 0 restarts).",
+        ]);
+    });
+});
+
+describe("shardBlockerLines", () => {
+    it("names the shards whose host never came up, with the catalog's cause", () => {
+        const shard = { shard: 1, specs: 4, passed: 0, failed: 0, notRun: 4, specMs: null };
+        const lines = shardBlockerLines(
+            run({ shards: [{ ...shard, shard: 0, specs: 2, passed: 2, notRun: 0 }, { ...shard, blocker: { kind: "resources", signature: "no_capacity", message: "No host had room" } }] }),
+        );
+        expect(lines).toHaveLength(1);
+        expect(lines[0].text).toContain("Shard 2 did not start");
+        expect(lines[0].text).toContain("no_capacity");
+        expect(lines[0].text).toContain("No host had room");
+        expect(shardBlockerLines(run())).toEqual([]);
     });
 });
