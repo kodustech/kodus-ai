@@ -39,6 +39,16 @@ describe('Runtime readers without RUNTIME_DATABASE_READ_URL', () => {
 });
 
 describe('the stop reader', () => {
+    it.each([
+        [undefined, 'active'],
+        ['org', 'org_stopped'],
+        ['global', 'global_stopped'],
+    ])('projects scope %s as %s for the organization settings', async (scope, expected) => {
+        const query = jest.fn().mockResolvedValue({ rows: scope ? [{ scope }] : [] });
+        await expect(new PgExternalStopReader({ query }).organizationState('org-a')).resolves.toBe(expected);
+        expect(query).toHaveBeenCalledWith(expect.stringContaining("organization_id = $1"), ['org-a'], { timeoutMs: 5000 });
+    });
+
     it('never reads as not stopped when the Runtime database fails', async () => {
         const failing: SqlQuery = { query: async () => Promise.reject(new Error('connection refused')) };
         await expect(new PgExternalStopReader(failing).isStopped('org-a')).rejects.toThrow('connection refused');

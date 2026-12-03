@@ -586,30 +586,6 @@ export function PullRequestsPageClient() {
                   active: !isAwaiting && needsAttention === "true",
                   onClick: toggleNeedsAttention,
               },
-              ...(runtime.enabled
-                  ? [
-                        {
-                            key: "runtime-regression",
-                            label: "Runtime found a regression",
-                            sub: "loaded",
-                            hint: "Pull requests below whose latest Kody Runtime run found a regression: this PR behaves differently from its base branch. Counts the pull requests loaded so far; click to see only these.",
-                            value: runtime.regressionCount,
-                            partial: hasNextPage,
-                            tone: "text-danger",
-                            active:
-                                !isAwaiting &&
-                                activeRuntimeFilter === "regression",
-                            onClick: () => {
-                                setView(null);
-                                setRuntimeFilter(
-                                    activeRuntimeFilter === "regression"
-                                        ? null
-                                        : "regression",
-                                );
-                            },
-                        },
-                    ]
-                  : []),
           ]
         : [];
     // "Minha fila" cards — my worklist. Both numbers are author-scoped by the
@@ -878,37 +854,6 @@ export function PullRequestsPageClient() {
                             ))}
                         </SelectContent>
                     </Select>
-
-                    {runtime.enabled && (
-                        <Select
-                            value={activeRuntimeFilter ?? "all"}
-                            onValueChange={(value) =>
-                                setRuntimeFilter(
-                                    value === "all"
-                                        ? null
-                                        : (value as RuntimeFilter),
-                                )
-                            }>
-                            <SelectTrigger
-                                size="sm"
-                                aria-label="Kody Runtime result"
-                                className={cn(
-                                    "h-9 w-auto gap-1.5 rounded-lg",
-                                    activeRuntimeFilter &&
-                                        "border-primary-light/50",
-                                )}>
-                                <SelectValue placeholder="Runtime" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="all">Runtime</SelectItem>
-                                {RUNTIME_FILTERS.map((f) => (
-                                    <SelectItem key={f} value={f}>
-                                        {RUNTIME_FILTER_LABEL[f]}
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-                    )}
                 </div>
 
                 {queryLooksLikePrNumber && (
@@ -993,7 +938,6 @@ export function PullRequestsPageClient() {
                                 ? { rowOf: runtime.rowOf }
                                 : undefined
                         }
-                        teamId={teamId}
                     />
                 )}
             </Page.Content>

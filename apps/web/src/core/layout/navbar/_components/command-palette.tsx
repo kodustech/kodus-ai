@@ -177,14 +177,6 @@ const PAGES: Array<{
         permission: { action: Action.Read, resource: ResourceType.Logs },
     },
     {
-        label: "Kody Runtime · Runs",
-        release: "kodyRuntime",
-        href: "/runtime/runs",
-        icon: ContainerIcon,
-        keywords: "runtime runs regressions boot replay check @kody runtime",
-        permission: { action: Action.Read, resource: ResourceType.RuntimeRun },
-    },
-    {
         label: "Kody Runtime · Environments",
         release: "kodyRuntime",
         href: "/runtime/environments",

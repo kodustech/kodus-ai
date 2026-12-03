@@ -888,11 +888,12 @@ export const useResumeRuntime = () => {
 };
 
 /** `enabled` false: not asked for (a screen that only needs it for an action the viewer cannot take). */
-export const useRuntimeSettings = (enabled = true) =>
+export const useRuntimeSettings = (enabled = true, refetchInterval?: number) =>
     useQuery({
         queryKey: runtimeKeys.settings(),
         queryFn: getRuntimeSettings,
         enabled,
+        refetchInterval,
         retry: false,
     });
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import NextLink from "next/link";
 import { ConnectedFindings } from "@components/runtime/connected-findings";
 import { RuntimeErrorState } from "@components/runtime/empty-state";
@@ -8,6 +8,7 @@ import { RecipeChangedNotice } from "@components/runtime/recipe-changed-notice";
 import { ApproveRunButton, RerunButton } from "@components/runtime/run-actions";
 import { RunCostTotal } from "@components/runtime/run-cost";
 import { TestedPaths, testedSummary } from "@components/runtime/tested-paths";
+import { Button } from "@components/ui/button";
 import { Skeleton } from "@components/ui/skeleton";
 import { shortSha } from "@services/runtime/format";
 import {
@@ -15,6 +16,7 @@ import {
     isTerminalRunState,
     runStateLabel,
 } from "@services/runtime/labels";
+import { findingHeadline } from "@services/runtime/model/finding-headline";
 import { buildFindings } from "@services/runtime/model/findings";
 import { buildRunPaths } from "@services/runtime/model/run-paths";
 import {
@@ -34,9 +36,11 @@ export function PrRuntimeTab({
     repositoryId,
     prNumber,
     patchFiles,
+    selectedRunId,
 }: {
     repositoryId: string;
     prNumber: number;
+    selectedRunId?: string;
     /** The files the Files view already loaded: the finding's diff hunk is cut from them. */
     patchFiles?: { filename: string; patch?: string }[];
 }) {
@@ -44,12 +48,15 @@ export function PrRuntimeTab({
         patchFiles?.find((f) => f.filename === file)?.patch;
     const runs = useRuntimeRuns({ repositoryId, prNumber, limit: 1 });
     const latest = runs.data?.[0];
-    const runQuery = useRuntimeRun(latest?.runId);
-    const { view } = useRunStream(
-        latest?.runId,
-        runQuery.data?.state ?? latest?.state,
-    );
-    const run = runQuery.data ?? undefined;
+    const runQuery = useRuntimeRun(selectedRunId ?? latest?.runId);
+    const candidate = runQuery.data;
+    const run =
+        candidate?.repositoryId === repositoryId &&
+        candidate.prNumber === prNumber
+            ? candidate
+            : undefined;
+    const [selectedProbeId, setSelectedProbeId] = useState<string>();
+    const { view } = useRunStream(run?.runId, run?.state);
     const runPaths = useMemo(
         () => (run ? buildRunPaths(run, view.steps) : undefined),
         [run, view.steps],
@@ -59,7 +66,10 @@ export function PrRuntimeTab({
         [run, view.steps],
     );
 
-    if (runs.isLoading || (latest && runQuery.isLoading)) {
+    if (
+        (!selectedRunId && runs.isLoading) ||
+        ((selectedRunId || latest) && runQuery.isLoading)
+    ) {
         return (
             <div className="mt-6 flex flex-col gap-3" aria-busy="true">
                 <span className="sr-only">Loading the Runtime run…</span>
@@ -68,7 +78,11 @@ export function PrRuntimeTab({
             </div>
         );
     }
-    if (runs.isError || runQuery.isError) {
+    if (
+        (!selectedRunId && runs.isError) ||
+        runQuery.isError ||
+        (candidate && !run)
+    ) {
         return (
             <div className="mt-6">
                 <RuntimeErrorState
@@ -102,6 +116,9 @@ export function PrRuntimeTab({
     }
 
     const regressions = findings.filter((f) => !f.intended).length;
+    const selectedFinding =
+        findings.find((finding) => finding.probeId === selectedProbeId) ??
+        findings[0];
     return (
         <div className="mt-4 flex flex-col gap-4">
             <div className="text-text-secondary flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
@@ -122,13 +139,45 @@ export function PrRuntimeTab({
                 </span>
             </div>
             <RecipeChangedNotice run={run} />
-            <ConnectedFindings
-                run={run}
-                findings={findings}
-                runPaths={runPaths}
-                live={!isTerminalRunState(run.state)}
-                patchOf={patchOf}
-            />
+            <div
+                className={
+                    findings.length > 1
+                        ? "grid gap-3 xl:grid-cols-[minmax(10rem,1fr)_minmax(0,3fr)]"
+                        : undefined
+                }>
+                {findings.length > 1 && (
+                    <nav
+                        aria-label="Runtime findings"
+                        className="bg-card-lv1 flex min-w-0 flex-col gap-1 self-start rounded-xl p-2">
+                        {findings.map((finding) => (
+                            <Button
+                                key={finding.probeId}
+                                size="sm"
+                                variant="helper"
+                                aria-pressed={finding === selectedFinding}
+                                data-active={finding === selectedFinding}
+                                className="justify-start text-left whitespace-normal"
+                                onClick={() =>
+                                    setSelectedProbeId(finding.probeId)
+                                }>
+                                {findingHeadline(finding)}
+                            </Button>
+                        ))}
+                    </nav>
+                )}
+                <div className="min-w-0">
+                    <ConnectedFindings
+                        focused
+                        run={run}
+                        findings={
+                            selectedFinding ? [selectedFinding] : findings
+                        }
+                        runPaths={runPaths}
+                        live={!isTerminalRunState(run.state)}
+                        patchOf={patchOf}
+                    />
+                </div>
+            </div>
             <details className="text-sm">
                 <summary className="text-text-secondary cursor-pointer">
                     Details

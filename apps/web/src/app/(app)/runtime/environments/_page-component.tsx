@@ -39,8 +39,8 @@ import {
     useRuntimeSettings,
 } from "@services/runtime/queries";
 
-import { ConnectCell, RevokeCell } from "./_components/cell-actions";
 import { AgentPromptHint } from "./_components/agent-prompt-hint";
+import { ConnectCell, RevokeCell } from "./_components/cell-actions";
 import { EnvironmentsTable } from "./_components/environments-table";
 import { FirstRun } from "./_components/first-run";
 
@@ -49,95 +49,58 @@ const isManaged = (cell: { owner: string }) => cell.owner === "kodus";
 
 const CellsSection = () => {
     const cells = useRuntimeCells();
-    // Region and heartbeat exist only for your own cells.
-    const ownCells = cells.data?.some((c) => !isManaged(c)) ?? false;
+    const customerCells = cells.data?.filter((cell) => !isManaged(cell)) ?? [];
+    if (customerCells.length === 0) return null;
     return (
-        <RuntimeSection
-            id={CELLS_SECTION_ID}
-            title="Hosts"
-            description="A host is a server that runs Kody's machines, where Kody builds and runs the app of each pull request. By default that is Kodus cloud: machines Kodus runs for you, with nothing to set up here.">
-            {cells.isLoading ? (
-                <Skeleton className="h-24 w-full" />
-            ) : cells.isError ? (
-                <RuntimeErrorState
-                    what="hosts"
-                    error={cells.error}
-                    onRetry={() => cells.refetch()}
-                />
-            ) : !cells.data?.length ? (
-                <p className="text-text-secondary text-sm">
-                    No host is available to this organization yet.
-                </p>
-            ) : (
-                <TableContainer>
-                    <Table>
-                        <TableHeader>
-                            <TableRow>
-                                <TableHead>Host</TableHead>
-                                <TableHead>Owner</TableHead>
-                                <TableHead>Status</TableHead>
-                                {ownCells && (
-                                    <>
-                                        <TableHead>Region</TableHead>
-                                        <TableHead>Last heartbeat</TableHead>
-                                    </>
-                                )}
-                                <TableHead>
-                                    <span className="sr-only">Actions</span>
-                                </TableHead>
+        <RuntimeSection id={CELLS_SECTION_ID} title="Own hosts">
+            <TableContainer>
+                <Table>
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>Host</TableHead>
+                            <TableHead>Owner</TableHead>
+                            <TableHead>Status</TableHead>
+                            <TableHead>Region</TableHead>
+                            <TableHead>Last heartbeat</TableHead>
+                            <TableHead>
+                                <span className="sr-only">Actions</span>
+                            </TableHead>
+                        </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                        {customerCells.map((cell) => (
+                            <TableRow key={cell.cellId}>
+                                <TableCell
+                                    className={
+                                        cell.name
+                                            ? "text-sm"
+                                            : "font-mono text-xs"
+                                    }>
+                                    {cell.name ?? cell.cellId}
+                                </TableCell>
+                                <TableCell>
+                                    {cellOwnerLabel(cell.owner)}
+                                </TableCell>
+                                <TableCell>
+                                    <StatusChip
+                                        tone={cellStatusTone(cell.status)}>
+                                        {cellStatusLabel(cell.status)}
+                                    </StatusChip>
+                                </TableCell>
+                                <TableCell>
+                                    {cell.region ?? "Not reported"}
+                                </TableCell>
+                                <TableCell>
+                                    <RelativeTime at={cell.lastHeartbeatAt} />
+                                </TableCell>
+                                <TableCell className="text-right">
+                                    <RevokeCell cell={cell} />
+                                </TableCell>
                             </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                            {cells.data.map((cell) => (
-                                <TableRow key={cell.cellId}>
-                                    <TableCell
-                                        className={
-                                            cell.name
-                                                ? "text-sm"
-                                                : "font-mono text-xs"
-                                        }>
-                                        {cell.name ?? cell.cellId}
-                                    </TableCell>
-                                    <TableCell>
-                                        {cellOwnerLabel(cell.owner)}
-                                    </TableCell>
-                                    <TableCell>
-                                        <StatusChip
-                                            tone={cellStatusTone(cell.status)}>
-                                            {cellStatusLabel(cell.status)}
-                                        </StatusChip>
-                                    </TableCell>
-                                    {ownCells &&
-                                        (isManaged(cell) ? (
-                                            <TableCell
-                                                colSpan={2}
-                                                className="text-text-tertiary text-sm">
-                                                Managed by Kodus
-                                            </TableCell>
-                                        ) : (
-                                            <>
-                                                <TableCell>
-                                                    {cell.region ??
-                                                        "Not reported"}
-                                                </TableCell>
-                                                <TableCell>
-                                                    <RelativeTime
-                                                        at={
-                                                            cell.lastHeartbeatAt
-                                                        }
-                                                    />
-                                                </TableCell>
-                                            </>
-                                        ))}
-                                    <TableCell className="text-right">
-                                        <RevokeCell cell={cell} />
-                                    </TableCell>
-                                </TableRow>
-                            ))}
-                        </TableBody>
-                    </Table>
-                </TableContainer>
-            )}
+                        ))}
+                    </TableBody>
+                </Table>
+            </TableContainer>
             <ConnectCell />
         </RuntimeSection>
     );
@@ -187,13 +150,13 @@ export const EnvironmentsPage = () => {
             <RuntimeHeader />
             <Page.Content>
                 <p className="text-text-secondary -mt-2 max-w-3xl text-sm">
-                    An environment is how Kody boots one repository&apos;s app
-                    on a clean machine to test its pull requests.{" "}
+                    An environment groups the repositories Kody starts together
+                    to test their pull requests.{" "}
                     {onboarding
                         ? null
                         : canCreate
-                        ? "Press Set up on a repository: Kody works out how to build and start it, in a few minutes. Set up several at once: a few run together and the rest wait their turn."
-                        : "Someone who can edit repository settings sets them up here."}
+                          ? "Press Set up on a repository: Kody works out how to build and start it, in a few minutes. Set up several at once: a few run together and the rest wait their turn."
+                          : "Someone who can edit repository settings sets them up here."}
                 </p>
                 {canCreate && !onboarding && <AgentPromptHint />}
 

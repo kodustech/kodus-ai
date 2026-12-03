@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import NextLink from "next/link";
 import { Badge } from "@components/ui/badge";
-import { buttonVariants } from "@components/ui/button";
+import { Button, buttonVariants } from "@components/ui/button";
 import { Link } from "@components/ui/link";
 import { Spinner } from "@components/ui/spinner";
 import {
@@ -30,9 +30,6 @@ import {
     ArrowRightIcon,
     CheckIcon,
     ChevronDownIcon,
-    CircleCheckIcon,
-    CircleDashedIcon,
-    CircleXIcon,
     ClockIcon,
     ExternalLinkIcon,
     FilterIcon,
@@ -40,13 +37,16 @@ import {
     GitBranchIcon,
     GitPullRequestIcon,
     MessageSquareIcon,
-    PlayIcon,
     UserIcon,
 } from "lucide-react";
 import { cn } from "src/core/utils/components";
 
-import { PrCommitTimeline, reviewOutcome } from "./pr-commit-timeline";
-import { PrRuntimeColumn } from "./pr-runtime";
+import {
+    knownStageErrorHint,
+    PrCommitTimeline,
+    reviewStatus,
+} from "./pr-commit-timeline";
+import { RuntimeExecutionStep } from "./pr-runtime";
 import { latestReviewMode, ReviewModeTag } from "./review-mode-tag";
 import { getSpecialists, SpecialistAgentsTable } from "./specialist-agents";
 import type { PullRequestExecutionGroup } from "./types";
@@ -64,10 +64,6 @@ export interface PrRowRuntime {
 
 interface PrListItemProps {
     group: PullRequestExecutionGroup;
-    /** The team the list reads: the expanded row fetches the branch's commits with it. */
-    teamId?: string;
-    /** The table has a Runtime column; absent for viewers who read no Runtime Runs. */
-    showRuntime?: boolean;
     runtime?: PrRowRuntime;
 }
 
@@ -82,11 +78,6 @@ interface PrListItemProps {
 // header share this template, so they stay aligned.
 export const PR_ROW_GRID =
     "grid grid-cols-[1.25rem_minmax(0,1fr)_8rem_6.5rem_8.5rem] items-center gap-x-4";
-// The same template with the Runtime column between suggestions and status,
-// for viewers who may read Runtime Runs.
-export const PR_ROW_GRID_WITH_RUNTIME =
-    "grid grid-cols-[1.25rem_minmax(0,1fr)_8rem_6.5rem_11rem_8.5rem] items-center gap-x-4";
-
 const formatDateTime = (dateString: string, timezone: string | null) => {
     const tz = timezone || "UTC";
     try {
@@ -441,14 +432,9 @@ const isAutomationStartMessage = (message: string) => {
     return m.includes("automation") && m.includes("start");
 };
 
-export const PrListItem = ({
-    group,
-    teamId,
-    showRuntime,
-    runtime,
-}: PrListItemProps) => {
+export const PrListItem = ({ group, runtime }: PrListItemProps) => {
     const { latest, executions, reviewCount } = group;
-    const grid = showRuntime ? PR_ROW_GRID_WITH_RUNTIME : PR_ROW_GRID;
+    const grid = PR_ROW_GRID;
     const timezone = useGetTimezone();
     const prefetchReview = usePrefetchPullRequestReview();
     // Warm the review screen's blocking query on intent (hover/focus of a link
@@ -711,21 +697,6 @@ export const PrListItem = ({
                     </Tooltip>
                 </NextLink>
 
-                {/* Runtime column: the latest Runtime Run of this PR. Empty for
-                    a repository whose Runs this viewer may not read. */}
-                {showRuntime &&
-                    (runtime?.canRead ? (
-                        <PrRuntimeColumn
-                            cell={runtime.cell}
-                            repositoryId={latest.repositoryId}
-                            prNumber={latest.prNumber}
-                            runtime={runtime.data}
-                            onRetry={runtime.retry}
-                        />
-                    ) : (
-                        <span aria-hidden />
-                    ))}
-
                 {/* The approval notice is separate from review execution status.
                     Keep it visible even if the PR has since been merged. */}
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -767,42 +738,59 @@ export const PrListItem = ({
             </div>
 
             {isOpen && (
-                <div className="bg-card-lv2/20 border-card-lv3/30 border-t">
-                    {/* The section's header: what follows (the PR by
-                        commit) and the way into the full review screen,
-                        which lives here because the row click is the inline
-                        expand. A helper button, not the accent: the amber
-                        stays on the title. */}
-                    <div className="flex items-center justify-between gap-3 px-5 pt-3 pb-1">
-                        <span className="text-text-tertiary text-2xs font-semibold tracking-wide uppercase">
-                            By commit
-                        </span>
+                <div className="bg-card-lv2/20 px-4 pt-2 pb-6">
+                    <div className="mt-1 mb-3 flex justify-end">
                         <NextLink
                             href={`/pull-requests/${latest.repositoryId}/${latest.prNumber}`}
                             onClick={(e) => e.stopPropagation()}
                             onMouseEnter={prefetchThisReview}
                             onFocus={prefetchThisReview}
-                            className={buttonVariants({
-                                variant: "helper",
-                                size: "xs",
-                            })}>
+                            className="text-text-tertiary hover:text-primary-light inline-flex items-center gap-1 text-xs font-medium transition-colors">
                             Open full review
-                            <ArrowRightIcon />
+                            <ArrowRightIcon className="size-3.5" />
                         </NextLink>
                     </div>
-                    <div className="pb-4">
-                        <PrCommitTimeline
-                            group={group}
-                            teamId={teamId}
-                            grid={grid}
-                            runtime={runtime?.data}
-                            hasRuntimeColumn={!!showRuntime}
-                            showRuntime={!!showRuntime && !!runtime?.canRead}
-                            renderReviewDetail={(execution) => (
-                                <ReviewExecutionDetail execution={execution} />
-                            )}
-                        />
-                    </div>
+                    {runtime?.canRead &&
+                        runtime.cell?.kind === "unavailable" && (
+                            <div className="text-text-secondary mb-3 flex items-center gap-2 text-xs">
+                                Runtime status unavailable
+                                {runtime.retry && (
+                                    <Button
+                                        size="xs"
+                                        variant="helper"
+                                        onClick={runtime.retry}>
+                                        Retry
+                                    </Button>
+                                )}
+                            </div>
+                        )}
+                    <PrCommitTimeline
+                        group={group}
+                        runtime={runtime?.canRead ? runtime.data : undefined}
+                        timezone={timezone}
+                        renderReview={({
+                            execution,
+                            number,
+                            openByDefault,
+                            run,
+                        }) => (
+                            <ReviewExecutionDetail
+                                execution={execution}
+                                number={number}
+                                openByDefault={openByDefault}
+                                runtimeStep={
+                                    run && (
+                                        <RuntimeExecutionStep
+                                            run={run}
+                                            repositoryId={latest.repositoryId}
+                                            prNumber={latest.prNumber}
+                                            timezone={timezone}
+                                        />
+                                    )
+                                }
+                            />
+                        )}
+                    />
                 </div>
             )}
         </div>
@@ -810,36 +798,38 @@ export const PrListItem = ({
 };
 
 const StageStatusIcon = ({ status }: { status: string }) => {
-    switch (status) {
-        case "success":
-            return <CircleCheckIcon className="text-success size-4 shrink-0" />;
-        case "error":
-            return <CircleXIcon className="text-danger size-4 shrink-0" />;
-        case "partial_error":
-            return (
-                <AlertTriangleIcon className="text-warning size-4 shrink-0" />
-            );
-        case "in_progress":
-            return <Spinner className="text-in-progress size-3.5 shrink-0" />;
-        case "start":
-            return (
-                <PlayIcon className="text-text-tertiary size-3.5 shrink-0" />
-            );
-        default:
-            return (
-                <CircleDashedIcon className="text-text-tertiary size-4 shrink-0" />
-            );
-    }
+    const color =
+        status === "success"
+            ? "bg-success"
+            : status === "error"
+              ? "bg-danger"
+              : status === "partial_error"
+                ? "bg-warning"
+                : status === "in_progress"
+                  ? "bg-info"
+                  : "border border-card-lv3";
+    return (
+        <span
+            aria-hidden
+            className={cn("mt-1.5 size-2.5 shrink-0 rounded-full", color)}
+        />
+    );
 };
 
 /**
  * One review's detail, opened from its commit in the timeline: how it ran,
  * the commit it read, what it ran with less of, and its stages in order.
  */
-export const ReviewExecutionDetail = ({
+const ReviewExecutionDetail = ({
     execution,
+    number,
+    openByDefault,
+    runtimeStep,
 }: {
     execution: PullRequestExecution;
+    number: number;
+    openByDefault: boolean;
+    runtimeStep?: React.ReactNode;
 }) => {
     const timezone = useGetTimezone();
     const executionOrigin = execution.automationExecution?.origin || "";
@@ -863,280 +853,299 @@ export const ReviewExecutionDetail = ({
         },
     );
 
-    const outcome = reviewOutcome(execution);
-    // Steps that did not run in a row read as one line.
-    const stepRows: Array<
-        | { kind: "step"; item: (typeof timelineItemsSorted)[number] }
-        | { kind: "notRun"; items: typeof timelineItemsSorted }
-    > = [];
-    for (const item of timelineItemsSorted) {
-        const last = stepRows[stepRows.length - 1];
-        if (
-            item.status === "skipped" &&
-            !isAutomationStartMessage(item.message)
-        ) {
-            if (last?.kind === "notRun") last.items.push(item);
-            else stepRows.push({ kind: "notRun", items: [item] });
-        } else stepRows.push({ kind: "step", item });
-    }
-
+    const [open, setOpen] = useState(openByDefault);
+    const status = reviewStatus(execution);
     return (
-        <div className="flex flex-col gap-2">
-            {execution.reviewWarnings &&
-                execution.reviewWarnings.length > 0 && (
-                    <ReviewNotices warnings={execution.reviewWarnings} />
-                )}
-            <ol className="flex flex-col">
-                {stepRows.map((row) => {
-                    if (row.kind === "notRun")
-                        return (
-                            <li
-                                key={row.items[0].uuid}
-                                className="flex items-center gap-2.5 py-1 text-sm">
-                                <StageStatusIcon status="skipped" />
-                                <span className="text-text-tertiary min-w-0 flex-1 truncate">
-                                    {row.items
-                                        .map((i) => getStageDisplay(i).label)
-                                        .join(", ")}
-                                </span>
-                                <span className="text-text-tertiary font-mono text-xs">
-                                    not run
-                                </span>
-                            </li>
-                        );
-                    const { item } = row;
-                    const isAutomationStart = isAutomationStartMessage(
-                        item.message,
-                    );
-                    const stageInfo = getStageDisplay(item);
-                    const status = isAutomationStart ? "start" : item.status;
-                    const failed =
-                        item.status === "error" ||
-                        item.status === "partial_error";
-                    const muted =
-                        isAutomationStart || item.status === "skipped";
-                    const showMessage =
-                        !isAutomationStart &&
-                        !!item.message &&
-                        item.message.trim() !== stageInfo.label.trim();
-                    return (
-                        <li key={item.uuid} className="py-1">
-                            <div className="flex items-center gap-2.5 text-sm">
-                                <StageStatusIcon status={status} />
-                                <span
-                                    className={cn(
-                                        "min-w-0 flex-1 truncate",
-                                        muted
-                                            ? "text-text-tertiary"
-                                            : "text-text-primary",
-                                        failed && "font-medium",
-                                    )}>
-                                    {stageInfo.label}
-                                </span>
-                                {stageInfo.duration && !isAutomationStart && (
-                                    <span
-                                        className="text-text-tertiary font-mono text-xs tabular-nums"
-                                        title={
-                                            item.createdAt
-                                                ? `Started ${formatDateTime(item.createdAt, timezone)}`
-                                                : undefined
-                                        }>
-                                        {item.status === "skipped"
-                                            ? "not run"
-                                            : stageInfo.duration}
-                                    </span>
-                                )}
-                            </div>
-                            {showMessage && (
-                                <div className="mt-1 flex flex-col gap-1.5 pl-6">
-                                    {showMessage &&
-                                        (failed ? (
-                                            <p className="bg-danger/5 border-danger/25 text-text-secondary rounded-md border px-2.5 py-1.5 font-mono text-xs break-all">
-                                                {item.message}
-                                            </p>
-                                        ) : (
-                                            <p className="text-text-tertiary text-xs">
-                                                {item.message}
-                                            </p>
-                                        ))}
-                                </div>
-                            )}
-                            <div className="pl-6">
-                                {stageInfo.specialists && (
-                                    <SpecialistAgentsTable
-                                        rows={stageInfo.specialists}
-                                    />
-                                )}
-                                {stageInfo.agentTrace?.toolSummary && (
-                                    <details className="text-text-tertiary mt-1.5 text-xs">
-                                        <summary className="cursor-pointer">
-                                            {formatToolSummary(
-                                                stageInfo.agentTrace
-                                                    .toolSummary,
-                                            )}
-                                        </summary>
-                                        {(stageInfo.agentTrace.toolCalls
-                                            ?.length ?? 0) > 0 && (
-                                            <ul className="mt-2 space-y-1 pl-4">
-                                                {stageInfo.agentTrace
-                                                    .toolCalls!.slice(
-                                                        0,
-                                                        MAX_TOOL_CALLS_DISPLAY,
-                                                    )
-                                                    .map((tc, tcIdx) => (
-                                                        <li
-                                                            key={tcIdx}
-                                                            className="truncate font-mono text-xs">
-                                                            {tc.tool}(
-                                                            {typeof tc.args ===
-                                                            "string"
-                                                                ? tc.args
-                                                                : JSON.stringify(
-                                                                      tc.args,
-                                                                  )}
-                                                            )
-                                                        </li>
-                                                    ))}
-                                                {stageInfo.agentTrace.toolCalls!
-                                                    .length >
-                                                    MAX_TOOL_CALLS_DISPLAY && (
-                                                    <li className="text-text-tertiary text-xs italic">
-                                                        ... and{" "}
-                                                        {stageInfo.agentTrace
-                                                            .toolCalls!.length -
-                                                            MAX_TOOL_CALLS_DISPLAY}{" "}
-                                                        more
-                                                    </li>
-                                                )}
-                                            </ul>
-                                        )}
-                                    </details>
-                                )}
-                                {failed &&
-                                    // A single error is the stage's message already.
-                                    stageInfo.partialErrors.length > 1 && (
-                                        <details className="text-warning/90 mt-1.5 text-xs">
-                                            <summary className="cursor-pointer">
-                                                View failed files (
-                                                {stageInfo.partialErrors.length}
-                                                )
-                                            </summary>
-                                            <ul className="mt-2 space-y-1 pl-4">
-                                                {stageInfo.partialErrors.map(
-                                                    (entry) => (
-                                                        <li
-                                                            key={entry}
-                                                            className="text-text-tertiary font-mono text-xs">
-                                                            {entry}
-                                                        </li>
-                                                    ),
-                                                )}
-                                            </ul>
-                                        </details>
-                                    )}
-                                {stageInfo.fileTimings &&
-                                    stageInfo.fileTimings.length > 0 && (
-                                        <details className="text-text-tertiary mt-1.5 text-xs">
-                                            <summary className="cursor-pointer">
-                                                File timings (
-                                                {stageInfo.fileTimings.length})
-                                            </summary>
-                                            <ul className="mt-2 space-y-1 pl-4">
-                                                {stageInfo.fileTimings.map(
-                                                    (ft) => (
-                                                        <li
-                                                            key={ft.file}
-                                                            className="font-mono text-xs">
-                                                            {ft.file} &mdash;{" "}
-                                                            {formatFileTime(
-                                                                ft.durationMs,
-                                                            )}{" "}
-                                                            {ft.status ===
-                                                            "timeout"
-                                                                ? "\u23F1 timeout"
-                                                                : ft.status ===
-                                                                    "error"
-                                                                  ? "\u2717"
-                                                                  : "\u2713"}
-                                                        </li>
-                                                    ),
-                                                )}
-                                            </ul>
-                                        </details>
-                                    )}
-                                {stageInfo.cta && (
-                                    <NextLink
-                                        href={stageInfo.cta.href}
-                                        target={
-                                            stageInfo.cta.external
-                                                ? "_blank"
-                                                : undefined
-                                        }
-                                        rel={
-                                            stageInfo.cta.external
-                                                ? "noopener noreferrer"
-                                                : undefined
-                                        }
-                                        className={cn(
-                                            buttonVariants({
-                                                variant: "helper",
-                                                size: "xs",
-                                            }),
-                                            "mt-1.5",
-                                        )}>
-                                        {stageInfo.cta.label}
-                                    </NextLink>
-                                )}
-                            </div>
-                        </li>
-                    );
-                })}
-            </ol>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-6 text-xs">
-                <span className="text-text-tertiary">
-                    Review {outcome.word}
-                </span>
-                <ReviewModeTag mode={execution.reviewMode} />
-                {executionDuration && (
-                    <span className="text-text-tertiary tabular-nums">
-                        · {executionDuration}
-                        {executionStatus === "in_progress" && " so far"}
+        <section className="border-card-lv3/50 bg-card-lv1/60 rounded-xl border">
+            <button
+                type="button"
+                aria-expanded={open}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 p-4 text-left"
+                onClick={() => setOpen(!open)}>
+                <span className="flex flex-wrap items-center gap-2.5">
+                    <ChevronDownIcon
+                        className={cn(
+                            "text-text-tertiary size-4 shrink-0 transition-transform duration-200",
+                            open && "text-text-secondary rotate-180",
+                        )}
+                    />
+                    <span className="text-text-primary text-sm font-semibold tabular-nums">
+                        Review {number}
                     </span>
-                )}
+                    {getStatusBadge(status)}
+                    <ReviewModeTag mode={execution.reviewMode} />
+                    {executionDuration && (
+                        <span className="text-text-tertiary text-xs tabular-nums">
+                            {executionStatus === "in_progress"
+                                ? "Elapsed: "
+                                : "Duration: "}
+                            {executionDuration}
+                        </span>
+                    )}
+                </span>
                 {executionStartedAt && (
-                    <span className="text-text-tertiary tabular-nums">
-                        ·{" "}
+                    <span className="text-text-tertiary text-xs tabular-nums">
                         <TimeAgoDisplay
                             dateString={executionStartedAt}
                             timezone={timezone}
                         />
                     </span>
                 )}
-                {executionOrigin && (
-                    <span className="text-text-tertiary">
-                        · {getOriginLabel(executionOrigin)}
-                    </span>
-                )}
-                {execution.reviewedCommitSha && (
-                    <span className="text-text-tertiary">
-                        · on{" "}
-                        {execution.reviewedCommitUrl ? (
-                            <Link
-                                href={execution.reviewedCommitUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-text-secondary hover:text-primary-light font-mono">
-                                {formatSha(execution.reviewedCommitSha)}
-                            </Link>
-                        ) : (
-                            <span className="text-text-secondary font-mono">
-                                {formatSha(execution.reviewedCommitSha)}
-                            </span>
+            </button>
+            {open && (
+                <div className="border-card-lv3/30 flex flex-col gap-3 border-t px-4 pt-3 pb-4">
+                    {(execution.reviewedCommitSha ||
+                        execution.reviewedCommitUrl ||
+                        executionOrigin) && (
+                        <div className="text-text-tertiary flex flex-wrap items-center gap-3 text-xs">
+                            {execution.reviewedCommitUrl ? (
+                                <Link
+                                    href={execution.reviewedCommitUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-text-secondary hover:text-primary-light font-mono">
+                                    {formatSha(execution.reviewedCommitSha) ||
+                                        "View commit"}
+                                </Link>
+                            ) : (
+                                execution.reviewedCommitSha && (
+                                    <span className="text-text-secondary font-mono">
+                                        {formatSha(execution.reviewedCommitSha)}
+                                    </span>
+                                )
+                            )}
+                            {executionOrigin && (
+                                <span>{getOriginLabel(executionOrigin)}</span>
+                            )}
+                        </div>
+                    )}
+                    {execution.reviewWarnings &&
+                        execution.reviewWarnings.length > 0 && (
+                            <ReviewNotices
+                                warnings={execution.reviewWarnings}
+                            />
                         )}
-                    </span>
-                )}
-            </div>
-        </div>
+                    <ol
+                        aria-label="Execution steps"
+                        className="border-card-lv3/60 ml-2 flex flex-col gap-3 border-l pl-3">
+                        {timelineItemsSorted.map((item) => {
+                            const isAutomationStart = isAutomationStartMessage(
+                                item.message,
+                            );
+                            const stageInfo = getStageDisplay(item);
+                            const failed =
+                                item.status === "error" ||
+                                item.status === "partial_error";
+                            const status = isAutomationStart
+                                ? "start"
+                                : item.status;
+                            const hint = failed
+                                ? knownStageErrorHint(item.message)
+                                : null;
+                            return (
+                                <li key={item.uuid}>
+                                    <div className="flex items-start gap-3 text-sm">
+                                        <StageStatusIcon status={status} />
+                                        <div className="min-w-0 flex-1">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <span className="text-text-primary font-medium">
+                                                    {stageInfo.label}
+                                                </span>
+                                                {!isAutomationStart &&
+                                                    getStatusBadge(item.status)}
+                                            </div>
+                                            {!!item.message &&
+                                                item.message.trim() !==
+                                                    stageInfo.label.trim() && (
+                                                    <p className="text-text-tertiary text-xs break-words">
+                                                        {item.message}
+                                                    </p>
+                                                )}
+                                            {hint && (
+                                                <p className="text-text-secondary text-xs">
+                                                    {hint}
+                                                </p>
+                                            )}
+                                            {stageInfo.duration &&
+                                                !isAutomationStart && (
+                                                    <p className="text-text-tertiary text-xs tabular-nums">
+                                                        {item.status ===
+                                                        "in_progress"
+                                                            ? "Elapsed: "
+                                                            : "Duration: "}
+                                                        {stageInfo.duration}
+                                                    </p>
+                                                )}
+                                            {item.createdAt &&
+                                                !isAutomationStart && (
+                                                    <p className="text-text-tertiary text-xs tabular-nums">
+                                                        Started:{" "}
+                                                        {formatDateTime(
+                                                            item.createdAt,
+                                                            timezone,
+                                                        )}
+                                                    </p>
+                                                )}
+                                        </div>
+                                    </div>
+                                    <div className="pl-6">
+                                        {stageInfo.specialists && (
+                                            <SpecialistAgentsTable
+                                                rows={stageInfo.specialists}
+                                            />
+                                        )}
+                                        {stageInfo.agentTrace?.toolSummary && (
+                                            <details className="text-text-tertiary mt-1.5 text-xs">
+                                                <summary className="cursor-pointer">
+                                                    {formatToolSummary(
+                                                        stageInfo.agentTrace
+                                                            .toolSummary,
+                                                    )}
+                                                </summary>
+                                                {(stageInfo.agentTrace.toolCalls
+                                                    ?.length ?? 0) > 0 && (
+                                                    <ul className="mt-2 space-y-1 pl-4">
+                                                        {stageInfo.agentTrace
+                                                            .toolCalls!.slice(
+                                                                0,
+                                                                MAX_TOOL_CALLS_DISPLAY,
+                                                            )
+                                                            .map(
+                                                                (tc, tcIdx) => (
+                                                                    <li
+                                                                        key={
+                                                                            tcIdx
+                                                                        }
+                                                                        className="truncate font-mono text-xs">
+                                                                        {
+                                                                            tc.tool
+                                                                        }
+                                                                        (
+                                                                        {typeof tc.args ===
+                                                                        "string"
+                                                                            ? tc.args
+                                                                            : JSON.stringify(
+                                                                                  tc.args,
+                                                                              )}
+                                                                        )
+                                                                    </li>
+                                                                ),
+                                                            )}
+                                                        {stageInfo.agentTrace
+                                                            .toolCalls!.length >
+                                                            MAX_TOOL_CALLS_DISPLAY && (
+                                                            <li className="text-text-tertiary text-xs italic">
+                                                                ... and{" "}
+                                                                {stageInfo
+                                                                    .agentTrace
+                                                                    .toolCalls!
+                                                                    .length -
+                                                                    MAX_TOOL_CALLS_DISPLAY}{" "}
+                                                                more
+                                                            </li>
+                                                        )}
+                                                    </ul>
+                                                )}
+                                            </details>
+                                        )}
+                                        {failed &&
+                                            // A single error is the stage's message already.
+                                            stageInfo.partialErrors.length >
+                                                1 && (
+                                                <details className="text-warning/90 mt-1.5 text-xs">
+                                                    <summary className="cursor-pointer">
+                                                        View failed files (
+                                                        {
+                                                            stageInfo
+                                                                .partialErrors
+                                                                .length
+                                                        }
+                                                        )
+                                                    </summary>
+                                                    <ul className="mt-2 space-y-1 pl-4">
+                                                        {stageInfo.partialErrors.map(
+                                                            (entry) => (
+                                                                <li
+                                                                    key={entry}
+                                                                    className="text-text-tertiary font-mono text-xs">
+                                                                    {entry}
+                                                                </li>
+                                                            ),
+                                                        )}
+                                                    </ul>
+                                                </details>
+                                            )}
+                                        {stageInfo.fileTimings &&
+                                            stageInfo.fileTimings.length >
+                                                0 && (
+                                                <details className="text-text-tertiary mt-1.5 text-xs">
+                                                    <summary className="cursor-pointer">
+                                                        File timings (
+                                                        {
+                                                            stageInfo
+                                                                .fileTimings
+                                                                .length
+                                                        }
+                                                        )
+                                                    </summary>
+                                                    <ul className="mt-2 space-y-1 pl-4">
+                                                        {stageInfo.fileTimings.map(
+                                                            (ft) => (
+                                                                <li
+                                                                    key={
+                                                                        ft.file
+                                                                    }
+                                                                    className="font-mono text-xs">
+                                                                    {ft.file}{" "}
+                                                                    &mdash;{" "}
+                                                                    {formatFileTime(
+                                                                        ft.durationMs,
+                                                                    )}{" "}
+                                                                    {ft.status ===
+                                                                    "timeout"
+                                                                        ? "\u23F1 timeout"
+                                                                        : ft.status ===
+                                                                            "error"
+                                                                          ? "\u2717"
+                                                                          : "\u2713"}
+                                                                </li>
+                                                            ),
+                                                        )}
+                                                    </ul>
+                                                </details>
+                                            )}
+                                        {stageInfo.cta && (
+                                            <NextLink
+                                                href={stageInfo.cta.href}
+                                                target={
+                                                    stageInfo.cta.external
+                                                        ? "_blank"
+                                                        : undefined
+                                                }
+                                                rel={
+                                                    stageInfo.cta.external
+                                                        ? "noopener noreferrer"
+                                                        : undefined
+                                                }
+                                                className={cn(
+                                                    buttonVariants({
+                                                        variant: "helper",
+                                                        size: "xs",
+                                                    }),
+                                                    "mt-1.5",
+                                                )}>
+                                                {stageInfo.cta.label}
+                                            </NextLink>
+                                        )}
+                                    </div>
+                                </li>
+                            );
+                        })}
+                        {runtimeStep}
+                    </ol>
+                </div>
+            )}
+        </section>
     );
 };
 

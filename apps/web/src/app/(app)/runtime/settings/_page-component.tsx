@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import NextLink from "next/link";
 import { OutboundAccessSection } from "@components/runtime/egress-access";
 import { ExercisedLinesThreshold } from "@components/runtime/exercised-lines-threshold";
@@ -26,6 +26,7 @@ import { settingsStatusLine } from "@services/runtime/model/health";
 import { RUNTIME_USAGE_HREF } from "@services/runtime/model/usage-report";
 import {
     useResumeRuntime,
+    useRuntimeCells,
     useRuntimeEnvironments,
     useRuntimeHealth,
     useRuntimeSettings,
@@ -108,8 +109,18 @@ const TokenBudget = ({
 };
 
 /** For an incident: stop every Run and machine of the organization, and reopen after. */
-const StopAndResume = () => {
+const StopAndResume = ({
+    state,
+}: {
+    state?: import("@libs/runtime/contracts/views/settings").RuntimeStopState;
+}) => {
     const [confirming, setConfirming] = useState<"stop" | "resume">();
+    const [requested, setRequested] = useState<typeof state>();
+    useEffect(() => {
+        if (!requested) return;
+        const retry = window.setTimeout(() => setRequested(undefined), 20_000);
+        return () => window.clearTimeout(retry);
+    }, [requested]);
     const stop = useStopRuntime();
     const resume = useResumeRuntime();
     const pending = stop.isPending || resume.isPending;
@@ -122,21 +133,25 @@ const StopAndResume = () => {
                 403: "Only the owner of the organization can do this.",
             }),
         });
+    if (state === undefined || state === "global_stopped") {
+        return (
+            <p className="text-text-secondary text-sm">
+                {state === "global_stopped"
+                    ? "Kody Runtime is paused by Kodus."
+                    : "Runtime stop status is unavailable."}
+            </p>
+        );
+    }
+    const stopped = state === "org_stopped";
     return (
         <div className="flex flex-wrap items-center gap-3">
             <Button
                 size="md"
-                variant="error"
-                leftIcon={<OctagonXIcon />}
-                onClick={() => setConfirming("stop")}>
-                Stop Kody Runtime
-            </Button>
-            <Button
-                size="md"
-                variant="secondary"
-                leftIcon={<PlayIcon />}
-                onClick={() => setConfirming("resume")}>
-                Resume after a stop
+                variant={stopped ? "secondary" : "error"}
+                leftIcon={stopped ? <PlayIcon /> : <OctagonXIcon />}
+                loading={pending || requested === state}
+                onClick={() => setConfirming(stopped ? "resume" : "stop")}>
+                {stopped ? "Resume Kody Runtime" : "Pause Kody Runtime"}
             </Button>
             <ConfirmModal
                 open={confirming === "stop"}
@@ -149,11 +164,12 @@ const StopAndResume = () => {
                     stop.mutate("org", {
                         onSuccess: () => {
                             setConfirming(undefined);
+                            setRequested("active");
                             toast({
                                 variant: "warning",
-                                title: "Kody Runtime stopped for this organization",
+                                title: "Runtime pause requested",
                                 description:
-                                    "Resume it here once the incident is over.",
+                                    "The control updates when Kody Runtime pauses.",
                             });
                         },
                         onError: onError("Couldn't stop Kody Runtime"),
@@ -171,9 +187,10 @@ const StopAndResume = () => {
                     resume.mutate("org", {
                         onSuccess: () => {
                             setConfirming(undefined);
+                            setRequested("org_stopped");
                             toast({
                                 variant: "success",
-                                title: "Kody Runtime resumed",
+                                title: "Runtime resume requested",
                             });
                         },
                         onError: onError("Couldn't resume Kody Runtime"),
@@ -185,7 +202,7 @@ const StopAndResume = () => {
 };
 
 export const RuntimeOrgSettingsPage = () => {
-    const settings = useRuntimeSettings();
+    const settings = useRuntimeSettings(true, 5000);
     const environments = useRuntimeEnvironments();
     // The token budget, the exercised-lines threshold and the host price are organization-wide.
     const canEditOrg = usePermission(
@@ -204,6 +221,10 @@ export const RuntimeOrgSettingsPage = () => {
         ResourceType.RuntimeEnvironment,
     );
     const health = useRuntimeHealth(canStop);
+    const cells = useRuntimeCells(canStop);
+    const hasOwnHosts =
+        isSelfHosted || cells.data?.some((cell) => cell.owner === "customer");
+
     const status = health.data ? settingsStatusLine(health.data) : undefined;
     // Absent from an API older than the setting: the field is not offered.
     const thresholdDefault =
@@ -256,9 +277,9 @@ export const RuntimeOrgSettingsPage = () => {
                 </p>
                 {canStop && (
                     <RuntimeSection
-                        title="Pause or resume"
+                        title="Incident controls"
                         description="Stops every Run and machine at once, for an incident.">
-                        <StopAndResume />
+                        <StopAndResume state={settings.data?.stopState} />
                     </RuntimeSection>
                 )}
                 <p className="text-text-secondary text-sm">
@@ -324,28 +345,30 @@ export const RuntimeOrgSettingsPage = () => {
                         </RuntimeSection>
 
                         {/* PATCH /runtime/settings: Update on OrganizationSettings, as the token budget. */}
-                        <RuntimeSection
-                            title="Price of your own hosts"
-                            description="Cost of one hour on your own hosts, to price machine time.">
-                            {settings.isLoading ? (
-                                <Skeleton className="h-10 w-80" />
-                            ) : hostPrice !== undefined ? (
-                                <MachineHostPrice
-                                    key={String(hostPrice ?? "")}
-                                    value={hostPrice}
-                                    canEdit={canEditOrg}
-                                />
-                            ) : (
-                                <p className="text-text-secondary text-sm">
-                                    Available once the settings load.
-                                </p>
-                            )}
-                        </RuntimeSection>
+                        {hasOwnHosts && (
+                            <RuntimeSection
+                                title="Price of your own hosts"
+                                description="Cost of one hour on your own hosts, to price machine time.">
+                                {settings.isLoading ? (
+                                    <Skeleton className="h-10 w-80" />
+                                ) : hostPrice !== undefined ? (
+                                    <MachineHostPrice
+                                        key={String(hostPrice ?? "")}
+                                        value={hostPrice}
+                                        canEdit={canEditOrg}
+                                    />
+                                ) : (
+                                    <p className="text-text-secondary text-sm">
+                                        Available once the settings load.
+                                    </p>
+                                )}
+                            </RuntimeSection>
+                        )}
 
                         {/* /runtime/cells/registration-tokens is the org owner's (checkRole OWNER), the same people as canStop. */}
                         {canStop && (
                             <RuntimeSection
-                                title="Hosts"
+                                title="Own hosts"
                                 description="Run Kody's machines on a Linux host of your own."
                                 aside={
                                     <NextLink href="/runtime/settings/cells">
@@ -354,7 +377,9 @@ export const RuntimeOrgSettingsPage = () => {
                                             variant="secondary"
                                             decorative
                                             leftIcon={<ServerIcon />}>
-                                            Open hosts
+                                            {hasOwnHosts
+                                                ? "Open hosts"
+                                                : "Connect a host"}
                                         </Button>
                                     </NextLink>
                                 }>

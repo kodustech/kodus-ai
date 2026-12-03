@@ -6,11 +6,14 @@ import { render, screen, within } from "@testing-library/react";
 
 import { RuntimeOrgSettingsPage } from "./_page-component";
 
+let mockStopState = "active";
+
 jest.mock("@services/permissions/hooks", () => ({ usePermission: jest.fn() }));
 jest.mock("@services/runtime/queries", () => ({
     useRuntimeSettings: () => ({
         data: {
             tokenBudgetPerDay: null,
+            stopState: mockStopState,
             exercisedLinesThresholdDefaultPercent: 50,
             exercisedLinesThresholdPercent: null,
             machineUsdPerHostHour: null,
@@ -19,6 +22,7 @@ jest.mock("@services/runtime/queries", () => ({
         isLoading: false,
         isError: false,
     }),
+    useRuntimeCells: () => ({ data: [{ owner: "kodus" }] }),
     useRuntimeEnvironments: () => ({ data: [{}, {}] }),
     useRuntimeHealth: () => ({
         data: {
@@ -58,7 +62,32 @@ jest.mock("@components/runtime/machine-host-price", () => ({
 jest.mock("@components/ui/toaster/use-toast", () => ({ toast: jest.fn() }));
 
 describe("the Runtime settings page", () => {
-    beforeEach(() => (usePermission as jest.Mock).mockReturnValue(true));
+    beforeEach(() => {
+        mockStopState = "active";
+        (usePermission as jest.Mock).mockReturnValue(true);
+    });
+
+    it("offers only Resume after the organization is paused", () => {
+        mockStopState = "org_stopped";
+        render(<RuntimeOrgSettingsPage />);
+        expect(
+            screen.getByRole("button", { name: "Resume Kody Runtime" }),
+        ).toBeInTheDocument();
+        expect(
+            screen.queryByRole("button", { name: "Pause Kody Runtime" }),
+        ).toBeNull();
+    });
+
+    it("does not offer to resume a Kodus-wide stop", () => {
+        mockStopState = "global_stopped";
+        render(<RuntimeOrgSettingsPage />);
+        expect(
+            screen.getByText("Kody Runtime is paused by Kodus."),
+        ).toBeInTheDocument();
+        expect(
+            screen.queryByRole("button", { name: "Resume Kody Runtime" }),
+        ).toBeNull();
+    });
 
     it("no longer holds the repositories table or the machine time card", () => {
         render(<RuntimeOrgSettingsPage />);
@@ -105,7 +134,7 @@ describe("the Runtime settings page", () => {
             within(advanced).getByRole("region", { name: "Token budget" }),
         ).toBeInTheDocument();
         expect(
-            screen.getByRole("button", { name: "Stop Kody Runtime" }),
+            screen.getByRole("button", { name: "Pause Kody Runtime" }),
         ).toBeInTheDocument();
     });
 });

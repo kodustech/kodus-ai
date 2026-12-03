@@ -1188,9 +1188,9 @@ const OrganizationGroup = () => {
         Action.Read,
         ResourceType.TokenUsage,
     );
-    const canReadRuntimeRuns = usePermission(
+    const canReadRuntimeEnvironments = usePermission(
         Action.Read,
-        ResourceType.RuntimeRun,
+        ResourceType.RuntimeEnvironment,
     );
     // Same rule as the organization sub-sidebar: listed on every plan, the
     // page shows the locked preview.
@@ -1240,11 +1240,11 @@ const OrganizationGroup = () => {
             visible: canEditOrg,
         },
         {
-            // Runs, environments, health and the Runtime's settings.
-            href: "/runtime/runs",
+            href: "/runtime/environments",
             label: "Kody Runtime",
             icon: ContainerIcon,
-            visible: canReadRuntimeRuns && featureFlags.kodyRuntime === true,
+            visible:
+                canReadRuntimeEnvironments && featureFlags.kodyRuntime === true,
             match: "/runtime",
         },
         {

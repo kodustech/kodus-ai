@@ -1,3 +1,4 @@
+import type { RuntimeStopState } from '@libs/runtime/contracts/views/settings';
 import { canonicalJson } from '@libs/runtime/contracts/derive-id';
 import type { SubmitFindings } from '@libs/runtime/contracts/external-findings';
 import type { RuntimeRunRequested } from '@libs/runtime/run/run-messages';
@@ -143,6 +144,7 @@ export interface ExternalFindingsStore {
 }
 
 export interface ExternalStopReader {
+    organizationState?(organizationId: string): Promise<RuntimeStopState>;
     /** Unknown/unavailable state must throw, never mean 'running'. */
     isStopped(organizationId: string): Promise<boolean>;
 }

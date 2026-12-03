@@ -17,9 +17,12 @@ const mockEnvironments = { data: [] as RuntimeEnvironment[] };
 
 jest.mock("next/link", () => ({
     __esModule: true,
-    default: ({ children, href }: { children: ReactNode; href: string }) => (
-        <a href={href}>{children}</a>
-    ),
+    default: (props: React.ComponentProps<"a">) => <a {...props} />,
+}));
+jest.mock("nuqs", () => ({
+    parseAsStringLiteral: () => ({ withDefault: (value: string) => value }),
+    useQueryState: (_key: string, initial: string) =>
+        require("react").useState(initial),
 }));
 jest.mock("@services/permissions/hooks", () => ({
     usePermission: () => true,
@@ -154,29 +157,24 @@ describe("Environment page", () => {
         expect(section("Simulate on past PRs")).not.toBeInTheDocument();
         expect(section("Blockers")).not.toBeInTheDocument();
         expect(section("What Kody learned")).not.toBeInTheDocument();
-        // The settings wait behind one line that says what they are.
-        const settings = fold("Settings")!;
-        expect(settings.open).toBe(false);
-        expect(settings.querySelector("summary")).toHaveTextContent(
-            "Default machine size · forks wait for a maintainer · 1 machine kept ready · no extra outbound hosts",
-        );
+        expect(screen.getByText("machine size form")).toBeInTheDocument();
+        expect(section("Environment variables")).toBeInTheDocument();
     });
 
-    it("opens the settings on a click, and offers no warm pool before a ready setup", () => {
+    it("shows the existing Advanced controls while retaining the setup", () => {
         mockEnvironment.data = env();
         render(<EnvironmentDetailPage environmentId="env-1" />);
-        const settings = fold("Settings")!;
-        fireEvent.click(settings.querySelector("summary")!);
-        expect(settings.open).toBe(true);
-        expect(screen.getByText("machine size form")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
+        expect(fold("Machines kept ready")).toBeInTheDocument();
         expect(screen.queryByText("warm pool form")).not.toBeInTheDocument();
+        expect(fold("Last setup")).toBeInTheDocument();
     });
 
-    it("a blocker's link to the machine size opens the settings", () => {
+    it("opens Configuration for a machine size link", () => {
         window.location.hash = "#machine-size";
         mockEnvironment.data = env({ setup: setup() });
         render(<EnvironmentDetailPage environmentId="env-1" />);
-        expect(fold("Settings")!.open).toBe(true);
+        expect(screen.getByText("machine size form")).toBeInTheDocument();
     });
 
     it("a ready environment folds its last setup, the takeaway on the summary", () => {
@@ -206,6 +204,7 @@ describe("Environment page", () => {
             "id",
             "simulation",
         );
+        fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
         expect(section("Setup file")).toHaveAttribute("id", "recipe");
         expect(section("What Kody learned")).toBeInTheDocument();
     });
@@ -213,7 +212,9 @@ describe("Environment page", () => {
     it("a managed environment has its e2e suite section, which is hidden by itself when the recipe declares none", () => {
         mockEnvironment.data = env({ setup: setup() });
         render(<EnvironmentDetailPage environmentId="env-1" />);
-        expect(screen.getByRole("region", { name: "e2e suite" })).toHaveTextContent("env-1");
+        expect(
+            screen.getByRole("region", { name: "e2e suite" }),
+        ).toHaveTextContent("env-1");
     });
 
     it("blocked: the blockers section stays, since the next step points at it", () => {
@@ -314,11 +315,11 @@ describe("Environment page", () => {
         ).not.toBeInTheDocument();
         expect(fold("Settings")).toBeNull();
         expect(section("Simulate on past PRs")).not.toBeInTheDocument();
-        expect(screen.queryByRole("region", { name: "e2e suite" })).not.toBeInTheDocument();
         expect(
-            screen
-                .getAllByRole("link")
-                .map((a) => a.getAttribute("href")),
+            screen.queryByRole("region", { name: "e2e suite" }),
+        ).not.toBeInTheDocument();
+        expect(
+            screen.getAllByRole("link").map((a) => a.getAttribute("href")),
         ).toContain("/runtime/environments/env-1");
     });
 

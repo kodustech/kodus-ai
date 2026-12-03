@@ -16,6 +16,7 @@ import {
 } from "@services/pull-requests";
 import { mainRunOf } from "@services/runtime/model/pull-request-runs";
 import { ArrowLeftIcon } from "lucide-react";
+import { parseAsStringLiteral, useQueryState } from "nuqs";
 // Review screen — ported from the `try` app: a max-w page that scrolls as a
 // whole, with sticky left (file tree) and right (issues/metadata) rails and a
 // center column carrying the PR header + diff.
@@ -404,7 +405,16 @@ function ReviewLayout({
                 />
             </ErrorBoundary>
         ) : null;
-    const [activeTab, setActiveTab] = useState<PrTab>("review");
+    const [requestedTab, setActiveTab] = useQueryState(
+        "tab",
+        parseAsStringLiteral([
+            "review",
+            "commits",
+            "runtime",
+        ] as const).withDefault("review"),
+    );
+    const activeTab =
+        requestedTab === "runtime" && !canReadRuntime ? "review" : requestedTab;
     // Folder tree vs. role-grouped cohorts. Persisted so the choice sticks
     // across PRs. Applied AFTER mount (not in the initializer) so the server
     // and the first client render agree on the "tree" default — reading
@@ -660,7 +670,14 @@ function ReviewLayout({
                                 pr={pr}
                                 suggestionCount={findingsTotal}
                                 activeTab={activeTab}
-                                onTabChange={setActiveTab}
+                                onTabChange={(tab) => {
+                                    if (
+                                        tab === "review" ||
+                                        tab === "commits" ||
+                                        tab === "runtime"
+                                    )
+                                        void setActiveTab(tab);
+                                }}
                                 tabs={tabs}
                                 runtimeRegressions={
                                     prRuntime
@@ -712,6 +729,9 @@ function ReviewLayout({
                                         repositoryId={repositoryId}
                                         prNumber={prNumber}
                                         patchFiles={patchFiles}
+                                        selectedRunId={
+                                            searchParams.get("run") ?? undefined
+                                        }
                                     />
                                 </ErrorBoundary>
                             )}

@@ -128,11 +128,13 @@ export const FindingEvidence = ({
     runId,
     finding,
     highlight,
+    showBrowser = true,
 }: {
     runId: string;
     finding: Finding;
     /** Draw this PR's answer as the regression. */
     highlight: boolean;
+    showBrowser?: boolean;
 }) => {
     switch (finding.evidenceKind) {
         case "http":
@@ -154,13 +156,15 @@ export const FindingEvidence = ({
                             highlight={highlight}
                         />
                     </div>
-                    {finding.lanes && hasBrowserEvidence(finding.lanes) && (
-                        <BrowserEvidence
-                            runId={runId}
-                            lanes={finding.lanes}
-                            baseLabel={finding.baseLabel}
-                        />
-                    )}
+                    {showBrowser &&
+                        finding.lanes &&
+                        hasBrowserEvidence(finding.lanes) && (
+                            <BrowserEvidence
+                                runId={runId}
+                                lanes={finding.lanes}
+                                baseLabel={finding.baseLabel}
+                            />
+                        )}
                 </div>
             );
     }
@@ -248,7 +252,9 @@ export const FindingCard = ({
     pullRequestUrl,
     bootFailure,
     patchOf,
+    focused = false,
 }: {
+    focused?: boolean;
     runId: string;
     finding: Finding;
     /** The PR on its platform, for the "Changed in" link (GitHub only). */
@@ -275,6 +281,10 @@ export const FindingCard = ({
     });
     const [, ...story] = whatHappened(finding, { codeRef, bootFailure });
     const proof = findingProof(finding);
+    const browserLanes =
+        focused && finding.lanes && hasBrowserEvidence(finding.lanes)
+            ? finding.lanes
+            : undefined;
     const hunk =
         finding.diffRef && patchOf
             ? hunkAround(patchOf(finding.diffRef.file), finding.diffRef.line)
@@ -311,6 +321,41 @@ export const FindingCard = ({
                         ? bootFailure.title
                         : "No request was sent: this PR never got ready."}
                 </p>
+            ) : browserLanes ? (
+                <BrowserEvidence
+                    key={finding.probeId}
+                    runId={runId}
+                    lanes={browserLanes}
+                    baseLabel={baseLabel}
+                />
+            ) : focused ? (
+                <section aria-label="Proof" className="flex flex-col gap-2">
+                    <code className="text-text-primary text-xs">
+                        {proof.request}
+                    </code>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="bg-card-lv2 rounded-lg p-3">
+                            <span className="text-text-secondary text-xs">
+                                {baseLabel}
+                            </span>
+                            <p className="text-text-primary font-mono text-sm break-words">
+                                {proof.base}
+                            </p>
+                        </div>
+                        <div className="bg-card-lv2 rounded-lg p-3">
+                            <span className="text-text-secondary text-xs">
+                                This PR
+                            </span>
+                            <p
+                                className={cn(
+                                    "font-mono text-sm break-words",
+                                    real ? "text-danger" : "text-text-primary",
+                                )}>
+                                {proof.pr}
+                            </p>
+                        </div>
+                    </div>
+                </section>
             ) : (
                 <section aria-label="Proof">
                     <pre className="bg-card-lv2 overflow-x-auto rounded-lg px-3 py-2 font-mono text-xs leading-5">
@@ -329,7 +374,9 @@ export const FindingCard = ({
                 </section>
             )}
 
-            {codeRef && <WhereChanged codeRef={codeRef} hunk={hunk} />}
+            {!focused && codeRef && (
+                <WhereChanged codeRef={codeRef} hunk={hunk} />
+            )}
 
             <div className="flex flex-wrap items-center gap-3">
                 {finding.reproducible && (
@@ -380,6 +427,9 @@ export const FindingCard = ({
                     Details
                 </summary>
                 <div className="mt-3 flex flex-col gap-4">
+                    {focused && codeRef && (
+                        <WhereChanged codeRef={codeRef} hunk={hunk} />
+                    )}
                     {finding.matchesExpectation && (
                         <p
                             role="note"
@@ -413,16 +463,26 @@ export const FindingCard = ({
                             </p>
                             <ul className="bg-card-lv2 flex flex-col gap-1 rounded-xl p-4 font-mono text-xs">
                                 {[
-                                    ...(finding.leafChanges?.undescribed ?? []).map((l) => ({ l, described: false })),
-                                    ...(finding.leafChanges?.described ?? []).map((l) => ({ l, described: true })),
+                                    ...(
+                                        finding.leafChanges?.undescribed ?? []
+                                    ).map((l) => ({ l, described: false })),
+                                    ...(
+                                        finding.leafChanges?.described ?? []
+                                    ).map((l) => ({ l, described: true })),
                                 ].map(({ l, described }) => (
-                                    <li key={`${described}-${l.path}`} className="break-all">
-                                        <span className="text-text-primary">{l.path}</span>{" "}
+                                    <li
+                                        key={`${described}-${l.path}`}
+                                        className="break-all">
+                                        <span className="text-text-primary">
+                                            {l.path}
+                                        </span>{" "}
                                         <span className="text-text-secondary">
                                             {l.base ?? "—"} → {l.pr ?? "—"}
                                         </span>{" "}
                                         <span className="text-text-tertiary font-sans">
-                                            {described ? "described" : "not described"}
+                                            {described
+                                                ? "described"
+                                                : "not described"}
                                         </span>
                                     </li>
                                 ))}
@@ -448,6 +508,7 @@ export const FindingCard = ({
                                 runId={runId}
                                 finding={finding}
                                 highlight={real}
+                                showBrowser={!browserLanes}
                             />
                             {finding.lanes && hasLaneEvents(finding.lanes) && (
                                 <ReplayLanesView
@@ -508,7 +569,9 @@ export const RunFindingsView = ({
     pullRequestUrl,
     bootFailure,
     patchOf,
+    focused = false,
 }: {
+    focused?: boolean;
     runId: string;
     patchOf?: (file: string) => string | undefined;
     findings: Finding[];
@@ -569,6 +632,7 @@ export const RunFindingsView = ({
                     runId={runId}
                     finding={f}
                     patchOf={patchOf}
+                    focused={focused}
                     pullRequestUrl={pullRequestUrl}
                     bootFailure={bootFailure}
                     feedback={feedback?.[f.probeId]}

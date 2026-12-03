@@ -16,7 +16,10 @@ export interface RuntimeRepositorySettingsView {
     runOnNewPushes: boolean;
 }
 
+export type RuntimeStopState = 'active' | 'org_stopped' | 'global_stopped';
+
 export interface RuntimeSettingsView {
+    stopState?: RuntimeStopState;
     tokenBudgetPerDay: number | null;
     /** The org's own exercised-lines threshold, 0..100 (0: never held back); null: the default below applies. */
     exercisedLinesThresholdPercent: number | null;

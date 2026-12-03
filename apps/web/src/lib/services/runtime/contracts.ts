@@ -105,6 +105,7 @@ import type {
 import type {
     RuntimeRepositorySettingsView,
     RuntimeSettingsView,
+    RuntimeStopState,
 } from "@libs/runtime/contracts/views/settings";
 import type {
     RuntimeSuiteFailureGroup as LibRuntimeSuiteFailureGroup,
@@ -836,6 +837,7 @@ export type RuntimeMachineMinutesLimitChange = {
 };
 
 export type RuntimeSettings = {
+    stopState?: RuntimeStopState;
     /** Daily token budget per org, enforced at the LLM gateway (§11). */
     tokenBudgetPerDay?: number | null;
     /**

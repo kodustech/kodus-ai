@@ -29,7 +29,9 @@ export const ConnectedFindings = ({
     pullRequestUrl,
     bootFailure,
     patchOf,
+    focused,
 }: {
+    focused?: boolean;
     run: RuntimeRun;
     findings: Finding[];
     runPaths: RunPaths;
@@ -62,6 +64,7 @@ export const ConnectedFindings = ({
             pullRequestUrl={pullRequestUrl}
             bootFailure={bootFailure}
             patchOf={patchOf}
+            focused={focused}
             live={live}
             compared={runPaths.testedCount > 0}
             newEndpoints={

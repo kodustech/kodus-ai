@@ -1,3 +1,4 @@
+import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { recipeOutsideRepository } from '@libs/runtime/contracts/runtime-commands';
 import { stuckSetups } from '@libs/runtime/health/stuck';
 import { Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
@@ -382,6 +383,8 @@ export class EnvironmentViewBuilder {
         const latest = mine[0];
         const ours = await this.setup(env.organizationId, env.environmentId);
         const repositories = await this.repositoriesOf(env, ours);
+        const storedRecipe = ours?.recipe?.content;
+        const parsedRecipe = storedRecipe ? parseRecipe(storedRecipe) : undefined;
         const setupBoots = setupBootMetrics(ours?.boots, since);
         const buildCache = await this.buildCacheOf(env, ours);
         const template = await this.templateOf(env);
@@ -423,6 +426,7 @@ export class EnvironmentViewBuilder {
                                         path: ours.recipe.path,
                                         sha: ours.recipe.sha,
                                         state: ours.recipe.state,
+                                        ...(parsedRecipe?.ok ? { variableNames: Object.keys(parsedRecipe.recipe.env).sort() } : {}),
                                         ...(ours.recipe.digest ? { digest: ours.recipe.digest } : {}),
                                         ...(ours.recipe.origin && recipeOutsideRepository(ours.recipe.origin)
                                             ? {

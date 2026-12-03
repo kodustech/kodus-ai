@@ -1,3 +1,4 @@
+import type { RuntimeStopState } from '@libs/runtime/contracts/views/settings';
 import type { SqlQuery } from '@libs/runtime/run/adapters/pg-sql';
 
 import type { ExternalStopReader } from '../domain/external-findings';
@@ -13,6 +14,18 @@ const STOP_READ_TIMEOUT_MS = 5_000;
  */
 export class PgExternalStopReader implements ExternalStopReader {
     constructor(private readonly db: SqlQuery) {}
+
+    async organizationState(organizationId: string): Promise<RuntimeStopState> {
+        const result = await this.db.query(
+            `SELECT scope FROM runtime.runtime_stops
+             WHERE cleared_at IS NULL AND (scope = 'global' OR (scope = 'org' AND organization_id = $1))
+             ORDER BY (scope = 'org') DESC LIMIT 1`,
+            [organizationId],
+            { timeoutMs: STOP_READ_TIMEOUT_MS },
+        );
+        const scope = result.rows[0]?.scope;
+        return scope === 'org' ? 'org_stopped' : scope === 'global' ? 'global_stopped' : 'active';
+    }
 
     async isStopped(organizationId: string): Promise<boolean> {
         const result = await this.db.query(

@@ -13,11 +13,6 @@ export const RuntimeHeader = ({ actions }: { actions?: ReactNode }) => {
     const pathname = usePathname();
     const tabs = [
         {
-            href: "/runtime/runs",
-            label: "Runs",
-            visible: usePermission(Action.Read, ResourceType.RuntimeRun),
-        },
-        {
             href: "/runtime/environments",
             label: "Environments",
             visible: usePermission(

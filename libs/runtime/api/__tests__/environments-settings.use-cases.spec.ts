@@ -435,6 +435,7 @@ describe('Runtime environments', () => {
     it("the environment shows the worker's setup with which recipe it recorded, never the recipe text", async () => {
         const s = await setup();
         const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const recipe = RECIPE.replace('services:\n', 'services:\n  compose:\n    env:\n      APP_REGION: example-region\n');
         const record = {
             environmentId: env.environmentId,
             organizationId: ORG,
@@ -446,7 +447,7 @@ describe('Runtime environments', () => {
             sha: HEAD,
             branch: 'main',
             refSource: 'default_branch' as const,
-            recipe: { path: '.kodus/workspace.yaml', sha: HEAD, state: 'found' as const, digest: 'sha256:abc', content: RECIPE, health: '/health' },
+            recipe: { path: '.kodus/workspace.yaml', sha: HEAD, state: 'found' as const, digest: 'sha256:abc', content: recipe, health: '/health' },
             expose: [{ service: 'app', port: 3000, kind: 'http' as const }],
             requestedAt: NOW.toISOString(),
             updatedAt: NOW.toISOString(),
@@ -454,8 +455,9 @@ describe('Runtime environments', () => {
         const reader = new RuntimeEnvironmentsReader(s.environments, await storeWith(), egress, clock, { get: async () => record });
         const view = await new GetRuntimeEnvironmentUseCase(reader, realAuthorization([REPO])).execute({ user: owner, environmentId: env.environmentId });
         expect(view.setup).toMatchObject({ state: 'active', sha: HEAD, branch: 'main', refSource: 'default_branch', expose: record.expose });
-        expect(view.setup?.recipe).toEqual({ path: '.kodus/workspace.yaml', sha: HEAD, state: 'found', digest: 'sha256:abc' });
+        expect(view.setup?.recipe).toEqual({ path: '.kodus/workspace.yaml', sha: HEAD, state: 'found', digest: 'sha256:abc', variableNames: ['APP_REGION'] });
         expect(JSON.stringify(view)).not.toContain('services:');
+        expect(JSON.stringify(view)).not.toContain('example-region');
     });
 
     it('an inferred recipe is shown with its text and clean boots: Kodus wrote it, so it is not repository text', async () => {
@@ -476,7 +478,7 @@ describe('Runtime environments', () => {
         };
         const reader = new RuntimeEnvironmentsReader(s.environments, await storeWith(), egress, clock, { get: async () => record });
         const view = await new GetRuntimeEnvironmentUseCase(reader, realAuthorization([REPO])).execute({ user: owner, environmentId: env.environmentId });
-        expect(view.setup?.recipe).toEqual({ path: '.kodus/workspace.yaml', sha: HEAD, state: 'found', digest: 'sha256:abc', origin: 'inferred', cleanBoots: 1, content: RECIPE });
+        expect(view.setup?.recipe).toEqual({ path: '.kodus/workspace.yaml', sha: HEAD, state: 'found', digest: 'sha256:abc', origin: 'inferred', cleanBoots: 1, content: RECIPE, variableNames: [] });
     });
 
     it("a recipe Kody wrote is shown with its text, clean boots and Kody's notes", async () => {
@@ -515,6 +517,7 @@ describe('Runtime environments', () => {
             cleanBoots: 1,
             content: RECIPE,
             notes: 'The root compose file.',
+            variableNames: [],
         });
     });
 

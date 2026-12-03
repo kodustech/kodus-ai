@@ -2,8 +2,8 @@
 
 import type { ComponentProps, ReactNode } from "react";
 import NextLink from "next/link";
-import { StatusChip } from "@components/runtime/status-chip";
-import { Button } from "@components/ui/button";
+import { Badge } from "@components/ui/badge";
+import { Button, buttonVariants } from "@components/ui/button";
 import { toast } from "@components/ui/toaster/use-toast";
 import {
     Tooltip,
@@ -12,54 +12,29 @@ import {
 } from "@components/ui/tooltip";
 import { usePermissionOnEvery } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import { shortRepositoryName } from "@services/runtime/format";
-import type { Tone } from "@services/runtime/labels";
+import {
+    durationBetween,
+    formatDurationMs,
+    shortRepositoryName,
+} from "@services/runtime/format";
+import { runStateLabel, type Tone } from "@services/runtime/labels";
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
 import {
-    environmentNameOf,
     failureWords,
-    mainRunOf,
     otherEnvironmentsOf,
     otherEnvironmentWords,
     queuedRunCount,
-    requestRunRepositoryIds,
+    regressionSentence,
+    runCell,
     runHref,
     type PrRuntime,
-    type PrRuntimeCell,
+    type PrRunView,
 } from "@services/runtime/model/pull-request-runs";
 import { useRequestPullRequestRun } from "@services/runtime/pull-request-runs";
 import { PlayIcon } from "lucide-react";
 import { cn } from "src/core/utils/components";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
-/** A chip that opens the Run; the row underneath does not expand. */
-const RunChip = ({
-    runId,
-    tone,
-    live,
-    children,
-}: {
-    runId: string;
-    tone: Tone;
-    live?: boolean;
-    children: ReactNode;
-}) => (
-    <NextLink
-        href={runHref(runId)}
-        onClick={(e) => e.stopPropagation()}
-        className="focus-visible:ring-ring w-fit max-w-full rounded-md hover:brightness-125 focus-visible:ring-2 focus-visible:outline-none">
-        <StatusChip tone={tone} className="max-w-full gap-1.5">
-            {live && (
-                <span
-                    aria-hidden
-                    className="bg-info size-1.5 shrink-0 animate-pulse rounded-full"
-                />
-            )}
-            <span className="truncate">{children}</span>
-        </StatusChip>
-    </NextLink>
-);
 
 /**
  * "Run on this PR": a Run on the PR's current head. Hidden (`fallback`
@@ -186,164 +161,120 @@ export const OtherEnvironmentsHint = ({
     );
 };
 
-/**
- * The environment the shown verdict is of, when it is not the PR's main
- * one (its Run there is not among the latest the answer carries).
- */
-export const shownEnvironmentNote = (runtime: PrRuntime | undefined) => {
-    if (!runtime?.environments?.length) return undefined;
-    const run = mainRunOf(runtime);
-    if (!run || run.environmentId === runtime.environment?.environmentId)
-        return undefined;
-    const name = environmentNameOf(runtime, run.environmentId);
-    return name ? `in ${envName(name)}` : undefined;
-};
+const runtimeExecutionFailed = (state: PrRunView["state"]) =>
+    state === "errored" || state === "halted";
 
-/** What the Runtime column of the list shows for one PR. */
-export const PrRuntimeColumn = ({
-    cell,
+/** Execution status is separate from the verdict about the code under test. */
+export const RuntimeExecutionStep = ({
+    run,
     repositoryId,
     prNumber,
-    runtime,
-    onRetry,
+    timezone,
 }: {
-    /** Absent while the page's Runtime state loads. */
-    cell: PrRuntimeCell | undefined;
+    run: PrRunView;
     repositoryId: string;
     prNumber: number;
-    /** The PR's answer: its other environments, when it has several. */
-    runtime?: PrRuntime;
-    /** Asks again when the state could not be read. */
-    onRetry?: () => void;
+    timezone?: string | null;
 }) => {
-    if (!cell)
-        return (
+    const outcome = runCell(run);
+    const failed = runtimeExecutionFailed(run.state);
+    const completed =
+        run.state === "regression" || run.state === "no_regressions";
+    const partial =
+        run.state === "partly_tested" ||
+        run.state === "could_not_boot" ||
+        run.state === "timed_out";
+    const started = run.startedAt ?? run.requestedAt;
+    const duration = durationBetween(started, run.finishedAt);
+    const detailHref = `/pull-requests/${encodeURIComponent(repositoryId)}/${prNumber}?tab=runtime&run=${encodeURIComponent(run.runId)}`;
+    return (
+        <li className="flex items-start gap-3 text-sm">
             <span
                 aria-hidden
-                className="bg-card-lv3/40 h-4 w-20 animate-pulse rounded"
+                className={cn(
+                    "mt-1.5 size-2.5 shrink-0 rounded-full",
+                    failed
+                        ? "bg-danger"
+                        : completed
+                          ? "bg-success"
+                          : partial
+                            ? "bg-warning"
+                            : outcome.kind === "running"
+                              ? "bg-info"
+                              : "bg-card-lv3",
+                )}
             />
-        );
-    const stale =
-        "stale" in cell && cell.stale ? (
-            <span className="text-text-tertiary truncate text-xs">
-                on <span className="font-mono">{cell.stale}</span> · latest not
-                run
-            </span>
-        ) : null;
-    let main: ReactNode;
-    switch (cell.kind) {
-        case "no_environment":
-            return (
-                <span
-                    className="text-text-tertiary text-xs"
-                    title="This repository has no Kody Runtime environment">
-                    —
-                </span>
-            );
-        case "unavailable":
-            return (
-                <span className="flex items-center gap-1.5">
-                    <span
-                        className="text-warning text-xs"
-                        title="Kody Runtime could not be read for this pull request">
-                        Unavailable
+            <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-text-primary font-medium">
+                        Kody Runtime
                     </span>
-                    {onRetry && (
-                        <button
-                            type="button"
-                            className="text-text-secondary hover:text-text-primary text-xs underline"
-                            onClick={(event) => {
-                                // The row itself is a link: retry, do not open it.
-                                event.preventDefault();
-                                event.stopPropagation();
-                                onRetry();
-                            }}>
-                            Retry
-                        </button>
-                    )}
-                </span>
-            );
-        case "not_run": {
-            const notRun = (
-                <span className="text-text-tertiary text-xs">Not run</span>
-            );
-            // Every row of a list can offer a Run: a quiet "Not run" and a
-            // play icon, not a labelled button repeated down the column.
-            main = cell.canRequest ? (
-                <span className="flex items-center gap-2">
-                    {notRun}
-                    <RequestRunButton
-                        repositoryId={repositoryId}
-                        prNumber={prNumber}
-                        repositoryIds={
-                            runtime
-                                ? requestRunRepositoryIds(runtime)
-                                : undefined
+                    <Badge
+                        variant={
+                            failed
+                                ? "error"
+                                : completed
+                                  ? "success"
+                                  : outcome.kind === "running"
+                                    ? "in-progress"
+                                    : "helper"
                         }
-                        iconOnly
-                    />
-                </span>
-            ) : (
-                <>
-                    {notRun}
-                    {cell.reason && (
-                        <span
-                            className="text-text-tertiary truncate text-xs"
-                            title={cell.reason}>
-                            {cell.reason}
-                        </span>
-                    )}
-                </>
-            );
-            break;
-        }
-        case "regression":
-            main = (
-                <RunChip runId={cell.runId} tone="danger">
-                    {failureWords(cell)}
-                </RunChip>
-            );
-            break;
-        case "clean":
-            main = (
-                <RunChip runId={cell.runId} tone="success">
-                    No regression · {plural(cell.probes, "probe")}
-                </RunChip>
-            );
-            break;
-        case "running":
-            main = (
-                <RunChip runId={cell.runId} tone="info" live>
-                    Running · {cell.label}
-                </RunChip>
-            );
-            break;
-        case "could_not_boot":
-            main = (
-                <RunChip runId={cell.runId} tone="warning">
-                    Could not boot{cell.where ? ` · ${cell.where}` : ""}
-                </RunChip>
-            );
-            break;
-        case "other":
-            main = (
-                <RunChip runId={cell.runId} tone={cell.tone}>
-                    {cell.label}
-                </RunChip>
-            );
-            break;
-    }
-    const shownIn = shownEnvironmentNote(runtime);
-    return (
-        <div className={cn("flex min-w-0 flex-col gap-0.5")}>
-            {main}
-            {stale}
-            {shownIn && (
-                <span className="text-text-tertiary truncate text-xs">
-                    {shownIn}
-                </span>
-            )}
-            <OtherEnvironmentsHint runtime={runtime} />
-        </div>
+                        className={
+                            partial ? "bg-warning/10 text-warning" : undefined
+                        }>
+                        {failed
+                            ? "Run failed"
+                            : completed
+                              ? "Completed"
+                              : outcome.kind === "running"
+                                ? outcome.label
+                                : runStateLabel(run.state)}
+                    </Badge>
+                </div>
+                {outcome.kind === "regression" && (
+                    <p className="text-text-secondary text-xs">
+                        {failureWords(outcome)}
+                        {run.firstRegression && (
+                            <>
+                                {" "}
+                                ·{" "}
+                                {regressionSentence(
+                                    run.firstRegression,
+                                    run.baseBranch,
+                                )}
+                            </>
+                        )}
+                    </p>
+                )}
+                {outcome.kind === "clean" && (
+                    <p className="text-text-secondary text-xs">
+                        No regressions found
+                    </p>
+                )}
+                {duration !== undefined && (
+                    <p className="text-text-tertiary text-xs tabular-nums">
+                        Duration: {formatDurationMs(duration)}
+                    </p>
+                )}
+                {Number.isFinite(Date.parse(started)) && (
+                    <p className="text-text-tertiary text-xs tabular-nums">
+                        Started:{" "}
+                        {new Intl.DateTimeFormat("en-CA", {
+                            dateStyle: "short",
+                            timeStyle: "short",
+                            timeZone: timezone ?? "UTC",
+                        }).format(new Date(started))}
+                    </p>
+                )}
+                <NextLink
+                    href={detailHref}
+                    className={cn(
+                        buttonVariants({ variant: "helper", size: "xs" }),
+                        "mt-1.5",
+                    )}>
+                    {failed ? "View Run details" : "View Runtime result"}
+                </NextLink>
+            </div>
+        </li>
     );
 };

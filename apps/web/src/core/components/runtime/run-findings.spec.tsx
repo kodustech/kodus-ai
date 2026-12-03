@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom";
 
 import type { ReactNode } from "react";
+import { browserLanes } from "@services/runtime/model/__fixtures__/browser-lanes";
 import {
     healthRegressionRun,
     healthRegressionView,
@@ -35,7 +36,9 @@ jest.mock("next/link", () => ({
     ),
 }));
 // Its media hook reads the API client (next-auth); browser-evidence.spec.tsx covers it.
-jest.mock("./browser-evidence", () => ({ BrowserEvidence: () => null }));
+jest.mock("./browser-evidence", () => ({
+    BrowserEvidence: () => <div role="region" aria-label="Browser evidence" />,
+}));
 jest.mock("./evidence-link", () => ({
     EvidenceLink: ({ children }: { children: ReactNode }) => (
         <button type="button">{children}</button>
@@ -45,6 +48,36 @@ jest.mock("./evidence-link", () => ({
 const findings = () => buildFindings(regressionRun(), regressionView().steps);
 
 describe("RunFindingsView", () => {
+    it("shows the paired API proof above the technical details in the PR", () => {
+        render(
+            <RunFindingsView
+                focused
+                runId="run-2"
+                findings={findings().slice(0, 1)}
+            />,
+        );
+        const proof = screen.getByRole("region", { name: "Proof" });
+        expect(proof).toHaveTextContent("POST /orders");
+        expect(proof).toHaveTextContent("This PR");
+        expect(proof).toHaveTextContent("500");
+    });
+
+    it("shows browser evidence directly in the selected finding, once", () => {
+        const [finding] = findings();
+        render(
+            <RunFindingsView
+                focused
+                runId="run-2"
+                findings={[{ ...finding, lanes: browserLanes() }]}
+            />,
+        );
+        const browser = screen.getByRole("region", {
+            name: "Browser evidence",
+        });
+        expect(browser.closest("details")).toBeNull();
+        expect(screen.getAllByLabelText("Browser evidence")).toHaveLength(1);
+    });
+
     it("votes per finding", () => {
         const onVote = jest.fn();
         render(

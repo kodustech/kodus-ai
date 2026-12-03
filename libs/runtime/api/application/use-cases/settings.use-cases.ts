@@ -1,4 +1,5 @@
-import { BadRequestException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { RUNTIME_EXTERNAL_STOP_READER, type ExternalStopReader } from '../../domain/external-findings';
+import { BadRequestException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
@@ -73,17 +74,22 @@ export class GetRuntimeSettingsUseCase {
         private readonly repositories: RuntimeOrgRepositories,
         @Inject(RUNTIME_API_CONFIG)
         private readonly config: Pick<RuntimeApiConfig, 'exercisedLinesThresholdPercent'>,
+        @Optional()
+        @Inject(RUNTIME_EXTERNAL_STOP_READER)
+        private readonly stops?: ExternalStopReader,
     ) {}
 
     async execute(input: { user: Partial<IUser> }): Promise<RuntimeSettingsView> {
         const organizationId = orgOf(input.user);
-        const [org, stored, connected] = await Promise.all([
+        const [org, stored, connected, stopState] = await Promise.all([
             this.settings.getOrganization(organizationId),
             this.settings.listRepositories(organizationId),
             this.repositories.list(organizationId),
+            this.stops?.organizationState?.(organizationId).catch(() => undefined),
         ]);
         const byId = new Map(stored.map((s) => [s.repositoryId, s]));
         return {
+            ...(stopState ? { stopState } : {}),
             tokenBudgetPerDay: org?.tokenBudgetPerDay ?? null,
             exercisedLinesThresholdPercent: org?.exercisedLinesThresholdPercent ?? null,
             exercisedLinesThresholdDefaultPercent: this.config.exercisedLinesThresholdPercent ?? DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT,

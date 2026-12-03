@@ -3,7 +3,7 @@
 import "@testing-library/jest-dom";
 
 import { TooltipProvider } from "@components/ui/tooltip";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { PrListItem, ReviewNotices } from "./pr-list-item";
 
@@ -13,13 +13,11 @@ jest.mock("@services/organizationParameters/hooks", () => ({
     useGetTimezone: () => "UTC",
 }));
 
-// The Runtime column and the commit timeline reach the Runtime API and the
-// session; they have their own specs.
+// The timeline's Run implementation has its own specs.
 jest.mock("./pr-runtime", () => ({
-    PrRuntimeColumn: () => null,
     RequestRunButton: () => null,
+    RuntimeExecutionStep: () => <li>Kody Runtime</li>,
 }));
-jest.mock("./pr-commit-timeline", () => ({ PrCommitTimeline: () => null }));
 
 jest.mock("@services/pull-requests", () => {
     const actual = jest.requireActual("@services/pull-requests/utils");
@@ -57,6 +55,50 @@ const renderRow = (latest) =>
             <PrListItem group={group(latest)} />
         </TooltipProvider>,
     );
+
+it("expands the production review card with Runtime in the same step list", () => {
+    const latest = execution({
+        reviewedCommitSha: "a".repeat(40),
+        codeReviewTimeline: [
+            {
+                uuid: "step-1",
+                stageLabel: "Checking Commits",
+                status: "success",
+                message: "Checking Commits",
+            },
+        ],
+    });
+    render(
+        <TooltipProvider>
+            <PrListItem
+                group={group(latest)}
+                runtime={{
+                    canRead: true,
+                    data: {
+                        repositoryId: "repo-1",
+                        prNumber: 42,
+                        environment: null,
+                        latest: null,
+                        commits: [
+                            {
+                                runId: "run-1",
+                                headSha: latest.reviewedCommitSha,
+                            },
+                        ],
+                    },
+                }}
+            />
+        </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /feat: something/ }));
+    expect(screen.getByRole("button", { name: /Review 1/ })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+    );
+    const steps = screen.getByRole("list", { name: "Execution steps" });
+    expect(within(steps).getByText("Checking Commits")).toBeInTheDocument();
+    expect(within(steps).getByText("Kody Runtime")).toBeInTheDocument();
+});
 
 /**
  * The suggestion count is the entry point the Cloud evaluator used and could

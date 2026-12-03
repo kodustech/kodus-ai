@@ -44,6 +44,7 @@ Imports these Runtime modules:
 - [`libs/runtime/api/domain`](../domain/AGENTS.md)
 - [`libs/runtime/blockers`](../../blockers/AGENTS.md)
 - [`libs/runtime/contracts`](../../contracts/AGENTS.md)
+- [`libs/runtime/contracts/views`](../../contracts/views/AGENTS.md)
 - [`libs/runtime/environment`](../../environment/AGENTS.md)
 - [`libs/runtime/health`](../../health/AGENTS.md)
 - [`libs/runtime/protocol`](../../protocol/AGENTS.md)

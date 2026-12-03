@@ -3,19 +3,17 @@ import "@testing-library/jest-dom";
 
 import type { ReactNode } from "react";
 import { usePermission } from "@services/permissions/hooks";
-import { usePullRequestFiles } from "@services/pull-requests";
+import type { PullRequestExecution } from "@services/pull-requests";
 import type {
     PrRuntime,
     PrRunView,
 } from "@services/runtime/model/pull-request-runs";
 import { useRequestPullRequestRun } from "@services/runtime/pull-request-runs";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 
 import { PrCommitTimeline } from "./pr-commit-timeline";
+import { RuntimeExecutionStep } from "./pr-runtime";
 
-jest.mock("@services/pull-requests", () => ({
-    usePullRequestFiles: jest.fn(),
-}));
 jest.mock("@services/permissions/hooks", () => {
     const usePermission = jest.fn();
     return {
@@ -37,15 +35,23 @@ jest.mock("next/link", () => ({
     ),
 }));
 
-const HEAD = "1".repeat(40);
 const REVIEWED = "3c9e1aa".padEnd(40, "0");
-const QUIET_1 = "4".repeat(40);
-const QUIET_2 = "5".repeat(40);
 const FIRST = "6".repeat(40);
 
-const execution = (sha: string, status: string, at: string, sent = 0) => ({
+const execution = (
+    sha: string,
+    status: NonNullable<PullRequestExecution["automationExecution"]>["status"],
+    at: string,
+    sent = 0,
+): PullRequestExecution => ({
     prId: "pr-1",
     prNumber: 7,
+    title: "Update orders",
+    status: "open",
+    merged: false,
+    url: "https://github.com/acme/shop/pull/7",
+    baseBranchRef: "main",
+    headBranchRef: "update-orders",
     repositoryId: "repo-1",
     repositoryName: "acme/shop",
     executionId: `exec-${sha.slice(0, 4)}`,
@@ -54,10 +60,20 @@ const execution = (sha: string, status: string, at: string, sent = 0) => ({
         uuid: `ae-${sha.slice(0, 4)}`,
         status,
         createdAt: at,
+        updatedAt: at,
+        errorMessage: null,
+        origin: "system",
     },
+    openedAt: at,
+    closedAt: "",
     createdAt: at,
+    updatedAt: at,
+    provider: "GITHUB",
+    author: { id: "author-1", username: "contributor", name: "Contributor" },
+    isDraft: false,
     suggestionsCount: { sent, filtered: 0 },
     codeReviewTimeline: [],
+    enrichedData: {},
 });
 
 const run = (patch: Partial<PrRunView>): PrRunView => ({
@@ -107,261 +123,90 @@ const group = {
     reviewCount: 2,
 };
 
-const GRID = "grid grid-cols-6";
-
 beforeEach(() => {
     (usePermission as jest.Mock).mockReturnValue(true);
     (useRequestPullRequestRun as jest.Mock).mockReturnValue({
         mutate: jest.fn(),
         isPending: false,
     });
-    (usePullRequestFiles as jest.Mock).mockReturnValue({
-        isLoading: false,
-        isError: false,
-        data: {
-            data: {
-                files: [],
-                // The provider lists them oldest first.
-                commits: [
-                    {
-                        sha: FIRST,
-                        message: "first commit",
-                        htmlUrl: "https://git/1",
-                    },
-                    {
-                        sha: QUIET_2,
-                        message: "quiet two",
-                        htmlUrl: "https://git/2",
-                    },
-                    {
-                        sha: QUIET_1,
-                        message: "quiet one",
-                        htmlUrl: "https://git/3",
-                    },
-                    {
-                        sha: REVIEWED,
-                        message: "Show the quantity\n\nbody",
-                        htmlUrl: "https://git/4",
-                    },
-                    {
-                        sha: HEAD,
-                        message: "Rename a field",
-                        htmlUrl: "https://git/5",
-                    },
-                ],
-            },
-        },
-    });
 });
 
 const view = (props: Partial<Parameters<typeof PrCommitTimeline>[0]> = {}) =>
     render(
         <PrCommitTimeline
-            group={group as any}
-            teamId="team-1"
-            grid={GRID}
+            group={group}
             runtime={runtime()}
-            hasRuntimeColumn
-            showRuntime
-            renderReviewDetail={(e) => <div>detail of {e.executionId}</div>}
+            renderReview={({ execution, number, openByDefault, run }) => (
+                <section aria-label={`Review ${number}`}>
+                    <p>{execution.reviewedCommitSha}</p>
+                    {openByDefault && <p>Open on expand</p>}
+                    {run && (
+                        <ol aria-label="Execution steps">
+                            <RuntimeExecutionStep
+                                run={run}
+                                repositoryId={execution.repositoryId}
+                                prNumber={execution.prNumber}
+                            />
+                        </ol>
+                    )}
+                </section>
+            )}
             {...props}
         />,
     );
 
-describe("the timeline by commit", () => {
-    it("matches the review and the Run of the same SHA on one commit row", () => {
-        view();
-        const items = screen.getAllByRole("listitem");
-        const row = items.find((i) =>
-            within(i).queryByText("Show the quantity"),
-        )!;
-        expect(within(row).getByText("3c9e1aa")).toBeInTheDocument();
-        expect(
-            within(row).getByRole("button", { name: /Review 2/ }),
-        ).toBeInTheDocument();
-        expect(
-            within(row).getByRole("link", { name: /1 regression/ }),
-        ).toHaveAttribute("href", "/runtime/runs/run-1");
-    });
-
-    it("says the regression in plain words under its commit, with the way into the Run", () => {
-        view();
-        // What Kody checked (the probe's purpose) leads the sentence.
-        const line = screen.getByText(/Orders page/);
-        expect(line).not.toHaveTextContent(/GET|POST|\/orders/);
-        expect(
-            within(line).getByRole("link", { name: /Open the Run/ }),
-        ).toHaveAttribute("href", "/runtime/runs/run-1");
-    });
-
-    it("puts the head first as latest, not run, with a Run button", () => {
-        view();
-        const [head] = screen.getAllByRole("listitem");
-        expect(within(head).getByText("Rename a field")).toBeInTheDocument();
-        expect(within(head).getByText("latest")).toBeInTheDocument();
-        expect(within(head).getByText("Not run")).toBeInTheDocument();
-        expect(
-            within(head).getByRole("button", { name: "Run" }),
-        ).toBeInTheDocument();
-    });
-
-    it("leaves the Run button to the PR row while nothing ran on the PR", () => {
-        view({ runtime: runtime({ commits: [] }) });
-        const [head] = screen.getAllByRole("listitem");
-        expect(within(head).getByText("Not run")).toBeInTheDocument();
-        expect(within(head).queryByRole("button", { name: "Run" })).toBeNull();
-    });
-
-    it("folds the quiet commits between and opens them on demand", () => {
-        view();
-        expect(screen.queryByText("quiet one")).toBeNull();
-        fireEvent.click(screen.getByRole("button", { name: "2 more commits" }));
-        expect(screen.getByText("quiet one")).toBeInTheDocument();
-        expect(screen.getByText("quiet two")).toBeInTheDocument();
-    });
-
-    it("opens a review's stages from its commit", () => {
-        view();
-        fireEvent.click(screen.getByRole("button", { name: /Review 1/ }));
-        expect(
-            screen.getByText(`detail of ${reviewOnFirst.executionId}`),
-        ).toBeInTheDocument();
-    });
-
-    it("names each review by what it came to, a skip after a failed step as failed", () => {
-        const stoppedAtCommits = {
-            ...execution(HEAD, "skipped", "2026-11-11T10:00:00.000Z"),
-            codeReviewTimeline: [
-                { uuid: "t1", status: "success", message: "Started" },
-                { uuid: "t2", status: "error", message: "Not Found" },
-                { uuid: "t3", status: "skipped", message: "Unable to load" },
-            ],
-        };
+describe("Runtime in the review timeline", () => {
+    it("attaches the result to the newest review of the same commit", () => {
         view({
             group: {
                 ...group,
-                latest: stoppedAtCommits,
-                executions: [stoppedAtCommits, reviewOnReviewed, reviewOnFirst],
+                executions: [
+                    reviewOnReviewed,
+                    { ...reviewOnReviewed, executionId: "older-review" },
+                    reviewOnFirst,
+                ],
                 reviewCount: 3,
-            } as any,
+            },
         });
-        expect(
-            screen.getByRole("button", { name: /Review 3\s*failed/ }),
-        ).toBeInTheDocument();
-        expect(
-            screen.getByRole("button", { name: /Review 2\s*passed/ }),
-        ).toBeInTheDocument();
-        expect(
-            screen.getByRole("button", { name: /Review 1\s*failed/ }),
-        ).toBeInTheDocument();
-    });
-
-    it("says under the commit where a failed review stopped and why, and opens its steps from the commit's chevron", () => {
-        const stopped = {
-            ...execution(HEAD, "skipped", "2026-11-11T10:00:00.000Z"),
-            codeReviewTimeline: [
-                {
-                    uuid: "t1",
-                    status: "success",
-                    message: "Started",
-                    stageName: "KodyReviewStartedStage",
-                },
-                {
-                    uuid: "t2",
-                    status: "error",
-                    stageName: "CheckingCommitsStage",
-                    message:
-                        "Not Found - https://docs.github.com/rest/reference/apps#create-an-installation-access-token-for-an-app",
-                },
-            ],
-        };
-        view({
-            group: {
-                ...group,
-                latest: stopped,
-                executions: [stopped, reviewOnReviewed, reviewOnFirst],
-                reviewCount: 3,
-            } as any,
+        const latestReview = screen.getByRole("region", { name: "Review 3" });
+        expect(within(latestReview).getByText("Open on expand")).toBeVisible();
+        const steps = within(latestReview).getByRole("list", {
+            name: "Execution steps",
         });
-        const head = screen
-            .getByText("Rename a field")
-            .closest("[role=listitem]") as HTMLElement;
-        expect(head).toHaveTextContent("Kody stopped at Checking Commits");
-        expect(head).toHaveTextContent(
-            "GitHub can't find the Kodus app on this repository",
+        expect(within(steps).getByText("Completed")).toBeInTheDocument();
+        expect(
+            within(steps).getByRole("link", { name: "View Runtime result" }),
+        ).toHaveAttribute(
+            "href",
+            "/pull-requests/repo-1/7?tab=runtime&run=run-1",
         );
         expect(
-            within(head).queryByRole("link", { name: "Git settings" }),
-        ).not.toBeInTheDocument();
-        fireEvent.click(
-            within(head).getByRole("button", {
-                name: "Show the review's steps",
+            screen.getAllByRole("link", { name: "View Runtime result" }),
+        ).toHaveLength(1);
+    });
+
+    it("keeps a Run accessible if that commit has no review", () => {
+        view({
+            runtime: runtime({ commits: [run({ headSha: "a".repeat(40) })] }),
+        });
+        const standalone = screen.getByRole("region", {
+            name: "Runtime on commit aaaaaaa",
+        });
+        expect(
+            within(standalone).getByRole("link", {
+                name: "View Runtime result",
             }),
-        );
+        ).toBeInTheDocument();
         expect(
-            screen.getByText(`detail of ${stopped.executionId}`),
+            screen.getByRole("button", { name: "Run on this PR" }),
         ).toBeInTheDocument();
     });
 
-    it("shows a review that recorded no commit on the commit that was latest when it ran, never as an unknown commit", () => {
-        const noSha = {
-            ...execution(HEAD, "skipped", "2026-11-11T10:00:00.000Z"),
-            reviewedCommitSha: undefined,
-            executionId: "exec-nosha",
-        };
-        view({
-            group: {
-                ...group,
-                latest: noSha,
-                executions: [noSha, reviewOnReviewed, reviewOnFirst],
-                reviewCount: 3,
-            } as any,
-        });
-        expect(screen.queryByText(/Unknown commit/)).not.toBeInTheDocument();
+    it("has no Runtime stage or action when the viewer cannot read Runs", () => {
+        view({ runtime: undefined });
+        expect(screen.queryByText("Kody Runtime")).not.toBeInTheDocument();
         expect(
-            screen.queryByText(/Commit not recorded/),
+            screen.queryByRole("button", { name: "Run on this PR" }),
         ).not.toBeInTheDocument();
-        const head = screen
-            .getByText("Rename a field")
-            .closest("[role=listitem]") as HTMLElement;
-        expect(
-            within(head).getByRole("button", { name: /Review 3/ }),
-        ).toBeInTheDocument();
-    });
-
-    it("shows no Runtime result to a viewer who may not read this repository's Runs", () => {
-        view({ showRuntime: false });
-        expect(screen.queryByRole("link", { name: /regression/ })).toBeNull();
-        expect(screen.queryByText(/Orders page/)).toBeNull();
-        expect(screen.queryByText("Not run")).toBeNull();
-    });
-
-    it("without the branch's commits, lists the commits Kody reviewed or ran on", () => {
-        (usePullRequestFiles as jest.Mock).mockReturnValue({
-            isLoading: false,
-            isError: true,
-            data: undefined,
-        });
-        view();
-        expect(screen.getByText("3c9e1aa")).toBeInTheDocument();
-        expect(screen.getByText("6666666")).toBeInTheDocument();
-        expect(
-            screen.getByText(/Couldn.t load the branch/),
-        ).toBeInTheDocument();
-    });
-
-    it("for an org without the Runtime column, opening the row asks the Git provider for nothing and lists the reviewed commits", () => {
-        (usePullRequestFiles as jest.Mock).mockClear();
-        view({ hasRuntimeColumn: false, showRuntime: false });
-        // No team: the files query (the PR's whole diff) stays disabled.
-        expect(usePullRequestFiles).toHaveBeenLastCalledWith(
-            expect.any(String),
-            expect.any(Number),
-            undefined,
-            "shop",
-        );
-        expect(screen.getByText("3c9e1aa")).toBeInTheDocument();
-        expect(screen.queryByText(/Loading the commits/)).toBeNull();
-        expect(screen.queryByText(/Couldn.t load the branch/)).toBeNull();
     });
 });

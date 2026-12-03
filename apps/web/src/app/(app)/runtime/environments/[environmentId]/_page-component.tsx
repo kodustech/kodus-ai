@@ -18,13 +18,21 @@ import {
     RepositoryRecipe,
 } from "@components/runtime/inferred-recipe";
 import { KodyAttempts } from "@components/runtime/kody-attempts";
-import { RuntimeSection, RuntimeSubsection } from "@components/runtime/section";
+import { RuntimeSection } from "@components/runtime/section";
 import { SimulateOnPastPrs } from "@components/runtime/simulate-on-past-prs";
-import { Button } from "@components/ui/button";
+import { Button, buttonVariants } from "@components/ui/button";
 import { Heading } from "@components/ui/heading";
 import { Link } from "@components/ui/link";
+import { LinkTab, LinkTabs } from "@components/ui/link-tabs";
 import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
+import {
+    Table,
+    TableBody,
+    TableCell,
+    TableContainer,
+    TableRow,
+} from "@components/ui/table";
 import {
     usePermission,
     usePermissionOnEvery,
@@ -49,10 +57,7 @@ import {
     repositoryIdsOfEnvironment,
     repositoryLabel,
 } from "@services/runtime/model/environment-repositories";
-import {
-    settingsTakeaway,
-    setupTakeaway,
-} from "@services/runtime/model/environment-sections";
+import { setupTakeaway } from "@services/runtime/model/environment-sections";
 import {
     useEnvironmentBlockers,
     useEnvironmentLessons,
@@ -61,7 +66,8 @@ import {
     useRuntimeSettings,
 } from "@services/runtime/queries";
 import { decodeRouteParam } from "@services/runtime/route-params";
-import { ActivityIcon, ArrowLeftIcon } from "lucide-react";
+import { ActivityIcon, ArrowLeftIcon, ExternalLinkIcon } from "lucide-react";
+import { parseAsStringLiteral, useQueryState } from "nuqs";
 
 import { EnvironmentSuiteSection } from "./_components/e2e-suite";
 import { ApproveHostForm } from "./_components/egress-approval";
@@ -211,13 +217,20 @@ const LessonsSection = ({
 };
 
 /** Sections inside the folded settings a link can name: a blocker's "Change the machine size". */
-const SETTINGS_INNER = [MACHINE_SIZE_SECTION_ID];
+const ADVANCED_SECTIONS = ["settings", "recipe", "preview"];
 
 export const EnvironmentDetailPage = ({
     environmentId,
 }: {
     environmentId: string;
 }) => {
+    const [tab, setTab] = useQueryState(
+        "tab",
+        parseAsStringLiteral([
+            "configuration",
+            "advanced",
+        ] as const).withDefault("configuration"),
+    );
     const environment = useRuntimeEnvironment(environmentId);
     const env = environment.data ?? undefined;
     const canManageRuntime = usePermission(
@@ -241,18 +254,29 @@ export const EnvironmentDetailPage = ({
     // The connected repositories serve only "Add repository": the owner's.
     const settings = useRuntimeSettings(canManageRuntime);
     const healthHref = `/runtime/environments/${encodeURIComponent(environmentId)}/health`;
-    // A link from another screen (a Run's "Setup file") lands before the
-    // sections exist: scroll to its section once the environment is loaded.
-    // A section inside the settings is scrolled to by the fold that opens.
     const loaded = !!env;
+    // Historical anchors still select the settings tab that owns the section.
     useEffect(() => {
-        const id = decodeRouteParam(window.location.hash.slice(1));
-        if (!loaded || !id || SETTINGS_INNER.includes(id)) return;
-        const target = document.getElementById(id);
-        target?.scrollIntoView?.({ behavior: "smooth" });
-        // A section that sits near the top barely scrolls: mark it, so the link visibly landed somewhere.
+        if (!loaded) return;
+        const openSection = () => {
+            const id = decodeRouteParam(window.location.hash.slice(1));
+            if (ADVANCED_SECTIONS.includes(id)) void setTab("advanced");
+            else if (id === MACHINE_SIZE_SECTION_ID)
+                void setTab("configuration");
+        };
+        openSection();
+        window.addEventListener("hashchange", openSection);
+        return () => window.removeEventListener("hashchange", openSection);
+    }, [loaded, setTab]);
+    useEffect(() => {
+        if (!loaded) return;
+        const target = document.getElementById(
+            decodeRouteParam(window.location.hash.slice(1)),
+        );
+        if (!target) return;
+        target.scrollIntoView?.({ behavior: "smooth" });
         flash(target);
-    }, [loaded]);
+    }, [loaded, tab]);
 
     if (environment.isLoading) {
         return (
@@ -297,6 +321,18 @@ export const EnvironmentDetailPage = ({
     const runOnly = isRunOnlyEnvironment(env);
     const repositories = environmentRepositoriesOf(env);
     const multi = repositories.length > 1;
+    const setupRecipe = env.setup?.recipe;
+    const primary = repositories.find((repo) => repo.role === "primary");
+    const repositoryName = primary?.fullName;
+    const recipeRef =
+        canEdit && env.setup?.branch ? env.setup.branch : setupRecipe?.sha;
+    const repositoryRecipeHref =
+        setupRecipe?.state === "found" &&
+        !setupRecipe.origin &&
+        recipeRef &&
+        repositoryName?.includes("/")
+            ? `https://github.com/${repositoryName.split("/").map(encodeURIComponent).join("/")}/${canEdit && env.setup?.branch ? "edit" : "blob"}/${encodeURIComponent(recipeRef)}/${setupRecipe.path.split("/").map(encodeURIComponent).join("/")}`
+            : undefined;
     // A Run boots from the last setup that finished ready: before one, there
     // is nothing to simulate and nothing to keep warm.
     const hasBake = env.setup?.state === "active" || !!env.setup?.lastActive;
@@ -346,6 +382,205 @@ export const EnvironmentDetailPage = ({
             </Page.Header>
 
             <Page.Content>
+                {!runOnly && (
+                    <>
+                        <LinkTabs
+                            aria-label="Environment settings"
+                            className="shadow-none">
+                            <LinkTab
+                                href="?tab=configuration"
+                                active={tab === "configuration"}
+                                onClick={(event) => {
+                                    event.preventDefault();
+                                    void setTab("configuration");
+                                }}>
+                                Configuration
+                            </LinkTab>
+                            <LinkTab
+                                href="?tab=advanced"
+                                active={tab === "advanced"}
+                                onClick={(event) => {
+                                    event.preventDefault();
+                                    void setTab("advanced");
+                                }}>
+                                Advanced
+                            </LinkTab>
+                        </LinkTabs>
+                        {tab === "configuration" ? (
+                            <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)]">
+                                <div className="flex min-w-0 flex-col gap-4">
+                                    {env.repositories && (
+                                        <EnvironmentRepositories
+                                            env={env}
+                                            environments={others}
+                                            connected={
+                                                settings.data?.repositories
+                                            }
+                                            canManage={canManageRuntime}
+                                        />
+                                    )}
+                                    <RuntimeSection
+                                        title="Environment variables"
+                                        description="Shared by the services in the primary repository’s setup recipe."
+                                        aside={
+                                            repositoryRecipeHref && (
+                                                <NextLink
+                                                    href={repositoryRecipeHref}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className={buttonVariants({
+                                                        size: "sm",
+                                                        variant: "secondary",
+                                                    })}>
+                                                    {canEdit &&
+                                                    env.setup?.branch
+                                                        ? "Edit in repository"
+                                                        : "Open recipe"}
+                                                    <ExternalLinkIcon />
+                                                </NextLink>
+                                            )
+                                        }>
+                                        {env.setup?.recipe?.variableNames
+                                            ?.length ? (
+                                            <TableContainer>
+                                                <Table aria-label="Environment variables">
+                                                    <TableBody>
+                                                        {env.setup.recipe.variableNames.map(
+                                                            (name) => (
+                                                                <TableRow
+                                                                    key={name}>
+                                                                    <TableCell className="h-auto px-0 py-2">
+                                                                        <code>
+                                                                            {
+                                                                                name
+                                                                            }
+                                                                        </code>
+                                                                    </TableCell>
+                                                                </TableRow>
+                                                            ),
+                                                        )}
+                                                    </TableBody>
+                                                </Table>
+                                            </TableContainer>
+                                        ) : (
+                                            <p className="text-text-tertiary text-sm">
+                                                {env.setup?.recipe
+                                                    ?.variableNames
+                                                    ? "No variables declared in the setup recipe."
+                                                    : "Variables appear after a setup reads the recipe."}
+                                            </p>
+                                        )}
+                                        {!repositoryRecipeHref &&
+                                            env.setup?.recipe?.content && (
+                                                <NextLink
+                                                    href="?tab=advanced#recipe"
+                                                    className="text-primary-light text-sm hover:underline">
+                                                    Open setup recipe
+                                                </NextLink>
+                                            )}
+                                    </RuntimeSection>
+                                </div>
+                                {env.machineSize !== undefined && (
+                                    <RuntimeSection
+                                        id={MACHINE_SIZE_SECTION_ID}
+                                        title="Machine size"
+                                        description="Applies to the environment on its next setup.">
+                                        <MachineSizeSetting
+                                            key={env.machineSize ?? "default"}
+                                            environmentId={env.environmentId}
+                                            setting={env.machineSize}
+                                            bootedAt={env.setup?.machineSize}
+                                            hasSetup={!!env.setup}
+                                            canEdit={canManageRuntime}
+                                            selfHosted={
+                                                env.cellOwner === "customer"
+                                            }
+                                            setupAction={
+                                                <SetupEnvironmentButton
+                                                    env={env}
+                                                />
+                                            }
+                                        />
+                                    </RuntimeSection>
+                                )}
+                            </div>
+                        ) : (
+                            <div
+                                id={ENVIRONMENT_SECTION.settings}
+                                className="flex flex-col gap-4">
+                                <InferredRecipe
+                                    env={env}
+                                    canPropose={canUpdateEnvironment}
+                                    setupAction={
+                                        <SetupEnvironmentButton env={env} />
+                                    }
+                                />
+                                <RepositoryRecipe env={env} />
+                                <RuntimeDisclosure
+                                    title="Outbound access"
+                                    summary={`${env.egressApprovals?.length ?? 0} approved hosts for this environment`}>
+                                    <EgressApprovalsList
+                                        scopeId={env.environmentId}
+                                        approvals={env.egressApprovals ?? []}
+                                        canChange={canManageRuntime}
+                                    />
+                                    {canManageRuntime && (
+                                        <ApproveHostForm
+                                            environmentId={env.environmentId}
+                                        />
+                                    )}
+                                </RuntimeDisclosure>
+                                {env.pool && (
+                                    <RuntimeDisclosure
+                                        title="Machines kept ready"
+                                        summary="Count, schedule and monthly budget">
+                                        {hasBake ? (
+                                            <WarmPool
+                                                key={`${env.pool.setting ?? ""}:${JSON.stringify(env.pool.policy ?? null)}`}
+                                                environmentId={
+                                                    env.environmentId
+                                                }
+                                                pool={env.pool}
+                                                canEdit={canManageRuntime}
+                                                hasBake={hasBake}
+                                                bootP50Ms={
+                                                    env.metrics?.readyP50Ms
+                                                }
+                                            />
+                                        ) : (
+                                            <p className="text-text-secondary text-sm">
+                                                Available after the first
+                                                successful setup.
+                                            </p>
+                                        )}
+                                    </RuntimeDisclosure>
+                                )}
+                                {env.forkPullRequests !== undefined && (
+                                    <RuntimeDisclosure
+                                        title="Pull requests from forks"
+                                        summary="Choose who can run code from forks">
+                                        <ForkPullRequestsSetting
+                                            key={env.forkPullRequests}
+                                            environmentId={env.environmentId}
+                                            setting={env.forkPullRequests}
+                                            effective={
+                                                env.effectiveForkPullRequests
+                                            }
+                                            canEdit={canManageRuntime}
+                                        />
+                                    </RuntimeDisclosure>
+                                )}
+                                <EnvironmentPreviewSection
+                                    environmentId={env.environmentId}
+                                    repositoryIds={repositoryIdsOfEnvironment(
+                                        env,
+                                    )}
+                                    previewSecrets={env.previewSecrets}
+                                />
+                            </div>
+                        )}
+                    </>
+                )}
                 <EnvironmentNextStep
                     env={env}
                     canSetUp={canEdit}
@@ -360,13 +595,16 @@ export const EnvironmentDetailPage = ({
                     blocked={env.state === "blocked"}
                 />
 
-                <InferredRecipe
-                    env={env}
-                    canPropose={canUpdateEnvironment && !runOnly}
-                    setupAction={<SetupEnvironmentButton env={env} />}
-                />
-                <RepositoryRecipe env={env} />
-
+                {runOnly && (
+                    <>
+                        <InferredRecipe
+                            env={env}
+                            canPropose={false}
+                            setupAction={<SetupEnvironmentButton env={env} />}
+                        />
+                        <RepositoryRecipe env={env} />
+                    </>
+                )}
                 <RuntimeDisclosure
                     id={ENVIRONMENT_SECTION.setup}
                     title="Last setup"
@@ -407,110 +645,6 @@ export const EnvironmentDetailPage = ({
                         environmentId={env.environmentId}
                         canManage={canManageRuntime}
                     />
-                )}
-
-                {!runOnly && env.repositories && (
-                    <EnvironmentRepositories
-                        env={env}
-                        environments={others}
-                        connected={settings.data?.repositories}
-                        canManage={canManageRuntime}
-                    />
-                )}
-
-                {!runOnly && (
-                    <EnvironmentPreviewSection
-                        environmentId={env.environmentId}
-                        repositoryIds={repositoryIdsOfEnvironment(env)}
-                        previewSecrets={env.previewSecrets}
-                    />
-                )}
-
-                {/* The defaults fit most repositories: the settings wait behind one line that says what they are. */}
-                {!runOnly && (
-                    <RuntimeDisclosure
-                        id={ENVIRONMENT_SECTION.settings}
-                        title="Settings"
-                        summary={settingsTakeaway(env)}
-                        openFor={SETTINGS_INNER}>
-                        <div className="flex flex-col gap-8">
-                            {env.machineSize !== undefined && (
-                                <RuntimeSubsection
-                                    id={MACHINE_SIZE_SECTION_ID}
-                                    title="Machine size"
-                                    description="The memory and CPUs each build and service of this environment gets. Raise it when a build runs out of memory.">
-                                    <MachineSizeSetting
-                                        key={env.machineSize ?? "default"}
-                                        environmentId={env.environmentId}
-                                        setting={env.machineSize}
-                                        bootedAt={env.setup?.machineSize}
-                                        hasSetup={!!env.setup}
-                                        canEdit={canManageRuntime}
-                                        selfHosted={
-                                            env.cellOwner === "customer"
-                                        }
-                                        setupAction={
-                                            <SetupEnvironmentButton env={env} />
-                                        }
-                                    />
-                                </RuntimeSubsection>
-                            )}
-
-                            {env.forkPullRequests !== undefined && (
-                                <RuntimeSubsection
-                                    title="Pull requests from forks"
-                                    description="A pull request from a fork runs code anyone can write. Choose whether it runs, and who lets it.">
-                                    <ForkPullRequestsSetting
-                                        key={env.forkPullRequests}
-                                        environmentId={env.environmentId}
-                                        setting={env.forkPullRequests}
-                                        effective={
-                                            env.effectiveForkPullRequests
-                                        }
-                                        canEdit={canManageRuntime}
-                                    />
-                                </RuntimeSubsection>
-                            )}
-
-                            {env.pool && (
-                                <RuntimeSubsection
-                                    title="Machines kept ready"
-                                    description="Clean machines from the last setup, waiting for the next Run, so it starts without booting.">
-                                    {hasBake ? (
-                                        <WarmPool
-                                            key={`${env.pool.setting ?? ""}:${JSON.stringify(env.pool.policy ?? null)}`}
-                                            environmentId={env.environmentId}
-                                            pool={env.pool}
-                                            canEdit={canManageRuntime}
-                                            hasBake={hasBake}
-                                            bootP50Ms={env.metrics?.readyP50Ms}
-                                        />
-                                    ) : (
-                                        <p className="text-text-secondary text-sm">
-                                            Available once a setup finishes
-                                            ready: the machines are copies of
-                                            it.
-                                        </p>
-                                    )}
-                                </RuntimeSubsection>
-                            )}
-
-                            <RuntimeSubsection
-                                title="Approved outbound hosts"
-                                description="Hosts this environment may reach beyond the Kodus recommended list and the org list (Settings, Runtime, Outbound access). Reads only unless full access was asked for; approvals do not expire, and each row says when a machine last got it.">
-                                <EgressApprovalsList
-                                    scopeId={env.environmentId}
-                                    approvals={env.egressApprovals ?? []}
-                                    canChange={canManageRuntime}
-                                />
-                                {canManageRuntime && (
-                                    <ApproveHostForm
-                                        environmentId={env.environmentId}
-                                    />
-                                )}
-                            </RuntimeSubsection>
-                        </div>
-                    </RuntimeDisclosure>
                 )}
             </Page.Content>
         </Page.Root>
