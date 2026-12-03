@@ -6,16 +6,19 @@ import { ConnectedFindings } from "@components/runtime/connected-findings";
 import { RuntimeErrorState } from "@components/runtime/empty-state";
 import { RecipeChangedNotice } from "@components/runtime/recipe-changed-notice";
 import { ApproveRunButton, RerunButton } from "@components/runtime/run-actions";
+import { StatusChip } from "@components/runtime/status-chip";
 import { RunCostTotal } from "@components/runtime/run-cost";
 import { TestedPaths, testedSummary } from "@components/runtime/tested-paths";
 import { Button } from "@components/ui/button";
 import { Skeleton } from "@components/ui/skeleton";
-import { shortSha } from "@services/runtime/format";
+import { formatDurationMs, shortSha } from "@services/runtime/format";
 import {
     cellOwnerLabel,
     isTerminalRunState,
     runStateLabel,
+    runStateTone,
 } from "@services/runtime/labels";
+import { hasBrowserEvidence } from "@services/runtime/model/browser-evidence";
 import { findingHeadline } from "@services/runtime/model/finding-headline";
 import { buildFindings } from "@services/runtime/model/findings";
 import { buildRunPaths } from "@services/runtime/model/run-paths";
@@ -115,18 +118,40 @@ export function PrRuntimeTab({
         );
     }
 
-    const regressions = findings.filter((f) => !f.intended).length;
+    const regressions = findings.filter(
+        (f) => !f.intended && !f.matchesExpectation,
+    ).length;
+    const elapsed =
+        run.finishedAt &&
+        Date.parse(run.finishedAt) -
+            Date.parse(run.startedAt ?? run.requestedAt);
     const selectedFinding =
         findings.find((finding) => finding.probeId === selectedProbeId) ??
         findings[0];
     return (
         <div className="mt-4 flex flex-col gap-4">
             <div className="text-text-secondary flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
-                <h2 className="text-text-primary text-sm font-medium">
-                    {regressions > 0
-                        ? `✕ ${regressions} ${regressions === 1 ? "regression" : "regressions"}`
-                        : runStateLabel(run.state)}{" "}
-                    · <span className="font-mono">{shortSha(run.headSha)}</span>
+                <h2 className="flex items-center gap-2">
+                    <StatusChip
+                        tone={
+                            run.state === "regression"
+                                ? "alert"
+                                : runStateTone(run.state)
+                        }>
+                        {run.state === "regression" && regressions > 0
+                            ? `${regressions} ${regressions === 1 ? "regression" : "regressions"}`
+                            : runStateLabel(run.state)}
+                    </StatusChip>
+                    <span className="font-mono text-xs">
+                        {shortSha(run.headSha)}
+                    </span>
+                    {typeof elapsed === "number" &&
+                        Number.isFinite(elapsed) &&
+                        elapsed >= 0 && (
+                            <span className="text-text-tertiary text-xs">
+                                {formatDurationMs(elapsed)}
+                            </span>
+                        )}
                 </h2>
                 <span className="ml-auto flex items-center gap-3">
                     <NextLink
@@ -156,11 +181,17 @@ export function PrRuntimeTab({
                                 variant="helper"
                                 aria-pressed={finding === selectedFinding}
                                 data-active={finding === selectedFinding}
-                                className="justify-start text-left whitespace-normal"
+                                className="h-auto min-h-10 flex-col items-start justify-center gap-1 px-3 py-2 text-left whitespace-normal"
                                 onClick={() =>
                                     setSelectedProbeId(finding.probeId)
                                 }>
-                                {findingHeadline(finding)}
+                                <span>{findingHeadline(finding)}</span>
+                                <span className="text-text-tertiary text-xs font-normal">
+                                    {finding.lanes &&
+                                    hasBrowserEvidence(finding.lanes)
+                                        ? "Browser evidence"
+                                        : finding.route}
+                                </span>
                             </Button>
                         ))}
                     </nav>
@@ -180,7 +211,7 @@ export function PrRuntimeTab({
             </div>
             <details className="text-sm">
                 <summary className="text-text-secondary cursor-pointer">
-                    Details
+                    What Kody tested
                 </summary>
                 <div className="mt-3 flex flex-col gap-3">
                     <p className="text-text-secondary">

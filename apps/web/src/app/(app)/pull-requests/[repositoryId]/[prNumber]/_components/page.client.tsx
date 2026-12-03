@@ -389,7 +389,9 @@ function ReviewLayout({
         repositoryId,
     );
     const canReadRuntime = runtimeReleased && canReadRuntimePermission;
-    const tabs: PrTab[] = canReadRuntime ? [...WEB_TABS, "runtime"] : WEB_TABS;
+    const tabs: PrTab[] = canReadRuntime
+        ? ["review", "runtime", "commits"]
+        : WEB_TABS;
     // The latest Run, its environment and its regressions: one call, read by
     // the tab badge and the right rail's card.
     const prRuntime = usePrRuntime(repositoryId, prNumber, canReadRuntime);

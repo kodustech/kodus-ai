@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Page } from "@components/ui/page";
 import { Button } from "@components/ui/button";
 import { Label } from "@components/ui/label";
 import { RadioGroup } from "@components/ui/radio-group";
@@ -24,56 +26,6 @@ import { useUpdateEnvironmentSettings } from "@services/runtime/queries";
 // presets to choose from (services/runtime/model/machine-size.ts) and the
 // ceiling a cell in the org's own cloud sets.
 
-/** What the setups boot at now, and whether the saved size waits for the next one. */
-const SizeInUse = ({
-    saved,
-    bootedAt,
-    hasSetup,
-    pending,
-    setupAction,
-}: {
-    saved: Choice;
-    bootedAt?: Size;
-    hasSetup: boolean;
-    pending: boolean;
-    setupAction?: ReactNode;
-}) => (
-    <div className="flex flex-col gap-2">
-        <p className="text-sm" aria-live="polite">
-            {!hasSetup ? (
-                <>
-                    The first setup boots at{" "}
-                    <strong>{machineSizeChoiceLabel(saved)}</strong>.
-                </>
-            ) : pending ? (
-                <>
-                    The last setup booted at{" "}
-                    <strong>
-                        {bootedAt
-                            ? formatMachineSize(bootedAt)
-                            : "the host default"}
-                    </strong>
-                    . The next one boots at{" "}
-                    <strong>{machineSizeChoiceLabel(saved)}</strong>.
-                </>
-            ) : (
-                <>
-                    Setups boot at{" "}
-                    <strong>{machineSizeChoiceLabel(saved)}</strong>.
-                </>
-            )}
-        </p>
-        {pending && (
-            <div className="flex flex-wrap items-center gap-3">
-                <p className="text-warning text-sm">
-                    Set it up again to boot at the saved size.
-                </p>
-                {setupAction}
-            </div>
-        )}
-    </div>
-);
-
 export const MachineSizeSetting = ({
     environmentId,
     setting,
@@ -82,6 +34,7 @@ export const MachineSizeSetting = ({
     canEdit,
     selfHosted = false,
     setupAction,
+    saveTarget,
 }: {
     environmentId: string;
     /** The saved preset; null or absent: the cell's default. */
@@ -95,6 +48,7 @@ export const MachineSizeSetting = ({
     selfHosted?: boolean;
     /** Sets the environment up again, shown when the saved size is not the one it booted at. */
     setupAction?: ReactNode;
+    saveTarget?: HTMLDivElement | null;
 }) => {
     // Remounted with a new `key` when the saved value changes.
     const saved: Choice = setting ?? "default";
@@ -132,13 +86,18 @@ export const MachineSizeSetting = ({
 
     return (
         <div className="flex flex-col gap-4">
-            <SizeInUse
-                saved={saved}
-                bootedAt={bootedAt}
-                hasSetup={hasSetup}
-                pending={pending}
-                setupAction={setupAction}
-            />
+            {pending && (
+                <div className="flex flex-wrap items-center gap-3">
+                    <p className="text-warning text-sm" aria-live="polite">
+                        Set up again to switch from{" "}
+                        {bootedAt
+                            ? formatMachineSize(bootedAt)
+                            : "the host default"}{" "}
+                        to {machineSizeChoiceLabel(saved)}.
+                    </p>
+                    {setupAction}
+                </div>
+            )}
 
             <form
                 className="flex flex-col gap-4"
@@ -166,50 +125,53 @@ export const MachineSizeSetting = ({
                             <span className="flex flex-col gap-0.5">
                                 <span className="text-text-primary">
                                     {o.label}
-                                    {o.size && (
-                                        <span className="text-text-secondary font-normal">
-                                            {" "}
-                                            · {formatMachineSize(o.size)}
-                                        </span>
-                                    )}
                                 </span>
                                 <span className="text-text-secondary text-xs font-normal">
-                                    {o.hint}
+                                    {o.size
+                                        ? formatMachineSize(o.size)
+                                        : "Uses the host configuration"}
                                 </span>
                             </span>
                         </Label>
                     ))}
                 </RadioGroup.Root>
-                <div>
-                    <Button
-                        type="submit"
-                        size="md"
-                        variant="primary"
-                        disabled={!canEdit || !dirty}
-                        loading={update.isPending}>
-                        Save
-                    </Button>
-                </div>
+                {saveTarget ? (
+                    createPortal(
+                        <Page.SaveActions
+                            isDirty={dirty}
+                            isSaving={update.isPending}
+                            canSave={canEdit}
+                            onReset={() => setChoice(saved)}
+                            onSave={save}
+                            saveLabel="Save changes"
+                        />,
+                        saveTarget,
+                    )
+                ) : (
+                    <div>
+                        <Button
+                            type="submit"
+                            size="md"
+                            variant="primary"
+                            disabled={!canEdit || !dirty}
+                            loading={update.isPending}>
+                            Save
+                        </Button>
+                    </div>
+                )}
             </form>
 
-            <p className="text-text-tertiary text-xs">
-                A build that runs out of memory is stopped: heavy compiled
-                builds need Medium or Large. Each Run boots at the size of its
-                setup.
-                {selfHosted && (
-                    <>
-                        {" "}
-                        A host in your cloud grants at most its{" "}
-                        <code className="font-mono">
-                            -gvisor-mem-max
-                        </code> and{" "}
-                        <code className="font-mono">-gvisor-cpus-max</code>; a
-                        larger size is refused before anything boots.
-                    </>
-                )}
-                {!canEdit &&
-                    " Only the owner of the organization can change it."}
-            </p>
+            {selfHosted && (
+                <p className="text-text-tertiary text-xs">
+                    Available sizes depend on the CPU and memory limits of your
+                    host.
+                </p>
+            )}
+            {!canEdit && (
+                <p className="text-text-tertiary text-xs">
+                    Only an organization owner can change the size.
+                </p>
+            )}
         </div>
     );
 };

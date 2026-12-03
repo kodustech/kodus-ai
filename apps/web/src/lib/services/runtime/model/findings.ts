@@ -37,6 +37,8 @@ export type FindingSide = {
     side: "base" | "pr";
     sha: string;
     rounds: FindingRound[];
+    /** Status kept by the comparison when individual attempts expired. */
+    recordedStatus?: number;
     /** The first round's answer; "not recorded" when the stream kept no step. */
     answer: string;
     /** Every finished round answered the same. */
@@ -262,6 +264,14 @@ export const buildFindings = (
         .map((p): Finding => {
             const base = sideOf("base", run.baseSha, p.baseStepIds, byId);
             const pr = sideOf("pr", run.headSha, p.prStepIds, byId);
+            if (p.statusChange) {
+                base.recordedStatus = p.statusChange.base;
+                pr.recordedStatus = p.statusChange.pr;
+                if (base.answer === "not recorded")
+                    base.answer = String(p.statusChange.base);
+                if (pr.answer === "not recorded")
+                    pr.answer = String(p.statusChange.pr);
+            }
             const differingFields = p.differingFields ?? [];
             const rounds =
                 base.rounds.length || pr.rounds.length

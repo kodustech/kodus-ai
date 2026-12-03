@@ -56,10 +56,35 @@ describe("RunFindingsView", () => {
                 findings={findings().slice(0, 1)}
             />,
         );
-        const proof = screen.getByRole("region", { name: "Proof" });
+        const proof = screen.getByRole("region", {
+            name: "Base and pull request comparison",
+        });
         expect(proof).toHaveTextContent("POST /orders");
         expect(proof).toHaveTextContent("This PR");
         expect(proof).toHaveTextContent("500");
+    });
+
+    it("keeps the recorded status comparison when the attempts are gone", () => {
+        const run = regressionRun();
+        const [recorded] = run.probes!;
+        const [finding] = buildFindings(
+            {
+                ...run,
+                findings: [
+                    { ...recorded, statusChange: { base: 200, pr: 500 } },
+                ],
+                probes: [],
+            },
+            [],
+        );
+        render(<RunFindingsView focused runId="run-2" findings={[finding]} />);
+        const proof = screen.getByRole("region", {
+            name: "Base and pull request comparison",
+        });
+        expect(proof).toHaveTextContent("200");
+        expect(proof).toHaveTextContent("500");
+        expect(proof).not.toHaveTextContent("Response unavailable");
+        expect(screen.queryByText("Attempts and logs")).not.toBeInTheDocument();
     });
 
     it("shows browser evidence directly in the selected finding, once", () => {
