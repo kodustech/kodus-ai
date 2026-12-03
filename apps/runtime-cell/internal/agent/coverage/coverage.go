@@ -123,7 +123,9 @@ func (k *Counter) compactAndMeasure(ctx context.Context, c Claim, files []exerci
 	compactMu.Lock()
 	defer compactMu.Unlock()
 	if _, err := compact(ctx, c.Dir, 0); err != nil {
-		c.Log.Warn("claim.coverage.compact_failed", "err", err)
+		k.compactFailed(c, err, 0)
+	} else {
+		k.compactOK(c.Dir)
 	}
 	return k.measure(ctx, files, c.Dir, read)
 }
@@ -227,7 +229,9 @@ func (k *Counter) FlushBeforeReset(ctx context.Context, c Claim) {
 	// The reset ends the services: what they wrote is folded before it.
 	defer func() {
 		if _, err := Compact(ctx, c.Dir, 0); err != nil {
-			c.Log.Warn("claim.coverage.compact_failed", "err", err)
+			k.compactFailed(c, err, 0)
+		} else {
+			k.compactOK(c.Dir)
 		}
 	}()
 	deadline := clk.Now().Add(MaxWait)

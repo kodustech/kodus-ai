@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -472,5 +473,76 @@ func TestACompactionStopsWithItsContext(t *testing.T) {
 	cancel()
 	if _, err := Compact(ctx, dir, 0); err == nil || len(coverageFilesOf(t, dir)) != 4 {
 		t.Fatalf("err %v, files %v: an ended context folds nothing", err, coverageFilesOf(t, dir))
+	}
+}
+
+// fullDir makes a merge write fail with ENOSPC when the directory's files
+// plus the merge would pass limit bytes: a tmpfs that is full.
+func fullDir(t *testing.T, dir string, limit int64) {
+	t.Helper()
+	old := writeRaw
+	writeRaw = func(f *os.File, raw []byte) error {
+		if measureDir(dir).bytes+int64(len(raw)) > limit {
+			return syscall.ENOSPC
+		}
+		return old(f, raw)
+	}
+	t.Cleanup(func() { writeRaw = old })
+}
+
+// The mount filled with a burst of files before a sweep folded them: the
+// merge needs room the inputs hold, so it frees them first and recovers.
+func TestACompactionOnAFullMountFreesItsInputsAndRecovers(t *testing.T) {
+	var logs bytes.Buffer
+	c := claimWith(t, &logs)
+	withFill(t, fakeFill(128<<20, 128<<20, 1000))
+	for pid := 1; pid <= 20; pid++ {
+		writeProcess(t, c.Dir, pid, string(fixture(t, "coverage-plain.json")))
+	}
+	fullDir(t, c.Dir, measureDir(c.Dir).bytes+10)
+	k := &Counter{Clock: clock.NewFake(time.Unix(0, 0))}
+	for range 3 {
+		k.Sweep(context.Background(), c)
+	}
+	if n := len(coverageFilesOf(t, c.Dir)); n != 1 {
+		t.Fatalf("%d files, want 1 merged: %s", n, logs.String())
+	}
+	if strings.Contains(logs.String(), "compact_failed") {
+		t.Fatalf("logs: %s", logs.String())
+	}
+	if r, err := answerOf(t, c.Dir, "src/plain.js", 2); err != nil || !r.Measured {
+		t.Fatalf("got %+v %v", r, err)
+	}
+}
+
+// A merge that does not fit even with its inputs gone loses their coverage:
+// said once as a failed write, the claim's count unknown, no half merge, and
+// no repeated log.
+func TestAMergeThatNeverFitsIsLostOnceNotEveryTwoSeconds(t *testing.T) {
+	var logs bytes.Buffer
+	c := claimWith(t, &logs)
+	withFill(t, fakeFill(128<<20, 128<<20, 1000))
+	for pid := 1; pid <= 20; pid++ {
+		writeProcess(t, c.Dir, pid, string(fixture(t, "coverage-plain.json")))
+	}
+	fullDir(t, c.Dir, 1)
+	k := &Counter{Clock: clock.NewFake(time.Unix(0, 0))}
+	for range 4 {
+		k.Sweep(context.Background(), c)
+	}
+	if n := strings.Count(logs.String(), "claim.coverage.write_failed"); n != 1 {
+		t.Fatalf("%d write_failed logs, want 1: %s", n, logs.String())
+	}
+	if n := strings.Count(logs.String(), "claim.coverage.compact_failed"); n > 1 {
+		t.Fatalf("%d compact_failed logs, want at most 1: %s", n, logs.String())
+	}
+	if !k.lost(c.Dir) {
+		t.Fatal("coverage not marked lost")
+	}
+	entries, _ := os.ReadDir(c.Dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".merge-") {
+			t.Fatalf("half-written %s left", e.Name())
+		}
 	}
 }

@@ -51,6 +51,9 @@ type dirState struct {
 	// lack of space; it never goes back.
 	pressured bool
 	seen      map[string]bool
+	// compactErr: the compaction failure last logged, so a failure that
+	// persists is said once, not every sweep.
+	compactErr string
 }
 
 // Sweep keeps a claim's coverage directory from filling (feature
@@ -80,8 +83,9 @@ func (k *Counter) Sweep(ctx context.Context, c Claim) {
 		switch st, err := tryCompact(ctx, c.Dir, settleAge); {
 		case errors.Is(err, errBusy):
 		case err != nil:
-			c.Log.Warn("claim.coverage.compact_failed", "err", err, "files", files)
+			k.compactFailed(c, err, files)
 		case st.Merged > 0:
+			k.compactOK(c.Dir)
 			c.Log.Info("claim.coverage.compacted", "files", st.Merged, "kept", st.Kept, "bytesBefore", st.BytesBefore, "bytesAfter", st.BytesAfter)
 			f, haveFill = fillOf(c.Dir)
 			k.observePressure(c.Dir, f, haveFill)
@@ -100,6 +104,33 @@ func (k *Counter) Sweep(ctx context.Context, c Claim) {
 			c.Log.Warn("claim.coverage.nearly_full", "usedBytes", f.Used, "totalBytes", f.Total, "freeInodes", f.FreeInodes)
 		})
 	}
+}
+
+// compactFailed logs a compaction failure once per distinct failure, and
+// marks the claim's coverage lost when the compaction dropped files it
+// could not merge (claim.coverage.write_failed, as for a failed write).
+func (k *Counter) compactFailed(c Claim, err error, files int) {
+	if errors.Is(err, ErrLost) {
+		k.mark(c.Dir, func(st *dirState) bool { done := st.full; st.full = true; return !done }, func() {
+			c.Log.Error("claim.coverage.write_failed", "files", files, "alarm", true, "err", err)
+		})
+	}
+	k.mu.Lock()
+	st := k.stateLocked(c.Dir)
+	same := st.compactErr == err.Error()
+	st.compactErr = err.Error()
+	released := st.released
+	k.mu.Unlock()
+	if !same && !released {
+		c.Log.Warn("claim.coverage.compact_failed", "err", err, "files", files)
+	}
+}
+
+// compactOK forgets the last failure: the next one is news again.
+func (k *Counter) compactOK(dir string) {
+	k.mu.Lock()
+	k.stateLocked(dir).compactErr = ""
+	k.mu.Unlock()
 }
 
 // observePressure records that dir's mount was seen nearly full or out of

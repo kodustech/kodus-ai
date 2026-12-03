@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/exercised"
@@ -186,11 +187,6 @@ func compactPass(ctx context.Context, dir string, minAge time.Duration) (st Comp
 			break
 		}
 	}
-	written, err := writeMerged(dir, target, acc)
-	if err != nil {
-		return CompactStats{Kept: len(names)}, false, err
-	}
-	st.BytesAfter = written
 	for _, n := range folded {
 		if !isMerged(n) { // an earlier merge is not a file the Run wrote
 			st.Merged++
@@ -198,15 +194,53 @@ func compactPass(ctx context.Context, dir string, minAge time.Duration) (st Comp
 				st.BytesBefore += info.Size()
 			}
 		}
-		if n == target {
-			continue // replaced by the rename
+	}
+	written, err := writeMerged(dir, target, acc)
+	if err != nil && errors.Is(err, syscall.ENOSPC) {
+		// The mount is full of the very files being folded, so the merge
+		// has no room to be written beside them. acc holds all of their
+		// coverage in memory: free the inputs first, then write.
+		if rerr := removeFolded(dir, folded, ""); rerr != nil {
+			return st, false, rerr
 		}
-		if err := os.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return st, false, fmt.Errorf("coverage: compact: %w", err)
+		if written, err = writeMerged(dir, target, acc); err != nil {
+			// The inputs are gone and the merge did not fit: their
+			// coverage is lost, and the caller must say so.
+			return CompactStats{}, false, fmt.Errorf("%w: %w", ErrLost, err)
 		}
+		st.BytesAfter = written
+		return st, len(folded) >= maxCompactFiles, nil
+	}
+	if err != nil {
+		return CompactStats{Kept: len(names)}, false, err
+	}
+	st.BytesAfter = written
+	if err := removeFolded(dir, folded, target); err != nil {
+		return st, false, err
 	}
 	return st, len(folded) >= maxCompactFiles, nil
 }
+
+// ErrLost: a compaction removed the files it folded and could not write the
+// merge: their coverage is gone.
+var ErrLost = errors.New("coverage: compact: lost coverage, no room for the merge")
+
+// removeFolded removes the folded files except keep (replaced by a rename).
+func removeFolded(dir string, folded []string, keep string) error {
+	for _, n := range folded {
+		if n == keep {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("coverage: compact: %w", err)
+		}
+	}
+	return nil
+}
+
+// writeRaw writes the merge to its temporary file; a test replaces it to
+// make the directory full.
+var writeRaw = func(f *os.File, raw []byte) error { _, err := f.Write(raw); return err }
 
 // isMerged: a file a compaction wrote.
 func isMerged(name string) bool {
@@ -361,7 +395,7 @@ func writeMerged(dir, target string, acc map[string]*scriptAcc) (int64, error) {
 		return 0, fmt.Errorf("coverage: compact: %w", err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }() // gone once renamed in
-	_, err = tmp.Write(raw)
+	err = writeRaw(tmp, raw)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
