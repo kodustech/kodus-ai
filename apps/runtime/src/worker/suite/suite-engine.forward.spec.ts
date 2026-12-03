@@ -434,3 +434,53 @@ describe('the cell\'s workload report is attached to the shard whatever its spec
         expect(new Set(entries.map((e) => e.service))).toEqual(new Set(['firebase']));
     });
 });
+
+describe('a service the cell reported dead, read on any failed spec', () => {
+    const ASSERT = 'AssertionError: expected http://localhost:3000/login to match /dashboard/\n\nTimed out retrying after 4000ms: cy.wait() timed out waiting 5000ms for the 1st request to the route: `session`. No request ever occurred.';
+    const OOM = { signature: 'app:oom_killed:0:0', message: 'service app oom killed (status running, exit code 0, 0 restarts, memory limit 9547 MB, kill confirmed by the container state)' };
+    const EXIT = { signature: 'app:exited:1:0', message: 'service app exited (status exited, exit code 1, 0 restarts)' };
+    const names = ['a.cy.ts', 'b.cy.ts', 'c.cy.ts', 'd.cy.ts'];
+    const run = async (rows: Array<{ signature: string; message: string }>, failing: string[] = ['b.cy.ts', 'c.cy.ts', 'd.cy.ts']) => {
+        const w = world({ specs: Object.fromEntries(names.map((n) => [n, failing.includes(n) ? { pr: [{ fail: ASSERT }], main: [{ fail: ASSERT }] } : {}])) as never, expose: [] });
+        let reads = 0;
+        const engine = new SuiteEngine({ env: w.cell, runs: w.runs, stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(w.clock), clock: w.clock, baselines: w.baselines, claims: { forRun: async () => [], workloadStates: async () => (reads++, rows) } });
+        const out = await engine.run(prRequest(), w.inputs());
+        const by = Object.fromEntries((await w.runs.results(ORG, 'sr-1')).filter((r) => r.phase === 'shard').map((r) => [r.spec, r]));
+        return { out, by, w, reads: () => reads, freshHosts: w.cell.acquires.filter((a) => a.shard === 62).length };
+    };
+
+    it('leaves a spec that failed on an assertion infra with the OOM cause, no PR regression and no fresh host', async () => {
+        const { out, by, freshHosts } = await run([OOM]);
+        expect(by['b.cy.ts']!.status).toBe('infra');
+        expect(by['b.cy.ts']!.errorSignature).toMatch(/^service_died: app was killed for memory \(exit 0\): .*memory limit 9547 MB/);
+        expect(Object.values(by).filter((r) => r.status === 'failed')).toEqual([]);
+        expect(out.classification?.tests.some((t) => t.class === 'regression')).toBe(false);
+        expect(freshHosts).toBe(0);
+    });
+
+    it('handles a plain exit as a death too and still gives its unrun specs a fresh host', async () => {
+        const { by, freshHosts } = await run([EXIT]);
+        expect(by['b.cy.ts']!.status).toBe('infra');
+        expect(by['b.cy.ts']!.errorSignature).toBe('service_died: app exited (exit 1): service app exited (status exited, exit code 1, 0 restarts)');
+        expect(freshHosts).toBe(1);
+    });
+
+    it('records the assertion failure as the test\'s own when no workload died', async () => {
+        const { by, freshHosts } = await run([]);
+        expect(by['b.cy.ts']!.status).toBe('failed');
+        expect(freshHosts).toBe(0);
+    });
+
+    it('reads the workload rows once per poll, not once per failing spec', async () => {
+        // Every spec takes the same time, so the 30 results arrive in one poll.
+        const readsWith = async (plan: Record<string, unknown>) => {
+            const w = world({ specs: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`s${i}.cy.ts`, { ms: 1000, ...plan }])) as never, expose: [] });
+            let reads = 0;
+            const engine = new SuiteEngine({ env: w.cell, runs: w.runs, stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(w.clock), clock: w.clock, baselines: w.baselines, claims: { forRun: async () => [], workloadStates: async () => (reads++, []) } });
+            await engine.run(baselineRequest(), w.inputs());
+            return reads;
+        };
+        // The shard's end reads once anyway: 30 failing specs in one poll add exactly one read.
+        expect((await readsWith({ main: [{ fail: ASSERT }] })) - (await readsWith({}))).toBe(1);
+    });
+});

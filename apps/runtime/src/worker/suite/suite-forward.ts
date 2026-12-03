@@ -103,6 +103,9 @@ export function serviceDeathOf(rows: readonly { signature: string; message: stri
     return `${SERVICE_DIED_PREFIX}: ${d.service} ${d.oom ? 'was killed for memory' : 'exited'} (exit ${d.exitCode})${detail ? `: ${detail}` : ''}`;
 }
 
+/** True when a `service_died` cause says the kernel killed the service for memory: the same machine size would kill it again. */
+export const isMemoryDeath = (cause: string): boolean => /^service_died: \S+ was killed for memory /.test(cause);
+
 /** The targets the probe reported as not answering (`127.0.0.1:<port>` or `<service>:<port>`). */
 export function downTargetsOf(stdout: string): string[] {
     return stdout.split('\n').flatMap((l) => (l.startsWith('down ') ? [l.slice(5).trim()] : []));

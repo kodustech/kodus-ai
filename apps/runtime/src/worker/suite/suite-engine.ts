@@ -53,7 +53,7 @@ import type { PgSuiteSpecStats } from './pg-suite-spec-stats';
 import type { SuiteArtifactKeeper } from './suite-artifacts';
 import { cleanSpecResult } from './result-hygiene';
 import { execInService } from './suite-environment';
-import { containerExitedCause, DIAGNOSTICS_COMMAND, type ServiceDiagnostics, directModeOf, downServicesOf, downTargetsOf, loopbackPortsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand, serviceDeathOf } from './suite-forward';
+import { containerExitedCause, DIAGNOSTICS_COMMAND, type ServiceDiagnostics, directModeOf, downServicesOf, downTargetsOf, loopbackPortsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, isMemoryDeath, probeCommand, serviceDeathOf } from './suite-forward';
 import type { Canary } from '../canary/canary';
 import type { SuiteShardHost } from '../../shared/persistence/suite-demand';
 import type { RunClaims } from '../run/ports';
@@ -529,7 +529,7 @@ export class SuiteEngine {
      * once more on a fresh host rather than recorded as an incomplete baseline. What the fresh host loses too stays lost.
      */
     private async retryBaselineLoss(ctx: RunCtx, firstPass: FirstPassSpec[]): Promise<void> {
-        const lost = firstPass.filter((s) => s.status === 'infra' || s.status === 'not_run').map((s) => s.spec);
+        const lost = firstPass.filter((s) => (s.status === 'infra' || s.status === 'not_run') && !ctx.skipped.has(s.spec)).map((s) => s.spec);
         if (lost.length === 0 || this.cancelled(ctx)) return;
         const fresh = await this.freshHostPass(ctx, lost);
         if (!fresh) return;
@@ -1144,6 +1144,8 @@ export class SuiteEngine {
             if (col.forwardDown) {
                 ctx.forwardDown.set(col.claimId, col.forwardDown);
                 for (const s of remaining) missing.set(s, 'infra');
+                // A service the kernel killed for memory is killed again on a host of the same size: none of its specs goes to the fresh host.
+                if (isMemoryDeath(col.forwardDown)) for (const s of remaining) ctx.skipped.add(s);
                 return { done: col.done, missing, cause: col.forwardDown };
             }
             if (out.outcome === 'finished' || out.outcome === 'timeout' || out.outcome === 'cancelled') {
@@ -1235,6 +1237,8 @@ export class SuiteEngine {
     /** Reads the result files not read yet, parses them and stores each spec's result. A file that cannot be read or parsed yet is tried again at the next poll. */
     private async ingest(ctx: RunCtx, col: Collector, files: readonly string[], key: string): Promise<void> {
         const fresh: SpecResult[] = [];
+        // The workload rows are read at most once per poll (per call), however many specs failed in it.
+        const deaths: { read?: Promise<string | undefined> } = {};
         for (const f of files) {
             if (col.seen.has(f)) continue;
             const r = await this.execIn(ctx.inputs.config).exec(col.claimId, { stepId: `${key}:read:${++col.reads}`, command: `cat -- ${quote(f)}`, ...(ctx.inputs.config.cwd ? { cwd: ctx.inputs.config.cwd } : {}), timeoutMs: READ_TIMEOUT_MS });
@@ -1251,7 +1255,7 @@ export class SuiteEngine {
             for (const p of parsed) {
                 const spec = plannedNameOf(p.spec, col.planned);
                 // A spec red on a reset connection to localhost is believed only when the forwarded services still answer; else the environment lost it.
-                if (col.planned.has(spec) && !col.done.has(spec) && (col.forwardDown || (await this.forwardLost(ctx, col, p, key)) || (await this.serviceDied(ctx, col, p)))) continue;
+                if (col.planned.has(spec) && !col.done.has(spec) && (col.forwardDown || (await this.forwardLost(ctx, col, p, key)) || (await this.serviceDied(ctx, col, p, deaths)))) continue;
                 // A file of an earlier run in the same directory, or a spec this run was not asked for, is not this run's result.
                 if (!col.planned.has(spec) || col.done.has(spec)) continue;
                 // Titles and errors are the customer's code talking: redacted and bounded before anything stores them; a canary halts the suite.
@@ -1274,21 +1278,27 @@ export class SuiteEngine {
     }
 
     /**
-     * True when `p` is red the way a dead service makes it (a reset or refused local connection) and the cell reported a service of this claim
-     * dead (OOM-killed or exited) after ready: the command is stopped and the spec, and every one it left, is `infra` with the service and the
-     * reason as the cause. It is independent of the forwarded-port probe: a service the recipe does not expose, or a suite container without the
-     * forwarder, is covered too. A read that fails or finds nothing changes nothing.
+     * True when `p` failed and the cell reported a service of this claim dead (OOM-killed or exited) after ready, whatever the spec's own error
+     * says (a dead emulator shows as URL assertions and `cy.wait()` timeouts as often as a reset connection): the command is stopped and the
+     * spec, and every one it left, is `infra` with the service and the reason as the cause. It is independent of the forwarded-port probe: a
+     * service the recipe does not expose, or a suite container without the forwarder, is covered too. A read that fails or finds nothing
+     * changes nothing. The rows are read once per poll (`deaths` memoizes the read of one `ingest` call), not once per failed spec.
      */
-    private async serviceDied(ctx: RunCtx, col: Collector, p: SpecResult): Promise<boolean> {
-        if (!isForwardReset(p)) return false;
-        const read = this.d.claims?.workloadStates?.(ctx.req.organizationId, col.claimId, CAUSE_MAX_ENTRIES);
-        if (!read) return false;
-        const rows = (await settled(read, 'suite_forward_diagnostics', { claimId: col.claimId })) ?? [];
-        const cause = serviceDeathOf(rows);
+    private async serviceDied(ctx: RunCtx, col: Collector, p: SpecResult, deaths: { read?: Promise<string | undefined> }): Promise<boolean> {
+        if (p.status !== 'failed') return false;
+        deaths.read ??= this.readServiceDeath(ctx, col);
+        const cause = await deaths.read;
         if (!cause) return false;
         col.forwardDown = cause;
         col.abort?.abort();
         return true;
+    }
+
+    private async readServiceDeath(ctx: RunCtx, col: Collector): Promise<string | undefined> {
+        const read = this.d.claims?.workloadStates?.(ctx.req.organizationId, col.claimId, CAUSE_MAX_ENTRIES);
+        if (!read) return undefined;
+        const rows = (await settled(read, 'suite_forward_diagnostics', { claimId: col.claimId })) ?? [];
+        return serviceDeathOf(rows);
     }
 
     /** True when `p` looks like a dead forward and the probe confirms it: the command is then stopped and the spec is left for `infra`. */
