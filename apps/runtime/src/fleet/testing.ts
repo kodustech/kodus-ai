@@ -22,6 +22,8 @@ export class InMemoryFleetStore implements FleetStore {
     readonly consumerEndedAt = new Map<string, number>();
     /** Hosts with a claim held for diagnosis: its machines are evidence, never taken away on the consumer's word. */
     readonly heldOnHost = new Set<string>();
+    /** PR image pushes still running from a host's cell after its builder claim was released. */
+    readonly pushes = new Map<string, number>();
 
     constructor(private readonly clock: { now(): number }) {}
 
@@ -116,6 +118,9 @@ export class InMemoryFleetStore implements FleetStore {
     }
     async liveClaimsOnHost(hostId: string) {
         return this.claims.get(hostId) ?? 0;
+    }
+    async prPushesOnHost(hostId: string) {
+        return this.pushes.get(hostId) ?? 0;
     }
     async consumerEnded(hostId: string, boundKey: string, graceMs: number) {
         const endedAt = this.consumerEndedAt.get(boundKey);

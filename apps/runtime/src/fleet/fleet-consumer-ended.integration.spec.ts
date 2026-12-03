@@ -77,4 +77,29 @@ const GRACE = 5 * 60_000;
         expect(await store.consumerEnded('h-held', 'run:org-a/r-held/pr', GRACE)).toBe(false);
         expect(await store.consumerEnded('h-bound', 'run:org-a/r-bound/pr', GRACE)).toBe(true);
     });
+    it("counts a pending PR image whose builder claim on the host was released after its boot, within the push hold; never a ready image, a claim that never booted, one released past the hold, or another host's", async () => {
+        const builder = async (hostId: string, claimId: string, readyAt: string | null, releasedAgoMs: number) => {
+            await pool.query(`INSERT INTO runtime.runtime_cells (cell_id, owner, topology, host_id) VALUES ($1, 'kodus', 'single', $2) ON CONFLICT DO NOTHING`, [`cell-${hostId}`, hostId]);
+            await pool.query(
+                `INSERT INTO runtime.runtime_claims (claim_id, cell_id, org_id, side, state, lease_expires_at, hard_expires_at, ready_at, released_at)
+                 VALUES ($1, $2, 'org-a', 'pr', 'released', now(), now() + interval '60 minutes', ${readyAt ?? 'NULL'}, now() - ($3::double precision * interval '1 millisecond'))`,
+                [claimId, `cell-${hostId}`, releasedAgoMs],
+            );
+        };
+        const image = (sha: string, claimId: string, state: string) =>
+            pool.query(`INSERT INTO runtime.runtime_pr_images (org_id, environment_id, pr_sha, state, builder_claim, expires_at) VALUES ('org-a', 'env', $1, $2, $3, now() + interval '1 day')`, [sha, state, claimId]);
+        await builder('h-push', 'claim-pushing', 'now()', 60_000);
+        await image('sha-pushing', 'claim-pushing', 'pending');
+        await builder('h-push', 'claim-pushed', 'now()', 60_000);
+        await image('sha-pushed', 'claim-pushed', 'ready');
+        await builder('h-push', 'claim-never-booted', null, 60_000);
+        await image('sha-never-booted', 'claim-never-booted', 'pending');
+        await builder('h-push', 'claim-past-hold', 'now()', 26 * 60_000);
+        await image('sha-past-hold', 'claim-past-hold', 'pending');
+        await builder('h-other', 'claim-other', 'now()', 60_000);
+        await image('sha-other', 'claim-other', 'pending');
+        expect(await store.prPushesOnHost('h-push')).toBe(1);
+        expect(await store.prPushesOnHost('h-other')).toBe(1);
+        expect(await store.prPushesOnHost('h-none')).toBe(0);
+    });
 });

@@ -437,6 +437,10 @@ sequenceDiagram
 - **One DBOS workflow per host** (`fleet.perRun:<hostId>`, in the fleet's own DBOS application): create, wait for
   registration, serve, destroy. Each outside call is a step; a restart resumes the workflow; the provider create is
   idempotent by `Idempotency-Key = hostId`.
+- **Serve until nothing needs the host.** The host stays while its demand is live, while a claim is held on it, and
+  while a released PR-side builder still pushes the PR image from it (a pending `runtime_pr_images` row whose builder
+  claim on the host was released after its boot, within the hub's `PR_IMAGE_PUSH_HOLD_MS`). The cell pushes after the
+  release, and the Run's suite shards wait for that image: a host destroyed when its Run stopped asking ended the push.
 - **Destroy on any failure.** A provider error, a registration timeout, a missing template, or the Run gone: the
   workflow retires the cell, destroys the host and marks the demand row failed with a reason from a closed set. The
   directory turns a failed demand into `host_unavailable` naming the pool, so the Run gets a blocker card instead of

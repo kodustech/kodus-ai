@@ -1,7 +1,7 @@
 import type { ClaimState } from '@libs/runtime/contracts/enums';
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { type Consumer, readyTimeoutMinutes } from '@libs/runtime/environment';
-import { boundKeyKind, type GrantRepo, type ImageStoreConfig, type ImageStoreProvider, planGrant, type StoreGrant } from '@libs/runtime/fleet/image-store';
+import { boundKeyKind, type GrantRepo, type ImageStoreConfig, type ImageStoreProvider, planGrant, PR_IMAGE_PUSH_HOLD_MS, type StoreGrant } from '@libs/runtime/fleet/image-store';
 import type { ImageStoreGrant, MessageBody, SharedImage } from '@libs/runtime/protocol';
 
 import { degrade } from '../../shared/observability/degrade';
@@ -110,12 +110,7 @@ export type StoreAsk = {
 
 /** How long a failed `builder_ended` row is given to be taken up again by a new builder before a waiting shard believes it. */
 export const PR_IMAGE_STALE_GRACE_MS = 90_000;
-/**
- * How long after its release a builder claim's PR image push is given to report (image.pushed) before its pending row is
- * failed. The cell holds a released machine's images up to 20 min for a push still reading them (prPushHoldMax), plus the
- * claim's own storePushWait; this adds the margin for the result to arrive.
- */
-export const PR_IMAGE_PUSH_HOLD_MS = 25 * 60_000;
+export { PR_IMAGE_PUSH_HOLD_MS };
 /** How many builders may be granted a push for one sha in a day: a failed image is restarted by a new builder only this often. */
 export const PR_IMAGE_MAX_ATTEMPTS_PER_DAY = 3;
 /**

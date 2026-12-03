@@ -8,6 +8,14 @@ import { z } from 'zod';
 // distribution API. The customer never sees which provider it is.
 
 /** Closed set of providers; a new one is a new member and an adapter that passes `describeImageStoreConformance`. */
+/**
+ * How long after its release a builder claim's PR image push is given to report (image.pushed) before its pending row is
+ * failed. The cell holds a released machine's images up to 20 min for a push still reading them (prPushHoldMax), plus the
+ * claim's own storePushWait; this adds the margin for the result to arrive. The hub keeps the row and the credential for it,
+ * and the fleet keeps the builder's host up for it (a destroyed host ends the push).
+ */
+export const PR_IMAGE_PUSH_HOLD_MS = 25 * 60_000;
+
 export const IMAGE_STORE_PROVIDERS = ['oci-registry', 'fake'] as const;
 export type ImageStoreProviderKind = (typeof IMAGE_STORE_PROVIDERS)[number];
 

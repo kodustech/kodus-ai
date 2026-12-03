@@ -11,7 +11,8 @@ import type { FleetStore, HostFailure } from './fleet-store';
 // The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
 // workflow per host, `fleet.perRun:<hostId>`. Create from the environment's
 // template, wait for the cell to register, serve the Run while it asks for
-// its host or holds a claim on it, then retire the cell and destroy the host.
+// its host or holds a claim on it (or a released builder's PR image push still
+// runs from it, within the hub's push hold), then retire the cell and destroy the host.
 // Destroy on any failure, and on every way out: teardown runs in a finally,
 // retire and destroy are each retried on their own (one failing never skips
 // the other), and a teardown that did not finish is tried again after a
@@ -381,13 +382,15 @@ async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvi
             async () => {
                 const asked = await d.store.demandLive(input.poolId, input.boundKey);
                 const claims = await d.store.liveClaimsOnHost(input.hostId);
+                // A released builder's PR image push runs on after its release: read only when nothing else keeps the host.
+                const pushes = !asked && claims === 0 ? await d.store.prPushesOnHost(input.hostId) : 0;
                 // Read only when something would keep the host: a claim a finished consumer never released.
                 const ended = !asked && claims > 0 && (await d.store.consumerEnded(input.hostId, input.boundKey, t.endedGraceMs));
-                return { asked, claims, ended, cell: await d.store.hostCell(input.hostId), now: d.now() };
+                return { asked, claims, pushes, ended, cell: await d.store.hostCell(input.hostId), now: d.now() };
             },
             FLEET_STEP_RETRY,
         );
-        if (!s.asked && s.claims === 0) {
+        if (!s.asked && s.claims === 0 && s.pushes === 0) {
             await d.step('host.served', () => d.store.moveHost(input.hostId, 'terminating', 'served'), FLEET_STEP_RETRY);
             return { outcome: 'served' };
         }

@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 
 import type { Pool } from 'pg';
 
+import { PR_IMAGE_PUSH_HOLD_MS } from '@libs/runtime/fleet/image-store';
 import { HostPoolSchema, type HostPool } from '@libs/runtime/fleet/pool';
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { TERMINAL_STATES } from '@libs/runtime/run/run-state';
@@ -90,6 +91,12 @@ export interface FleetStore {
     hostCell(hostId: string): Promise<{ cellId: string; connected: boolean } | null>;
     /** Live claims on the host's cell. */
     liveClaimsOnHost(hostId: string): Promise<number>;
+    /**
+     * PR image pushes still running from the host's cell: a pending PR image whose builder claim on this host was released after
+     * its boot, within the hub's push hold (PR_IMAGE_PUSH_HOLD_MS). The cell pushes after the release, so a host destroyed then
+     * ends the push and every suite shard waiting for that image.
+     */
+    prPushesOnHost(hostId: string): Promise<number>;
     /**
      * Whether the Run or suite run the host's bound key names (`run:<org>/<run>[/<side>]`, `suite:<org>/<suiteRun>/<shard>`)
      * ended at least `graceMs` ago, and no claim on the host is held for diagnosis (its machines are evidence). A key of any
@@ -234,6 +241,19 @@ export class PgFleetStore implements FleetStore {
             `SELECT count(*)::int AS n FROM runtime.runtime_claims k JOIN runtime.runtime_cells c ON c.cell_id = k.cell_id
               WHERE c.host_id = $1 AND k.released_at IS NULL AND k.state = ANY($2::text[]) AND k.hard_expires_at > now()`,
             [hostId, [...LIVE_CLAIM_STATES]],
+        );
+        return Number(r.rows[0]?.n ?? 0);
+    }
+
+    async prPushesOnHost(hostId: string) {
+        const r = await this.db.query(
+            `SELECT count(*)::int AS n FROM runtime.runtime_pr_images p
+               JOIN runtime.runtime_claims k ON k.claim_id = p.builder_claim
+               JOIN runtime.runtime_cells c ON c.cell_id = k.cell_id
+              WHERE c.host_id = $1 AND p.state = 'pending' AND p.expires_at > now()
+                AND k.state = 'released' AND k.ready_at IS NOT NULL
+                AND COALESCE(k.released_at, k.state_changed_at) > now() - ($2::double precision * interval '1 millisecond')`,
+            [hostId, PR_IMAGE_PUSH_HOLD_MS],
         );
         return Number(r.rows[0]?.n ?? 0);
     }

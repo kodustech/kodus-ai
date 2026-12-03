@@ -372,6 +372,35 @@ describe('the perRun host workflow', () => {
         });
     });
 
+    // The PR side's builder pushes its PR image after its release, and the Run's suite shards wait for that image: a host
+    // destroyed as soon as its Run stops asking ended the push (the image stayed pending, every shard timed out).
+    it("keeps a Run's PR-side host up after the Run stops asking while its released builder still pushes the PR image, then destroys it", async () => {
+        const w = world({ boundKey: 'run:org-a/r-1/pr' });
+        const runEndsAt = w.clock.t + 20 * 60_000;
+        const pushEndsAt = runEndsAt + 9 * 60_000;
+        w.runEndsAt(runEndsAt);
+        w.store.pushes.set(w.hostId, 1);
+        const sleep = w.deps.sleep;
+        w.deps.sleep = async (ms) => {
+            await sleep(ms);
+            if (w.clock.t >= pushEndsAt) w.store.pushes.set(w.hostId, 0);
+        };
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.hub.retired).toEqual([w.hostId]);
+        const served = w.store.events.find((e) => e.to === 'terminating');
+        expect(served?.reason).toBe('served');
+        // Not torn down when the Run stopped asking (minute 20): only once the push ended (minute 29).
+        expect(w.clock.t).toBeGreaterThanOrEqual(pushEndsAt);
+    });
+
+    it('a host with no PR image push left is destroyed as soon as its Run stops asking', async () => {
+        const w = world({ boundKey: 'run:org-a/r-1/pr' });
+        const runEndsAt = w.clock.t + 20 * 60_000;
+        w.runEndsAt(runEndsAt);
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.clock.t).toBeLessThan(runEndsAt + 5 * 60_000);
+    });
+
     it('a host lost while it serves (its cell gone) is destroyed and the Run is told', async () => {
         const w = world();
         w.runEndsAt(w.clock.t + 30 * 60_000);
