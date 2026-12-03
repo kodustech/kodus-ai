@@ -1,6 +1,6 @@
 import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
 import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
-import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
+import { cellBaseOf, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
 import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
@@ -147,6 +147,9 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
     let startedAt = await d.step('clock.start', async () => d.now());
     await d.step('host.insert', () => d.store.insertHost({ hostId, poolId, provider: pool.provider, boundKey, organizationId: input.organizationId, usdPerHour: pool.price?.usdPerHostHour }), FLEET_STEP_RETRY);
     let providerId: string | null = (await d.step('host.read', () => d.store.host(hostId), FLEET_STEP_RETRY))?.providerId ?? null;
+    // The host being served: the first one, or its one replacement (own row, own id, steps named with REPLACEMENT_SUFFIX).
+    let cur: PerRunHostInput = input;
+    let dd: PerRunHostDeps = d;
     let outcome: PerRunOutcome;
     let failure: HostFailure | undefined;
     try {
@@ -174,9 +177,28 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 await d.step('host.created', () => d.store.moveHost(hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
             }
             await waitRunning(hostId, providerId, provider, d, t);
-            await waitRegistered(hostId, pool, startedAt, d, t);
-            await d.step('pool.ok', () => d.store.recordPoolOutcome(poolId, { ok: true }), FLEET_STEP_RETRY);
-            outcome = warm ? await keepWarm(input, pool, provider, providerId, template!, templateReq, d, t) : await serve(input, pool, provider, providerId, startedAt, d, t);
+            if (!(await waitRegistered(cur, providerId, provider, pool, startedAt, d, t))) {
+                // A warm host is simply not made again; a Run's or a shard's host is replaced once, so its slot is not lost.
+                if (warm) throw new HostFailed('registration_timeout');
+                // The first host is torn down whole (its journal kept, the machine destroyed) before the replacement is made.
+                d.metrics?.hostFailed('registration_timeout');
+                await d.step('replace.host.failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: 'registration_timeout' }), FLEET_STEP_RETRY);
+                await teardown(hostId, providerId, provider, d, 'registration_timeout');
+                const oldProviderId = providerId;
+                dd = withSuffix(d, REPLACEMENT_SUFFIX);
+                cur = { ...input, hostId: `${hostId}${REPLACEMENT_HOST_SUFFIX}` };
+                providerId = null;
+                startedAt = await dd.step('clock.start', async () => dd.now());
+                await dd.step('host.insert', () => dd.store.insertHost({ hostId: cur.hostId, poolId, provider: pool.provider, boundKey, organizationId: input.organizationId, usdPerHour: pool.price?.usdPerHostHour }), FLEET_STEP_RETRY);
+                providerId = (await create(cur, pool, provider, from ?? undefined, startedAt, dd, t)).providerId;
+                const made = providerId;
+                await dd.step('host.created', () => dd.store.moveHost(cur.hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
+                d.log?.('fleet.host.replaced', { hostId, newHostId: cur.hostId, providerId: oldProviderId, newProviderId: made, boundKey, reason: 'registration_timeout' });
+                await waitRunning(cur.hostId, providerId, provider, dd, t);
+                if (!(await waitRegistered(cur, providerId, provider, pool, startedAt, dd, t))) throw new HostFailed('registration_timeout');
+            }
+            await dd.step('pool.ok', () => dd.store.recordPoolOutcome(poolId, { ok: true }), FLEET_STEP_RETRY);
+            outcome = warm ? await keepWarm(cur, pool, provider, providerId, template!, templateReq, dd, t) : await serve(cur, pool, provider, providerId, startedAt, dd, t);
         } catch (e) {
             if (e instanceof RunNoLongerAsks) {
                 outcome = { outcome: 'served' };
@@ -185,15 +207,21 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             } else {
                 failure = e instanceof HostFailed ? e.failure : 'host_lost';
                 outcome = { outcome: 'failed', failure };
-                await recordFailure(input, failure, d);
+                await recordFailure(cur, failure, dd);
             }
         }
     } finally {
         // Whatever happened above, including a failure record that did not go through.
-        await teardown(hostId, providerId, provider, d, failure);
+        await teardown(cur.hostId, providerId, provider, dd, failure);
     }
     return outcome;
 }
+
+/** The replacement host's id and step names: the first host keeps every name it always had, so a resumed workflow replays both. */
+const REPLACEMENT_HOST_SUFFIX = '-r1';
+const REPLACEMENT_SUFFIX = '@r1';
+
+const withSuffix = (d: PerRunHostDeps, suffix: string): PerRunHostDeps => ({ ...d, step: (name, fn, retry) => d.step(`${name}${suffix}`, fn, retry) });
 
 /** A Run's bound key (`run:<org>/<run>`); a suite shard's host never waits for a template (e2e-suites.md section 5). */
 const RUN_BOUND_PREFIX = 'run:';
@@ -363,15 +391,64 @@ async function waitRunning(hostId: string, providerId: string, provider: HostPro
     throw new HostFailed('registration_timeout');
 }
 
-async function waitRegistered(hostId: string, pool: HostPool, startedAt: number, d: PerRunHostDeps, t: PerRunTiming) {
-    const deadline = startedAt + pool.perRun.registrationTimeoutSeconds * 1000;
-    for (let i = 0; ; i++) {
-        const seen = await d.step(`registered:${i}`, async () => ({ cell: await d.store.hostCell(hostId), now: d.now() }), FLEET_STEP_RETRY);
-        if (seen.cell?.connected) {
-            await d.step('host.ready', () => d.store.moveHost(hostId, 'ready', 'registered'), FLEET_STEP_RETRY);
-            return;
+/** What `systemctl --failed` lists (and a failed unit's name is all the log keeps of it): a strict unit name, at most this many. */
+const FAILED_UNITS_MAX = 5;
+const UNIT_NAME = /^\s*(?:[●*x]\s+)?([A-Za-z0-9_.@:\\-]{1,100}\.(?:service|socket|mount|timer|target|path|slice|scope|swap|device|automount))(?:\s|$)/;
+export const REPAIR_READ_COMMAND = 'systemctl --failed --no-legend --no-pager';
+export const REPAIR_COMMAND = "sudo sh -c 'systemctl reset-failed; systemctl start --no-block kodus-cell.service'";
+const REPAIR_TIMEOUT_SECONDS = 20;
+
+export function failedUnitsOf(output: string): string[] {
+    const units: string[] = [];
+    for (const line of output.split('\n')) {
+        const m = UNIT_NAME.exec(line);
+        if (m && !units.includes(m[1])) units.push(m[1]);
+        if (units.length >= FAILED_UNITS_MAX) break;
+    }
+    return units;
+}
+
+/**
+ * A host that is running but whose cell has not registered after `repairAfterSeconds`: a cell that failed its first start because one
+ * of the units it requires did, never starts again (systemd's Restart=on-failure does not cover a start failed by a dependency;
+ * measured on dev, 2026-12-03). One repair per host: the failed units are read, reset, and the cell is started. Best effort: a failure
+ * is only logged, the host keeps waiting to its deadline. One step, so a resumed workflow does not run it again.
+ */
+async function repairHost(cur: PerRunHostInput, providerId: string, provider: HostProvider, d: PerRunHostDeps) {
+    const exec = provider.exec?.bind(provider);
+    if (!exec) return;
+    await d.step('repair', async () => {
+        let units: string[] = [];
+        let ok = false;
+        try {
+            const read = await exec(providerId, REPAIR_READ_COMMAND, { timeoutSeconds: REPAIR_TIMEOUT_SECONDS });
+            units = failedUnitsOf(read.stdout);
+            const fix = await exec(providerId, REPAIR_COMMAND, { timeoutSeconds: REPAIR_TIMEOUT_SECONDS });
+            ok = !read.timedOut && !fix.timedOut && fix.exitCode === 0;
+        } catch {
+            ok = false;
         }
-        if (seen.now >= deadline) throw new HostFailed('registration_timeout');
+        d.log?.('fleet.host.repair', { hostId: cur.hostId, providerId, boundKey: cur.boundKey, failedUnits: units, ok });
+    });
+}
+
+/** Whether the cell registered before the deadline (false: it did not, and nothing was changed on the host row). */
+async function waitRegistered(cur: PerRunHostInput, providerId: string, provider: HostProvider, pool: HostPool, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<boolean> {
+    const timeoutMs = pool.perRun.registrationTimeoutSeconds * 1000;
+    const deadline = startedAt + timeoutMs;
+    const repairAt = startedAt + repairAfterSeconds(pool.perRun) * 1000;
+    let repaired = false;
+    for (let i = 0; ; i++) {
+        const seen = await d.step(`registered:${i}`, async () => ({ cell: await d.store.hostCell(cur.hostId), now: d.now() }), FLEET_STEP_RETRY);
+        if (seen.cell?.connected) {
+            await d.step('host.ready', () => d.store.moveHost(cur.hostId, 'ready', 'registered'), FLEET_STEP_RETRY);
+            return true;
+        }
+        if (seen.now >= deadline) return false;
+        if (!repaired && seen.now >= repairAt) {
+            repaired = true;
+            await repairHost(cur, providerId, provider, d);
+        }
         await d.sleep(t.pollMs);
     }
 }

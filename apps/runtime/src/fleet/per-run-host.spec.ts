@@ -20,7 +20,7 @@ const pool = (provider: 'fake' | 'boat' = 'fake', base?: string, network?: { all
     });
 
 /** A perRun pool with one Run waiting for its host, and everything the workflow talks to. */
-function world(opts: { provider?: 'fake' | 'boat'; base?: string; template?: string | null; registersAfterMs?: number | null; boundKey?: string; network?: { allow: string[] } } = {}) {
+function world(opts: { provider?: 'fake' | 'boat'; base?: string; template?: string | null; registersAfterMs?: number | null; /** Per created host (0 = the first), overriding registersAfterMs. */ registersByHost?: Array<number | null>; boundKey?: string; network?: { allow: string[] } } = {}) {
     const clock = new FakeClock();
     const store = new InMemoryFleetStore(clock);
     const poolId = store.addPool(pool(opts.provider ?? 'fake', opts.base, opts.network));
@@ -29,12 +29,14 @@ function world(opts: { provider?: 'fake' | 'boat'; base?: string; template?: str
     const provider = new FakeHostProvider({ installation: 'it', startState: 'running' });
     const hub = new FakeHubFleet();
     const hostId = fleetHostId(poolId, boundKey);
-    const bootedAt = { t: 0 };
-    // The cell registers a while after the host is created, unless the test says it never does.
+    const bootedAt = new Map<string, number>();
     const steps = new RecordingSteps(clock, () => {
-        const created = [...provider.hosts.values()].some((h) => h.tags.host === hostId);
-        if (created && !bootedAt.t) bootedAt.t = clock.t;
-        if (opts.registersAfterMs !== null && bootedAt.t && clock.t - bootedAt.t >= (opts.registersAfterMs ?? 20_000)) store.connected.add(hostId);
+        const created = [...provider.hosts.values()].map((h) => h.tags.host);
+        created.forEach((id, idx) => {
+            if (!bootedAt.has(id)) bootedAt.set(id, clock.t);
+            const after = opts.registersByHost && idx in opts.registersByHost ? opts.registersByHost[idx] : opts.registersAfterMs === undefined ? 20_000 : opts.registersAfterMs;
+            if (after !== null && clock.t - bootedAt.get(id)! >= after) store.connected.add(id);
+        });
     });
     const deps: PerRunHostDeps = {
         step: steps.step,
@@ -481,7 +483,8 @@ describe('the perRun host workflow', () => {
             };
             await expect(runPerRunHost(w.input, w.deps)).rejects.toThrow('connection terminated');
             expect([...w.provider.hosts.values()][0].state).toBe('gone');
-            expect(w.hub.retired).toEqual([w.hostId]);
+            // The first host was replaced once (registration_timeout), the replacement failed too: both retired and terminated.
+            expect(w.hub.retired).toEqual([w.hostId, `${w.hostId}-r1`]);
             expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
             // The other failure records still ran.
             expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures).toBe(1);
@@ -529,6 +532,116 @@ describe('the perRun host workflow', () => {
                 expect(v.hub.retired).toEqual([v.hostId]);
                 expect(v.store.hosts.get(v.hostId)!.state).toBe('terminated');
             }
+        });
+    });
+
+    describe('a host whose cell does not register', () => {
+        const FAILED_OUT = [
+            '\u25cf kodus-cell-injector.service loaded failed failed Kodus cell injector',
+            '  docker.service loaded failed failed Docker',
+            'not a unit line $(rm -rf /)',
+            '  evil name.service loaded failed failed x',
+        ].join('\n');
+        const logOf = (w: ReturnType<typeof world>) => {
+            const logged: Array<{ msg: string; fields: Record<string, unknown> }> = [];
+            w.deps.log = (msg, fields) => void logged.push({ msg, fields });
+            return logged;
+        };
+        const repairs = (w: ReturnType<typeof world>) => w.provider.execCommands.filter((c) => c.command.includes('start --no-block kodus-cell.service'));
+        /** The cell of the host the repair ran on starts, as it would after systemctl start. */
+        const repairStartsCell = (w: ReturnType<typeof world>) => {
+            const exec = w.provider.exec.bind(w.provider);
+            w.provider.exec = async (id, command, opts) => {
+                if (command.includes('start --no-block kodus-cell.service')) w.store.connected.add(w.provider.hosts.get(id)!.tags.host);
+                return exec(id, command, opts);
+            };
+        };
+
+        it('is repaired once after the repair threshold, and a cell that then registers is served with no replacement', async () => {
+            const w = world({ registersAfterMs: null });
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            w.provider.execOutputs.set('systemctl --failed', FAILED_OUT);
+            repairStartsCell(w);
+            const logged = logOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(repairs(w).length).toBe(1);
+            expect(w.provider.execCommands[0].command).toBe('systemctl --failed --no-legend --no-pager');
+            expect(w.provider.execCommands[1].command).toContain('systemctl reset-failed');
+            const line = logged.filter((l) => l.msg === 'fleet.host.repair');
+            expect(line.length).toBe(1);
+            expect(line[0].fields).toEqual({ hostId: w.hostId, providerId: [...w.provider.hosts.keys()][0], boundKey: w.boundKey, failedUnits: ['kodus-cell-injector.service', 'docker.service'], ok: true });
+            expect(JSON.stringify(line)).not.toContain('rm -rf');
+            expect(w.provider.hosts.size).toBe(1);
+            expect(logged.some((l) => l.msg === 'fleet.host.replaced')).toBe(false);
+            expect(w.clock.t).toBeGreaterThanOrEqual(360_000);
+        });
+
+        it('that still does not register at the deadline is torn down (its journal kept) and replaced once; the replacement is served', async () => {
+            const w = world({ registersByHost: [null, 20_000] });
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const logged = logOf(w);
+            w.provider.execOutputs.set('journalctl', 'cell: Dependency failed\n');
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            const [first, second] = [...w.provider.hosts.values()];
+            expect(w.provider.hosts.size).toBe(2);
+            expect(first.state).toBe('gone');
+            expect(second.state).toBe('gone');
+            expect(second.tags.host).toBe(`${w.hostId}-r1`);
+            // One repair on the first host; the replacement registers before its own threshold.
+            expect(repairs(w).map((c) => c.providerId)).toEqual([first.providerId]);
+            expect(logged.find((l) => l.msg === 'fleet.host.replaced')!.fields).toEqual({ hostId: w.hostId, newHostId: `${w.hostId}-r1`, providerId: first.providerId, newProviderId: second.providerId, boundKey: w.boundKey, reason: 'registration_timeout' });
+            // The dead host's row says why; the replacement has its own row, and the Run's demand is not failed.
+            expect(w.store.hosts.get(w.hostId)).toMatchObject({ state: 'terminated', lastError: 'registration_timeout' });
+            expect(w.store.hosts.get(`${w.hostId}-r1`)).toMatchObject({ state: 'terminated', boundKey: w.boundKey });
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)!.failure).toBeUndefined();
+            expect(w.hub.retired).toEqual([w.hostId, `${w.hostId}-r1`]);
+            // Its journal was captured before the destroy.
+            const begins = logged.filter((l) => l.msg === 'fleet.host_logs.begin');
+            expect(begins[0].fields).toMatchObject({ hostId: w.hostId, providerId: first.providerId, reasons: ['host_registration_timeout'] });
+            expect(logged.filter((l) => l.msg === 'fleet.host_log').some((l) => l.fields.hostId === w.hostId && String(l.fields.line).includes('Dependency failed'))).toBe(true);
+            expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures).toBe(0);
+        });
+
+        it('that is replaced by a host that does not register either fails with registration_timeout: two hosts made, both destroyed', async () => {
+            const w = world({ registersAfterMs: null });
+            const logged = logOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
+            expect(w.provider.hosts.size).toBe(2);
+            expect([...w.provider.hosts.values()].every((h) => h.state === 'gone')).toBe(true);
+            expect(logged.filter((l) => l.msg === 'fleet.host.replaced').length).toBe(1);
+            expect(logged.filter((l) => l.msg === 'fleet.host_logs.begin').length).toBe(2);
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)!.failure).toBe('registration_timeout');
+            expect(w.store.hosts.get(w.hostId)).toMatchObject({ state: 'terminated', lastError: 'registration_timeout' });
+            expect(w.store.hosts.get(`${w.hostId}-r1`)).toMatchObject({ state: 'terminated', lastError: 'registration_timeout' });
+        });
+
+        it('that registers before the repair threshold costs no exec and no replacement', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            const logged = logOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.provider.calls.some((c) => c.op === 'exec')).toBe(false);
+            expect(w.provider.hosts.size).toBe(1);
+            expect(logged.some((l) => l.msg === 'fleet.host.repair' || l.msg === 'fleet.host.replaced')).toBe(false);
+        });
+
+        it('that is warm is repaired but never replaced', async () => {
+            const w = world({ registersAfterMs: null, boundKey: 'warm:org-a/env-1/a1b2c3d4e5f6' });
+            const logged = logOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
+            expect(w.provider.hosts.size).toBe(1);
+            expect(repairs(w).length).toBe(1);
+            expect(logged.some((l) => l.msg === 'fleet.host.replaced')).toBe(false);
+        });
+
+        it('a repair that cannot run is only logged: the host keeps waiting and is replaced at the deadline', async () => {
+            const w = world({ registersByHost: [null, 20_000] });
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const logged = logOf(w);
+            w.provider.failNext('exec', new ProviderError('transient', 'http_502', { status: 502 }));
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(logged.find((l) => l.msg === 'fleet.host.repair')!.fields).toMatchObject({ ok: false, failedUnits: [] });
+            expect(w.provider.hosts.size).toBe(2);
         });
     });
 
@@ -599,7 +712,9 @@ describe('the perRun host workflow', () => {
             const logged = logOf(w);
             expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
             expect(begin(logged)).toMatchObject({ reasons: ['host_registration_timeout'], claimIds: [] });
-            expect(hostLines(logged).length).toBe(3);
+            // The first host and its replacement each leave their journal: three lines per host.
+            expect(hostLines(logged).length).toBe(6);
+            expect(logged.filter((l) => l.msg === 'fleet.host_logs.begin').map((l) => l.fields.hostId)).toEqual([w.hostId, `${w.hostId}-r1`]);
         });
 
         it('a machine that cannot be read is destroyed all the same, and the log says why there are no lines', async () => {
