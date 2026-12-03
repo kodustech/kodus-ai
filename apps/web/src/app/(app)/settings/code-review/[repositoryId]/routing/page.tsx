@@ -533,6 +533,9 @@ function RoutingSettings() {
                             )}
                         </CardContent>
                     </Card>
+                    {showRuntime && !globalScope && (
+                        <RuntimeRoutingSection repositoryId={repositoryId} destinationsOnly />
+                    )}
                 </Page.Content>
             </Page.Root>
         );

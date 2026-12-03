@@ -1,11 +1,13 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom";
 
+import { Action } from "@services/permissions/types";
 import { usePermission } from "@services/permissions/hooks";
 import type { RuntimeRepositorySettings } from "@services/runtime/contracts";
 import {
     useRuntimeEnvironments,
     useRuntimeSettings,
+    useUpdateEnvironmentRepository,
     useUpdateRuntimeRepositorySettings,
 } from "@services/runtime/queries";
 import { fireEvent, render, screen, within } from "@testing-library/react";
@@ -16,11 +18,37 @@ jest.mock("@services/permissions/hooks", () => ({ usePermission: jest.fn() }));
 jest.mock("@services/runtime/queries", () => ({
     useRuntimeSettings: jest.fn(),
     useRuntimeEnvironments: jest.fn(),
+    useUpdateEnvironmentRepository: jest.fn(),
     useUpdateRuntimeRepositorySettings: jest.fn(),
 }));
 jest.mock("@components/ui/toaster/use-toast", () => ({ toast: jest.fn() }));
 
 const mutate = jest.fn();
+const updateEnvironment = jest.fn();
+const environmentsWithShop = [
+    {
+        environmentId: "env-own",
+        repositoryId: "repo-1",
+        repositoryName: "acme/shop",
+        managed: true,
+    },
+    {
+        environmentId: "env-target",
+        repositoryId: "repo-2",
+        repositoryName: "acme/api",
+        managed: true,
+        repositories: [
+            { repositoryId: "repo-1", role: "member", triggers: false },
+        ],
+    },
+    {
+        environmentId: "env-archived",
+        repositoryId: "repo-1",
+        repositoryName: "acme/archived",
+        managed: false,
+    },
+];
+
 const repositories: RuntimeRepositorySettings[] = [
     {
         repositoryId: "repo-1",
@@ -46,6 +74,11 @@ beforeAll(() => {
 });
 beforeEach(() => {
     mutate.mockReset();
+    updateEnvironment.mockReset();
+    (useUpdateEnvironmentRepository as jest.Mock).mockReturnValue({
+        mutate: updateEnvironment,
+        isPending: false,
+    });
     (usePermission as jest.Mock).mockReturnValue(true);
     (useRuntimeSettings as jest.Mock).mockReturnValue({
         data: { repositories },
@@ -60,6 +93,57 @@ beforeEach(() => {
 });
 
 describe("the Kody Runtime section of Code Review routing", () => {
+    it("routes a repository's pull requests to the chosen environment without changing its mode", () => {
+        (useRuntimeEnvironments as jest.Mock).mockReturnValue({
+            data: environmentsWithShop,
+        });
+        render(<RuntimeRoutingSection repositoryId="repo-1" />);
+
+        expect(
+            screen.getByRole("switch", { name: /pull requests in shop/ }),
+        ).toBeChecked();
+        expect(
+            screen.queryByRole("switch", { name: /archived/ }),
+        ).not.toBeInTheDocument();
+        const member = screen.getByRole("switch", {
+            name: /pull requests in api/,
+        });
+        expect(member).not.toBeChecked();
+        fireEvent.click(member);
+        expect(updateEnvironment).toHaveBeenCalledWith({
+            environmentId: "env-target",
+            repositoryId: "repo-1",
+            triggers: true,
+        });
+        expect(mutate).not.toHaveBeenCalled();
+    });
+
+    it("shows the destinations read-only to a user without environment management access", () => {
+        (useRuntimeEnvironments as jest.Mock).mockReturnValue({
+            data: environmentsWithShop,
+        });
+        (usePermission as jest.Mock).mockImplementation(
+            (action) => action !== Action.Manage,
+        );
+        render(<RuntimeRoutingSection repositoryId="repo-1" />);
+        expect(
+            screen.getByRole("switch", { name: /pull requests in api/ }),
+        ).toBeDisabled();
+    });
+
+    it("keeps environment destinations available when review providers are unavailable", () => {
+        (useRuntimeEnvironments as jest.Mock).mockReturnValue({
+            data: environmentsWithShop,
+        });
+        render(
+            <RuntimeRoutingSection repositoryId="repo-1" destinationsOnly />,
+        );
+        expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+        expect(
+            screen.getByRole("switch", { name: /pull requests in api/ }),
+        ).toBeEnabled();
+    });
+
     it("lists every repository with its two selects on the global page", () => {
         render(<RuntimeRoutingSection repositoryId="global" />);
 

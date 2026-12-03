@@ -38,7 +38,7 @@ import {
     usePermissionOnEvery,
 } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import { shortRepositoryName } from "@services/runtime/format";
+import { shortRepositoryName, shortSha } from "@services/runtime/format";
 import {
     blockerAnchorId,
     groupBlockersBySignature,
@@ -657,6 +657,38 @@ export const EnvironmentDetailPage = ({
                         ready; the pull request&apos;s code never runs here.
                     </p>
                     <EnvironmentSetupCard env={env} />
+                    {repositories.some((repo) => repo.lastSetupSha) && (
+                        <TableContainer>
+                            <Table aria-label="Repository commits in the last setup">
+                                <TableBody>
+                                    {repositories.map((repo) => (
+                                        <TableRow key={repo.repositoryId}>
+                                            <TableCell>
+                                                {repo.fullName ||
+                                                    repo.repositoryName}
+                                            </TableCell>
+                                            <TableCell>
+                                                {repo.lastSetupSha ? (
+                                                    <code
+                                                        title={
+                                                            repo.lastSetupSha
+                                                        }>
+                                                        {shortSha(
+                                                            repo.lastSetupSha,
+                                                        )}
+                                                    </code>
+                                                ) : (
+                                                    <span className="text-text-tertiary">
+                                                        Not in the last setup
+                                                    </span>
+                                                )}
+                                            </TableCell>
+                                        </TableRow>
+                                    ))}
+                                </TableBody>
+                            </Table>
+                        </TableContainer>
+                    )}
                     <KodyAttempts learn={env.setup?.learn} />
                 </RuntimeDisclosure>
 
