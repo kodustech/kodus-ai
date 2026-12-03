@@ -4,7 +4,7 @@
 #
 #   build-cell-base.sh --from <base> --to <new-name> [--build | --cell-binary <path>]
 #                      [--allow-no-build-state] [--dry-run] [--smoke] [--template-build-runtime runc]
-#                      [--workload-runtime runc] [--swap-gb N]
+#                      [--workload-runtime runc] [--swap-gb N] [--claim-limits required]
 #
 # --template-build-runtime runc: adds -gvisor-template-build-runtime runc to CELL_ARGS (every cell.env), so a host of
 # this base bound to an environment template builds outside gVisor; every other host keeps gVisor (the cell decides by
@@ -15,6 +15,16 @@
 # --swap-gb N: a boot unit makes and enables an N GiB swapfile before the cell starts (swap-ensure.sh). The cell lets
 # each capped compose service swap as much as its memory cap; boat's own 2 GiB swapfile leaves a service at its cap
 # OOM-killed while the host has memory free. gvisor only.
+#
+# --claim-limits required: turns on -gvisor-claim-limits with the cgroupfs backend (off by default). The services of a
+# claim then share ONE aggregate cgroup ceiling (the claim's size) instead of the fixed per-service split of memplan.go
+# (data store 512 MB, app 4:1 over the rest), so an app can use what the data stores leave. Host side:
+# claim-limits-ensure.sh (Docker cgroupfs driver, runsc --oci-seccomp, a delegated /sys/fs/cgroup/kodus-claims, remade
+# at boot). Adds -gvisor-claim-limits required, -gvisor-claim-limit-backend cgroupfs and -gvisor-claim-cgroup-root to
+# CELL_ARGS of every cell.env; refuses a CELL_ARGS with -gvisor-warm-fork-reset or -memory-admission off (the cell
+# refuses both with claim limits). Step 9 then fails the build when a claim-limits-* or memory-admission preflight row
+# is not ok. gvisor only. A ready Run claim settles to what it holds plus room and never rises; a suite shard is not
+# settled (docs/runtime/knobs.md -gvisor-mem-ready).
 #
 # Names are boat saved snapshots: kodus-cell-<release>-<backend>-vN
 # (dev: kodus-cell-dev-<sha9>-gvisor-vN). --build is the default.
@@ -60,7 +70,8 @@ NAME_RE='^kodus-cell-[a-z0-9-]+-v[0-9]+$'
 MODULE=github.com/kodustech/kodus-ai/apps/runtime-cell
 HOST_BIN=/opt/kodus-cell/current/bin/cell
 STAGE=/home/user/stage
-FROM="" TO="" BIN="" MODE=build DRY=0 ALLOW_NO_STATE=0 SMOKE=0 TEMPLATE_RT="" WORKLOAD_RT="" SWAP_GB=""
+FROM="" TO="" BIN="" MODE=build DRY=0 ALLOW_NO_STATE=0 SMOKE=0 TEMPLATE_RT="" WORKLOAD_RT="" SWAP_GB="" CLAIM_LIMITS=""
+CLAIM_ROOT=/sys/fs/cgroup/kodus-claims
 HOST_ID=""
 BACKEND=gvisor KIT_IMAGE="" KIT_DIR="" KIT_DIGEST="" STATE_GB=60 DATA_GB=20 HOST_POLICY=dedicated SKIP_COSIGN=0 VERIFY=0
 FC_NAME_RE='^kodus-cell-[a-z0-9-]+-fc-v[0-9]+$'
@@ -85,6 +96,7 @@ while [ $# -gt 0 ]; do
     --template-build-runtime) TEMPLATE_RT=${2:-}; shift 2 ;;
     --workload-runtime) WORKLOAD_RT=${2:-}; shift 2 ;;
     --swap-gb) SWAP_GB=${2:-}; shift 2 ;;
+    --claim-limits) CLAIM_LIMITS=${2:-}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --smoke) SMOKE=1; shift ;;
     --host) USE_HOST=$2; shift 2 ;;
@@ -254,6 +266,10 @@ else
   [[ "$FROM" != *-fc-* ]] || die "--from is a firecracker base: pass --backend firecracker"
   [ "$VERIFY" = 0 ] || die "--verify is for --backend firecracker"
 fi
+if [ -n "$CLAIM_LIMITS" ]; then
+  [ "$CLAIM_LIMITS" = required ] || die "--claim-limits takes required"
+  [ "$BACKEND" = gvisor ] || die "--claim-limits is for a gvisor base"
+fi
 if [ "$VERIFY" = 0 ]; then
   [[ "$TO" =~ $NAME_RE ]] || die "--to must match $NAME_RE"
   [ "$FROM" != "$TO" ] || die "--from and --to are the same"
@@ -383,6 +399,24 @@ if [ -n "$WORKLOAD_RT" ]; then
   fi
 fi
 
+if [ -n "$CLAIM_LIMITS" ]; then
+  step "8a" "claim limits: refuse flags the cell refuses with them, then add the flags"
+  if [ "$DRY" = 1 ]; then
+    log "would: refuse -gvisor-warm-fork-reset and -memory-admission off in CELL_ARGS; add -gvisor-claim-limits required -gvisor-claim-limit-backend cgroupfs -gvisor-claim-cgroup-root $CLAIM_ROOT to CELL_ARGS of every cell.env"
+  else
+    run "refuse a CELL_ARGS the cell would refuse with claim limits" boat_exec "$HOST_ID" sudo sh -c \
+      'for f in /etc/kodus/cell/cell.env /opt/kodus-cell/releases/*/cell.env; do [ -f "$f" ] || continue; if sed -n "s/^CELL_ARGS=//p" "$f" | grep -Eq -- "-gvisor-warm-fork-reset([ =]true| |\"|$)|-memory-admission(=| )false"; then echo "$f: -gvisor-warm-fork-reset or -memory-admission=false: the cell refuses either with claim limits" >&2; exit 1; fi; done' \
+      || die "CELL_ARGS has a flag that claim limits refuse (see above): remove it from the base first"
+    run "add claim limits flags to CELL_ARGS of every cell.env" boat_exec "$HOST_ID" sudo sh -c \
+      'for f in /etc/kodus/cell/cell.env /opt/kodus-cell/releases/*/cell.env; do [ -f "$f" ] || continue; grep -q -- "-gvisor-claim-limits" "$f" || sed -i "s|^CELL_ARGS=\"\(.*\)\"\$|CELL_ARGS=\"\1 -gvisor-claim-limits required -gvisor-claim-limit-backend cgroupfs -gvisor-claim-cgroup-root '"$CLAIM_ROOT"'\"|" "$f"; grep -q -- "-gvisor-claim-limits required" "$f" || exit 1; done' \
+      || die "could not add the claim limits flags to CELL_ARGS"
+  fi
+  [ -f "$HERE/claim-limits-ensure.sh" ] || die "claim-limits-ensure.sh is not next to this script"
+  run "push claim-limits-ensure.sh -> $STAGE/" boat_push "$HOST_ID" "$HERE/claim-limits-ensure.sh" "$STAGE/claim-limits-ensure.sh"
+  run "install kodus-claim-limits.service (Docker cgroupfs driver, runsc --oci-seccomp, $CLAIM_ROOT) and check it" boat_exec "$HOST_ID" sudo bash "$STAGE/claim-limits-ensure.sh" install \
+    || die "the host is not ready for claim limits (see the lines above)"
+fi
+
 if [ "$FC" = 0 ]; then
   # boat restores the snapshot's files after dockerd started, so a snapshot's daemon.json is not read at boot
   # (docker-runtimes-ensure.sh): a boot unit reloads Docker; the build fails unless docker info lists runsc now.
@@ -419,7 +453,17 @@ elif [ "$DRY" = 1 ]; then
   log "would: $HOST_BIN preflight -config /etc/kodus/cell/cell.yaml <CELL_ARGS>"
 else
   PF="$HOST_BIN preflight -config /etc/kodus/cell/cell.yaml \$(sed -n 's/^CELL_ARGS=\"\\(.*\\)\"\$/\\1/p' /etc/kodus/cell/cell.env) 2>&1 | tail -25"
-  boat_exec "$HOST_ID" sudo sh -c "$PF" || log "WARNING: preflight failed; read the lines above (hub and egress-container fail on a sealed host)"
+  PF_OUT=$(boat_exec "$HOST_ID" sudo sh -c "$PF") && PF_RC=0 || PF_RC=$?
+  printf '%s\n' "$PF_OUT"
+  [ "$PF_RC" = 0 ] || log "WARNING: preflight failed; read the lines above (hub and egress-container fail on a sealed host)"
+  if [ -n "$CLAIM_LIMITS" ]; then
+    # The cell's own refusal is the gate: the tail above may cut rows, so ask for the claim limits rows again.
+    ROWS=$(boat_exec "$HOST_ID" sudo sh -c "${PF%| tail -25} | grep -E '^(ok|warn|fail) +(claim-limits-|memory-admission|settings)'") || true
+    printf '%s\n' "$ROWS"
+    printf '%s\n' "$ROWS" | grep -Eq '^ok +claim-limits-socket' && printf '%s\n' "$ROWS" | grep -Eq '^ok +claim-limits-cgroup' && printf '%s\n' "$ROWS" | grep -Eq '^ok +claim-limits-root' \
+      || die "the cell's preflight does not pass the claim-limits-socket, claim-limits-cgroup and claim-limits-root rows (see above)"
+    ! printf '%s\n' "$ROWS" | grep -Eq '^fail ' || die "the cell's preflight fails a settings or memory-admission row with claim limits on (see above)"
+  fi
 fi
 
 step 10 "remove stage again, then seal"
