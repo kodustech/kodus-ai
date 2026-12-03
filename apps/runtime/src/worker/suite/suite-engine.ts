@@ -153,7 +153,7 @@ export interface SuiteHostDemand {
 
 export interface SuiteEngineDeps {
     env: Pick<EnvironmentRuntime, 'acquire' | 'exec' | 'release'>;
-    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results' | 'closeShards' | 'recordShardDiagnostics' | 'recordShardBlocker'>>;
+    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts'> & Partial<Pick<PgSuiteRuns, 'markRunning' | 'markShard' | 'results' | 'closeShards' | 'recordShardDiagnostics' | 'recordShardBlocker'>>;
     /**
      * The claims the hub still holds for the run (`runtime_claims` by run id, the suite run id): what the run gives back when it
      * ends, beyond the ones this engine knows. A restarted process lost its list, and an acquire in flight when the run ended has
@@ -1061,6 +1061,9 @@ export class SuiteEngine {
     private async markShard(ctx: RunCtx, shard: number, moment: 'running' | 'finished'): Promise<void> {
         const marked = this.d.runs.markShard?.(ctx.req.organizationId, ctx.req.suiteRunId, shard, moment, new Date(this.d.clock.now()));
         if (marked) await settled(marked, 'suite_shard_mark');
+        // The run is `requested` until a shard has its host; from then its results stream in, so it is `running` (it stayed `requested` to the end, dev 2026-12-03).
+        const running = moment === 'running' ? this.d.runs.markRunning?.(ctx.req.organizationId, ctx.req.suiteRunId) : undefined;
+        if (running) await settled(running, 'suite_run_mark_running');
     }
 
     private async runShard(ctx: RunCtx, shard: ShardRun, claimId: string, runnable: readonly string[]): Promise<void> {

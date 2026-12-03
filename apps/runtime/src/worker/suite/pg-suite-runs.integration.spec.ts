@@ -57,6 +57,18 @@ const run: SuiteRunRecord = {
         ]);
     });
 
+    it('moves a requested run to running once, and never moves a finished one back', async () => {
+        await store.create(run);
+        const state = async () => (await store.get('org-a', run.suiteRunId))?.state;
+        await store.markRunning('org-b', run.suiteRunId);
+        expect(await state()).toBe('requested');
+        await store.markRunning('org-a', run.suiteRunId);
+        expect(await state()).toBe('running');
+        await store.finish('org-a', run.suiteRunId, 'passed', new Date('2026-11-24T10:05:00Z'));
+        await store.markRunning('org-a', run.suiteRunId);
+        expect(await state()).toBe('passed');
+    });
+
     it('records when a shard started and finished, only for its own organization', async () => {
         await store.create(run);
         await store.savePlan('org-a', run.suiteRunId, [{ shard: 0, specs: ['a.cy.ts'] }]);

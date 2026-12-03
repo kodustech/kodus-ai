@@ -165,6 +165,11 @@ export class PgSuiteRuns {
         return r.rows.map((x) => ({ suiteRunId: x.suite_run_id, mode: x.mode }));
     }
 
+    /** A run whose first shard has its host moves from `requested` to `running`; a run that already moved or ended stays as it is. */
+    async markRunning(organizationId: string, suiteRunId: string): Promise<void> {
+        await this.pool.query(`UPDATE runtime.runtime_suite_runs SET state = 'running', updated_at = now() WHERE organization_id = $1 AND suite_run_id = $2 AND state = 'requested' AND finished_at IS NULL`, [organizationId, suiteRunId]);
+    }
+
     /** The first conclusion stays: a run that ended is never moved again. */
     async finish(organizationId: string, suiteRunId: string, state: SuiteRunState, at: Date, end: SuiteRunEnd = {}): Promise<void> {
         await this.pool.query(
