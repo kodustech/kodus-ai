@@ -448,6 +448,17 @@ sequenceDiagram
   workflow retires the cell, destroys the host and marks the demand row failed with a reason from a closed set. The
   directory turns a failed demand into `host_unavailable` naming the pool, so the Run gets a blocker card instead of
   waiting to its 45 minutes.
+- **Repair once, replace once (built).** A cell whose first start failed because a unit it requires (enroll, injector, egress, docker)
+  failed stays down: systemd's `Restart=on-failure` does not cover a start failed by a dependency (dev, 2026-12-03: about 3 to 5% of hosts;
+  healthy hosts register at p50 163 s, p99 439 s). A host that is `running` but not registered after `perRun.repairAfterSeconds` (360 s by
+  default, below `registrationTimeoutSeconds`) gets one repair through the provider's `exec` (step `repair`): `systemctl --failed`, then
+  `systemctl reset-failed` and `systemctl start --no-block kodus-cell.service`; it logs `fleet.host.repair` (host, provider id, bound key, the
+  failed unit names, `ok`) and keeps waiting. A host still not registered at `registrationTimeoutSeconds` is not the end of its slot: its row is
+  marked `failed` (`registration_timeout`), it is torn down as any failed host (journal captured, cell retired, machine destroyed), and one
+  replacement is made for the same bound key with its own host row `<hostId>-r1`, a new token and a fresh deadline (steps carry the suffix `@r1`);
+  `fleet.host.replaced` (warn) names both provider ids. The replacement is repaired the same way; if it does not register either, the demand
+  fails `registration_timeout` as before. At most one replacement per slot; a warm host is repaired but never replaced. The demand row keeps the
+  first host id; the Run and suite shards find the cell by bound key, so a replacement is invisible to them except for the longer wait.
 - **Cell logs of a host that had trouble (built).** The cell logs to the `kodus-cell` journal on the host, and a destroyed host
   takes it along. In the teardown, before the retire and the destroy, the workflow reads `runtime_claims`, `runtime_claim_blockers`
   and `runtime_pr_images` (DBOS step `hostlogs.read`). When a claim on the host's cell ended `blocked` or `failed`, a

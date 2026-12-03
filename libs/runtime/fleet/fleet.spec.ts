@@ -1,5 +1,5 @@
 import { isProviderError, ProviderError } from './provider-error';
-import { HostPoolSchema, isControlled, parseHostPool, poolSpecHash } from './pool';
+import { HostPoolSchema, isControlled, parseHostPool, poolSpecHash, repairAfterSeconds } from './pool';
 import { describeHostProviderConformance, FakeHostProvider } from './testing';
 
 const boatPool = {
@@ -15,6 +15,15 @@ const boatPool = {
 };
 
 describe('host pools', () => {
+    it('perRun.repairAfterSeconds must be below perRun.registrationTimeoutSeconds, and defaults to 360 s (60% of a short timeout)', () => {
+        const withPerRun = (perRun: object) => ({ ...boatPool, perRun });
+        expect(parseHostPool(withPerRun({ registrationTimeoutSeconds: 600, repairAfterSeconds: 300 })).perRun.repairAfterSeconds).toBe(300);
+        expect(() => parseHostPool(withPerRun({ registrationTimeoutSeconds: 600, repairAfterSeconds: 600 }))).toThrow(/repairAfterSeconds must be below/);
+        expect(() => parseHostPool(withPerRun({ registrationTimeoutSeconds: 600, repairAfterSeconds: 900 }))).toThrow(/repairAfterSeconds must be below/);
+        expect(repairAfterSeconds(parseHostPool(withPerRun({})).perRun)).toBe(360);
+        expect(repairAfterSeconds(parseHostPool(withPerRun({ registrationTimeoutSeconds: 60 })).perRun)).toBe(36);
+    });
+
     it('a perRun boat pool parses with the safe defaults: no env, no snapshots, no monitoring, fail fast', () => {
         const pool = parseHostPool(boatPool);
         expect(pool.lifecycle).toBe('perRun');

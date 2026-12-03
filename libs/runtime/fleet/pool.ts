@@ -106,6 +106,12 @@ export const HostPoolSchema = z
         perRun: z
             .strictObject({
                 registrationTimeoutSeconds: z.number().int().min(60).max(3600).default(600),
+                /**
+                 * A host that is running but whose cell has not registered after this long gets one repair (the failed units are reset and
+                 * the cell started again); one that still has not registered at `registrationTimeoutSeconds` is replaced once. Must be
+                 * below `registrationTimeoutSeconds`. Absent: 360, or 60% of the timeout when that is lower.
+                 */
+                repairAfterSeconds: z.number().int().min(30).max(3600).optional(),
                 maxRunMinutes: z.number().int().min(5).max(24 * 60).default(120),
                 /**
                  * Warm hosts (section 7.0.1): per organization and environment, this many hosts are kept made from the environment's
@@ -150,9 +156,15 @@ export const HostPoolSchema = z
     .superRefine((p, ctx) => {
         if (p.hostClass.provider !== p.provider) ctx.addIssue({ code: 'custom', path: ['hostClass', 'provider'], message: `the class's provider (${p.hostClass.provider}) is not the pool's (${p.provider})` });
         if (p.lifecycle === 'pooled' && p.provider !== 'static' && !p.capacity) ctx.addIssue({ code: 'custom', path: ['capacity'], message: 'a pooled pool a controller drives needs capacity' });
+        if (p.perRun.repairAfterSeconds !== undefined && p.perRun.repairAfterSeconds >= p.perRun.registrationTimeoutSeconds)
+            ctx.addIssue({ code: 'custom', path: ['perRun', 'repairAfterSeconds'], message: 'perRun.repairAfterSeconds must be below perRun.registrationTimeoutSeconds' });
         if (p.lifecycle === 'perRun' && p.provider === 'static') ctx.addIssue({ code: 'custom', path: ['lifecycle'], message: 'a static pool cannot create a host per Run' });
     });
 export type HostPool = z.infer<typeof HostPoolSchema>;
+
+/** When a running host that has not registered gets its one repair: the pool's `repairAfterSeconds`, else 360 s (60% of the timeout when that is lower). */
+export const repairAfterSeconds = (perRun: Pick<HostPool['perRun'], 'registrationTimeoutSeconds' | 'repairAfterSeconds'>): number =>
+    perRun.repairAfterSeconds ?? Math.min(360, Math.floor(perRun.registrationTimeoutSeconds * 0.6));
 
 export const parseHostPool = (input: unknown): HostPool => HostPoolSchema.parse(input);
 
