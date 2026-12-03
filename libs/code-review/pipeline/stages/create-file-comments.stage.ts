@@ -15,7 +15,6 @@ import {
 import { resolveAddedLineAnchor } from '@libs/common/utils/resolve-added-line-anchor';
 import { PlatformType } from '@libs/core/domain/enums';
 import {
-    ClusteringType,
     CodeReviewConfig,
     CodeSuggestion,
     Comment,
@@ -406,32 +405,6 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         reviewedCommit?: string,
     ) {
         try {
-            // Children in a cluster are merged into their parent's
-            // actionStatement upstream, so we skip posting them as
-            // separate comments. Mark them with DISCARDED_BY_CLUSTERING
-            // so they still reach Mongo instead of vanishing silently
-            // — helps reconcile when a cluster link gets orphaned.
-            const relatedOrphans = sortedPrioritizedSuggestions.filter(
-                (s) => s.clusteringInformation?.type === ClusteringType.RELATED,
-            );
-            if (relatedOrphans.length > 0 && allDiscardedSuggestions) {
-                for (const orphan of relatedOrphans) {
-                    allDiscardedSuggestions.push({
-                        ...orphan,
-                        priorityStatus: PriorityStatus.DISCARDED_BY_CLUSTERING,
-                        deliveryStatus: DeliveryStatus.NOT_SENT,
-                    });
-                }
-                this.logger.log({
-                    message: `[CREATE-COMMENTS] ${relatedOrphans.length} related cluster children marked DISCARDED_BY_CLUSTERING`,
-                    context: this.stageName,
-                    metadata: {
-                        prNumber: pullRequest.number,
-                        count: relatedOrphans.length,
-                    },
-                });
-            }
-
             // Skip suggestions pointing at files deleted in this PR — posting
             // a comment on a removed file fails on every git provider (no line
             // to attach to) and creates misleading reviews.
@@ -442,10 +415,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             );
 
             const candidateSuggestions = sortedPrioritizedSuggestions.filter(
-                (suggestion) =>
-                    suggestion.clusteringInformation?.type !==
-                        ClusteringType.RELATED &&
-                    !removedFiles.has(suggestion.relevantFile),
+                (suggestion) => !removedFiles.has(suggestion.relevantFile),
             );
 
             // GitLab only: a discussion anchored on a context (unchanged) line

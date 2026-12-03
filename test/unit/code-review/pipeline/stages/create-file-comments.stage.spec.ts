@@ -5,7 +5,6 @@ import { PULL_REQUESTS_SERVICE_TOKEN } from '@/platformData/domain/pullRequests/
 import { SUGGESTION_SERVICE_TOKEN } from '@/code-review/domain/contracts/SuggestionService.contract';
 import { CodeReviewPipelineContext } from '@/code-review/pipeline/context/code-review-pipeline.context';
 import { PlatformType } from '@/core/domain/enums';
-import { ClusteringType } from '@/core/infrastructure/config/types/general/codeReview.type';
 
 // Mock logger to silence logs during tests
 jest.mock('@libs/core/log/logger', () => ({
@@ -235,12 +234,10 @@ describe('CreateFileCommentsStage', () => {
                 {
                     id: 's-kept',
                     relevantFile: 'kept.ts',
-                    clusteringInformation: { type: ClusteringType.PARENT },
                 },
                 {
                     id: 's-removed',
                     relevantFile: 'deleted.ts',
-                    clusteringInformation: { type: ClusteringType.PARENT },
                 },
             ];
 
@@ -257,32 +254,6 @@ describe('CreateFileCommentsStage', () => {
             const lineComments = postedLineComments();
             expect(lineComments).toHaveLength(1);
             expect(lineComments[0].suggestion.id).toBe('s-kept');
-        });
-
-        it('should filter out RELATED suggestions from line comments', async () => {
-            const suggestions = [
-                {
-                    id: 's1',
-                    relevantFile: 'test.ts',
-                    clusteringInformation: { type: ClusteringType.PARENT },
-                },
-                {
-                    id: 's2',
-                    relevantFile: 'test.ts',
-                    clusteringInformation: { type: ClusteringType.RELATED },
-                },
-            ];
-
-            const context = createBaseContext({
-                validSuggestions: suggestions,
-                changedFiles: [{ filename: 'test.ts' } as any],
-            });
-
-            await (stage as any).executeStage(context);
-
-            const lineComments = postedLineComments();
-            expect(lineComments).toHaveLength(1);
-            expect(lineComments[0].suggestion.id).toBe('s1');
         });
     });
 

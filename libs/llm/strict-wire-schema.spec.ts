@@ -21,7 +21,6 @@ import { policyEligibilityOutputSchema } from '@libs/code-review/domain/approval
 // consumer files (now exported so this governance suite can prove them
 // strict-wire-safe before they 400 a BYOK-OpenAI customer).
 import { LLMDecisionExtractionSchema as llmDecisionExtractionSchemaSession } from '@libs/cli-review/application/use-cases/classify-session.use-case';
-import { repeatedClusteringSchema } from '@libs/code-review/infrastructure/adapters/services/commentManager.service';
 import {
     severityAnalysisSchema,
     implementationCheckSchema,
@@ -117,10 +116,6 @@ describe('zodToStrictWireSchema', () => {
         [
             'LLMDecisionExtractionSchema (cli session classifier)',
             llmDecisionExtractionSchemaSession,
-        ],
-        [
-            'repeatedClusteringSchema (comment clustering)',
-            repeatedClusteringSchema,
         ],
         ['severityAnalysisSchema (llmAnalysis)', severityAnalysisSchema],
         ['implementationCheckSchema (llmAnalysis)', implementationCheckSchema],
@@ -323,7 +318,7 @@ describe('runStructuredReviewCall — strict-wire contract across ALL call sites
         'libs/kodyRules/infrastructure/adapters/services/kody-rule-summary.service.ts', // decomposeOutputSchema (+ compilerOutputSchema, already covered)
         // Phase 3 consumer migrations.
         'libs/cli-review/application/use-cases/classify-session.use-case.ts', // LLMDecisionExtractionSchema
-        'libs/code-review/infrastructure/adapters/services/commentManager.service.ts', // repeatedClusteringSchema
+        'libs/code-review/infrastructure/adapters/services/commentManager.service.ts', // prSummaryOutputSchema (inline)
         'libs/code-review/infrastructure/adapters/services/commentAnalysis.service.ts', // commentCategorizerSchema, commentIrrelevanceFilterSchema, kodyRulesGenerator{,DuplicateFilter,QualityFilter}Schema
         'libs/code-review/infrastructure/adapters/services/documentation-llm-planner.service.ts', // DocumentationPlannerSchema
         'libs/code-review/infrastructure/adapters/services/llmAnalysis.service.ts', // severityAnalysisSchema, implementationCheckSchema
