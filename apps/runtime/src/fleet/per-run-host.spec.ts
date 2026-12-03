@@ -575,7 +575,7 @@ describe('the perRun host workflow', () => {
             ]);
             expect(JSON.stringify(logged)).not.toContain(SECRET);
             expect(logged.map((l) => l.msg).filter((m) => m.startsWith('fleet.host_log')).at(-1)).toBe('fleet.host_logs.end');
-            expect(w.provider.execCommands.map((c) => c.command)).toEqual(['sudo journalctl -u kodus-cell --no-pager -o cat -n 2000', 'sudo dmesg -T | tail -200']);
+            expect(w.provider.execCommands.map((c) => c.command)).toEqual(['sudo journalctl -u kodus-cell -u kodus-cell-reaper --no-pager -o cat -n 2000', 'sudo dmesg -T | tail -200']);
             expect(w.provider.execCommands.every((c) => c.timeoutSeconds <= 30)).toBe(true);
         });
 

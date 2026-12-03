@@ -107,7 +107,7 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 	g.label(labels)
 	labels["kodus.image"] = spec.ImageID
 	labels[labelMachine] = name
-	resolv, err := d.claimResolv(spec.ClaimGroupID)
+	resolv, err := d.claimResolv(ctx, spec.ClaimGroupID)
 	if err != nil {
 		return driver.MachineRef{}, err
 	}

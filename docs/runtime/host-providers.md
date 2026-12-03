@@ -452,7 +452,7 @@ sequenceDiagram
   takes it along. In the teardown, before the retire and the destroy, the workflow reads `runtime_claims`, `runtime_claim_blockers`
   and `runtime_pr_images` (DBOS step `hostlogs.read`). When a claim on the host's cell ended `blocked` or `failed`, a
   `workload_state` blocker row exists, a PR image whose builder claim ran there ended `failed`, or the host itself failed
-  (`host_lost`, `registration_timeout`, ...), step `hostlogs.capture` runs `journalctl -u kodus-cell -n 2000` and `dmesg -T | tail -200` on
+  (`host_lost`, `registration_timeout`, ...), step `hostlogs.capture` runs `journalctl -u kodus-cell -u kodus-cell-reaper -n 2000` (the cell and its reaper) and `dmesg -T | tail -200` on
   the machine through the provider's `exec` (boat `POST /sandboxes/{id}/commands`; it works while the cell is down) and writes them to
   the fleet's stdout: `fleet.host_logs.begin` (host, provider id, org, bound key, the newest 20 claim ids, reasons, line count, `unread`
   naming a section that could not be read), then one `fleet.host_log` per host line (`section`, `n`, `part` for a line longer than 480

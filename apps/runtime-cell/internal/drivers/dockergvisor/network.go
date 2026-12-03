@@ -75,15 +75,38 @@ func (d *Driver) writeResolv(network, egress string) error {
 }
 
 // claimResolv is the resolv.conf a claim's machines mount ("" with no egress).
-func (d *Driver) claimResolv(network string) (string, error) {
+// A file gone while the egress is still on the network is written again from
+// the egress's address there (its content is only that address) and logged:
+// a dev Run lost it between PrepareClaim and the first create, cause not
+// found, and the claim failed for a file the cell can make again.
+func (d *Driver) claimResolv(ctx context.Context, network string) (string, error) {
 	if d.cfg.EgressContainer == "" {
 		return "", nil
 	}
 	p := d.resolvPath(network)
-	if _, err := os.Stat(p); err != nil {
-		return "", fmt.Errorf("dockergvisor: no resolver for %s: %w", network, err)
+	_, err := os.Stat(p)
+	if err == nil {
+		return p, nil
 	}
-	return p, nil
+	if errors.Is(err, os.ErrNotExist) {
+		if addr := d.egressAddressOn(ctx, network); addr != "" {
+			if werr := d.writeResolv(network, addr); werr == nil {
+				d.log().Warn("claim.resolver.rewritten", "network", network, "reason", "missing")
+				return p, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("dockergvisor: no resolver for %s: %w", network, err)
+}
+
+// egressAddressOn is the egress container's address on network, "" when it is
+// not on it (the network is gone or was never wired).
+func (d *Driver) egressAddressOn(ctx context.Context, network string) string {
+	cs, err := d.d.Inspect(ctx, d.cfg.EgressContainer)
+	if err != nil || len(cs) != 1 {
+		return ""
+	}
+	return cs[0].Networks[network]
 }
 
 // ReleaseClaim removes the claim's network, only when it carries this
@@ -130,6 +153,7 @@ func (d *Driver) ReleaseClaim(ctx context.Context, n driver.ClaimNetwork) error 
 		if err := os.Remove(d.resolvPath(n.WorkloadGroupID)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		d.log().Info("claim.resolver.removed", "network", n.WorkloadGroupID, "by", "release_claim")
 	}
 	if err := d.place.RemoveNetwork(ctx, n.WorkloadGroupID); err != nil {
 		return err

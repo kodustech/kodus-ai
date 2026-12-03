@@ -79,7 +79,7 @@ func (r BrowserRunner) Run(ctx context.Context, spec browser.RunSpec, job []byte
 		return err
 	}
 	network := d.claimNetwork(spec.ClaimID)
-	resolv, err := d.claimResolv(network)
+	resolv, err := d.claimResolv(ctx, network)
 	if err != nil {
 		return err
 	}

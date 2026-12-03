@@ -416,6 +416,8 @@ func (r *Reaper) releaseNetworks(ctx context.Context, names []string) error {
 		}
 		if err := os.Remove(filepath.Join(r.cfg.WorkDir, "resolv", n+".conf")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
+		} else {
+			r.cfg.Log.Info("claim.resolver.removed", "network", n, "by", "reaper")
 		}
 		errs = append(errs, r.d.NetworkRemove(ctx, n))
 	}

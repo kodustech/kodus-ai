@@ -12,7 +12,7 @@ import { TELEMETRY_SECRET_SHAPES } from '@libs/runtime/telemetry/telemetry-guard
 export const HOST_LOGS_TIMEOUT_MS = 30_000;
 /** Per section; the journal and dmesg together stay within 512 KiB. */
 export const HOST_LOGS_SECTION_BYTES = 256 * 1024;
-export const JOURNAL_COMMAND = 'sudo journalctl -u kodus-cell --no-pager -o cat -n 2000';
+export const JOURNAL_COMMAND = 'sudo journalctl -u kodus-cell -u kodus-cell-reaper --no-pager -o cat -n 2000';
 export const DMESG_COMMAND = 'sudo dmesg -T | tail -200';
 
 export interface HostLogs {

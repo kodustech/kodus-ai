@@ -290,7 +290,7 @@ func (b *projectBoot) sandbox() error {
 		return err
 	}
 	b.network = networkName(ref.Tags[driver.TagClaim])
-	resolv, err := d.claimResolv(b.network)
+	resolv, err := d.claimResolv(ctx, b.network)
 	if err != nil {
 		return err
 	}

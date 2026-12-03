@@ -95,6 +95,48 @@ func TestClaimResolvNamesTheEgressAndGoesWithTheNetwork(t *testing.T) {
 	}
 }
 
+// A resolver file gone between PrepareClaim and the first create (a dev Run
+// lost one, cause not found) is written again from the egress's address while
+// the egress is still on the network; the claim boots.
+func TestAMissingClaimResolverIsWrittenAgainWhileTheEgressIsOnTheNetwork(t *testing.T) {
+	d, _ := withEgress(t)
+	ctx := context.Background()
+	n, err := d.PrepareClaim(ctx, driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(d.resolvPath(n.WorkloadGroupID)); err != nil {
+		t.Fatal(err)
+	}
+	spec := drivertest.BaseSpec("cell-1", "claim-1", n)
+	spec.ExpiresAt, spec.HardExpiresAt = time.Now().Add(10*time.Minute), time.Now().Add(time.Hour)
+	if _, err := d.Create(ctx, spec); err != nil {
+		t.Fatalf("a claim whose resolver file went missing did not boot: %v", err)
+	}
+	b, err := os.ReadFile(d.resolvPath(n.WorkloadGroupID))
+	if err != nil || !strings.HasPrefix(string(b), "nameserver "+n.EgressAddress+"\n") {
+		t.Fatalf("resolv.conf after rewrite %q, %v", b, err)
+	}
+}
+
+// With the egress no longer on the network there is nothing to write: the
+// claim is refused as before.
+func TestAMissingClaimResolverWithNoEgressOnTheNetworkStillRefuses(t *testing.T) {
+	d, docker := withEgress(t)
+	ctx := context.Background()
+	n, err := d.PrepareClaim(ctx, driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(d.resolvPath(n.WorkloadGroupID)); err != nil {
+		t.Fatal(err)
+	}
+	delete(docker.containers["kodus-egress"].Networks, n.WorkloadGroupID)
+	if _, err := d.claimResolv(ctx, n.WorkloadGroupID); err == nil || !strings.Contains(err.Error(), "no resolver") {
+		t.Fatalf("claimResolv = %v, want no resolver", err)
+	}
+}
+
 // A /24 another network holds is skipped, not shared.
 func TestClaimNetworkSkipsATakenSubnet(t *testing.T) {
 	docker := newMemDocker()
