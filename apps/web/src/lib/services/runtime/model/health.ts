@@ -19,6 +19,7 @@ const SUBJECT: Record<RuntimeHealthStuck["subject"], string> = {
     admission: "Admission request",
     workflow: "Workflow",
     cell: "Host",
+    suite_shard: "E2E suite shard",
 };
 
 const STATE: Record<string, string> = {
@@ -35,6 +36,8 @@ const STATE: Record<string, string> = {
     failed: "failed and not let go",
     compromised: "kept as evidence",
     connected_silent: "connected but silent",
+    waiting_host: "waiting for its host",
+    waiting_pr_image: "waiting for the PR image",
 };
 
 export const stuckSubjectLabel = (s: RuntimeHealthStuck["subject"]) =>

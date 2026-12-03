@@ -38,6 +38,12 @@ export const RUNTIME_LIMITS = {
     silenceTickMs: 5_000,
     /** run-engine.service.ts: the maintenance pass runs every 15 s on the replica that holds its lock. */
     maintenanceTickMs: 15_000,
+    /** suite-engine.ts HOST_WAIT_MS: how long a suite run waits for its hosts, and then for a shard's claim when it does not await a PR image. */
+    suiteHostWaitMs: 10 * MINUTE,
+    /** suite-engine.ts PR_IMAGE_WAIT_MS: how long a Run's PR-side shard waits for the PR image its Run builds. */
+    suitePrImageWaitMs: 30 * MINUTE,
+    /** suite-engine.ts FRESH_HOST_SHARD: shards from this number are the fresh and main hosts, which have no claim wait of their own to bound. */
+    suiteFirstExtraShard: 62,
 } as const;
 
 /**
@@ -53,7 +59,11 @@ export const SETUP_CEILING_MS =
 /** The longest a setup goes without saving its record: one boot to its ceiling (a boot saves when it ends). */
 export const SETUP_NO_PROGRESS_MS = HARD_EXPIRY_MINUTES.setup * MINUTE + RUNTIME_LIMITS.recipeAuthorMs;
 
-export type StuckSubject = 'run' | 'setup' | 'claim' | 'sandbox' | 'admission' | 'workflow' | 'cell' | 'setup_queue';
+/** The longest a suite shard goes from its plan to a ready claim: the wait for the run's hosts, then the claim's own wait (the PR image's, in a Run's suite). */
+export const SUITE_SHARD_HOST_BOUND_MS = 2 * RUNTIME_LIMITS.suiteHostWaitMs;
+export const SUITE_SHARD_PR_IMAGE_BOUND_MS = RUNTIME_LIMITS.suiteHostWaitMs + RUNTIME_LIMITS.suitePrImageWaitMs;
+
+export type StuckSubject = 'run' | 'setup' | 'claim' | 'sandbox' | 'admission' | 'workflow' | 'cell' | 'setup_queue' | 'suite_shard';
 
 /** One row of the bounds table: a state, its bound, where the bound comes from in the code. */
 export interface StuckBound {
@@ -86,6 +96,8 @@ export const STUCK_BOUNDS: readonly StuckBound[] = [
     { subject: 'workflow', state: 'PENDING runtimeRunStop', boundMs: RUNTIME_LIMITS.publishRetriesMs, from: 'createdAt', source: 'PUBLISH_STEP_RETRY' },
     { subject: 'workflow', state: 'PENDING runtimeForkGate', boundMs: RUNTIME_LIMITS.approvalWaitMs + RUNTIME_LIMITS.queueTimeoutMs + RUNTIME_LIMITS.runTimeoutMs + RUNTIME_LIMITS.publishRetriesMs, from: 'createdAt', source: 'APPROVAL_WAIT_SECONDS, then the Run it waits for' },
     { subject: 'workflow', state: 'PENDING runtimeAdmission', boundMs: RUNTIME_LIMITS.admissionWaitMs, from: 'createdAt', source: 'ADMISSION_WAIT_MS' },
+    { subject: 'suite_shard', state: 'waiting_host', boundMs: SUITE_SHARD_HOST_BOUND_MS, from: 'the shard row\'s updatedAt (its plan, or the plan rewritten when its host came)', source: 'suite-engine.ts HOST_WAIT_MS for the hosts + HOST_WAIT_MS for the claim' },
+    { subject: 'suite_shard', state: 'waiting_pr_image', boundMs: SUITE_SHARD_PR_IMAGE_BOUND_MS, from: 'the shard row\'s updatedAt, in a Run\'s suite (mode run)', source: 'suite-engine.ts HOST_WAIT_MS for the hosts + PR_IMAGE_WAIT_MS for the claim' },
     { subject: 'cell', state: 'connected_silent', boundMs: RUNTIME_LIMITS.cellSilenceMs + 2 * RUNTIME_LIMITS.silenceTickMs, from: 'lastHeartbeatAt', source: 'cell-hub.ts CELL_SILENCE_MS + 2 × SILENCE_TICK_MS (the hub drops a silent cell; a session row still connected past it was not closed)' },
 ];
 
@@ -111,6 +123,8 @@ export interface StuckItem {
     cellId?: string;
     workflowId?: string;
     consumer?: string;
+    suiteRunId?: string;
+    shard?: number;
 }
 
 const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
@@ -275,6 +289,40 @@ export function stuckWorkflows(rows: readonly WorkflowRowView[], now: Date, queu
         const bound = typeof fixed === 'number' && HOLDS_QUEUE_WAIT.has(state!) ? fixed + queueExtraMs(queue) : fixed;
         if (typeof bound !== 'number' || !past(w.createdAt, bound, t)) continue;
         out.push({ subject: 'workflow', state: state!, since: new Date(w.createdAt).toISOString(), ageMs: t - w.createdAt, boundMs: bound, workflowId: w.workflowId });
+    }
+    return out;
+}
+
+export interface SuiteShardRow {
+    organizationId: string;
+    environmentId?: string | null;
+    suiteRunId: string;
+    shard: number;
+    /** The suite run's mode: a Run's suite (`run`) waits for the PR image, the others for a host. */
+    mode: string;
+    /** The shard row's state: `planned` until its claim turned ready. */
+    state: string;
+    /** Set when the engine gave up on the shard's claim (it is named, and its wait is over). */
+    blocked?: boolean;
+    /** The run has an end. */
+    runFinished?: boolean;
+    updatedAt: string;
+}
+
+/**
+ * Shards of a suite run that is still going and whose claim never turned ready past what the engine itself waits (hosts, then the claim
+ * or the PR image). A shard the engine gave up on (its blocker is stored) and the fresh and main hosts are not waiting.
+ */
+export function stuckSuiteShards(rows: readonly SuiteShardRow[], now: Date): StuckItem[] {
+    const t = now.getTime();
+    const out: StuckItem[] = [];
+    for (const r of rows) {
+        if (r.state !== 'planned' || r.blocked || r.runFinished || r.shard >= RUNTIME_LIMITS.suiteFirstExtraShard) continue;
+        const state = r.mode === 'run' ? 'waiting_pr_image' : 'waiting_host';
+        const bound = boundOf('suite_shard', state);
+        const from = ms(r.updatedAt);
+        if (!past(from, bound, t)) continue;
+        out.push({ subject: 'suite_shard', state, since: r.updatedAt, ageMs: t - from, boundMs: bound, organizationId: r.organizationId, suiteRunId: r.suiteRunId, shard: r.shard, ...(r.environmentId ? { environmentId: r.environmentId } : {}) });
     }
     return out;
 }

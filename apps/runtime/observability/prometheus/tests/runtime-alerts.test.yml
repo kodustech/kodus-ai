@@ -34,6 +34,31 @@ tests:
       - eval_time: 8m
         alertname: RuntimeHangDetectorNotRunning
         exp_alerts: []
+  - name: a stuck suite shard alerts after 5 minutes under its own rule, and RuntimeItemStuck leaves it alone
+    interval: 1m
+    input_series:
+      - series: runtime_stuck_items{kodus_runtime_stuck_subject="suite_shard",kodus_runtime_stuck_state="waiting_pr_image",instance="w1"}
+        values: 0 1x15
+      - series: runtime_stuck_items{kodus_runtime_stuck_subject="suite_shard",kodus_runtime_stuck_state="waiting_pr_image",instance="w2"}
+        values: "0x15"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RuntimeSuiteShardStuck
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RuntimeSuiteShardStuck
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: kody-runtime
+              kodus_runtime_stuck_state: waiting_pr_image
+            exp_annotations:
+              summary: An e2e suite shard has waited past the engine's own limit (waiting_pr_image)
+              description: A shard of a running suite never got its claim within the hosts' wait plus the claim's (or the PR image's) wait. The runtime.stuck log line names the suite run and the shard.
+              runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimesuiteshardstuck
+      - eval_time: 8m
+        alertname: RuntimeItemStuck
+        exp_alerts: []
   - name: no maintenance pass for 10 minutes alerts; passes that run do not
     interval: 1m
     input_series:

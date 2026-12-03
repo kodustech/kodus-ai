@@ -6,6 +6,7 @@ import {
     type ClaimRowView,
     type RunRow,
     type SetupRow,
+    type SuiteShardRow,
     type StuckItem,
     stuckAdmissions,
     stuckCells,
@@ -13,6 +14,7 @@ import {
     type QueueLimit,
     stuckRuns,
     stuckSetups,
+    stuckSuiteShards,
     stuckWorkflows,
     type WorkflowRowView,
 } from '@libs/runtime/health/stuck';
@@ -34,6 +36,7 @@ export interface StuckSource {
     admissions(): Promise<AdmissionRowView[]>;
     cells(): Promise<CellSessionView[]>;
     workflows(): Promise<WorkflowRowView[]>;
+    suiteShards(): Promise<SuiteShardRow[]>;
     claimCounts(): Promise<Array<{ state: string; consumer: string; count: number }>>;
 }
 
@@ -47,7 +50,7 @@ export interface StuckPass {
     unread: string[];
 }
 
-const keyOf = (i: StuckItem) => [i.subject, i.state, i.runId ?? i.setupKey ?? i.claimId ?? i.cellId ?? i.workflowId ?? i.environmentId ?? ''].join('|');
+const keyOf = (i: StuckItem) => [i.subject, i.state, i.runId ?? i.setupKey ?? i.claimId ?? i.cellId ?? i.workflowId ?? (i.suiteRunId ? `${i.suiteRunId}:${i.shard}` : undefined) ?? i.environmentId ?? ''].join('|');
 
 export class StuckDetector {
     private seen = new Set<string>();
@@ -107,13 +110,14 @@ export class StuckDetector {
                 return [];
             }
         };
-        const [runs, setups, claims, admissions, cells, workflows, counts] = await Promise.all([
+        const [runs, setups, claims, admissions, cells, workflows, suiteShards, counts] = await Promise.all([
             read('runs', () => this.source.runs()),
             read('setups', () => this.source.setups()),
             read('claims', () => this.source.claims()),
             read('admissions', () => this.source.admissions()),
             read('cells', () => this.source.cells()),
             read('workflows', () => this.source.workflows()),
+            read('suite_shards', () => this.source.suiteShards()),
             read('claim_counts', () => this.source.claimCounts()),
         ]);
         const items = [
@@ -123,6 +127,7 @@ export class StuckDetector {
             ...stuckAdmissions(admissions, now),
             ...stuckCells(cells, now),
             ...stuckWorkflows(workflows, now, this.queue),
+            ...stuckSuiteShards(suiteShards, now),
         ];
         const current = new Set<string>();
         for (const item of items) {
@@ -146,6 +151,7 @@ export class StuckDetector {
                 ...(item.cellId ? { [ATTR.cellId]: item.cellId } : {}),
                 ...(item.consumer ? { [ATTR.claimConsumer]: item.consumer } : {}),
                 ...(item.workflowId ? { workflowId: item.workflowId } : {}),
+                ...(item.suiteRunId ? { suiteRunId: item.suiteRunId, shard: item.shard } : {}),
             });
         }
         // An item that left its state is forgotten: if it comes back, it is reported again.
@@ -225,5 +231,16 @@ export class PgStuckSource implements StuckSource {
 
     workflows() {
         return this.listWorkflows();
+    }
+
+    /** The planned shards of the suite runs still going (shards of a finished run, and the ones the engine gave up on, are not waiting). */
+    async suiteShards(): Promise<SuiteShardRow[]> {
+        const r = await this.pool.query(
+            `SELECT s.organization_id, r.environment_id, s.suite_run_id, s.shard, r.mode, s.state, (s.blocker IS NOT NULL) AS blocked, s.updated_at
+               FROM runtime.runtime_suite_shards s
+               JOIN runtime.runtime_suite_runs r ON r.suite_run_id = s.suite_run_id AND r.organization_id = s.organization_id
+              WHERE s.state = 'planned' AND r.finished_at IS NULL ORDER BY s.updated_at LIMIT ${LIMIT}`,
+        );
+        return r.rows.map((x) => ({ organizationId: x.organization_id, environmentId: x.environment_id, suiteRunId: x.suite_run_id, shard: x.shard, mode: x.mode, state: x.state, blocked: x.blocked, runFinished: false, updatedAt: iso(x.updated_at)! }));
     }
 }

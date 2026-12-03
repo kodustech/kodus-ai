@@ -188,7 +188,7 @@ one attribute, the Prometheus names as the exporter writes them, every histogram
 | `kodus.runtime.stuck.age_ms` | why | id | How long the item has been in its state. |  |
 | `kodus.runtime.stuck.bound_ms` | why | id | The longest the code lets the item stay in its state. |  |
 | `kodus.runtime.stuck.state` | why | dimension | The state the stuck item is in. |  |
-| `kodus.runtime.stuck.subject` | why | dimension | What the hang detector found past its bound: run, setup, claim, sandbox, admission, workflow, cell, setup_queue. |  |
+| `kodus.runtime.stuck.subject` | why | dimension | What the hang detector found past its bound: run, setup, claim, sandbox, admission, workflow, cell, setup_queue, suite_shard. |  |
 | `kodus.runtime.verdict` | why | dimension | A Run's computed verdict: no_regressions, regression, partly_tested, could_not_boot. |  |
 | `gen_ai.request.model` | model | id | The model asked (OTel GenAI semantic conventions). | `model` |
 | `gen_ai.token.type` | model | dimension | input or output (OTel GenAI semantic conventions). |  |
@@ -382,11 +382,13 @@ minute (2 min, `STUCK_GRACE_MS`).
 | DBOS workflow | PENDING runtimeRunStop | 10 min 35 s | createdAt | `PUBLISH_STEP_RETRY` |
 | DBOS workflow | PENDING runtimeForkGate | 7 d + 1 h 25 min 35 s | createdAt | approval, then the Run it waits for |
 | DBOS workflow | PENDING runtimeAdmission | 30 min | createdAt | `ADMISSION_WAIT_MS` |
+| Suite shard | waiting_host (a suite of mode other than `run`) | 20 min | the shard row's `updated_at` | `HOST_WAIT_MS` for the hosts + `HOST_WAIT_MS` for the claim |
+| Suite shard | waiting_pr_image (a Run's suite) | 40 min | the shard row's `updated_at` | `HOST_WAIT_MS` for the hosts + `PR_IMAGE_WAIT_MS` for the claim |
 | Cell | connected_silent | 55 s | lastHeartbeatAt | `CELL_SILENCE_MS` (45 s) + 2 × `SILENCE_TICK_MS` |
 
 The detector (`apps/runtime/src/worker/maintenance/stuck-detector.ts`) is the last step of the maintenance pass, on the
 replica holding the maintenance lock. It reads the live Runs, the setups setting up, the open claims, the admission
-requests, the connected cell sessions (Runtime Postgres) and the PENDING/ENQUEUED workflows (DBOS's public
+requests, the connected cell sessions, the planned shards of the suite runs still going (Runtime Postgres) and the PENDING/ENQUEUED workflows (DBOS's public
 `listWorkflows`). For an item crossing its bound it logs one `runtime.stuck` line (`kodus.runtime.stuck.subject`,
 `.state`, `.age_ms`, `.bound_ms`, `since` and the ids) and counts `runtime.stuck.detected`; `runtime.stuck.items` is the
 last pass (a replica that stopped running passes reports 0). It never stops, releases or retries anything. A source it
@@ -408,7 +410,8 @@ every alert has a test, and that rules and dashboards read only catalog metrics 
 
 | Alert | Severity | Rule |
 | --- | --- | --- |
-| RuntimeItemStuck | warning | `max by (subject, state) (runtime_stuck_items{subject!="cell"}) > 0` for 5 m |
+| RuntimeItemStuck | warning | `max by (subject, state) (runtime_stuck_items{subject!~"cell\|suite_shard"}) > 0` for 5 m |
+| RuntimeSuiteShardStuck | warning | `max by (state) (runtime_stuck_items{subject="suite_shard"}) > 0` for 5 m |
 | RuntimeHangDetectorNotRunning | warning | no `runtime_maintenance_pass_total{outcome="ran"}` in 10 m, for 10 m |
 | RuntimeClaimsPastHardExpiry | warning | `increase(runtime_claim_hard_expired_total[30m]) > 3` |
 | RuntimeBlockerSignatureSpike | warning | a signature class ≥ 5 in an hour |

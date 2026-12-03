@@ -25,6 +25,7 @@ operator edits. Names follow the taxonomy ([observability.md](observability.md) 
 | Alert | Severity | Fires when |
 | --- | --- | --- |
 | [RuntimeItemStuck](#runtimeitemstuck) | warning | the hang detector sees a Run, setup, claim, sandbox, admission request or workflow past its bound for 5 m |
+| [RuntimeSuiteShardStuck](#runtimesuiteshardstuck) | warning | an e2e suite shard waits for its host or PR image past the engine's own limit, for 5 m |
 | [RuntimeHangDetectorNotRunning](#runtimehangdetectornotrunning) | warning | no maintenance pass ran for 10 m |
 | [RuntimeClaimsPastHardExpiry](#runtimeclaimspasthardexpiry) | warning | more than 3 claims released past their hard expiry in 30 m |
 | [RuntimeBlockerSignatureSpike](#runtimeblockersignaturespike) | warning | one blocker signature class 5 times in an hour |
@@ -61,6 +62,24 @@ at its last pass ([observability.md part 4](observability.md#4-hang-detection), 
    means the release fails: look for the worker's `claim.release_failed` lines.
 5. A workflow: DBOS public status for the workflow id. Do not cancel unknown workflows, edit DBOS tables or force-release
    permits.
+
+### RuntimeSuiteShardStuck
+
+`runtime_stuck_items{kodus_runtime_stuck_subject="suite_shard", kodus_runtime_stuck_state}`: a shard of a suite run that is
+still going whose claim never turned ready (its `runtime_suite_shards.state` is still `planned`) for longer than the
+engine itself waits: the hosts (`HOST_WAIT_MS`, 10 min) plus the claim (`HOST_WAIT_MS`, `waiting_host`) or the PR image
+(`PR_IMAGE_WAIT_MS`, 30 min, a Run's suite, `waiting_pr_image`), plus the detector's grace. A shard the engine gave up on
+is not counted: it has a stored blocker and the suite page names it.
+
+1. Search the worker log for `"msg":"runtime.stuck"` with `kodus.runtime.stuck.subject` `suite_shard`: it carries
+   `suiteRunId`, `shard` and the organization.
+2. The same suite run's `suite.claim_waiting` lines (every 60 s, with the claim id and the organization) show how long the
+   shard has waited and under which key; `suite.shard_blocked` names the blocker when the engine did give up.
+3. `waiting_host`: the fleet did not serve the shard's host. Check `RuntimeFleetPoolNotScaling` and the run's
+   host demand rows (`suite-demand.ts`). `waiting_pr_image`: the Run's PR image never published; open the Run (the PR side's boot)
+   before blaming the suite.
+4. A shard the engine abandoned to its siblings (a late host) also stays `planned` while the run goes on; if the run's
+   other shards are running normally, this alert is a false lead and the suite finishes without that shard.
 
 ### RuntimeHangDetectorNotRunning
 

@@ -4,7 +4,7 @@ The hang detector's rule (docs/runtime/observability.md part 4): for every state
 
 ## Owns
 - The bounds table: `stuck.ts` `STUCK_BOUNDS`, `STUCK_GRACE_MS`, `SETUP_CEILING_MS`, `SETUP_NO_PROGRESS_MS`, built from `RUNTIME_LIMITS` and the claim ceilings of `libs/runtime/environment`.
-- One detector per subject: `stuckRuns`, `stuckSetups` (including the setup queue as a whole), `stuckClaims`, `stuckAdmissions`, `stuckWorkflows`, `stuckCells`, each returning `StuckItem` (ids only).
+- One detector per subject: `stuckRuns`, `stuckSetups` (including the setup queue as a whole), `stuckClaims`, `stuckAdmissions`, `stuckWorkflows`, `stuckCells`, `stuckSuiteShards` (a planned shard of a running suite, bound by the suite engine's own host and PR image waits), each returning `StuckItem` (ids only).
 
 ## Does not own
 - Reading the rows: `apps/runtime/src/worker/maintenance/stuck-detector.ts` and `libs/runtime/api/infrastructure/pg-runtime-health.reader.ts`.

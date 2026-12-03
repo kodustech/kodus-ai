@@ -168,7 +168,7 @@ export function buildRuntimeHealth(input: RuntimeHealthInput): RuntimeHealth {
     const thisWeek = runs ? bootWeek(runs, now - 7 * DAY, now + 1) : undefined;
     const lastWeek = runs ? bootWeek(runs, now - 14 * DAY, now - 7 * DAY) : undefined;
 
-    const notChecked = ['admission requests', 'DBOS workflows'];
+    const notChecked = ['admission requests', 'DBOS workflows', 'suite shards'];
     const stuckReadable = input.liveRuns && setups && input.openClaims && input.sessions;
     const items = stuckReadable
         ? [...stuckRuns(input.liveRuns!, input.now), ...stuckSetups(setups!, input.now), ...stuckClaims(input.openClaims!, input.now), ...stuckCells(input.sessions!, input.now)]

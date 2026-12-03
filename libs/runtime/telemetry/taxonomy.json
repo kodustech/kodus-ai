@@ -49,7 +49,7 @@
     "kodus.runtime.blocker.signature": { "group": "why", "cardinality": "dimension", "type": "string", "meaning": "A blocker's signature class: the catalog prefix, never its repository-derived suffix (blockerSignatureClass)." },
     "kodus.runtime.verdict": { "group": "why", "cardinality": "dimension", "type": "string", "meaning": "A Run's computed verdict: no_regressions, regression, partly_tested, could_not_boot." },
     "kodus.runtime.probe.verdict": { "group": "why", "cardinality": "dimension", "type": "string", "meaning": "What the gate decided for one probe (VERDICTS)." },
-    "kodus.runtime.stuck.subject": { "group": "why", "cardinality": "dimension", "type": "string", "meaning": "What the hang detector found past its bound: run, setup, claim, sandbox, admission, workflow, cell, setup_queue." },
+    "kodus.runtime.stuck.subject": { "group": "why", "cardinality": "dimension", "type": "string", "meaning": "What the hang detector found past its bound: run, setup, claim, sandbox, admission, workflow, cell, setup_queue, suite_shard." },
     "kodus.runtime.stuck.state": { "group": "why", "cardinality": "dimension", "type": "string", "meaning": "The state the stuck item is in." },
     "kodus.runtime.stuck.age_ms": { "group": "why", "cardinality": "id", "type": "int", "meaning": "How long the item has been in its state." },
     "kodus.runtime.stuck.bound_ms": { "group": "why", "cardinality": "id", "type": "int", "meaning": "The longest the code lets the item stay in its state." },

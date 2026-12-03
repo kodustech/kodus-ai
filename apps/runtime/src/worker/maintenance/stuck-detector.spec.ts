@@ -23,6 +23,7 @@ function source(over: Partial<StuckSource> = {}): StuckSource {
         admissions: async () => [{ organizationId: 'org-1', kind: 'setup', key: 'k1', state: 'waiting', deadlineAt: new Date(T0 + 30 * MIN).toISOString(), createdAt: new Date(T0).toISOString() }],
         cells: async () => [],
         workflows: async () => [],
+        suiteShards: async () => [],
         claimCounts: async () => [{ state: 'bound', consumer: 'runtime', count: 3 }],
         ...over,
     };
@@ -55,6 +56,20 @@ describe('StuckDetector', () => {
         expect(await points('runtime.claims.open')).toEqual([{ labels: { 'kodus.runtime.claim.state': 'bound', 'kodus.runtime.claim.consumer': 'runtime' }, value: 3 }]);
         expect(await points('runtime.admission.queue_depth')).toEqual([{ labels: { kind: 'setup', state: 'waiting' }, value: 1 }]);
         expect(await points('runtime.admission.oldest_wait')).toEqual([{ labels: { kind: 'setup' }, value: 61 * MIN }]);
+    });
+
+    it('reports a suite shard that never got its claim once, with the suite run and the shard, and counts it under its own subject', async () => {
+        const shard = { organizationId: 'org-1', environmentId: 'env-1', suiteRunId: 'sr-1', shard: 3, mode: 'run', state: 'planned', updatedAt: new Date(T0).toISOString() };
+        const { detector, events, points } = await harness(source({ runs: async () => [], admissions: async () => [], suiteShards: async () => [shard, { ...shard, shard: 4 }] }));
+        await detector.pass(new Date(T0 + 20 * MIN));
+        expect(events).toEqual([]);
+        await detector.pass(new Date(T0 + 60 * MIN));
+        await detector.pass(new Date(T0 + 61 * MIN));
+        expect(events).toEqual([
+            expect.objectContaining({ msg: 'runtime.stuck', 'kodus.runtime.stuck.subject': 'suite_shard', 'kodus.runtime.stuck.state': 'waiting_pr_image', suiteRunId: 'sr-1', shard: 3, 'kodus.organization.id': 'org-1', 'kodus.runtime.stuck.bound_ms': 40 * MIN }),
+            expect.objectContaining({ suiteRunId: 'sr-1', shard: 4 }),
+        ]);
+        expect(await points('runtime.stuck.items')).toEqual(expect.arrayContaining([{ labels: { 'kodus.runtime.stuck.subject': 'suite_shard', 'kodus.runtime.stuck.state': 'waiting_pr_image' }, value: 2 }]));
     });
 
     it('reports an item again when it comes back after leaving its state', async () => {

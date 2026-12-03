@@ -30,13 +30,21 @@ groups:
   - name: kody-runtime-hangs
     rules:
       - alert: RuntimeItemStuck
-        expr: max by (kodus_runtime_stuck_subject, kodus_runtime_stuck_state) (runtime_stuck_items{kodus_runtime_stuck_subject!="cell"}) > 0
+        expr: max by (kodus_runtime_stuck_subject, kodus_runtime_stuck_state) (runtime_stuck_items{kodus_runtime_stuck_subject!~"cell|suite_shard"}) > 0
         for: 5m
         labels: { severity: warning, component: kody-runtime }
         annotations:
           summary: "A {{ $labels.kodus_runtime_stuck_subject }} is past its bound in {{ $labels.kodus_runtime_stuck_state }}"
           description: The hang detector found items longer in their state than the code lets them stay. The runtime.stuck log line names each one.
           runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimeitemstuck
+      - alert: RuntimeSuiteShardStuck
+        expr: max by (kodus_runtime_stuck_state) (runtime_stuck_items{kodus_runtime_stuck_subject="suite_shard"}) > 0
+        for: 5m
+        labels: { severity: warning, component: kody-runtime }
+        annotations:
+          summary: "An e2e suite shard has waited past the engine's own limit ({{ $labels.kodus_runtime_stuck_state }})"
+          description: A shard of a running suite never got its claim within the hosts' wait plus the claim's (or the PR image's) wait. The runtime.stuck log line names the suite run and the shard.
+          runbook_url: https://github.com/kodustech/kodus-ai/blob/main/docs/runtime/alerts.md#runtimesuiteshardstuck
       - alert: RuntimeHangDetectorNotRunning
         expr: sum(increase(runtime_maintenance_pass_total{outcome="ran"}[10m])) == 0 or absent(runtime_maintenance_pass_total)
         for: 10m

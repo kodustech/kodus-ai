@@ -727,6 +727,7 @@
             "apps/runtime/src/worker/dbos/suite-workflow.integration.spec.ts",
             "apps/runtime/src/worker/dbos/sweep-lookup.integration.spec.ts",
             "apps/runtime/src/worker/env-session/env-session.validation.integration.spec.ts",
+            "apps/runtime/src/worker/maintenance/stuck-detector.integration.spec.ts",
             "apps/runtime/src/worker/persistence/pg-run-claims.integration.spec.ts",
             "apps/runtime/src/worker/run/pg-kept-check-results.integration.spec.ts",
             "apps/runtime/src/worker/run/pg-stability-history.integration.spec.ts",

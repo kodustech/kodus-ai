@@ -40,7 +40,7 @@ describe('the Runtime Health view', () => {
 
     it('lists what is stuck past its bound with a link to where the product shows it, and names what it cannot check here', () => {
         const h = buildRuntimeHealth(base());
-        expect(h.stuck).toMatchObject({ measured: true, items: [{ subject: 'run', state: 'queued', runId: 'r-stuck', link: { kind: 'run', runId: 'r-stuck' } }], notChecked: ['admission requests', 'DBOS workflows'] });
+        expect(h.stuck).toMatchObject({ measured: true, items: [{ subject: 'run', state: 'queued', runId: 'r-stuck', link: { kind: 'run', runId: 'r-stuck' } }], notChecked: ['admission requests', 'DBOS workflows', 'suite shards'] });
     });
 
     it('groups errors by blocker signature with the catalog’s title, the newest occurrence first to link', () => {

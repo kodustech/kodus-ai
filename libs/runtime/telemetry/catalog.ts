@@ -120,14 +120,14 @@ export const ISOLATION_BACKENDS = ['gvisor', 'firecracker'] as const;
 export const LLM_TASKS = ['recipe_author', 'planner', 'run_agent', 'intent', 'setup_learn', 'other'] as const;
 export const TOKEN_TYPES = ['input', 'output'] as const;
 export const RUN_PHASES = ['boot', 'agent', 'replay', 'intent'] as const;
-export const STUCK_SUBJECTS = ['run', 'setup', 'claim', 'sandbox', 'admission', 'workflow', 'cell', 'setup_queue'] as const;
+export const STUCK_SUBJECTS = ['run', 'setup', 'claim', 'sandbox', 'admission', 'workflow', 'cell', 'setup_queue', 'suite_shard'] as const;
 /** The states the hang detector reports (libs/runtime/health/stuck.ts STUCK_BOUNDS; its spec keeps them equal). */
 export const STUCK_STATES = [
     'queued', 'awaiting_approval', 'booting', 'testing', 'setting_up', 'no_progress',
     'pending', 'bound', 'held', 'blocked', 'failed', 'compromised',
     'waiting', 'owned', 'reserved', 'dispatched',
     'ENQUEUED', 'PENDING runtimeRun', 'PENDING runtimeEnvironmentSetup', 'PENDING runtimeRunStop', 'PENDING runtimeForkGate', 'PENDING runtimeAdmission',
-    'connected_silent',
+    'connected_silent', 'waiting_host', 'waiting_pr_image',
 ] as const;
 export const ERROR_TYPES = ['timeout', 'cancelled', 'network', 'permission_denied', 'invalid_input', 'unexpected'] as const;
 /** The Node error codes failure.ts keeps (CODES). */
