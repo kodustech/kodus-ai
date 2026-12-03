@@ -134,7 +134,33 @@ func (d *Driver) execIn(ctx context.Context, at execTarget, req kodyexec.Request
 	if !res.TimedOut && res.ExitCode == 137 && res.DurationMs >= timeout {
 		res.TimedOut, res.ExitCode = true, kodyexec.TimeoutExitCode
 	}
+	if res.ExitCode != 0 && !res.TimedOut && containerGone(res.Stderr) {
+		res.Stderr = d.containerFacts(ctx, at.container) + res.Stderr
+	}
 	return res
+}
+
+// containerGone is whether docker's own words say the exec never reached the container: it had exited, was
+// restarting or was removed. A command that ran says its own things on stderr, not these.
+func containerGone(stderr string) bool {
+	for _, w := range []string{"is not running", "stopped state", "is restarting", "No such container"} {
+		if strings.Contains(stderr, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// containerFacts is one line of what the daemon says of a container a command could not enter, in the form the
+// worker reads (`container_exited status=... exit_code=... oom_killed=... restarts=...`): numbers and states only,
+// never log text. A container that cannot be inspected either reads `container_gone`.
+func (d *Driver) containerFacts(ctx context.Context, container string) string {
+	cs, err := d.d.Inspect(ctx, container)
+	if err != nil || len(cs) == 0 {
+		return "container_gone\n"
+	}
+	s := cs[0].State
+	return fmt.Sprintf("container_exited status=%s exit_code=%d oom_killed=%t restarts=%d\n", s.Status, s.ExitCode, s.OOMKilled, s.RestartCount)
 }
 
 // inside joins rel to base, refusing anything that leaves base.

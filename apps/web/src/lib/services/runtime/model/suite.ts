@@ -626,6 +626,7 @@ const UNREADABLE_TEXT: Record<string, string> = {
     answering: "every forwarded service answered when the suite stopped",
     no_answer: "the service did not answer the read",
     exit_nonzero: "the read in the service failed",
+    container_exited: "the service container was not running when it was read",
     empty: "the service printed nothing readable",
     error: "the read errored",
 };

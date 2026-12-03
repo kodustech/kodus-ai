@@ -177,9 +177,27 @@ describe('a service found down whose diagnostics cannot be read', () => {
     it('stores an unreadable marker with the reason when the exec exits non-zero', async () => {
         const w = world({ specs: { 'a.cy.ts': {} }, forwardDown: down });
         const exec = w.cell.exec.bind(w.cell);
-        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => ((req as { stepId: string }).stepId.includes(':diag:') ? { ...(await exec(claimId, req)), exitCode: 1 } : exec(claimId, req))) as typeof exec;
+        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => ((req as { stepId: string }).stepId.includes(':diag:') ? { ...(await exec(claimId, req)), exitCode: 1, stdout: '' } : exec(claimId, req))) as typeof exec;
         await w.engine.run(baselineRequest(), w.inputs());
         expect((await shard0(w)).diagnostics?.[0]).toEqual({ service: 'firebase', claimId: expect.any(String), top: [], unreadable: 'exit_nonzero' });
+    });
+
+    it('keeps what a read printed even when its status is not zero', async () => {
+        const w = world({ specs: { 'a.cy.ts': {} }, forwardDown: down });
+        const exec = w.cell.exec.bind(w.cell);
+        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => ((req as { stepId: string }).stepId.includes(':diag:') ? { ...(await exec(claimId, req)), exitCode: 1, stdout: 'current 5\nproc 4 100 00:05 emulator' } : exec(claimId, req))) as typeof exec;
+        await w.engine.run(baselineRequest(), w.inputs());
+        expect((await shard0(w)).diagnostics?.[0]).toMatchObject({ service: 'firebase', memoryCurrent: 5, top: [{ pid: 4, rssKb: 100, elapsedSec: 5, name: 'emulator' }] });
+        expect((await shard0(w)).diagnostics?.[0]?.unreadable).toBeUndefined();
+    });
+
+    it('records container_exited with the exit code and OOM flag the cell read when the exec could not enter the container', async () => {
+        const w = world({ specs: { 'a.cy.ts': {} }, forwardDown: down });
+        const exec = w.cell.exec.bind(w.cell);
+        const stderr = 'container_exited status=exited exit_code=137 oom_killed=true restarts=2\nError response from daemon: container x is not running';
+        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => ((req as { stepId: string }).stepId.includes(':diag:') ? { ...(await exec(claimId, req)), exitCode: 126, stdout: '', stderr } : exec(claimId, req))) as typeof exec;
+        await w.engine.run(baselineRequest(), w.inputs());
+        expect((await shard0(w)).diagnostics?.[0]).toEqual({ service: 'firebase', claimId: expect.any(String), top: [], unreadable: 'container_exited', cause: ['container_exited: status exited, exit code 137, oom killed true, 2 restarts'] });
     });
 
     it('stores an unreadable marker when the exec throws', async () => {
@@ -277,7 +295,7 @@ describe('a down service whose container is already gone', () => {
     const down = () => ['firebase:5001'];
     const deadExec = (w: ReturnType<typeof world>) => {
         const exec = w.cell.exec.bind(w.cell);
-        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => ((req as { stepId: string }).stepId.includes(':diag:') ? { ...(await exec(claimId, req)), exitCode: 1 } : exec(claimId, req))) as typeof exec;
+        w.cell.exec = (async (claimId: string, req: Parameters<typeof exec>[1]) => ((req as { stepId: string }).stepId.includes(':diag:') ? { ...(await exec(claimId, req)), exitCode: 1, stdout: '' } : exec(claimId, req))) as typeof exec;
     };
     const run = async (workloadStates: (org: string, claimId: string, limit: number) => Promise<Array<{ signature: string; message: string }>>) => {
         const w = world({ specs: { 'a.cy.ts': {} }, forwardDown: down });

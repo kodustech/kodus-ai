@@ -297,3 +297,39 @@ func TestAnUnreadableCgroupDoesNotHideADeadService(t *testing.T) {
 		t.Fatalf("lines %q", got)
 	}
 }
+
+// A cell whose driver reads service states but has no claim budget (a dev cell, a boat host) announces the feature, so it must also run the loop.
+func TestACellWithoutClaimLimitsStillRunsTheWatcher(t *testing.T) {
+	r := &stateReader{}
+	h := newHarness(t, func(c *Config) { c.Parts.ServiceStates, c.Parts.Health = r, nil })
+	if !h.a.workloadWatchEnabled() {
+		t.Fatal("the watcher is not started on a cell that announces workloadWatch")
+	}
+	h.a.accepts = map[string]bool{protocol.FeatureWorkloadWatch: true}
+	h.ready("claim-1")
+	look(h)
+	r.set([]driver.ServiceState{{Name: "app", Status: "exited", ExitCode: 137}}, 0)
+	look(h)
+	if n := look(h); n != 1 {
+		t.Fatalf("an exit without the cgroup count sent %d frames", n)
+	}
+	if h2 := newHarness(t, func(c *Config) { c.Parts.ServiceStates = nil }); h2.a.workloadWatchEnabled() {
+		t.Fatal("a driver that cannot read services watches")
+	}
+}
+
+// A change seen once asks for the quick confirming look; a confirmed or steady claim does not.
+func TestAChangeSeenOnceAsksForTheQuickLook(t *testing.T) {
+	h, r := watchHarness(t, true)
+	if h.a.checkWorkloads(context.Background()) {
+		t.Fatal("a healthy claim asked for a look")
+	}
+	r.set([]driver.ServiceState{{Name: "web", Status: "exited", ExitCode: 1}}, 0)
+	if !h.a.checkWorkloads(context.Background()) {
+		t.Fatal("a change seen once did not ask for its confirming look")
+	}
+	if h.a.checkWorkloads(context.Background()) {
+		t.Fatal("a confirmed and sent change keeps asking")
+	}
+	h.a.wg.Wait()
+}

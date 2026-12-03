@@ -96,7 +96,7 @@ func (a *Agent) Run(ctx context.Context, rc RunConfig) error {
 	if a.cfg.DiskWatch != nil {
 		a.goTracked(a.watchDisk)
 	}
-	if a.cfg.Parts.ServiceStates != nil && a.cfg.Parts.Health != nil {
+	if a.workloadWatchEnabled() {
 		a.goTracked(a.watchWorkloads)
 	}
 	backoff := rc.Backoff
