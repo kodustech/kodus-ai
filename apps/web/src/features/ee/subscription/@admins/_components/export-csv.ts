@@ -21,7 +21,10 @@ const STATUS_LABELS: Record<UserStatus, string> = {
     [UserStatus.REMOVED]: "Removed",
 };
 
-/** One record per row of the Workspace members table, in the order shown. */
+/**
+ * One record per row of the Workspace members table, in its default order: a
+ * column sort applied on screen does not change the file.
+ */
 export const memberRowsToCsv = (rows: MembersSetup[]) =>
     toCsv(
         HEADER,

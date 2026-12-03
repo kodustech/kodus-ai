@@ -32,5 +32,5 @@ export function toCsv(
         (record) => `${record.map(field).join(',')}\r\n`,
     );
 
-    return `${options.bom === false ? '' : '﻿'}${records.join('')}`;
+    return `${options.bom === false ? '' : '\uFEFF'}${records.join('')}`;
 }

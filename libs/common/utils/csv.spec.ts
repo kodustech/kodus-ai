@@ -1,6 +1,6 @@
 import { toCsv } from './csv';
 
-const BOM = '﻿';
+const BOM = '\uFEFF';
 
 describe('toCsv', () => {
     it('writes the header and each row as CRLF-terminated records after a BOM', () => {
