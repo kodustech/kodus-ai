@@ -66,20 +66,6 @@ export interface HostTrouble {
     reasons: Array<'claim_blocked' | 'claim_failed' | 'workload_state_blocker' | 'pr_image_failed'>;
 }
 
-/** The cell's journal and the kernel log of a host, redacted and bounded (host-logs.ts), kept after the host is gone. */
-export interface HostLogsRow {
-    hostId: string;
-    providerId: string;
-    organizationId: string | null;
-    boundKey: string | null;
-    claimIds: string[];
-    reasons: string[];
-    journal: string;
-    dmesg: string;
-    truncated: boolean;
-    error: string | null;
-}
-
 export interface FleetStore {
     /** Pools a controller drives (provider not static) whose spec parses; a spec that does not is skipped and named. */
     controlledPools(): Promise<{ pools: StoredPool[]; invalid: string[] }>;
@@ -131,8 +117,6 @@ export interface FleetStore {
      * PR image whose builder claim ran on it ended failed. `reasons` is empty for a clean host. Read-only.
      */
     hostTrouble(hostId: string): Promise<HostTrouble>;
-    /** Keeps a host's logs once: a second save for the same host changes nothing (a replayed step). */
-    saveHostLogs(row: HostLogsRow): Promise<void>;
 }
 
 /** The host a Run's demand on a pool gets: derived, so every replica and every retry names the same host. */
@@ -327,14 +311,6 @@ export class PgFleetStore implements FleetStore {
         if (x.workload === true) reasons.push('workload_state_blocker');
         if (x.pr_failed === true) reasons.push('pr_image_failed');
         return { claimIds: (x.claim_ids as string[] | undefined) ?? [], reasons };
-    }
-
-    async saveHostLogs(row: HostLogsRow) {
-        await this.db.query(
-            `INSERT INTO runtime.runtime_host_logs (host_id, provider_id, organization_id, bound_key, claim_ids, reasons, journal, dmesg, truncated, error)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (host_id) DO NOTHING`,
-            [row.hostId, row.providerId, row.organizationId, row.boundKey, row.claimIds, row.reasons, row.journal, row.dmesg, row.truncated, row.error],
-        );
     }
 
     private async event(hostId: string, poolId: string, from: string | null, to: string, reason: HostReason, detail?: string) {

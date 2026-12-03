@@ -112,14 +112,13 @@ select side, kind, signature, message from runtime.runtime_claim_blockers where 
 
 `runtime_claim_blockers` also holds `kind = 'workload_state'` rows (built, unit-tested, not proven live): while a claim is ready the cell watches its compose services every 20 s and the claim's cgroup `oom_kill` count (`workload_watch.go`, feature `workloadWatch`, sent as `claim.progress` phase `workload_state`), and each change is one row. Signature `<service>:<oom_killed|exited|restarting|restarted>:<exit code>:<restarts>` or `cgroup:oom_kill:<count>`; names, codes and counts only. The claim and the Run are not moved by it: it says why a shard's app stopped answering. `run-trace.sh` prints it under "Blockers the cell reported".
 
-A host that had trouble (a claim ended `blocked` or `failed`, a `workload_state` blocker, a failed PR image build, or the host itself failed) keeps the cell's journal tail and `dmesg` after it is destroyed, for 14 days, in `runtime.runtime_host_logs` (redacted, 256 KiB per section, built; not yet proven live). Find the host from the claim's cell (`runtime_cells.host_id`) or by the claim id, and read it in full:
+A host that had trouble (a claim ended `blocked` or `failed`, a `workload_state` blocker, a failed PR image build, or the host itself failed) has the cell's journal tail and `dmesg` written to the fleet's stdout just before it is destroyed (redacted, 256 KiB per section, built; not yet proven live): one `fleet.host_log` line per host line, between `fleet.host_logs.begin` and `fleet.host_logs.end`. Find the host from the claim's cell (`runtime_cells.host_id`) or from the Run's hosts, and read its lines:
 
-```sql
-select host_id, reasons, error, captured_at from runtime.runtime_host_logs where claim_ids @> array['<claim id>'] or bound_key like 'run:<org>/<run id>%';
-select journal from runtime.runtime_host_logs where host_id = '<host id>';   -- the dmesg column holds OOM kills
+```sh
+docker logs kodus_runtime_fleet 2>&1 | grep -F '"hostId":"<host id>"' | grep -F 'fleet.host_log'
 ```
 
-An `error` such as `journal:http_502` or `capture_timed_out` says the machine could not be read; no row means the host was clean, its provider cannot exec, or the capture failed (log `fleet.host_logs.failed`).
+`unread` on the begin line, such as `journal:http_502` or `capture_timed_out`, says the machine could not be read; no begin line means the host was clean, its provider cannot exec, or the capture failed (log `fleet.host_logs.failed`).
 
 Then grep the runtime-worker log for `runId`: `run.enqueued`, `run.phase`, `run.finished`, and the hub log for the `claimId` (`claim.*`, `step.*`).
 

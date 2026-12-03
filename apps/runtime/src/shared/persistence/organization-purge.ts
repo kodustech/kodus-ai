@@ -70,7 +70,6 @@ export const ORGANIZATION_PURGE_TABLES: ReadonlyArray<readonly [table: string, c
     ['runtime_suite_shards', 'organization_id'],
     ['runtime_suite_spec_stats', 'organization_id'],
     // A destroyed host's cell journal and dmesg: the organization's workload output, purged with it.
-    ['runtime_host_logs', 'organization_id'],
     // Fleet rows: a host that is not terminated still has a machine at a provider, so it (and its pool) stays until
     // runtime-fleet tears it down; the purge reports it and a second purge removes it.
     ['runtime_hosts', 'organization_id'],

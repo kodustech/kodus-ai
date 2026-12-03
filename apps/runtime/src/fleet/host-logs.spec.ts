@@ -1,7 +1,8 @@
 import { FakeHostProvider } from '@libs/runtime/fleet/testing';
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 
-import { collectHostLogs, HOST_LOGS_SECTION_BYTES, scrubLogs, tailBytes } from './host-logs';
+import { RuntimeLogger } from '../shared/observability/logger';
+import { collectHostLogs, HOST_LOG_PIECE_CHARS, HOST_LOGS_SECTION_BYTES, hostLogLines, scrubLogs, tailBytes } from './host-logs';
 
 describe('host logs bound and redaction', () => {
     it('keeps the last bytes from a line start, and says it cut', () => {
@@ -43,5 +44,27 @@ describe('host logs bound and redaction', () => {
     it('names a command that failed or timed out on the machine', async () => {
         const p = { kind: 'fake', exec: async (_i: string, c: string) => (c.includes('journalctl') ? { exitCode: 1, stdout: '', stderr: 'x', timedOut: false } : { exitCode: null, stdout: 'partial', stderr: '', timedOut: true }) } as unknown as HostProvider;
         expect(await collectHostLogs(p, 'x')).toMatchObject({ dmesg: 'partial', error: 'journal:exit_1,dmesg:timed_out' });
+    });
+
+    it('turns the sections into one log line per host line, a long line in pieces with nothing lost, blank lines left out', () => {
+        const long = 'x'.repeat(HOST_LOG_PIECE_CHARS) + 'tail-of-the-line';
+        const lines = hostLogLines({ journal: `first\n\n${long}\n`, dmesg: 'oom\n' });
+        expect(lines).toEqual([
+            { section: 'journal', n: 1, line: 'first' },
+            { section: 'journal', n: 3, part: 1, line: 'x'.repeat(HOST_LOG_PIECE_CHARS) },
+            { section: 'journal', n: 3, part: 2, line: 'tail-of-the-line' },
+            { section: 'dmesg', n: 1, line: 'oom' },
+        ]);
+        expect(lines.every((l) => l.line.length <= HOST_LOG_PIECE_CHARS)).toBe(true);
+    });
+
+    it('a piece comes out of the Runtime logger whole, with its section and line number', () => {
+        const out: string[] = [];
+        const logger = new RuntimeLogger('runtime-fleet', (line) => void out.push(line));
+        const [piece] = hostLogLines({ journal: 'y'.repeat(HOST_LOG_PIECE_CHARS * 2), dmesg: '' });
+        logger.write('warn', 'fleet.host_log', { hostId: 'h-1', ...piece });
+        const line = JSON.parse(out[0]);
+        expect(line).toMatchObject({ msg: 'fleet.host_log', hostId: 'h-1', section: 'journal', n: 1, part: 1, line: piece.line });
+        expect(line.metadataTruncated).toBeUndefined();
     });
 });

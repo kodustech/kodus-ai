@@ -428,7 +428,7 @@ sequenceDiagram
         F->>P: PATCH /sandboxes/{id} {ttlSeconds} (extend)
     end
     opt something went wrong on the host
-        F->>P: POST /sandboxes/{id}/commands (journalctl, dmesg), redacted rows in runtime_host_logs
+        F->>P: POST /sandboxes/{id}/commands (journalctl, dmesg), redacted lines to the fleet's stdout
     end
     F->>H: POST /internal/fleet/hosts/{hostId}/retire (cordon + revoke the cell)
     F->>P: DELETE /sandboxes/{id} (confirm header), then GET until gone
@@ -453,12 +453,14 @@ sequenceDiagram
   and `runtime_pr_images` (DBOS step `hostlogs.read`). When a claim on the host's cell ended `blocked` or `failed`, a
   `workload_state` blocker row exists, a PR image whose builder claim ran there ended `failed`, or the host itself failed
   (`host_lost`, `registration_timeout`, ...), step `hostlogs.capture` runs `journalctl -u kodus-cell -n 2000` and `dmesg -T | tail -200` on
-  the machine through the provider's `exec` (boat `POST /sandboxes/{id}/commands`; it works while the cell is down) and stores them in
-  `runtime.runtime_host_logs`, one row per host with its claim ids and reasons. A clean host costs the read and nothing else.
-  Best effort: the whole capture is bounded to 30 s, each section to its last 256 KiB, secret shapes are redacted the way logs and
-  evidence are (`scrubLogs`), a failure is only logged (`fleet.host_logs.*`) and never keeps a host alive, and the row is written once
-  (`ON CONFLICT DO NOTHING`, so a resumed teardown neither repeats nor loses it). A provider with no `exec` stores nothing. Rows are swept
-  after 14 days. `scripts/runtime/run-trace.sh` prints them for a Run's hosts.
+  the machine through the provider's `exec` (boat `POST /sandboxes/{id}/commands`; it works while the cell is down) and writes them to
+  the fleet's stdout: `fleet.host_logs.begin` (host, provider id, org, bound key, the newest 20 claim ids, reasons, line count, `unread`
+  naming a section that could not be read), then one `fleet.host_log` per host line (`section`, `n`, `part` for a line longer than 480
+  characters, `line`), then `fleet.host_logs.end`. Nothing is stored: the lines live where the fleet's other logs live. A clean host
+  costs the read and nothing else. Best effort: the whole capture is bounded to 30 s, each section to its last 256 KiB, secret shapes
+  are redacted the way logs and evidence are (`scrubLogs`), a failure is only logged (`fleet.host_logs.failed`) and never keeps a host
+  alive, and the step is recorded once, so a resumed teardown does not read the machine again. A provider with no `exec` writes nothing.
+  `scripts/runtime/run-trace.sh` prints them for a Run's hosts.
 - **Dead-man switch.** boat's `ttlSeconds` (2 h by default) is extended by the workflow while the Run lives. A
   controller gone longer than the TTL lets boat stop the host, and `snapshots: false` erases its disk.
 - **Breaker.** After `health.maxConsecutiveFailures` failed hosts in a row the pool's status says `scalable: false`;

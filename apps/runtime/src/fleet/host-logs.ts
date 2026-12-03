@@ -5,7 +5,8 @@ import { TELEMETRY_SECRET_SHAPES } from '@libs/runtime/telemetry/telemetry-guard
 
 // What a boat host's cell logged, kept past the host (docs/runtime/host-providers.md §7.0): the cell logs to the `kodus-cell`
 // journal on the host, and a destroyed host takes it along. Before a host on which something went wrong is destroyed, the
-// fleet reads the journal tail and the kernel log (OOM kills) once, redacted and bounded, and stores them keyed by host.
+// fleet reads the journal tail and the kernel log (OOM kills) once, redacted and bounded, and writes them to its own stdout,
+// one log line per host line (hostLogLines), next to everything else the fleet logs. Nothing is stored.
 
 /** The whole capture, both reads: a destroy is never delayed longer than this. */
 export const HOST_LOGS_TIMEOUT_MS = 30_000;
@@ -82,4 +83,35 @@ export async function collectHostLogs(provider: HostProvider, providerId: string
     } finally {
         if (timer) clearTimeout(timer);
     }
+}
+
+/** The longest piece of a host line in one log line: the Runtime logger keeps a field's first 512 characters. */
+export const HOST_LOG_PIECE_CHARS = 480;
+
+export interface HostLogLine {
+    section: 'journal' | 'dmesg';
+    /** The line's number in its section, from 1. */
+    n: number;
+    /** Set when a long line was cut into pieces: which piece, from 1. */
+    part?: number;
+    line: string;
+}
+
+/** The host's lines in order, each cut into pieces the logger writes whole; blank lines are left out. */
+export function hostLogLines(logs: Pick<HostLogs, 'journal' | 'dmesg'>): HostLogLine[] {
+    const out: HostLogLine[] = [];
+    for (const section of ['journal', 'dmesg'] as const) {
+        const lines = logs[section].split('\n');
+        lines.forEach((text, i) => {
+            if (!text.trim()) return;
+            if (text.length <= HOST_LOG_PIECE_CHARS) {
+                out.push({ section, n: i + 1, line: text });
+                return;
+            }
+            for (let at = 0, part = 1; at < text.length; at += HOST_LOG_PIECE_CHARS, part++) {
+                out.push({ section, n: i + 1, part, line: text.slice(at, at + HOST_LOG_PIECE_CHARS) });
+            }
+        });
+    }
+    return out;
 }

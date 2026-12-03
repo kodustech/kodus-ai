@@ -1,11 +1,11 @@
 import { Pool } from 'pg';
 
-import { applyRetention, ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
+import { ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
 import { isolatedDatabase } from '../testing/isolated-database';
 import { PgFleetStore } from './fleet-store';
 
-// Opt-in: RUNTIME_IT_DATABASE_URL. What the fleet reads to decide whether a host's cell logs are kept before its destroy, and
-// where they are kept (docs/runtime/host-providers.md section 7.0).
+// Opt-in: RUNTIME_IT_DATABASE_URL. What the fleet reads to decide whether a host's cell logs are written to its log before the
+// host is destroyed (docs/runtime/host-providers.md section 7.0).
 const runtimeDb = isolatedDatabase(process.env.RUNTIME_IT_DATABASE_URL ?? '', 'fleet_host_logs');
 const skip = !runtimeDb.url || process.env.SKIP_INTEGRATION === 'true';
 
@@ -57,19 +57,5 @@ const skip = !runtimeDb.url || process.env.SKIP_INTEGRATION === 'true';
         expect((await store.hostTrouble('h-img')).reasons).toEqual(['pr_image_failed']);
         expect((await store.hostTrouble('h-img-ready')).reasons).toEqual([]);
         expect(await store.hostTrouble('h-unknown')).toEqual({ claimIds: [], reasons: [] });
-    });
-
-    it('keeps a host logs row once, and sweeps it after 14 days', async () => {
-        const row = { hostId: 'h-logs', providerId: 'bx_12345678', organizationId: 'org-a', boundKey: 'run:org-a/r-1', claimIds: ['k-1'], reasons: ['claim_blocked'], journal: 'first\n', dmesg: 'oom\n', truncated: false, error: null };
-        await store.saveHostLogs(row);
-        await store.saveHostLogs({ ...row, journal: 'replayed\n' });
-        const r = await pool.query(`SELECT journal, dmesg, claim_ids, reasons FROM runtime.runtime_host_logs WHERE host_id = 'h-logs'`);
-        expect(r.rows).toEqual([{ journal: 'first\n', dmesg: 'oom\n', claim_ids: ['k-1'], reasons: ['claim_blocked'] }]);
-
-        await store.saveHostLogs({ ...row, hostId: 'h-old' });
-        await pool.query(`UPDATE runtime.runtime_host_logs SET captured_at = now() - interval '15 days' WHERE host_id = 'h-old'`);
-        await applyRetention(pool);
-        const left = (await pool.query(`SELECT host_id FROM runtime.runtime_host_logs ORDER BY host_id`)).rows.map((x) => x.host_id);
-        expect(left).toEqual(['h-logs']);
     });
 });

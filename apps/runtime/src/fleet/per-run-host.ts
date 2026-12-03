@@ -6,7 +6,7 @@ import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
 import type { EgressHostsReader } from './egress-hosts';
 import type { FleetMetrics } from './fleet-metrics';
-import { collectHostLogs } from './host-logs';
+import { collectHostLogs, hostLogLines } from './host-logs';
 import type { FleetStore, HostFailure } from './fleet-store';
 
 // The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
@@ -462,30 +462,47 @@ async function teardown(hostId: string, providerId: string | null, provider: Hos
 }
 
 /**
- * Before a host on which something went wrong is destroyed, keeps its cell journal and dmesg (host-logs.ts): a clean host costs
- * one read and nothing else. Best effort, bounded by HOST_LOGS_TIMEOUT_MS, and every failure is only logged: it never keeps a
- * host alive. Two steps with fixed names, saved once per host, so a resumed teardown neither repeats nor loses it.
+ * Before a host on which something went wrong is destroyed, writes its cell journal and dmesg (host-logs.ts) to the fleet's
+ * stdout, one log line per host line between `fleet.host_logs.begin` and `fleet.host_logs.end`: a clean host costs one read and
+ * nothing else. Best effort, bounded by HOST_LOGS_TIMEOUT_MS, and every failure is only logged: it never keeps a host alive. Two
+ * steps with fixed names, so a resumed teardown does not read the machine again once the lines were written.
  */
 async function captureHostLogs(hostId: string, providerId: string, provider: HostProvider, d: PerRunHostDeps, failure?: HostFailure) {
-    if (!provider.exec) return;
+    const log = d.log;
+    if (!provider.exec || !log) return;
     try {
         const trouble = await d.step('hostlogs.read', async () => {
             const t = await d.store.hostTrouble(hostId);
-            return { claimIds: t.claimIds, reasons: [...t.reasons, ...(failure ? [`host_${failure}`] : [])] };
+            const host = await d.store.host(hostId);
+            return {
+                claimIds: t.claimIds,
+                reasons: [...t.reasons, ...(failure ? [`host_${failure}`] : [])],
+                organizationId: host?.organizationId ?? undefined,
+                boundKey: host?.boundKey ?? undefined,
+            };
         }, FLEET_STEP_RETRY);
         if (trouble.reasons.length === 0) return;
         await d.step('hostlogs.capture', async () => {
-            try {
-                const logs = await collectHostLogs(provider, providerId);
-                const host = await d.store.host(hostId);
-                await d.store.saveHostLogs({ hostId, providerId, organizationId: host?.organizationId ?? null, boundKey: host?.boundKey ?? null, claimIds: trouble.claimIds, reasons: trouble.reasons, ...logs });
-                d.log?.('fleet.host_logs.saved', { hostId, reasons: trouble.reasons, journalBytes: logs.journal.length, dmesgBytes: logs.dmesg.length, error: logs.error ?? undefined });
-            } catch (e) {
-                d.log?.('fleet.host_logs.save_failed', { hostId, error: (e as Error).name });
-            }
+            const logs = await collectHostLogs(provider, providerId);
+            const lines = hostLogLines(logs);
+            log('fleet.host_logs.begin', {
+                hostId,
+                providerId,
+                organizationId: trouble.organizationId,
+                boundKey: trouble.boundKey,
+                // The newest claims: a log line keeps a bounded number of values.
+                claimIds: trouble.claimIds.slice(-20),
+                reasons: trouble.reasons,
+                lines: lines.length,
+                truncated: logs.truncated,
+                // What could not be read (a provider error code), under a name the logger keeps as text.
+                unread: logs.error ?? undefined,
+            });
+            for (const l of lines) log('fleet.host_log', { hostId, ...l });
+            log('fleet.host_logs.end', { hostId, lines: lines.length });
         });
     } catch (e) {
-        d.log?.('fleet.host_logs.failed', { hostId, error: (e as Error).name });
+        log('fleet.host_logs.failed', { hostId, error: (e as Error).name });
     }
 }
 
