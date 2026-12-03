@@ -624,8 +624,13 @@ the suite run starts, updated at each phase (first pass, re-run), closed with th
 The suite is a **stage of the Run**. It uses its own hosts (the shard hosts of its setup template), never the Run's claims,
 and needs only the request (the PR head, the merge base, the environment and the suite's tokens), so it starts as soon as
 the Run is admitted and runs beside the Run's boot, probes and intent phases; the verdict joins it. One workflow step
-(`suite:stage`) holds the whole stage, so its inner steps never reorder the Run's own step ids. A Run that ends or halts
-before its verdict stops the suite. Its output enters the Run as follows:
+(`suite:stage`) holds the whole stage, so its inner steps never reorder the Run's own step ids. The Run and the suite start
+on the same PR but are isolated: they may exchange results, but one never brings the other down. Only the Run's own
+cancellation (a new head or a user cancel) or a halt for safety (a leak or a security violation) stops the suite. Every other
+end of the Run before its verdict (`errored` for any cause, `timed_out`, `could_not_boot`, skipped, a side that stopped answering, a
+thrown error) lets the suite run to its own end and publish its own check (10.1): the Run finishes first (state, comment, check,
+claims, admission slot), then the workflow waits for the suite's step, bounded by the suite's deadline, so no step is left running
+past the workflow. A Run that ends without a verdict does not wait for the suite and does not carry its findings. Its output enters the Run as follows:
 
 - A `regression` becomes a `Finding` of a new kind `e2e_regression` (`FindingKind` in `contracts/enums.ts`), with the spec,
   the error, the artifacts and the class evidence (PR failed twice, main passed). Verdict state `regression`.

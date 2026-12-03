@@ -8,6 +8,7 @@ import { shopRunRequest } from '../../e2e/fixtures';
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import { devSealKey } from '../../testing/dev-seal-key';
 import type { SuiteStage } from './ports';
+import { LlmBudgetExceededError, LlmUnavailableError } from '../agent/llm-gateway';
 import { runRuntimeRun } from './run-orchestrator';
 import { inMemoryRunDeps } from './testing';
 
@@ -247,16 +248,115 @@ describe('the suite runs beside the Run, joined before the verdict', () => {
         expect(events).toEqual(['suite:stopped', 'run:ended']);
     });
 
-    it('a Run that ends before its verdict (its base does not boot) stops the suite it started', async () => {
-        let stopped = false;
-        const stage: SuiteStage = {
-            run: async (_req, _step, opts) => {
-                await new Promise<void>((done) => opts!.cancellationSignal!()!.addEventListener('abort', () => done(), { once: true }));
-                stopped = true;
-                return { status: 'ran', state: 'cancelled' };
-            },
+    // docs/runtime/e2e-suites.md 10.2: the Run and the suite are isolated. Only the Run's cancellation or a halt for safety stops the
+    // suite; any other end of the Run lets it finish and publish its own check, and the workflow returns only after its step ended.
+    describe('a Run that ends before its verdict leaves its suite to its own end', () => {
+        /** A suite that works for 60 ms unless it is stopped, and notes what the Run's state was when it ended. */
+        const watchedSuite = () => {
+            const seen: { ended?: 'finished' | 'stopped'; runStateAtEnd?: string; events: string[] } = { events: [] };
+            let h!: ReturnType<typeof inMemoryRunDeps>;
+            let runId = '';
+            const stage: SuiteStage = {
+                run: async (req, step, opts) => {
+                    runId = req.runId;
+                    const signal = opts!.cancellationSignal!()!;
+                    const stopped = await new Promise<boolean>((done) => {
+                        const timer = setTimeout(() => done(false), 60);
+                        signal.addEventListener('abort', () => (clearTimeout(timer), done(true)), { once: true });
+                    });
+                    seen.ended = stopped ? 'stopped' : 'finished';
+                    seen.runStateAtEnd = (await h.projection.get(runId))?.state;
+                    seen.events.push('suite:ended');
+                    if (stopped) return { status: 'ran', state: 'cancelled' };
+                    await step('publish', async () => seen.events.push('suite:published'));
+                    return { status: 'ran', state: 'passed' };
+                },
+            };
+            return { seen, stage, arrange: (deps: ReturnType<typeof inMemoryRunDeps>) => void (h = deps) };
         };
-        await runWith(shop(), stage, undefined, (r) => ({ ...r, environment: { environmentId: 'broken', imageId: 'img-shop-1', expose: [] } }));
-        expect(stopped).toBe(true);
+
+        const llmDown = (h: ReturnType<typeof inMemoryRunDeps>) => void jest.spyOn(h.llm, 'complete').mockRejectedValue(new LlmUnavailableError('provider down'));
+        const llmBudget = (h: ReturnType<typeof inMemoryRunDeps>) => void jest.spyOn(h.llm, 'complete').mockRejectedValue(new LlmBudgetExceededError('budget'));
+        const thrown = (h: ReturnType<typeof inMemoryRunDeps>) => void jest.spyOn(h.llm, 'complete').mockRejectedValue(new Error('boom'));
+        const unbootable = (r: RuntimeRunRequested): RuntimeRunRequested => ({ ...r, environment: { environmentId: 'broken', imageId: 'img-shop-1', expose: [] } });
+        /** Past the Run's own 45 min as soon as it starts testing. */
+        const pastItsTime = (h: ReturnType<typeof inMemoryRunDeps>) => {
+            let late = false;
+            const step = h.deps.step;
+            h.deps.step = async (name, fn) => {
+                const out = await step(name, fn);
+                if (name === 'testing:at') late = true;
+                return out;
+            };
+            h.deps.now = () => new Date(Date.now() + (late ? 60 * 60_000 : 0));
+        };
+        /** Both sides stop answering after their resets (a Run that ends early with a verdict of its own). */
+        const sidesUnreachable = (h: ReturnType<typeof inMemoryRunDeps>) => {
+            h.deps.sleep = async () => undefined;
+            const probe = h.deps.env.probe.bind(h.deps.env);
+            jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, stepId, ...rest) => {
+                void probe;
+                return { code: 'vm_unhealthy' as const, stepId: stepId ?? 'x', vmHealth: 'unreachable' as const, services: [{ name: 'web', state: 'exited', exitCode: 137, logTail: ['Killed'] }] } as any;
+            });
+        };
+
+        it.each([
+            ['errored: the LLM is unavailable', llmDown, undefined, 'errored'],
+            ['errored: the LLM budget is spent', llmBudget, undefined, 'errored'],
+            ['errored: an unexpected error', thrown, undefined, 'errored'],
+            ['could_not_boot: the base does not boot', undefined, unbootable, 'could_not_boot'],
+            ['timed_out: the Run ran past its own 45 min', pastItsTime, undefined, 'timed_out'],
+            ['an unreachable side ends the Run early', sidesUnreachable, undefined, 'partly_tested'],
+        ] as const)('%s: the suite finishes, publishes its own check, and the workflow returns after it', async (_name, arrange, mutate, state) => {
+            const w = watchedSuite();
+            const { result } = await runWith(shop(), w.stage, undefined, mutate, (h) => {
+                w.arrange(h);
+                arrange?.(h);
+            });
+            w.seen.events.push('run:returned');
+            expect(result).toMatchObject({ state });
+            expect(w.seen.ended).toBe('finished');
+            // The Run's own end (state, comment, check) is final before the suite ends: it never waited for it.
+            expect(['errored', 'could_not_boot', 'timed_out', 'partly_tested']).toContain(w.seen.runStateAtEnd);
+            // The workflow's last word is after the suite's step.
+            expect(w.seen.events).toEqual(['suite:ended', 'suite:published', 'run:returned']);
+        });
+
+        it('a Run cancelled or superseded stops its suite, and ends only when the suite has stopped', async () => {
+            const w = watchedSuite();
+            const cancel = new AbortController();
+            const { result } = await runWith(shop(), w.stage, () => cancel.signal, undefined, (h) => {
+                w.arrange(h);
+                const step = h.deps.step;
+                h.deps.step = async (name, fn) => {
+                    if (name === 'log:booted') {
+                        cancel.abort();
+                        throw Object.assign(new Error('workflow cancelled'), { name: 'DBOSWorkflowCancelledError' });
+                    }
+                    return step(name, fn);
+                };
+            });
+            expect(result).toEqual({ thrown: expect.objectContaining({ name: 'DBOSWorkflowCancelledError' }) });
+            expect(w.seen.ended).toBe('stopped');
+        });
+
+        it('a security violation halts the Run and stops its suite', async () => {
+            const w = watchedSuite();
+            const env = shop();
+            const acquire = env.acquire.bind(env);
+            env.acquire = async (a) => (a.ref.side === 'pr' ? { status: 'blocked', blockers: [{ kind: 'security_violation', signature: 'credential_exfiltration', message: 'x' }] } : acquire(a));
+            const { result } = await runWith(env, w.stage, undefined, undefined, w.arrange);
+            expect(result).toMatchObject({ state: 'halted' });
+            expect(w.seen.ended).toBe('stopped');
+        });
+
+        it('a Run that reaches its verdict still joins the suite: the verdict carries its result', async () => {
+            const w = watchedSuite();
+            const { result } = await runWith(shop(), w.stage, undefined, undefined, w.arrange);
+            expect(result).toMatchObject({ state: 'no_regressions' });
+            expect(w.seen.ended).toBe('finished');
+            // The Run's own end comes after the suite's: it was joined, not left behind.
+            expect(w.seen.runStateAtEnd).not.toBe('no_regressions');
+        });
     });
 });
