@@ -283,7 +283,7 @@ export const RuntimeOrgSettingsPage = () => {
                     </RuntimeSection>
                 )}
                 <p className="text-text-secondary text-sm">
-                    When it runs and who may ask:{" "}
+                    For Run triggers and permissions, choose a repository in{" "}
                     <NextLink
                         href="/settings/code-review/global/routing"
                         className="underline">

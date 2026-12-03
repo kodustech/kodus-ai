@@ -11,6 +11,7 @@ import {
     render,
     screen,
     waitFor,
+    within,
 } from "@testing-library/react";
 import { FeatureFlagsProvider } from "src/app/(app)/settings/_components/context";
 import type { BYOKConfig } from "src/features/ee/byok/_types";
@@ -298,16 +299,29 @@ it("hides the deep scan's model outside its private alpha", async () => {
     expect(await screen.findByText("Custom Agents")).toBeInTheDocument();
     expect(screen.queryByText("Deep scan")).not.toBeInTheDocument();
 });
-it("offers Kody Runtime its own model where Kody Runtime is released", async () => {
+it("sets the Runtime model in Models where Kody Runtime is released", async () => {
     mount({ kodyRuntime: true });
     await waitFor(() => expect(latest.canEdit).toBe(true));
-    expect(await screen.findByText("Kody Runtime")).toBeInTheDocument();
+    const label = "Kody Runtime model";
+    const models = screen.getByRole("region", { name: "Models" });
+    expect(
+        within(models).getByRole("combobox", { name: label }),
+    ).toHaveTextContent("Use default");
+    expect(
+        screen.getAllByRole("combobox", { name: label, hidden: true }),
+    ).toHaveLength(1);
+    await choose(label, /Model Beta/);
+    fireEvent.click(screen.getByRole("button", { name: "Save models" }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(put.mock.calls[0][1].routing.taskOverrides.runtime).toBe("b");
 });
 it("hides Kody Runtime's model where Kody Runtime is not released", async () => {
     mount();
     await waitFor(() => expect(latest.canEdit).toBe(true));
     expect(await screen.findByText("Custom Agents")).toBeInTheDocument();
-    expect(screen.queryByText("Kody Runtime")).not.toBeInTheDocument();
+    expect(
+        screen.queryByRole("combobox", { name: "Kody Runtime model" }),
+    ).not.toBeInTheDocument();
 });
 it("re-reads the config, preserves a new provider/model and unrelated routes, and never resubmits masks as keys", async () => {
     mount();

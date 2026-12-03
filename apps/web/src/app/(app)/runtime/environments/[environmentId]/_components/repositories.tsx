@@ -2,6 +2,7 @@
 
 import { useId, useMemo, useState } from "react";
 import NextLink from "next/link";
+import { InlineDisclosure } from "@components/runtime/disclosure";
 import { StatusChip } from "@components/runtime/status-chip";
 import { Button } from "@components/ui/button";
 import {
@@ -35,7 +36,6 @@ import type {
     EnvironmentRepository,
     RuntimeEnvironment,
 } from "@services/runtime/contracts";
-import { shortSha } from "@services/runtime/format";
 import { CONNECT_REPOSITORIES_HREF } from "@services/runtime/model/blockers";
 import { ENVIRONMENT_SECTION } from "@services/runtime/model/environment";
 import {
@@ -59,7 +59,7 @@ import {
     useRemoveEnvironmentRepository,
     useUpdateEnvironmentRepository,
 } from "@services/runtime/queries";
-import { PlusIcon, Trash2Icon } from "lucide-react";
+import { FolderGit2Icon, PlusIcon, Trash2Icon } from "lucide-react";
 
 // The environment page's Repositories section (docs/runtime/multi-repo.md): the repositories Kody boots
 // together, each with its folder, whether its PRs start Runs here, whether a
@@ -90,32 +90,31 @@ const RepositoryRow = ({
     repository,
     others,
     canManage,
-    onRemove,
 }: {
     environmentId: string;
     repository: EnvironmentRepository;
     others: RepositoryMembership[];
     canManage: boolean;
-    onRemove: (repository: EnvironmentRepository) => void;
 }) => {
     const update = useUpdateEnvironmentRepository();
     const name = repositoryLabel(repository);
     const pending = update.isPending ? update.variables : undefined;
-    const triggers = pending?.triggers ?? repository.triggers;
     const pair = pending?.pairBranches ?? repository.pairBranches;
     const reason = canManage ? undefined : MANAGE_REPOSITORIES_REASON;
-    const change = (patch: { triggers?: boolean; pairBranches?: boolean }) =>
+    const change = (pairBranches: boolean) =>
         update.mutate({
             environmentId,
             repositoryId: repository.repositoryId,
-            ...patch,
+            pairBranches,
         });
     const isPrimary = repository.role === "primary";
     return (
-        <TableRow>
+        <TableRow className="[&_td]:px-3">
             <TableCell>
                 <span className="flex flex-col gap-0.5">
-                    <span className="font-medium" title={repository.fullName}>
+                    <span
+                        className="font-medium wrap-anywhere"
+                        title={repository.fullName}>
                         {repository.fullName || name}
                     </span>
                     <RoleLine repository={repository} others={others} />
@@ -126,25 +125,8 @@ const RepositoryRow = ({
                     )}
                 </span>
             </TableCell>
-            <TableCell className="font-mono text-xs">
+            <TableCell className="font-mono text-xs wrap-anywhere">
                 ws/{repository.alias}
-            </TableCell>
-            <TableCell>
-                <span className="flex items-center gap-2" title={reason}>
-                    <Switch
-                        size="sm"
-                        checked={triggers}
-                        loading={pending?.triggers !== undefined}
-                        disabled={!canManage}
-                        onCheckedChange={(checked) =>
-                            change({ triggers: checked })
-                        }
-                        aria-label={`Run pull requests of ${name} in this environment`}
-                    />
-                    <span className="text-text-secondary text-xs">
-                        {triggers ? "Yes" : "No"}
-                    </span>
-                </span>
             </TableCell>
             <TableCell>
                 {isPrimary ? (
@@ -160,40 +142,13 @@ const RepositoryRow = ({
                             checked={pair}
                             loading={pending?.pairBranches !== undefined}
                             disabled={!canManage}
-                            onCheckedChange={(checked) =>
-                                change({ pairBranches: checked })
-                            }
+                            onCheckedChange={(checked) => change(checked)}
                             aria-label={`Pair branches of ${name} with the same name`}
                         />
                         <span className="text-text-secondary text-xs">
-                            {pair ? "Same branch name" : "Off"}
+                            {pair ? "Matching PR" : "Default branch"}
                         </span>
                     </span>
-                )}
-            </TableCell>
-            <TableCell className="text-sm">
-                {repository.lastSetupSha ? (
-                    <span className="font-mono text-xs">
-                        {shortSha(repository.lastSetupSha)}
-                    </span>
-                ) : (
-                    <span className="text-text-tertiary text-xs">
-                        {isPrimary ? "None yet" : "Not in the last setup"}
-                    </span>
-                )}
-            </TableCell>
-            <TableCell className="text-right">
-                {!isPrimary && (
-                    <Button
-                        size="xs"
-                        variant="helper"
-                        leftIcon={<Trash2Icon />}
-                        disabled={!canManage}
-                        title={reason}
-                        onClick={() => onRemove(repository)}
-                        aria-label={`Remove ${name}`}>
-                        Remove
-                    </Button>
                 )}
             </TableCell>
         </TableRow>
@@ -296,12 +251,10 @@ export const AddRepositoryDialog = ({
     const [repositoryId, setRepositoryId] = useState<string>();
     const [alias, setAlias] = useState("");
     const [aliasEdited, setAliasEdited] = useState(false);
-    const [triggers, setTriggers] = useState(true);
     const [pairBranches, setPairBranches] = useState(false);
     const [touched, setTouched] = useState(false);
     const aliasId = useId();
     const aliasHintId = useId();
-    const triggersId = useId();
     const pairId = useId();
 
     const chosen = candidates.find((c) => c.repositoryId === repositoryId);
@@ -317,7 +270,6 @@ export const AddRepositoryDialog = ({
         setRepositoryId(undefined);
         setAlias("");
         setAliasEdited(false);
-        setTriggers(true);
         setPairBranches(false);
         setTouched(false);
         add.reset();
@@ -331,8 +283,6 @@ export const AddRepositoryDialog = ({
         const next = candidates.find((c) => c.repositoryId === id);
         setRepositoryId(id);
         if (!aliasEdited && next) setAlias(next.defaultAlias);
-        // A second system's member does not run its PRs here by default.
-        if (next) setTriggers(next.alsoIn.length === 0);
         add.reset();
     };
     const submit = () => {
@@ -343,7 +293,7 @@ export const AddRepositoryDialog = ({
                 environmentId: env.environmentId,
                 repositoryId: chosen.repositoryId,
                 ...(alias !== chosen.defaultAlias ? { alias } : {}),
-                triggers,
+                triggers: chosen.alsoIn.length === 0,
                 pairBranches,
             },
             {
@@ -463,31 +413,6 @@ export const AddRepositoryDialog = ({
                     <div className="flex flex-col gap-3">
                         <div className="flex items-start gap-3">
                             <Switch
-                                id={triggersId}
-                                size="sm"
-                                checked={triggers}
-                                onCheckedChange={setTriggers}
-                                aria-describedby={`${triggersId}-hint`}
-                            />
-                            <span className="flex flex-col gap-0.5">
-                                <label
-                                    htmlFor={triggersId}
-                                    className="text-sm font-medium">
-                                    Run its pull requests here
-                                </label>
-                                <span
-                                    id={`${triggersId}-hint`}
-                                    className="text-text-tertiary text-xs">
-                                    A pull request in it boots this whole system
-                                    with it at the pull request.
-                                    {chosen && chosen.alsoIn.length > 0
-                                        ? ` It is also in ${namesInWords(chosen.alsoIn)}: on here, each of its pull requests starts one more Run.`
-                                        : ""}
-                                </span>
-                            </span>
-                        </div>
-                        <div className="flex items-start gap-3">
-                            <Switch
                                 id={pairId}
                                 size="sm"
                                 checked={pairBranches}
@@ -589,15 +514,6 @@ export const EnvironmentRepositories = ({
               ? "Every connected repository is already part of this environment."
               : undefined;
 
-    // A member that also runs its PRs in another system, and not here.
-    const sharedQuiet = repositories.filter(
-        (r) =>
-            r.role === "member" &&
-            !r.triggers &&
-            otherEnvironmentsOf(memberships, r.repositoryId, env.environmentId)
-                .length > 0,
-    );
-
     return (
         <section
             id={ENVIRONMENT_SECTION.repositories}
@@ -609,9 +525,7 @@ export const EnvironmentRepositories = ({
                         Repositories
                     </h2>
                     <p className="text-text-secondary max-w-2xl text-sm">
-                        {repositories.length > 1
-                            ? "A pull request in a repository boots it at the pull request. The others boot at the commit of their default branch fixed when the Run starts, the same on both sides, so the diff is the only difference."
-                            : "Kody boots this repository on its own. Add the repositories it runs with, and a pull request in any of them boots the whole system."}
+                        These repositories boot together in this environment.
                     </p>
                 </div>
                 <span className="flex flex-col items-end gap-1">
@@ -620,74 +534,98 @@ export const EnvironmentRepositories = ({
                         variant="secondary"
                         leftIcon={<PlusIcon />}
                         disabled={!!addReason}
+                        title={addReason}
                         onClick={() => setAdding(true)}>
                         Add repository
                     </Button>
-                    {addReason && (
-                        <span className="text-text-tertiary max-w-64 text-right text-xs">
-                            {addReason}
-                        </span>
-                    )}
                 </span>
             </div>
 
-            <TableContainer>
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead>Repository</TableHead>
-                            <TableHead>Folder</TableHead>
-                            <TableHead>Runs its PRs</TableHead>
-                            <TableHead>Pair branches</TableHead>
-                            <TableHead>Last setup</TableHead>
-                            <TableHead>
-                                <span className="sr-only">Actions</span>
-                            </TableHead>
-                        </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                        {repositories.map((r) => (
-                            <RepositoryRow
-                                key={r.repositoryId}
-                                environmentId={env.environmentId}
-                                repository={r}
-                                others={otherEnvironmentsOf(
-                                    memberships,
-                                    r.repositoryId,
-                                    env.environmentId,
-                                )}
-                                canManage={canManage}
-                                onRemove={setRemoving}
-                            />
-                        ))}
-                    </TableBody>
-                </Table>
-            </TableContainer>
+            <ul
+                aria-label="Repository members"
+                className="divide-border divide-y">
+                {repositories.map((repository) => (
+                    <li
+                        key={repository.repositoryId}
+                        className="flex items-center gap-3 py-2.5">
+                        <FolderGit2Icon
+                            aria-hidden
+                            className="text-text-tertiary size-4 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                            <p className="text-text-primary text-sm font-medium break-words">
+                                {repository.fullName ||
+                                    repositoryLabel(repository)}
+                            </p>
+                            {repository.role === "primary" && (
+                                <p className="text-text-tertiary text-xs">
+                                    Holds the setup recipe
+                                </p>
+                            )}
+                        </div>
+                        {repository.role === "primary" ? (
+                            <StatusChip tone="neutral">Primary</StatusChip>
+                        ) : (
+                            <Button
+                                size="icon-xs"
+                                variant="cancel"
+                                disabled={!canManage}
+                                onClick={() => setRemoving(repository)}
+                                aria-label={`Remove ${repositoryLabel(repository)}`}>
+                                <Trash2Icon />
+                            </Button>
+                        )}
+                    </li>
+                ))}
+            </ul>
 
-            {sharedQuiet.map((r) => {
-                const others = otherEnvironmentsOf(
-                    memberships,
-                    r.repositoryId,
-                    env.environmentId,
-                ).map((o) => o.name);
-                return (
-                    <p
-                        key={r.repositoryId}
-                        className="text-text-tertiary text-xs">
-                        {repositoryLabel(r)} also belongs to{" "}
-                        {namesInWords(others)}. Its pull requests run there;
-                        turn “Runs its PRs” on here to test them against this
-                        system too (one more Run per pull request).
-                    </p>
-                );
-            })}
+            <InlineDisclosure
+                label="Repository checkout"
+                summary="Workspace folders and branches used in a Run">
+                <TableContainer>
+                    <Table
+                        aria-label="Repository settings"
+                        className="min-w-[33rem]">
+                        <TableHeader>
+                            <TableRow className="[&_th]:px-3">
+                                <TableHead>Repository</TableHead>
+                                <TableHead>Folder</TableHead>
+                                <TableHead>Branch selection</TableHead>
+                            </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                            {repositories.map((r) => (
+                                <RepositoryRow
+                                    key={r.repositoryId}
+                                    environmentId={env.environmentId}
+                                    repository={r}
+                                    others={otherEnvironmentsOf(
+                                        memberships,
+                                        r.repositoryId,
+                                        env.environmentId,
+                                    )}
+                                    canManage={canManage}
+                                />
+                            ))}
+                        </TableBody>
+                    </Table>
+                </TableContainer>
 
+                <p className="text-text-tertiary text-xs">
+                    <StatusChip tone="neutral" className="mr-1.5">
+                        {repositories.length} of {MAX_ENVIRONMENT_REPOSITORIES}
+                    </StatusChip>
+                    The primary repository supplies the setup recipe.
+                </p>
+            </InlineDisclosure>
             <p className="text-text-tertiary text-xs">
-                <StatusChip tone="neutral" className="mr-1.5">
-                    {repositories.length} of {MAX_ENVIRONMENT_REPOSITORIES}
-                </StatusChip>
-                Only the primary&apos;s setup file runs. A setup file in another
-                repository is read by Kody as a hint, not run.
+                Set which pull requests run here in{" "}
+                <NextLink
+                    href={`/settings/code-review/${encodeURIComponent(env.repositoryId)}/routing#runtime-routing`}
+                    className="text-primary-light hover:underline">
+                    Code Review routing
+                </NextLink>
+                .
             </p>
 
             {adding && (

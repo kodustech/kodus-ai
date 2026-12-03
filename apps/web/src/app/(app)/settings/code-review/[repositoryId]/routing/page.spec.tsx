@@ -23,6 +23,7 @@ let mockUltraReview = true;
 let mockTeam: string | undefined = "team";
 let mockDirectory: string | undefined;
 let mockCanEdit = true;
+let mockCanRead = true;
 let mockRuntimeReleased = false;
 let mockOrgEdit = true;
 let mockOrgRead = true;
@@ -159,7 +160,9 @@ jest.mock("@services/permissions/hooks", () => ({
                 : action === "create"
                   ? mockOrgEdit
                   : mockOrgUpdate
-            : mockCanEdit,
+            : action === "read"
+              ? mockCanRead
+              : mockCanEdit,
 }));
 jest.mock(
     "src/features/ee/subscription/_providers/subscription-context",
@@ -243,6 +246,7 @@ beforeEach(() => {
     mockUltraReview = true;
     mockDirectory = undefined;
     mockCanEdit = true;
+    mockCanRead = true;
     mockRuntimeReleased = false;
     mockOrgEdit = true;
     mockOrgRead = true;
@@ -844,17 +848,29 @@ describe("the Kody Runtime section", () => {
         ).not.toBeInTheDocument();
     });
 
-    it("sits below the routing settings of the global page when released", async () => {
+    it("does not show repository Runtime settings in the global scope", async () => {
         mockRuntimeReleased = true;
         mount(false);
         await screen.findByRole("combobox", { name: "Default model" });
-        const section = screen.getByRole("region", { name: "Kody Runtime" });
-        expect(section).toHaveTextContent("scope global");
         expect(
-            screen
-                .getByRole("region", { name: "Review mode" })
-                .compareDocumentPosition(section),
-        ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+            screen.queryByRole("region", { name: "Kody Runtime" }),
+        ).not.toBeInTheDocument();
+    });
+
+    it("keeps repository Runtime settings available without a review provider", async () => {
+        mockRuntimeReleased = true;
+        mockRepo = "repo-1";
+        mockStatus.byok.configured = false;
+        mockStatus.source = "none";
+        mount(false);
+        expect(
+            await screen.findByRole("heading", {
+                name: "Connect an AI provider to use routing",
+            }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole("region", { name: "Kody Runtime" }),
+        ).toHaveTextContent("scope repo-1");
     });
 
     it("is scoped to the repository on a repository page", async () => {
@@ -867,9 +883,21 @@ describe("the Kody Runtime section", () => {
         ).toHaveTextContent("scope repo-1");
     });
 
-    it("is hidden from whoever may not edit the settings", async () => {
+    it("is available to members with read-only access to a repository", async () => {
         mockRuntimeReleased = true;
+        mockRepo = "repo-1";
         mockCanEdit = false;
+        mount(false);
+        await screen.findByRole("region", { name: "Review mode" });
+        expect(
+            screen.getByRole("region", { name: "Kody Runtime" }),
+        ).toHaveTextContent("scope repo-1");
+    });
+
+    it("is hidden from whoever cannot read the repository settings", async () => {
+        mockRuntimeReleased = true;
+        mockRepo = "repo-1";
+        mockCanRead = false;
         mount(false);
         await screen.findByRole("region", { name: "Review mode" });
         expect(

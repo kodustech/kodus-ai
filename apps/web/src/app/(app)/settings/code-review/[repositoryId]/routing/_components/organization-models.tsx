@@ -8,6 +8,7 @@ import { Spinner } from "@components/ui/spinner";
 import { TruncateStart } from "@components/ui/truncate-start";
 import { ChevronsUpDownIcon } from "lucide-react";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
+import { isReleasedTo } from "src/core/config/feature-flags";
 import { ProviderAvatar } from "src/features/ee/byok/_components/provider-avatar";
 import {
     ModelCombobox,
@@ -15,19 +16,18 @@ import {
     TaskOverrideGrid,
 } from "src/features/ee/byok/_components/routing/task-override-grid";
 import type { LlmTask } from "src/features/ee/byok/_types";
-
-import { isReleasedTo } from "src/core/config/feature-flags";
 import { UltraModelsRow } from "src/features/ee/ultra-review/ultra-models-row";
 
 import type { OrganizationRoutingController } from "./use-organization-routing";
 
-const reviewTasks: {
-    task: "riskAssessment" | "codeReview" | "codeReviewHeavy";
+const primaryTasks: {
+    task: "riskAssessment" | "codeReview" | "codeReviewHeavy" | "runtime";
     label: string;
 }[] = [
     { task: "riskAssessment", label: "Risk assessment model" },
     { task: "codeReview", label: "Balanced model" },
     { task: "codeReviewHeavy", label: "Heavy model" },
+    { task: "runtime", label: "Kody Runtime model" },
 ];
 const otherTasks: LlmTask[] = [
     "kodyRulesReview",
@@ -36,7 +36,6 @@ const otherTasks: LlmTask[] = [
     "businessValidation",
     "customAgent",
     "securityScan",
-    "runtime",
 ];
 
 export function OrganizationModels({
@@ -52,7 +51,12 @@ export function OrganizationModels({
 }) {
     const { pool, routing } = controller;
     // In alpha: outside it, the Ultra models are not offered.
-    const ultraEnabled = useFeatureFlags().ultraReview === true;
+    const flags = useFeatureFlags();
+    const ultraEnabled = flags.ultraReview === true;
+    const runtimeEnabled = isReleasedTo("kodyRuntime", flags);
+    const tasks = runtimeEnabled
+        ? primaryTasks
+        : primaryTasks.filter(({ task }) => task !== "runtime");
     const single = pool.length === 1;
     const editable = canEdit && controller.canEdit;
     const defaultModel = pool.find(
@@ -63,7 +67,7 @@ export function OrganizationModels({
     );
     return (
         <>
-            <Card color="lv1">
+            <Card color="lv1" role="region" aria-label="Models">
                 <CardHeader className="flex-row flex-wrap items-start justify-between gap-4">
                     <div className="flex flex-col gap-1">
                         <Heading variant="h3">Models</Heading>
@@ -206,7 +210,7 @@ export function OrganizationModels({
                                         }
                                     />
                                 </div>
-                                {reviewTasks.map(({ task, label }) => (
+                                {tasks.map(({ task, label }) => (
                                     <div
                                         key={task}
                                         data-routing-anchor={`task:${task}`}
@@ -243,21 +247,24 @@ export function OrganizationModels({
                                                             ])
                                                     }
                                                 />
-                                                {controller.effectiveModel(task)
-                                                    .modelId !==
-                                                    (routing.taskOverrides?.[
-                                                        task
-                                                    ] ??
-                                                        routing.defaultModelId) && (
-                                                    <p className="text-text-secondary mt-2 text-xs">
-                                                        Uses{" "}
-                                                        {
-                                                            controller.effectiveModel(
-                                                                task,
-                                                            ).label
-                                                        }
-                                                    </p>
-                                                )}
+                                                {task !== "runtime" &&
+                                                    controller.effectiveModel(
+                                                        task,
+                                                    ).modelId !==
+                                                        (routing
+                                                            .taskOverrides?.[
+                                                            task
+                                                        ] ??
+                                                            routing.defaultModelId) && (
+                                                        <p className="text-text-secondary mt-2 text-xs">
+                                                            Uses{" "}
+                                                            {
+                                                                controller.effectiveModel(
+                                                                    task,
+                                                                ).label
+                                                            }
+                                                        </p>
+                                                    )}
                                             </div>
                                         )}
                                     </div>
@@ -312,14 +319,10 @@ export function OtherTaskModels({
     canEdit: boolean;
 }) {
     const { pool, routing } = controller;
-    // The deep scan is a private alpha and Kody Runtime goes by the org's
-    // release track: each card shows only where its feature runs.
-    const flags = useFeatureFlags();
-    const hidden = new Set<LlmTask>([
-        ...(isReleasedTo("deepScan", flags) ? [] : ["securityScan" as const]),
-        ...(isReleasedTo("kodyRuntime", flags) ? [] : ["runtime" as const]),
-    ]);
-    const tasks = otherTasks.filter((task) => !hidden.has(task));
+    const deepScanEnabled = isReleasedTo("deepScan", useFeatureFlags());
+    const tasks = deepScanEnabled
+        ? otherTasks
+        : otherTasks.filter((task) => task !== "securityScan");
     const single = pool.length === 1;
     const editable = canEdit && controller.canEdit;
     return (

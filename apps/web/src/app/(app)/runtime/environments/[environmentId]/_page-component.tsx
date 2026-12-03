@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import NextLink from "next/link";
 import { BlockerCard } from "@components/runtime/blocker-card";
 import { flash, RuntimeDisclosure } from "@components/runtime/disclosure";
@@ -38,7 +38,7 @@ import {
     usePermissionOnEvery,
 } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import { shortRepositoryName } from "@services/runtime/format";
+import { shortRepositoryName, shortSha } from "@services/runtime/format";
 import {
     blockerAnchorId,
     groupBlockersBySignature,
@@ -53,9 +53,7 @@ import {
 } from "@services/runtime/model/environment";
 import {
     environmentRepositoriesOf,
-    namesInWords,
     repositoryIdsOfEnvironment,
-    repositoryLabel,
 } from "@services/runtime/model/environment-repositories";
 import { setupTakeaway } from "@services/runtime/model/environment-sections";
 import {
@@ -66,7 +64,13 @@ import {
     useRuntimeSettings,
 } from "@services/runtime/queries";
 import { decodeRouteParam } from "@services/runtime/route-params";
-import { ActivityIcon, ArrowLeftIcon, ExternalLinkIcon } from "lucide-react";
+import {
+    ActivityIcon,
+    ArrowLeftIcon,
+    CloudIcon,
+    ExternalLinkIcon,
+    ServerIcon,
+} from "lucide-react";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
 
 import { EnvironmentSuiteSection } from "./_components/e2e-suite";
@@ -231,6 +235,8 @@ export const EnvironmentDetailPage = ({
             "advanced",
         ] as const).withDefault("configuration"),
     );
+    const [machineSaveTarget, setMachineSaveTarget] =
+        useState<HTMLDivElement | null>(null);
     const environment = useRuntimeEnvironment(environmentId);
     const env = environment.data ?? undefined;
     const canManageRuntime = usePermission(
@@ -320,7 +326,6 @@ export const EnvironmentDetailPage = ({
     // repositories or simulation (their routes answer 404).
     const runOnly = isRunOnlyEnvironment(env);
     const repositories = environmentRepositoriesOf(env);
-    const multi = repositories.length > 1;
     const setupRecipe = env.setup?.recipe;
     const primary = repositories.find((repo) => repo.role === "primary");
     const repositoryName = primary?.fullName;
@@ -339,7 +344,7 @@ export const EnvironmentDetailPage = ({
 
     return (
         <Page.Root>
-            <Page.Header>
+            <Page.Header sticky>
                 <div className="flex flex-col gap-2">
                     <NextLink
                         href="/runtime/environments"
@@ -351,16 +356,27 @@ export const EnvironmentDetailPage = ({
                         {shortRepositoryName(env.repositoryName) ??
                             env.repositoryId}
                     </Heading>
-                    <p className="text-text-secondary text-sm">
-                        {multi
-                            ? `How Kody boots ${namesInWords(
-                                  repositories.map(repositoryLabel),
-                                  3,
-                              )} together to test their pull requests.`
-                            : `How Kody boots ${env.repositoryName ?? "this repository"} to test its pull requests.`}
+                    <p className="text-text-secondary flex flex-wrap items-center gap-2 text-sm">
+                        {env.cellOwner === "customer" ? (
+                            <>
+                                <ServerIcon aria-hidden className="size-4" />{" "}
+                                Your infrastructure
+                            </>
+                        ) : (
+                            <>
+                                <CloudIcon aria-hidden className="size-4" />{" "}
+                                Kodus Cloud
+                            </>
+                        )}
+                        <span aria-hidden>·</span>
+                        {repositories.length}{" "}
+                        {repositories.length === 1
+                            ? "repository"
+                            : "repositories"}
                     </p>
                 </div>
                 <Page.HeaderActions>
+                    <div ref={setMachineSaveTarget} />
                     <Link href={healthHref} noHoverUnderline>
                         <Button
                             size="md"
@@ -406,8 +422,10 @@ export const EnvironmentDetailPage = ({
                                 Advanced
                             </LinkTab>
                         </LinkTabs>
-                        {tab === "configuration" ? (
-                            <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)]">
+                        <div
+                            className="@container"
+                            hidden={tab !== "configuration"}>
+                            <div className="grid items-start gap-4 @min-[62rem]:grid-cols-[minmax(0,1fr)_21rem]">
                                 <div className="flex min-w-0 flex-col gap-4">
                                     {env.repositories && (
                                         <EnvironmentRepositories
@@ -421,7 +439,7 @@ export const EnvironmentDetailPage = ({
                                     )}
                                     <RuntimeSection
                                         title="Environment variables"
-                                        description="Shared by the services in the primary repository’s setup recipe."
+                                        description="Shared across this environment through the primary repository’s setup recipe."
                                         aside={
                                             repositoryRecipeHref && (
                                                 <NextLink
@@ -434,7 +452,7 @@ export const EnvironmentDetailPage = ({
                                                     })}>
                                                     {canEdit &&
                                                     env.setup?.branch
-                                                        ? "Edit in repository"
+                                                        ? "Edit variables in recipe"
                                                         : "Open recipe"}
                                                     <ExternalLinkIcon />
                                                 </NextLink>
@@ -466,8 +484,8 @@ export const EnvironmentDetailPage = ({
                                             <p className="text-text-tertiary text-sm">
                                                 {env.setup?.recipe
                                                     ?.variableNames
-                                                    ? "No variables declared in the setup recipe."
-                                                    : "Variables appear after a setup reads the recipe."}
+                                                    ? "No shared variables in the setup recipe."
+                                                    : "The first setup reads the shared variables from the recipe."}
                                             </p>
                                         )}
                                         {!repositoryRecipeHref &&
@@ -492,6 +510,7 @@ export const EnvironmentDetailPage = ({
                                             bootedAt={env.setup?.machineSize}
                                             hasSetup={!!env.setup}
                                             canEdit={canManageRuntime}
+                                            saveTarget={machineSaveTarget}
                                             selfHosted={
                                                 env.cellOwner === "customer"
                                             }
@@ -504,18 +523,34 @@ export const EnvironmentDetailPage = ({
                                     </RuntimeSection>
                                 )}
                             </div>
-                        ) : (
+                        </div>
+                        {tab === "advanced" && (
                             <div
                                 id={ENVIRONMENT_SECTION.settings}
-                                className="flex flex-col gap-4">
-                                <InferredRecipe
-                                    env={env}
-                                    canPropose={canUpdateEnvironment}
-                                    setupAction={
-                                        <SetupEnvironmentButton env={env} />
+                                className="flex flex-col gap-3">
+                                <RuntimeDisclosure
+                                    id="setup-recipe"
+                                    title="Setup recipe"
+                                    summary={
+                                        setupRecipe?.path ??
+                                        "From the primary repository"
                                     }
-                                />
-                                <RepositoryRecipe env={env} />
+                                    openFor={["recipe"]}>
+                                    <InferredRecipe
+                                        env={env}
+                                        canPropose={canUpdateEnvironment}
+                                        setupAction={
+                                            <SetupEnvironmentButton env={env} />
+                                        }
+                                    />
+                                    <RepositoryRecipe env={env} />
+                                    {!setupRecipe && (
+                                        <p className="text-text-secondary text-sm">
+                                            Run setup to load the recipe from
+                                            the primary repository.
+                                        </p>
+                                    )}
+                                </RuntimeDisclosure>
                                 <RuntimeDisclosure
                                     title="Outbound access"
                                     summary={`${env.egressApprovals?.length ?? 0} approved hosts for this environment`}>
@@ -581,11 +616,16 @@ export const EnvironmentDetailPage = ({
                         )}
                     </>
                 )}
-                <EnvironmentNextStep
-                    env={env}
-                    canSetUp={canEdit}
-                    environments={others}
-                />
+                {(runOnly ||
+                    env.state === "blocked" ||
+                    isEnvironmentBusy(env) ||
+                    !env.setup) && (
+                    <EnvironmentNextStep
+                        env={env}
+                        canSetUp={canEdit}
+                        environments={others}
+                    />
+                )}
 
                 {/* What to fix comes right after the answer; the record and the configuration follow. */}
                 <BlockersSummary
@@ -617,6 +657,38 @@ export const EnvironmentDetailPage = ({
                         ready; the pull request&apos;s code never runs here.
                     </p>
                     <EnvironmentSetupCard env={env} />
+                    {repositories.some((repo) => repo.lastSetupSha) && (
+                        <TableContainer>
+                            <Table aria-label="Repository commits in the last setup">
+                                <TableBody>
+                                    {repositories.map((repo) => (
+                                        <TableRow key={repo.repositoryId}>
+                                            <TableCell>
+                                                {repo.fullName ||
+                                                    repo.repositoryName}
+                                            </TableCell>
+                                            <TableCell>
+                                                {repo.lastSetupSha ? (
+                                                    <code
+                                                        title={
+                                                            repo.lastSetupSha
+                                                        }>
+                                                        {shortSha(
+                                                            repo.lastSetupSha,
+                                                        )}
+                                                    </code>
+                                                ) : (
+                                                    <span className="text-text-tertiary">
+                                                        Not in the last setup
+                                                    </span>
+                                                )}
+                                            </TableCell>
+                                        </TableRow>
+                                    ))}
+                                </TableBody>
+                            </Table>
+                        </TableContainer>
+                    )}
                     <KodyAttempts learn={env.setup?.learn} />
                 </RuntimeDisclosure>
 
@@ -634,7 +706,11 @@ export const EnvironmentDetailPage = ({
                         <SimulateOnPastPrs
                             environmentId={env.environmentId}
                             repositoryName={env.repositoryName}
-                            repositories={multi ? repositories : undefined}
+                            repositories={
+                                repositories.length > 1
+                                    ? repositories
+                                    : undefined
+                            }
                             canEdit={canEdit}
                         />
                     </RuntimeSection>

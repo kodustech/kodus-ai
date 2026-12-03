@@ -1,12 +1,11 @@
 "use client";
 
-import { useState } from "react";
 import { RuntimeErrorState } from "@components/runtime/empty-state";
 import { SimulateOnPastPrs } from "@components/runtime/simulate-on-past-prs";
 import { Card } from "@components/ui/card";
+import { Link } from "@components/ui/link";
 import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
-import { toast } from "@components/ui/toaster/use-toast";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import type { RuntimeRepositorySettings } from "@services/runtime/contracts";
@@ -14,18 +13,11 @@ import {
     membershipsByRepository,
     ownModeNote,
 } from "@services/runtime/model/environment-repositories";
-import { runtimeErrorMessage } from "@services/runtime/model/errors";
-import {
-    draftOf,
-    sameDraft,
-    toPayload,
-    type RuntimeDraft,
-} from "@services/runtime/model/rules";
+import { modeOf } from "@services/runtime/model/rules";
 import {
     useRuntimeEnvironments,
     useRuntimeRuns,
     useRuntimeSettings,
-    useUpdateRuntimeRepositorySettings,
 } from "@services/runtime/queries";
 
 import { useCodeReviewRouteParams } from "../../../_hooks";
@@ -34,25 +26,15 @@ import {
     RuntimeStatusStrip,
     WhatKodyChecks,
 } from "./_components/runtime-cards";
-import { WhenItRuns } from "./_components/when-it-runs";
 
-/**
- * Screen 2: Kody Runtime in the repository settings. When it runs (Off, On
- * request, Rules), what it checks, how it works and Simulate. The settings live in the Runtime API (`/runtime/settings`),
- * not in the code-review config; `mode` is the one switch written.
- */
-const RepositoryRuntimeSettingsForm = ({
+const RepositoryRuntimeOverview = ({
     repositoryId,
     saved,
 }: {
     repositoryId: string;
     saved?: RuntimeRepositorySettings;
 }) => {
-    const initial = draftOf(saved);
-    const [draft, setDraft] = useState<RuntimeDraft>(initial);
-    const update = useUpdateRuntimeRepositorySettings();
-    // GET /runtime/environments has no repository filter yet: the list is
-    // the org's, and this page picks its own row.
+    const mode = modeOf(saved);
     const environments = useRuntimeEnvironments();
     const runs = useRuntimeRuns({ repositoryId });
     const canEdit = usePermission(
@@ -67,43 +49,12 @@ const RepositoryRuntimeSettingsForm = ({
     const note = ownModeNote(
         membershipsByRepository(environments.data ?? []).get(repositoryId),
     );
-    const payload = toPayload(draft);
-    const dirty = !sameDraft(draft, initial);
     const repositoryName = saved?.repositoryName ?? environment?.repositoryName;
-
-    const save = () => {
-        if (!payload.ok) {
-            toast({ variant: "warning", title: payload.error });
-            return;
-        }
-        update.mutate(
-            { repositoryId, ...payload.body },
-            {
-                onSuccess: () =>
-                    toast({
-                        variant: "success",
-                        description:
-                            draft.mode !== "off" && !environment
-                                ? note
-                                    ? "Saved. Kody is setting up an environment of its own for this repository."
-                                    : "Saved. Kody is setting up the environment for this repository."
-                                : "Settings saved",
-                    }),
-                onError: (error) =>
-                    toast({
-                        variant: "danger",
-                        title: "Couldn't save the Runtime settings",
-                        description: runtimeErrorMessage(error, {
-                            fallback: "Try again in a moment.",
-                        }),
-                    }),
-            },
-        );
-    };
+    const routingHref = `/settings/code-review/${encodeURIComponent(repositoryId)}/routing#runtime-routing`;
 
     return (
         <Page.Root>
-            <Page.Header sticky>
+            <Page.Header>
                 <Page.TitleContainer>
                     <Page.Title>Runtime</Page.Title>
                     <Page.Description>
@@ -112,18 +63,11 @@ const RepositoryRuntimeSettingsForm = ({
                         command and the output.
                     </Page.Description>
                 </Page.TitleContainer>
-                <Page.SaveActions
-                    isDirty={dirty}
-                    isSaving={update.isPending}
-                    canSave={canEdit && payload.ok}
-                    onReset={() => setDraft(initial)}
-                    onSave={save}
-                />
             </Page.Header>
 
             <Page.Content className="gap-6">
                 <RuntimeStatusStrip
-                    mode={initial.mode}
+                    mode={mode}
                     environment={environment}
                     environmentsError={environments.isError}
                     runs={runs.data}
@@ -138,17 +82,16 @@ const RepositoryRuntimeSettingsForm = ({
                                 {note}
                             </p>
                         ) : null}
-                        <WhenItRuns
-                            draft={draft}
-                            onChange={setDraft}
-                            canEdit={canEdit}
-                        />
+                        <div className="text-text-secondary text-sm">
+                            Manage Run triggers, rules and comment permissions
+                            in <Link href={routingHref}>Routing</Link>.
+                        </div>
                         <WhatKodyChecks />
                     </div>
                     <aside className="flex flex-col gap-4 lg:sticky lg:top-24">
                         <RuntimeHowItWorks
-                            mode={draft.mode}
-                            rulesCount={draft.rules.length}
+                            mode={mode}
+                            rulesCount={saved?.rules?.length ?? 0}
                             environment={environment}
                         />
                         <Card
@@ -203,8 +146,7 @@ export const KodyRuntimeRepositoryPage = () => {
             </Page.Root>
         );
     }
-    // A failed load never shows the defaults: they would read as saved, and
-    // Save would overwrite the real settings.
+    // A failed load cannot tell us whether Runtime is on for this repository.
     if (settings.isError || !settings.data) {
         return (
             <Page.Root>
@@ -221,12 +163,7 @@ export const KodyRuntimeRepositoryPage = () => {
     const saved = settings.data.repositories.find(
         (r) => r.repositoryId === repositoryId,
     );
-    // Remounted when the saved settings change, so the draft starts from them.
     return (
-        <RepositoryRuntimeSettingsForm
-            key={JSON.stringify(saved ?? null)}
-            repositoryId={repositoryId}
-            saved={saved}
-        />
+        <RepositoryRuntimeOverview repositoryId={repositoryId} saved={saved} />
     );
 };

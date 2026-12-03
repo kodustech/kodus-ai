@@ -19,12 +19,14 @@ import { hunkAround, type HunkLine } from "@services/runtime/model/diff-hunk";
 import {
     findingHeadline,
     findingProof,
+    findingSideStatus,
+    statusLabel,
     leafSentence,
 } from "@services/runtime/model/finding-headline";
 import type { Finding, FindingSide } from "@services/runtime/model/findings";
 import { hasLaneEvents } from "@services/runtime/model/replay-lanes";
 import { whatHappened } from "@services/runtime/model/what-happened";
-import { ChevronRightIcon } from "lucide-react";
+import { ArrowRightIcon, ChevronRightIcon } from "lucide-react";
 import { cn } from "src/core/utils/components";
 
 import { BrowserEvidence } from "./browser-evidence";
@@ -241,6 +243,69 @@ const WhereChanged = ({
     </section>
 );
 
+const ComparisonAnswer = ({
+    side,
+    label,
+    highlight,
+}: {
+    side: FindingSide;
+    label: string;
+    highlight: boolean;
+}) => {
+    const status = findingSideStatus(side);
+    const attempts = side.rounds.filter(
+        (round) => round.answer !== "not recorded",
+    );
+    const varied = attempts.length > 1 && !side.steady;
+    return (
+        <div className="bg-card-lv2 border-border flex min-w-0 flex-col gap-1 rounded-lg border px-4 py-3">
+            <span className="text-text-secondary text-xs font-medium">
+                {label}
+            </span>
+            <strong
+                className={cn(
+                    "text-text-primary font-mono text-xl leading-snug sm:text-2xl",
+                    status !== undefined &&
+                        status >= 200 &&
+                        status < 300 &&
+                        "text-success",
+                    highlight &&
+                        status !== undefined &&
+                        status >= 400 &&
+                        "text-danger",
+                )}>
+                {status ?? (side.answer === "not recorded" ? "—" : side.answer)}
+            </strong>
+            {status !== undefined ? (
+                <span className="text-text-primary text-sm font-medium">
+                    {varied
+                        ? "Mixed responses"
+                        : statusLabel(status).replace(/^\d+ ?/, "") ||
+                          "HTTP response"}
+                </span>
+            ) : (
+                side.answer === "not recorded" && (
+                    <span className="text-text-tertiary text-xs">
+                        Response unavailable
+                    </span>
+                )
+            )}
+            {attempts.length > 0 && (
+                <span className="text-text-tertiary text-xs">
+                    {attempts.length}{" "}
+                    {attempts.length === 1 ? "attempt" : "attempts"}
+                    {" · "}
+                    {varied
+                        ? attempts
+                              .map((round) => round.status ?? round.answer)
+                              .join(", ")
+                        : attempts[0].answer}
+                </span>
+            )}
+        </div>
+    );
+};
+
 export const FindingCard = ({
     runId,
     finding,
@@ -280,6 +345,24 @@ export const FindingCard = ({
         headSha: finding.pr.sha,
     });
     const [, ...story] = whatHappened(finding, { codeRef, bootFailure });
+    const hasAttempts = [finding.base, finding.pr].some((side) =>
+        side.rounds.some((round) => round.answer !== "not recorded"),
+    );
+    const hasTechnicalDetails =
+        !focused ||
+        hasAttempts ||
+        !!finding.responseDiff ||
+        !!finding.leafChanges ||
+        !!finding.lanes ||
+        !!finding.reviewHref ||
+        !!finding.markedIntended ||
+        finding.intended ||
+        finding.matchesExpectation;
+    const baseStatus = findingSideStatus(finding.base);
+    const prStatus = findingSideStatus(finding.pr);
+    const basePassed =
+        baseStatus !== undefined && baseStatus >= 200 && baseStatus < 300;
+    const prFailed = prStatus !== undefined && prStatus >= 400;
     const proof = findingProof(finding);
     const browserLanes =
         focused && finding.lanes && hasBrowserEvidence(finding.lanes)
@@ -295,20 +378,32 @@ export const FindingCard = ({
             aria-labelledby={titleId}
             className={cn(
                 "bg-card-lv2/40 flex scroll-mt-24 flex-col gap-4 rounded-xl p-5",
-                real && "ring-danger/40 ring-1",
+                focused
+                    ? "border-border border"
+                    : real && "ring-danger/40 ring-1",
             )}>
-            <header className="flex flex-col gap-1">
+            <header className="flex flex-col items-start gap-2">
+                {focused && (
+                    <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
+                )}
                 <h3
                     id={titleId}
-                    className="text-text-primary flex flex-wrap items-center gap-x-3 gap-y-1 text-base font-semibold">
-                    <span aria-hidden className="text-danger">
-                        {real ? "✕" : ""}
-                    </span>
+                    className={cn(
+                        "text-text-primary flex flex-wrap items-center gap-x-3 gap-y-1 font-semibold",
+                        focused ? "text-lg" : "text-base",
+                    )}>
+                    {!focused && real && (
+                        <span aria-hidden className="text-danger">
+                            ✕
+                        </span>
+                    )}
                     <span>{findingHeadline(finding)}</span>
-                    <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
-                    {finding.via && <ViaNote via={finding.via} />}
+                    {!focused && (
+                        <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
+                    )}
+                    {!focused && finding.via && <ViaNote via={finding.via} />}
                 </h3>
-                {finding.purpose?.trim() && (
+                {!focused && finding.purpose?.trim() && (
                     <p className="text-text-tertiary truncate text-xs">
                         {finding.purpose.trim()}
                     </p>
@@ -329,32 +424,49 @@ export const FindingCard = ({
                     baseLabel={baseLabel}
                 />
             ) : focused ? (
-                <section aria-label="Proof" className="flex flex-col gap-2">
-                    <code className="text-text-primary text-xs">
-                        {proof.request}
-                    </code>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                        <div className="bg-card-lv2 rounded-lg p-3">
-                            <span className="text-text-secondary text-xs">
-                                {baseLabel}
+                <section
+                    aria-label="Base and pull request comparison"
+                    className="flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <code className="bg-card-lv2 rounded px-2 py-1 text-xs">
+                            {proof.request}
+                        </code>
+                        {finding.purpose?.trim() && (
+                            <span className="text-text-secondary text-sm">
+                                {finding.purpose.trim()}
                             </span>
-                            <p className="text-text-primary font-mono text-sm break-words">
-                                {proof.base}
-                            </p>
-                        </div>
-                        <div className="bg-card-lv2 rounded-lg p-3">
-                            <span className="text-text-secondary text-xs">
-                                This PR
-                            </span>
-                            <p
-                                className={cn(
-                                    "font-mono text-sm break-words",
-                                    real ? "text-danger" : "text-text-primary",
-                                )}>
-                                {proof.pr}
-                            </p>
-                        </div>
+                        )}
                     </div>
+                    <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-stretch">
+                        <ComparisonAnswer
+                            side={finding.base}
+                            label={`Base · ${baseLabel}`}
+                            highlight={false}
+                        />
+                        <ArrowRightIcon
+                            aria-hidden
+                            className="text-text-tertiary hidden size-4 self-center sm:block"
+                        />
+                        <ComparisonAnswer
+                            side={finding.pr}
+                            label="This PR"
+                            highlight={real}
+                        />
+                    </div>
+                    {basePassed && prFailed && (
+                        <p className="text-text-secondary text-sm">
+                            The same request succeeded on {baseLabel} and failed
+                            on this PR.
+                        </p>
+                    )}
+                    {baseStatus !== undefined &&
+                        baseStatus >= 400 &&
+                        prFailed && (
+                            <p className="text-text-secondary text-sm">
+                                Both sides returned errors. Review the attempts
+                                to see how they differed.
+                            </p>
+                        )}
                 </section>
             ) : (
                 <section aria-label="Proof">
@@ -378,176 +490,206 @@ export const FindingCard = ({
                 <WhereChanged codeRef={codeRef} hunk={hunk} />
             )}
 
-            <div className="flex flex-wrap items-center gap-3">
-                {finding.reproducible && (
-                    <ReproduceFinding
-                        runId={runId}
-                        probeId={finding.probeId}
-                        entryPoint={finding.entryPoint}
-                    />
-                )}
-                {!finding.intended && onMarkIntended && (
-                    <Button
-                        size="xs"
-                        variant={
-                            finding.matchesExpectation &&
-                            !finding.markedIntended
-                                ? "primary-dark"
-                                : "helper"
-                        }
-                        loading={intentPending}
-                        aria-describedby={titleId}
-                        onClick={() => onMarkIntended(!finding.markedIntended)}>
-                        {finding.markedIntended
-                            ? "Undo intended"
-                            : "Mark as intended"}
-                    </Button>
-                )}
-                {onVote && (
-                    <span className="ml-auto flex items-center gap-2">
-                        <span className="text-text-secondary text-xs">
-                            Was this useful?
-                        </span>
-                        <PathFeedback
-                            feedback={feedback}
-                            onVote={onVote}
-                            pending={votePending}
+            {focused && codeRef && (
+                <details className="group/details border-border border-t pt-3">
+                    <summary className="text-text-primary flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium [&::-webkit-details-marker]:hidden">
+                        <ChevronRightIcon
+                            aria-hidden
+                            className="size-4 group-open/details:rotate-90"
+                        />
+                        Changed line
+                    </summary>
+                    <div className="mt-3">
+                        <WhereChanged codeRef={codeRef} hunk={hunk} />
+                    </div>
+                </details>
+            )}
+
+            {(finding.reproducible || onMarkIntended || onVote) && (
+                <div className="flex flex-wrap items-center gap-3">
+                    {finding.reproducible && (
+                        <ReproduceFinding
+                            runId={runId}
+                            probeId={finding.probeId}
                             entryPoint={finding.entryPoint}
                         />
-                    </span>
-                )}
-            </div>
-
-            <details className="group/details">
-                <summary className="text-text-secondary focus-visible:ring-ring flex cursor-pointer list-none items-center gap-1 rounded text-sm focus-visible:ring-3 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
-                    <ChevronRightIcon
-                        aria-hidden
-                        className="size-4 transition-transform group-open/details:rotate-90"
-                    />
-                    Details
-                </summary>
-                <div className="mt-3 flex flex-col gap-4">
-                    {focused && codeRef && (
-                        <WhereChanged codeRef={codeRef} hunk={hunk} />
                     )}
-                    {finding.matchesExpectation && (
-                        <p
-                            role="note"
-                            className="bg-card-lv2 text-text-secondary rounded-xl px-4 py-3 text-sm">
-                            New behavior that matches what this PR says it does.
-                            Kody expected{" "}
-                            <code className="text-text-primary font-mono">
-                                {finding.expected?.trim()}
-                            </code>{" "}
-                            and this PR answered it; {baseLabel} answered{" "}
-                            <code className="text-text-primary font-mono">
-                                {finding.base.answer}
-                            </code>
-                            . Confirm it is intended.
-                        </p>
+                    {!finding.intended && onMarkIntended && (
+                        <Button
+                            size="xs"
+                            variant={
+                                finding.matchesExpectation &&
+                                !finding.markedIntended
+                                    ? "primary-dark"
+                                    : "helper"
+                            }
+                            loading={intentPending}
+                            aria-describedby={titleId}
+                            onClick={() =>
+                                onMarkIntended(!finding.markedIntended)
+                            }>
+                            {finding.markedIntended
+                                ? "Undo intended"
+                                : "Mark as intended"}
+                        </Button>
                     )}
-                    {story.length > 0 && (
-                        <p className="text-text-secondary text-sm leading-6">
-                            {story.map((sentence, i) => (
-                                <span key={i}>
-                                    {i > 0 && " "}
-                                    <RichTextView text={sentence} />
-                                </span>
-                            ))}
-                        </p>
-                    )}
-                    {leafSentence(finding) && (
-                        <div className="flex flex-col gap-2">
-                            <p className="text-text-secondary text-sm leading-6">
-                                {leafSentence(finding)}
-                            </p>
-                            <ul className="bg-card-lv2 flex flex-col gap-1 rounded-xl p-4 font-mono text-xs">
-                                {[
-                                    ...(
-                                        finding.leafChanges?.undescribed ?? []
-                                    ).map((l) => ({ l, described: false })),
-                                    ...(
-                                        finding.leafChanges?.described ?? []
-                                    ).map((l) => ({ l, described: true })),
-                                ].map(({ l, described }) => (
-                                    <li
-                                        key={`${described}-${l.path}`}
-                                        className="break-all">
-                                        <span className="text-text-primary">
-                                            {l.path}
-                                        </span>{" "}
-                                        <span className="text-text-secondary">
-                                            {l.base ?? "—"} → {l.pr ?? "—"}
-                                        </span>{" "}
-                                        <span className="text-text-tertiary font-sans">
-                                            {described
-                                                ? "described"
-                                                : "not described"}
-                                        </span>
-                                    </li>
-                                ))}
-                            </ul>
-                        </div>
-                    )}
-                    {!finding.boot && (
-                        <>
-                            <ResponseDiffTable
-                                diff={finding.responseDiff}
-                                baseLabel={finding.baseLabel}
+                    {onVote && (
+                        <span className="ml-auto flex items-center gap-2">
+                            <span className="text-text-secondary text-xs">
+                                Was this useful?
+                            </span>
+                            <PathFeedback
+                                feedback={feedback}
+                                onVote={onVote}
+                                pending={votePending}
+                                entryPoint={finding.entryPoint}
                             />
-                            <p className="text-text-tertiary text-xs">
-                                {finding.proof}. Check{" "}
-                                <span className="font-mono">
-                                    {finding.probeId}
-                                </span>
-                                {finding.expected && (
-                                    <> · expected {finding.expected}</>
-                                )}
-                            </p>
-                            <FindingEvidence
-                                runId={runId}
-                                finding={finding}
-                                highlight={real}
-                                showBrowser={!browserLanes}
-                            />
-                            {finding.lanes && hasLaneEvents(finding.lanes) && (
-                                <ReplayLanesView
-                                    runId={runId}
-                                    lanes={finding.lanes}
-                                    route={finding.route}
-                                    baseLabel={finding.baseLabel}
-                                />
-                            )}
-                        </>
-                    )}
-                    {finding.destabilizes && !finding.boot && (
-                        <p className="text-text-secondary text-sm">
-                            The machine itself fails on this PR and stays up on{" "}
-                            {baseLabel}.
-                        </p>
-                    )}
-                    {finding.intended && (
-                        <IntendedNote
-                            finding={finding}
-                            pullRequestUrl={pullRequestUrl}
-                        />
-                    )}
-                    {!finding.intended && finding.markedIntended && (
-                        <p className="text-text-secondary text-sm" role="note">
-                            {finding.markedIntended.mine ? "You" : "A teammate"}{" "}
-                            marked this as intended. Kody keeps it to learn
-                            from.
-                        </p>
-                    )}
-                    {finding.reviewHref && (
-                        <Link
-                            href={finding.reviewHref}
-                            className="text-primary-light inline-flex min-h-8 items-center text-sm underline-offset-2 hover:underline">
-                            Kody&apos;s review comment
-                        </Link>
+                        </span>
                     )}
                 </div>
-            </details>
+            )}
+
+            {hasTechnicalDetails && (
+                <details
+                    className={cn(
+                        "group/details",
+                        focused && "border-border border-t pt-3",
+                    )}>
+                    <summary className="text-text-secondary focus-visible:ring-ring flex cursor-pointer list-none items-center gap-1 rounded text-sm focus-visible:ring-3 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
+                        <ChevronRightIcon
+                            aria-hidden
+                            className="size-4 transition-transform group-open/details:rotate-90"
+                        />
+                        {focused ? "Attempts and logs" : "Details"}
+                    </summary>
+                    <div className="mt-3 flex flex-col gap-4">
+                        {finding.matchesExpectation && (
+                            <p
+                                role="note"
+                                className="bg-card-lv2 text-text-secondary rounded-xl px-4 py-3 text-sm">
+                                New behavior that matches what this PR says it
+                                does. Kody expected{" "}
+                                <code className="text-text-primary font-mono">
+                                    {finding.expected?.trim()}
+                                </code>{" "}
+                                and this PR answered it; {baseLabel} answered{" "}
+                                <code className="text-text-primary font-mono">
+                                    {finding.base.answer}
+                                </code>
+                                . Confirm it is intended.
+                            </p>
+                        )}
+                        {story.length > 0 && (
+                            <p className="text-text-secondary text-sm leading-6">
+                                {story.map((sentence, i) => (
+                                    <span key={i}>
+                                        {i > 0 && " "}
+                                        <RichTextView text={sentence} />
+                                    </span>
+                                ))}
+                            </p>
+                        )}
+                        {leafSentence(finding) && (
+                            <div className="flex flex-col gap-2">
+                                <p className="text-text-secondary text-sm leading-6">
+                                    {leafSentence(finding)}
+                                </p>
+                                <ul className="bg-card-lv2 flex flex-col gap-1 rounded-xl p-4 font-mono text-xs">
+                                    {[
+                                        ...(
+                                            finding.leafChanges?.undescribed ??
+                                            []
+                                        ).map((l) => ({ l, described: false })),
+                                        ...(
+                                            finding.leafChanges?.described ?? []
+                                        ).map((l) => ({ l, described: true })),
+                                    ].map(({ l, described }) => (
+                                        <li
+                                            key={`${described}-${l.path}`}
+                                            className="break-all">
+                                            <span className="text-text-primary">
+                                                {l.path}
+                                            </span>{" "}
+                                            <span className="text-text-secondary">
+                                                {l.base ?? "—"} → {l.pr ?? "—"}
+                                            </span>{" "}
+                                            <span className="text-text-tertiary font-sans">
+                                                {described
+                                                    ? "described"
+                                                    : "not described"}
+                                            </span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </div>
+                        )}
+                        {!finding.boot && (
+                            <>
+                                <ResponseDiffTable
+                                    diff={finding.responseDiff}
+                                    baseLabel={finding.baseLabel}
+                                />
+                                <p className="text-text-tertiary text-xs">
+                                    {finding.proof}. Check{" "}
+                                    <span className="font-mono">
+                                        {finding.probeId}
+                                    </span>
+                                    {finding.expected && (
+                                        <> · expected {finding.expected}</>
+                                    )}
+                                </p>
+                                {(!focused || hasAttempts) && (
+                                    <FindingEvidence
+                                        runId={runId}
+                                        finding={finding}
+                                        highlight={real}
+                                        showBrowser={!browserLanes}
+                                    />
+                                )}
+                                {finding.lanes &&
+                                    hasLaneEvents(finding.lanes) && (
+                                        <ReplayLanesView
+                                            runId={runId}
+                                            lanes={finding.lanes}
+                                            route={finding.route}
+                                            baseLabel={finding.baseLabel}
+                                        />
+                                    )}
+                            </>
+                        )}
+                        {finding.destabilizes && !finding.boot && (
+                            <p className="text-text-secondary text-sm">
+                                The machine itself fails on this PR and stays up
+                                on {baseLabel}.
+                            </p>
+                        )}
+                        {finding.intended && (
+                            <IntendedNote
+                                finding={finding}
+                                pullRequestUrl={pullRequestUrl}
+                            />
+                        )}
+                        {!finding.intended && finding.markedIntended && (
+                            <p
+                                className="text-text-secondary text-sm"
+                                role="note">
+                                {finding.markedIntended.mine
+                                    ? "You"
+                                    : "A teammate"}{" "}
+                                marked this as intended. Kody keeps it to learn
+                                from.
+                            </p>
+                        )}
+                        {finding.reviewHref && (
+                            <Link
+                                href={finding.reviewHref}
+                                className="text-primary-light inline-flex min-h-8 items-center text-sm underline-offset-2 hover:underline">
+                                Kody&apos;s review comment
+                            </Link>
+                        )}
+                    </div>
+                </details>
+            )}
         </article>
     );
 };

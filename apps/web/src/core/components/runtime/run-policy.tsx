@@ -1,7 +1,6 @@
 "use client";
 
 import { Button } from "@components/ui/button";
-import { Heading } from "@components/ui/heading";
 import { Input } from "@components/ui/input";
 import { Label } from "@components/ui/label";
 import {
@@ -12,7 +11,6 @@ import {
     SelectValue,
 } from "@components/ui/select";
 import { Switch } from "@components/ui/switch";
-import * as RadioGroup from "@radix-ui/react-radio-group";
 import type {
     RuntimeMode,
     RuntimeWhoCanAsk,
@@ -30,21 +28,6 @@ import {
 } from "@services/runtime/model/rules";
 import { PlusIcon, XIcon } from "lucide-react";
 import { cn } from "src/core/utils/components";
-
-const MODES: Array<{
-    value: RuntimeMode | "auto";
-    label: string;
-    hint: string;
-    soon?: boolean;
-}> = [
-    ...RUNTIME_MODE_OPTIONS,
-    {
-        value: "auto",
-        label: "Auto",
-        hint: "Rules, plus Kody picks risky PRs.",
-        soon: true,
-    },
-];
 
 const SWITCHES = [
     {
@@ -241,135 +224,108 @@ const RulesEditor = ({
     );
 };
 
-/** Screen 2, "When it runs": the mode, the rules and the two switches. */
-export const WhenItRuns = ({
+/** The run policy owned by the primary repository of an environment. */
+export const RunPolicy = ({
     draft,
     onChange,
-    canEdit,
+    disabled,
 }: {
     draft: RuntimeDraft;
     onChange: (draft: RuntimeDraft) => void;
-    canEdit: boolean;
+    disabled: boolean;
 }) => (
-    <section className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1">
-            <Heading variant="h3">When it runs</Heading>
-            <p className="text-text-secondary text-sm">
-                Runs next to the review and posts its own comment. It never
-                holds up the review.
-            </p>
+    <div className="divide-card-lv3 divide-y text-sm">
+        <div className="grid items-start gap-3 py-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
+            <Label htmlFor="runtime-mode" className="sm:pt-2.5">
+                When it runs
+            </Label>
+            <div className="flex min-w-0 flex-col gap-2">
+                <Select
+                    value={draft.mode}
+                    disabled={disabled}
+                    onValueChange={(mode) =>
+                        onChange({ ...draft, mode: mode as RuntimeMode })
+                    }>
+                    <SelectTrigger
+                        id="runtime-mode"
+                        className="w-full sm:max-w-80">
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                        {RUNTIME_MODE_OPTIONS.map((option) => (
+                            <SelectItem key={option.value} value={option.value}>
+                                {option.label}
+                            </SelectItem>
+                        ))}
+                    </SelectContent>
+                </Select>
+                <p className="text-text-secondary">
+                    {
+                        RUNTIME_MODE_OPTIONS.find(
+                            ({ value }) => value === draft.mode,
+                        )?.hint
+                    }
+                </p>
+            </div>
         </div>
-        <RadioGroup.Root
-            aria-label="When it runs"
-            value={draft.mode}
-            disabled={!canEdit}
-            onValueChange={(value) =>
-                onChange({ ...draft, mode: value as RuntimeMode })
-            }
-            className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-            {MODES.map((m) => {
-                const checked = draft.mode === m.value;
-                return (
-                    <RadioGroup.Item
-                        key={m.value}
-                        value={m.value}
-                        disabled={!canEdit || m.soon}
-                        className={cn(
-                            "focus-visible:ring-primary-light flex flex-col gap-1 rounded-xl px-4 py-3 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed",
-                            checked
-                                ? "bg-primary-light/10 ring-primary-light ring-1"
-                                : "bg-card-lv1 hover:bg-card-lv2",
-                            m.soon && "opacity-60",
-                        )}>
-                        <span className="text-text-primary flex items-center gap-2 text-sm font-medium">
-                            {m.label}
-                            {m.soon && (
-                                <span className="bg-card-lv3 text-text-secondary rounded px-1.5 py-0.5 text-[10px] font-medium uppercase">
-                                    Soon
-                                </span>
-                            )}
-                        </span>
-                        <span className="text-text-secondary text-xs">
-                            {m.hint}
-                        </span>
-                    </RadioGroup.Item>
-                );
-            })}
-        </RadioGroup.Root>
+
+        <div className="grid items-start gap-3 py-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
+            <Label htmlFor="runtime-who-can-ask" className="sm:pt-2.5">
+                Who may ask <code>@kody runtime</code>
+            </Label>
+            <Select
+                value={draft.whoCanAsk}
+                disabled={disabled || draft.mode === "off"}
+                onValueChange={(whoCanAsk) =>
+                    onChange({
+                        ...draft,
+                        whoCanAsk: whoCanAsk as RuntimeWhoCanAsk,
+                    })
+                }>
+                <SelectTrigger
+                    id="runtime-who-can-ask"
+                    className="w-full sm:max-w-80">
+                    <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                    {WHO_CAN_ASK_OPTIONS.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                        </SelectItem>
+                    ))}
+                </SelectContent>
+            </Select>
+        </div>
 
         {draft.mode === "rules" && (
-            <div className="bg-card-lv1 rounded-xl p-4">
+            <div className="flex flex-col gap-4 py-4">
                 <RulesEditor
                     rules={draft.rules}
-                    disabled={!canEdit}
+                    disabled={disabled}
                     onChange={(rules) => onChange({ ...draft, rules })}
                 />
-            </div>
-        )}
-
-        {draft.mode !== "off" && (
-            <div className="bg-card-lv1 divide-card-lv3/60 flex flex-col divide-y rounded-xl">
-                {draft.mode === "rules" &&
-                    SWITCHES.map((s) => (
-                        <div
-                            key={s.name}
-                            className="flex items-start gap-4 px-4 py-3">
-                            <Switch
-                                id={`runtime-${s.name}`}
-                                size="sm"
-                                className="mt-0.5"
-                                checked={draft[s.name]}
-                                disabled={!canEdit}
-                                onCheckedChange={(v) =>
-                                    onChange({ ...draft, [s.name]: v })
-                                }
-                            />
-                            <div className="flex flex-col gap-0.5">
-                                <Label
-                                    htmlFor={`runtime-${s.name}`}
-                                    className="text-text-primary cursor-pointer text-sm font-medium">
-                                    {s.label}
-                                </Label>
-                                <span className="text-text-secondary text-xs">
-                                    {s.hint}
-                                </span>
-                            </div>
+                {SWITCHES.map((option) => (
+                    <div key={option.name} className="flex items-start gap-3">
+                        <Switch
+                            id={`runtime-${option.name}`}
+                            size="sm"
+                            checked={draft[option.name]}
+                            disabled={disabled}
+                            onCheckedChange={(value) =>
+                                onChange({ ...draft, [option.name]: value })
+                            }
+                        />
+                        <div className="flex flex-col gap-0.5">
+                            <Label htmlFor={`runtime-${option.name}`}>
+                                {option.label}
+                            </Label>
+                            <span className="text-text-secondary text-xs">
+                                {option.hint}
+                            </span>
                         </div>
-                    ))}
-                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                    <div className="flex flex-col gap-0.5">
-                        <span className="text-text-primary text-sm font-medium">
-                            Who can ask{" "}
-                            <code className="font-mono">@kody runtime</code>
-                        </span>
-                        <span className="text-text-secondary text-xs">
-                            A comment always runs it, whatever the rules say.
-                        </span>
                     </div>
-                    <Select
-                        value={draft.whoCanAsk}
-                        disabled={!canEdit}
-                        onValueChange={(v) =>
-                            onChange({
-                                ...draft,
-                                whoCanAsk: v as RuntimeWhoCanAsk,
-                            })
-                        }>
-                        <SelectTrigger
-                            className="w-64"
-                            aria-label="Who can ask @kody runtime">
-                            <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                            {WHO_CAN_ASK_OPTIONS.map((o) => (
-                                <SelectItem key={o.value} value={o.value}>
-                                    {o.label}
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
-                </div>
+                ))}
             </div>
         )}
-    </section>
+    </div>
 );

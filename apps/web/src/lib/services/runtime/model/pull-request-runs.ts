@@ -345,7 +345,7 @@ export const cannotRequestRunReason = (
         return undefined;
     const triggering = triggeringOf(runtime);
     if (!triggering.length)
-        return "No environment runs this repository's pull requests. Turn on triggers for it in one of its environments.";
+        return "No environment runs this repository's pull requests. Select an environment in the repository's Code Review routing settings.";
     // An environment is on by its primary's mode: a member's own mode governs only the environment it is the primary of.
     if (!triggering.some((e) => e.on)) {
         const other = triggering.find(

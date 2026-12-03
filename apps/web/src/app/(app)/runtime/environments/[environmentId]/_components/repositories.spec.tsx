@@ -158,12 +158,11 @@ const rows = () =>
     within(screen.getAllByRole("rowgroup")[1]).getAllByRole("row");
 
 describe("the Repositories section", () => {
-    it("lists every repository, the primary first, with its folder, switches and last setup commit", () => {
+    it("lists the repositories and their checkout options, with the primary first", () => {
         view();
         const [app, billing, auth] = rows();
         expect(app).toHaveTextContent("acme/app");
         expect(app).toHaveTextContent("ws/app");
-        expect(app).toHaveTextContent("a1b2c3d");
         expect(
             within(app).queryByRole("button", { name: /Remove/ }),
         ).toBeNull();
@@ -176,24 +175,18 @@ describe("the Repositories section", () => {
         // The other system it is part of is named on its row.
         expect(auth).toHaveTextContent("storefront");
         expect(
-            screen.getByRole("switch", {
-                name: "Run pull requests of auth-service in this environment",
-            }),
-        ).not.toBeChecked();
+            screen.queryByRole("switch", { name: /Run pull requests/ }),
+        ).not.toBeInTheDocument();
+        expect(
+            screen.getByRole("link", { name: "Code Review routing" }),
+        ).toHaveAttribute(
+            "href",
+            "/settings/code-review/r-app/routing#runtime-routing",
+        );
     });
 
-    it("changes whether a repository's PRs start Runs here, and pairs branches", () => {
+    it("changes whether the environment pairs a repository's branches", () => {
         view();
-        fireEvent.click(
-            screen.getByRole("switch", {
-                name: "Run pull requests of auth-service in this environment",
-            }),
-        );
-        expect(update.mutate).toHaveBeenCalledWith({
-            environmentId: "env-1",
-            repositoryId: "r-auth",
-            triggers: true,
-        });
         fireEvent.click(
             screen.getByRole("switch", {
                 name: "Pair branches of billing with the same name",
@@ -295,7 +288,7 @@ describe("Add a repository", () => {
         ).toHaveAttribute("href", "/settings/git/repositories");
     });
 
-    it("prefills the folder, starts a repository of another system with its PRs off, and sends the choice", () => {
+    it("prefills the folder and preserves the trigger default for a repository in another environment", () => {
         const dialog = open();
         fireEvent.change(
             within(dialog).getByRole("combobox", { name: "Repository" }),
@@ -307,13 +300,10 @@ describe("Add a repository", () => {
             within(dialog).getByRole("textbox", { name: "Folder" }),
         ).toHaveValue("worker");
         expect(
-            within(dialog).getByRole("switch", {
+            within(dialog).queryByRole("switch", {
                 name: "Run its pull requests here",
             }),
-        ).not.toBeChecked();
-        expect(dialog).toHaveTextContent(
-            /each of its pull requests starts one more Run/,
-        );
+        ).not.toBeInTheDocument();
         fireEvent.click(
             within(dialog).getByRole("switch", {
                 name: "Pair branches with the same name",

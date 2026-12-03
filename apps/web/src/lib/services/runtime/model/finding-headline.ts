@@ -40,8 +40,9 @@ const STATUS_TEXT: Record<number, string> = {
 export const statusLabel = (status: number) =>
     STATUS_TEXT[status] ? `${status} ${STATUS_TEXT[status]}` : `${status}`;
 
-const firstStatus = (side: Finding["base"]) =>
-    side.rounds.find((r) => r.status !== undefined)?.status;
+export const findingSideStatus = (side: Finding["base"]) =>
+    side.rounds.find((r) => r.status !== undefined)?.status ??
+    side.recordedStatus;
 
 const field = (path: string) => path.replace(/^(body|response)\./, "");
 
@@ -50,8 +51,8 @@ export const findingHeadline = (f: Finding): string => {
     const route = methodAndPath(f);
     if (f.boot)
         return `This PR does not start, while ${f.baseLabel ?? baseVersionLabel()} does`;
-    const base = firstStatus(f.base);
-    const pr = firstStatus(f.pr);
+    const base = findingSideStatus(f.base);
+    const pr = findingSideStatus(f.pr);
     if (base !== undefined && pr !== undefined && base !== pr)
         return pr >= 500
             ? `${route} now fails with ${pr} instead of ${base}`
@@ -81,7 +82,10 @@ export const findingHeadline = (f: Finding): string => {
 
 /** The key a read path ends in, without its array indexes: `applinks.details[0].appIDs` is `appIDs`. */
 const lastKeyOf = (path: string) =>
-    path.replace(/\[\d+\]/g, "").split(".").pop() || path;
+    path
+        .replace(/\[\d+\]/g, "")
+        .split(".")
+        .pop() || path;
 
 const MAX_LEAVES_SENTENCE = 3;
 
@@ -101,13 +105,20 @@ const leafPhrase = (l: Leaf) =>
  * does not read and which paths it does read. Built from the recorded leaves
  * only, the same sentence the PR comment carries.
  */
-export const leafSentence = (f: Pick<Finding, "leafChanges">): string | undefined => {
+export const leafSentence = (
+    f: Pick<Finding, "leafChanges">,
+): string | undefined => {
     const set = f.leafChanges;
     if (!set?.undescribed.length) return undefined;
-    const shown = set.undescribed.slice(0, MAX_LEAVES_SENTENCE).map(leafPhrase).join("; ");
+    const shown = set.undescribed
+        .slice(0, MAX_LEAVES_SENTENCE)
+        .map(leafPhrase)
+        .join("; ");
     const more = set.undescribed.length - MAX_LEAVES_SENTENCE;
     const names = [...new Set(set.mentions.map(lastKeyOf))].slice(0, 3);
-    const mentions = names.length ? ` The description only mentions ${names.join(", ")}.` : "";
+    const mentions = names.length
+        ? ` The description only mentions ${names.join(", ")}.`
+        : "";
     const rest = set.described.length
         ? ` (${set.described.length} other ${set.described.length === 1 ? "change matches" : "changes match"} what the PR describes.)`
         : "";
@@ -135,7 +146,7 @@ export type FindingProof = {
 /** The request line and one line per side, for the monospace proof. */
 export const findingProof = (f: Finding): FindingProof => {
     const side = (s: Finding["base"], clue?: string) => {
-        const status = firstStatus(s);
+        const status = findingSideStatus(s);
         const answer = status !== undefined ? statusLabel(status) : s.answer;
         return clue ? `${answer} ${clue}` : answer;
     };
