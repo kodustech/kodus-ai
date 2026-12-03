@@ -3,8 +3,11 @@ import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 
-import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
+import {
+    AccessTokenClaims,
+    verifySessionUser,
+} from '@libs/identity/domain/auth/session-user';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
@@ -28,20 +31,12 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         this.jwtConfig = this.configService.get<JWT>('jwtConfig');
     }
 
-    async validate(payload: any) {
+    async validate(payload: AccessTokenClaims) {
         const user = await this.authService.validateUser({
             email: payload.email,
         });
 
-        if (!user) {
-            throw new UnauthorizedException();
-        }
-
-        if (user.role !== payload.role) {
-            throw new UnauthorizedException();
-        }
-
-        if (user.status !== payload.status || user.status === STATUS.REMOVED) {
+        if (!verifySessionUser(payload, user).ok) {
             throw new UnauthorizedException();
         }
 

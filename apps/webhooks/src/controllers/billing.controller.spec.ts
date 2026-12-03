@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { HttpStatus } from '@nestjs/common';
 import { Response } from 'express';
 
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
@@ -86,6 +87,14 @@ describe('BillingController', () => {
                 { provide: NotificationService, useValue: notify },
                 { provide: TelemetryService, useValue: telemetry },
                 { provide: ConfigService, useValue: config },
+                {
+                    provide: OrganizationDeletionGuard,
+                    useValue: {
+                        isDeleting: jest.fn(
+                            async (id?: string) => id === 'org-gone',
+                        ),
+                    },
+                },
             ],
         }).compile();
 
@@ -146,6 +155,43 @@ describe('BillingController', () => {
                 HttpStatus.INTERNAL_SERVER_ERROR,
             );
             expect(notify.emit).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('an organization being deleted', () => {
+        it.each([
+            'paymentFailed',
+            'trialExpiring',
+            'planChanged',
+            'creditsPurchased',
+            'creditsLow',
+        ] as const)(
+            '%s is acked and dropped, with no notification or telemetry',
+            async (handler) => {
+                const body = { organizationId: 'org-gone', teamId: 'team-1' };
+                const { signature, rawBody } = sign(body);
+                const res = makeRes();
+
+                await controller[handler](
+                    makeReq(body, signature, rawBody),
+                    res as unknown as Response,
+                );
+
+                expect(res.status).toHaveBeenCalledWith(HttpStatus.OK);
+                expect(notify.emit).not.toHaveBeenCalled();
+                for (const emit of Object.values(telemetry)) {
+                    expect(emit).not.toHaveBeenCalled();
+                }
+            },
+        );
+
+        it('still refuses an unsigned call for it (401)', async () => {
+            const res = makeRes();
+            await controller.planChanged(
+                makeReq({ organizationId: 'org-gone' }, undefined),
+                res as unknown as Response,
+            );
+            expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
         });
     });
 
@@ -288,7 +334,12 @@ describe('BillingController', () => {
 
     describe('prepaid credits webhooks', () => {
         it('credits-purchased → CREDITS_PURCHASED with the amounts', async () => {
-            const body = { organizationId: 'org-1', teamId: 't', creditUsd: 100, balanceUsd: 142.5 };
+            const body = {
+                organizationId: 'org-1',
+                teamId: 't',
+                creditUsd: 100,
+                balanceUsd: 142.5,
+            };
             const { signature, rawBody } = sign(body);
             const res = makeRes();
 
@@ -306,7 +357,12 @@ describe('BillingController', () => {
         });
 
         it('credits-low (not exhausted) → CREDITS_LOW with threshold + top-up link', async () => {
-            const body = { organizationId: 'org-1', balanceUsd: 4.2, thresholdUsd: 5, exhausted: false };
+            const body = {
+                organizationId: 'org-1',
+                balanceUsd: 4.2,
+                thresholdUsd: 5,
+                exhausted: false,
+            };
             const { signature, rawBody } = sign(body);
             const res = makeRes();
 
@@ -318,13 +374,22 @@ describe('BillingController', () => {
             expect(res.status).toHaveBeenCalledWith(HttpStatus.OK);
             expect(notify.emit).toHaveBeenCalledWith({
                 event: NotificationEvent.CREDITS_LOW,
-                payload: expect.objectContaining({ balanceUsd: 4.2, thresholdUsd: 5, topUpUrl: expect.stringContaining('/byok#kodus') }),
+                payload: expect.objectContaining({
+                    balanceUsd: 4.2,
+                    thresholdUsd: 5,
+                    topUpUrl: expect.stringContaining('/byok#kodus'),
+                }),
                 organizationId: 'org-1',
             });
         });
 
         it('credits-low with exhausted=true → CREDITS_EXHAUSTED (critical, sticky)', async () => {
-            const body = { organizationId: 'org-1', balanceUsd: -0.3, thresholdUsd: 5, exhausted: true };
+            const body = {
+                organizationId: 'org-1',
+                balanceUsd: -0.3,
+                thresholdUsd: 5,
+                exhausted: true,
+            };
             const { signature, rawBody } = sign(body);
             const res = makeRes();
 

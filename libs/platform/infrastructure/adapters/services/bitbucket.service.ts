@@ -1,3 +1,4 @@
+import { WebhookCleanupResult } from '@libs/platform/domain/platformIntegrations/types/codeManagement/webhook-cleanup.type';
 import { Injectable, Inject, BadRequestException } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { IntegrationServiceDecorator } from '@libs/common/utils/decorators/integration-service.decorator';
@@ -863,7 +864,7 @@ export class BitbucketService implements Omit<
         return impl.diagnoseRepositoryAccess(params);
     }
 
-    async deleteWebhook(params: any) {
+    async deleteWebhook(params: any): Promise<WebhookCleanupResult[]> {
         const impl = await this.getImplementation(
             params.organizationAndTeamData,
         );

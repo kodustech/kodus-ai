@@ -1,3 +1,4 @@
+import { OrganizationDeletionGuardModule } from '@libs/core/infrastructure/organization-deletion/organization-deletion-guard.module';
 import { DynamicModule, Module, Provider } from '@nestjs/common';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -46,6 +47,8 @@ import { BusinessLogicRecheckCron } from './cron/business-logic-recheck.cron';
 import { OrgReportCron } from './cron/org-report.cron';
 import { RepoReportCron } from './cron/repo-report.cron';
 import { RefreshCodeAreaRiskMapCron } from './cron/refresh-code-area-risk-map.cron';
+import { OrganizationDeletionCron } from './cron/organization-deletion.cron';
+import { DataDeletionRunnerModule } from '@libs/data-deletion/modules/data-deletion-runner.module';
 import { resolveWorkerRole, type WorkerRole } from './worker-role';
 import { WorkerDrainService } from './worker-drain.service';
 import { WorkerHealthGuardService } from './worker-health-guard.service';
@@ -78,6 +81,7 @@ export class WorkerModule {
             // Both roles read Mongo: code-review writes PR state; analytics
             // reads `pullRequests` for ingestion.
             SharedMongoModule.forRoot(),
+            OrganizationDeletionGuardModule,
         ];
 
         // The modules the job pipeline needs, for either consuming role.
@@ -130,6 +134,7 @@ export class WorkerModule {
                     WorkflowModule.register({ type: 'worker' }),
                     ...jobImports,
                     SelfHostedBeaconModule,
+                    DataDeletionRunnerModule,
                 ],
                 providers: [
                     WorkerDrainService,
@@ -146,6 +151,7 @@ export class WorkerModule {
                     },
                     RefreshCodeAreaRiskMapCron,
                     BusinessLogicRecheckCron,
+                    OrganizationDeletionCron,
                     LangfuseShutdownProvider,
                 ] satisfies Provider[],
             };

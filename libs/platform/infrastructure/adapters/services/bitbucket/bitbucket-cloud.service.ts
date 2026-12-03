@@ -90,6 +90,12 @@ import {
     PullRequestWithFiles,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
+import {
+    WebhookCleanupResult,
+    classifyCleanupError,
+    cleanupRepositoryHooks,
+    cleanupResult,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/webhook-cleanup.type';
 import { RepositoryFile } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryFile.type';
 import {
     isDeniedStatus,
@@ -5672,108 +5678,126 @@ export class BitbucketCloudService implements Omit<
         return result;
     }
 
+    /**
+     * Removes the Kodus hook from each listed repository of a token
+     * connection and reports what happened per repository. A repository
+     * another active connection (of any organization) lists keeps it.
+     */
     async deleteWebhook(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-    }): Promise<void> {
+    }): Promise<WebhookCleanupResult[]> {
+        let authDetails: Awaited<
+            ReturnType<BitbucketCloudService['getAuthDetails']>
+        >;
+        let bitbucketAPI: ReturnType<
+            BitbucketCloudService['instanceBitbucketApi']
+        >;
+        let repositories: Repositories[];
         try {
-            const authDetails = await this.getAuthDetails(
+            authDetails = await this.getAuthDetails(
                 params.organizationAndTeamData,
             );
-            const bitbucketAPI = this.instanceBitbucketApi(authDetails);
-
-            if (authDetails.authMode === AuthMode.TOKEN) {
-                const repositories = <Repositories[]>(
-                    await this.findOneByOrganizationAndTeamDataAndConfigKey(
-                        params.organizationAndTeamData,
-                        IntegrationConfigKey.REPOSITORIES,
-                    )
-                );
-
-                const webhookUrl = this.configService.get<string>(
-                    'GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK',
-                );
-
-                if (!webhookUrl) {
-                    this.logger.error({
-                        message: 'Bitbucket webhook URL not found',
-                        context: BitbucketCloudService.name,
-                    });
-                    return;
-                }
-
-                // The hook URL is shared: a repository another connection
-                // still lists keeps it.
-                const integrationId = (
-                    authDetails as { integrationId?: string }
-                ).integrationId;
-                const listedElsewhere = integrationId
-                    ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
-                          params.organizationAndTeamData.organizationId,
-                          integrationId,
-                      )
-                    : new Set<string>();
-
-                for (const repo of (repositories ?? []).filter(
-                    (r) => !listedElsewhere.has(String(r?.id)),
-                )) {
-                    try {
-                        const existingHooks = await bitbucketAPI.webhooks
-                            .listForRepo({
-                                repo_slug: `{${repo.id}}`,
-                                workspace: `{${repo.workspaceId}}`,
-                                pagelen: 50,
-                            })
-                            .then((res) =>
-                                this.getPaginatedResults(bitbucketAPI, res),
-                            );
-
-                        const webhook = existingHooks.find(
-                            (hook) => hook?.url === webhookUrl,
-                        );
-
-                        if (webhook) {
-                            await bitbucketAPI.repositories.deleteWebhook({
-                                repo_slug: `{${repo.id}}`,
-                                workspace: `{${repo.workspaceId}}`,
-                                uid: webhook.uuid,
-                            });
-
-                            this.logger.log({
-                                message: `Webhook deleted successfully for repository ${repo.name}`,
-                                context: this.deleteWebhook.name,
-                                metadata: {
-                                    repository: repo.name,
-                                    workspace: repo.workspaceId,
-                                    organizationAndTeamData:
-                                        params.organizationAndTeamData,
-                                },
-                            });
-                        }
-                    } catch (error) {
-                        this.logger.error({
-                            message: `Error deleting Bitbucket webhook for repository ${repo.name}`,
-                            context: this.deleteWebhook.name,
-                            error: error,
-                            metadata: {
-                                repository: repo.name,
-                                workspace: repo.workspaceId,
-                                organizationAndTeamData:
-                                    params.organizationAndTeamData,
-                            },
-                        });
-                    }
-                }
-            }
+            if (authDetails?.authMode !== AuthMode.TOKEN) return [];
+            bitbucketAPI = this.instanceBitbucketApi(authDetails);
+            repositories = <Repositories[]>(
+                await this.findOneByOrganizationAndTeamDataAndConfigKey(
+                    params.organizationAndTeamData,
+                    IntegrationConfigKey.REPOSITORIES,
+                )
+            );
         } catch (error) {
+            const outcome = classifyCleanupError(error);
             this.logger.error({
                 message: 'Error authenticating for webhook deletion',
                 context: BitbucketCloudService.name,
                 error: error,
                 metadata: {
                     organizationAndTeamData: params.organizationAndTeamData,
+                    outcome,
                 },
             });
+            return [
+                cleanupResult(
+                    'connection',
+                    params.organizationAndTeamData.integrationId ?? 'unknown',
+                    outcome,
+                    { detail: error?.message },
+                ),
+            ];
         }
+
+        const webhookUrl = this.configService.get<string>(
+            'GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK',
+        );
+        if (!webhookUrl) {
+            this.logger.error({
+                message: 'Bitbucket webhook URL not found',
+                context: BitbucketCloudService.name,
+            });
+            return [];
+        }
+        if (!repositories?.length) return [];
+
+        const integrationId = (authDetails as { integrationId?: string })
+            .integrationId;
+        // The hook URL is the same for every organization: a repository
+        // another active connection lists keeps it.
+        const hookedElsewhere = integrationId
+            ? await this.integrationConfigService.repositoryIdsHookedByOtherConnections(
+                  {
+                      integrationId,
+                      platform: PlatformType.BITBUCKET,
+                      host: (authDetails as { host?: string })?.host,
+                      repositoryIds: repositories.map((repo) => repo?.id),
+                  },
+              )
+            : new Set<string>();
+
+        return cleanupRepositoryHooks({
+            repositories,
+            hookedElsewhere,
+            labelOf: (repo) => repo.full_name ?? repo.name,
+            removeOne: async (repo) => {
+                const existingHooks = await bitbucketAPI.webhooks
+                    .listForRepo({
+                        repo_slug: `{${repo.id}}`,
+                        workspace: `{${repo.workspaceId}}`,
+                        pagelen: 50,
+                    })
+                    .then((res) => this.getPaginatedResults(bitbucketAPI, res));
+                const webhook = existingHooks.find(
+                    (hook) => hook?.url === webhookUrl,
+                );
+                if (!webhook) return 'already_absent';
+                await bitbucketAPI.repositories.deleteWebhook({
+                    repo_slug: `{${repo.id}}`,
+                    workspace: `{${repo.workspaceId}}`,
+                    uid: webhook.uuid,
+                });
+                this.logger.log({
+                    message: `Webhook deleted successfully for repository ${repo.name}`,
+                    context: this.deleteWebhook.name,
+                    metadata: {
+                        repository: repo.name,
+                        workspace: repo.workspaceId,
+                        organizationAndTeamData: params.organizationAndTeamData,
+                    },
+                });
+                return 'removed';
+            },
+            onError: (repo, error, outcome) =>
+                this.logger.error({
+                    message: `Error deleting Bitbucket webhook for repository ${repo.name}`,
+                    context: this.deleteWebhook.name,
+                    error: error as Error,
+                    metadata: {
+                        repository: repo.name,
+                        workspace: repo.workspaceId,
+                        organizationAndTeamData: params.organizationAndTeamData,
+                        outcome,
+                    },
+                }),
+        });
     }
 
     private async fetchDirectoryItems(

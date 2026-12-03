@@ -126,6 +126,11 @@ import {
     UNKNOWN_REPOSITORY_ACCESS,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryAccessDiagnosis.type';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
+import {
+    WebhookCleanupResult,
+    classifyCleanupError,
+    cleanupResult,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/webhook-cleanup.type';
 import { RepositoryFile } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryFile.type';
 import {
     buildDefaultSourceBranchName,
@@ -6014,88 +6019,132 @@ export class GitlabService implements Omit<
         return result;
     }
 
+    /**
+     * Removes the Kodus hook from each listed project and reports what
+     * happened per project. A project another active connection (of any
+     * organization) lists on the same server keeps the hook.
+     */
     async deleteWebhook(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-    }): Promise<void> {
+    }): Promise<WebhookCleanupResult[]> {
+        const integration = await this.integrationService.findOne({
+            organization: {
+                uuid: params.organizationAndTeamData.organizationId,
+            },
+            team: { uuid: params.organizationAndTeamData.teamId },
+            ...connectionScope(params.organizationAndTeamData),
+            platform: PlatformType.GITLAB,
+        });
+
+        if (!integration?.authIntegration?.authDetails) {
+            return [];
+        }
+
+        let gitlabAPI: ReturnType<GitlabService['instanceGitlabApi']>;
+        let authDetails: Awaited<ReturnType<GitlabService['getAuthDetails']>>;
+        let repositories: Repositories[];
         try {
-            const authDetails = await this.getAuthDetails(
+            authDetails = await this.getAuthDetails(
                 params.organizationAndTeamData,
             );
-
-            const gitlabAPI = this.instanceGitlabApi(authDetails);
-
-            const integration = await this.integrationService.findOne({
-                organization: {
-                    uuid: params.organizationAndTeamData.organizationId,
-                },
-                team: { uuid: params.organizationAndTeamData.teamId },
-                ...connectionScope(params.organizationAndTeamData),
-                platform: PlatformType.GITLAB,
-            });
-
-            if (!integration?.authIntegration?.authDetails) {
-                return;
-            }
-
-            const repositories =
+            gitlabAPI = this.instanceGitlabApi(authDetails);
+            repositories =
                 await this.findOneByOrganizationAndTeamDataAndConfigKey(
                     params.organizationAndTeamData,
                     IntegrationConfigKey.REPOSITORIES,
                 );
-
-            if (repositories) {
-                // The hook URL is shared: a repository another connection
-                // still lists keeps it.
-                const listedElsewhere =
-                    await this.integrationConfigService.repositoryIdsListedByOtherConnections(
-                        params.organizationAndTeamData.organizationId,
-                        integration.uuid,
-                    );
-                for (const repo of repositories.filter(
-                    (r) => !listedElsewhere.has(String(r?.id)),
-                )) {
-                    try {
-                        const webhooks = await gitlabAPI.ProjectHooks.all(
-                            repo.id,
-                        );
-                        const webhookUrl = this.configService.get<string>(
-                            'API_GITLAB_CODE_MANAGEMENT_WEBHOOK',
-                        );
-
-                        const webhookToDelete = webhooks.find(
-                            (webhook) => webhook?.url === webhookUrl,
-                        );
-
-                        if (webhookToDelete) {
-                            await gitlabAPI.ProjectHooks.remove(
-                                repo.id,
-                                webhookToDelete.id,
-                            );
-                        }
-                    } catch (error) {
-                        this.logger.error({
-                            message: `Error deleting webhook for repository ${repo.name}`,
-                            context: GitlabService.name,
-                            error: error,
-                            metadata: {
-                                organizationAndTeamData:
-                                    params.organizationAndTeamData,
-                                repoId: repo.id,
-                            },
-                        });
-                    }
-                }
-            }
         } catch (error) {
+            const outcome = classifyCleanupError(error);
             this.logger.error({
                 message: 'Error authenticating for webhook deletion',
                 context: GitlabService.name,
                 error: error,
                 metadata: {
                     organizationAndTeamData: params.organizationAndTeamData,
+                    outcome,
                 },
             });
+            return [
+                cleanupResult('connection', integration.uuid, outcome, {
+                    detail: error?.message,
+                }),
+            ];
         }
+
+        if (!repositories?.length) return [];
+
+        // The hook URL is the same for every organization: a project
+        // another active connection lists keeps it.
+        const hookedElsewhere =
+            await this.integrationConfigService.repositoryIdsHookedByOtherConnections(
+                {
+                    integrationId: integration.uuid,
+                    platform: PlatformType.GITLAB,
+                    host: (authDetails as { host?: string })?.host,
+                    repositoryIds: repositories.map((repo) => repo?.id),
+                },
+            );
+        const webhookUrl = this.configService.get<string>(
+            'API_GITLAB_CODE_MANAGEMENT_WEBHOOK',
+        );
+
+        const results: WebhookCleanupResult[] = [];
+        for (const repo of repositories) {
+            const label = repo.full_name ?? repo.name;
+            if (hookedElsewhere.has(String(repo?.id))) {
+                results.push(
+                    cleanupResult('repository_hook', repo.id, 'kept_shared', {
+                        label,
+                    }),
+                );
+                continue;
+            }
+            try {
+                const webhooks = await gitlabAPI.ProjectHooks.all(repo.id);
+                const webhookToDelete = webhooks.find(
+                    (webhook) => webhook?.url === webhookUrl,
+                );
+                if (!webhookToDelete) {
+                    results.push(
+                        cleanupResult(
+                            'repository_hook',
+                            repo.id,
+                            'already_absent',
+                            { label },
+                        ),
+                    );
+                    continue;
+                }
+                await gitlabAPI.ProjectHooks.remove(
+                    repo.id,
+                    webhookToDelete.id,
+                );
+                results.push(
+                    cleanupResult('repository_hook', repo.id, 'removed', {
+                        label,
+                    }),
+                );
+            } catch (error) {
+                const outcome = classifyCleanupError(error);
+                this.logger.error({
+                    message: `Error deleting webhook for repository ${repo.name}`,
+                    context: GitlabService.name,
+                    error: error,
+                    metadata: {
+                        organizationAndTeamData: params.organizationAndTeamData,
+                        repoId: repo.id,
+                        outcome,
+                    },
+                });
+                results.push(
+                    cleanupResult('repository_hook', repo.id, outcome, {
+                        label,
+                        detail: error?.message,
+                    }),
+                );
+            }
+        }
+        return results;
     }
 
     formatReviewCommentBody(params: {

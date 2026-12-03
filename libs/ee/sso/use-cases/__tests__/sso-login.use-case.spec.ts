@@ -157,4 +157,18 @@ describe('SSOLoginUseCase', () => {
         expect(loggedInUser.organization).toEqual({ uuid: organizationId });
         expect(loggedInUser.status).toBe(STATUS.ACTIVE);
     });
+
+    it('never signs anyone into an organization being deleted', async () => {
+        const { useCase, authService, signUpUseCase } = makeSut();
+        (useCase as any).deletionGuard = {
+            isDeleting: jest.fn().mockResolvedValue(true),
+        };
+        authService.validateUser.mockResolvedValue(undefined);
+
+        await expect(useCase.execute(profile, organizationId)).rejects.toThrow(
+            /being deleted/,
+        );
+        expect(signUpUseCase.execute).not.toHaveBeenCalled();
+        expect(authService.login).not.toHaveBeenCalled();
+    });
 });

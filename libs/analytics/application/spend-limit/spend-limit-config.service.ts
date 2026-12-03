@@ -1,4 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { OrganizationParametersKey } from '@libs/core/domain/enums';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -31,6 +32,11 @@ import { PricingResolver } from '../use-cases/usage/pricing-resolver';
  */
 @Injectable()
 export class SpendLimitConfigService {
+    /** Skips organizations being deleted. */
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    private readonly deletionGuard?: OrganizationDeletionGuard;
+
     constructor(
         @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
         private readonly organizationParametersService: IOrganizationParametersService,
@@ -157,7 +163,13 @@ export class SpendLimitConfigService {
                 enabled.push({ organizationId, config });
             }
         }
-        return enabled;
+        if (!this.deletionGuard) return enabled;
+        const live = new Set(
+            await this.deletionGuard.liveOnly(
+                enabled.map((e) => e.organizationId),
+            ),
+        );
+        return enabled.filter((e) => live.has(e.organizationId));
     }
 
     /** Whether every given model can be priced (catalog or manual override). */

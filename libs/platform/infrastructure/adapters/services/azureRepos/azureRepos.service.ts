@@ -110,6 +110,12 @@ import {
 } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import {
+    WebhookCleanupResult,
+    classifyCleanupError,
+    cleanupRepositoryHooks,
+    cleanupResult,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/webhook-cleanup.type';
+import {
     isDeniedStatus,
     RepositoryAccessDiagnosis,
     summarizeProviderError,
@@ -5860,148 +5866,130 @@ export class AzureReposService implements Omit<
         return result;
     }
 
+    /**
+     * Removes the Kodus service-hook subscriptions of each listed repository
+     * of a token connection and reports what happened per repository. A
+     * repository another active connection (of any organization) lists
+     * keeps its subscription: it is the same hook, matched by URL.
+     */
     async deleteWebhook(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-    }): Promise<void> {
+    }): Promise<WebhookCleanupResult[]> {
         return this.deleteWebhookPass(params);
     }
 
     private async deleteWebhookPass(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-    }): Promise<void> {
+    }): Promise<WebhookCleanupResult[]> {
+        const connectionId =
+            params.organizationAndTeamData.integrationId ?? 'unknown';
+        let authDetails: Awaited<
+            ReturnType<AzureReposService['getAuthDetails']>
+        >;
+        let repositories: Repositories[];
+        let allSubscriptions: AzureRepoSubscription[];
         try {
-            const authDetails = await this.getAuthDetails(
+            authDetails = await this.getAuthDetails(
                 params.organizationAndTeamData,
             );
-
-            // Se for conexão via PAT, remove os webhooks
-            if (authDetails.authMode === AuthMode.TOKEN) {
-                const repositories =
-                    await this.findOneByOrganizationAndTeamDataAndConfigKey(
-                        params.organizationAndTeamData,
-                        IntegrationConfigKey.REPOSITORIES,
-                    );
-
-                if (repositories) {
-                    // One listing for the whole delete pass, for the same
-                    // reason as the create pass: the endpoint is
-                    // organization-wide, so listing it once per repository
-                    // multiplied the cost by the size of the selection with no
-                    // extra information to show for it (issue #1956). Deleting
-                    // cannot invalidate another repository's entry in the
-                    // snapshot, since each subscription is matched and removed
-                    // exactly once.
-                    let allSubscriptions: AzureRepoSubscription[];
-
-                    try {
-                        allSubscriptions =
-                            await this.azureReposRequestHelper.listSubscriptions(
-                                {
-                                    orgName: authDetails.orgName,
-                                    token: authDetails.token,
-                                },
-                            );
-                    } catch (error) {
-                        // Reported here rather than letting it reach the outer
-                        // catch, which would blame authentication for what is a
-                        // listing failure. Nothing can be deleted without the
-                        // listing, and the caller
-                        // (delete-integration.use-case) already proceeds with
-                        // local cleanup when this path fails.
-                        this.logger.error({
-                            message:
-                                'Error listing Azure Repos subscriptions for webhook deletion — no webhooks removed',
-                            context: this.deleteWebhook.name,
-                            error: error,
-                            metadata: {
-                                organizationAndTeamData:
-                                    params.organizationAndTeamData,
-                                repositoryCount: repositories.length,
-                            },
-                        });
-
-                        return;
-                    }
-
-                    for (const repo of repositories) {
-                        try {
-                            const projectId =
-                                await this.getProjectIdFromRepository(
-                                    params.organizationAndTeamData,
-                                    repo.id,
-                                );
-
-                            if (!projectId) {
-                                continue;
-                            }
-
-                            // The project filter that
-                            // `listSubscriptionsByProject` used to apply is
-                            // applied here, so the set matched per repository
-                            // is the same one as before.
-                            const subs = allSubscriptions.filter(
-                                (s) =>
-                                    s.publisherInputs?.projectId === projectId,
-                            );
-
-                            const webhookUrl = this.configService.get<string>(
-                                'GLOBAL_AZURE_REPOS_CODE_MANAGEMENT_WEBHOOK'!,
-                            );
-                            const allMatching = subs.filter(
-                                (s) =>
-                                    s.publisherInputs?.repository === repo.id &&
-                                    s.consumerInputs?.url?.includes(webhookUrl),
-                            );
-
-                            const deletionPromises = allMatching.map(
-                                async (existing) => {
-                                    await this.azureReposRequestHelper.deleteWebhookById(
-                                        {
-                                            orgName: authDetails.orgName,
-                                            token: authDetails.token,
-                                            subscriptionId: existing.id,
-                                        },
-                                    );
-
-                                    this.logger.log({
-                                        message: `Webhook removed for repository ${repo.name} (id=${existing.id})`,
-                                        context: this.deleteWebhook.name,
-                                        metadata: {
-                                            organizationAndTeamData:
-                                                params.organizationAndTeamData,
-                                            repository: repo.name,
-                                            subscriptionId: existing.id,
-                                        },
-                                    });
-                                },
-                            );
-
-                            await Promise.all(deletionPromises);
-                        } catch (error) {
-                            this.logger.error({
-                                message: `Error deleting webhook for repository ${repo.name}`,
-                                context: this.deleteWebhook.name,
-                                error: error,
-                                metadata: {
-                                    organizationAndTeamData:
-                                        params.organizationAndTeamData,
-                                    repository: repo.name,
-                                },
-                            });
-                        }
-                    }
-                }
-            }
+            // Only a PAT connection installs hooks of its own.
+            if (authDetails?.authMode !== AuthMode.TOKEN) return [];
+            repositories =
+                await this.findOneByOrganizationAndTeamDataAndConfigKey(
+                    params.organizationAndTeamData,
+                    IntegrationConfigKey.REPOSITORIES,
+                );
+            if (!repositories?.length) return [];
+            // One listing for the whole delete pass: the endpoint is
+            // organization-wide (issue #1956). Each subscription is matched
+            // and removed exactly once, so the snapshot stays valid.
+            allSubscriptions =
+                await this.azureReposRequestHelper.listSubscriptions({
+                    orgName: authDetails.orgName,
+                    token: authDetails.token,
+                });
         } catch (error) {
+            const outcome = classifyCleanupError(error);
             this.logger.error({
-                message: 'Error authenticating for webhook deletion',
+                message:
+                    'Error authenticating or listing subscriptions for Azure Repos webhook deletion; no webhooks removed',
                 context: 'AzureReposService',
                 error: error,
                 metadata: {
                     organizationAndTeamData: params.organizationAndTeamData,
+                    outcome,
                 },
             });
+            return [
+                cleanupResult('connection', connectionId, outcome, {
+                    detail: error?.message,
+                }),
+            ];
         }
+
+        const integrationId = (authDetails as { integrationId?: string })
+            .integrationId;
+        const hookedElsewhere = integrationId
+            ? await this.integrationConfigService.repositoryIdsHookedByOtherConnections(
+                  {
+                      integrationId,
+                      platform: PlatformType.AZURE_REPOS,
+                      repositoryIds: repositories.map((repo) => repo?.id),
+                  },
+              )
+            : new Set<string>();
+        const webhookUrl = this.configService.get<string>(
+            'GLOBAL_AZURE_REPOS_CODE_MANAGEMENT_WEBHOOK',
+        );
+
+        return cleanupRepositoryHooks({
+            repositories,
+            hookedElsewhere,
+            labelOf: (repo) => repo.full_name ?? repo.name,
+            removeOne: async (repo) => {
+                const projectId = await this.getProjectIdFromRepository(
+                    params.organizationAndTeamData,
+                    repo.id,
+                );
+                if (!projectId) return 'already_absent';
+                const matching = allSubscriptions.filter(
+                    (s) =>
+                        s.publisherInputs?.projectId === projectId &&
+                        s.publisherInputs?.repository === repo.id &&
+                        s.consumerInputs?.url?.includes(webhookUrl),
+                );
+                if (!matching.length) return 'already_absent';
+                for (const existing of matching) {
+                    await this.azureReposRequestHelper.deleteWebhookById({
+                        orgName: authDetails.orgName,
+                        token: authDetails.token,
+                        subscriptionId: existing.id,
+                    });
+                    this.logger.log({
+                        message: `Webhook removed for repository ${repo.name} (id=${existing.id})`,
+                        context: this.deleteWebhook.name,
+                        metadata: {
+                            organizationAndTeamData:
+                                params.organizationAndTeamData,
+                            repository: repo.name,
+                            subscriptionId: existing.id,
+                        },
+                    });
+                }
+                return 'removed';
+            },
+            onError: (repo, error, outcome) =>
+                this.logger.error({
+                    message: `Error deleting webhook for repository ${repo.name}`,
+                    context: this.deleteWebhook.name,
+                    error: error as Error,
+                    metadata: {
+                        organizationAndTeamData: params.organizationAndTeamData,
+                        repository: repo.name,
+                        outcome,
+                    },
+                }),
+        });
     }
 
     formatReviewCommentBody(params: {

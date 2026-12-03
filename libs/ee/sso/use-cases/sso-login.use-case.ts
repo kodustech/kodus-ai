@@ -1,6 +1,13 @@
 import { randomBytes } from 'crypto';
 
-import { Inject, Injectable } from '@nestjs/common';
+import {
+    Inject,
+    Injectable,
+    Optional,
+    UnauthorizedException,
+} from '@nestjs/common';
+
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 
 import { createLogger } from '@libs/core/log/logger';
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
@@ -39,8 +46,19 @@ export class SSOLoginUseCase implements IUseCase {
         private readonly telemetry: TelemetryService,
     ) {}
 
+    /** SSO must never sign anyone (back) into a deleting organization. */
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    private readonly deletionGuard?: OrganizationDeletionGuard;
+
     async execute(profile: any, organizationId: string) {
         try {
+            if (await this.deletionGuard?.isDeleting(organizationId)) {
+                throw new UnauthorizedException(
+                    'This workspace is being deleted',
+                );
+            }
+
             const { email, firstName, lastName } = profile;
 
             let user = await this.authService.validateUser({ email });

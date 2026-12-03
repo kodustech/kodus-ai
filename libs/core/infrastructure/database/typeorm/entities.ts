@@ -35,6 +35,9 @@ import { AstEdgeModel } from '../../../../code-review/infrastructure/adapters/re
 import { InboxMessageModel } from '../../../workflow/infrastructure/repositories/schemas/inbox-message.model';
 import { OutboxMessageModel } from '../../../workflow/infrastructure/repositories/schemas/outbox-message.model';
 import { WorkflowJobModel } from '../../../workflow/infrastructure/repositories/schemas/workflow-job.model';
+import { WorkflowJobAttemptModel } from '../../../workflow/infrastructure/repositories/schemas/workflow-job-attempt.model';
+import { OrganizationDeletionModel } from '../../../../data-deletion/infrastructure/repositories/schemas/organization-deletion.model';
+import { OrganizationDeletionRecipientModel } from '../../../../data-deletion/infrastructure/repositories/schemas/organization-deletion-recipient.model';
 import { SSOTestSessionModel } from '@libs/ee/sso/repositories/ssoTestSession.model';
 import { NotificationDeliveryModel } from '../../../../notifications/infrastructure/repositories/schemas/notification-delivery.model';
 import { UserNotificationModel } from '../../../../notifications/infrastructure/repositories/schemas/user-notification.model';
@@ -82,4 +85,7 @@ export const ENTITIES = [
     NotificationDeliveryModel,
     UserNotificationModel,
     RoutingRuleModel,
+    WorkflowJobAttemptModel,
+    OrganizationDeletionModel,
+    OrganizationDeletionRecipientModel,
 ];

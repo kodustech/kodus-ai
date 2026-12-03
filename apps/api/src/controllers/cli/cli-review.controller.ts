@@ -50,7 +50,11 @@ import { validate } from 'class-validator';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
-import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import {
+    AccessTokenClaims,
+    SESSION_REJECTION_MESSAGES,
+    verifySessionUser,
+} from '@libs/identity/domain/auth/session-user';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
@@ -384,7 +388,7 @@ export class CliReviewController {
         }
 
         if (bearerToken) {
-            let payload: any;
+            let payload: AccessTokenClaims;
             try {
                 payload = this.jwtService.verify(bearerToken, {
                     secret: this.jwtConfig.secret,
@@ -395,37 +399,32 @@ export class CliReviewController {
             // Same checks as review(): the signature alone also matches other
             // tokens signed with this secret (e.g. the MCP service token),
             // which carry an organizationId but are not a user session.
-            const user = await this.authService.validateUser({
-                email: payload.email,
-            });
-            if (
-                !user ||
-                user.role !== payload.role ||
-                user.status !== payload.status ||
-                user.status === STATUS.REMOVED
-            ) {
+            const session = verifySessionUser(
+                payload,
+                await this.authService.validateUser({ email: payload.email }),
+            );
+            if (!session.ok || !session.organizationId) {
                 throw new UnauthorizedException(
                     'User account is inactive or removed',
                 );
             }
+            const organizationId = session.organizationId;
             const team = queryTeamId
                 ? await this.teamService.findById(queryTeamId)
-                : await this.teamService.findFirstCreatedTeam(
-                      payload.organizationId,
-                  );
+                : await this.teamService.findFirstCreatedTeam(organizationId);
             if (!team) {
                 throw new UnauthorizedException(
                     'No active team found for the authenticated user',
                 );
             }
-            if (team.organization?.uuid !== payload.organizationId) {
+            if (team.organization?.uuid !== organizationId) {
                 throw new ForbiddenException(
                     'Team does not belong to the authenticated organization',
                 );
             }
             return {
                 organizationAndTeamData: {
-                    organizationId: payload.organizationId,
+                    organizationId,
                     teamId: team.uuid,
                 },
             };
@@ -540,7 +539,7 @@ export class CliReviewController {
         }
         // Route 2: JWT Bearer token
         else if (bearerToken) {
-            let payload: any;
+            let payload: AccessTokenClaims;
             try {
                 payload = this.jwtService.verify(bearerToken, {
                     secret: this.jwtConfig.secret,
@@ -549,26 +548,23 @@ export class CliReviewController {
                 throw new UnauthorizedException('Invalid or expired JWT token');
             }
 
-            const user = await this.authService.validateUser({
-                email: payload.email,
-            });
+            const session = verifySessionUser(
+                payload,
+                await this.authService.validateUser({ email: payload.email }),
+            );
 
-            if (!user) {
+            if (session.ok === false) {
+                throw new UnauthorizedException(
+                    SESSION_REJECTION_MESSAGES[session.reason],
+                );
+            }
+
+            if (!session.organizationId) {
                 throw new UnauthorizedException('User not found');
             }
 
-            if (user.role !== payload.role) {
-                throw new UnauthorizedException('User role has changed');
-            }
-
-            if (
-                user.status !== payload.status ||
-                user.status === STATUS.REMOVED
-            ) {
-                throw new UnauthorizedException(
-                    'User account is inactive or removed',
-                );
-            }
+            const user = session.user;
+            const sessionOrganizationId = session.organizationId;
 
             // Resolve team: prefer queryTeamId lookup, fall back to first team
             // for the organization (handles CLI sending organizationId as teamId)
@@ -581,7 +577,7 @@ export class CliReviewController {
             if (
                 !team &&
                 queryTeamId &&
-                queryTeamId !== payload.organizationId
+                queryTeamId !== sessionOrganizationId
             ) {
                 throw new UnauthorizedException(
                     `Team not found for the provided teamId: ${queryTeamId}`,
@@ -590,7 +586,7 @@ export class CliReviewController {
 
             if (!team) {
                 team = await this.teamService.findFirstCreatedTeam(
-                    payload.organizationId,
+                    sessionOrganizationId,
                 );
             }
 
@@ -600,14 +596,14 @@ export class CliReviewController {
                 );
             }
 
-            if (team.organization?.uuid !== payload.organizationId) {
+            if (team.organization?.uuid !== sessionOrganizationId) {
                 throw new ForbiddenException(
                     'Team does not belong to the authenticated organization',
                 );
             }
 
             organizationAndTeamData = {
-                organizationId: payload.organizationId,
+                organizationId: sessionOrganizationId,
                 teamId: team.uuid,
             };
             teamForRateLimit = {

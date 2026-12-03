@@ -30,6 +30,8 @@ import { CrossProcessEventsBridge } from '@libs/core/workflow/infrastructure/cro
 import { DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 import { ErrorClassifierService } from '@libs/core/workflow/infrastructure/error-classifier.service';
 import { JobProcessorRouterService } from '@libs/core/workflow/infrastructure/job-processor-router.service';
+import { WorkflowJobAttemptRepository } from '@libs/core/workflow/infrastructure/repositories/workflow-job-attempt.repository';
+import { WORKFLOW_JOB_ATTEMPT_RECORDER_TOKEN } from '@libs/core/workflow/domain/contracts/workflow-job-attempt.contract';
 import { WebhookProcessingJobProcessorService } from '@libs/automation/webhook-processing/webhook-processing-job.processor';
 
 // Domain contracts
@@ -98,6 +100,10 @@ const workerProviders = [
     },
     DistributedLockService,
     JobProcessorRouterService,
+    {
+        provide: WORKFLOW_JOB_ATTEMPT_RECORDER_TOKEN,
+        useClass: WorkflowJobAttemptRepository,
+    },
     ASTEventHandler,
 
     // Processors

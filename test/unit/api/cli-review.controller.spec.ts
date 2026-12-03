@@ -258,6 +258,8 @@ describe('CliReviewController', () => {
         // Default happy-path stubs
         mockJwtService.verify.mockReturnValue(JWT_PAYLOAD);
         mockAuthService.validateUser.mockResolvedValue({
+            uuid: JWT_PAYLOAD.sub,
+            organization: { uuid: ORG_ID },
             email: USER_EMAIL,
             role: JWT_PAYLOAD.role,
             status: STATUS.ACTIVE,
@@ -392,6 +394,8 @@ describe('CliReviewController', () => {
 
             it('throws 401 when user role has changed', async () => {
                 mockAuthService.validateUser.mockResolvedValue({
+                    uuid: JWT_PAYLOAD.sub,
+                    organization: { uuid: ORG_ID },
                     email: USER_EMAIL,
                     role: 'member',
                     status: STATUS.ACTIVE,
@@ -407,8 +411,31 @@ describe('CliReviewController', () => {
                 ).rejects.toThrow(UnauthorizedException);
             });
 
+            it('throws 401 when the token belongs to a deleted account whose email signed up again', async () => {
+                mockTeamService.findById.mockResolvedValue(makeTeamEntity());
+                mockAuthService.validateUser.mockResolvedValue({
+                    uuid: 'another-user-uuid',
+                    organization: { uuid: ORG_ID },
+                    email: USER_EMAIL,
+                    role: JWT_PAYLOAD.role,
+                    status: STATUS.ACTIVE,
+                });
+
+                await expect(
+                    controller.review(
+                        MINIMAL_BODY,
+                        undefined,
+                        BEARER_JWT,
+                        TEAM_ID,
+                    ),
+                ).rejects.toThrow(UnauthorizedException);
+                expect(mockExecuteCliReview.execute).not.toHaveBeenCalled();
+            });
+
             it('throws 401 when user account is removed', async () => {
                 mockAuthService.validateUser.mockResolvedValue({
+                    uuid: JWT_PAYLOAD.sub,
+                    organization: { uuid: ORG_ID },
                     email: USER_EMAIL,
                     role: JWT_PAYLOAD.role,
                     status: STATUS.REMOVED,
@@ -750,9 +777,30 @@ describe('CliReviewController', () => {
 
             it('returns valid=false when user is inactive', async () => {
                 mockAuthService.validateUser.mockResolvedValue({
+                    uuid: JWT_PAYLOAD.sub,
+                    organization: { uuid: ORG_ID },
                     email: USER_EMAIL,
                     role: JWT_PAYLOAD.role,
                     status: STATUS.REMOVED,
+                });
+
+                const result = await runValidate(
+                    undefined,
+                    BEARER_JWT,
+                    TEAM_ID,
+                );
+
+                expect(result.valid).toBe(false);
+            });
+
+            it('returns valid=false when the token belongs to a deleted account whose email signed up again', async () => {
+                mockTeamService.findById.mockResolvedValue(makeTeamEntity());
+                mockAuthService.validateUser.mockResolvedValue({
+                    uuid: 'another-user-uuid',
+                    organization: { uuid: ORG_ID },
+                    email: USER_EMAIL,
+                    role: JWT_PAYLOAD.role,
+                    status: STATUS.ACTIVE,
                 });
 
                 const result = await runValidate(
