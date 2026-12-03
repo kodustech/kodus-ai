@@ -1,6 +1,6 @@
 import type { HostPool } from '@libs/runtime/fleet/pool';
 
-import type { Demand, FleetStore, HostFailure, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
+import type { Demand, FleetStore, HostFailure, HostLogsRow, HostTrouble, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
 import { expiredRow, type KeptBuildHost, type KeptBuildHostKey, type KeptBuildHostStore } from './template/kept-build-hosts';
 import { PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, type TemplateRow, type TemplateStore } from './template/template-store';
@@ -24,6 +24,10 @@ export class InMemoryFleetStore implements FleetStore {
     readonly heldOnHost = new Set<string>();
     /** PR image pushes still running from a host's cell after its builder claim was released. */
     readonly pushes = new Map<string, number>();
+    /** What went wrong on a host, by host id (a test says so); absent: a clean host. */
+    readonly trouble = new Map<string, HostTrouble>();
+    readonly hostLogs = new Map<string, HostLogsRow>();
+    failSaveHostLogs = false;
 
     constructor(private readonly clock: { now(): number }) {}
 
@@ -121,6 +125,13 @@ export class InMemoryFleetStore implements FleetStore {
     }
     async prPushesOnHost(hostId: string) {
         return this.pushes.get(hostId) ?? 0;
+    }
+    async hostTrouble(hostId: string): Promise<HostTrouble> {
+        return this.trouble.get(hostId) ?? { claimIds: [], reasons: [] };
+    }
+    async saveHostLogs(row: HostLogsRow) {
+        if (this.failSaveHostLogs) throw new Error('database down');
+        if (!this.hostLogs.has(row.hostId)) this.hostLogs.set(row.hostId, row);
     }
     async consumerEnded(hostId: string, boundKey: string, graceMs: number) {
         const endedAt = this.consumerEndedAt.get(boundKey);

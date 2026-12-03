@@ -427,6 +427,9 @@ sequenceDiagram
     loop while the Run asks (demand row) or holds a live claim, at most maxRunMinutes
         F->>P: PATCH /sandboxes/{id} {ttlSeconds} (extend)
     end
+    opt something went wrong on the host
+        F->>P: POST /sandboxes/{id}/commands (journalctl, dmesg), redacted rows in runtime_host_logs
+    end
     F->>H: POST /internal/fleet/hosts/{hostId}/retire (cordon + revoke the cell)
     F->>P: DELETE /sandboxes/{id} (confirm header), then GET until gone
     F->>D: host terminated
@@ -445,6 +448,17 @@ sequenceDiagram
   workflow retires the cell, destroys the host and marks the demand row failed with a reason from a closed set. The
   directory turns a failed demand into `host_unavailable` naming the pool, so the Run gets a blocker card instead of
   waiting to its 45 minutes.
+- **Cell logs of a host that had trouble (built).** The cell logs to the `kodus-cell` journal on the host, and a destroyed host
+  takes it along. In the teardown, before the retire and the destroy, the workflow reads `runtime_claims`, `runtime_claim_blockers`
+  and `runtime_pr_images` (DBOS step `hostlogs.read`). When a claim on the host's cell ended `blocked` or `failed`, a
+  `workload_state` blocker row exists, a PR image whose builder claim ran there ended `failed`, or the host itself failed
+  (`host_lost`, `registration_timeout`, ...), step `hostlogs.capture` runs `journalctl -u kodus-cell -n 2000` and `dmesg -T | tail -200` on
+  the machine through the provider's `exec` (boat `POST /sandboxes/{id}/commands`; it works while the cell is down) and stores them in
+  `runtime.runtime_host_logs`, one row per host with its claim ids and reasons. A clean host costs the read and nothing else.
+  Best effort: the whole capture is bounded to 30 s, each section to its last 256 KiB, secret shapes are redacted the way logs and
+  evidence are (`scrubLogs`), a failure is only logged (`fleet.host_logs.*`) and never keeps a host alive, and the row is written once
+  (`ON CONFLICT DO NOTHING`, so a resumed teardown neither repeats nor loses it). A provider with no `exec` stores nothing. Rows are swept
+  after 14 days. `scripts/runtime/run-trace.sh` prints them for a Run's hosts.
 - **Dead-man switch.** boat's `ttlSeconds` (2 h by default) is extended by the workflow while the Run lives. A
   controller gone longer than the TTL lets boat stop the host, and `snapshots: false` erases its disk.
 - **Breaker.** After `health.maxConsecutiveFailures` failed hosts in a row the pool's status says `scalable: false`;

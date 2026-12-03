@@ -58,6 +58,28 @@ export interface HostRow {
     organizationId: string | null;
 }
 
+/** What went wrong on a host, read before it is destroyed: the claims that ran on it and why its logs are worth keeping. */
+export interface HostTrouble {
+    /** Every claim on the host's cell (newest last, at most 200). */
+    claimIds: string[];
+    /** Empty on a clean host. */
+    reasons: Array<'claim_blocked' | 'claim_failed' | 'workload_state_blocker' | 'pr_image_failed'>;
+}
+
+/** The cell's journal and the kernel log of a host, redacted and bounded (host-logs.ts), kept after the host is gone. */
+export interface HostLogsRow {
+    hostId: string;
+    providerId: string;
+    organizationId: string | null;
+    boundKey: string | null;
+    claimIds: string[];
+    reasons: string[];
+    journal: string;
+    dmesg: string;
+    truncated: boolean;
+    error: string | null;
+}
+
 export interface FleetStore {
     /** Pools a controller drives (provider not static) whose spec parses; a spec that does not is skipped and named. */
     controlledPools(): Promise<{ pools: StoredPool[]; invalid: string[] }>;
@@ -104,6 +126,13 @@ export interface FleetStore {
      * nobody released.
      */
     consumerEnded(hostId: string, boundKey: string, graceMs: number): Promise<boolean>;
+    /**
+     * Whether something went wrong on the host: a claim on its cell ended blocked or failed, a `workload_state` blocker row, or a
+     * PR image whose builder claim ran on it ended failed. `reasons` is empty for a clean host. Read-only.
+     */
+    hostTrouble(hostId: string): Promise<HostTrouble>;
+    /** Keeps a host's logs once: a second save for the same host changes nothing (a replayed step). */
+    saveHostLogs(row: HostLogsRow): Promise<void>;
 }
 
 /** The host a Run's demand on a pool gets: derived, so every replica and every retry names the same host. */
@@ -277,6 +306,35 @@ export class PgFleetStore implements FleetStore {
             [organizationId, consumerId, graceMs, hostId, ...ended.extra],
         );
         return r.rows[0]?.ended === true;
+    }
+
+    async hostTrouble(hostId: string): Promise<HostTrouble> {
+        const r = await this.db.query(
+            `WITH k AS (
+                SELECT k.claim_id, k.state FROM runtime.runtime_claims k JOIN runtime.runtime_cells c ON c.cell_id = k.cell_id
+                 WHERE c.host_id = $1 ORDER BY k.created_at, k.claim_id LIMIT 200)
+             SELECT COALESCE((SELECT array_agg(claim_id) FROM k), '{}') AS claim_ids,
+                    EXISTS (SELECT 1 FROM k WHERE state = 'blocked') AS blocked,
+                    EXISTS (SELECT 1 FROM k WHERE state = 'failed') AS failed,
+                    EXISTS (SELECT 1 FROM runtime.runtime_claim_blockers b WHERE b.claim_id IN (SELECT claim_id FROM k) AND b.kind = 'workload_state') AS workload,
+                    EXISTS (SELECT 1 FROM runtime.runtime_pr_images p WHERE p.state = 'failed' AND p.builder_claim IN (SELECT claim_id FROM k)) AS pr_failed`,
+            [hostId],
+        );
+        const x = r.rows[0] ?? {};
+        const reasons: HostTrouble['reasons'] = [];
+        if (x.blocked === true) reasons.push('claim_blocked');
+        if (x.failed === true) reasons.push('claim_failed');
+        if (x.workload === true) reasons.push('workload_state_blocker');
+        if (x.pr_failed === true) reasons.push('pr_image_failed');
+        return { claimIds: (x.claim_ids as string[] | undefined) ?? [], reasons };
+    }
+
+    async saveHostLogs(row: HostLogsRow) {
+        await this.db.query(
+            `INSERT INTO runtime.runtime_host_logs (host_id, provider_id, organization_id, bound_key, claim_ids, reasons, journal, dmesg, truncated, error)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (host_id) DO NOTHING`,
+            [row.hostId, row.providerId, row.organizationId, row.boundKey, row.claimIds, row.reasons, row.journal, row.dmesg, row.truncated, row.error],
+        );
     }
 
     private async event(hostId: string, poolId: string, from: string | null, to: string, reason: HostReason, detail?: string) {

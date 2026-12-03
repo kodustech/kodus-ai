@@ -531,4 +531,110 @@ describe('the perRun host workflow', () => {
             }
         });
     });
+
+    describe('the cell logs of a host that had trouble', () => {
+        const SECRET = `kodus_${'a1B2c3D4e5F6g7H8i9J0k1L2'}`;
+        const journalOf = (w: ReturnType<typeof world>) => {
+            w.provider.execOutputs.set('journalctl', `cell.start\nclaim failed create_workload: no resolver for kodus-claim-1 key=${SECRET}\n`);
+            w.provider.execOutputs.set('dmesg', 'Out of memory: Killed process 42 (node)\n');
+        };
+        /** The state the machine was in when the logs were read: the capture must come before the destroy. */
+        const stateAtExec = (w: ReturnType<typeof world>) => {
+            const seen: string[] = [];
+            const exec = w.provider.exec.bind(w.provider);
+            w.provider.exec = async (id, command, opts) => {
+                seen.push([...w.provider.hosts.values()][0].state);
+                return exec(id, command, opts);
+            };
+            return seen;
+        };
+
+        it('keeps the journal tail and dmesg, redacted, with the claims that ran there, before the host is destroyed', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            journalOf(w);
+            const seen = stateAtExec(w);
+            w.store.trouble.set(w.hostId, { claimIds: ['claim-a', 'claim-b'], reasons: ['claim_blocked', 'workload_state_blocker'] });
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(seen).toEqual(['running', 'running']);
+            const row = w.store.hostLogs.get(w.hostId)!;
+            expect(row).toMatchObject({ hostId: w.hostId, providerId: [...w.provider.hosts.keys()][0], organizationId: 'org-a', boundKey: w.boundKey, claimIds: ['claim-a', 'claim-b'], reasons: ['claim_blocked', 'workload_state_blocker'], error: null, truncated: false });
+            expect(row.journal).toContain('no resolver for kodus-claim-1');
+            expect(row.journal).not.toContain(SECRET);
+            expect(row.dmesg).toContain('Out of memory');
+            expect(w.provider.execCommands.map((c) => c.command)).toEqual(['sudo journalctl -u kodus-cell --no-pager -o cat -n 2000', 'sudo dmesg -T | tail -200']);
+            expect(w.provider.execCommands.every((c) => c.timeoutSeconds <= 30)).toBe(true);
+        });
+
+        it('keeps nothing on a clean host: no read of the machine, no row', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.provider.calls.some((c) => c.op === 'exec')).toBe(false);
+            expect(w.store.hostLogs.size).toBe(0);
+        });
+
+        it('keeps them for a host that failed, whatever its claims say', async () => {
+            const w = world({ registersAfterMs: null });
+            journalOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
+            expect(w.store.hostLogs.get(w.hostId)).toMatchObject({ reasons: ['host_registration_timeout'], claimIds: [] });
+        });
+
+        it('a machine that cannot be read is destroyed all the same, and the row says why there is no log', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            w.store.trouble.set(w.hostId, { claimIds: ['claim-a'], reasons: ['claim_failed'] });
+            w.provider.failNext('exec', new ProviderError('transient', 'http_502', { status: 502 }));
+            w.provider.failNext('exec', new ProviderError('transient', 'http_502', { status: 502 }));
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.store.hostLogs.get(w.hostId)).toMatchObject({ journal: '', dmesg: '', error: 'journal:http_502,dmesg:http_502' });
+            expect([...w.provider.hosts.values()][0].state).toBe('gone');
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+        });
+
+        it('a store that cannot save them never keeps the host alive', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            w.store.trouble.set(w.hostId, { claimIds: ['claim-a'], reasons: ['claim_blocked'] });
+            w.store.failSaveHostLogs = true;
+            const logged: string[] = [];
+            w.deps.log = (msg) => void logged.push(msg);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(logged).toContain('fleet.host_logs.save_failed');
+            expect([...w.provider.hosts.values()][0].state).toBe('gone');
+        });
+
+        it('a provider that cannot exec costs nothing: the host is destroyed and no row is written', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            w.store.trouble.set(w.hostId, { claimIds: ['claim-a'], reasons: ['claim_blocked'] });
+            (w.provider as { exec?: unknown }).exec = undefined;
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.store.hostLogs.size).toBe(0);
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+        });
+
+        it('a process that dies around the capture still ends with the logs saved once and the machine read once', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            journalOf(w);
+            w.store.trouble.set(w.hostId, { claimIds: ['claim-a'], reasons: ['claim_blocked'] });
+            await runPerRunHost(w.input, w.deps);
+            const total = w.steps.ran.length;
+            for (let crashAt = total - 8; crashAt < total; crashAt++) {
+                const v = world();
+                v.runEndsAt(v.clock.t + 60_000);
+                journalOf(v);
+                v.store.trouble.set(v.hostId, { claimIds: ['claim-a'], reasons: ['claim_blocked'] });
+                v.steps.crashAfter = crashAt;
+                void runPerRunHost(v.input, v.deps);
+                await v.steps.crashed;
+                expect(await runPerRunHost(v.input, v.deps)).toEqual({ outcome: 'served' });
+                expect(v.store.hostLogs.size).toBe(1);
+                expect(v.provider.execCommands.length).toBeLessThanOrEqual(2);
+                expect(v.store.hosts.get(v.hostId)!.state).toBe('terminated');
+            }
+        });
+    });
 });

@@ -1466,6 +1466,29 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         );
         CREATE INDEX IF NOT EXISTS runtime_kept_build_hosts_pool_idx ON runtime.runtime_kept_build_hosts (pool_id);`,
     },
+    {
+        version: 70,
+        name: 'the cell logs of a fleet host that had trouble, kept after the host is destroyed',
+        // docs/runtime/host-providers.md section 7.0. One row per host, written by runtime-fleet just before the destroy of a host on which
+        // a claim ended blocked or failed, a workload_state blocker was reported, the host itself failed, or a PR image build failed:
+        // the last lines of the kodus-cell journal and of dmesg, redacted (host-logs.ts) and cut to 256 KiB each. `error` names what
+        // could not be read. Swept after 14 days (applyRetention); a clean host has no row.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_host_logs (
+            host_id         text PRIMARY KEY,
+            provider_id     text NOT NULL,
+            organization_id text,
+            bound_key       text,
+            claim_ids       text[] NOT NULL DEFAULT '{}',
+            reasons         text[] NOT NULL DEFAULT '{}',
+            journal         text NOT NULL DEFAULT '',
+            dmesg           text NOT NULL DEFAULT '',
+            truncated       boolean NOT NULL DEFAULT false,
+            error           text,
+            captured_at     timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS runtime_host_logs_captured_idx ON runtime.runtime_host_logs (captured_at);
+        CREATE INDEX IF NOT EXISTS runtime_host_logs_claims_idx ON runtime.runtime_host_logs USING gin (claim_ids);`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */
@@ -1547,6 +1570,8 @@ export const RETENTION_MAX_BATCHES = 200;
 export const CLAIM_RETENTION_DAYS = 400;
 /** Days an ended Run (its projection row and what hangs off it) is kept when RUNTIME_RUN_RETENTION_DAYS says nothing. */
 export const DEFAULT_RUN_RETENTION_DAYS = 365;
+/** A host's stored cell logs (runtime_host_logs). */
+export const HOST_LOGS_RETENTION_DAYS = 14;
 
 /**
  * Deletes the rows of `table` that `where` selects, `batch` at a time (each its own short statement), until a
@@ -1582,6 +1607,8 @@ export async function applyRetention(pool: Pick<Pool, 'query'>, days = 30, batch
         // A fleet host's rows once it ended: a failed host whose teardown is still owed is never removed.
         ['runtime_host_events', older('at'), days],
         ['runtime_hosts', `state = 'terminated' AND ${older('terminated_at')}`, days],
+        // The cell logs of a host that had trouble: their own 14 days.
+        ['runtime_host_logs', older('captured_at'), HOST_LOGS_RETENTION_DAYS],
         ['runtime_pool_demand', older('expires_at'), days],
         // A fleet registration token is single use and expires within minutes: past its expiry it opens nothing.
         ['runtime_fleet_tokens', older('expires_at'), days],

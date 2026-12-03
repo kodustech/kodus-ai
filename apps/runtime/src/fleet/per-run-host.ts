@@ -6,6 +6,7 @@ import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
 import type { EgressHostsReader } from './egress-hosts';
 import type { FleetMetrics } from './fleet-metrics';
+import { collectHostLogs } from './host-logs';
 import type { FleetStore, HostFailure } from './fleet-store';
 
 // The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
@@ -118,6 +119,8 @@ export interface PerRunHostDeps {
     metrics?: Pick<FleetMetrics, 'hostFailed'>;
     /** The claim hosts a class with a network policy adds to its own list (egress-hosts.ts). Absent: the class's list alone. */
     egressHosts?: EgressHostsReader;
+    /** Absent: nothing is logged. Used by the best-effort host log capture, which never throws. */
+    log?: (msg: string, fields: Record<string, unknown>) => void;
 }
 
 export type PerRunOutcome = { outcome: 'served' | 'expired' } | { outcome: 'failed'; failure: HostFailure };
@@ -145,6 +148,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
     await d.step('host.insert', () => d.store.insertHost({ hostId, poolId, provider: pool.provider, boundKey, organizationId: input.organizationId, usdPerHour: pool.price?.usdPerHostHour }), FLEET_STEP_RETRY);
     let providerId: string | null = (await d.step('host.read', () => d.store.host(hostId), FLEET_STEP_RETRY))?.providerId ?? null;
     let outcome: PerRunOutcome;
+    let failure: HostFailure | undefined;
     try {
         try {
             if (!provider) throw new HostFailed('provider_unavailable');
@@ -179,14 +183,14 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             } else if (e instanceof WarmNotNeeded) {
                 outcome = { outcome: 'expired' };
             } else {
-                const failure: HostFailure = e instanceof HostFailed ? e.failure : 'host_lost';
+                failure = e instanceof HostFailed ? e.failure : 'host_lost';
                 outcome = { outcome: 'failed', failure };
                 await recordFailure(input, failure, d);
             }
         }
     } finally {
         // Whatever happened above, including a failure record that did not go through.
-        await teardown(hostId, providerId, provider, d);
+        await teardown(hostId, providerId, provider, d, failure);
     }
     return outcome;
 }
@@ -418,7 +422,8 @@ async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvi
  * go through is tried again after a durable sleep, for TEARDOWN_BOUND_MS; then the host row is marked failed
  * (`teardown_failed`) and the workflow ends in error, so an operator sees it.
  */
-async function teardown(hostId: string, providerId: string | null, provider: HostProvider | undefined, d: PerRunHostDeps) {
+async function teardown(hostId: string, providerId: string | null, provider: HostProvider | undefined, d: PerRunHostDeps, failure?: HostFailure) {
+    if (providerId && provider) await captureHostLogs(hostId, providerId, provider, d, failure);
     let retired = false;
     let destroyed = !(providerId && provider);
     let waited = 0;
@@ -454,6 +459,34 @@ async function teardown(hostId: string, providerId: string | null, provider: Hos
     const what = [retired ? null : 'retire', destroyed ? null : 'destroy'].filter(Boolean).join(' and ');
     await d.step('host.teardown_failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: 'teardown_failed' }), FLEET_STEP_RETRY).catch(() => undefined);
     throw new Error(`perRun teardown of ${hostId} did not finish (${what}): ${(lastError as Error | undefined)?.message ?? 'unknown error'}`);
+}
+
+/**
+ * Before a host on which something went wrong is destroyed, keeps its cell journal and dmesg (host-logs.ts): a clean host costs
+ * one read and nothing else. Best effort, bounded by HOST_LOGS_TIMEOUT_MS, and every failure is only logged: it never keeps a
+ * host alive. Two steps with fixed names, saved once per host, so a resumed teardown neither repeats nor loses it.
+ */
+async function captureHostLogs(hostId: string, providerId: string, provider: HostProvider, d: PerRunHostDeps, failure?: HostFailure) {
+    if (!provider.exec) return;
+    try {
+        const trouble = await d.step('hostlogs.read', async () => {
+            const t = await d.store.hostTrouble(hostId);
+            return { claimIds: t.claimIds, reasons: [...t.reasons, ...(failure ? [`host_${failure}`] : [])] };
+        }, FLEET_STEP_RETRY);
+        if (trouble.reasons.length === 0) return;
+        await d.step('hostlogs.capture', async () => {
+            try {
+                const logs = await collectHostLogs(provider, providerId);
+                const host = await d.store.host(hostId);
+                await d.store.saveHostLogs({ hostId, providerId, organizationId: host?.organizationId ?? null, boundKey: host?.boundKey ?? null, claimIds: trouble.claimIds, reasons: trouble.reasons, ...logs });
+                d.log?.('fleet.host_logs.saved', { hostId, reasons: trouble.reasons, journalBytes: logs.journal.length, dmesgBytes: logs.dmesg.length, error: logs.error ?? undefined });
+            } catch (e) {
+                d.log?.('fleet.host_logs.save_failed', { hostId, error: (e as Error).name });
+            }
+        });
+    } catch (e) {
+        d.log?.('fleet.host_logs.failed', { hostId, error: (e as Error).name });
+    }
 }
 
 /** Asks the provider to destroy the host, then waits up to five minutes for it to be gone; a destroy the provider accepted counts. */

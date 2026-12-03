@@ -1,4 +1,4 @@
-import { BOOTSTRAP_PATH, type CreateHostRequest, type HostClassFacts, type HostImagePort, type HostProvider, type HostTags, type ProviderHost, type ProviderHostState, type ProviderQuotas, type ResumeHostRequest, type SavedImage } from '@libs/runtime/fleet/host-provider';
+import { BOOTSTRAP_PATH, type CreateHostRequest, type HostExecResult, type HostClassFacts, type HostImagePort, type HostProvider, type HostTags, type ProviderHost, type ProviderHostState, type ProviderQuotas, type ResumeHostRequest, type SavedImage } from '@libs/runtime/fleet/host-provider';
 import type { HostClass } from '@libs/runtime/fleet/pool';
 import { ProviderError } from '@libs/runtime/fleet/provider-error';
 
@@ -8,7 +8,7 @@ import { mapBoatError, transportError } from './boat-errors';
 // sandbox per Run host, created `from` the environment's saved snapshot, with
 // no env, no snapshots and no monitoring, and the bootstrap file in `files`.
 // Plain fetch against the v1 REST API (docs.boat.dev/api/v1, read
-// 2026-11-17); no SDK. Never used: exec, prompt, host, desktop, fork, boat
+// 2026-11-17); no SDK. Used: exec, only to read a host's logs before its destroy. Never used: prompt, host, desktop, fork, boat
 // environments. The key is the fleet's alone and never logged.
 
 /** boat's limit on an allow list (docs.boat.dev network-policy/outbound, read 2026-12-02). */
@@ -157,6 +157,23 @@ export class BoatHostProvider implements HostProvider {
         return hostOf(r.sandbox);
     }
 
+    /**
+     * boat `POST /sandboxes/{id}/commands` (docs.boat.dev, read 2026-12-03): a synchronous command (the host's default user; the commands use sudo), answered with its stdout,
+     * stderr and exit code. Never retried: boat says a failed call may have started the command.
+     */
+    async exec(providerId: string, command: string, opts: { timeoutSeconds: number }): Promise<HostExecResult> {
+        const timeoutSeconds = Math.min(600, Math.max(1, Math.floor(opts.timeoutSeconds)));
+        const r = await this.call<{ exitCode?: number | null; stdout?: string; stderr?: string; timedOut?: boolean }>(
+            'POST',
+            `/sandboxes/${encodeURIComponent(providerId)}/commands`,
+            { command, timeoutSeconds },
+            {},
+            {},
+            (timeoutSeconds + 10) * 1000,
+        );
+        return { exitCode: typeof r.exitCode === 'number' ? r.exitCode : null, stdout: r.stdout ?? '', stderr: r.stderr ?? '', timedOut: r.timedOut === true };
+    }
+
     readonly images: HostImagePort = {
         save: async ({ providerId, name }): Promise<SavedImage> => {
             const r = await this.call<{ snapshot?: { name: string; status: string } }>('POST', '/saved-snapshots', { sandboxId: providerId, name });
@@ -171,14 +188,14 @@ export class BoatHostProvider implements HostProvider {
         },
     };
 
-    private async call<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, opts: { notFound?: null } = {}): Promise<T> {
+    private async call<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, opts: { notFound?: null } = {}, timeoutMs?: number): Promise<T> {
         let res: Response;
         try {
             res = await this.fetchImpl(`${this.opts.apiUrl}${path}`, {
                 method,
                 headers: { authorization: `Bearer ${this.opts.apiKey}`, accept: 'application/json', ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
                 ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-                signal: AbortSignal.timeout(this.opts.timeoutMs ?? 30_000),
+                signal: AbortSignal.timeout(timeoutMs ?? this.opts.timeoutMs ?? 30_000),
             });
         } catch (e) {
             throw transportError(e);

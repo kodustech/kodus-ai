@@ -46,6 +46,8 @@ export class RecordedBoat {
     private readonly idempotency = new Map<string, { body: string; id: string }>();
     private readonly failures: Array<{ route: string; answer: Answer }> = [];
     private readonly saved = new Map<string, { name: string; status: string; sourceSandboxId: string; createdAt: string }>();
+    /** The commands run on a sandbox (POST /sandboxes/{id}/commands). */
+    readonly commands: Array<{ id: string; command: string; timeoutSeconds: number }> = [];
     private seq = 0;
     /** What PUT /sandboxes/{id}/files wrote, by sandbox and path. */
     readonly files = new Map<string, Map<string, string>>();
@@ -158,6 +160,14 @@ export class RecordedBoat {
             // The target is gone from every list once the operation exists.
             this.sandboxes.delete(id);
             return { status: 202, body: { ok: true, type: 'sandbox.deleting', operation: { id: `bdop_${'0'.repeat(32)}`, kind: 'sandbox', targetId: id, reason: 'explicit', status: 'pending', attemptCount: 0, requestedAt: '2026-11-17T12:00:00Z', completedAt: null } } };
+        }
+        const run = path.match(/^\/sandboxes\/(bx_[a-z0-9]{8})\/commands$/);
+        if (run && method === 'POST') {
+            const s = this.sandboxes.get(run[1]);
+            if (!s) return notFound;
+            const b = JSON.parse(raw ?? '{}');
+            this.commands.push({ id: s.id, command: b.command, timeoutSeconds: b.timeoutSeconds });
+            return { status: 200, body: { ok: true, type: 'command.finished', success: true, exitCode: 0, stdout: `ran: ${b.command}\n`, stderr: '', timedOut: false } };
         }
         const sub = path.match(/^\/sandboxes\/(bx_[a-z0-9]{8})\/(stop|resume|files)$/);
         if (sub) {

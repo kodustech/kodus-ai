@@ -93,6 +93,14 @@ export interface HostImagePort {
     remove(name: string): Promise<void>;
 }
 
+/** One command run on the host itself (not in a claim's workload): what a diagnostic read needs. */
+export interface HostExecResult {
+    exitCode: number | null;
+    stdout: string;
+    stderr: string;
+    timedOut: boolean;
+}
+
 export interface HostProvider {
     readonly kind: ProviderKind;
     /** What hosts of this class can do and cost, from the class alone. */
@@ -117,6 +125,11 @@ export interface HostProvider {
      * Throws a ProviderError when the host is not stopped, is gone, or its stop data expired.
      */
     resume?(providerId: string, req: ResumeHostRequest): Promise<ProviderHost>;
+    /**
+     * Optional: runs one shell command on a running host (the default user; callers use sudo), bounded by `timeoutSeconds`. Read-only diagnostics only (the
+     * cell's journal, dmesg) before a destroy; it works while the cell is down. Throws a ProviderError when the host cannot run it.
+     */
+    exec?(providerId: string, command: string, opts: { timeoutSeconds: number }): Promise<HostExecResult>;
     /** Optional: named images of a host (the template step). */
     readonly images?: HostImagePort;
 }

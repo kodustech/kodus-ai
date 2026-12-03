@@ -149,6 +149,17 @@ describe('the boat adapter', () => {
         expect(del.headers['x-ascii-confirm-delete']).toBe(h.providerId);
     });
 
+    it('runs a command on the host through POST /commands, bounded by its timeout, and answers its output and exit code', async () => {
+        const { boat, provider } = make();
+        const h = await provider.create(request());
+        const r = await provider.exec(h.providerId, 'sudo journalctl -u kodus-cell --no-pager -n 5', { timeoutSeconds: 20 });
+        expect(r).toEqual({ exitCode: 0, stdout: 'ran: sudo journalctl -u kodus-cell --no-pager -n 5\n', stderr: '', timedOut: false });
+        expect(boat.commands).toEqual([{ id: h.providerId, command: 'sudo journalctl -u kodus-cell --no-pager -n 5', timeoutSeconds: 20 }]);
+        expect(boat.calls.find((c) => c.path.endsWith('/commands'))?.method).toBe('POST');
+        await provider.destroy(h.providerId);
+        await expect(provider.exec(h.providerId, 'true', { timeoutSeconds: 5 })).rejects.toBeInstanceOf(ProviderError);
+    });
+
     it("reads the account's room from GET /limits: starts left, the plan's cap, whether the class's size is on the plan", async () => {
         const { boat, provider } = make();
         expect(await provider.quotas(cls)).toEqual({ canStart: true, activeHosts: 3, maxActiveHosts: 100, startsRemaining: { minute: 11, hour: 57, day: 190 }, classAvailable: true });

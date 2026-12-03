@@ -1,4 +1,4 @@
-import type { CreateHostRequest, HostImagePort, HostProvider, HostTags, ProviderHost, ProviderHostState, ResumeHostRequest, SavedImage } from './host-provider';
+import type { CreateHostRequest, HostExecResult, HostImagePort, HostProvider, HostTags, ProviderHost, ProviderHostState, ResumeHostRequest, SavedImage } from './host-provider';
 import type { HostClass } from './pool';
 import { ProviderError } from './provider-error';
 
@@ -7,7 +7,7 @@ import { ProviderError } from './provider-error';
 // with RUNTIME_FLEET_FAKE_PROVIDER=1, which the production image refuses.
 // It makes no machine: a host is a row in memory.
 
-type Op = 'create' | 'get' | 'list' | 'destroy' | 'extend' | 'stop' | 'resume';
+type Op = 'create' | 'get' | 'list' | 'destroy' | 'extend' | 'stop' | 'resume' | 'exec';
 
 /** A provider that keeps hosts in memory: idempotent by client token, pages its list, fails on demand. */
 export class FakeHostProvider implements HostProvider {
@@ -123,6 +123,20 @@ export class FakeHostProvider implements HostProvider {
         h.bootstrap = req.bootstrap;
         h.resumes = (h.resumes ?? 0) + 1;
         return view(h);
+    }
+
+    /** What `exec` answers, by command substring; a command no key matches answers an empty success. */
+    readonly execOutputs = new Map<string, string>();
+    readonly execCommands: Array<{ providerId: string; command: string; timeoutSeconds: number }> = [];
+
+    async exec(providerId: string, command: string, opts: { timeoutSeconds: number }): Promise<HostExecResult> {
+        this.calls.push({ op: 'exec', id: providerId });
+        this.maybeFail('exec');
+        this.execCommands.push({ providerId, command, timeoutSeconds: opts.timeoutSeconds });
+        const h = this.hosts.get(providerId);
+        if (!h || h.state !== 'running') throw new ProviderError('transient', 'not_running');
+        const key = [...this.execOutputs.keys()].find((k) => command.includes(k));
+        return { exitCode: 0, stdout: key ? this.execOutputs.get(key)! : '', stderr: '', timedOut: false };
     }
 
     readonly images: HostImagePort = {

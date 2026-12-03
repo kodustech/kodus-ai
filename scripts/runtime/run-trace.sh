@@ -72,6 +72,18 @@ select side, kind, left(coalesce(signature,''),90), left(coalesce(message,''),14
 from runtime.runtime_claim_blockers where run_id='$RID' and org_id='$ORG' order by at;
 SQL
 
+section "Cell logs kept from this Run's hosts (only hosts that had trouble; first and last lines, read one in full with the command below)"
+q <<SQL
+select l.host_id, array_to_string(l.reasons, ','), coalesce(l.error,'-'), length(l.journal)||'B journal', length(l.dmesg)||'B dmesg', to_char(l.captured_at,'HH24:MI:SS'),
+       'claims '||array_to_string(l.claim_ids, ',')
+from runtime.runtime_host_logs l where l.bound_key like 'run:$ORG/$RID%'
+   or l.claim_ids && (select coalesce(array_agg(claim_id), '{}') from runtime.runtime_claims where run_id='$RID' and org_id='$ORG')
+order by l.captured_at;
+select '  '||l.host_id||' journal', left(split_part(l.journal, chr(10), 1), 160) from runtime.runtime_host_logs l where l.bound_key like 'run:$ORG/$RID%' and l.journal <> '';
+select '  '||l.host_id||' journal end', left((string_to_array(btrim(l.journal, chr(10)), chr(10)))[array_length(string_to_array(btrim(l.journal, chr(10)), chr(10)), 1)], 160) from runtime.runtime_host_logs l where l.bound_key like 'run:$ORG/$RID%' and l.journal <> '';
+SQL
+echo "  read in full: echo \"select journal from runtime.runtime_host_logs where host_id='<host>'\" | docker exec -i db_postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d kodus_runtime -At'  (dmesg: same with the dmesg column)"
+
 section "Steps (by side and kind; failed ones listed. Base probe steps while the PR still boots are early base rounds, run-path section 5)"
 q <<SQL
 with s as (select event->'data'->>'stepId' id, event->'data'->>'side' side, event->'data'->>'kind' kind from runtime.runtime_run_events where run_id='$RID' and event->>'type'='step.started'),

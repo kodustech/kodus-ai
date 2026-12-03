@@ -28,6 +28,7 @@
             "apps/runtime/src/fleet/egress-hosts.spec.ts",
             "apps/runtime/src/fleet/fleet-command.spec.ts",
             "apps/runtime/src/fleet/fleet-history.spec.ts",
+            "apps/runtime/src/fleet/host-logs.spec.ts",
             "apps/runtime/src/fleet/fleet-metrics.spec.ts",
             "apps/runtime/src/fleet/hub-fleet-client.spec.ts",
             "apps/runtime/src/fleet/per-run-host.spec.ts",
@@ -694,6 +695,7 @@
         "postgres": [
             "apps/runtime/src/fleet/fleet-consumer-ended.integration.spec.ts",
             "apps/runtime/src/fleet/fleet-engine.integration.spec.ts",
+            "apps/runtime/src/fleet/fleet-host-logs.integration.spec.ts",
             "apps/runtime/src/fleet/pool-apply.integration.spec.ts",
             "apps/runtime/src/fleet/run-sides.integration.spec.ts",
             "apps/runtime/src/fleet/template/template-store.integration.spec.ts",

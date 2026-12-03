@@ -164,6 +164,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             sealKey: c.secretSealKey,
             egressHosts,
             metrics: this.metrics,
+            log: (msg, fields) => this.logger.write('warn', msg, fields),
         });
         await this.engine.launch();
         const engine = this.engine;
