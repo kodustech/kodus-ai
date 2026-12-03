@@ -1,46 +1,29 @@
 "use client";
 
+import { useState } from "react";
 import NextLink from "next/link";
 import { RuntimeErrorState } from "@components/runtime/empty-state";
-import { RuntimeSection } from "@components/runtime/section";
 import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from "@components/ui/select";
+    Card,
+    CardContent,
+    CardDescription,
+    CardHeader,
+} from "@components/ui/card";
+import { Heading } from "@components/ui/heading";
+import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
 import { Switch } from "@components/ui/switch";
-import {
-    Table,
-    TableBody,
-    TableCell,
-    TableContainer,
-    TableHead,
-    TableHeader,
-    TableRow,
-} from "@components/ui/table";
 import { toast } from "@components/ui/toaster/use-toast";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import type {
-    RuntimeMode,
-    RuntimeRepositorySettings,
-    RuntimeWhoCanAsk,
-} from "@services/runtime/contracts";
-import {
-    RUNTIME_MODE_OPTIONS,
-    WHO_CAN_ASK_OPTIONS,
-} from "@services/runtime/labels";
+import type { RuntimeRepositorySettings } from "@services/runtime/contracts";
 import {
     membershipsByRepository,
-    ownModeNote,
     repositoryChangeError,
     type RepositoryMembership,
 } from "@services/runtime/model/environment-repositories";
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
-import { modeOf } from "@services/runtime/model/rules";
+import { draftOf, sameDraft, toPayload } from "@services/runtime/model/rules";
 import {
     useRuntimeEnvironments,
     useRuntimeSettings,
@@ -48,149 +31,7 @@ import {
     useUpdateRuntimeRepositorySettings,
 } from "@services/runtime/queries";
 
-const repositoryPage = (repositoryId: string) =>
-    `/settings/code-review/${encodeURIComponent(repositoryId)}/kody-runtime`;
-
-/**
- * One repository's Runtime settings: when the Runtime runs (`mode`, the one
- * on/off switch the UI writes; the API derives `pilot` from it) and who may
- * ask for it, plus the save that both selects share.
- */
-const useRepositoryRuntime = (repository: RuntimeRepositorySettings) => {
-    const canEdit = usePermission(
-        Action.Update,
-        ResourceType.CodeReviewSettings,
-        repository.repositoryId,
-    );
-    const update = useUpdateRuntimeRepositorySettings();
-    const name = repository.repositoryName ?? repository.repositoryId;
-    const save = (patch: {
-        mode?: RuntimeMode;
-        whoCanAsk?: RuntimeWhoCanAsk;
-    }) =>
-        update.mutate(
-            { repositoryId: repository.repositoryId, ...patch },
-            {
-                onError: (error) =>
-                    toast({
-                        variant: "danger",
-                        title: `Couldn't save ${name}`,
-                        description: runtimeErrorMessage(error, {
-                            fallback: "Try again in a moment.",
-                        }),
-                    }),
-            },
-        );
-    return {
-        name,
-        mode: modeOf(repository),
-        hasRules: (repository.rules?.length ?? 0) > 0,
-        disabled: !canEdit || update.isPending,
-        save,
-    };
-};
-
-const ModeSelect = ({
-    repository,
-    className = "w-48",
-}: {
-    repository: RuntimeRepositorySettings;
-    className?: string;
-}) => {
-    const { name, mode, hasRules, disabled, save } =
-        useRepositoryRuntime(repository);
-    return (
-        <Select
-            value={mode}
-            disabled={disabled}
-            onValueChange={(value) => save({ mode: value as RuntimeMode })}>
-            <SelectTrigger
-                className={className}
-                aria-label={`When Kody Runtime runs on ${name}`}>
-                <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-                {RUNTIME_MODE_OPTIONS.map((option) => (
-                    <SelectItem
-                        key={option.value}
-                        value={option.value}
-                        // Rules need rules: they are written on the repository's page.
-                        disabled={option.value === "rules" && !hasRules}>
-                        {option.label}
-                        {option.value === "rules" && hasRules
-                            ? ` (${repository.rules!.length})`
-                            : ""}
-                    </SelectItem>
-                ))}
-            </SelectContent>
-        </Select>
-    );
-};
-
-const WhoCanAskSelect = ({
-    repository,
-    className = "w-64",
-}: {
-    repository: RuntimeRepositorySettings;
-    className?: string;
-}) => {
-    const { name, mode, disabled, save } = useRepositoryRuntime(repository);
-    return (
-        <Select
-            value={repository.whoCanAsk}
-            disabled={disabled || mode === "off"}
-            onValueChange={(value) =>
-                save({ whoCanAsk: value as RuntimeWhoCanAsk })
-            }>
-            <SelectTrigger
-                className={className}
-                aria-label={`Who may ask @kody runtime on ${name}`}>
-                <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-                {WHO_CAN_ASK_OPTIONS.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                    </SelectItem>
-                ))}
-            </SelectContent>
-        </Select>
-    );
-};
-
-/** One table row of the organization's repositories. Rules are edited on the repository's Runtime page. */
-const RepositoryRow = ({
-    repository,
-    note,
-}: {
-    repository: RuntimeRepositorySettings;
-    /** It is a member of another environment: what its own mode governs (ownModeNote). */
-    note?: string;
-}) => {
-    const name = repository.repositoryName ?? repository.repositoryId;
-    return (
-        <TableRow>
-            <TableCell className="font-medium">
-                <NextLink
-                    href={repositoryPage(repository.repositoryId)}
-                    className="hover:underline">
-                    {name}
-                </NextLink>
-                {note ? (
-                    <p className="text-text-secondary mt-1 max-w-sm text-xs font-normal">
-                        {note}
-                    </p>
-                ) : null}
-            </TableCell>
-            <TableCell>
-                <ModeSelect repository={repository} />
-            </TableCell>
-            <TableCell>
-                <WhoCanAskSelect repository={repository} />
-            </TableCell>
-        </TableRow>
-    );
-};
+import { RunPolicy } from "./run-policy";
 
 const EnvironmentTrigger = ({
     membership,
@@ -238,136 +79,138 @@ const EnvironmentTrigger = ({
     );
 };
 
-/**
- * "Kody Runtime" on a Code Review routing page. The global scope shows every
- * repository in a table; the repository scope also controls which environments
- * receive its pull requests.
- */
+const RunPolicyForm = ({
+    repositoryId,
+    repository,
+    ownEnvironment,
+}: {
+    repositoryId: string;
+    repository?: RuntimeRepositorySettings;
+    ownEnvironment?: RepositoryMembership;
+}) => {
+    const initial = draftOf(repository);
+    const [draft, setDraft] = useState(initial);
+    const update = useUpdateRuntimeRepositorySettings();
+    const canEdit = usePermission(
+        Action.Update,
+        ResourceType.CodeReviewSettings,
+        repositoryId,
+    );
+    const payload = toPayload(draft);
+    const dirty = !sameDraft(draft, initial);
+
+    const save = () => {
+        if (!payload.ok) return;
+        update.mutate(
+            { repositoryId, ...payload.body },
+            {
+                onSuccess: () =>
+                    toast({
+                        variant: "success",
+                        description:
+                            draft.mode !== "off" && !ownEnvironment
+                                ? "Saved. Kody is setting up an environment for this repository."
+                                : "Runtime settings saved",
+                    }),
+                onError: (error) =>
+                    toast({
+                        variant: "danger",
+                        title: "Couldn't save the Runtime settings",
+                        description: runtimeErrorMessage(error, {
+                            fallback: "Try again in a moment.",
+                        }),
+                    }),
+            },
+        );
+    };
+
+    return (
+        <div>
+            <Heading variant="h3" className="text-sm">
+                {ownEnvironment
+                    ? `Run policy for ${ownEnvironment.name}`
+                    : "Run policy for its own environment"}
+            </Heading>
+            <p className="text-text-secondary mt-1 text-sm">
+                {ownEnvironment
+                    ? "Applies to all pull requests routed to this environment."
+                    : "Choosing On request or Rules creates an environment with this repository as primary."}
+            </p>
+            <RunPolicy
+                draft={draft}
+                onChange={setDraft}
+                disabled={!canEdit || update.isPending}
+            />
+            <div className="flex flex-wrap items-center justify-end gap-3">
+                {dirty && !payload.ok && (
+                    <p className="text-warning mr-auto text-sm" role="status">
+                        {payload.error}
+                    </p>
+                )}
+                <Page.SaveActions
+                    isDirty={dirty}
+                    isSaving={update.isPending}
+                    canSave={canEdit && payload.ok}
+                    onReset={() => setDraft(initial)}
+                    onSave={save}
+                    saveLabel="Save Runtime settings"
+                />
+            </div>
+        </div>
+    );
+};
+
+/** Runtime settings in the repository scope of Code Review Routing. */
 export const RuntimeRoutingSection = ({
     repositoryId,
-    destinationsOnly = false,
 }: {
-    /** `"global"` for the organization's page, else the repository's id. */
     repositoryId: string;
-    /** Still expose environment membership routing when review models are unavailable. */
-    destinationsOnly?: boolean;
 }) => {
-    const global = repositoryId === "global";
-    const settings = useRuntimeSettings(!destinationsOnly);
+    const settings = useRuntimeSettings();
     const environments = useRuntimeEnvironments();
-    const memberships = membershipsByRepository(environments.data ?? []);
-    const managedEnvironmentIds = new Set(
-        environments.data
-            ?.filter((env) => env.managed)
-            .map((env) => env.environmentId),
-    );
-    const repositoryEnvironments = memberships
-        .get(repositoryId)
-        ?.filter((membership) =>
-            managedEnvironmentIds.has(membership.environmentId),
-        );
+    const memberships =
+        membershipsByRepository(
+            (environments.data ?? []).filter((env) => env.managed),
+        ).get(repositoryId) ?? [];
+    const ownEnvironment = memberships.find(({ role }) => role === "primary");
     const canManageEnvironments = usePermission(
         Action.Manage,
         ResourceType.RuntimeEnvironment,
     );
-    const repositories = settings.data?.repositories ?? [];
-    const repository = global
-        ? undefined
-        : repositories.find((r) => r.repositoryId === repositoryId);
+    const repository = settings.data?.repositories.find(
+        (r) => r.repositoryId === repositoryId,
+    );
 
     return (
-        <RuntimeSection
+        <Card
+            color="lv1"
             id="runtime-routing"
-            title="Kody Runtime"
-            description={
-                destinationsOnly
-                    ? undefined
-                    : global
-                      ? "When Kody Runtime runs on each repository's own environment, and who may ask for it. Turning a repository on creates its environment; a member of another environment runs there by that environment's settings. Rules are written on the repository's Runtime page. Saved as you change it."
-                      : "Run rules and comment permissions for this repository’s own environment. Saved as you change them."
-            }>
-            {destinationsOnly ? null : settings.isLoading ? (
-                <Skeleton className="h-32 w-full" />
-            ) : settings.isError ? (
-                // Never a table of defaults: it would read as saved, and a change would overwrite.
-                <RuntimeErrorState
-                    what="the Runtime settings"
-                    error={settings.error}
-                    onRetry={() => settings.refetch()}
-                />
-            ) : global ? (
-                repositories.length === 0 ? (
-                    <p className="text-text-secondary text-sm">
-                        No repository connected.
-                    </p>
-                ) : (
-                    <TableContainer>
-                        <Table>
-                            <TableHeader>
-                                <TableRow>
-                                    <TableHead>Repository</TableHead>
-                                    <TableHead>Runs</TableHead>
-                                    <TableHead>
-                                        Who may ask @kody runtime
-                                    </TableHead>
-                                </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                                {repositories.map((r) => (
-                                    <RepositoryRow
-                                        key={r.repositoryId}
-                                        repository={r}
-                                        note={ownModeNote(
-                                            memberships.get(r.repositoryId),
-                                        )}
-                                    />
-                                ))}
-                            </TableBody>
-                        </Table>
-                    </TableContainer>
-                )
-            ) : repository ? (
-                <div className="flex flex-wrap items-center gap-6">
-                    <div className="flex flex-col gap-1.5 text-sm">
-                        <span className="text-text-secondary">Runs</span>
-                        <ModeSelect repository={repository} />
-                    </div>
-                    <div className="flex flex-col gap-1.5 text-sm">
-                        <span className="text-text-secondary">
-                            Who may ask @kody runtime
-                        </span>
-                        <WhoCanAskSelect repository={repository} />
-                    </div>
-                </div>
-            ) : (
-                <p className="text-text-secondary text-sm">
-                    This repository is not in the Runtime settings yet.
-                </p>
-            )}
-            {!global &&
-                (environments.isError ? (
-                    <RuntimeErrorState
-                        what="the environments for this repository"
-                        error={environments.error}
-                        onRetry={() => environments.refetch()}
-                    />
-                ) : (
-                    !!repositoryEnvironments?.length && (
-                        <section
-                            aria-labelledby="runtime-trigger-heading"
-                            className="border-border border-t pt-4">
-                            <h3
-                                id="runtime-trigger-heading"
-                                className="text-text-primary text-sm font-medium">
-                                Environments that test this repository
-                            </h3>
-                            <p className="text-text-secondary mt-1 text-sm">
-                                Select where these pull requests run. Each
-                                environment follows the rules of its primary
-                                repository.
-                            </p>
-                            <ul className="divide-border mt-2 divide-y">
-                                {repositoryEnvironments.map((membership) => (
+            role="region"
+            aria-label="Kody Runtime"
+            className="scroll-mt-32">
+            <CardHeader>
+                <Heading variant="h3">Kody Runtime</Heading>
+                <CardDescription>
+                    Choose where pull requests from this repository are tested.
+                </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-6">
+                <div className="grid items-start gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]">
+                    <Heading variant="h3" className="text-sm">
+                        Environments
+                    </Heading>
+                    {environments.isLoading ? (
+                        <Skeleton className="h-6 w-full sm:max-w-80" />
+                    ) : environments.isError ? (
+                        <RuntimeErrorState
+                            what="the environments for this repository"
+                            error={environments.error}
+                            onRetry={() => environments.refetch()}
+                        />
+                    ) : memberships.length ? (
+                        <div>
+                            <ul className="divide-card-lv3 -mt-3 divide-y">
+                                {memberships.map((membership) => (
                                     <EnvironmentTrigger
                                         key={membership.environmentId}
                                         membership={membership}
@@ -376,9 +219,37 @@ export const RuntimeRoutingSection = ({
                                     />
                                 ))}
                             </ul>
-                        </section>
-                    )
-                ))}
-        </RuntimeSection>
+                            <p className="text-text-secondary text-xs">
+                                Each environment uses the run policy of its
+                                primary repository.
+                            </p>
+                        </div>
+                    ) : (
+                        <p className="text-text-secondary text-sm">
+                            Add this repository to an environment to route its
+                            pull requests there.
+                        </p>
+                    )}
+                </div>
+                <div className="border-card-lv3 border-t pt-6">
+                    {settings.isLoading || environments.isLoading ? (
+                        <Skeleton className="h-28 w-full" />
+                    ) : settings.isError || !settings.data ? (
+                        <RuntimeErrorState
+                            what="the Runtime settings"
+                            error={settings.error}
+                            onRetry={() => settings.refetch()}
+                        />
+                    ) : (
+                        <RunPolicyForm
+                            key={JSON.stringify([repositoryId, repository])}
+                            repositoryId={repositoryId}
+                            repository={repository}
+                            ownEnvironment={ownEnvironment}
+                        />
+                    )}
+                </div>
+            </CardContent>
+        </Card>
     );
 };

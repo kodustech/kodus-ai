@@ -227,12 +227,20 @@ function RoutingSettings() {
     );
     const canEditModels = canCreateModels && canReadModels;
     const globalScope = repositoryId === "global" && !directoryId;
-    // Kody Runtime is an alpha: the section is for orgs it is released to, and for whoever may edit this scope's settings.
-    // A directory has no Runtime settings of its own, so it shows none.
-    const showRuntime =
-        isReleasedTo("kodyRuntime", useFeatureFlags()) &&
-        canEdit &&
-        !directoryId;
+    // Runtime routing is owned by a repository. Folders use the same policy.
+    const runtimeReleased = isReleasedTo("kodyRuntime", useFeatureFlags());
+    const canReadRuntime = usePermission(
+        Action.Read,
+        ResourceType.CodeReviewSettings,
+        repositoryId,
+    );
+    const runtimeRouting =
+        runtimeReleased &&
+        canReadRuntime &&
+        repositoryId !== "global" &&
+        !directoryId ? (
+            <RuntimeRoutingSection repositoryId={repositoryId} />
+        ) : null;
     const ultraInUse = useUltraModeInUse();
     const organization = useOrganizationRouting({
         ultraInUse,
@@ -451,6 +459,7 @@ function RoutingSettings() {
                 </Page.Header>
                 <Page.Content>
                     <Spinner />
+                    {runtimeRouting}
                 </Page.Content>
             </Page.Root>
         );
@@ -533,9 +542,7 @@ function RoutingSettings() {
                             )}
                         </CardContent>
                     </Card>
-                    {showRuntime && !globalScope && (
-                        <RuntimeRoutingSection repositoryId={repositoryId} destinationsOnly />
-                    )}
+                    {runtimeRouting}
                 </Page.Content>
             </Page.Root>
         );
@@ -790,9 +797,7 @@ function RoutingSettings() {
                         )}
                     />
                 )}
-                {showRuntime && (
-                    <RuntimeRoutingSection repositoryId={repositoryId} />
-                )}
+                {runtimeRouting}
             </Page.Content>
         </Page.Root>
     );

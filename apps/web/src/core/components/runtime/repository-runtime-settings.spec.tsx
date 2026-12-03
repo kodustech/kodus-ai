@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom";
 
-import { Action } from "@services/permissions/types";
 import { usePermission } from "@services/permissions/hooks";
+import { Action } from "@services/permissions/types";
 import type { RuntimeRepositorySettings } from "@services/runtime/contracts";
 import {
     useRuntimeEnvironments,
@@ -10,7 +10,7 @@ import {
     useUpdateEnvironmentRepository,
     useUpdateRuntimeRepositorySettings,
 } from "@services/runtime/queries";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 import { RuntimeRoutingSection } from "./repository-runtime-settings";
 
@@ -131,108 +131,89 @@ describe("the Kody Runtime section of Code Review routing", () => {
         ).toBeDisabled();
     });
 
-    it("keeps environment destinations available when review providers are unavailable", () => {
+    it("separates an environment's trigger from the run policy of its primary repository", () => {
         (useRuntimeEnvironments as jest.Mock).mockReturnValue({
             data: environmentsWithShop,
         });
-        render(
-            <RuntimeRoutingSection repositoryId="repo-1" destinationsOnly />,
-        );
-        expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-        expect(
-            screen.getByRole("switch", { name: /pull requests in api/ }),
-        ).toBeEnabled();
-    });
-
-    it("lists every repository with its two selects on the global page", () => {
-        render(<RuntimeRoutingSection repositoryId="global" />);
-
-        const rows = screen.getAllByRole("row").slice(1);
-        expect(rows).toHaveLength(2);
-        expect(
-            screen.getAllByRole("columnheader").map((h) => h.textContent),
-        ).toEqual(["Repository", "Runs", "Who may ask @kody runtime"]);
-        expect(within(rows[0]).getByText("acme/shop")).toHaveAttribute(
-            "href",
-            "/settings/code-review/repo-1/kody-runtime",
-        );
-        expect(
-            within(rows[0]).getByRole("combobox", {
-                name: "When Kody Runtime runs on acme/shop",
-            }),
-        ).toHaveTextContent("On request");
-        expect(
-            within(rows[0]).getByRole("combobox", {
-                name: "Who may ask @kody runtime on acme/shop",
-            }),
-        ).toHaveTextContent("Anyone with write access");
-    });
-
-    it("saves a change of a row through the repository settings mutation", async () => {
-        render(<RuntimeRoutingSection repositoryId="global" />);
-
-        fireEvent.click(
-            screen.getByRole("combobox", {
-                name: "Who may ask @kody runtime on acme/shop",
-            }),
-        );
-        fireEvent.click(
-            await screen.findByRole("option", {
-                name: "Maintainers and admins",
-            }),
-        );
-
-        expect(mutate).toHaveBeenCalledWith(
-            { repositoryId: "repo-1", whoCanAsk: "maintainers" },
-            expect.any(Object),
-        );
-    });
-
-    it("shows only the repository's own two selects on a repository page", () => {
-        render(<RuntimeRoutingSection repositoryId="repo-2" />);
+        render(<RuntimeRoutingSection repositoryId="repo-1" />);
 
         expect(screen.queryByRole("table")).not.toBeInTheDocument();
         expect(
-            screen.getByRole("combobox", {
-                name: "When Kody Runtime runs on acme/api",
-            }),
-        ).toHaveTextContent("Off");
-        // Off: nobody may ask, so that select waits for a mode.
+            screen.getByRole("heading", { name: "Run policy for shop" }),
+        ).toBeInTheDocument();
         expect(
-            screen.getByRole("combobox", {
-                name: "Who may ask @kody runtime on acme/api",
-            }),
+            screen.getByRole("combobox", { name: "When it runs" }),
+        ).toHaveTextContent("On request");
+        expect(screen.getByRole("link", { name: "api" })).toHaveAttribute(
+            "href",
+            "/runtime/environments/env-target",
+        );
+    });
+
+    it("starts with the repository's saved policy", () => {
+        render(<RuntimeRoutingSection repositoryId="repo-2" />);
+
+        expect(
+            screen.getByRole("combobox", { name: "When it runs" }),
+        ).toHaveTextContent("Off");
+        expect(
+            screen.getByRole("combobox", { name: "Who may ask @kody runtime" }),
+        ).toBeDisabled();
+        expect(
+            screen.getByRole("button", { name: "Save Runtime settings" }),
         ).toBeDisabled();
         expect(screen.queryByText("acme/shop")).not.toBeInTheDocument();
     });
 
-    it("saves the repository's mode through the same mutation", async () => {
+    it("saves only after a valid change to the run policy", async () => {
         render(<RuntimeRoutingSection repositoryId="repo-1" />);
 
-        fireEvent.click(
-            screen.getByRole("combobox", {
-                name: "When Kody Runtime runs on acme/shop",
-            }),
+        fireEvent.click(screen.getByRole("combobox", { name: "When it runs" }));
+        fireEvent.click(await screen.findByRole("option", { name: "Rules" }));
+        const save = screen.getByRole("button", {
+            name: "Save Runtime settings",
+        });
+        expect(save).toBeDisabled();
+        expect(mutate).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole("button", { name: "Add rule" }));
+        fireEvent.change(
+            screen.getByRole("textbox", { name: /Changed paths match/ }),
+            {
+                target: { value: "apps/**" },
+            },
         );
-        fireEvent.click(await screen.findByRole("option", { name: "Off" }));
+        fireEvent.click(save);
 
         expect(mutate).toHaveBeenCalledWith(
-            { repositoryId: "repo-1", mode: "off" },
+            {
+                repositoryId: "repo-1",
+                mode: "rules",
+                whoCanAsk: "writers",
+                runOnAgentPullRequests: false,
+                runOnNewPushes: false,
+                rules: [
+                    {
+                        conditions: [
+                            { field: "changed_paths", matches: "apps/**" },
+                        ],
+                    },
+                ],
+            },
             expect.any(Object),
         );
+        expect(updateEnvironment).not.toHaveBeenCalled();
     });
 
     it("disables the selects of whoever may not edit the repository", () => {
         (usePermission as jest.Mock).mockReturnValue(false);
         render(<RuntimeRoutingSection repositoryId="repo-1" />);
         expect(
-            screen.getByRole("combobox", {
-                name: "When Kody Runtime runs on acme/shop",
-            }),
+            screen.getByRole("combobox", { name: "When it runs" }),
         ).toBeDisabled();
     });
 
-    it("never shows a table of defaults when the settings cannot be read", () => {
+    it("never shows default policy values when the settings cannot be read", () => {
         (useRuntimeSettings as jest.Mock).mockReturnValue({
             data: undefined,
             isLoading: false,
@@ -240,7 +221,8 @@ describe("the Kody Runtime section of Code Review routing", () => {
             error: new Error("boom"),
             refetch: jest.fn(),
         });
-        render(<RuntimeRoutingSection repositoryId="global" />);
-        expect(screen.queryByRole("table")).not.toBeInTheDocument();
+        render(<RuntimeRoutingSection repositoryId="repo-1" />);
+        expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+        expect(screen.getByText(/the Runtime settings/i)).toBeInTheDocument();
     });
 });
