@@ -37,6 +37,7 @@ import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/pri
 import { Inject, Injectable } from '@nestjs/common';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { ICommit } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
+import { stampExecution } from '../services/kody-rules-reuse.service';
 
 @Injectable()
 export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -147,6 +148,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                     context.fileMetadata,
                     allCommits,
                     context.heavy === true,
+                    context.pipelineMetadata?.lastExecution?.uuid,
                 );
 
                 this.logger.log({
@@ -342,6 +344,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 context.fileMetadata,
                 context.prAllCommits,
                 context.heavy === true,
+                context.pipelineMetadata?.lastExecution?.uuid,
             );
         } catch (error) {
             this.logger.error({
@@ -572,6 +575,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         fileMetadata?: Map<string, any>,
         prCommits?: Commit[],
         heavy?: boolean,
+        executionId?: string,
     ) {
         const enrichedFiles = changedFiles.map((file) => {
             const metadata = fileMetadata?.get(file.filename);
@@ -603,10 +607,10 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             );
 
         // Combine original prioritized suggestions with repriorized ones
-        const allPrioritizedSuggestions = [
-            ...suggestionsWithStatus,
-            ...repriorizedSuggestions,
-        ];
+        const allPrioritizedSuggestions = stampExecution(
+            [...suggestionsWithStatus, ...repriorizedSuggestions],
+            executionId,
+        );
 
         // Reutilizar commits do context (buscados no ValidateNewCommitsStage)
         const pullRequestCommits = prCommits || [];
@@ -626,7 +630,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             repository,
             enrichedFiles,
             allPrioritizedSuggestions,
-            filteredDiscardedSuggestions,
+            stampExecution(filteredDiscardedSuggestions, executionId),
             platformType,
             organizationAndTeamData,
             pullRequestCommits as unknown as ICommit[],

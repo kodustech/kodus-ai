@@ -86,6 +86,28 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         stage = module.get<CreateFileCommentsStage>(CreateFileCommentsStage);
     });
 
+    it('stamps each saved suggestion with the execution that produced it (#2412)', async () => {
+        const ctx = baseContext({
+            validSuggestions: [],
+            discardedSuggestions: [{ id: 'd1', relevantFile: 'src/foo.ts' }],
+            pipelineMetadata: { lastExecution: { uuid: 'exec-1' } },
+        } as any);
+        mockSuggestionService.extractRepriorizedSuggestions.mockReturnValue({
+            repriorizedSuggestions: [],
+            filteredDiscardedSuggestions: [
+                { id: 'd1', relevantFile: 'src/foo.ts' },
+            ],
+        });
+
+        await stage.execute(ctx);
+
+        const callArgs =
+            mockPullRequestService.aggregateAndSaveDataStructure.mock.calls[0];
+        expect(callArgs[4]).toEqual([
+            { id: 'd1', relevantFile: 'src/foo.ts', executionId: 'exec-1' },
+        ]);
+    });
+
     it('persists changedFiles even when there are no valid AND no discarded suggestions', async () => {
         // The bug: this exact combination (both arrays empty) used to skip
         // the save call entirely and leave files: [] in the document.

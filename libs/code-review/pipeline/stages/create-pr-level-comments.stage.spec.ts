@@ -133,6 +133,26 @@ describe('CreatePrLevelCommentsStage — input contract', () => {
         );
     });
 
+    it('stamps each saved suggestion with the execution that produced it (#2412)', async () => {
+        commentManagerService.createPrLevelReviewComments.mockResolvedValue({
+            commentResults: [{ deliveryStatus: 'sent', id: 'c1' }],
+        });
+        suggestionService.transformCommentResultsToPrLevelSuggestions.mockReturnValue(
+            [{ id: 'x' }],
+        );
+
+        await run(
+            buildContext({
+                validSuggestionsByPR: [{ id: 'a' }],
+                pipelineMetadata: { lastExecution: { uuid: 'exec-1' } },
+            } as any),
+        );
+
+        expect(
+            pullRequestsService.addPrLevelSuggestions.mock.calls[0][3],
+        ).toEqual([{ id: 'x', executionId: 'exec-1' }]);
+    });
+
     it('is fail-safe: a failed comment call does not throw and persists nothing', async () => {
         commentManagerService.createPrLevelReviewComments.mockRejectedValue(
             new Error('GitHub 503'),

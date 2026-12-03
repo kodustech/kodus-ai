@@ -17,6 +17,7 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { createLogger } from '@libs/core/log/logger';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
+import { stampExecution } from '../services/kody-rules-reuse.service';
 
 @Injectable()
 export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -195,10 +196,12 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                 // Transformar commentResults em ISuggestionByPR e salvar no banco
                 if (commentResults && commentResults.length > 0) {
                     try {
-                        const transformedPrLevelSuggestions =
+                        const transformedPrLevelSuggestions = stampExecution(
                             this.suggestionService.transformCommentResultsToPrLevelSuggestions(
                                 commentResults,
-                            );
+                            ),
+                            context.pipelineMetadata?.lastExecution?.uuid,
+                        );
 
                         if (transformedPrLevelSuggestions?.length > 0) {
                             try {

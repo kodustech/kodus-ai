@@ -121,6 +121,10 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      */
     ultra?: UltraReviewState;
 
+    /** The execution whose Kody Rules findings this retry reused instead of
+     *  running the rules again (#2412); the final comment says so. */
+    kodyRulesReusedFrom?: string;
+
     codeReviewConfig?: CodeReviewConfig;
     automaticReviewStatus?: AutomaticReviewStatus;
 
