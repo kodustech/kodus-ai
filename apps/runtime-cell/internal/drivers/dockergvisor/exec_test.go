@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
@@ -62,5 +63,30 @@ func TestExecStaysInTheSandboxAndItsWorkspace(t *testing.T) {
 	}
 	if _, err := d.Exec(ctx, ref, kodyexec.Request{Command: "id"}); !errors.Is(err, ErrNoExecService) {
 		t.Fatalf("exec on a destroyed machine: %v", err)
+	}
+}
+
+// An exec into a container that is gone says what the daemon knows of it, so the worker records the cause instead of an empty failure.
+func TestExecIntoAnExitedContainerCarriesItsState(t *testing.T) {
+	d, docker := withEgress(t)
+	ctx := context.Background()
+	ref := driver.MachineRef{MachineID: "kodus-claim-1-workload"}
+	d.machineLocked(ref.MachineID).exec = &execTarget{container: "capp", dir: "/app"}
+	docker.containers["capp"] = dockercli.Container{ID: "capp", Name: "capp", State: dockercli.ContainerState{Status: "exited", ExitCode: 137, OOMKilled: true, RestartCount: 2}}
+	docker.execAnswer = kodyexec.Result{ExitCode: 126, Stderr: "Error response from daemon: container capp is not running"}
+	res, err := d.Exec(ctx, ref, kodyexec.Request{Command: "id", TimeoutMs: 1000})
+	if err != nil || !strings.HasPrefix(res.Stderr, "container_exited status=exited exit_code=137 oom_killed=true restarts=2\n") {
+		t.Fatalf("exec into an exited container: %+v %v", res, err)
+	}
+	// A command that ran and failed is not rewritten.
+	docker.execAnswer = kodyexec.Result{ExitCode: 1, Stderr: "grep: nothing"}
+	if res, _ := d.Exec(ctx, ref, kodyexec.Request{Command: "id", TimeoutMs: 1000}); res.Stderr != "grep: nothing" {
+		t.Fatalf("a failed command's stderr changed: %q", res.Stderr)
+	}
+	// A container the daemon no longer has.
+	delete(docker.containers, "capp")
+	docker.execAnswer = kodyexec.Result{ExitCode: 1, Stderr: "Error: No such container: capp"}
+	if res, _ := d.Exec(ctx, ref, kodyexec.Request{Command: "id", TimeoutMs: 1000}); !strings.HasPrefix(res.Stderr, "container_gone\n") {
+		t.Fatalf("exec into a removed container: %q", res.Stderr)
 	}
 }

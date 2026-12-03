@@ -1,11 +1,11 @@
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { createServer } from 'net';
 import { join } from 'path';
 
 import { LOCALHOST_FORWARD_PATH, type SpecResult } from '@libs/runtime/suite';
 
 import { isEnvironmentFailure } from '@libs/runtime/suite';
-import { DIAGNOSTICS_COMMAND, directModeOf, downServicesOf, loopbackPortsOf, downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand, serviceDeathOf } from './suite-forward';
+import { containerExitedCause, DIAGNOSTICS_COMMAND, directModeOf, downServicesOf, loopbackPortsOf, downTargetsOf, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand, serviceDeathOf } from './suite-forward';
 
 const reset = (url: string, code = 'ECONNRESET') => `\`cy.request()\` failed trying to load:\n\n${url}\n\nWe received this error at the network level:\n\n  > Error: read ${code}`;
 const timedOut = (url: string) => `\`cy.request()\` timed out waiting \`30000ms\` for a response from your server.\n\nThe request we sent was:\n\nMethod: GET\nURL: ${url}\n\nNo response was received within the timeout.`;
@@ -150,8 +150,23 @@ describe('the services a down probe names', () => {
 describe('the diagnostics of a service found down', () => {
     it('read cgroup memory numbers and process names and nothing else: the command asks for no command line, environment or file', () => {
         expect(DIAGNOSTICS_COMMAND).toContain('/sys/fs/cgroup/memory.events');
-        expect(DIAGNOSTICS_COMMAND).toContain('ps -eo pid,rss,etime,comm');
-        expect(DIAGNOSTICS_COMMAND).not.toMatch(/args|cmdline|environ|\/proc\//);
+        expect(DIAGNOSTICS_COMMAND).toContain('/proc/[0-9]*');
+        expect(DIAGNOSTICS_COMMAND).not.toMatch(/args|cmdline|environ/);
+    });
+
+    it('does not depend on ps and ends with a status of zero whatever fails before it', () => {
+        expect(DIAGNOSTICS_COMMAND).not.toMatch(/\bps\b/);
+        expect(DIAGNOSTICS_COMMAND.endsWith('; true')).toBe(true);
+        const sh = spawnSync('/bin/sh', ['-c', DIAGNOSTICS_COMMAND], { encoding: 'utf8' });
+        expect(sh.status).toBe(0);
+        expect(sh.stdout).not.toMatch(/ps: not found/);
+    });
+
+    it('reads the exec wrapper\'s container facts and nothing a command could print', () => {
+        expect(containerExitedCause('container_exited status=exited exit_code=137 oom_killed=true restarts=2\nError response')).toBe('container_exited: status exited, exit code 137, oom killed true, 2 restarts');
+        expect(containerExitedCause('container_gone\n')).toBe('container_gone: the container no longer exists');
+        expect(containerExitedCause('grep: no such file')).toBeUndefined();
+        expect(containerExitedCause('container_exited status=exited exit_code=137 oom_killed=true restarts=2 token=x')).toBeUndefined();
     });
 
     it('are parsed into numbers and bare process names, keeping the five biggest and dropping lines it does not know', () => {

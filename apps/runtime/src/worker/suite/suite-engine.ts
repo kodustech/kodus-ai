@@ -53,7 +53,7 @@ import type { PgSuiteSpecStats } from './pg-suite-spec-stats';
 import type { SuiteArtifactKeeper } from './suite-artifacts';
 import { cleanSpecResult } from './result-hygiene';
 import { execInService } from './suite-environment';
-import { DIAGNOSTICS_COMMAND, type ServiceDiagnostics, directModeOf, downServicesOf, downTargetsOf, loopbackPortsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand, serviceDeathOf } from './suite-forward';
+import { containerExitedCause, DIAGNOSTICS_COMMAND, type ServiceDiagnostics, directModeOf, downServicesOf, downTargetsOf, loopbackPortsOf, type ForwardTarget, forwardDownCause, forwardTargetsOf, isForwardReset, parseServiceDiagnostics, probeCommand, serviceDeathOf } from './suite-forward';
 import type { Canary } from '../canary/canary';
 import type { SuiteShardHost } from '../../shared/persistence/suite-demand';
 import type { RunClaims } from '../run/ports';
@@ -1349,9 +1349,11 @@ export class SuiteEngine {
         // A service that cannot be read leaves an explicit marker, never nothing: the dead service is often the one that cannot answer.
         if (!r) return store({ service, top: [], unreadable: 'error' });
         if (!answered(r)) return store({ service, top: [], unreadable: 'no_answer' });
-        if (r.exitCode !== 0) return store({ service, top: [], unreadable: 'exit_nonzero' });
+        // The exec could not enter the container (it exited, restarted or is gone): the cell says what the daemon knows of it.
+        const exited = r.exitCode !== 0 ? containerExitedCause(r.stderr) : undefined;
+        if (exited) return this.storeDiagnostics(ctx, col, { service, top: [], unreadable: 'container_exited', cause: [exited, ...cause].slice(0, CAUSE_MAX_ENTRIES) });
         const diagnostics = parseServiceDiagnostics(service, r.stdout);
-        if (diagnostics.top.length === 0 && diagnostics.memoryCurrent === undefined) diagnostics.unreadable = 'empty';
+        if (diagnostics.top.length === 0 && diagnostics.memoryCurrent === undefined) diagnostics.unreadable = r.exitCode !== 0 ? 'exit_nonzero' : 'empty';
         await store(diagnostics);
     }
 

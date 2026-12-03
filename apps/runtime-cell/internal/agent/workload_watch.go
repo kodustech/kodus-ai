@@ -23,6 +23,9 @@ import (
 const (
 	// workloadWatchEvery is how often the ready claims are looked at.
 	workloadWatchEvery = 20 * time.Second
+	// workloadRecheckEvery is how soon a change seen once is looked at again to confirm it: a shard whose app died
+	// finishes in seconds, and its claim is gone before a second look 20 s later.
+	workloadRecheckEvery = 2 * time.Second
 	// workloadReadTimeout bounds one claim's reads; workloadPassTimeout a
 	// whole pass, so a hung daemon cannot stall it claim after claim.
 	workloadReadTimeout = 10 * time.Second
@@ -58,31 +61,56 @@ type workloadSeen struct {
 	capped   map[string]bool
 }
 
+// unconfirmed is whether a change was seen and not yet sent or capped: its confirming look is due.
+func (w *workloadSeen) unconfirmed() bool {
+	for sig := range w.pending {
+		if _, done := w.sent[sig]; !done {
+			return true
+		}
+	}
+	return false
+}
+
 func newWorkloadSeen() *workloadSeen {
 	return &workloadSeen{pending: map[string]int{}, sent: map[string]struct{}{}, count: map[string]int{}, capped: map[string]bool{}}
 }
 
-// watchWorkloads looks at the ready claims every workloadWatchEvery until ctx ends.
+// workloadWatchEnabled is whether this cell watches workloads at all: the driver reads the services' state. The
+// claim's memory events (Health) only add the cgroup's OOM count, so a cell without claim limits (a dev cell, a boat
+// host) watches too. The hello announces the feature on the same condition: announcing it while the loop never runs
+// leaves the hub with no rows and no way to tell.
+func (a *Agent) workloadWatchEnabled() bool {
+	return a.cfg.Parts.ServiceStates != nil
+}
+
+// watchWorkloads looks at the ready claims every workloadWatchEvery until ctx ends, and again after
+// workloadRecheckEvery while a change waits for its confirming look.
 func (a *Agent) watchWorkloads(ctx context.Context) {
+	wait := workloadWatchEvery
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-a.clock.After(workloadWatchEvery):
+		case <-a.clock.After(wait):
 		}
-		a.checkWorkloads(ctx)
+		wait = workloadWatchEvery
+		if a.checkWorkloads(ctx) {
+			wait = workloadRecheckEvery
+		}
 	}
 }
 
 // checkWorkloads reports, for each ready claim, what changed since the last
-// look. A claim that is no longer ready is forgotten.
-func (a *Agent) checkWorkloads(ctx context.Context) {
+// look. A claim that is no longer ready is forgotten. It says whether a change
+// is waiting for its confirming look.
+func (a *Agent) checkWorkloads(ctx context.Context) bool {
 	if !a.hubAccepts(protocol.FeatureWorkloadWatch) {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, workloadPassTimeout)
 	defer cancel()
 	live := map[string]bool{}
+	waiting := false
 	for _, c := range a.claims.All() {
 		if c.State() != claims.Ready || c.Machines().Workload.MachineID == "" {
 			continue
@@ -92,6 +120,9 @@ func (a *Agent) checkWorkloads(ctx context.Context) {
 			continue
 		}
 		a.checkWorkload(ctx, c)
+		a.workloadMu.Lock()
+		waiting = waiting || a.workloadOfLocked(c.ID).unconfirmed()
+		a.workloadMu.Unlock()
 	}
 	a.workloadMu.Lock()
 	for id := range a.workloadSeen {
@@ -100,6 +131,7 @@ func (a *Agent) checkWorkloads(ctx context.Context) {
 		}
 	}
 	a.workloadMu.Unlock()
+	return waiting
 }
 
 func (a *Agent) checkWorkload(ctx context.Context, c *claims.Claim) {
@@ -176,6 +208,7 @@ func (a *Agent) checkWorkload(ctx context.Context, c *claims.Claim) {
 			continue
 		}
 		if w.count[ch.class] >= workloadCaps[ch.class] {
+			w.sent[ch.sig] = struct{}{} // never sent, and not waiting for a look either
 			if !w.capped[ch.class] {
 				w.capped[ch.class] = true
 				out = append(out, workloadChange{class: ch.class, sig: ch.class + ":capped", msg: fmt.Sprintf("more %s changes than the cell reports for one claim (%d): the rest are in the cell's log", ch.class, workloadCaps[ch.class])})
@@ -206,6 +239,10 @@ func (a *Agent) checkWorkload(ctx context.Context, c *claims.Claim) {
 func (a *Agent) workloadOf(claimID string) *workloadSeen {
 	a.workloadMu.Lock()
 	defer a.workloadMu.Unlock()
+	return a.workloadOfLocked(claimID)
+}
+
+func (a *Agent) workloadOfLocked(claimID string) *workloadSeen {
 	if a.workloadSeen == nil {
 		a.workloadSeen = map[string]*workloadSeen{}
 	}

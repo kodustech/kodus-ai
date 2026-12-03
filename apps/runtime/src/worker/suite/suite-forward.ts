@@ -138,13 +138,34 @@ export function downServicesOf(down: readonly string[], targets: readonly Forwar
 /**
  * One read-only command run in the down service's container: cgroup v2 memory facts and the five biggest processes by RSS (pid,
  * rss in KiB, elapsed time, command name). Nothing else is printed: no command lines, no environment, no file contents.
+ *
+ * It degrades field by field and always ends with status 0: a slim image has no `ps` (procps), gVisor's cgroup files may be
+ * missing and `grep` exits 1 on no match, and any of those used to turn the whole read into `exit_nonzero`. The processes are
+ * read from /proc (comm, VmRSS, start time), which needs only `sh`, `cat`, `grep`, `tr`, `cut`, `sort` and `head`.
  */
 export const DIAGNOSTICS_COMMAND = [
     'echo "current $(cat /sys/fs/cgroup/memory.current 2>/dev/null)"',
     'echo "max $(cat /sys/fs/cgroup/memory.max 2>/dev/null)"',
-    "grep -E '^(oom|oom_kill) [0-9]+$' /sys/fs/cgroup/memory.events 2>/dev/null",
-    'ps -eo pid,rss,etime,comm 2>/dev/null | tail -n +2 | sort -k2 -n -r | head -n 5 | sed "s/^/proc /"',
+    "(grep -E '^(oom|oom_kill) [0-9]+$' /sys/fs/cgroup/memory.events 2>/dev/null || true)",
+    'up=$(cut -d. -f1 /proc/uptime 2>/dev/null | tr -dc 0-9)',
+    'for d in /proc/[0-9]*; do p=${d#/proc/}; c=$(cat $d/comm 2>/dev/null) || continue; ' +
+        'r=$(grep VmRSS $d/status 2>/dev/null | tr -dc 0-9); st=$(cut -d" " -f22 $d/stat 2>/dev/null | tr -dc 0-9); ' +
+        'e=0; if [ -n "$st" ] && [ -n "$up" ]; then e=$((up - st / 100)); fi; if [ "$e" -lt 0 ]; then e=0; fi; ' +
+        'printf "proc %s %s %d:%02d:%02d %s\\n" "$p" "${r:-0}" $((e / 3600)) $((e % 3600 / 60)) $((e % 60)) "$c"; done 2>/dev/null | sort -k3 -n -r 2>/dev/null | head -n 5',
+    'true',
 ].join('; ');
+
+/**
+ * What the cell's exec wrapper prepends to the stderr of an exec that never entered the container because it had exited (or
+ * was restarting, or removed): `container_exited status=exited exit_code=137 oom_killed=true restarts=2`, or `container_gone`.
+ * Returned as a cause line, or undefined when the exec did enter the container.
+ */
+export function containerExitedCause(stderr: string): string | undefined {
+    const first = stderr.split('\n', 1)[0].trim();
+    if (first === 'container_gone') return 'container_gone: the container no longer exists';
+    const m = /^container_exited status=([a-z]{1,16}) exit_code=(-?\d{1,4}) oom_killed=(true|false) restarts=(\d{1,6})$/.exec(first);
+    return m ? `container_exited: status ${m[1]}, exit code ${m[2]}, oom killed ${m[3]}, ${m[4]} restarts` : undefined;
+}
 
 export interface ServiceProcess {
     pid: number;
@@ -164,7 +185,7 @@ export interface ServiceDiagnostics {
     oom?: number;
     oomKill?: number;
     top: ServiceProcess[];
-    /** The read did not happen: why, in one word (`no_answer`, `exit_nonzero`, `error`). Present means every number above is absent. */
+    /** The read did not happen: why, in one word (`no_answer`, `container_exited`, `exit_nonzero`, `error`). Present means every number above is absent. */
     unreadable?: string;
     /** What the cell reported of the claim's workload (`signature: one-line message`, e.g. `app:oom_killed:137:2: ...`): the cause when the read above cannot say. Never log text. */
     cause?: string[];
