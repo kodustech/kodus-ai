@@ -32,17 +32,23 @@ type storeComposer struct {
 	reqs []driver.UpRequest
 	// pushWhen, when set, is closed by the test to let the claim's push report.
 	pushWhen chan struct{}
+	// pushReason, when set, makes the push fail with this reason instead of succeeding.
+	pushReason string
 }
 
 func (c *storeComposer) Up(_ context.Context, req driver.UpRequest) ([]string, error) {
 	c.mu.Lock()
 	c.reqs = append(c.reqs, req)
-	when := c.pushWhen
+	when, failWith := c.pushWhen, c.pushReason
 	c.mu.Unlock()
 	if req.PRPushed != nil {
 		go func() {
 			if when != nil {
 				<-when
+			}
+			if failWith != "" {
+				req.PRPushed(driver.PRPush{Reason: failWith})
+				return
 			}
 			req.PRPushed(driver.PRPush{OK: true, Images: []driver.PushedImage{{Fingerprint: strings.Repeat("f", 64), Digest: "sha256:" + strings.Repeat("d", 64), Bytes: 10, PushMs: 5}}})
 		}()
@@ -242,4 +248,25 @@ func TestAReleaseDoesNotWaitPastTheBoundForAPushThatNeverReports(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	close(cp.pushWhen)
+}
+
+// A failed push reaches the hub as a code its schema accepts, whatever sentence the driver built: a
+// reason the encoder refuses is never sent, and the hub would wait for the builder to end.
+func TestAFailedPushReasonReachesTheHubAsACode(t *testing.T) {
+	for reason, want := range map[string]string{
+		"push_failed: unscanned_layer: remotecache: a layer the cell cannot read for secrets: blobs<path>": "unscanned_layer",
+		"secret_in_image":      "secret_in_image",
+		"nothing_built":        "nothing_built",
+		"Weird Sentence, 123!": "weird_sentence_123",
+		"!!! 9":                "push_failed",
+	} {
+		cp := &storeComposer{pushWhen: make(chan struct{}), pushReason: reason}
+		h := storeHarness(t, cp, true, protocol.FeatureImageStore)
+		acquireWithStore(t, h, "claim-1", &protocol.ClaimAcquireBodyImageStore{Grant: prGrant(storeToken, true, h.clk.Now().Add(10*time.Minute))})
+		close(cp.pushWhen)
+		got := h.conn.next(t, isImagePushed).(*protocol.ImagePushedBody)
+		if got.Status != protocol.ServiceHealthFailed || got.Reason == nil || *got.Reason != want {
+			t.Fatalf("reason %q: image.pushed %+v", reason, got)
+		}
+	}
 }

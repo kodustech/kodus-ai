@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,7 +109,8 @@ func (a *Agent) tellPRPushed(c *claims.Claim, st *claimStore, p driver.PRPush) {
 		body.Status = protocol.ServiceHealthOk
 	}
 	if p.Reason != "" {
-		reason := p.Reason
+		// The hub gets a code its schema accepts; the sentence stays in the cell's log (below).
+		reason := reasonCodeOf(p.Reason)
 		body.Reason = &reason
 	}
 	for _, im := range p.Images {
@@ -175,4 +178,35 @@ func (a *Agent) endStore(ctx context.Context, c *claims.Claim) {
 		}
 	}
 	a.stores.Delete(c.ID)
+}
+
+var (
+	pushReasonCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	pushReasonHead = regexp.MustCompile(`^push_failed: ([a-z][a-z0-9_]{0,63}):`)
+	pushReasonRest = regexp.MustCompile(`[^a-z0-9_]+`)
+)
+
+// pushFailedCode is what an image.pushed reason falls back to when nothing in it is a code.
+const pushFailedCode = "push_failed"
+
+// reasonCodeOf is the image.pushed reason as the protocol takes it, ^[a-z][a-z0-9_]{0,63}$: a reason
+// that already is a code stays; "push_failed: <class>: <message>" is its class; anything else is
+// lowercased with each run of other characters as one underscore, bounded, or push_failed when
+// nothing is left of it.
+func reasonCodeOf(reason string) string {
+	if pushReasonCode.MatchString(reason) {
+		return reason
+	}
+	if m := pushReasonHead.FindStringSubmatch(reason); m != nil {
+		return m[1]
+	}
+	code := strings.Trim(pushReasonRest.ReplaceAllString(strings.ToLower(reason), "_"), "_")
+	code = strings.TrimLeft(code, "0123456789_")
+	if len(code) > 64 {
+		code = strings.TrimRight(code[:64], "_")
+	}
+	if !pushReasonCode.MatchString(code) {
+		return pushFailedCode
+	}
+	return code
 }
