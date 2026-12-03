@@ -62,6 +62,12 @@ export function UserAuthForm() {
                 return "Your account has been removed from the organization.";
             case "inactive":
                 return "Your account is inactive. Please contact your administrator.";
+            case "account-deleted":
+                return "Your account has been deleted.";
+            case "workspace-deleted":
+                return "Your workspace is being deleted. We will email you when all of its data is gone.";
+            case "workspace-deletion-requested":
+                return "Your workspace deletion is recorded and starts as soon as billing confirms it. We will email you when it is done.";
             case "sso-config-not-found":
                 return "SSO is not configured for this organization. Contact your administrator.";
             case "sso-invalid-email-assertion":
