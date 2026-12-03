@@ -4,7 +4,7 @@ import { DataSource, EntityManager } from 'typeorm';
 
 import { OrganizationDeletionStatus } from '@libs/data-deletion/domain/enums/organization-deletion-status.enum';
 
-/** How long the completion email's recipient may be kept (decided on #837). */
+/** How long the completion email's recipient may be kept. */
 export const RECIPIENT_RETENTION_DAYS = 30;
 
 export interface OrganizationDeletionRow {

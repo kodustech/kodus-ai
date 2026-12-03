@@ -20,6 +20,7 @@ import {
 } from '../deletion-step';
 import { MongoStep } from './mongo.step';
 import { PostgresStep } from './postgres.step';
+import { WarehouseStep } from './warehouse.step';
 
 /** Longer than the longest job timeout (1 h 45 min) plus the longest retry wait (1 h). */
 export const VERIFY_AFTER_MS = 3 * 3_600_000;
@@ -41,6 +42,7 @@ export class VerifyStep implements DeletionStep {
         private readonly dataSource: Pick<DataSource, 'query'>,
         private readonly mongoStep: MongoStep,
         private readonly postgresStep: PostgresStep,
+        private readonly warehouseStep: WarehouseStep,
         @Optional()
         @Inject(DELETION_CLOCK)
         private readonly now: DeletionClock = () => new Date(),
@@ -76,6 +78,7 @@ export class VerifyStep implements DeletionStep {
         });
         await this.mongoStep.run({ ...context, state: undefined });
         await this.postgresStep.run({ ...context, state: undefined });
+        await this.warehouseStep.run({ ...context, state: undefined });
         return {
             status: 'wait',
             until: new Date(this.now().getTime() + VERIFY_AFTER_MS),
@@ -109,6 +112,11 @@ export class VerifyStep implements DeletionStep {
             [organizationId],
         );
         if (users > 0) leaks['postgres.users'] = users;
+        const warehouse =
+            await this.warehouseStep.countRemaining(organizationId);
+        for (const [table, n] of Object.entries(warehouse)) {
+            leaks[`warehouse.${table}`] = n;
+        }
         return leaks;
     }
 }

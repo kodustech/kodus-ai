@@ -17,7 +17,7 @@ export type OrganizationDeletionGateResult =
  * Who may delete an organization: any active owner, or the organization's
  * only active user whatever their role. A workspace with active members but
  * no active owner cannot be deleted self-serve: support restores an owner
- * first (decided on #837).
+ * first.
  */
 export function organizationDeletionGate({
     requester,

@@ -1,4 +1,7 @@
 import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+
+import { analyticsPostgresConfigLoader } from '@libs/core/infrastructure/config/loaders/analytics-postgres.config.loader';
 
 import { EmailModule } from '@libs/common/email/email.module';
 import { McpCoreModule } from '@libs/mcp-server/mcp-core.module';
@@ -21,6 +24,11 @@ import { MongoStep } from '@libs/data-deletion/infrastructure/runner/steps/mongo
 import { NotifyStep } from '@libs/data-deletion/infrastructure/runner/steps/notify.step';
 import { PostgresStep } from '@libs/data-deletion/infrastructure/runner/steps/postgres.step';
 import { VerifyStep } from '@libs/data-deletion/infrastructure/runner/steps/verify.step';
+import { WarehouseStep } from '@libs/data-deletion/infrastructure/runner/steps/warehouse.step';
+import {
+    TypeOrmWarehouseConnection,
+    WAREHOUSE_CONNECTION_TOKEN,
+} from '@libs/data-deletion/infrastructure/warehouse/warehouse-connection';
 
 import { DataDeletionModule } from './data-deletion.module';
 
@@ -33,6 +41,7 @@ const STEPS = [
     ExternalStep,
     MongoStep,
     PostgresStep,
+    WarehouseStep,
     VerifyStep,
     NotifyStep,
     BillingPurgeStep,
@@ -42,7 +51,7 @@ const STEPS = [
  * The organization deletion runner (worker). Steps run in this order: the
  * billing freeze and close, the drain, provider cleanup, mcp-manager,
  * external processors (while users still exist), Mongo, Postgres, the
- * delayed verify, the completion email, and billing's purge after Stripe's
+ * analytics warehouse, the delayed verify, the completion email, and billing's purge after Stripe's
  * retry window.
  */
 @Module({
@@ -51,6 +60,7 @@ const STEPS = [
         PlatformCoreModule,
         McpCoreModule,
         EmailModule,
+        ConfigModule.forFeature(analyticsPostgresConfigLoader),
     ],
     providers: [
         ...STEPS,
@@ -60,6 +70,10 @@ const STEPS = [
             useFactory: (...steps: unknown[]) => steps,
         },
         { provide: EXECUTOR_LIVENESS_TOKEN, useClass: EcsExecutorLiveness },
+        {
+            provide: WAREHOUSE_CONNECTION_TOKEN,
+            useClass: TypeOrmWarehouseConnection,
+        },
         ResendSentEmails,
         OrganizationDeletionRunner,
     ],

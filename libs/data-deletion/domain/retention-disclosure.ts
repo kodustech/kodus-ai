@@ -1,7 +1,7 @@
 /**
  * What a deletion leaves behind, and for how long. Shown in the
- * confirmation modal and in the completion email. Starting figures from the
- * infrastructure configuration (#837); the privacy owner confirms the rest.
+ * confirmation modal and in the completion email; the windows must match
+ * the infrastructure's real retention.
  */
 export const RETENTION_DISCLOSURE: ReadonlyArray<{
     what: string;

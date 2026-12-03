@@ -13,6 +13,7 @@ const purgedAt = new Date('2026-12-03T10:00:00Z');
 function make(opts: {
     mongoLeft?: Record<string, number>;
     pgLeft?: Record<string, number>;
+    warehouseLeft?: Record<string, number>;
     now: Date;
 }) {
     const mongo = {
@@ -30,14 +31,19 @@ function make(opts: {
     const postgresStep = {
         run: jest.fn().mockResolvedValue({ status: 'done' }),
     };
+    const warehouseStep = {
+        run: jest.fn().mockResolvedValue({ status: 'done' }),
+        countRemaining: jest.fn(async () => opts.warehouseLeft ?? {}),
+    };
     const step = new VerifyStep(
         mongo as any,
         dataSource as any,
         mongoStep as any,
         postgresStep as any,
+        warehouseStep as any,
         () => opts.now,
     );
-    return { step, mongoStep, postgresStep };
+    return { step, mongoStep, postgresStep, warehouseStep };
 }
 
 const ctx = () =>
@@ -77,10 +83,11 @@ describe('VerifyStep', () => {
 
     it('on a leak, logs the store and count, purges again and checks again later', async () => {
         const now = new Date(purgedAt.getTime() + VERIFY_AFTER_MS);
-        const { step, mongoStep, postgresStep } = make({
+        const { step, mongoStep, postgresStep, warehouseStep } = make({
             now,
             mongoLeft: { pullRequests: 2 },
             pgLeft: { session_events: 1 },
+            warehouseLeft: { 'analytics.pull_requests_opt': 3 },
         });
 
         const outcome = await step.run(ctx());
@@ -95,11 +102,31 @@ describe('VerifyStep', () => {
                     leaks: {
                         'mongo.pullRequests': 2,
                         'postgres.session_events': 1,
+                        'warehouse.analytics.pull_requests_opt': 3,
                     },
                 }),
             }),
         );
         expect(mongoStep.run).toHaveBeenCalled();
         expect(postgresStep.run).toHaveBeenCalled();
+        expect(warehouseStep.run).toHaveBeenCalled();
+    });
+
+    it('counts the analytics warehouse too, and purges it again when rows came back', async () => {
+        const { step, mongoStep, warehouseStep } = make({
+            now: new Date(purgedAt.getTime() + VERIFY_AFTER_MS),
+            warehouseLeft: { 'analytics.suggestions_mv': 4 },
+        });
+        const context = ctx();
+
+        await expect(step.run(context)).resolves.toMatchObject({
+            status: 'wait',
+            reason: expect.stringContaining(
+                'warehouse.analytics.suggestions_mv',
+            ),
+        });
+        expect(warehouseStep.countRemaining).toHaveBeenCalledWith('org-1');
+        expect(warehouseStep.run).toHaveBeenCalled();
+        expect(mongoStep.run).toHaveBeenCalled();
     });
 });
