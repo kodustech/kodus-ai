@@ -197,12 +197,29 @@ export class HttpRunPlanClient implements RunPlanClient {
                     continue;
                 }
             }
+            // A 400 is the product refusing the request this worker built (a contract mismatch), not an unreachable LLM: name it so.
+            if (res.status === 400) throw new RunPlanRequestRefusedError(refusalDetail(body));
             if (!res.ok) throw new LlmUnavailableError(`the test planner answered ${res.status}`);
             const parsed = RunPlanResponseSchema.safeParse(unwrapProductBody(body));
             if (!parsed.success) throw new LlmUnavailableError('the test planner answered something that is not a plan');
             return parsed.data;
         }
     }
+}
+
+/** The product refused the plan request as invalid (400): the worker sent what the contract does not take. Not retried, not an LLM outage. */
+export class RunPlanRequestRefusedError extends Error {
+    constructor(readonly detail: string) {
+        super(`the test planner refused the request as invalid (400)${detail ? `: ${detail}` : ''}`);
+        this.name = 'RunPlanRequestRefusedError';
+    }
+}
+
+/** The validation message of a 400 body ({ message } as a string or a list), clipped: field paths and limits, never a value. */
+function refusalDetail(body: unknown): string {
+    const m = (unwrapProductBody(body) as { message?: unknown } | undefined)?.message ?? (body as { message?: unknown } | undefined)?.message;
+    const text = typeof m === 'string' ? m : Array.isArray(m) ? m.filter((x) => typeof x === 'string').join('; ') : '';
+    return text.slice(0, 400);
 }
 
 /**

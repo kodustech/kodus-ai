@@ -1,7 +1,7 @@
 import { devSealKey } from '../../testing/dev-seal-key';
 import { SealedSecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
-import { HttpRunPlanClient } from './http-run-plan';
+import { HttpRunPlanClient, RunPlanRequestRefusedError } from './http-run-plan';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
 
 const TOKEN = 'krt1.fake-run-token.sig';
@@ -188,6 +188,15 @@ describe('HttpRunPlanClient', () => {
                 expect(calls).toBe(1);
                 expect(slept).toEqual([]);
             }
+        });
+
+        // Regression: a recon doubt over the contract's limit made the API answer 400, and the Run ended "LLM unavailable".
+        it('names a 400 as the product refusing the request, with its validation message, not as an LLM outage', async () => {
+            const f: FetchLike = async () => refused(400, undefined, { statusCode: 400, message: 'recon.answers.0.doubts.0: Too big: expected string to have <=300 characters' });
+            const e = await client(f, []).plan(call).catch((x) => x);
+            expect(e).toBeInstanceOf(RunPlanRequestRefusedError);
+            expect(e).not.toBeInstanceOf(LlmUnavailableError);
+            expect(e.message).toContain('refused the request as invalid (400): recon.answers.0.doubts.0: Too big');
         });
 
         it('keeps the total wait within the window even when Retry-After asks for more', async () => {

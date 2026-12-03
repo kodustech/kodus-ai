@@ -1,4 +1,4 @@
-import type { PlannedProbe } from '@libs/runtime/contracts/run-plan';
+import { type PlannedProbe, ReconAnswerSchema, RUN_PLAN_LIMITS } from '@libs/runtime/contracts/run-plan';
 
 import { keepFirstStatuses, reconDoubts, reconOnBase } from './plan-recon';
 
@@ -22,6 +22,16 @@ describe('reconDoubts', () => {
     it('a 404 is a doubt, except on a route the PR adds (absent on base by design)', () => {
         expect(reconDoubts(planned('/x'), answer({ status: 404, contentType: 'text/plain' }), [])).toEqual([expect.stringContaining('404')]);
         expect(reconDoubts(planned('/x'), answer({ status: 404, contentType: 'text/plain' }), [{ id: 'GET /x', added: true }])).toEqual([]);
+    });
+
+    // Regression: a recipe with many roles made a 401 doubt longer than the contract's 300, and the API refused the whole planner call (400).
+    it('every doubt fits the contract the API validates, however many roles the recipe declares', () => {
+        const a = answer({ status: 401, contentType: 'application/json', bodyStart: '{}' });
+        const roles = Array.from({ length: 12 }, (_, i) => `store-operator-role-${i}`);
+        const doubts = reconDoubts(planned('/orders'), a, [], roles);
+        expect(doubts[0]).toContain('declares these roles: store-operator-role-0');
+        for (const d of doubts) expect(d.length).toBeLessThanOrEqual(RUN_PLAN_LIMITS.reconDoubtChars);
+        expect(ReconAnswerSchema.safeParse({ ...a, doubts }).success).toBe(true);
     });
 
     // Behavior: the planner is told which roles exist, or that none does, so its second round picks a role or another route.

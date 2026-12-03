@@ -33,6 +33,8 @@ export const RUN_PLAN_LIMITS = {
     maxProbes: 30,
     /** Of each base answer the reconnaissance round shows, the start of the body. */
     reconBodyChars: 600,
+    /** One doubt the reconnaissance round raises about a probe; the worker clips to it, the API validates it. */
+    reconDoubtChars: 300,
     /** Entry candidates per unmapped file the planned response and the report keep. */
     shownCandidates: 8,
 } as const;
@@ -427,7 +429,7 @@ export const ReconAnswerSchema = z.strictObject({
     /** The probe's assertions.bodyIncludes is in base's whole body. */
     bodyIncludesOnBase: z.boolean().optional(),
     error: z.string().max(200).optional(),
-    doubts: z.array(z.string().min(1).max(300)).max(5),
+    doubts: z.array(z.string().min(1).max(RUN_PLAN_LIMITS.reconDoubtChars)).max(5),
 });
 export type ReconAnswer = z.infer<typeof ReconAnswerSchema>;
 

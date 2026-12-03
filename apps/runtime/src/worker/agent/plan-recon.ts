@@ -51,6 +51,9 @@ const comparedBody = (r: { headers: Record<string, string>; body: string }) => {
 };
 const requestOf = (p: PlannedProbe) => (p.probe.spec.kind === 'http' ? `${p.probe.spec.method} ${p.probe.spec.path}`.slice(0, 1_100) : p.probe.spec.kind);
 
+/** A doubt as the contract takes it: a longer one (a recipe with many roles, a long failure) is clipped, never sent to be refused. */
+const doubtOf = (text: string): string => (text.length <= RUN_PLAN_LIMITS.reconDoubtChars ? text : `${text.slice(0, RUN_PLAN_LIMITS.reconDoubtChars - 1)}…`);
+
 /** The doubts one answer raises about its probe; empty when the probe reached the app and its fields can show a change. */
 export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, entryPoints: Pick<EntryPoint, 'id' | 'added'>[], roleNames: readonly string[] = []): string[] {
     if (a.error) return [`base gave no answer (${a.error}): the request may not reach the app`];
@@ -61,10 +64,9 @@ export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, ent
     // Refused before the handler: the replay would compare two refusals and learn nothing about the change.
     if (a.status === 401 || a.status === 403)
         doubts.push(
-            `base answered ${a.status}: the request was refused before the handler, so it reaches none of the changed code; send the credential the app expects (the probe's "role", or the header the route's middleware reads, with the value the environment holds) and expect the status the handler answers; ${
-                roleNames.length
-                    ? `the recipe declares these roles: ${roleNames.join(', ')} (if none fits this route, choose another route that reaches the same changed code, or put it in cannotProve)`
-                    : 'the recipe declares no role, so no credential can be sent by name: choose another route that reaches the same changed code without one, or put it in cannotProve and say the route needs a credential'
+            // Short enough for the contract's reconDoubtChars with the role names last: a longer doubt made the API refuse the planner call.
+            `base answered ${a.status}: refused before the handler, so no changed code ran; send the credential it expects (the probe's "role" or its middleware's header) and expect the handler's status, or take another route to the same code, or cannotProve; ${
+                roleNames.length ? `the recipe declares these roles: ${roleNames.join(', ')}` : 'the recipe declares no role'
             }`,
         );
     const html = !!a.contentType && HTML.test(a.contentType);
@@ -75,7 +77,7 @@ export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, ent
     const compare = effectiveCompare(p.probe);
     if (!json && !html && a.status !== undefined && a.status < 400 && compare.includes('json') && !p.assertions?.bodyIncludes && (a.bodyStart ?? '') !== '')
         doubts.push('the body is not JSON, so it is compared only by its digest');
-    return doubts.slice(0, 5);
+    return doubts.slice(0, 5).map(doubtOf);
 }
 
 export interface ReconResult {
@@ -115,11 +117,11 @@ export async function reconOnBase(args: {
             const g = await playGiven({ env: args.env as EnvironmentRuntime, claimId: args.baseClaimId, probe, given: p.given, stepIdOf: (i, t) => args.stepIdOf(index, GIVEN_STEP_BASE + i * 10 + t), sleep: args.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))), ...(args.roles ? { roles: args.roles } : {}) });
             if ('error' in g) {
                 if (isSecurityViolation(g.error)) return { answers, securityViolation: g.error.signature };
-                answers.push({ ...answer, error: g.error.code, doubts: [`the given requests failed on base (${g.error.code})`] });
+                answers.push({ ...answer, error: g.error.code, doubts: [doubtOf(`the given requests failed on base (${g.error.code})`)] });
                 continue;
             }
             if ('failure' in g) {
-                const doubts = [clean(`the given requests failed on base: ${g.failure}`).slice(0, 400)];
+                const doubts = [doubtOf(clean(`the given requests failed on base: ${g.failure}`))];
                 answers.push({ ...answer, doubts });
                 continue;
             }
@@ -129,11 +131,11 @@ export async function reconOnBase(args: {
         const roleRead = await prepareRole(args.roles, { env: args.env, claimId: args.baseClaimId, probe, stepId: args.stepIdOf(index, ROLE_STEP) });
         if ('error' in roleRead) {
             if (isSecurityViolation(roleRead.error)) return { answers, securityViolation: roleRead.error.signature };
-            answers.push({ ...answer, error: roleRead.error.code, doubts: [`the probe's role could not be read on base (${roleRead.error.code})`] });
+            answers.push({ ...answer, error: roleRead.error.code, doubts: [doubtOf(`the probe's role could not be read on base (${roleRead.error.code})`)] });
             continue;
         }
         if ('failure' in roleRead) {
-            answers.push({ ...answer, doubts: [clean(`the probe could not be sent on base: ${roleRead.failure}`).slice(0, 400)] });
+            answers.push({ ...answer, doubts: [doubtOf(clean(`the probe could not be sent on base: ${roleRead.failure}`))] });
             continue;
         }
         probe = roleRead.probe;
