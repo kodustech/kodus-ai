@@ -797,6 +797,8 @@ export class SuiteEngine {
             if (claim === 'drained') {
                 // It still comes up some day: released the moment it does.
                 void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');
+                // Nothing is left for it: its row is done, so the stuck detector never reads it as a shard still waiting.
+                await this.markShard(ctx, shard.shard, 'finished');
                 return;
             }
             // A boot that failed on the platform's side is asked again once, on the shard's own host: the failed claim is released first

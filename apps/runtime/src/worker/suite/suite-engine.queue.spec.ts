@@ -129,11 +129,20 @@ describe('the dynamic spec queue in the first pass', () => {
     it('does not wait for a shard whose host is ready after the queue was drained', async () => {
         const w = world({ acquireDelayMs: (r) => (r.shard === 1 ? 30 * MIN : undefined), specs: Object.fromEntries(six.map((s) => [s, { ms: MIN }])) }, { queue: true });
         await wrongStats(w, six);
+        // What the drained shard's row says when the run starts closing its shards: the stuck detector reads the rows meanwhile.
+        let drainedRowAtClose: string | undefined;
+        const closeShards = w.runs.closeShards.bind(w.runs);
+        w.runs.closeShards = async (org, suiteRunId, at) => {
+            drainedRowAtClose ??= (await w.runs.shards(org, suiteRunId)).find((r) => r.shard === 1)?.state;
+            return closeShards(org, suiteRunId, at);
+        };
         const t0 = w.clock.now();
         const out = await w.engine.run(request(), w.inputs(six));
         expect(Object.values(statusOf(out))).toEqual(Array(6).fill('passed'));
         expect(w.clock.now() - t0).toBeLessThan(15 * MIN);
         expect(out.firstPass.every((s) => s.shard === 0)).toBe(true);
+        // Done when drained, not left planned until the run ends: a planned row reads as a shard still waiting (stuck).
+        expect(drainedRowAtClose).toBe('finished');
     });
 
     // With no shard's claim granted nothing can run the queue: every spec is infra and goes to the fresh host, as with a fixed plan.
