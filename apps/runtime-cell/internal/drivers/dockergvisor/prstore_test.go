@@ -294,6 +294,35 @@ func TestAPushThatKeepsFailingIsTriedThreeTimesAndSaysWhy(t *testing.T) {
 	}
 }
 
+// The attempts of one push share one budget: when it is spent no retry waits out its backoff or starts.
+func TestThePushAttemptsShareOneBudget(t *testing.T) {
+	oldB, oldBudget := prPushBackoff, prPushBudget
+	prPushBackoff = []time.Duration{3 * time.Second, 3 * time.Second}
+	prPushBudget = 150 * time.Millisecond
+	t.Cleanup(func() { prPushBackoff, prPushBudget = oldB, oldBudget })
+	f := newPRFixture(t)
+	f.url = serve(t, &flakyStore{inner: f.srv, n: 1000}).URL
+	pr, _ := cell(t, "cell-pr", nil, nil)
+	began := time.Now()
+	got := builderPush(t, pr, f.creds(true, time.Now().Add(time.Hour)), project(t))
+	if got.OK {
+		t.Fatalf("push %+v", got)
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Fatalf("the push ran %s past its %s budget", took, prPushBudget)
+	}
+}
+
+// The cell's hold covers the whole budget and ends before the hub's (PR_IMAGE_PUSH_HOLD_MS, 25 min).
+func TestThePushHoldCoversTheBudgetAndEndsBeforeTheHubs(t *testing.T) {
+	if prPushBudget > 22*time.Minute {
+		t.Fatalf("budget %s", prPushBudget)
+	}
+	if prPushHoldMax <= prPushBudget || prPushHoldMax >= 25*time.Minute {
+		t.Fatalf("hold %s, budget %s: the hold must cover the budget and stay under the hub's 25 min", prPushHoldMax, prPushBudget)
+	}
+}
+
 // A secret in a layer is not retried: the same layer would carry it again.
 func TestASecretInALayerIsNotRetried(t *testing.T) {
 	fastRetries(t)

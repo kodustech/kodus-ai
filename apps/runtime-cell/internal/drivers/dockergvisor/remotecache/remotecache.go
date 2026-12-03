@@ -91,6 +91,11 @@ type Stats struct {
 	Measured           bool
 	Layers, HostLayers int
 	HostBytes          int64
+	// Of an image push (savePush fills them): the layers' plain size before they were gzipped
+	// (RawBytes; Bytes is what moved after), and the milliseconds each phase took, so a live push
+	// shows where the time goes.
+	RawBytes                                        int64
+	SaveMs, ExtractMs, ScanMs, CompressMs, UploadMs int64
 }
 
 // ErrNotFound is a pull of a cache nobody pushed.
