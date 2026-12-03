@@ -323,7 +323,7 @@ func (t *Tracker) ProjectStepRunning() bool {
 
 // running: the step has not ended, or ended and is unpacking its layers again.
 func (s *Step) running() bool {
-	return s.unpacking || !(s.done || s.Cached || s.Errored || s.Canceled)
+	return s.unpacking || (!s.done && !s.Cached && !s.Errored && !s.Canceled)
 }
 
 // longPhases are the names of BuildKit's own steps that write for minutes

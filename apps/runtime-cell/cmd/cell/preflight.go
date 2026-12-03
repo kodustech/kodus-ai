@@ -76,7 +76,7 @@ const dockerDaemonConfig = "/etc/docker/daemon.json"
 
 // declaredDockerRuntimes are the names under "runtimes" in a daemon.json.
 func declaredDockerRuntimes(path string) ([]string, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: path is the fixed daemon config, /etc/docker/daemon.json
 	if err != nil {
 		return nil, err
 	}

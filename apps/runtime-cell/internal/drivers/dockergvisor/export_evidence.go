@@ -119,7 +119,7 @@ func (d *Driver) readKernelLog(ctx context.Context) ([]byte, error) {
 	if d.hooks != nil && d.hooks.kernelLog != nil {
 		return d.hooks.kernelLog(ctx)
 	}
-	out, err := exec.CommandContext(ctx, "dmesg", "--time-format", "iso").Output() //nolint:gosec // G204: a fixed binary and fixed argv, no shell
+	out, err := exec.CommandContext(ctx, "dmesg", "--time-format", "iso").Output()
 	if err != nil {
 		return nil, fmt.Errorf("dmesg: %w", err)
 	}

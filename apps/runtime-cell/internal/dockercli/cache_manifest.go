@@ -51,7 +51,7 @@ func CacheManifestDigest(ctx context.Context, client *http.Client, ref string, i
 		// url.Error carries the URL, never the header.
 		return "", fmt.Errorf("dockercli: cache manifest HEAD: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return resp.Header.Get("Docker-Content-Digest"), nil
