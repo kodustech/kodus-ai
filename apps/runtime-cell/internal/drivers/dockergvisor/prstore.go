@@ -191,8 +191,16 @@ func (d *Driver) logPRMiss(ref driver.MachineRef, b sandbox.Build, fp string, pr
 // (a test shortens it).
 const prPushAttempts = 3
 
-// prPushHoldMax bounds how long a machine's release holds its built images for a push still reading them.
-var prPushHoldMax = 20 * time.Minute
+// prPushBudget is the ONE total a machine's PR image push may take, every image and every attempt
+// sharing it, counted from when the push starts. The push starts when the boot ends, so it ends
+// at most prPushBudget after the release; the hub's hold on that push (PR_IMAGE_PUSH_HOLD_MS in
+// libs/runtime/fleet/image-store.ts, 25 min) must stay above prPushHoldMax.
+var prPushBudget = 22 * time.Minute
+
+// prPushHoldMax bounds how long a machine's release holds its built images for a push still reading
+// them. It covers the whole budget (the push has begun by the release, so it has at most prPushBudget
+// left) plus a minute to settle, and stays under the hub's 25 min hold.
+var prPushHoldMax = prPushBudget + time.Minute
 
 var prPushBackoff = []time.Duration{2 * time.Second, 6 * time.Second}
 
@@ -238,8 +246,8 @@ func (d *Driver) startPRPush(ref driver.MachineRef) {
 	}
 }
 
-// pushPRImages pushes each built image, retrying one that fails up to prPushAttempts times. Each
-// attempt has its own deadline and a registry resolved anew (its token is read on every request).
+// pushPRImages pushes each built image, retrying one that fails up to prPushAttempts times. The
+// attempts share prPushBudget, and each resolves a registry anew (its token is read on every request).
 // When nothing is pushed the reason names the error class and a short, scrubbed message of the last
 // failure, so it survives the host (the cell's own log does not).
 func (d *Driver) pushPRImages(life context.Context, ref driver.MachineRef, pr *prUse, repo driver.StoreRepo, built []builtImage) driver.PRPush {
@@ -247,6 +255,9 @@ func (d *Driver) pushPRImages(life context.Context, ref driver.MachineRef, pr *p
 	var out driver.PRPush
 	var last error
 	alarm := false
+	// One budget for the whole push: attempts and images draw on it, none has a deadline of its own.
+	life, stop := context.WithTimeout(life, prPushBudget)
+	defer stop()
 	for i, im := range built {
 		if im.fp == "" {
 			continue
@@ -258,7 +269,7 @@ func (d *Driver) pushPRImages(life context.Context, ref driver.MachineRef, pr *p
 		began := time.Now()
 		for attempt := 1; attempt <= prPushAttempts; attempt++ {
 			digest, st, err = d.pushPRAttempt(life, pr, key, im.tag, "prpush-"+ref.MachineID+"-"+strconv.Itoa(i)+"-"+strconv.Itoa(attempt))
-			if err == nil || !retryablePush(err) || attempt == prPushAttempts {
+			if err == nil || !retryablePush(err) || attempt == prPushAttempts || life.Err() != nil {
 				break
 			}
 			d.log().Warn("build.pr_image.push_retry", "machine", ref.MachineID, "service", im.service, "fingerprint", short(im.fp), "attempt", attempt, "class", pushErrClass(err), "err", err)
@@ -277,7 +288,8 @@ func (d *Driver) pushPRImages(life context.Context, ref driver.MachineRef, pr *p
 			continue
 		}
 		ms := time.Since(began).Milliseconds()
-		d.log().Info("build.pr_image.pushed", "machine", ref.MachineID, "service", im.service, "fingerprint", short(im.fp), "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes, "sentBytes", st.MovedBytes, "ms", ms)
+		d.log().Info("build.pr_image.pushed", "machine", ref.MachineID, "service", im.service, "fingerprint", short(im.fp), "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes, "rawBytes", st.RawBytes, "sentBytes", st.MovedBytes,
+			"saveMs", st.SaveMs, "extractMs", st.ExtractMs, "scanMs", st.ScanMs, "compressMs", st.CompressMs, "uploadMs", st.UploadMs, "ms", ms)
 		out.Images = append(out.Images, driver.PushedImage{Fingerprint: im.fp, Digest: digest, Bytes: st.Bytes, PushMs: ms})
 	}
 	if len(out.Images) == 0 {
@@ -288,8 +300,7 @@ func (d *Driver) pushPRImages(life context.Context, ref driver.MachineRef, pr *p
 	return out
 }
 
-// pushPRAttempt is one try: a deadline of its own under the driver's life, and a registry resolved
-// from the grant as it is now.
+// pushPRAttempt is one try, under the push's budget, with a registry resolved from the grant as it is now.
 func (d *Driver) pushPRAttempt(life context.Context, pr *prUse, key remotecache.ImageKey, tag, work string) (string, remotecache.Stats, error) {
 	if !pr.creds.Live(d.clock.Now()) {
 		return "", remotecache.Stats{}, errTokenExpired
@@ -298,10 +309,8 @@ func (d *Driver) pushPRAttempt(life context.Context, pr *prUse, key remotecache.
 	if err != nil {
 		return "", remotecache.Stats{}, err
 	}
-	// Low priority: the push runs beside the app it is built for.
-	ctx, cancel := context.WithTimeout(dockercli.WithLowPriority(life), remotePushTimeout)
-	defer cancel()
-	return d.savePush(ctx, reg, key, tag, pr.secrets, work)
+	// Low priority: the push runs beside the app it is built for. The deadline is life's: the push's budget.
+	return d.savePush(dockercli.WithLowPriority(life), reg, key, tag, pr.secrets, work)
 }
 
 var errTokenExpired = errors.New("the store token expired")

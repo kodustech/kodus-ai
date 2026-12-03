@@ -3,6 +3,7 @@ package dockergvisor
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -701,8 +702,20 @@ func (m *memDocker) LoadImage(_ context.Context, l dockercli.ImageLoad) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.images[l.Tag] = true
-	m.layer(l.Tag, string(files[saved[0].Layers[0]]))
+	m.layer(l.Tag, plainLayer(files[saved[0].Layers[0]]))
 	return nil
+}
+
+// plainLayer is what docker load unpacks a layer to: a gzip layer (the pushed images are gzipped) is
+// decompressed, a plain one is as it is. The real load of both is proven in remotecache's
+// TestACompressedImageLoadsAndRunsInDocker.
+func plainLayer(b []byte) string {
+	if zr, err := gzip.NewReader(bytes.NewReader(b)); err == nil {
+		if plain, err := io.ReadAll(zr); err == nil {
+			return string(plain)
+		}
+	}
+	return string(b)
 }
 
 func (m *memDocker) RemoveImage(_ context.Context, ref string) error {

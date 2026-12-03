@@ -114,9 +114,13 @@ func (d *Driver) pushImage(ctx context.Context, g bakecatalog.Generation, fp, im
 		return "", err
 	}
 	d.log().Info("bake.share.pushed", "env", g.Environment, "fingerprint", short(fp), "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes,
-		"sentBlobs", st.Moved, "sentBytes", st.MovedBytes, "ms", time.Since(began).Milliseconds())
+		"sentBlobs", st.Moved, "sentBytes", st.MovedBytes, "rawBytes", st.RawBytes,
+		"saveMs", st.SaveMs, "extractMs", st.ExtractMs, "scanMs", st.ScanMs, "compressMs", st.CompressMs, "uploadMs", st.UploadMs, "ms", time.Since(began).Milliseconds())
 	return digest, nil
 }
+
+// pushCompressWorkers bounds the layers gzipped at once: the push runs beside a booting app.
+const pushCompressWorkers = 4
 
 // savePush saves image with docker save, checks every layer for the secret
 // values and pushes it to reg under key, returning the manifest's digest and
@@ -130,11 +134,15 @@ func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.I
 	defer func() { _ = os.RemoveAll(dir) }() //nolint:gosec // G703: scratch names a directory the cell makes under its own work dir (a nonce and an index), no claim input
 	tarball := dir + ".tar"
 	defer func() { _ = os.Remove(tarball) }() //nolint:gosec // G703: tarball is dir (a directory the cell made under its own work dir) plus .tar, no claim input
+	var tm remotecache.Stats
+	phase := time.Now()
+	lap := func() int64 { ms := time.Since(phase).Milliseconds(); phase = time.Now(); return ms }
 	if err := d.d.SaveImage(ctx, image, tarball); err != nil {
 		return "", none, err
 	}
+	tm.SaveMs = lap()
 	// Under a low-priority context (the PR image push, beside a booting app) the
-	// unpacking and the scan run on a thread at nice 19, as docker save does.
+	// unpacking, the scan and the compression run on threads at nice 19, as docker save does.
 	work := func(f func() error) error { return f() }
 	if dockercli.LowPriority(ctx) {
 		work = niceThread
@@ -144,12 +152,24 @@ func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.I
 	if err != nil {
 		return "", none, err
 	}
+	tm.ExtractMs = lap()
 	if err := work(func() error {
 		return remotecache.CheckImageSecrets(dir, func(r io.Reader) (bool, error) { return redact.ReaderContains(r, secrets) })
 	}); err != nil {
 		return "", none, err
 	}
-	return reg.PushImage(ctx, key, dir)
+	tm.ScanMs = lap()
+	// The scan read the plain bytes; what goes up is their gzip (the OCI contract keeps the diff ids).
+	cs, err := remotecache.CompressImageLayers(ctx, dir, pushCompressWorkers, work)
+	if err != nil {
+		return "", none, err
+	}
+	tm.CompressMs = lap()
+	digest, st, err := reg.PushImage(ctx, key, dir)
+	st.SaveMs, st.ExtractMs, st.ScanMs, st.CompressMs, st.UploadMs = tm.SaveMs, tm.ExtractMs, tm.ScanMs, tm.CompressMs, lap()
+	// Bytes is the total after compression; RawBytes the same total as docker save wrote it.
+	st.RawBytes = st.Bytes - cs.GzBytes + cs.RawBytes
+	return digest, st, err
 }
 
 // extractSaved unpacks the archive docker save wrote into dir: directories
