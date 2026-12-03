@@ -122,6 +122,17 @@ func (a *Agent) tellPRPushed(c *claims.Claim, st *claimStore, p driver.PRPush) {
 	})
 }
 
+// storeHeld says the claim still holds a store credential: true from its acquire until endStore forgets it, so also while a
+// released builder's PR push runs.
+func (a *Agent) storeHeld(claimID string) bool {
+	v, ok := a.stores.Load(claimID)
+	if !ok {
+		return false
+	}
+	_, isStore := v.(*claimStore)
+	return isStore
+}
+
 // renewStore takes the credential a claim.renew carried: a later token and expiry for the same repositories.
 func (a *Agent) renewStore(claimID string, g *protocol.ClaimAcquireBodyImageStoreGrant) {
 	if g == nil {

@@ -155,6 +155,12 @@ func (a *Agent) renew(claimID string, b *protocol.ClaimRenewBody) error {
 	}
 	c, ok := a.claims.Get(claimID)
 	if !ok || c.State() == claims.Released {
+		// A released builder whose PR push still runs (endStore has not forgotten its credential): the hub renews the push
+		// credential alone while it holds the builder. The lease is over and stays so; only the token moves.
+		if b.ImageStoreGrant != nil && a.storeHeld(claimID) {
+			a.renewStore(claimID, b.ImageStoreGrant)
+			return nil
+		}
 		return nack("unknown_claim", "%s", claimID)
 	}
 	// The claim's store credential is short: the hub renews it with the lease.

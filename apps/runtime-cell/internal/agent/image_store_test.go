@@ -167,6 +167,41 @@ func TestARenewedGrantMovesTheTokenAndNeverTheRepositories(t *testing.T) {
 	}
 }
 
+// The hub renews a released builder's push credential while it holds the builder: the cell takes the token while the push
+// runs, and refuses once the push reported and the credential is forgotten.
+func TestAReleasedBuilderTakesItsPushCredentialWhileThePushRuns(t *testing.T) {
+	cp := &storeComposer{pushWhen: make(chan struct{})}
+	h := storeHarness(t, cp, true, protocol.FeatureImageStore)
+	acquireWithStore(t, h, "claim-1", &protocol.ClaimAcquireBodyImageStore{Grant: prGrant(storeToken, true, h.clk.Now().Add(10*time.Minute))})
+	done := make(chan error, 1)
+	go func() { done <- h.handle("claim-1", protocol.MessageTypeClaimRelease, &protocol.ClaimReleaseBody{}) }()
+	<-done
+	time.Sleep(100 * time.Millisecond)
+	next := prGrant("bearer-token-held", true, h.clk.Now().Add(40*time.Minute))
+	renew := &protocol.ClaimRenewBody{LeaseExpiresAt: protocol.FormatTime(h.clk.Now().Add(time.Minute)), ImageStoreGrant: &next}
+	if err := h.handle("claim-1", protocol.MessageTypeClaimRenew, renew); err != nil {
+		t.Fatalf("a held builder refused its renewed push credential: %v", err)
+	}
+	if cp.last(t).ImageStore.Token() != "bearer-token-held" {
+		t.Fatal("the held builder's push kept the old token")
+	}
+	// A renewal with no credential is not a lease renewal of a released claim.
+	if err := h.handle("claim-1", protocol.MessageTypeClaimRenew, &protocol.ClaimRenewBody{LeaseExpiresAt: renew.LeaseExpiresAt}); err == nil {
+		t.Fatal("a released claim's lease was renewed")
+	}
+	close(cp.pushWhen)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(h.logs.String(), "claim.cleaned") {
+		if time.Now().After(deadline) {
+			t.Fatal("the claim was never cleaned after its push reported")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := h.handle("claim-1", protocol.MessageTypeClaimRenew, renew); err == nil {
+		t.Fatal("a credential was taken after the push reported and the claim was cleaned")
+	}
+}
+
 // A release waits for the push that reads the claim's images, then tears the claim down.
 func TestAReleaseWaitsForThePRPushThenCleansUp(t *testing.T) {
 	cp := &storeComposer{pushWhen: make(chan struct{})}
