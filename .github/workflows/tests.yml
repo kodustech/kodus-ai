@@ -190,6 +190,17 @@ jobs:
                   TEST_MONGODB_URI="mongodb://$(enc "$MG_USER"):$(enc "$MG_PASS")@localhost:27017/kodus_test_integration?authSource=admin" \
                   pnpm run test --json --outputFile=/tmp/jest-results.json
 
+            # Evidence for the "Missing required sub-document 'driver'" handshake
+            # errors and the Jest OOM (exit 134): the runner and the compose
+            # services are gone by the time anyone reads the job log otherwise.
+            - name: Diagnostics on failure (runner memory, compose services)
+              if: failure()
+              run: |
+                  free -m || true
+                  docker stats --no-stream || true
+                  docker inspect -f '{{.Name}} oom={{.State.OOMKilled}} restarts={{.RestartCount}} status={{.State.Status}}' mongodb postgres || true
+                  docker logs --tail 200 mongodb 2>&1 || true
+
             - name: Jest numbers (for the quality signal)
               id: jest
               if: always()
