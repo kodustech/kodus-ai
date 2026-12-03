@@ -72,6 +72,12 @@ const OUTBOX_BACKOFF: BackoffOptions = {
 const DEFAULT_OUTBOX_MAX_ATTEMPTS = 10;
 const DEFAULT_OUTBOX_PUBLISH_TIMEOUT_MS = 15000;
 
+/**
+ * Inbox/outbox messages that never finished are deleted after this, the
+ * same window WorkflowJobRetentionService keeps finished jobs.
+ */
+export const UNFINISHED_MESSAGE_RETENTION_DAYS = 30;
+
 // A job orphaned in PROCESSING beyond this is unrecoverable: the worker
 // that owned it died without a terminal update. Must sit above every
 // legitimate recovery window — the 105-min job abort timeout
@@ -638,7 +644,8 @@ export class OutboxRelayService
     }
 
     /**
-     * Data Hygiene: Cleans up processed messages older than 7 days.
+     * Data Hygiene: deletes processed messages older than 7 days and, past
+     * UNFINISHED_MESSAGE_RETENTION_DAYS, the ones that never got there.
      * Runs daily at midnight.
      */
     @GatedCron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
@@ -649,11 +656,18 @@ export class OutboxRelayService
         try {
             const sevenDaysAgo = new Date();
             sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+            // A message left READY, PROCESSING or FAILED this long is never
+            // claimed or sent again, and it holds its workflow job: the FK
+            // keeps WorkflowJobRetentionService from deleting the job.
+            const unfinishedBefore = new Date();
+            unfinishedBefore.setDate(
+                unfinishedBefore.getDate() - UNFINISHED_MESSAGE_RETENTION_DAYS,
+            );
 
             this.logger.log({
                 message: 'Starting cleanup of old outbox/inbox messages',
                 context: OutboxRelayService.name,
-                metadata: { threshold: sevenDaysAgo },
+                metadata: { threshold: sevenDaysAgo, unfinishedBefore },
             });
 
             const deletedOutboxCount =
@@ -666,10 +680,25 @@ export class OutboxRelayService
                     sevenDaysAgo,
                 );
 
+            const deletedUnsentOutboxCount =
+                await this.outboxRepository.deleteUnsentOlderThan(
+                    unfinishedBefore,
+                );
+
+            const deletedUnprocessedInboxCount =
+                await this.inboxRepository.deleteUnprocessedOlderThan(
+                    unfinishedBefore,
+                );
+
             this.logger.log({
                 message: 'Completed cleanup of old messages',
                 context: OutboxRelayService.name,
-                metadata: { deletedOutboxCount, deletedInboxCount },
+                metadata: {
+                    deletedOutboxCount,
+                    deletedInboxCount,
+                    deletedUnsentOutboxCount,
+                    deletedUnprocessedInboxCount,
+                },
             });
         } catch (error) {
             this.logger.error({
