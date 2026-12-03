@@ -123,7 +123,7 @@ const BOAT = 'boat-eu-perrun';
             const cells = directory(db);
             const want = { claimId: claimIdFor(org, 'r-t:base:1'), consumer: 'runtime', runId: 'r-t', environmentId: 'env-t' } as const;
             await db.query(
-                `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, cell_base) VALUES ($1, 'env-t', $2, 'fp', 'snap', 'building', '')`,
+                `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, cell_base) VALUES ($1, 'env-t', $2, 'a1b2c3d4e5f60718', 'snap', 'building', '')`,
                 [org, BOAT],
             );
             expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true, awaitingTemplate: true });

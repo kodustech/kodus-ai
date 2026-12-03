@@ -4,6 +4,7 @@ import { BadRequestException, Inject, Injectable, NotFoundException, Optional, S
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
+import { createLogger } from '@libs/core/log/logger';
 import { IOutboxMessageRepository, OUTBOX_MESSAGE_REPOSITORY_TOKEN } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
 import { RuntimeCommandName, runtimeCommandOutboxMessage } from '@libs/runtime/contracts/runtime-commands';
 import { PARTLY_TESTED_CHECKS, type PartlyTestedCheck } from '@libs/runtime/contracts/enums';
@@ -67,6 +68,8 @@ const orgOf = (user: Partial<IUser>) => {
 /** GET /runtime/settings — the org budget, the exercised-lines threshold and every connected repo, with defaults. */
 @Injectable()
 export class GetRuntimeSettingsUseCase {
+    private readonly logger = createLogger(GetRuntimeSettingsUseCase.name);
+
     constructor(
         @Inject(RUNTIME_SETTINGS_STORE)
         private readonly settings: RuntimeSettingsStore,
@@ -85,7 +88,7 @@ export class GetRuntimeSettingsUseCase {
             this.settings.getOrganization(organizationId),
             this.settings.listRepositories(organizationId),
             this.repositories.list(organizationId),
-            this.stops?.organizationState?.(organizationId).catch(() => undefined),
+            this.stopStateOf(organizationId),
         ]);
         const byId = new Map(stored.map((s) => [s.repositoryId, s]));
         return {
@@ -98,6 +101,16 @@ export class GetRuntimeSettingsUseCase {
             // A repo that left the integration keeps its row but is not listed.
             repositories: connected.repositories.map((r) => repositorySettingsView(r, byId.get(r.repositoryId))),
         };
+    }
+
+    /** The org's stop state, or undefined when it cannot be read: the settings still load, and the log says what is missing. */
+    private async stopStateOf(organizationId: string) {
+        try {
+            return await this.stops?.organizationState?.(organizationId);
+        } catch (error) {
+            this.logger.warn({ message: 'Runtime stop state unavailable for the settings view', context: GetRuntimeSettingsUseCase.name, metadata: { organizationId }, error: error instanceof Error ? error : new Error(String(error)) });
+            return undefined;
+        }
     }
 }
 
