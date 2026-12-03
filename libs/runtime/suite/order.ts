@@ -41,6 +41,11 @@ export const FAIL_FAST_RATIO = 0.25;
 export interface FailFastInput {
     allSpecs: readonly string[];
     /** Finished specs in the order they finished, across shards. */
+    /**
+     * The ratio stop reads evidence against the PR only: present when a main baseline was found (and the recipe leaves fail fast on), with
+     * the specs that failed on main, which are not counted. Absent: the ratio stop does not fire (the environment stop still does).
+     */
+    ratio?: { failingOnMain: ReadonlySet<string> };
     finished: ReadonlyArray<{ spec: string; failed: boolean; /** Not judged: an environment failure. It is neither a failure nor a pass for the batch. */ ignored?: boolean; /** The spec failed only because a local service did not answer. Always ignored by the batch; counted by the environment stop. */ environment?: boolean }>;
 }
 
@@ -81,7 +86,7 @@ export const ENV_DOWN_RATIO = 0.5;
  * (`planReruns` with `specsRun` = the finished count) instead of paying the
  * full wall time. Decided as soon as the failures already exceed the share of
  * the whole batch, since later results cannot lower it. A finished spec marked
- * `ignored` is neither a failure nor a pass for the batch, but it did run, so it
+ * `ignored`, or one that already failed on main, is neither a failure nor a pass for the batch, but it did run, so it
  * is not `not_run`.
  */
 export function failFast(i: FailFastInput): FailFastDecision {
@@ -94,7 +99,9 @@ export function failFast(i: FailFastInput): FailFastDecision {
         return { stop: true, notRun: i.allSpecs.filter((s) => !done.has(s)), cause: 'environment_down' };
     }
     // The batch is the first specs judged, in finish order: the ignored ones (environment noise, warm-up) are not in it.
-    const failed = i.finished.filter((r) => !r.ignored).slice(0, batch).filter((r) => r.failed).length;
+    if (!i.ratio) return { stop: false, notRun: [] };
+    const failingOnMain = i.ratio.failingOnMain;
+    const failed = i.finished.filter((r) => !r.ignored && !failingOnMain.has(r.spec)).slice(0, batch).filter((r) => r.failed).length;
     if (failed / batch <= FAIL_FAST_RATIO) return { stop: false, notRun: [] };
     return { stop: true, notRun: i.allSpecs.filter((s) => !done.has(s)) };
 }

@@ -1,7 +1,7 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 import { QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, queueEntries } from '@libs/runtime/suite';
 
-import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteCoverageMaps, InMemorySuiteQueue, InMemorySuiteRuns, InMemorySuiteSpecStats, SuiteClock, type FakeSuiteWorld } from './testing';
+import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteCoverageMaps, InMemorySuiteQueue, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
 import { type SuiteConfig, SuiteEngine } from './suite-engine';
 
 // docs/runtime/e2e-suites.md section 6, dynamic queue: every shard pulls the next spec (or a small batch) from a per-run queue
@@ -35,9 +35,10 @@ function world(spec: FakeSuiteWorld, o: { queue: boolean; cfg?: Partial<SuiteCon
     const demand = new FakeSuiteDemand(clock);
     const queue = new InMemorySuiteQueue();
     const maps = new InMemorySuiteCoverageMaps();
-    const engine = new SuiteEngine({ env: cell, runs, stats, demand, clock, maps, ...(o.queue ? { queue } : {}) });
+    const baselines = new InMemorySuiteBaselines();
+    const engine = new SuiteEngine({ env: cell, runs, stats, demand, clock, maps, baselines, ...(o.queue ? { queue } : {}) });
     const inputs = (paths: string[], extra: Record<string, unknown> = {}) => ({ config: { ...config, ...o.cfg }, specs: files(...paths), ...extra });
-    return { clock, cell, runs, stats, demand, queue, maps, engine, inputs };
+    return { clock, cell, runs, stats, demand, queue, maps, engine, inputs, baselines };
 }
 const statusOf = (o: { firstPass: Array<{ spec: string; status: string }> }) => Object.fromEntries(o.firstPass.map((s) => [s.spec, s.status]));
 const six = ['a-slow', 'b', 'c', 'd', 'e', 'f'].map((n) => `${n}.cy.ts`);
@@ -186,7 +187,9 @@ describe('the dynamic spec queue in the first pass', () => {
     it('leaves what is still queued as not_run when fail fast stops the pass', async () => {
         const names = Array.from({ length: 10 }, (_, i) => `s${i}.cy.ts`);
         const w = world({ specs: Object.fromEntries(names.map((n, i) => [n, i < 3 ? { pr: [{ fail: 'boom' }], ms: MIN } : { ms: MIN }])) }, { queue: true, cfg: { maxShards: 1 } });
-        const out = await w.engine.run(request(), w.inputs(names));
+        // Fail fast needs a main baseline where these specs passed.
+        await seedMainBaseline(w.baselines, { organizationId: ORG, environmentId: ENV, mainSha: 'a'.repeat(40), config: { ...config, maxShards: 1 } as SuiteConfig, specs: names });
+        const out = await w.engine.run(request(), w.inputs(names, { mainHistory: ['a'.repeat(40)] }));
         expect(Object.values(statusOf(out)).filter((s) => s === 'not_run').length).toBeGreaterThanOrEqual(4);
         expect(out.classification?.massFailure).toBe(true);
     });

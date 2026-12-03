@@ -109,3 +109,21 @@ describe('suite.unskippable and suite.full_run_files', () => {
         expect('error' in r ? r.error : '').toContain(why);
     });
 });
+
+describe('suite.fail_fast', () => {
+    // Behavior: the ratio stop of the first pass is on unless the recipe says false; a non-boolean is refused.
+    it('is true when absent, false when the recipe says false', () => {
+        const absent = parseRecipe(suite(CYPRESS));
+        expect(absent.ok && absent.recipe.suite?.failFast).toBe(true);
+        const off = parseRecipe(suite(`${CYPRESS}\nfail_fast: false`));
+        expect(off.ok && off.recipe.suite?.failFast).toBe(false);
+        const on = parseRecipe(suite(`${CYPRESS}\nfail_fast: true`));
+        expect(on.ok && on.recipe.suite?.failFast).toBe(true);
+    });
+
+    it.each([['a string', `${CYPRESS}\nfail_fast: "no"`], ['a number', `${CYPRESS}\nfail_fast: 0`]])('refuses %s', (_name, body) => {
+        const r = parseRecipe(suite(body));
+        expect(r.ok).toBe(false);
+        expect('error' in r ? r.error : '').toContain('fail_fast');
+    });
+});

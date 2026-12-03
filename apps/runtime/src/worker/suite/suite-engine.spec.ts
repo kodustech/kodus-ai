@@ -1,6 +1,6 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 
-import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteRuns, InMemorySuiteSpecStats, SuiteClock, type FakeSuiteWorld } from './testing';
+import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
 import { acquireSuiteClaim, type SuiteConfig, SuiteEngine } from './suite-engine';
 import { CellUnavailableError } from '../../shared/errors';
 
@@ -33,9 +33,15 @@ function world(spec: FakeSuiteWorld, cfg: Partial<SuiteConfig> = {}) {
     const runs = new InMemorySuiteRuns(clock);
     const stats = new InMemorySuiteSpecStats();
     const demand = new FakeSuiteDemand(clock);
-    const engine = new SuiteEngine({ env: cell, runs, stats, demand, clock });
-    const inputs = (paths: string[]) => ({ config: { ...config, ...cfg }, specs: files(...paths) });
-    return { clock, cell, runs, stats, demand, engine, inputs };
+    const baselines = new InMemorySuiteBaselines();
+    const engine = new SuiteEngine({ env: cell, runs, stats, demand, clock, baselines });
+    const MAIN = 'a'.repeat(40);
+    // `main` is the merge base's baseline for these specs: passed on main, but the ones in `failing`. Without it the run has no baseline.
+    const inputs = (paths: string[], main?: { failing?: string[] }) => {
+        if (main) void seedMainBaseline(baselines, { organizationId: ORG, environmentId: ENV, mainSha: MAIN, config: { ...config, ...cfg }, specs: paths, ...main });
+        return { config: { ...config, ...cfg }, specs: files(...paths), ...(main ? { mainHistory: [MAIN] } : {}) };
+    };
+    return { clock, cell, runs, stats, demand, engine, inputs, baselines };
 }
 const statusOf = (o: { firstPass: Array<{ spec: string; status: string }> }) => Object.fromEntries(o.firstPass.map((s) => [s.spec, s.status]));
 
@@ -270,7 +276,7 @@ describe('the first pass of a suite run', () => {
         it('stops the first pass when more than 25% of the first batch failed: the command is stopped, the rest is not_run, nothing re-runs and the classifier sees a mass failure', async () => {
             const w = world({ specs: spec(['s0.cy.ts', 's1.cy.ts']) }, { maxShards: 1 });
             const started = w.clock.now();
-            const out = await w.engine.run(request(), w.inputs(names));
+            const out = await w.engine.run(request(), w.inputs(names, {}));
             expect(statusOf(out)).toEqual({ ...Object.fromEntries(names.map((n) => [n, 'not_run'])), 's0.cy.ts': 'failed', 's1.cy.ts': 'failed' });
             // Two minutes of work and a poll, not ten.
             expect(w.clock.now() - started).toBeLessThan(4 * MIN);
@@ -283,7 +289,7 @@ describe('the first pass of a suite run', () => {
         it('across shards: one shard seeing the failures stops the others too', async () => {
             const w = world({ specs: spec(['s0.cy.ts', 's1.cy.ts', 's2.cy.ts']) }, { maxShards: 2 });
             const started = w.clock.now();
-            const out = await w.engine.run(request(), w.inputs(names));
+            const out = await w.engine.run(request(), w.inputs(names, {}));
             expect(Object.values(statusOf(out)).filter((s) => s === 'not_run').length).toBeGreaterThanOrEqual(4);
             expect(w.clock.now() - started).toBeLessThan(6 * MIN);
             expect(out.classification?.massFailure).toBe(true);
@@ -308,7 +314,7 @@ describe('the first pass of a suite run', () => {
 
         it('a real failure in the first spec of a shard still counts: 2 assertion failures at the start stop', async () => {
             const w = world({ specs: Object.fromEntries(names.map((n, i) => [n, { ms: MIN, ...(i <= 1 ? { pr: [assertion] } : {}) }])) }, { maxShards: 1 });
-            const out = await w.engine.run(request(), w.inputs(names));
+            const out = await w.engine.run(request(), w.inputs(names, {}));
             expect(Object.values(statusOf(out)).filter((s) => s === 'not_run').length).toBeGreaterThan(0);
         });
 
@@ -329,9 +335,55 @@ describe('the first pass of a suite run', () => {
 
         it('still stops on a real mass failure: 4 assertion failures in the first 8 judged', async () => {
             const w = world({ specs: Object.fromEntries(names.map((n, i) => [n, { ms: MIN, ...(i >= 1 && i <= 4 ? { pr: [assertion] } : {}) }])) }, { maxShards: 1 });
-            const out = await w.engine.run(request(), w.inputs(names));
+            const out = await w.engine.run(request(), w.inputs(names, {}));
             expect(Object.values(statusOf(out)).filter((s) => s === 'not_run').length).toBeGreaterThan(0);
             expect(out.classification?.massFailure).toBe(true);
+        });
+
+        describe('the ratio stop needs evidence against the PR', () => {
+            // dev: 3 of the first 5 specs failed in a login `before all` hook and 69 never ran, with no main baseline to say whose fault it was.
+            const login = Object.fromEntries(names.map((n, i) => [n, { ms: MIN, ...(i < 3 ? { pr: [{ fail: 'login hook failed' }] } : {}) }]));
+            const settled = (out: Parameters<typeof statusOf>[0]) => Object.values(statusOf(out)).filter((s) => s === 'not_run');
+
+            it('with no baseline found, 3 of the first 5 failing does not stop: every spec runs', async () => {
+                const w = world({ specs: login }, { maxShards: 1 });
+                const out = await w.engine.run(request(), w.inputs(names));
+                expect(settled(out)).toHaveLength(0);
+                expect(w.cell.starts[0].specs).toEqual(names);
+            });
+
+            it('with a baseline that holds the specs that fail, the same failures stop it', async () => {
+                const w = world({ specs: login }, { maxShards: 1 });
+                const out = await w.engine.run(request(), w.inputs(names, {}));
+                expect(settled(out).length).toBeGreaterThan(0);
+            });
+
+            it('a spec that failed on main too is not counted: no stop', async () => {
+                const w = world({ specs: login }, { maxShards: 1 });
+                const out = await w.engine.run(request(), w.inputs(names, { failing: ['s0.cy.ts', 's1.cy.ts', 's2.cy.ts'] }));
+                expect(settled(out)).toHaveLength(0);
+            });
+
+            it('a baseline that is all green but one of the three still counts the other two: it stops at 2 of 5', async () => {
+                const w = world({ specs: login }, { maxShards: 1 });
+                const out = await w.engine.run(request(), w.inputs(names, { failing: ['s0.cy.ts'] }));
+                expect(settled(out).length).toBeGreaterThan(0);
+            });
+
+            it('fail_fast false turns the ratio stop off even with a baseline where they passed', async () => {
+                const w = world({ specs: login }, { maxShards: 1, failFast: false });
+                const out = await w.engine.run(request(), w.inputs(names, {}));
+                expect(settled(out)).toHaveLength(0);
+            });
+
+            it('fail_fast false keeps the environment stop: most specs red on a dead local service still stop it, with cause environment_down', async () => {
+                const many = Array.from({ length: 14 }, (_, i) => `e${String(i).padStart(2, '0')}.cy.ts`);
+                const w = world({ specs: Object.fromEntries(many.map((n) => [n, { ms: MIN, pr: [{ fail: '`cy.request()` failed trying to load: http://127.0.0.1:5001/p/x the request failed without a response' }] }])) }, { maxShards: 1, failFast: false });
+                const out = await w.engine.run(request(), w.inputs(many));
+                const notRun = out.classification?.tests.filter((t) => t.reason === 'not_run') ?? [];
+                expect(notRun.length).toBeGreaterThan(0);
+                expect(notRun.every((t) => t.causeCode === 'environment_down')).toBe(true);
+            });
         });
 
         it('a baseline is never cut short: it is main alone and must be complete', async () => {

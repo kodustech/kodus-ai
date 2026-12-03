@@ -94,6 +94,8 @@ export interface SuiteConfig {
     service?: string;
     /** `suite.gate`: `strict` fails the run on any unclassified failure; default leaves it neutral (D4). */
     gate?: 'default' | 'strict';
+    /** `suite.fail_fast`: false turns the ratio stop off (the environment stop stays). Absent: on. */
+    failFast?: boolean;
 }
 
 export interface SuiteInputs {
@@ -384,6 +386,8 @@ interface RunCtx {
     specTimedOut: Set<string>;
     /** What the PR run was judged against: the baseline it could use (7.1) and how far main was ahead of the merge base (8.2). */
     judged?: { baselineSha?: string; baseDrift: number };
+    /** The merge base's baseline, looked up once before a PR run's first pass: fail fast reads it, and so does the classifier. */
+    baselineLookup?: { baseline?: BaselineEvidence; baseDrift: number };
     /** The files each spec exercised, read from its dumps (a baseline with coverage only); a spec whose dumps could not be read is absent. */
     coverage: Map<string, string[]>;
     /** The artifact bytes kept so far, and the chain that keeps shards' reservations in order. */
@@ -507,6 +511,7 @@ export class SuiteEngine {
 
     private async drive(ctx: RunCtx): Promise<SuiteOutcome> {
         const { req } = ctx;
+        if (req.mode !== 'baseline') ctx.baselineLookup = await this.baselineOf(ctx);
         await this.firstPass(ctx);
         const firstPass = this.firstPassOf(ctx);
         // A canary in an artifact halts the suite: nothing is re-run or judged.
@@ -1409,7 +1414,10 @@ export class SuiteEngine {
     /** More than 25% of the first batch red: stop every shard's command; what did not run is `not_run` and the classifier sees a mass failure (6.1). */
     private async checkFailFast(ctx: RunCtx, col: Collector, key: string): Promise<void> {
         if (!this.failsFast(ctx, col) || ctx.stop.signal.aborted) return;
-        const decision = failFast({ allSpecs: ctx.inputs.specs.map((s) => s.path), finished: ctx.finished });
+        // The ratio stop counts only evidence against the PR: it needs a main baseline, and a spec red on main is not the PR's.
+        const found = ctx.baselineLookup?.baseline;
+        const ratio = ctx.inputs.config.failFast !== false && found ? { failingOnMain: new Set(Object.entries(found.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec)) } : undefined;
+        const decision = failFast({ allSpecs: ctx.inputs.specs.map((s) => s.path), finished: ctx.finished, ...(ratio ? { ratio } : {}) });
         if (!decision.stop) return;
         if (decision.cause === 'environment_down') {
             await this.confirmEnvironmentDown(ctx, col, key);
@@ -1480,7 +1488,7 @@ export class SuiteEngine {
 
         const ran = firstPass.filter((s) => s.status === 'passed' || s.status === 'failed' || s.status === 'skipped').length;
         const testFailures = failures.filter((f) => f.kind === 'test');
-        const { baseline, baseDrift } = await this.baselineOf(ctx);
+        const { baseline, baseDrift } = ctx.baselineLookup ?? (await this.baselineOf(ctx));
         const usableBaseline = !!baseline && baseline.exactMergeBase && baseline.digestMatches && baseline.commitsBehindMain <= BASELINE_MAX_COMMITS_BEHIND;
         // What main already fails (the usable baseline) is not this PR's mass failure.
         const failingOnMain = usableBaseline ? new Set(Object.entries(baseline!.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec)) : undefined;

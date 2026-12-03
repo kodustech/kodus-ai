@@ -720,6 +720,10 @@
             "default",
             "strict"
           ]
+        },
+        "fail_fast": {
+          "description": "false: the first pass never stops on a share of red specs in its first batch (default true; it also needs a main baseline). A dead local service still stops it.",
+          "type": "boolean"
         }
       },
       "required": [

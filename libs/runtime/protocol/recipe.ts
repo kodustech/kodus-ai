@@ -256,6 +256,7 @@ const RecipeSuiteSchema = z.strictObject({
         .describe('A pull request that changes more files than this runs the whole suite (default 300; ignored files do not count).'),
     retries: z.strictObject({ main: z.number().int().min(1).max(2).optional() }).optional(),
     gate: z.enum(['default', 'strict']).optional().describe('strict: any unclassified failure fails the check.'),
+    fail_fast: z.boolean().optional().describe('false: the first pass never stops on a share of red specs in its first batch (default true; it also needs a main baseline). A dead local service still stops it.'),
 });
 
 export const RecipeSchema = z.strictObject({
@@ -398,6 +399,8 @@ export interface RecipeSuite {
     fullRunFiles?: number;
     retriesMain?: number;
     gate: 'default' | 'strict';
+    /** suite.fail_fast: false turns the ratio stop of the first pass off (the environment stop stays). */
+    failFast: boolean;
 }
 
 /** One other repository a recipe boots beside its own, its alias resolved. */
@@ -787,6 +790,7 @@ export function parseRecipe(text: string): RecipeParseResult {
             ...(x.full_run_files !== undefined ? { fullRunFiles: x.full_run_files } : {}),
             ...(x.retries?.main !== undefined ? { retriesMain: x.retries.main } : {}),
             gate: x.gate ?? 'default',
+            failFast: x.fail_fast ?? true,
         };
         const refused = suiteRules(suite);
         if (refused) return fail(refused);

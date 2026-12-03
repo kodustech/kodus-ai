@@ -392,6 +392,14 @@ platform cause: a PR can take its own services down). Reason: dev Run 107549ae c
 cold-emulator `cy.request()` failures and one real failure. Built and unit-tested (engine test
 with the fake env); not proven live.
 
+The ratio stop counts only evidence against the PR. It fires only when a main baseline was found for the run (the lookup of
+9.5, done once before the first pass and reused by the classifier), and a spec that baseline says failed on main is not
+counted in the batch (like an ignored one). With no baseline found (none stored, no main history, nothing in the window) the
+ratio stop does not fire: nothing shows the reds are the PR's (dev: 3 of the first 5 specs failed in a login `before all`
+hook and 69 never ran, with no baseline). `suite.fail_fast: false` (default true) turns the ratio stop off for a repository
+that wants the whole suite always. The `environment_down` stop is a different signal and needs neither the baseline nor the
+key. A spec whose test failed an attempt and passed on retry is `passed` (JUnit `flakyFailure`), so a retry never counts as red.
+
 **The classifier is unchanged**: it runs on whatever failed (a re-run only of what failed, on the PR and on main).
 Selection decides what runs; classification decides what a red means.
 
@@ -555,6 +563,7 @@ Notes:
 
 ### 9.4 Caps and mass failures
 
+- **Fail fast.** The ratio stop of the first pass (6.1) is a mass failure only when a main baseline was found and the specs red on main are left out; without a baseline, or with `suite.fail_fast: false`, a first pass with many reds runs to the end and is judged by the re-run budget below. `environment_down` is unaffected.
 - **Re-run budget.** At most `min(failed specs, 40)` specs re-run; the rest are `unclassified/budget` and the check
   says so. If more than 25% of the specs fail in the first pass, no re-run starts (a broken build or environment, not
   a flake): all are `unclassified/mass_failure`, the check fails with "most of the suite failed; this is usually the
@@ -871,7 +880,8 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
     new merge base; a `pre_existing` earlier failure is not forced in.
 14. **Risk-first order and fail fast**. Test first: within a bin, failed-before then diff-covering then the rest by
     duration; balance unchanged; 3 of the first 10 specs failing (over 25%) stops the first pass and marks the rest
-    `not_run`, 2 of 10 does not; reds on a dead local service and a shard's first spec are not counted.
+    `not_run`, 2 of 10 does not; reds on a dead local service and a shard's first spec are not counted. Only with a main
+    baseline found, and specs red on main do not count; `suite.fail_fast: false` turns it off (6.1).
 15. **Publish**: check slot, summary (with the selection reason), annotations (over 50 paged), conclusion rules; the suite's own
     check conclusion (the Run's verdict no longer reads it, 10.2).
 16. **Run orchestrator stage and CI mode trigger**; one engine, both modes' publish differences tested.

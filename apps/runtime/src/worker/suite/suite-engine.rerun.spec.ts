@@ -1,6 +1,6 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 
-import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteRuns, InMemorySuiteSpecStats, SuiteClock, type FakeSuiteWorld } from './testing';
+import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
 import { type SuiteConfig, SuiteEngine, type SuiteEngineDeps, type SuiteInputs } from './suite-engine';
 
 // docs/runtime/e2e-suites.md section 9: what the engine does with the specs that failed in the first pass. The PR
@@ -132,7 +132,10 @@ describe('re-running what failed in the first pass', () => {
     });
 
     it('more than 25% of the specs red is the environment, not the tests: nothing is re-run and nothing is a regression', async () => {
-        const w = world({ specs: { 'a.cy.ts': { pr: [{ fail: ERR }] }, 'b.cy.ts': { pr: [{ fail: ERR }] }, 'c.cy.ts': {}, 'd.cy.ts': {} } });
+        const baselines = new InMemorySuiteBaselines();
+        const w = world({ specs: { 'a.cy.ts': { pr: [{ fail: ERR }] }, 'b.cy.ts': { pr: [{ fail: ERR }] }, 'c.cy.ts': {}, 'd.cy.ts': {} } }, { deps: { baselines }, inputs: { mainHistory: ['a'.repeat(40)] } });
+        // Fail fast needs a main baseline where these specs passed.
+        await seedMainBaseline(baselines, { organizationId: ORG, environmentId: ENV, mainSha: 'a'.repeat(40), config, specs: ['a.cy.ts', 'b.cy.ts', 'c.cy.ts', 'd.cy.ts'] });
         const out = await w.run();
         expect(out.classification?.massFailure).toBe(true);
         // The two red specs, and d, which fail fast (6.1) left unrun once the first batch was over 25% red.

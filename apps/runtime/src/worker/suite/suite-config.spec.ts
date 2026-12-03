@@ -15,7 +15,7 @@ describe('the suite block of a recipe as the engine reads it', () => {
 
     it('fills the defaults: the results glob of the runner, a 25 minute shard, the ceiling of the limits', () => {
         const c = suiteConfigOf(recipeWith('suite:\n  runner: cypress\n  command: npx cypress run --spec "{specs}"\n  specs: "cypress/e2e/**/*.cy.ts"\n'))!;
-        expect(c.config).toMatchObject({ runner: 'cypress', command: 'npx cypress run --spec "{specs}"', env: {}, shardTimeoutMs: 25 * 60_000, maxShards: 16, gate: 'default' });
+        expect(c.config).toMatchObject({ runner: 'cypress', command: 'npx cypress run --spec "{specs}"', env: {}, shardTimeoutMs: 25 * 60_000, maxShards: 16, gate: 'default', failFast: true });
         expect(c.config.resultsGlob).toBe('results/*.xml');
         expect(c.specsGlob).toBe('cypress/e2e/**/*.cy.ts');
         expect(c.baseline).toBe(true);
@@ -31,10 +31,10 @@ describe('the suite block of a recipe as the engine reads it', () => {
     it('takes what the recipe sets: directory, results, shard timeout, shard ceiling, gate, env, no baseline', () => {
         const c = suiteConfigOf(
             recipeWith(
-                'suite:\n  runner: playwright\n  command: npx playwright test {specs}\n  cwd: apps/dashboard\n  specs: "e2e/**/*.spec.ts"\n  shards: 3\n  timeout: { shard: 10m }\n  env: { BASE_URL: "http://web:3000" }\n  results: { junit: "out/*.xml" }\n  baseline: false\n  gate: strict\n  ignore: ["docs/**"]\n',
+                'suite:\n  runner: playwright\n  command: npx playwright test {specs}\n  cwd: apps/dashboard\n  specs: "e2e/**/*.spec.ts"\n  shards: 3\n  timeout: { shard: 10m }\n  env: { BASE_URL: "http://web:3000" }\n  results: { junit: "out/*.xml" }\n  baseline: false\n  gate: strict\n  fail_fast: false\n  ignore: ["docs/**"]\n',
             ),
         )!;
-        expect(c.config).toMatchObject({ runner: 'playwright', cwd: 'apps/dashboard', resultsGlob: 'out/*.xml', shardTimeoutMs: 10 * 60_000, maxShards: 3, gate: 'strict', env: { BASE_URL: 'http://web:3000' } });
+        expect(c.config).toMatchObject({ runner: 'playwright', cwd: 'apps/dashboard', resultsGlob: 'out/*.xml', shardTimeoutMs: 10 * 60_000, maxShards: 3, gate: 'strict', failFast: false, env: { BASE_URL: 'http://web:3000' } });
         expect(c.baseline).toBe(false);
         expect(c.ignore).toEqual(['docs/**']);
     });

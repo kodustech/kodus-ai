@@ -45,6 +45,7 @@ export function suiteConfigOf(recipe: Pick<Recipe, 'suite'>, opts: { origin?: Se
             // A recipe that names no artifact directory still keeps its runner's screenshots (never videos: e2e-suites.md section 13).
             ...artifactsOf(s),
             gate: s.gate,
+            failFast: s.failFast,
         },
         specsGlob: s.specs,
         ignore: s.ignore,

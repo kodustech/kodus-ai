@@ -1,5 +1,5 @@
 import { type AcquireRequest, type Blocked, type Claim, type EnvError, type ExecRequest, prImageUnavailable, type StepResult } from '@libs/runtime/environment';
-import { afterLostClaim, batchSize, MAIN_HISTORY_RUNS, type MainObservation, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_LEASE_MS, type QueueEntry } from '@libs/runtime/suite';
+import { afterLostClaim, batchSize, suiteDigestOf, MAIN_HISTORY_RUNS, type MainObservation, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_LEASE_MS, type QueueEntry } from '@libs/runtime/suite';
 
 import type { CoverageMapRecord } from './coverage-collector';
 import { POLL_STATES, SURVIVOR } from './detached-exec';
@@ -222,6 +222,20 @@ export class InMemorySuiteBaselines implements Pick<PgSuiteBaselines, 'record' |
         }
         return null;
     }
+}
+
+/** A complete baseline of `mainSha` for the suite the engine will run: every spec passed on main, except the ones named in `failing`. */
+export async function seedMainBaseline(baselines: InMemorySuiteBaselines, o: { organizationId: string; environmentId: string; mainSha: string; config: Parameters<typeof suiteDigestOf>[0]; specs: readonly string[]; failing?: readonly string[] }) {
+    const failing = new Set(o.failing ?? []);
+    await baselines.record({
+        organizationId: o.organizationId,
+        environmentId: o.environmentId,
+        mainSha: o.mainSha,
+        suiteDigest: suiteDigestOf(o.config, o.specs),
+        status: 'complete',
+        specs: Object.fromEntries(o.specs.map((spec) => [spec, failing.has(spec) ? { status: 'failed' as const, durationMs: 1, errorSignature: 'boom' } : { status: 'passed' as const, durationMs: 1 }])),
+        finishedAt: new Date(),
+    });
 }
 
 /** What main said of each spec, as the Postgres store keeps it (append-only, idempotent per run and spec). */
