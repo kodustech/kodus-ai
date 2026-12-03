@@ -46,8 +46,11 @@ export class ResetPasswordUseCase implements IUseCase {
                 { password },
             );
             return { message: 'Password reset done' };
-        } catch {
-            return new InternalServerErrorException(
+        } catch (error) {
+            if (error instanceof UnauthorizedException) {
+                throw error;
+            }
+            throw new InternalServerErrorException(
                 'Something went wrong while resetting password',
             );
         }
