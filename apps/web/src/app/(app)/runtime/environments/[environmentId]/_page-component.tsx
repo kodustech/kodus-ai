@@ -344,7 +344,7 @@ export const EnvironmentDetailPage = ({
 
     return (
         <Page.Root>
-            <Page.Header sticky className="max-w-6xl">
+            <Page.Header sticky>
                 <div className="flex flex-col gap-2">
                     <NextLink
                         href="/runtime/environments"
@@ -397,7 +397,7 @@ export const EnvironmentDetailPage = ({
                 </Page.HeaderActions>
             </Page.Header>
 
-            <Page.Content className="max-w-6xl">
+            <Page.Content>
                 {!runOnly && (
                     <>
                         <LinkTabs
@@ -422,8 +422,10 @@ export const EnvironmentDetailPage = ({
                                 Advanced
                             </LinkTab>
                         </LinkTabs>
-                        <div hidden={tab !== "configuration"}>
-                            <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(17rem,2fr)]">
+                        <div
+                            className="@container"
+                            hidden={tab !== "configuration"}>
+                            <div className="grid items-start gap-4 @min-[62rem]:grid-cols-[minmax(0,1fr)_21rem]">
                                 <div className="flex min-w-0 flex-col gap-4">
                                     {env.repositories && (
                                         <EnvironmentRepositories
@@ -525,7 +527,7 @@ export const EnvironmentDetailPage = ({
                         {tab === "advanced" && (
                             <div
                                 id={ENVIRONMENT_SECTION.settings}
-                                className="flex max-w-4xl flex-col gap-3">
+                                className="flex flex-col gap-3">
                                 <RuntimeDisclosure
                                     id="setup-recipe"
                                     title="Setup recipe"

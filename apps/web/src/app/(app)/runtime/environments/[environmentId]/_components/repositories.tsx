@@ -2,7 +2,7 @@
 
 import { useId, useMemo, useState } from "react";
 import NextLink from "next/link";
-import { RuntimeDisclosure } from "@components/runtime/disclosure";
+import { InlineDisclosure } from "@components/runtime/disclosure";
 import { StatusChip } from "@components/runtime/status-chip";
 import { Button } from "@components/ui/button";
 import {
@@ -111,10 +111,12 @@ const RepositoryRow = ({
         });
     const isPrimary = repository.role === "primary";
     return (
-        <TableRow>
+        <TableRow className="[&_td]:px-3">
             <TableCell>
                 <span className="flex flex-col gap-0.5">
-                    <span className="font-medium" title={repository.fullName}>
+                    <span
+                        className="font-medium wrap-anywhere"
+                        title={repository.fullName}>
                         {repository.fullName || name}
                     </span>
                     <RoleLine repository={repository} others={others} />
@@ -125,7 +127,7 @@ const RepositoryRow = ({
                     )}
                 </span>
             </TableCell>
-            <TableCell className="font-mono text-xs">
+            <TableCell className="font-mono text-xs wrap-anywhere">
                 ws/{repository.alias}
             </TableCell>
             <TableCell>
@@ -648,13 +650,15 @@ export const EnvironmentRepositories = ({
                 ))}
             </ul>
 
-            <RuntimeDisclosure
-                title="Repository options"
+            <InlineDisclosure
+                label="Repository options"
                 summary="Run triggers, branch pairing and workspace folders">
                 <TableContainer>
-                    <Table>
+                    <Table
+                        aria-label="Repository settings"
+                        className="min-w-[33rem]">
                         <TableHeader>
-                            <TableRow>
+                            <TableRow className="[&_th]:px-3">
                                 <TableHead>Repository</TableHead>
                                 <TableHead>Folder</TableHead>
                                 <TableHead>Runs its PRs</TableHead>
@@ -704,7 +708,7 @@ export const EnvironmentRepositories = ({
                     </StatusChip>
                     The primary repository supplies the setup recipe.
                 </p>
-            </RuntimeDisclosure>
+            </InlineDisclosure>
 
             {adding && (
                 <AddRepositoryDialog
