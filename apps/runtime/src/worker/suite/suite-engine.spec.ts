@@ -171,6 +171,42 @@ describe('the first pass of a suite run', () => {
         expect(out.firstPass.every((s) => s.shard !== 1)).toBe(true);
     });
 
+    it('a shard whose boot failed on a platform step asks again once under a new key, releases the failed claim, and then runs its specs', async () => {
+        const specs = Object.fromEntries(['a', 'b', 'c'].map((n) => [`${n}.cy.ts`, { ms: 4 * MIN }]));
+        // Shard 0's first claim dies on the tarball stream (dev 2026-12-03); the retry boots.
+        const w = world({ specs, bootFailed: (r) => (r.shard === 0 && r.idempotencyKey === 'suite:sr-1:0' ? 'repo_fetch' : undefined) }, { maxShards: 3 });
+        const out = await w.engine.run(request(), w.inputs(Object.keys(specs)));
+        expect(Object.values(statusOf(out))).toEqual(['passed', 'passed', 'passed']);
+        const keys = w.cell.acquires.filter((a) => a.shard === 0).map((a) => a.idempotencyKey);
+        expect(keys).toEqual(['suite:sr-1:0', 'suite:sr-1:0:1']);
+        // The retry is the same shard, so the same host (bound to the shard, not to the key).
+        expect(w.cell.acquires.filter((a) => a.shard === 0).every((a) => a.suiteRunId === 'sr-1')).toBe(true);
+        expect(w.cell.released.length).toBeGreaterThan(0);
+        expect(out.firstPass.some((s) => s.shard === 0)).toBe(true);
+    });
+
+    it('a shard that fails its boot twice gives up: its specs go to the siblings and its demand stops being refreshed', async () => {
+        const specs = Object.fromEntries(['a', 'b', 'c'].map((n) => [`${n}.cy.ts`, { ms: 20 * MIN }]));
+        const w = world({ specs, bootFailed: (r) => (r.shard === 1 && r.idempotencyKey.startsWith('suite:sr-1:1') ? 'create_workload' : undefined) }, { maxShards: 3 });
+        const out = await w.engine.run(request(), w.inputs(Object.keys(specs)));
+        // One retry only: the original key and `:1`, never a third ask.
+        expect(w.cell.acquires.filter((a) => a.shard === 1).map((a) => a.idempotencyKey)).toEqual(['suite:sr-1:1', 'suite:sr-1:1:1']);
+        expect(Object.values(statusOf(out))).toEqual(['passed', 'passed', 'passed']);
+        expect(out.firstPass.every((s) => s.shard !== 1)).toBe(true);
+        // Once a refresh leaves the shard out (it gave up), no later row asks for it again, and the run's long shards still refresh the others.
+        const rows = w.demand.requested;
+        const gaveUp = rows.findIndex((shards) => !shards.includes(1));
+        expect(gaveUp).toBeGreaterThan(0);
+        expect(rows.length - gaveUp).toBeGreaterThan(3);
+        expect(rows.slice(gaveUp).every((shards) => !shards.includes(1))).toBe(true);
+    });
+
+    it('a claim refused for room is not retried as a failed boot: the wait already covered it', async () => {
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN } }, blocked: (r) => r.shard === 0 && r.idempotencyKey !== 'suite:sr-1:0:1' }, { maxShards: 1 });
+        await w.engine.run(request(), w.inputs(['a.cy.ts']));
+        expect(w.cell.acquires.some((a) => a.idempotencyKey === 'suite:sr-1:0:1')).toBe(false);
+    });
+
     it('asks for its hosts again while it runs, so the demand row (120 s) never lapses under a long shard', async () => {
         const w = world({ specs: { 'a.cy.ts': { ms: 12 * MIN } } }, { maxShards: 1 });
         await w.engine.run(request(), w.inputs(['a.cy.ts']));

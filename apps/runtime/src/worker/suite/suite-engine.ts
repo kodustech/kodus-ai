@@ -58,6 +58,7 @@ import type { SuiteShardHost } from '../../shared/persistence/suite-demand';
 import type { RunClaims } from '../run/ports';
 import { acquireWaitingForRoom } from '../env/capacity-wait';
 import { CellUnavailableError } from '../../shared/errors';
+import { claimIdFor } from '../../shared/claim-id';
 import { degrade, observed, settled, settledCleanup } from '../../shared/observability/degrade';
 
 export type { SuiteShardHost };
@@ -219,6 +220,15 @@ const intervalTicker: SuiteTicker = (ms, fn) => {
     timer.unref?.();
     return () => clearInterval(timer);
 };
+/**
+ * The platform's own boot steps (the blocker catalog's platformStepRule): a claim that ends on one of them failed on Kodus's side
+ * (a transient tarball stream cancel, a cell race), so asking again plausibly fixes it. cell_lost is not here: the acquire's own wait covers it.
+ */
+const RETRIABLE_BOOT_STEPS: ReadonlySet<string> = new Set(['org_key', 'claim_keys', 'claim_network', 'create_workload', 'create_observer', 'repo_source', 'repo_fetch', 'repo_upload', 'workdir']);
+/** A shard whose claim failed on a boot step asks again this many times, each with its own idempotency key (`:${attempt}`), before it gives up. */
+export const SHARD_BOOT_RETRIES = 1;
+/** The claim ended on the platform's own boot step and nothing else: a retry on the shard's host plausibly fixes it. */
+const isRetriableBoot = (b: Blocked): boolean => b.blockers.length > 0 && b.blockers.every((x) => (x.kind === 'platform' || x.kind === 'resources') && RETRIABLE_BOOT_STEPS.has(x.signature));
 /** The pause before a shard asks again for a cell the hub does not hold. */
 const SHARD_CELL_RETRY_MS = 10_000;
 const HOST_POLL_MS = 5_000;
@@ -722,32 +732,46 @@ export class SuiteEngine {
             for (const s of shard.planned) ctx.pending.delete(s);
             return;
         }
-        const acquiring = acquireSuiteClaim(this.d.env, {
-            organizationId: req.organizationId,
-            environmentId: req.environmentId,
-            runId: req.suiteRunId,
-            ref: { side: ctx.side, sha: ctx.sha },
-            consumer: 'suite',
-            idempotencyKey: `suite:${req.suiteRunId}:${shard.shard}`,
-            suiteRunId: req.suiteRunId,
-            shard: shard.shard,
-            ...(this.awaitsPrImage(ctx, ctx.side) ? { awaitPrImage: true } : {}),
-            // A bot's PR side runs as a fork's: no org secret, no approved egress host.
-            ...(ctx.side === 'pr' && req.prAuthorIsBot === true ? { forkPullRequest: true } : {}),
-        }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side)));
-        // A claim that boots for long (the PR build on its host) is not waited for once siblings have taken all of its specs.
-        const drained = new Promise<'drained'>((resolve) => ctx.drained.set(shard.shard, () => resolve('drained')));
-        const stopKeeping = this.watchClaimWait(ctx, shard.shard, `suite:${req.suiteRunId}:${shard.shard}`);
-        const claim = await Promise.race([acquiring, drained]).finally(stopKeeping);
-        if (claim === 'drained') {
-            // It still comes up some day: released the moment it does.
-            void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');
-            return;
+        // The shard's host is bound to the shard (`suite:<org>/<run>/<shard>`), not to the key: a retry under a new key lands on the same host.
+        const baseKey = `suite:${req.suiteRunId}:${shard.shard}`;
+        let claim: Claim | Blocked | 'drained';
+        for (let attempt = 0; ; attempt++) {
+            const idempotencyKey = attempt === 0 ? baseKey : `${baseKey}:${attempt}`;
+            const acquiring = acquireSuiteClaim(this.d.env, {
+                organizationId: req.organizationId,
+                environmentId: req.environmentId,
+                runId: req.suiteRunId,
+                ref: { side: ctx.side, sha: ctx.sha },
+                consumer: 'suite',
+                idempotencyKey,
+                suiteRunId: req.suiteRunId,
+                shard: shard.shard,
+                ...(this.awaitsPrImage(ctx, ctx.side) ? { awaitPrImage: true } : {}),
+                // A bot's PR side runs as a fork's: no org secret, no approved egress host.
+                ...(ctx.side === 'pr' && req.prAuthorIsBot === true ? { forkPullRequest: true } : {}),
+            }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side)));
+            // A claim that boots for long (the PR build on its host) is not waited for once siblings have taken all of its specs.
+            const drained = new Promise<'drained'>((resolve) => ctx.drained.set(shard.shard, () => resolve('drained')));
+            const stopKeeping = this.watchClaimWait(ctx, shard.shard, idempotencyKey);
+            claim = await Promise.race([acquiring, drained]).finally(stopKeeping);
+            if (claim === 'drained') {
+                // It still comes up some day: released the moment it does.
+                void settledCleanup(acquiring.then((c) => this.adopt(ctx, c, false)), 'suite_cleanup');
+                return;
+            }
+            // A boot that failed on the platform's side is asked again once, on the shard's own host: the failed claim is released first
+            // so its host serves the retry. The new key is a new claim: the hub may answer the old key with the failed claim it recorded.
+            if (!isBlocked(claim) || attempt >= SHARD_BOOT_RETRIES || !isRetriableBoot(claim) || ctx.stop.signal.aborted || this.cancelled(ctx) || ctx.prImageCause) break;
+            const failedId = claim.held?.claimId ?? claimIdFor(req.organizationId, idempotencyKey);
+            this.d.log?.({ msg: 'suite.shard_boot_retry', suiteRunId: req.suiteRunId, shard: shard.shard, attempt: attempt + 1, signature: claim.blockers[0]?.signature });
+            await settledCleanup(this.d.env.release(failedId), 'suite_cleanup', { claimId: failedId });
         }
         if (isBlocked(claim)) {
             // Its specs stay up for the siblings that are still running; what nobody takes is `infra` at the end of the pass.
             shard.blocked = true;
             ctx.prImageCause ??= prImageUnavailableMessage(claim);
+            // The shard gave up: its host is no longer asked for (keepDemand would hold it idle until the run ends).
+            ctx.demandShards.delete(shard.shard);
             return;
         }
         this.adopt(ctx, claim, true);

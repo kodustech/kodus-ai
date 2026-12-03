@@ -442,6 +442,8 @@ export interface FakeSuiteWorld {
     specs: Record<string, FakeSpec>;
     /** An acquire this answers true for is blocked (no host, no capacity). */
     blocked?: (req: AcquireRequest) => boolean;
+    /** An acquire this answers a platform step for ends as a failed boot (`boot_failed` on that step, e.g. `repo_fetch`): the claim exists, failed. */
+    bootFailed?: (req: AcquireRequest) => string | undefined;
     /** An acquire this answers a cause for is refused as `PR image unavailable: <cause>` (the hub's answer for a Run's shard with no PR image). */
     prImageUnavailable?: (req: AcquireRequest) => string | undefined;
     /** The cell has no exec service: every exec that names one is answered exec_service_unavailable. */
@@ -515,6 +517,8 @@ export class FakeSuiteCell {
     async acquire(req: AcquireRequest): Promise<Claim | Blocked> {
         this.acquires.push(req);
         if (this.world.blocked?.(req)) return { status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity', message: 'no host' }] };
+        const step = this.world.bootFailed?.(req);
+        if (step !== undefined) return { status: 'blocked', blockers: [{ kind: 'platform', signature: step, message: `${step} failed` }] };
         const noImage = this.world.prImageUnavailable?.(req);
         if (noImage !== undefined) return prImageUnavailable(noImage);
         const delay = this.world.acquireDelayMs?.(req);
