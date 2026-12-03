@@ -311,3 +311,62 @@ export const triggerLabel = (trigger: string | null) =>
 
 /** Where the organization's Runtime usage lives: the Runtime tab of the Usage screen. */
 export const RUNTIME_USAGE_HREF = "/token-usage?tab=runtime";
+
+export type MachineUsageMetric = "usd" | "gbMinutes" | "vcpuMinutes";
+
+export type PullRequestMachineUsage = {
+    key: string;
+    repositoryId: string | null;
+    repositoryName: string;
+    prNumber: number;
+    runs: RuntimeUsageRun[];
+    usd: number | null;
+    gbMinutes: number | null;
+    vcpuMinutes: number | null;
+    partial: Record<MachineUsageMetric, boolean>;
+};
+
+const MACHINE_USAGE_METRICS: readonly MachineUsageMetric[] = [
+    "usd",
+    "gbMinutes",
+    "vcpuMinutes",
+];
+
+/** Retries share a PR, but identical numbers on different repositories stay separate. */
+export const pullRequestMachineUsage = (
+    runs: readonly RuntimeUsageRun[],
+): PullRequestMachineUsage[] => {
+    const groups = new Map<string, PullRequestMachineUsage>();
+    for (const run of runs) {
+        if (run.prNumber === null || run.prNumber < 1) continue;
+        const repository = run.repositoryId ?? run.repositoryName ?? run.runId;
+        const key = JSON.stringify([repository, run.prNumber]);
+        let row = groups.get(key);
+        if (!row) {
+            row = {
+                key,
+                repositoryId: run.repositoryId,
+                repositoryName:
+                    run.repositoryName ??
+                    run.repositoryId ??
+                    "Repository unavailable",
+                prNumber: run.prNumber,
+                runs: [],
+                usd: null,
+                gbMinutes: null,
+                vcpuMinutes: null,
+                partial: { usd: false, gbMinutes: false, vcpuMinutes: false },
+            };
+            groups.set(key, row);
+        }
+        row.runs.push(run);
+        for (const metric of MACHINE_USAGE_METRICS) {
+            const value = run.machine[metric];
+            if (value === null) row.partial[metric] = true;
+            else row[metric] = (row[metric] ?? 0) + value;
+        }
+        row.partial.gbMinutes ||= run.machine.unmeasured.memory > 0;
+        row.partial.vcpuMinutes ||= run.machine.unmeasured.cpu > 0;
+    }
+    return [...groups.values()];
+};

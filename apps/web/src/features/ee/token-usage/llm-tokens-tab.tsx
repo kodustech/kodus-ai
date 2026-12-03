@@ -129,7 +129,7 @@ export async function LlmTokensTab({
             typeof params.repositoryId === "string"
                 ? params.repositoryId
                 : undefined,
-        byok: isBYOK,
+        byok: isBYOK && params.scope !== "all",
     };
 
     // Same-length window immediately before the selected one — powers the
@@ -336,6 +336,7 @@ export async function LlmTokensTab({
             byTaskArea={byTaskArea}
             byTaskModelSpan={byTaskModelSpan}
             reviewRows={reviewData ?? []}
+            showUsageScope={isBYOK}
             previousTotals={previousTotals}
             summary={summary}
             activeDayCount={activeDayCount}

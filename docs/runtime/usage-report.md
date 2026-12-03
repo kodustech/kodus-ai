@@ -6,8 +6,8 @@ What one org's Kody Runtime used in one UTC month, to price it: Runs, setups and
 LLM tokens and their cost. Owner only. Terms are in [glossary.md](glossary.md).
 
 - API: `GET /runtime/settings/usage?month=YYYY-MM&repositoryId=&environmentId=` and `GET /runtime/settings/usage/export`
-  (same query, CSV, one line per Run). `checkRole(OWNER)`, in the RBAC manifest. 503 without `RUNTIME_DATABASE_READ_URL`.
-- Screen: Kody Runtime → Settings → Usage (`/runtime/settings/usage`).
+  (same query, machine usage CSV, one line per Run). `checkRole(OWNER)`, in the RBAC manifest. 503 without `RUNTIME_DATABASE_READ_URL`.
+- Open the monthly report under Usage → Runtime machines (`/token-usage?tab=runtime`). The chart sums Runs by repository and PR. LLM Tokens shows Runtime under “Where tokens go” and includes its model spend in the per-model breakdown.
 - Code: `libs/runtime/api/domain/usage-report.ts` (every formula), `application/use-cases/usage-report.use-case.ts`,
   `infrastructure/pg-runtime-usage-report.reader.ts`, `infrastructure/telemetry-llm-spend.reader.ts`.
 

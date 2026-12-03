@@ -19,6 +19,9 @@ import {
 
 import { RuntimeUsageContent } from "./usage-report";
 
+jest.mock("recharts", () => ({
+    ResponsiveContainer: () => null,
+}));
 jest.mock("next/navigation", () => ({
     usePathname: () => "/token-usage",
 }));
@@ -162,31 +165,98 @@ beforeEach(() => {
 });
 
 describe("the Runtime usage content", () => {
-    it("shows the owner the summary first, then each Run, and 'Not measured' where nothing was read", () => {
+    it("charts machine usage, groups retries, and keeps LLM spend out of the report", () => {
         (usePermission as jest.Mock).mockReturnValue(true);
+        const first = report.runs[0];
+        (useRuntimeUsageReport as jest.Mock).mockReturnValue({
+            data: {
+                ...report,
+                runs: [
+                    first,
+                    { ...first, runId: "retry" },
+                    {
+                        ...first,
+                        runId: "other-repo",
+                        repositoryId: "repo-2",
+                        repositoryName: "acme/api",
+                    },
+                ],
+            },
+            isLoading: false,
+            isError: false,
+        });
         render(<RuntimeUsageContent />);
 
-        const sections = screen
-            .getAllByRole("region")
-            .map((s) => s.getAttribute("aria-label"));
-        expect(sections).toEqual([
-            "Cost of a Run",
-            "How Runs are priced",
-            "What would a month cost?",
-            "This month",
-            "LLM by agent",
-            "Machine time",
-            "Runs",
-        ]);
-        const runs = screen.getByRole("region", { name: "Runs" });
-        expect(within(runs).getByText("acme/shop #7")).toBeInTheDocument();
-        expect(within(runs).getByText("@kody runtime")).toBeInTheDocument();
-        expect(within(runs).getByText("Ready pool")).toBeInTheDocument();
         expect(
-            within(
-                screen.getByRole("region", { name: "This month" }),
-            ).getByText("LLM").nextSibling,
-        ).toHaveTextContent("Not measured");
+            screen.getByText("Machine usage by pull request"),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole("img", { name: /Cost by pull request/ }),
+        ).toBeInTheDocument();
+        const table = screen.getByRole("table", {
+            name: "Machine usage per pull request",
+        });
+        expect(within(table).getAllByRole("row")).toHaveLength(3);
+        expect(
+            within(table).getByRole("link", { name: "#7 · acme/shop" }),
+        ).toHaveAttribute("href", "/pull-requests/repo-1/7?tab=runtime");
+        expect(within(table).getByText("$0.02")).toBeInTheDocument();
+        fireEvent.click(
+            within(table).getByRole("button", {
+                name: "View 2 runs for #7 · acme/shop",
+            }),
+        );
+        expect(
+            table.querySelector('a[href="/runtime/runs/retry"]'),
+        ).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "CPU" }));
+        expect(
+            screen.getByText("No cpu data for these pull requests."),
+        ).toBeInTheDocument();
+        expect(
+            screen.queryByText(/LLM by agent|Token usage|Total cost/),
+        ).not.toBeInTheDocument();
+    });
+
+    it("filters the chart and activity by exact PR number in the selected report", () => {
+        (usePermission as jest.Mock).mockReturnValue(true);
+        const first = report.runs[0];
+        (useRuntimeUsageReport as jest.Mock).mockReturnValue({
+            data: {
+                ...report,
+                runs: [first, { ...first, runId: "run-2", prNumber: 70 }],
+            },
+            isLoading: false,
+            isError: false,
+        });
+        render(<RuntimeUsageContent />);
+
+        const filters = screen.getByRole("group", {
+            name: "Machine usage filters",
+        });
+        for (const name of ["Month", "Repository", "Environment"]) {
+            expect(
+                within(filters).getByRole("combobox", { name }),
+            ).toBeInTheDocument();
+        }
+        const input = screen.getByRole("searchbox", {
+            name: "Filter by PR number",
+        });
+        fireEvent.change(input, { target: { value: "#7" } });
+        expect(
+            screen.getByRole("link", { name: "#7 · acme/shop" }),
+        ).toBeInTheDocument();
+        expect(
+            screen.queryByRole("link", { name: "#70 · acme/shop" }),
+        ).not.toBeInTheDocument();
+
+        fireEvent.change(input, { target: { value: "8" } });
+        expect(
+            screen.getByText("No matching pull requests in this report."),
+        ).toBeInTheDocument();
+        expect(
+            screen.queryByRole("img", { name: /Cost by pull request/ }),
+        ).not.toBeInTheDocument();
     });
 
     it("adds an e2e suite table when the month has suite runs: a line per kind with runs and machine minutes, and only the savings it measured", () => {
@@ -209,12 +279,7 @@ describe("the Runtime usage content", () => {
             isError: false,
         });
         render(<RuntimeUsageContent />);
-        const sections = screen
-            .getAllByRole("region")
-            .map((s) => s.getAttribute("aria-label"));
-        expect(sections.indexOf("e2e suite")).toBe(
-            sections.indexOf("Machine time") + 1,
-        );
+        fireEvent.click(screen.getByText("Machine usage details"));
         const suite = screen.getByRole("region", { name: "e2e suite" });
         expect(suite).toHaveTextContent("1,840 machine minutes");
         const rows = within(suite)

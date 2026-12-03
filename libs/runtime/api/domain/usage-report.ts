@@ -596,11 +596,6 @@ export const USAGE_CSV_COLUMNS = [
     'machine_usd_estimate',
     'machine_usd_at_unit_price',
     'machine_paid_by',
-    'llm_tokens',
-    'llm_usd',
-    'llm_usd_paid_by_org',
-    'total_usd',
-    'complete',
 ] as const;
 
 /**
@@ -646,11 +641,6 @@ export function usageReportCsv(report: RuntimeUsageReport): string {
             machine_usd_estimate: r.machine.usd,
             machine_usd_at_unit_price: r.machine.unitUsd,
             machine_paid_by: r.machine.paidBy,
-            llm_tokens: r.llm.source === 'telemetry' ? r.llm.tokens : null,
-            llm_usd: r.llm.usd,
-            llm_usd_paid_by_org: r.llm.source === 'telemetry' ? r.llm.customerUsd : null,
-            total_usd: r.totalUsd,
-            complete: r.complete,
         };
         lines.push(USAGE_CSV_COLUMNS.map((c) => csvCell(row[c])).join(','));
     }

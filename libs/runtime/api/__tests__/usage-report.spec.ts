@@ -384,8 +384,10 @@ describe('the usage report CSV', () => {
             return cells[cols.indexOf(name)];
         };
         expect(cell('repository')).toBe('"\'=HYPERLINK(""x"")"');
-        expect(cell('llm_usd')).toBe('');
-        expect(cell('llm_tokens')).toBe('');
+        expect(cols).not.toContain('llm_usd');
+        expect(cols).not.toContain('llm_tokens');
+        expect(cols).not.toContain('llm_usd_paid_by_org');
+        expect(cols).not.toContain('total_usd');
         expect(cell('start')).toBe('');
         expect(cell('wall_minutes')).toBe('12');
         expect(cell('pr_boot_phases')).toBe('compose up=40000');
