@@ -410,14 +410,8 @@ month end + 7 d. Later changes (credits, refunds) are Correction lines in the cu
 | `runtime.usage.at_risk_seconds{kodus.runtime.usage.meter}` | counter | at-risk windows written |
 | `runtime.usage.ingest_lag` | gauge (s) | oldest billing span not yet in the ledger |
 | log events | — | `cost.reconcile.ran`, `cost.reconcile.drift`, `cost.reconcile.failed`, `cost.period.finalized`, `cost.correction.booked`, `usage.interval.expired`, `usage.event.duplicate` |
-| **RuntimeCostReconcileDrift** | warning | AWS > 2% or > US$ 5 per day; LLM > 1% or > US$ 1 per provider-day; for 1 run |
-| **RuntimeCostReconcileStale** | warning | no successful reconcile per source in 36 h |
-| **RuntimeCostUntrackedInstance** | warning | any untracked instance-hour in the last reconcile |
-| **RuntimeUsageAtRiskHigh** | warning | at-risk seconds > 1% of claim seconds over 24 h |
-| **RuntimeUsageIngestLagging** | warning | `ingest_lag` > 30 min for 15 m |
 
-Each alert gets an entry in [alerts.md](alerts.md) and a promtool test, as the existing rules
-(`scripts/runtime/test-alert-rules.sh`). The new dimensions (`kodus.runtime.cost.source`, `kodus.runtime.usage.meter`,
+A drift, a stale reconcile or untracked instance-hours are the log events above; the runbook is [alerts.md](alerts.md). The new dimensions (`kodus.runtime.cost.source`, `kodus.runtime.usage.meter`,
 `closed_by`) and metrics go into `libs/runtime/telemetry/taxonomy.json` first; no id is a label.
 
 ## 5. Test plan

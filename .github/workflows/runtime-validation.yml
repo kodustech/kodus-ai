@@ -206,7 +206,3 @@ jobs:
                   persist-credentials: false
             - name: Test offline resource-profile analyzer
               run: python3 -m unittest discover -s scripts/runtime-validation/resource-profile -p 'test_*.py'
-            # promtool from the pinned Prometheus image: the alert rules, their
-            # unit tests, and every dashboard query parses.
-            - name: Test the Runtime alert rules and dashboard queries
-              run: scripts/runtime/test-alert-rules.sh

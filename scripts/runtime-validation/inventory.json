@@ -98,7 +98,6 @@
             "apps/runtime/src/shared/observability/degrade.spec.ts",
             "apps/runtime/src/shared/observability/logger.spec.ts",
             "apps/runtime/src/shared/observability/no-silent-catch.rule.spec.ts",
-            "apps/runtime/src/shared/observability/observability-as-code.spec.ts",
             "apps/runtime/src/shared/observability/observed-sites.spec.ts",
             "apps/runtime/src/shared/observability/otel.spec.ts",
             "apps/runtime/src/shared/observability/silent-catch-baseline.spec.ts",

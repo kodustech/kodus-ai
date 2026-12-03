@@ -8,9 +8,10 @@ the dashboards (part 6), the Health screen (part 7), what a deploy needs (part 8
 Terms are in [glossary.md](glossary.md); the runbook is [alerts.md](alerts.md). Checked against the code of
 2026-11-12; every claim names its file.
 
-The stack is the product's: OpenTelemetry (traces over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, Prometheus
-metrics), BetterStack for incidents (Alertmanager routes the Runtime's alerts there), and the product's own records
-(the Run projection, the setups, the usage spans in `observability_telemetry`) for the screens. Nothing here adds a
+The stack is the product's: structured JSON logs on each process's stdout, OpenTelemetry traces over OTLP/HTTP when
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set, and the product's own records (the Run projection, the setups, the usage spans in
+`observability_telemetry`) for the screens. No alert rules and no dashboards: troubleshooting reads the logs and the
+records ([alerts.md](alerts.md)). Nothing here adds a
 store: the Health screen reads what the Run page, Environment Health and the usage report already read.
 
 ## 1. Inventory
@@ -401,51 +402,12 @@ Tests: `libs/runtime/health/stuck.spec.ts` crosses every bound with a fake clock
 
 ## 5. Alerts
 
-Prometheus rules ([runtime-alerts.rules.yml](../../apps/runtime/observability/prometheus/runtime-alerts.rules.yml)), one
-promtool unit test per rule, run by `scripts/runtime/test-alert-rules.sh` (local promtool, else the pinned
-`prom/prometheus:v3.5.0` image). The product's own alerting path is BetterStack (`IncidentManagerService`, crons in the
-product worker that read Mongo); the Runtime's processes are Prometheus-native, so its rules go through Alertmanager to
-BetterStack. Every rule links its entry in [alerts.md](alerts.md); `observability-as-code.spec.ts` checks the links, that
-every alert has a test, and that rules and dashboards read only catalog metrics and labels.
-
-| Alert | Severity | Rule |
-| --- | --- | --- |
-| RuntimeItemStuck | warning | `max by (subject, state) (runtime_stuck_items{subject!~"cell\|suite_shard"}) > 0` for 5 m |
-| RuntimeSuiteShardStuck | warning | `max by (state) (runtime_stuck_items{subject="suite_shard"}) > 0` for 5 m |
-| RuntimeHangDetectorNotRunning | warning | no `runtime_maintenance_pass_total{outcome="ran"}` in 10 m, for 10 m |
-| RuntimeClaimsPastHardExpiry | warning | `increase(runtime_claim_hard_expired_total[30m]) > 3` |
-| RuntimeBlockerSignatureSpike | warning | a signature class ≥ 5 in an hour |
-| RuntimeSetupSuccessRateLow | warning | active / all setups over 6 h < 0.5 with ≥ 4 setups, for 15 m |
-| RuntimeBootP95Regression | warning | Run `ready_wait` p95 > 1.5 × a day before and > 2 min, for 30 m |
-| RuntimeNoKodusCellConnected | page | no Kodus cell connected for 5 m |
-| RuntimeCellSilent | warning | heartbeat age > 60 s or a `connected_silent` cell, for 2 m |
-| RuntimeCellsFull | warning | no free slot on any connected cell of an owner, for 15 m |
-| RuntimeCellDeadman | page | `cell_deadman_state == 2` |
-| RuntimeAdmissionNotDraining | warning | oldest admission wait > 20 min, for 10 m |
-| RuntimeSecurityEvent | page | any `runtime_security_event_total` in 5 m |
-| RuntimeCellExfiltrationAlert | page | any `cell_exfiltration_alerts_total` or `cell_injector_alerts_total` in 5 m |
-| RuntimeOpenBaoDown | page | `cell_openbao_up == 0` for 2 m |
-| RuntimeDailyCostHigh | warning | 24 h machine time and tokens at the configured prices > the threshold, for 15 m (off at threshold 0) |
+None. The conditions an operator acts on are log lines: `runtime.stuck` (the hang detector), `suite.shard_blocked`,
+`fleet.host_logs.begin` and the blocker rows the Run page shows. The runbook is [alerts.md](alerts.md).
 
 ## 6. Dashboards
 
-Grafana JSON in [`apps/runtime/observability/grafana`](../../apps/runtime/observability/grafana) (datasource input
-`DS_PROMETHEUS`), every query a catalog metric, every query parsed by promtool in `test-alert-rules.sh`:
-
-- **Kody Runtime · Overview** (`kody-runtime-overview`): Kodus cells connected, stuck now, Runs and regressions in 24 h,
-  Runs by verdict and by trigger, Run boot p50/p95 against a day before, boot phases p95, Run duration p95 by final
-  state, queue wait, setups by outcome and recipe origin, setup success rate, probe verdicts, export p95 by step.
-- **Kody Runtime · Cost** (`kody-runtime-cost`): machine and LLM US$ of 24 h at the configured prices, GB·min and tokens
-  of 24 h, GB·min and tokens by org (top 10), GB·min and vCPU·min by consumer, machine time by cell owner, tokens by task
-  and type, LLM budget used, sandbox operations.
-- **Kody Runtime · Cells** (`kody-runtime-cells`): full cells, free slots, oldest heartbeat, OpenBao up, sessions by
-  isolation and driver, open claims by state and consumer, claim transitions, pool and bake hits, warm pool per cell,
-  memory committed and allocatable, capacity waits and renewals, sandbox create latency, egress denied (hub and proxy),
-  injector swaps and alerts, dead-man state, hub delivery and refused frames.
-- **Kody Runtime · Stuck and errors** (`kody-runtime-stuck-errors`): stuck now, security events, maintenance passes,
-  oldest admission wait, stuck items by subject and state, newly stuck, blockers by signature class (top 15) and by kind
-  and consumer, admission queue, steps by kind and outcome, claims past their ceiling, hub background errors and
-  overloads, security events, evidence write failures.
+None. The Health screen (part 7) and the Run page read the database.
 
 ## 7. The Health screen
 
@@ -510,52 +472,16 @@ domain and the use case), `pg-runtime-speed.reader.integration.spec.ts` (the que
 
 | Need | What | Where it is configured |
 | --- | --- | --- |
-| Metrics, control plane | `RUNTIME_METRICS_PORT` on the runtime-worker and the hub; Prometheus scrapes each replica | `apps/runtime/src/shared/config.ts`, `otel.ts` |
-| Metrics, cells | the cell's `-metrics-addr` (default `127.0.0.1:9466`), the injector's `-metrics-addr` (off by default; e.g. `127.0.0.1:9467`); a Prometheus agent on each cell host remote-writing to the central Prometheus through the cell's outbound connection, never an inbound port (8.1) | `cmd/cell/config.go`, `cmd/injector/main.go`, `apps/runtime/observability/prometheus/cell-agent.yml` |
+| Metrics, control plane | `RUNTIME_METRICS_PORT` on the runtime-worker and the hub opens `/metrics` (off when unset; nothing reads it today) | `apps/runtime/src/shared/config.ts`, `otel.ts` |
+| Metrics, cells | the cell's `-metrics-addr` (default `127.0.0.1:9466`), the injector's `-metrics-addr` (off by default): loopback `/metrics`, read by nothing today | `cmd/cell/config.go`, `cmd/injector/main.go` |
 | Egress proxy counters | on the proxy's mTLS control port: a scrape needs a client certificate of the agent's group, or a relay through the cell | `cmd/egress/main.go` |
 | Traces | an OTLP/HTTP collector (OpenTelemetry Collector, Apache-2.0) and `OTEL_EXPORTER_OTLP_ENDPOINT` on the runtime-worker, the hub, the preview edge and the cells; a trace backend behind it (Tempo, Jaeger) | the standard `OTEL_*` variables |
 | Service names | each process names itself: `service.name` `runtime-hub`, `runtime-worker`, `runtime-preview-edge` (`apps/runtime/src/shared/observability/resource.ts`) and `runtime-cell` (`cmd/cell/main.go`, `internal/telemetry`; the cell exports traces only with `OTEL_EXPORTER_OTLP_ENDPOINT` set); `service.instance.id` the hub's and the edge's `RUNTIME_REPLICA_ID` (a random UUID per process on the worker), `service.version` the worker's `RUNTIME_RELEASE_VERSION`. `OTEL_RESOURCE_ATTRIBUTES` adds attributes (`deployment.environment.name=…`) and `OTEL_SERVICE_NAME` overrides the name: set it per service, never in an env file several services share (`$CERTS/container.env` is shared by the three TS services) | the standard `OTEL_*` variables |
-| Rules | load `runtime-alerts.rules.yml` and an edited `runtime-settings.rules.yml` (the cost threshold and prices) | Prometheus `rule_files` |
-| Alert routing | Alertmanager: `severity="page"` to the on-call, `warning` to the team channel, both to BetterStack's Alertmanager integration | Alertmanager config (outside this repo) |
-| Dashboards | import the four JSON files, choose the Prometheus datasource | Grafana |
 | Health screen | the read-only role re-granted (`runtime-reader-grants.sql` now lists `runtime_cell_sessions`) | run the grants after the release |
 | Deploy order | runtime-worker before the API and the product worker (the `traceparent` fields); hub and cells in any order | — |
 | Guest trace | `-sandbox-guest-trace` only with a sandbox image built from this commit or later | `cmd/cell/sandbox.go` |
 
 No new environment variable: the switches are the standard `OTEL_*`, the existing `RUNTIME_METRICS_PORT` and flags.
-
-### 8.1 Cell metrics without an inbound port
-
-```mermaid
-flowchart LR
-    subgraph cellhost[Cell host]
-        C["cell /metrics<br/>127.0.0.1:9466"] -->|scrape| A["Prometheus --agent<br/>cell-agent.yml"]
-        A -->|"remote_write 127.0.0.1:9091"| T["metrics tunnel<br/>ssh -N -L 9091"]
-    end
-    subgraph vm[Central Prometheus host]
-        G["write gate (nginx)<br/>127.0.0.1:9091<br/>POST /api/v1/write only"] --> P["Prometheus<br/>--web.enable-remote-write-receiver"]
-    end
-    T -->|"outbound SSH, permitopen 127.0.0.1:9091"| G
-```
-
-- **Agent.** Prometheus in agent mode (`--agent`, the same release as the central one, Apache-2.0) scrapes the
-  cell on loopback and keeps a WAL, so samples survive a dropped tunnel. Its config is
-  `apps/runtime/observability/prometheus/cell-agent.yml`: label `cell` and `instance` = the cell's id (the alerts group
-  by `instance`), metric names untouched (the dashboards and rules query `cell_*` as the cell writes them).
-- **Path.** Where the cell host reaches the metrics host over an SSH tunnel, a tunnel of its own that forwards a
-  loopback port to the write gate's port, with the hub tunnel's key, not one more forward on the hub tunnel: adding a
-  forward there means restarting the tunnel that carries the cell's hub session.
-- **Gate.** The forward reaches a write-only nginx (BSD-2-Clause) in front of Prometheus: `POST /api/v1/write` passes,
-  everything else answers 403. A forward straight to Prometheus's 9090 would let the cell host read every series and,
-  with `--web.enable-lifecycle`, stop Prometheus.
-- **Why not OTLP.** Prometheus's OTLP receiver and an OpenTelemetry Collector between them rename the metrics (unit
-  and `_total` suffixes) and the collector's Prometheus receiver is only in the contrib build; remote write keeps the
-  names the dashboards use.
-- **What only the operator grants.** A `permitopen` for the write gate's loopback port on the cell tunnel key's
-  `authorized_keys` line on the metrics host. Without it each send is refused ("administratively prohibited") and the
-  agent keeps retrying from its WAL. No security group, IAM or egress change: the connection is the SSH one the cell
-  already makes. For the cell's traces (`OTEL_EXPORTER_OTLP_ENDPOINT` on the cell, unset today), the same shape needs
-  a `permitopen` for the OTLP HTTP port and a forward to the collector.
 
 ## 9. What is still missing
 
@@ -564,14 +490,12 @@ flowchart LR
   product decision (a metrics port in the API and the worker).
 - The product has no OTel trace SDK: the webhook and the trigger name the trace but write no span of their own.
 - LLM US$ is not a metric: the worker counts its gateway's tokens; the recipe author and the test planner (in the
-  product) are counted only in the usage spans. The cost alert's LLM part is an estimate at a blended price.
+  product) are counted only in the usage spans.
 - `cmd/reaper` serves no `/metrics`; the resolver and the observer have no metrics; the egress proxy's counters need an
   mTLS scrape.
-- Cell metrics reach the central Prometheus only once the cell host runs the agent of 8.1 and the owner adds its
-  `permitopen`.
 - The cell's warm pool count, admission requests and DBOS workflows are not readable from the API (Health says so).
 - Cell → hub frames carry no traceparent (the hub's spans join by claim and step).
-- Nothing here has run on the dev cell or in production: no collector, no Prometheus, no alert fired, no dogfood week
+- Nothing here has run on the dev cell or in production: no collector, no dogfood week
   (§11).
 
 ## Appendix A. Where each control-plane metric is recorded
