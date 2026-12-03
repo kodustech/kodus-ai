@@ -89,7 +89,7 @@ const ok = (stepId: string, stdout: string): StepResult => ({ stepId, exitCode: 
 
 // ---- in-memory twins of the stores (the same public methods, the same rules the integration specs hold the Postgres ones to)
 
-export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | 'latestForPr' | 'finish' | 'savePlan' | 'markShard' | 'closeShards' | 'shards' | 'recordShardDiagnostics' | 'recordShardBlocker' | 'recordResults' | 'recordArtifacts' | 'results'> {
+export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | 'latestForPr' | 'markRunning' | 'finish' | 'savePlan' | 'markShard' | 'closeShards' | 'shards' | 'recordShardDiagnostics' | 'recordShardBlocker' | 'recordResults' | 'recordArtifacts' | 'results'> {
     /** Each shard's moments as markShard wrote them, by `<suiteRunId>|<shard>`. */
     readonly moments = new Map<string, { running?: number; finished?: number }>();
     readonly runs = new Map<string, StoredSuiteRun>();
@@ -108,6 +108,10 @@ export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | '
     }
     async latestForPr(organizationId: string, environmentId: string, prNumber: number, before?: Date) {
         return [...this.runs.values()].filter((r) => r.mode !== 'shadow' && r.organizationId === organizationId && r.environmentId === environmentId && r.prNumber === prNumber && (!before || r.requestedAt.getTime() < before.getTime())).sort((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime())[0] ?? null;
+    }
+    async markRunning(organizationId: string, suiteRunId: string) {
+        const r = this.runs.get(suiteRunId);
+        if (r && r.organizationId === organizationId && r.state === 'requested' && !r.finishedAt) r.state = 'running';
     }
     async finish(organizationId: string, suiteRunId: string, state: SuiteRunState, at: Date, end: SuiteRunEnd = {}) {
         const r = this.runs.get(suiteRunId);

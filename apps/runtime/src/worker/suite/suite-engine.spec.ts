@@ -46,6 +46,19 @@ function world(spec: FakeSuiteWorld, cfg: Partial<SuiteConfig> = {}) {
 const statusOf = (o: { firstPass: Array<{ spec: string; status: string }> }) => Object.fromEntries(o.firstPass.map((s) => [s.spec, s.status]));
 
 describe('the first pass of a suite run', () => {
+    it('moves the run from requested to running when its first shard has a host, before any result is recorded', async () => {
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN } } });
+        const seen: string[] = [];
+        const record = w.runs.recordResults.bind(w.runs);
+        w.runs.recordResults = async (...a: Parameters<typeof record>) => {
+            seen.push((await w.runs.get(ORG, 'sr-1'))?.state ?? 'missing');
+            return record(...a);
+        };
+        await w.engine.run(request(), w.inputs(['a.cy.ts']));
+        expect(seen.length).toBeGreaterThan(0);
+        expect(new Set(seen)).toEqual(new Set(['running']));
+    });
+
     it('spreads the specs over the hosts it asks for, balanced by the stored durations, one host per shard', async () => {
         const w = world({ specs: { 'a.cy.ts': { ms: 9 * MIN }, 'b.cy.ts': { ms: 8 * MIN }, 'c.cy.ts': { ms: 4 * MIN }, 'd.cy.ts': { ms: 3 * MIN }, 'e.cy.ts': { ms: 2 * MIN } } });
         for (const [spec, ms] of [['a.cy.ts', 9], ['b.cy.ts', 8], ['c.cy.ts', 4], ['d.cy.ts', 3], ['e.cy.ts', 2]] as const) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec, status: 'passed', durationMs: ms * MIN }]);

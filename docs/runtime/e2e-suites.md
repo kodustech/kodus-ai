@@ -433,6 +433,7 @@ SpecResult { spec, tests: [{ title, status: passed|failed|skipped|pending, attem
 - **Tables** (Runtime Postgres, the Runtime owns them like `runtime_kept_check_results`): `runtime_suite_runs`,
   `runtime_suite_shards`, `runtime_suite_results` (one row per spec per phase: `shard`, `rerun_pr`, `rerun_main`),
   `runtime_suite_baselines`, `runtime_suite_spec_stats`.
+- **Run state.** A run row is `requested` from its insert until its first shard has a host (`SuiteEngine.markShard`, `PgSuiteRuns.markRunning`), then `running` until the conclusion (`finish`). The move is best effort (`suite_run_mark_running` counts a failed write) and never moves a finished run back.
 - **Artifacts.** Screenshots, videos, traces go to the evidence store (`run-evidence.ts`, `EvidenceStore`, S3 or file)
   through the cell's upload grants. Today the allowed types are `screenshot-0..9` (2 MiB PNG), `video` (webm), `trace`
   (zip), `logs` (256 KiB text), `har`, and the content types are json, text, png, webm, zip
