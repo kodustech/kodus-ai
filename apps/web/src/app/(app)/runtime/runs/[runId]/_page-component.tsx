@@ -37,7 +37,10 @@ import {
 } from "@services/runtime/format";
 import { cellOwnerLabel, isTerminalRunState } from "@services/runtime/labels";
 import { baseVersionLabel } from "@services/runtime/model/base-version";
-import { bootFailureOf } from "@services/runtime/model/boot-failure";
+import {
+    bootFailureOf,
+    workloadReports,
+} from "@services/runtime/model/boot-failure";
 import { coverageRows } from "@services/runtime/model/coverage";
 import {
     ENVIRONMENT_SECTION,
@@ -186,6 +189,7 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
             coverage: coverageRows(runPaths, run),
             log: buildRunLog(run, view, runPaths, timing),
             bootFailure: bootFailureOf(run),
+            workload: workloadReports(run),
         };
     }, [run, view]);
 
@@ -233,7 +237,8 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
 
     const baseLabel = baseVersionLabel(run);
     const live = !isTerminalRunState(run.state);
-    const { runPaths, findings, timing, coverage, log, bootFailure } = derived;
+    const { runPaths, findings, timing, coverage, log, bootFailure, workload } =
+        derived;
     const logNote =
         status === "failed"
             ? "The live view could not be opened for this Run: the log shows what the Run record kept."
@@ -346,6 +351,18 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                     <RunSuiteTab run={run} suite={suite} />
                 ) : (
                     <>
+                        {workload.length > 0 && (
+                            <RuntimeSection
+                                title="What the machines reported"
+                                description="What the cell saw of the services while the Run ran · shown whatever the checks said.">
+                                <ul className="text-text-secondary flex flex-col gap-1 text-sm">
+                                    {workload.map((l) => (
+                                        <li key={l.key}>{l.text}</li>
+                                    ))}
+                                </ul>
+                            </RuntimeSection>
+                        )}
+
                         {bootFailure && (
                             <RuntimeSection
                                 title={

@@ -120,6 +120,8 @@ export interface RuntimeSuiteServiceDownView {
     unreadable?: string;
     /** What the cell reported of the claim's workload (`signature: message` lines, bounded): an OOM kill, an exit, a restart. */
     cause?: string[];
+    /** The cell's own report of the workload, attached at the shard's end whatever its specs failed on; absent: a service the probe found not answering. */
+    reported?: true;
 }
 
 export interface RuntimeSuiteRunView {

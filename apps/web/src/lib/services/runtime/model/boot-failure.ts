@@ -121,3 +121,24 @@ export const bootTailPreview = (
     const error = view.lines.find((l) => l.error);
     return error && !tail.includes(error) ? [error, ...tail.slice(1)] : tail;
 };
+
+export type WorkloadReportLine = { key: string; text: string };
+
+/**
+ * What the cell reported of the Run's machines while it ran: one line per report, `main: service db exited (...)`. Shown whatever the
+ * checks failed on, because a service the kernel OOM-killed or that exited shows as red checks and nothing else.
+ */
+export const workloadReports = (
+    run: Pick<RuntimeRun, "workloadStates">,
+): WorkloadReportLine[] =>
+    (Array.isArray(run.workloadStates) ? run.workloadStates : []).flatMap(
+        (w, i) =>
+            w && typeof w.message === "string" && w.message.trim() !== ""
+                ? [
+                      {
+                          key: `${i}-${w.signature}`,
+                          text: `${w.side === "base" ? "main" : "this PR"}: ${w.message.trim()}`,
+                      },
+                  ]
+                : [],
+    );

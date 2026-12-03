@@ -64,6 +64,14 @@ export class PgRunClaims implements RunClaims, HardExpiredClaims {
         return r.rows.map((x) => ({ signature: x.signature as string, message: x.message as string }));
     }
 
+    async workloadStatesOfRun(organizationId: string, runId: string, limit: number) {
+        const r = await this.pool.query(
+            `SELECT side, signature, message FROM runtime.runtime_claim_blockers WHERE kind = 'workload_state' AND run_id = $1 AND org_id = $2 ORDER BY at, claim_id, signature LIMIT $3`,
+            [runId, organizationId, limit],
+        );
+        return r.rows.map((x) => ({ side: x.side as string, signature: x.signature as string, message: x.message as string }));
+    }
+
     async hardExpiryOf(organizationId: string, claimId: string) {
         const r = await this.pool.query(`SELECT hard_expires_at FROM runtime.runtime_claims WHERE claim_id = $1 AND org_id = $2`, [claimId, organizationId]);
         const at = r.rows[0]?.hard_expires_at as Date | string | undefined;

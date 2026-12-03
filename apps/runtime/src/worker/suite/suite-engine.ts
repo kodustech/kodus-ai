@@ -245,6 +245,10 @@ export const CLAIM_WAIT_LOG_MS = 60_000;
 /** The workload_state entries a down service's diagnostics keep, and the longest one. */
 const CAUSE_MAX_ENTRIES = 8;
 const CAUSE_MAX_CHARS = 240;
+/** One workload_state row as a line: `signature: message`, on one line and bounded. */
+const causeLine = (x: { signature: string; message: string }): string => `${x.signature}${x.message ? `: ${x.message}` : ''}`.replace(/\s+/g, ' ').slice(0, CAUSE_MAX_CHARS);
+/** The service a workload_state signature names (`app:oom_killed:137:0` is `app`); the claim's own cgroup count and the cell's cap notices are the claim's. */
+const workloadServiceOf = (signature: string): string => /^([A-Za-z0-9._-]+):(?:oom_killed|exited|restarting|restarted):/.exec(signature)?.[1] ?? 'claim';
 const READ_TIMEOUT_MS = 60_000;
 /** The read of a down service's memory facts is short: the service may be hung. */
 const DIAGNOSTICS_TIMEOUT_MS = 10_000;
@@ -402,6 +406,9 @@ interface RunCtx {
     forwardDown: Map<string, string>;
     /** The `<claim>|<service>` pairs whose diagnostics were already read: once per claim per service. */
     diagnosed: Set<string>;
+    /** The shard each claim of the run serves, and the claims whose workload rows were already attached: once per claim, at its shard's end or at the run's. */
+    claimShards: Map<string, number>;
+    workloadNoted: Set<string>;
     /** The claims whose suite container has no Kodus forwarder: no pre-shard gate, and the mid-run probe asks only the ports the failing tests hit. */
     direct: Set<string>;
     /** Set when a Run's shard was refused because its PR image is not there ("PR image unavailable: <cause>"): those specs are `not_run`, never retried on a cold host. */
@@ -493,6 +500,8 @@ export class SuiteEngine {
             forwards: new Map(),
             forwardDown: new Map(),
             diagnosed: new Set(),
+            claimShards: new Map(),
+            workloadNoted: new Set(),
             direct: new Set(),
             hostMs: { firstPass: 0, rerun: 0 },
         };
@@ -723,6 +732,7 @@ export class SuiteEngine {
         }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side))).finally(stopKeeping);
         if (isBlocked(claim)) return undefined;
         ctx.claims.push(claim.claimId);
+        ctx.claimShards.set(claim.claimId, shard);
         this.noteForwards(ctx, claim);
         return claim.claimId;
     }
@@ -808,6 +818,7 @@ export class SuiteEngine {
         this.adopt(ctx, claim, true);
         this.noteForwards(ctx, claim);
         shard.claimId = claim.claimId;
+        ctx.claimShards.set(claim.claimId, shard.shard);
         shard.startedAt = this.d.clock.now();
         // What a sibling took while the claim booted is theirs; the rest is this shard's from now on.
         for (const s of shard.planned) ctx.pending.delete(s);
@@ -824,6 +835,7 @@ export class SuiteEngine {
         } finally {
             // A shard that ends with claims it did not finish (an error, a lost host) gives them back at once instead of after the lease.
             if (queued) await settledCleanup(this.d.queue!.release(req.organizationId, req.suiteRunId, shard.shard, new Date(this.d.clock.now())), 'suite_queue');
+            await settledCleanup(this.recordWorkload(ctx, shard.shard, shard.claimId!), 'suite_workload_states', { claimId: shard.claimId! });
             await this.markShard(ctx, shard.shard, 'finished');
         }
     }
@@ -839,8 +851,8 @@ export class SuiteEngine {
         const clean = (text: string) => redactCanaries(redactPatterns(text).text, canaries);
         const blocker = shardBlockerOf(first, clean);
         this.d.log?.({ msg: 'suite.shard_blocked', suiteRunId: ctx.req.suiteRunId, 'kodus.organization.id': ctx.req.organizationId, shard: shard.shard, claimId, kind: blocker.kind, signature: blocker.signature, message: blocker.message });
-        const stored = this.d.runs.recordShardBlocker?.(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, blocker);
-        if (stored) await settled(stored, 'suite_shard_blocker', { claimId });
+        if (this.d.runs.recordShardBlocker === undefined) return;
+        await settled(this.d.runs.recordShardBlocker(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, blocker), 'suite_shard_blocker', { claimId });
     }
 
     /** The ports the claim's suite container forwards to localhost: the recipe's expose list, which the forwarder was written from. */
@@ -1299,7 +1311,33 @@ export class SuiteEngine {
         const read = this.d.claims?.workloadStates?.(ctx.req.organizationId, col.claimId, CAUSE_MAX_ENTRIES);
         if (!read) return [];
         const rows = (await settled(read, 'suite_forward_diagnostics', { claimId: col.claimId })) ?? [];
-        return rows.slice(0, CAUSE_MAX_ENTRIES).map((x) => `${x.signature}${x.message ? `: ${x.message}` : ''}`.replace(/\s+/g, ' ').slice(0, CAUSE_MAX_CHARS));
+        return rows.slice(0, CAUSE_MAX_ENTRIES).map(causeLine);
+    }
+
+    /**
+     * Whatever the cell reported of a claim's workload (a service the kernel OOM-killed, one that exited or kept restarting, the claim's
+     * cgroup oom_kill count moving) is attached to the claim's shard when the shard ends, whatever its specs failed on: a service that
+     * died shows as login timeouts and nothing else, so the spec errors cannot be the only evidence. One diagnostics entry per service
+     * (`claim` for the cgroup's own count), each with its `signature: message` lines and `reported`, once per claim, and not again when a
+     * down service's diagnostics already carry the rows. A failed read or write degrades.
+     */
+    private async recordWorkload(ctx: RunCtx, shard: number, claimId: string): Promise<void> {
+        if (ctx.workloadNoted.has(claimId)) return;
+        ctx.workloadNoted.add(claimId);
+        if (this.d.claims?.workloadStates === undefined) return;
+        const rows = (await settled(this.d.claims.workloadStates(ctx.req.organizationId, claimId, CAUSE_MAX_ENTRIES), 'suite_workload_states', { claimId })) ?? [];
+        const canaries = [...(ctx.inputs.canaries ?? [])];
+        const byService = new Map<string, string[]>();
+        for (const row of rows.slice(0, CAUSE_MAX_ENTRIES)) {
+            const service = workloadServiceOf(row.signature);
+            byService.set(service, [...(byService.get(service) ?? []), redactCanaries(redactPatterns(causeLine(row)).text, canaries)]);
+        }
+        for (const [service, cause] of byService) {
+            const diagnostics = { service, top: [], cause, claimId, reported: true as const };
+            this.d.log?.({ msg: 'suite.workload_state', suiteRunId: ctx.req.suiteRunId, 'kodus.organization.id': ctx.req.organizationId, claimId, shard, service, cause });
+            if (this.d.runs.recordShardDiagnostics === undefined) continue;
+            await settled(this.d.runs.recordShardDiagnostics(ctx.req.organizationId, ctx.req.suiteRunId, shard, diagnostics), 'suite_workload_states', { claimId });
+        }
     }
 
     private async diagnoseService(ctx: RunCtx, col: Collector, service: string, key: string): Promise<void> {
@@ -1317,6 +1355,8 @@ export class SuiteEngine {
 
     private async storeDiagnostics(ctx: RunCtx, col: Collector, d: ServiceDiagnostics): Promise<void> {
         const diagnostics = { ...d, claimId: col.claimId };
+        // The claim's workload rows are in this entry: the shard's end has nothing more to attach for it.
+        if (diagnostics.cause?.length) ctx.workloadNoted.add(col.claimId);
         this.d.log?.({ msg: 'suite.service_down', claimId: col.claimId, shard: col.shard, service: d.service, memoryCurrent: diagnostics.memoryCurrent, memoryMax: diagnostics.memoryMax, oom: diagnostics.oom, oomKill: diagnostics.oomKill, top: diagnostics.top, ...(diagnostics.unreadable ? { unreadable: diagnostics.unreadable } : {}), ...(diagnostics.cause ? { cause: diagnostics.cause } : {}) });
         const stored = this.d.runs.recordShardDiagnostics?.(ctx.req.organizationId, ctx.req.suiteRunId, col.shard, diagnostics);
         if (stored) await settled(stored, 'suite_forward_diagnostics', { claimId: col.claimId });
@@ -1732,6 +1772,8 @@ export class SuiteEngine {
         if (ctx) ctx.cleaned = true;
         const heldRows = this.d.claims?.forRun(req.organizationId, req.suiteRunId);
         const held = heldRows ? (await settledCleanup(heldRows, 'suite_cleanup', undefined, []))?.map((r) => r.claimId) : undefined;
+        // The claims no shard's end read yet (a re-run, the fresh or the main host) are read before they are released.
+        if (ctx) for (const [claimId, shard] of ctx.claimShards) await settledCleanup(this.recordWorkload(ctx, shard, claimId), 'suite_workload_states', { claimId });
         for (const claimId of new Set([...(ctx?.claims ?? []), ...(held ?? [])])) await settledCleanup(this.d.env.release(claimId), 'suite_cleanup', { claimId });
         await settledCleanup(this.d.demand.end(), 'suite_cleanup');
         const closing = this.d.runs.closeShards?.(req.organizationId, req.suiteRunId, new Date(this.d.clock.now()));

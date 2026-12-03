@@ -647,10 +647,10 @@ export const RunSuiteTab = ({
 
             {serviceDownLines(suite).length > 0 && (
                 <section
-                    aria-label="Services found down"
+                    aria-label="Service problems"
                     className="flex flex-col gap-2">
                     <Heading variant="h2" className="text-base">
-                        Services found down
+                        Service problems
                     </Heading>
                     <ul className="text-text-secondary flex flex-col gap-1 text-sm">
                         {serviceDownLines(suite).map((l) => (

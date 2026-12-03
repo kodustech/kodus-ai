@@ -200,6 +200,12 @@ export interface RuntimeRunProjection {
      * output, redacted (boot-failure.ts). Shown only: no verdict reads it.
      */
     bootFailure?: RunBootFailure;
+    /**
+     * What the cell reported of the Run's workloads (a service the kernel OOM-killed, one that exited or restarted, the claim's cgroup
+     * oom_kill count moving), whatever the Run's checks failed on: the side, the signature and the one-line message, at most 8, redacted.
+     * Written when the Run ends; shown only, no verdict reads it.
+     */
+    workloadStates?: Array<{ side: 'base' | 'pr'; signature: string; message: string }>;
     /** A side whose builds ran with no cache: the cell had evicted the environment's build state (when). The comment and the page say so. */
     coldBuild?: { side: 'base' | 'pr'; cause: 'build_state_evicted'; evictedAt: string };
     /** An errored Run stopped because an LLM budget was spent: which one. Shown as a specific line, never as the generic error. */

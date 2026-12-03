@@ -379,3 +379,40 @@ describe('a suite whose workload service the cell reported dead', () => {
         expect(by['b.cy.ts']!.status).toBe('failed');
     });
 });
+
+describe('the cell\'s workload report is attached to the shard whatever its specs failed on', () => {
+    const OOM = [{ signature: 'app:oom_killed:137:0', message: 'service app oom killed (status exited, exit code 137, 0 restarts)' }, { signature: 'cgroup:oom_kill:3', message: "the kernel OOM-killed 3 process(es) in the claim's memory budget since ready" }];
+    const run = async (rows: Array<{ signature: string; message: string }>, specs: Record<string, { pr?: unknown[] }> = { 'a.cy.ts': { pr: [{ fail: 'login timed out after 30000ms' }] } }) => {
+        const w = world({ specs: specs as never });
+        const lines: Array<Record<string, unknown>> = [];
+        const engine = new SuiteEngine({ env: w.cell, runs: w.runs, stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(w.clock), clock: w.clock, baselines: w.baselines, claims: { forRun: async () => [], workloadStates: async () => rows }, log: (l) => lines.push(l) });
+        await engine.run(baselineRequest(), w.inputs());
+        return { shards: await w.runs.shards(ORG, 'sr-b'), lines };
+    };
+
+    it('stores one entry per service (the claim\'s cgroup count apart) when every spec failed on something that is not a connection reset', async () => {
+        const { shards, lines } = await run(OOM);
+        expect(shards.find((s) => s.shard === 0)?.diagnostics).toEqual([
+            { service: 'app', claimId: expect.any(String), top: [], reported: true, cause: ['app:oom_killed:137:0: service app oom killed (status exited, exit code 137, 0 restarts)'] },
+            { service: 'claim', claimId: expect.any(String), top: [], reported: true, cause: ["cgroup:oom_kill:3: the kernel OOM-killed 3 process(es) in the claim's memory budget since ready"] },
+        ]);
+        expect(lines.filter((l) => l.msg === 'suite.workload_state').map((l) => l.service)).toEqual(['app', 'claim']);
+    });
+
+    it('stores nothing when the cell reported nothing, and redacts a token in a message', async () => {
+        expect((await run([])).shards.every((s) => s.diagnostics === undefined)).toBe(true);
+        const token = `ghp_${'a1B2c3D4e5'.repeat(4)}`;
+        const { shards } = await run([{ signature: 'app:exited:1:0', message: `service app exited ${token}` }]);
+        expect(JSON.stringify(shards)).not.toContain(token);
+    });
+
+    it('adds nothing when a down service\'s diagnostics already carry the rows', async () => {
+        const w = world({ specs: { 'a.cy.ts': {} }, forwardDown: () => ['firebase:5001'] });
+        const engine = new SuiteEngine({ env: w.cell, runs: w.runs, stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(w.clock), clock: w.clock, baselines: w.baselines, claims: { forRun: async () => [], workloadStates: async () => OOM } });
+        await engine.run(baselineRequest(), w.inputs());
+        const entries = (await w.runs.shards(ORG, 'sr-b')).flatMap((s) => s.diagnostics ?? []);
+        expect(entries.length).toBeGreaterThan(0);
+        expect(entries.filter((e) => e.reported)).toEqual([]);
+        expect(new Set(entries.map((e) => e.service))).toEqual(new Set(['firebase']));
+    });
+});

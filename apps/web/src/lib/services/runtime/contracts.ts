@@ -338,6 +338,8 @@ export type RuntimeRun = {
      */
     bootFailure?: RunBootFailure;
     bootFailureDetail?: RunBootFailure;
+    /** What the cell reported of the Run's workloads (a service OOM-killed or exited, the claim's oom_kill count), whatever the checks failed on; at most 8, redacted. */
+    workloadStates?: Array<{ side: "base" | "pr"; signature: string; message: string }>;
     /** Every repository of a multi-repository environment and its commits on both sides (detail only); absent for one repository. */
     workspace?: RunWorkspaceRef[];
     /** Past the longest its state may last (the hang detector); absent within its bound. Nothing was stopped. */

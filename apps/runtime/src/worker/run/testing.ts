@@ -53,6 +53,16 @@ export class InMemoryRunClaims implements RunClaims {
     private orgOf(row: { claimId: string; organizationId?: string }) {
         return row.organizationId ?? this.claims.get(row.claimId)?.organizationId;
     }
+    /** workload_state rows the hub recorded, by claim (the claim's Run and side come from the claim). */
+    readonly workload: { claimId: string; signature: string; message: string }[] = [];
+    async workloadStatesOfRun(organizationId: string, runId: string, limit: number) {
+        return this.workload
+            .flatMap((w) => {
+                const c = this.claims.get(w.claimId);
+                return c && c.runId === runId && c.organizationId === organizationId ? [{ side: c.side, signature: w.signature, message: w.message }] : [];
+            })
+            .slice(0, limit);
+    }
     async hardExpiryOf(organizationId: string, claimId: string) {
         const c = this.claims.get(claimId);
         return c && c.organizationId === organizationId ? c.hardExpiresAt : undefined;

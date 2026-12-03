@@ -51,6 +51,7 @@ export interface StoredServiceDiagnostics {
     top?: Array<{ pid: number; rssKb: number; elapsedSec: number; name: string }>;
     unreadable?: string;
     cause?: string[];
+    reported?: true;
 }
 
 /** A host the fleet started for one shard of the run (`runtime_hosts`, bound `suite:<org>/<run>/<shard>`): when it was asked for, ready and gone. */

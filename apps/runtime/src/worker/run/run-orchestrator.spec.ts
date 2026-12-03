@@ -1592,3 +1592,39 @@ describe("a difference the PR's diff spells out (demo-nextjs#2)", () => {
         expect(result).toMatchObject({ state: 'regression', conclusion: 'failure', title: '1 regression' });
     });
 });
+
+describe('what the cell reported of the Run\'s workloads', () => {
+    const fixture = (rows: Array<{ signature: string; message: string }>) => {
+        const h = inMemoryRunDeps();
+        const req = shopRunRequest();
+        const acquire = h.deps.env.acquire.bind(h.deps.env);
+        jest.spyOn(h.deps.env, 'acquire').mockImplementation(async (request) => {
+            const result = await acquire(request);
+            if (request.ref.side === 'pr' && !('status' in result)) for (const r of rows) h.claims.workload.push({ claimId: result.claimId, ...r });
+            return result;
+        });
+        return { ...h, req };
+    };
+
+    it('puts the workload_state rows of its claims on the Run, with the side, whatever the checks failed on', async () => {
+        const token = `ghp_${'a1B2c3D4e5'.repeat(4)}`;
+        const h = fixture([
+            { signature: 'app:oom_killed:137:0', message: 'service app oom killed (exit code 137)\nsecond line' },
+            { signature: 'cgroup:oom_kill:3', message: `the kernel OOM-killed 3 process(es) ${token}` },
+        ]);
+        await seed(h.projection, h.req);
+        await runRuntimeRun(h.req, h.deps);
+        const states = (await h.projection.get(h.req.runId))!.workloadStates;
+        expect(states).toEqual([
+            { side: 'pr', signature: 'app:oom_killed:137:0', message: 'service app oom killed (exit code 137) second line' },
+            { side: 'pr', signature: 'cgroup:oom_kill:3', message: expect.not.stringContaining(token) },
+        ]);
+    });
+
+    it('leaves the Run without the field when the cell reported nothing', async () => {
+        const h = fixture([]);
+        await seed(h.projection, h.req);
+        await runRuntimeRun(h.req, h.deps);
+        expect((await h.projection.get(h.req.runId))!.workloadStates).toBeUndefined();
+    });
+});

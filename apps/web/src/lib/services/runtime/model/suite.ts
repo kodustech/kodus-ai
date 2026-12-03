@@ -633,13 +633,15 @@ const UNREADABLE_TEXT: Record<string, string> = {
 const mib = (n: number) => `${Math.round(n / 1048576)} MiB`;
 
 /** What the cell reported of the workload, as the message part of each `signature: message` line (the signature is a code, not a sentence). */
-const causeSentence = (cause: readonly string[] | undefined): string => {
-    const said = (cause ?? [])
+const causeMessages = (cause: readonly string[] | undefined): string[] =>
+    (cause ?? [])
         .map((c) => {
             const at = c.indexOf(": ");
             return (at >= 0 ? c.slice(at + 2) : c).trim();
         })
         .filter(Boolean);
+const causeSentence = (cause: readonly string[] | undefined): string => {
+    const said = causeMessages(cause);
     return said.length ? ` The cell reported: ${said.join("; ")}.` : "";
 };
 
@@ -665,6 +667,13 @@ export const serviceDownLines = (
         const who =
             d.service === "environment_down" ? "A local service" : d.service;
         const key = `${d.shard}-${d.service}-${i}`;
+        if (d.reported) {
+            const said = causeMessages(d.cause);
+            return {
+                key,
+                text: `${d.service === "claim" ? "The claim" : d.service} on shard ${d.shard}: ${said.length ? said.join("; ") : "the cell reported a change"}.`,
+            };
+        }
         if (d.unreadable) {
             const why = UNREADABLE_TEXT[d.unreadable] ?? d.unreadable;
             return {

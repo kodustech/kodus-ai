@@ -571,8 +571,31 @@ function roomBudget(deps: RunDeps, req: RuntimeRunRequested, started: RunStart, 
  * failed release is reported and left to the reaper) and its demand for hosts ended, so the fleet retires them at once.
  * Each is tried on its own: a release that throws never keeps the demand alive.
  */
+/** The workload rows a Run keeps: a bounded handful, each one line (the hub already redacted them). */
+const WORKLOAD_STATES_MAX = 8;
+const WORKLOAD_SIGNATURE_MAX = 120;
+const WORKLOAD_MESSAGE_MAX = 240;
+
+/**
+ * What the cell told the hub about the Run's claims' workloads, put on the Run (`workloadStates`) before the claims go: a service
+ * OOM-killed or exited shows as red checks and nothing else, so the Run page names it. Best effort: a failed read or write degrades.
+ */
+async function recordWorkloadStates(deps: RunDeps, organizationId: string, runId: string): Promise<void> {
+    if (deps.claims.workloadStatesOfRun === undefined) return;
+    const rows = await settled(deps.claims.workloadStatesOfRun(organizationId, runId, WORKLOAD_STATES_MAX), 'run_workload_states', { runId });
+    if (!rows?.length) return;
+    const oneLine = (text: string, max: number) => redactPatterns(text).text.replace(/\s+/g, ' ').trim().slice(0, max);
+    const workloadStates = rows
+        .filter((r) => r.side === 'base' || r.side === 'pr')
+        .slice(0, WORKLOAD_STATES_MAX)
+        .map((r) => ({ side: r.side as 'base' | 'pr', signature: oneLine(r.signature, WORKLOAD_SIGNATURE_MAX), message: oneLine(r.message, WORKLOAD_MESSAGE_MAX) }));
+    if (workloadStates.length === 0) return;
+    await settled(deps.projection.upsert(runId, { workloadStates }), 'run_workload_states', { runId });
+}
+
 export async function releaseClaims(deps: RunDeps, organizationId: string, runId: string): Promise<void> {
     await deps.step('claims:release', async () => {
+        await recordWorkloadStates(deps, organizationId, runId);
         try {
             for (const c of await deps.claims.forRun(organizationId, runId)) {
                 await deps.env.release(c.claimId).catch((e) => deps.onReleaseFailed?.(c.claimId, e as Error));

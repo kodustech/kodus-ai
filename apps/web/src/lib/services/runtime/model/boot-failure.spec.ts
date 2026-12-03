@@ -9,6 +9,7 @@ import {
     bootFailureOf,
     bootTailPreview,
     isKodusSideBootFailure,
+    workloadReports,
 } from "./boot-failure";
 
 describe("bootFailureOf", () => {
@@ -139,5 +140,22 @@ describe("isKodusSideBootFailure", () => {
         // Nothing in the repository to change: the page titles it as Kodus's side and links no setup file.
         expect(bootFailureOf({ state: "timed_out", bootFailure: f })).toMatchObject({ title: "Every host that can run this environment is full", kodusSide: true });
         expect(bootFailureOf({ state: "timed_out", bootFailure: { ...f, signature: "boot_timeout" } })).toBeUndefined();
+    });
+});
+
+describe("workloadReports", () => {
+    it("says what the cell reported of each side's machines, whatever the Run failed on", () => {
+        const lines = workloadReports({
+            workloadStates: [
+                { side: "pr", signature: "cgroup:oom_kill:3", message: "the kernel OOM-killed 3 process(es) in the claim's memory budget since ready" },
+                { side: "base", signature: "db:exited:1:0", message: "service db exited (status exited, exit code 1)" },
+                { side: "pr", signature: "x", message: "  " },
+            ],
+        });
+        expect(lines.map((l) => l.text)).toEqual([
+            "this PR: the kernel OOM-killed 3 process(es) in the claim's memory budget since ready",
+            "main: service db exited (status exited, exit code 1)",
+        ]);
+        expect(workloadReports({})).toEqual([]);
     });
 });

@@ -59,6 +59,11 @@ export interface RunClaims {
      */
     workloadStates?(organizationId: string, claimId: string, limit: number): Promise<{ signature: string; message: string }[]>;
     /**
+     * The `workload_state` rows of every claim of the Run (released or not), oldest first, at most `limit`, with the claim's side: what
+     * the Run page says of a service that was OOM-killed or exited while the Run's checks went red on something else.
+     */
+    workloadStatesOfRun?(organizationId: string, runId: string, limit: number): Promise<{ side: string; signature: string; message: string }[]>;
+    /**
      * The hard ceiling the hub gave the claim's boot round (runtime_claims.hard_expires_at), of the
      * org's claim only; undefined when the hub has recorded no round of it yet (a first acquire).
      */

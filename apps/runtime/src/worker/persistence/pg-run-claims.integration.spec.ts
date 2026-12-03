@@ -41,4 +41,22 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await claims.endDemand('org-a', 'run-1');
         expect(await live()).toEqual(['run:org-a/run-10/pr', 'run:org-a/run-1x', 'run:org-b/run-1/pr', 'suite:org-a/run-1/0']);
     });
+
+    it("reads the workload_state rows of the Run's claims, released or not, in order, bounded, and of no other Run, organization or kind", async () => {
+        const row = (claimId: string, org: string, runId: string, side: string, kind: string, signature: string, message: string, at: string) =>
+            pool.query(`INSERT INTO runtime.runtime_claim_blockers (claim_id, org_id, run_id, cell_id, side, kind, signature, message, at) VALUES ($1, $2, $3, 'cell-1', $4, $5, $6, $7, $8)`, [claimId, org, runId, side, kind, signature, message, at]);
+        await row('c1', 'org-a', 'run-w', 'pr', 'workload_state', 'app:oom_killed:137:0', 'service app oom killed', '2026-12-03T10:00:00Z');
+        await row('c1', 'org-a', 'run-w', 'pr', 'workload_state', 'cgroup:oom_kill:3', 'the kernel OOM-killed 3', '2026-12-03T10:01:00Z');
+        await row('c2', 'org-a', 'run-w', 'base', 'workload_state', 'db:exited:1:0', 'service db exited', '2026-12-03T10:02:00Z');
+        await row('c3', 'org-a', 'run-w', 'pr', 'security_violation', 'canary', 'x', '2026-12-03T10:03:00Z');
+        await row('c4', 'org-a', 'run-other', 'pr', 'workload_state', 'app:exited:1:0', 'another run', '2026-12-03T10:04:00Z');
+        await row('c5', 'org-b', 'run-w', 'pr', 'workload_state', 'app:exited:1:0', 'another org', '2026-12-03T10:05:00Z');
+        expect(await claims.workloadStatesOfRun('org-a', 'run-w', 8)).toEqual([
+            { side: 'pr', signature: 'app:oom_killed:137:0', message: 'service app oom killed' },
+            { side: 'pr', signature: 'cgroup:oom_kill:3', message: 'the kernel OOM-killed 3' },
+            { side: 'base', signature: 'db:exited:1:0', message: 'service db exited' },
+        ]);
+        expect(await claims.workloadStatesOfRun('org-a', 'run-w', 2)).toHaveLength(2);
+        expect(await claims.workloadStatesOfRun('org-a', 'run-none', 8)).toEqual([]);
+    });
 });

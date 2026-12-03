@@ -168,6 +168,8 @@ export interface ServiceDiagnostics {
     unreadable?: string;
     /** What the cell reported of the claim's workload (`signature: one-line message`, e.g. `app:oom_killed:137:2: ...`): the cause when the read above cannot say. Never log text. */
     cause?: string[];
+    /** The entry is the cell's own report of the workload attached at the shard's end (an OOM kill, an exit), not a service the probe found not answering. */
+    reported?: true;
 }
 
 /** `[[dd-]hh:]mm:ss` as seconds. */
