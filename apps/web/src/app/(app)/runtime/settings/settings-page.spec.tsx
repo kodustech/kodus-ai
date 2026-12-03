@@ -67,26 +67,18 @@ describe("the Runtime settings page", () => {
         (usePermission as jest.Mock).mockReturnValue(true);
     });
 
-    it("offers only Resume after the organization is paused", () => {
+    it("does not render Incident controls or Health link", () => {
         mockStopState = "org_stopped";
         render(<RuntimeOrgSettingsPage />);
         expect(
-            screen.getByRole("button", { name: "Resume Kody Runtime" }),
-        ).toBeInTheDocument();
+            screen.queryByRole("region", { name: "Incident controls" }),
+        ).not.toBeInTheDocument();
         expect(
-            screen.queryByRole("button", { name: "Pause Kody Runtime" }),
-        ).toBeNull();
-    });
-
-    it("does not offer to resume a Kodus-wide stop", () => {
-        mockStopState = "global_stopped";
-        render(<RuntimeOrgSettingsPage />);
+            screen.queryByRole("button", { name: /Pause|Resume/ }),
+        ).not.toBeInTheDocument();
         expect(
-            screen.getByText("Kody Runtime is paused by Kodus."),
-        ).toBeInTheDocument();
-        expect(
-            screen.queryByRole("button", { name: "Resume Kody Runtime" }),
-        ).toBeNull();
+            screen.queryByRole("link", { name: "Health" }),
+        ).not.toBeInTheDocument();
     });
 
     it("no longer holds the repositories table or the machine time card", () => {
@@ -104,37 +96,21 @@ describe("the Runtime settings page", () => {
         ).toBeInTheDocument();
     });
 
-    it("points to where they went", () => {
+    it("points to Routing and Usage", () => {
         render(<RuntimeOrgSettingsPage />);
 
         expect(
-            screen.getByRole("link", { name: "Code Review > Routing" }),
+            screen.getByRole("link", { name: "Code Review → Routing" }),
         ).toHaveAttribute("href", "/settings/code-review/global/routing");
-        expect(screen.getByRole("link", { name: "Usage" })).toHaveAttribute(
-            "href",
-            "/token-usage?tab=runtime",
-        );
+        expect(
+            screen.getByRole("link", { name: /Machine time & cost/ }),
+        ).toHaveAttribute("href", "/token-usage?tab=runtime");
     });
 
-    it("shows one status line and the environments count", () => {
+    it("renders Token budget directly without collapsing behind Advanced settings", () => {
         render(<RuntimeOrgSettingsPage />);
-        expect(screen.getByRole("status")).toHaveTextContent(
-            "Working · 1 host connected",
-        );
         expect(
-            screen.getByRole("link", { name: "2 environments" }),
-        ).toHaveAttribute("href", "/runtime/environments");
-    });
-
-    it("keeps the advanced settings collapsed by default, controls inside", () => {
-        const { container } = render(<RuntimeOrgSettingsPage />);
-        const advanced = container.querySelector("details")!;
-        expect(advanced).not.toHaveAttribute("open");
-        expect(
-            within(advanced).getByRole("region", { name: "Token budget" }),
-        ).toBeInTheDocument();
-        expect(
-            screen.getByRole("button", { name: "Pause Kody Runtime" }),
+            screen.getByRole("region", { name: "Token budget" }),
         ).toBeInTheDocument();
     });
 });

@@ -243,7 +243,7 @@ describe("the Runtime tab's badge", () => {
             />,
         );
         expect(
-            screen.getByRole("button", { name: /^Runtime.*2 regressions$/ }),
+            screen.getByRole("button", { name: /^Proof.*2 regressions$/ }),
         ).toBeInTheDocument();
     });
 
@@ -259,7 +259,7 @@ describe("the Runtime tab's badge", () => {
             />,
         );
         expect(
-            screen.getByRole("button", { name: "Runtime" }),
+            screen.getByRole("button", { name: "Proof" }),
         ).toBeInTheDocument();
     });
 });

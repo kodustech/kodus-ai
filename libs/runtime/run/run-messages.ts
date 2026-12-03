@@ -413,7 +413,7 @@ export const RuntimePullRequestObservedSchema = z.strictObject({
     teamId: id,
     repository: z.strictObject({ id, name: z.string().min(1).max(256), fullName: z.string().max(512).optional() }),
     prNumber: z.number().int().min(1),
-    event: z.enum(['opened', 'reopened', 'ready_for_review', 'synchronize', 'closed', 'comment']),
+    event: z.enum(['opened', 'reopened', 'ready_for_review', 'synchronize', 'closed', 'comment', 'risk_found']),
     headSha: sha.optional(),
     draft: z.boolean().optional(),
     labels: z.array(z.string().max(256)).max(100),

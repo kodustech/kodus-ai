@@ -779,3 +779,78 @@ describe('the PR author\'s description when the code review replaced it', () => 
         expect(await descriptions.forRun({ organizationId: ORG, repositoryId: REPO, prNumber: 7 }, KODY_ONLY)).toBe(KODY_ONLY);
     });
 });
+
+describe('Proof review policy (runtimePolicy)', () => {
+    const withPreference = (pref: {
+        enabled?: boolean;
+        mode?: 'off' | 'manual' | 'risk' | 'automatic';
+        riskUnavailable?: 'off' | 'manual';
+        riskAssessmentActive?: boolean;
+    }) => ({
+        load: async () => () => pref,
+    });
+
+    it('when mode is risk, PR open waits for risk assessment and risk_found enqueues a Run', async () => {
+        const s = await setup({
+            settings: [rules({ mode: 'on_request' })],
+            reviewSettings: withPreference({
+                enabled: true,
+                mode: 'risk',
+                riskAssessmentActive: true,
+            }),
+        });
+        expect(await s.useCase.execute(event({ event: 'opened' }))).toEqual({
+            action: 'skipped',
+            reason: 'awaiting_risk_assessment',
+        });
+        expect(s.requested()).toHaveLength(0);
+
+        expect(
+            await s.useCase.execute(event({ event: 'risk_found' })),
+        ).toMatchObject({ action: 'enqueued', trigger: 'pull_request' });
+        expect(s.requested()).toHaveLength(1);
+    });
+
+    it('when mode is risk and risk assessment is off, falls back to on-request or off per riskUnavailable', async () => {
+        const manualFallback = await setup({
+            settings: [rules({ mode: 'rules' })],
+            reviewSettings: withPreference({
+                enabled: true,
+                mode: 'risk',
+                riskUnavailable: 'manual',
+                riskAssessmentActive: false,
+            }),
+        });
+        expect(
+            await manualFallback.useCase.execute(event({ event: 'opened' })),
+        ).toEqual({ action: 'skipped', reason: 'on_request_only' });
+
+        const offFallback = await setup({
+            settings: [rules({ mode: 'rules' })],
+            reviewSettings: withPreference({
+                enabled: true,
+                mode: 'risk',
+                riskUnavailable: 'off',
+                riskAssessmentActive: false,
+            }),
+        });
+        expect(
+            await offFallback.useCase.execute(event({ event: 'opened' })),
+        ).toEqual({ action: 'skipped', reason: 'off' });
+    });
+
+    it('when mode is automatic, enqueues eligible PRs even when environment mode is on_request', async () => {
+        const s = await setup({
+            settings: [rules({ mode: 'on_request' })],
+            reviewSettings: withPreference({
+                enabled: true,
+                mode: 'automatic',
+            }),
+        });
+        expect(await s.useCase.execute(event({ event: 'opened' }))).toMatchObject({
+            action: 'enqueued',
+            trigger: 'pull_request',
+        });
+        expect(s.requested()).toHaveLength(1);
+    });
+});

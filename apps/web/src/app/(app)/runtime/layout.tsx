@@ -4,8 +4,8 @@ import { notFound } from "next/navigation";
 import { isKodyRuntimeReleased } from "src/core/feature-gate/kody-runtime";
 
 export const metadata: Metadata = {
-    title: "Kody Runtime",
-    openGraph: { title: "Kody Runtime" },
+    title: "Environments",
+    openGraph: { title: "Environments" },
 };
 
 /** Kody Runtime is an alpha: an org it is not released to finds no route here. */

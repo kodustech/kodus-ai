@@ -6,6 +6,8 @@ const fields = [
     "approvalPolicies",
     "reviewMode",
     "runtimeEnabled",
+    "runtimePolicy.mode",
+    "runtimePolicy.riskUnavailable",
     "riskReviewRouting.noRisk",
     "riskReviewRouting.riskFound",
 ];

@@ -15,6 +15,8 @@ export const REVIEW_SETTINGS_INHERITABLE_FIELDS = [
     'approvalPolicies',
     'reviewMode',
     'runtimeEnabled',
+    'runtimePolicy.mode',
+    'runtimePolicy.riskUnavailable',
     'riskReviewRouting.noRisk',
     'riskReviewRouting.riskFound',
 ] as const;

@@ -25,6 +25,7 @@ let mockDirectory: string | undefined;
 let mockCanEdit = true;
 let mockCanRead = true;
 let mockRuntimeReleased = false;
+let mockRuntimePreview = false;
 let mockOrgEdit = true;
 let mockOrgRead = true;
 let mockOrgUpdate = false;
@@ -191,6 +192,8 @@ jest.mock("../../_components/centralized-config-readonly-alert", () => ({
 }));
 jest.mock("next/navigation", () => ({
     useRouter: () => ({ push: mockPush, refresh: mockRefresh }),
+    useSearchParams: () =>
+        new URLSearchParams(mockRuntimePreview ? "previewRuntimePolicy=b" : ""),
     redirect: (href: string) => {
         throw new Error(`REDIRECT:${href}`);
     },
@@ -255,6 +258,8 @@ beforeEach(() => {
     mockCanEdit = true;
     mockCanRead = true;
     mockRuntimeReleased = false;
+    mockRuntimePreview = false;
+    sessionStorage.clear();
     mockRuntimeEnvironments.mockReset().mockReturnValue({ data: [] });
     mockRuntimeSettings
         .mockReset()
@@ -298,9 +303,15 @@ beforeAll(() => {
     HTMLElement.prototype.scrollIntoView = jest.fn();
 });
 
-it("shows one configured mode for all PRs when risk is off, with organization defaults above it", async () => {
+it("shows one configured mode for all PRs when risk is off, before organization models", async () => {
     mount(false);
     await screen.findByRole("combobox", { name: "Default model" });
+    const models = screen.getByRole("region", { name: "Models" });
+    const review = screen.getByRole("region", { name: "Review mode" });
+    expect(
+        review.compareDocumentPosition(models) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "All PRs" })).toHaveTextContent(
         "Balanced",
     );
@@ -807,13 +818,16 @@ it("shows the environment fallback when risk resolution has no BYOK slot", async
     mockStatus.env = { configured: true, model: "environment-risk-model" };
     mount(true);
     const organization = screen.getByRole("region", {
-        name: "Organization models",
+        name: "Models",
     });
+    const riskModelRow = within(organization)
+        .getByText("Risk assessment")
+        .closest("div")!;
     expect(
-        await within(organization).findByText("Environment Risk Model"),
+        within(riskModelRow).getByText("Environment Risk Model"),
     ).toBeVisible();
     expect(
-        within(organization).queryByText("Uses default model"),
+        within(riskModelRow).queryByText("Uses default model"),
     ).not.toBeInTheDocument();
 });
 
@@ -850,26 +864,24 @@ it.each([
     },
 );
 
-describe("the Kody Runtime section", () => {
+describe("the Proof section", () => {
     it("is absent when Kody Runtime is not released to the organization", async () => {
         mount(false);
         await screen.findByRole("combobox", { name: "Default model" });
         expect(
-            screen.queryByRole("region", { name: "Kody Runtime" }),
+            screen.queryByRole("region", { name: "Proof" }),
         ).not.toBeInTheDocument();
     });
 
-    it("saves the global Runtime preference from Review mode", async () => {
+    it("saves the global Proof policy from its own card", async () => {
         mockRuntimeReleased = true;
         mount(false);
         const reviewMode = screen.getByRole("region", { name: "Review mode" });
-        const runtime = within(reviewMode).getByRole("region", {
-            name: "Kody Runtime",
-        });
+        const proof = screen.getByRole("region", { name: "Proof" });
+        expect(reviewMode).not.toContainElement(proof);
         fireEvent.click(
-            within(runtime).getByRole("combobox", { name: "Run Kody Runtime" }),
+            within(proof).getByRole("radio", { name: "When risk is found" }),
         );
-        fireEvent.click(screen.getByRole("option", { name: "On" }));
         const saveButton = screen.getByRole("button", {
             name: "Save settings",
         });
@@ -877,7 +889,10 @@ describe("the Kody Runtime section", () => {
         fireEvent.click(saveButton);
         await waitFor(() =>
             expect(save).toHaveBeenCalledWith(
-                { runtimeEnabled: true },
+                {
+                    runtimeEnabled: true,
+                    runtimePolicy: { mode: "risk" },
+                },
                 "team",
                 "global",
                 undefined,
@@ -885,16 +900,66 @@ describe("the Kody Runtime section", () => {
         );
     });
 
+    it("previews review, model, and Proof together with risk fallback", async () => {
+        mockRuntimeReleased = true;
+        mount(true, false, {
+            runtimeEnabled: leaf(true),
+            runtimePolicy: { mode: leaf("risk") },
+        });
+        const proof = screen.getByRole("region", { name: "Proof" });
+        expect(
+            within(proof).getByRole("radio", { name: "When risk is found" }),
+        ).toHaveAttribute("aria-checked", "true");
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Preview on a PR" }),
+        );
+        let preview = screen.getByRole("dialog", { name: "Preview on a PR" });
+        expect(preview).toHaveTextContent("Heavy");
+        expect(preview).toHaveTextContent("Model B");
+        expect(preview).toHaveTextContent("Runs automatically");
+        fireEvent.click(
+            within(preview).getByRole("combobox", { name: "Risk result" }),
+        );
+        fireEvent.click(
+            screen.getByRole("option", { name: "Assessment unavailable" }),
+        );
+        expect(preview).toHaveTextContent("Automatic approval stays blocked.");
+        expect(preview).toHaveTextContent("@kody runtime");
+
+        fireEvent.click(
+            within(preview).getByRole("button", { name: "Close preview" }),
+        );
+        fireEvent.click(
+            within(proof).getByRole("combobox", {
+                name: "Assessment unavailable or off",
+            }),
+        );
+        fireEvent.click(screen.getByRole("option", { name: "Off" }));
+        fireEvent.click(
+            screen.getByRole("button", { name: "Preview on a PR" }),
+        );
+        preview = screen.getByRole("dialog", { name: "Preview on a PR" });
+        expect(preview).toHaveTextContent("ProofOff");
+        fireEvent.click(
+            within(preview).getByRole("button", { name: "Close preview" }),
+        );
+        await waitFor(() =>
+            expect(
+                screen.getByRole("button", { name: "Save settings" }),
+            ).toBeEnabled(),
+        );
+    });
+
     it("saves an explicit repository Off over an inherited On", async () => {
         mockRuntimeReleased = true;
         mockRepo = "repo-1";
         mount(false, false, { runtimeEnabled: leaf(true) });
-        const runtime = screen.getByRole("combobox", {
-            name: "Run Kody Runtime",
-        });
-        expect(runtime).toHaveTextContent("On");
-        fireEvent.click(runtime);
-        fireEvent.click(screen.getByRole("option", { name: "Off" }));
+        const proof = screen.getByRole("region", { name: "Proof" });
+        expect(
+            within(proof).getByRole("radio", { name: "On request" }),
+        ).toHaveAttribute("aria-checked", "true");
+        fireEvent.click(within(proof).getByRole("radio", { name: "Off" }));
         const saveButton = screen.getByRole("button", {
             name: "Save settings",
         });
@@ -902,7 +967,10 @@ describe("the Kody Runtime section", () => {
         fireEvent.click(saveButton);
         await waitFor(() =>
             expect(save).toHaveBeenCalledWith(
-                { runtimeEnabled: false },
+                {
+                    runtimeEnabled: false,
+                    runtimePolicy: { mode: "off" },
+                },
                 "team",
                 "repo-1",
                 undefined,
@@ -910,7 +978,7 @@ describe("the Kody Runtime section", () => {
         );
     });
 
-    it("keeps repository Runtime settings available without a review provider", async () => {
+    it("keeps repository Proof settings available without a review provider", async () => {
         mockRuntimeReleased = true;
         mockRepo = "repo-1";
         mockStatus.byok.configured = false;
@@ -921,20 +989,17 @@ describe("the Kody Runtime section", () => {
                 name: "Connect an AI provider to use routing",
             }),
         ).toBeInTheDocument();
-        expect(
-            screen.getByRole("region", { name: "Kody Runtime" }),
-        ).toHaveTextContent("scope repo-1");
+        expect(screen.getByRole("region", { name: "Proof" })).toHaveTextContent(
+            "scope repo-1",
+        );
     });
 
     it("is scoped to the repository on a repository page", async () => {
         mockRuntimeReleased = true;
         mockRepo = "repo-1";
         mount(false);
-        const reviewMode = await screen.findByRole("region", {
-            name: "Review mode",
-        });
         expect(
-            within(reviewMode).getByRole("region", { name: "Kody Runtime" }),
+            await screen.findByRole("region", { name: "Proof" }),
         ).toHaveTextContent("scope repo-1");
     });
 
@@ -944,9 +1009,9 @@ describe("the Kody Runtime section", () => {
         mockCanEdit = false;
         mount(false);
         await screen.findByRole("region", { name: "Review mode" });
-        expect(
-            screen.getByRole("region", { name: "Kody Runtime" }),
-        ).toHaveTextContent("scope repo-1");
+        expect(screen.getByRole("region", { name: "Proof" })).toHaveTextContent(
+            "scope repo-1",
+        );
     });
 
     it("is hidden from whoever cannot read the repository settings", async () => {
@@ -956,7 +1021,7 @@ describe("the Kody Runtime section", () => {
         mount(false);
         await screen.findByRole("region", { name: "Review mode" });
         expect(
-            screen.queryByRole("region", { name: "Kody Runtime" }),
+            screen.queryByRole("region", { name: "Proof" }),
         ).not.toBeInTheDocument();
     });
 
@@ -967,7 +1032,7 @@ describe("the Kody Runtime section", () => {
         mount(false);
         await screen.findByRole("region", { name: "Review mode" });
         expect(
-            screen.queryByRole("region", { name: "Kody Runtime" }),
+            screen.queryByRole("region", { name: "Proof" }),
         ).not.toBeInTheDocument();
     });
 
@@ -1014,9 +1079,9 @@ describe("the Kody Runtime section", () => {
             },
         });
         mount(false, true);
-        expect(
-            screen.getByText("Kody Runtime").parentElement,
-        ).toHaveTextContent("On request shop");
+        expect(screen.getByText("Proof").parentElement).toHaveTextContent(
+            "On request shop",
+        );
         expect(screen.queryByText("disabled")).not.toBeInTheDocument();
     });
 
@@ -1024,9 +1089,9 @@ describe("the Kody Runtime section", () => {
         mockRuntimeReleased = true;
         mockRepo = "repo-1";
         mount(false, true);
-        expect(
-            screen.getByText("Kody Runtime").parentElement,
-        ).toHaveTextContent("Off No environments enabled");
+        expect(screen.getByText("Proof").parentElement).toHaveTextContent(
+            "Off No environments enabled",
+        );
     });
 });
 

@@ -149,7 +149,7 @@ describe("RunDetailPage", () => {
                 expect.stringContaining("?tab=e2e-suite"),
             );
             expect(
-                screen.getByRole("heading", { name: "Logs" }),
+                screen.getByRole("tab", { name: /^Logs/ }),
             ).toBeInTheDocument();
             expect(
                 screen.queryByRole("region", { name: "Verdict" }),
@@ -164,7 +164,7 @@ describe("RunDetailPage", () => {
                 screen.getByRole("region", { name: "Verdict" }),
             ).toBeInTheDocument();
             expect(
-                screen.queryByRole("heading", { name: "Logs" }),
+                screen.queryByRole("tab", { name: /^Logs/ }),
             ).not.toBeInTheDocument();
         });
 
@@ -172,7 +172,7 @@ describe("RunDetailPage", () => {
             mockSearch.tab = "e2e-suite";
             show(regressionRun(), regressionView());
             expect(
-                screen.getByRole("heading", { name: "Logs" }),
+                screen.getByRole("tab", { name: /^Logs/ }),
             ).toBeInTheDocument();
         });
     });
@@ -187,20 +187,29 @@ describe("RunDetailPage", () => {
         expect(screen.queryByText(/Why it took/)).not.toBeInTheDocument();
     });
 
-    it("renders the same finding card with Details closed", () => {
+    it("renders the unified finding card with side-by-side comparison and details closed", () => {
         show(regressionRun(), regressionView());
         const [card] = screen.getAllByRole("article");
         expect(
-            within(card).getByRole("region", { name: "Proof" }),
+            within(card).getByRole("region", {
+                name: "Base and pull request comparison",
+            }),
         ).toBeInTheDocument();
         expect(
-            within(card).getByText("Details").closest("details"),
+            within(card)
+                .getByText("Attempts, diff and logs")
+                .closest("details"),
         ).not.toHaveAttribute("open");
     });
 
-    it("keeps the logs in one closed section", () => {
+    it("groups Logs, What was running, and Cost in one tabbed section", () => {
         show(regressionRun(), regressionView());
-        expect(section("Logs")).not.toHaveAttribute("open");
+        expect(
+            screen.getByRole("tab", { name: /^Logs/ }),
+        ).toHaveAttribute("aria-selected", "true");
+        expect(
+            screen.getByRole("tab", { name: "What was running" }),
+        ).toBeInTheDocument();
     });
 
     it("says nothing about the PR when everything posted", () => {

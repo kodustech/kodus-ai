@@ -239,7 +239,11 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             }
             if (
                 (body.directoryId || body.directoryPath) &&
-                (configValue.runtimeEnabled !== undefined || body.inheritFields?.includes('runtimeEnabled'))
+                (configValue.runtimeEnabled !== undefined ||
+                    configValue.runtimePolicy !== undefined ||
+                    body.inheritFields?.includes('runtimeEnabled') ||
+                    body.inheritFields?.includes('runtimePolicy.mode') ||
+                    body.inheritFields?.includes('runtimePolicy.riskUnavailable'))
             ) {
                 throw new BadRequestException('Runtime is configured at the global or repository scope.');
             }
@@ -1186,6 +1190,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             | 'riskReviewRouting'
             | 'reviewMode'
             | 'runtimeEnabled'
+            | 'runtimePolicy'
         >,
     ) {
         for (const key of [
@@ -1195,6 +1200,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             'riskReviewRouting',
             'reviewMode',
             'runtimeEnabled',
+            'runtimePolicy',
         ] as const) {
             if (owned[key] !== undefined)
                 Object.assign(delta, { [key]: owned[key] });

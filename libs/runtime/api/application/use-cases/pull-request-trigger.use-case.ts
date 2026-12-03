@@ -23,6 +23,7 @@ import {
     RUNTIME_RUN_PROJECTION_STORE,
     RUNTIME_SETTINGS_STORE,
     RUNTIME_REVIEW_SETTINGS,
+    type RuntimeReviewPreference,
     type RuntimeReviewSettingsReader,
     repositoryAccessProblemOf,
     type ProductEnvironmentStore,
@@ -413,11 +414,29 @@ export class RuntimePullRequestTriggerUseCase {
         envSettings: RuntimeRepositorySettingsRecord | undefined,
         diffOf: (orgTeam: OrgTeam, head: PullRequestHead) => Promise<PullRequestDiff>,
         facts: DecisionFacts,
-        enabled?: boolean,
+        preference?: RuntimeReviewPreference,
     ): Promise<EnvironmentOutcome> {
+        const policyMode =
+            typeof preference === 'object' && preference !== null
+                ? preference.mode
+                : undefined;
+        const riskActive =
+            typeof preference === 'object' && preference !== null
+                ? preference.riskAssessmentActive === true
+                : false;
         const trigger = triggerSettings(envSettings);
-        trigger.mode = effectiveRuntimeMode(trigger.mode, enabled);
-        if (trigger.mode === 'off') return { action: 'skipped', reason: enabled === false || member.role === 'primary' ? 'off' : 'environment_off' };
+        trigger.mode = effectiveRuntimeMode(trigger.mode, preference);
+        if (trigger.mode === 'off') {
+            return {
+                action: 'skipped',
+                reason:
+                    preference === false ||
+                    policyMode === 'off' ||
+                    member.role === 'primary'
+                        ? 'off'
+                        : 'environment_off',
+            };
+        }
         const key = { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber };
         const orgTeam: OrgTeam = { organizationId: ev.organizationId, teamId: env.teamId };
         const repo: Repo = { repositoryId: ev.repository.id, repositoryName: member.repositoryName };
@@ -456,20 +475,40 @@ export class RuntimePullRequestTriggerUseCase {
             if (await askedRunsReached(this.runs, key, env.environmentId)) {
                 return { action: 'skipped', reason: 'comment_runs_per_day_reached', detail: ASKED_RUNS_REACHED_DETAIL };
             }
+        } else if (ev.event === 'risk_found') {
+            if (policyMode !== 'risk') {
+                return { action: 'skipped', reason: 'not_risk_policy' };
+            }
+            if (head.draft === true) return { action: 'skipped', reason: 'draft' };
+            const before = ofThis(await this.runs.list({ ...key, limit: 50 }));
+            if (before.some((r) => r.headSha === head.headSha)) {
+                return { action: 'skipped', reason: 'already_ran_on_head' };
+            }
+            diff = await diffOf(orgTeam, head);
         } else {
+            if (policyMode === 'risk') {
+                return {
+                    action: 'skipped',
+                    reason: riskActive
+                        ? 'awaiting_risk_assessment'
+                        : 'on_request_only',
+                };
+            }
             if (head.draft === true) return { action: 'skipped', reason: 'draft' };
             const before = ofThis(await this.runs.list({ ...key, limit: 50 }));
             if (before.some((r) => r.headSha === head.headSha)) return { action: 'skipped', reason: 'already_ran_on_head' };
             diff = await diffOf(orgTeam, head);
-            const decision = decideRun(trigger, {
-                changedPaths: diff.files.map((d) => d.path),
-                changedPathsTruncated: diff.truncated,
-                labels: head.labels ?? [],
-                authorIsAgent: isAgentAuthor(head),
-                // The Runtime already ran on another head of this PR.
-                isNewPush: before.some((r) => r.headSha !== head.headSha),
-            });
-            if (decision.run === false) return { action: 'skipped', reason: decision.reason };
+            if (policyMode !== 'automatic') {
+                const decision = decideRun(trigger, {
+                    changedPaths: diff.files.map((d) => d.path),
+                    changedPathsTruncated: diff.truncated,
+                    labels: head.labels ?? [],
+                    authorIsAgent: isAgentAuthor(head),
+                    // The Runtime already ran on another head of this PR.
+                    isNewPush: before.some((r) => r.headSha !== head.headSha),
+                });
+                if (decision.run === false) return { action: 'skipped', reason: decision.reason };
+            }
         }
 
         if (ofThis(await this.runs.findLive(key)).some((r) => r.headSha === head.headSha)) return { action: 'skipped', reason: 'already_running' };

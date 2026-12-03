@@ -257,50 +257,69 @@ const ComparisonAnswer = ({
         (round) => round.answer !== "not recorded",
     );
     const varied = attempts.length > 1 && !side.steady;
+    const isOk = status !== undefined && status >= 200 && status < 300;
+    const isErr = status !== undefined && status >= 400;
+    const statusText =
+        status !== undefined
+            ? varied
+                ? "Mixed responses"
+                : statusLabel(status).replace(/^\d+ ?/, "") || "HTTP response"
+            : side.answer === "not recorded"
+              ? "Response unavailable"
+              : undefined;
     return (
-        <div className="bg-card-lv2 border-border flex min-w-0 flex-col gap-1 rounded-lg border px-4 py-3">
-            <span className="text-text-secondary text-xs font-medium">
-                {label}
-            </span>
-            <strong
-                className={cn(
-                    "text-text-primary font-mono text-xl leading-snug sm:text-2xl",
-                    status !== undefined &&
-                        status >= 200 &&
-                        status < 300 &&
-                        "text-success",
-                    highlight &&
-                        status !== undefined &&
-                        status >= 400 &&
-                        "text-danger",
-                )}>
-                {status ?? (side.answer === "not recorded" ? "—" : side.answer)}
-            </strong>
-            {status !== undefined ? (
-                <span className="text-text-primary text-sm font-medium">
-                    {varied
-                        ? "Mixed responses"
-                        : statusLabel(status).replace(/^\d+ ?/, "") ||
-                          "HTTP response"}
+        <div
+            className={cn(
+                "flex min-w-0 flex-col gap-2 rounded-xl border px-4 py-3.5",
+                highlight && isErr
+                    ? "border-danger/35 bg-danger/[0.04]"
+                    : "border-card-lv3/50 bg-card-lv2/55",
+            )}>
+            <div className="flex items-center justify-between gap-2">
+                <span className="text-text-secondary text-xs font-medium">
+                    {label}
                 </span>
-            ) : (
-                side.answer === "not recorded" && (
-                    <span className="text-text-tertiary text-xs">
-                        Response unavailable
+                {attempts.length > 0 && (
+                    <span className="text-text-tertiary text-[11px]">
+                        {attempts.length}{" "}
+                        {attempts.length === 1 ? "attempt" : "attempts"}
                     </span>
-                )
-            )}
-            {attempts.length > 0 && (
-                <span className="text-text-tertiary text-xs">
-                    {attempts.length}{" "}
-                    {attempts.length === 1 ? "attempt" : "attempts"}
-                    {" · "}
-                    {varied
-                        ? attempts
-                              .map((round) => round.status ?? round.answer)
-                              .join(", ")
-                        : attempts[0].answer}
-                </span>
+                )}
+            </div>
+            <div className="flex flex-wrap items-baseline gap-2.5">
+                <strong
+                    className={cn(
+                        "font-mono text-2xl leading-none font-semibold tracking-tight",
+                        isOk
+                            ? "text-success"
+                            : highlight && isErr
+                              ? "text-danger"
+                              : "text-text-primary",
+                    )}>
+                    {status ??
+                        (side.answer === "not recorded" ? "—" : side.answer)}
+                </strong>
+                {statusText && (
+                    <span className="text-text-secondary text-xs font-medium">
+                        {statusText}
+                    </span>
+                )}
+            </div>
+            {attempts.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {attempts.map((round) => (
+                        <span
+                            key={round.stepId}
+                            className={cn(
+                                "rounded-md border px-1.5 py-0.5 font-mono text-[11px]",
+                                round.lost
+                                    ? "border-danger/35 bg-danger/10 text-danger"
+                                    : "border-card-lv3/50 bg-card-lv2 text-text-secondary",
+                            )}>
+                            {round.status ?? round.answer}
+                        </span>
+                    ))}
+                </div>
             )}
         </div>
     );
@@ -365,7 +384,7 @@ export const FindingCard = ({
     const prFailed = prStatus !== undefined && prStatus >= 400;
     const proof = findingProof(finding);
     const browserLanes =
-        focused && finding.lanes && hasBrowserEvidence(finding.lanes)
+        finding.lanes && hasBrowserEvidence(finding.lanes)
             ? finding.lanes
             : undefined;
     const hunk =
@@ -377,192 +396,127 @@ export const FindingCard = ({
             id={findingAnchorId(finding.probeId)}
             aria-labelledby={titleId}
             className={cn(
-                "bg-card-lv2/40 flex scroll-mt-24 flex-col gap-4 rounded-xl p-5",
-                focused
-                    ? "border-border border"
-                    : real && "ring-danger/40 ring-1",
+                "bg-card-lv1 flex scroll-mt-24 flex-col overflow-hidden rounded-xl border",
+                real ? "border-danger/35" : "border-card-lv3/60",
             )}>
-            <header className="flex flex-col items-start gap-2">
-                {focused && (
-                    <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
-                )}
+            <header className="border-card-lv3/45 flex flex-col gap-2 border-b px-5 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
+                        {!finding.boot && (
+                            <code className="border-card-lv3/50 bg-card-lv2 text-text-secondary rounded-md border px-2 py-0.5 font-mono text-xs">
+                                {proof.request}
+                            </code>
+                        )}
+                        {finding.via && <ViaNote via={finding.via} />}
+                    </div>
+                    {(finding.reproducible || onMarkIntended || onVote) && (
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            {finding.reproducible && (
+                                <ReproduceFinding
+                                    runId={runId}
+                                    probeId={finding.probeId}
+                                    entryPoint={finding.entryPoint}
+                                />
+                            )}
+                            {!finding.intended && onMarkIntended && (
+                                <Button
+                                    size="xs"
+                                    variant={
+                                        finding.matchesExpectation &&
+                                        !finding.markedIntended
+                                            ? "primary-dark"
+                                            : "helper"
+                                    }
+                                    loading={intentPending}
+                                    aria-describedby={titleId}
+                                    onClick={() =>
+                                        onMarkIntended(!finding.markedIntended)
+                                    }>
+                                    {finding.markedIntended
+                                        ? "Undo intended"
+                                        : "Mark as intended"}
+                                </Button>
+                            )}
+                            {onVote && (
+                                <PathFeedback
+                                    feedback={feedback}
+                                    onVote={onVote}
+                                    pending={votePending}
+                                    entryPoint={finding.entryPoint}
+                                />
+                            )}
+                        </div>
+                    )}
+                </div>
                 <h3
                     id={titleId}
-                    className={cn(
-                        "text-text-primary flex flex-wrap items-center gap-x-3 gap-y-1 font-semibold",
-                        focused ? "text-lg" : "text-base",
-                    )}>
-                    {!focused && real && (
-                        <span aria-hidden className="text-danger">
-                            ✕
-                        </span>
-                    )}
-                    <span>{findingHeadline(finding)}</span>
-                    {!focused && (
-                        <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
-                    )}
-                    {!focused && finding.via && <ViaNote via={finding.via} />}
+                    className="text-text-primary text-base font-semibold">
+                    {findingHeadline(finding)}
                 </h3>
-                {!focused && finding.purpose?.trim() && (
-                    <p className="text-text-tertiary truncate text-xs">
+                {finding.purpose?.trim() && (
+                    <p className="text-text-secondary text-xs">
                         {finding.purpose.trim()}
                     </p>
                 )}
             </header>
 
-            {finding.boot ? (
-                <p className="text-text-secondary text-sm">
-                    {bootFailure?.side === "pr"
-                        ? bootFailure.title
-                        : "No request was sent: this PR never got ready."}
-                </p>
-            ) : browserLanes ? (
-                <BrowserEvidence
-                    key={finding.probeId}
-                    runId={runId}
-                    lanes={browserLanes}
-                    baseLabel={baseLabel}
-                />
-            ) : focused ? (
-                <section
-                    aria-label="Base and pull request comparison"
-                    className="flex flex-col gap-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                        <code className="bg-card-lv2 rounded px-2 py-1 text-xs">
-                            {proof.request}
-                        </code>
-                        {finding.purpose?.trim() && (
-                            <span className="text-text-secondary text-sm">
-                                {finding.purpose.trim()}
-                            </span>
-                        )}
-                    </div>
-                    <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-stretch">
-                        <ComparisonAnswer
-                            side={finding.base}
-                            label={`Base · ${baseLabel}`}
-                            highlight={false}
-                        />
-                        <ArrowRightIcon
-                            aria-hidden
-                            className="text-text-tertiary hidden size-4 self-center sm:block"
-                        />
-                        <ComparisonAnswer
-                            side={finding.pr}
-                            label="This PR"
-                            highlight={real}
-                        />
-                    </div>
-                    {basePassed && prFailed && (
-                        <p className="text-text-secondary text-sm">
-                            The same request succeeded on {baseLabel} and failed
-                            on this PR.
-                        </p>
-                    )}
-                    {baseStatus !== undefined &&
-                        baseStatus >= 400 &&
-                        prFailed && (
-                            <p className="text-text-secondary text-sm">
-                                Both sides returned errors. Review the attempts
-                                to see how they differed.
+            <div className="flex flex-col gap-4 px-5 py-4">
+                {finding.boot ? (
+                    <p className="text-text-secondary text-sm">
+                        {bootFailure?.side === "pr"
+                            ? bootFailure.title
+                            : "No request was sent: this PR never got ready."}
+                    </p>
+                ) : browserLanes ? (
+                    <BrowserEvidence
+                        key={finding.probeId}
+                        runId={runId}
+                        lanes={browserLanes}
+                        baseLabel={baseLabel}
+                    />
+                ) : (
+                    <section
+                        aria-label="Base and pull request comparison"
+                        className="flex flex-col gap-2.5">
+                        <div className="grid gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-stretch">
+                            <ComparisonAnswer
+                                side={finding.base}
+                                label={`Base · ${baseLabel}`}
+                                highlight={false}
+                            />
+                            <ArrowRightIcon
+                                aria-hidden
+                                className="text-text-tertiary hidden size-4 self-center sm:block"
+                            />
+                            <ComparisonAnswer
+                                side={finding.pr}
+                                label="This PR"
+                                highlight={real}
+                            />
+                        </div>
+                        {basePassed && prFailed && (
+                            <p className="text-text-secondary text-xs">
+                                Same request passed on {baseLabel} and failed on
+                                this PR.
                             </p>
                         )}
-                </section>
-            ) : (
-                <section aria-label="Proof">
-                    <pre className="bg-card-lv2 overflow-x-auto rounded-lg px-3 py-2 font-mono text-xs leading-5">
-                        <div className="text-text-primary">{proof.request}</div>
-                        <div className="text-text-secondary">
-                            {baseLabel.padEnd(4)} {proof.base}
-                        </div>
-                        <div
-                            className={
-                                real ? "text-danger" : "text-text-primary"
-                            }>
-                            {"PR".padEnd(Math.max(4, baseLabel.length))}{" "}
-                            {proof.pr}
-                        </div>
-                    </pre>
-                </section>
-            )}
+                    </section>
+                )}
 
-            {!focused && codeRef && (
-                <WhereChanged codeRef={codeRef} hunk={hunk} />
-            )}
-
-            {focused && codeRef && (
-                <details className="group/details border-border border-t pt-3">
-                    <summary className="text-text-primary flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium [&::-webkit-details-marker]:hidden">
-                        <ChevronRightIcon
-                            aria-hidden
-                            className="size-4 group-open/details:rotate-90"
-                        />
-                        Changed line
-                    </summary>
-                    <div className="mt-3">
-                        <WhereChanged codeRef={codeRef} hunk={hunk} />
-                    </div>
-                </details>
-            )}
-
-            {(finding.reproducible || onMarkIntended || onVote) && (
-                <div className="flex flex-wrap items-center gap-3">
-                    {finding.reproducible && (
-                        <ReproduceFinding
-                            runId={runId}
-                            probeId={finding.probeId}
-                            entryPoint={finding.entryPoint}
-                        />
-                    )}
-                    {!finding.intended && onMarkIntended && (
-                        <Button
-                            size="xs"
-                            variant={
-                                finding.matchesExpectation &&
-                                !finding.markedIntended
-                                    ? "primary-dark"
-                                    : "helper"
-                            }
-                            loading={intentPending}
-                            aria-describedby={titleId}
-                            onClick={() =>
-                                onMarkIntended(!finding.markedIntended)
-                            }>
-                            {finding.markedIntended
-                                ? "Undo intended"
-                                : "Mark as intended"}
-                        </Button>
-                    )}
-                    {onVote && (
-                        <span className="ml-auto flex items-center gap-2">
-                            <span className="text-text-secondary text-xs">
-                                Was this useful?
-                            </span>
-                            <PathFeedback
-                                feedback={feedback}
-                                onVote={onVote}
-                                pending={votePending}
-                                entryPoint={finding.entryPoint}
-                            />
-                        </span>
-                    )}
-                </div>
-            )}
+                {codeRef && <WhereChanged codeRef={codeRef} hunk={hunk} />}
+            </div>
 
             {hasTechnicalDetails && (
-                <details
-                    className={cn(
-                        "group/details",
-                        focused && "border-border border-t pt-3",
-                    )}>
-                    <summary className="text-text-secondary focus-visible:ring-ring flex cursor-pointer list-none items-center gap-1 rounded text-sm focus-visible:ring-3 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
+                <details className="group/details border-card-lv3/45 border-t">
+                    <summary className="hover:bg-card-lv2/30 focus-visible:bg-card-lv2/50 focus-visible:ring-primary-light/40 text-text-secondary flex cursor-pointer list-none items-center gap-2 px-5 py-3 text-xs font-medium outline-none transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
                         <ChevronRightIcon
                             aria-hidden
-                            className="size-4 transition-transform group-open/details:rotate-90"
+                            className="text-text-tertiary size-4 transition-transform group-open/details:rotate-90"
                         />
-                        {focused ? "Attempts and logs" : "Details"}
+                        {focused ? "Attempts and logs" : "Attempts, diff and logs"}
                     </summary>
-                    <div className="mt-3 flex flex-col gap-4">
+                    <div className="border-card-lv3/35 bg-background/35 flex flex-col gap-4 border-t px-5 py-4">
                         {finding.matchesExpectation && (
                             <p
                                 role="note"

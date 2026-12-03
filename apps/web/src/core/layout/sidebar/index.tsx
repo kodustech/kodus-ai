@@ -739,9 +739,9 @@ const CODE_REVIEW_PAGES: Array<{
         repoOnly: true,
     },
     {
-        // Kody Runtime (screen 2): set per repository, in the Runtime API.
+        // Proof (screen 2): set per repository, in the Runtime API.
         href: "kody-runtime",
-        label: "Runtime",
+        label: "Proof",
         icon: FlaskConicalIcon,
         repoOnly: true,
         release: "kodyRuntime",
@@ -1238,14 +1238,6 @@ const OrganizationGroup = () => {
             label: "Notifications",
             icon: BellIcon,
             visible: canEditOrg,
-        },
-        {
-            href: "/runtime/environments",
-            label: "Kody Runtime",
-            icon: ContainerIcon,
-            visible:
-                canReadRuntimeEnvironments && featureFlags.kodyRuntime === true,
-            match: "/runtime",
         },
         {
             href: "/settings/subscription",

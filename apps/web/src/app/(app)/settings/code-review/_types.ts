@@ -97,6 +97,10 @@ export type CodeReviewGlobalConfig = {
     ignoredTitleKeywords: string[];
     automatedReviewActive: boolean;
     runtimeEnabled?: boolean;
+    runtimePolicy?: {
+        mode?: "off" | "manual" | "risk" | "automatic";
+        riskUnavailable?: "off" | "manual";
+    };
     reviewMode?: "balanced" | "heavy" | "ultra";
     riskAssessmentActive?: boolean;
     riskCriteria?: RiskCriterion[];

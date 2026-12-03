@@ -1,5 +1,5 @@
-import { RuntimeHealthPage } from "./_page-component";
+import { redirect } from "next/navigation";
 
 export default function RuntimeHealthRoute() {
-    return <RuntimeHealthPage />;
+    redirect("/runtime/settings");
 }

@@ -31,3 +31,40 @@ it('reads the active review configuration once per team and honors an explicit r
     expect(enabled('team-1', 'inherited')).toBe(true);
     expect(enabled('team-2', 'inherited')).toBeUndefined();
 });
+
+it('resolves runtimePolicy and riskAssessmentActive with repository override over global', async () => {
+    const findByKey = jest.fn(() =>
+        Promise.resolve({
+            configValue: {
+                configs: {
+                    runtimeEnabled: true,
+                    riskAssessmentActive: true,
+                    runtimePolicy: { mode: 'risk', riskUnavailable: 'manual' },
+                },
+                repositories: [
+                    {
+                        id: 'repo-override',
+                        configs: {
+                            runtimePolicy: { mode: 'automatic' },
+                        },
+                    },
+                    { id: 'repo-inherit', configs: {} },
+                ],
+            },
+        }),
+    );
+    const reader = new CodeReviewRuntimeSettingsReader({ findByKey } as any);
+    const prefs = await reader.load('org-1', ['team-1']);
+    expect(prefs('team-1', 'repo-inherit')).toEqual({
+        enabled: true,
+        mode: 'risk',
+        riskUnavailable: 'manual',
+        riskAssessmentActive: true,
+    });
+    expect(prefs('team-1', 'repo-override')).toEqual({
+        enabled: true,
+        mode: 'automatic',
+        riskUnavailable: 'manual',
+        riskAssessmentActive: true,
+    });
+});

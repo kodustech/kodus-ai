@@ -1,11 +1,5 @@
-import { Suspense } from "react";
-
-import { RunsPage } from "./_page-component";
+import { redirect } from "next/navigation";
 
 export default function RuntimeRunsPage() {
-    return (
-        <Suspense fallback={null}>
-            <RunsPage />
-        </Suspense>
-    );
+    redirect("/pull-requests");
 }

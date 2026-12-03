@@ -161,13 +161,13 @@ describe("Environment page", () => {
         expect(section("Environment variables")).toBeInTheDocument();
     });
 
-    it("shows the existing Advanced controls while retaining the setup", () => {
+    it("shows only Advanced controls on the Advanced tab without duplicating Last setup", () => {
         mockEnvironment.data = env();
         render(<EnvironmentDetailPage environmentId="env-1" />);
         fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
         expect(fold("Machines kept ready")).toBeInTheDocument();
         expect(screen.queryByText("warm pool form")).not.toBeInTheDocument();
-        expect(fold("Last setup")).toBeInTheDocument();
+        expect(fold("Last setup")).not.toBeInTheDocument();
     });
 
     it("opens Configuration for a machine size link", () => {
@@ -232,16 +232,12 @@ describe("Environment page", () => {
         expect(
             screen.getByRole("link", { name: /Open the blocker/ }),
         ).toHaveAttribute("href", "#blockers");
-        // What to fix comes right after the answer, before the record of the setup.
         expect(
             section("Next step")!.compareDocumentPosition(
                 section("Blockers")!,
             ) & Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
-        expect(
-            section("Blockers")!.compareDocumentPosition(fold("Last setup")!) &
-                Node.DOCUMENT_POSITION_FOLLOWING,
-        ).toBeTruthy();
+        expect(fold("Last setup")).toBeInTheDocument();
     });
 
     // Behavior: a blocker the API reports as fixed is not shown as a problem with a fix button; it is listed under Resolved.

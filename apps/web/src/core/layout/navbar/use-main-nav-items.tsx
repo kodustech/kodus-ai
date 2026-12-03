@@ -6,6 +6,7 @@ import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
     BlocksIcon,
+    ContainerIcon,
     FolderGit2Icon,
     GaugeIcon,
     GitPullRequestIcon,
@@ -38,6 +39,7 @@ export type MainNavItem = {
         | "cockpit"
         | "deep-scan"
         | "repositories"
+        | "environments"
         | "ai-providers"
         | "plugins";
     label: string;
@@ -74,10 +76,14 @@ export const useMainNavItems = () => {
         Action.Read,
         ResourceType.SecurityScan,
     );
-    const { deepScan } = useFeatureFlags();
+    const { deepScan, kodyRuntime } = useFeatureFlags();
     const canReadRepositories = usePermission(
         Action.Read,
         ResourceType.GitSettings,
+    );
+    const canReadRuntimeEnvironments = usePermission(
+        Action.Read,
+        ResourceType.RuntimeEnvironment,
     );
     const canEditOrg = usePermission(
         Action.Update,
@@ -140,6 +146,17 @@ export const useMainNavItems = () => {
                 matcher: (path) => path.startsWith("/settings/git"),
             },
             {
+                // Shared execution environments powering Proof, Deep scan and
+                // custom agents — a first-order platform resource next to Repositories.
+                id: "environments",
+                label: "Environments",
+                icon: ContainerIcon,
+                href: "/runtime/environments",
+                visible: canReadRuntimeEnvironments && kodyRuntime === true,
+                badge: ALPHA_BADGE,
+                matcher: (path) => path.startsWith("/runtime"),
+            },
+            {
                 // Which model reviews the code and whose key pays for it —
                 // a first-order product decision, so it sits with the main
                 // destinations, not among the settings. The label matches the
@@ -196,7 +213,9 @@ export const useMainNavItems = () => {
         canReadPlugins,
         canReadSecurityScans,
         deepScan,
+        kodyRuntime,
         canReadRepositories,
+        canReadRuntimeEnvironments,
         canEditOrg,
         isMCPAvailable,
         canReadPullRequests,

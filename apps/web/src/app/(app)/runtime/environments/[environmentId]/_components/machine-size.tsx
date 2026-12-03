@@ -50,12 +50,17 @@ export const MachineSizeSetting = ({
     setupAction?: ReactNode;
     saveTarget?: HTMLDivElement | null;
 }) => {
+    const options = selfHosted
+        ? MACHINE_SIZE_OPTIONS
+        : MACHINE_SIZE_OPTIONS.filter((o) => o.value !== "default");
     // Remounted with a new `key` when the saved value changes.
-    const saved: Choice = setting ?? "default";
+    const saved: Choice = setting ?? (selfHosted ? "default" : "small");
     const [choice, setChoice] = useState<Choice>(saved);
     const update = useUpdateEnvironmentSettings();
     const dirty = choice !== saved;
-    const pending = hasSetup && machineSizeAwaitsSetup(saved, bootedAt);
+    const pending =
+        hasSetup &&
+        machineSizeAwaitsSetup(setting ?? "default", bootedAt);
 
     const save = () =>
         update.mutate(
@@ -114,7 +119,7 @@ export const MachineSizeSetting = ({
                     }}
                     disabled={!canEdit || update.isPending}
                     className="gap-2">
-                    {MACHINE_SIZE_OPTIONS.map((o) => (
+                    {options.map((o) => (
                         <Label
                             key={o.value}
                             className="flex cursor-pointer items-start gap-3 text-sm leading-snug">

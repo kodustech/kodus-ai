@@ -710,11 +710,26 @@ export interface RuntimeSettingsStore {
     upsertRepository(organizationId: string, settings: RuntimeRepositorySettingsRecord): Promise<void>;
 }
 
+export type RuntimeReviewPolicyMode = 'off' | 'manual' | 'risk' | 'automatic';
+export type RuntimeReviewRiskFallback = 'off' | 'manual';
+
+export interface RuntimeReviewPolicyPreference {
+    enabled?: boolean;
+    mode?: RuntimeReviewPolicyMode;
+    riskUnavailable?: RuntimeReviewRiskFallback;
+    riskAssessmentActive?: boolean;
+}
+
+export type RuntimeReviewPreference =
+    | boolean
+    | RuntimeReviewPolicyPreference
+    | undefined;
+
 export interface RuntimeReviewSettingsReader {
     load(
         organizationId: string,
         teamIds: readonly string[],
-    ): Promise<(teamId: string, repositoryId: string) => boolean | undefined>;
+    ): Promise<(teamId: string, repositoryId: string) => RuntimeReviewPreference>;
 }
 
 /** An environment row of the product Postgres (`runtime_environments`, §8). */

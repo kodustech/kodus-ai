@@ -6,7 +6,10 @@ import {
     type IParametersService,
 } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
 
-import type { RuntimeReviewSettingsReader } from '../domain/ports';
+import type {
+    RuntimeReviewPreference,
+    RuntimeReviewSettingsReader,
+} from '../domain/ports';
 
 @Injectable()
 export class CodeReviewRuntimeSettingsReader implements RuntimeReviewSettingsReader {
@@ -27,15 +30,35 @@ export class CodeReviewRuntimeSettingsReader implements RuntimeReviewSettingsRea
                 }),
             ),
         );
-        return (teamId: string, repositoryId: string): boolean | undefined => {
+        return (teamId: string, repositoryId: string): RuntimeReviewPreference => {
             const config = configs.get(teamId);
             const repository = config?.repositories?.find(
                 (entry) => entry.id === repositoryId,
             );
-            const value =
+            const mode =
+                repository?.configs?.runtimePolicy?.mode ??
+                config?.configs?.runtimePolicy?.mode;
+            const riskUnavailable =
+                repository?.configs?.runtimePolicy?.riskUnavailable ??
+                config?.configs?.runtimePolicy?.riskUnavailable;
+            const riskAssessmentActive =
+                repository?.configs?.riskAssessmentActive ??
+                config?.configs?.riskAssessmentActive;
+            const enabledValue =
                 repository?.configs?.runtimeEnabled ??
                 config?.configs?.runtimeEnabled;
-            return value === undefined ? undefined : value === true;
+            const enabled =
+                enabledValue === undefined ? undefined : enabledValue === true;
+
+            if (mode !== undefined) {
+                return {
+                    enabled,
+                    mode,
+                    riskUnavailable,
+                    riskAssessmentActive: riskAssessmentActive === true,
+                };
+            }
+            return enabled;
         };
     }
 }

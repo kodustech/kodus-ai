@@ -154,7 +154,7 @@ function Tabs({
         { id: "commits", label: "Commits", count: pr.commitsCount },
         {
             id: "runtime",
-            label: "Runtime",
+            label: "Proof",
             count: runtimeRegressions,
             alarming: true,
             countLabel:

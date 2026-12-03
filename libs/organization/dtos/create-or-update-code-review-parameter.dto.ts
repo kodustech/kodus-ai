@@ -857,6 +857,19 @@ class KnowledgeItemDto {
     linkedTo: KnowledgeItem['linkedTo'];
 }
 
+export const RUNTIME_POLICY_MODES = ['off', 'manual', 'risk', 'automatic'] as const;
+export const RUNTIME_RISK_FALLBACKS = ['off', 'manual'] as const;
+
+export class RuntimePolicyDto {
+    @IsOptional()
+    @IsIn(RUNTIME_POLICY_MODES)
+    mode?: (typeof RUNTIME_POLICY_MODES)[number];
+
+    @IsOptional()
+    @IsIn(RUNTIME_RISK_FALLBACKS)
+    riskUnavailable?: (typeof RUNTIME_RISK_FALLBACKS)[number];
+}
+
 class CodeReviewConfigWithoutLLMProviderDto {
     @IsOptional()
     @IsString()
@@ -898,6 +911,11 @@ class CodeReviewConfigWithoutLLMProviderDto {
     @ValidateIf((_object, value) => value !== undefined)
     @IsBoolean()
     runtimeEnabled?: boolean;
+
+    @IsOptional()
+    @ValidateNested()
+    @Type(() => RuntimePolicyDto)
+    runtimePolicy?: RuntimePolicyDto;
 
     @IsOptional()
     @IsIn(SELECTABLE_REVIEW_MODES)

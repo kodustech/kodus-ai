@@ -26,16 +26,34 @@ import {
     useReviewRouting,
 } from "../../routing/_components/use-review-routing";
 
+type ProofPolicyMode = "off" | "manual" | "risk" | "automatic";
+
+function proofPolicyLabel(mode: ProofPolicyMode): string {
+    switch (mode) {
+        case "off":
+            return "Off";
+        case "manual":
+            return "On request";
+        case "risk":
+            return "When risk is found";
+        case "automatic":
+            return "All eligible PRs";
+    }
+}
+
 function RepositoryRuntimeStatus({
     repositoryId,
     enabled,
+    policyMode,
 }: {
     repositoryId: string;
     enabled?: boolean;
+    policyMode?: ProofPolicyMode;
 }) {
     const settings = useRuntimeSettings();
     const environments = useRuntimeEnvironments();
-    if (enabled === false) return <>Off</>;
+    if (policyMode === "off" || (policyMode === undefined && enabled === false))
+        return <>Off</>;
     if (settings.isLoading || environments.isLoading) return <>Loading…</>;
     if (
         settings.isError ||
@@ -54,9 +72,14 @@ function RepositoryRuntimeStatus({
             ),
     );
     if (!destinations.length) {
+        const label = policyMode
+            ? proofPolicyLabel(policyMode)
+            : enabled === true
+              ? "On"
+              : "Off";
         return (
             <>
-                {enabled === true ? "On" : "Off"}{" "}
+                {label}{" "}
                 <span className="text-text-secondary ml-3 font-normal">
                     No environments enabled
                 </span>
@@ -71,13 +94,16 @@ function RepositoryRuntimeStatus({
                         (repo) => repo.repositoryId === env.repositoryId,
                     ),
                 );
+                const label = policyMode
+                    ? proofPolicyLabel(policyMode)
+                    : runtimeModeLabel(
+                          enabled === true && mode === "off"
+                              ? "on_request"
+                              : mode,
+                      );
                 return (
                     <li key={env.environmentId}>
-                        {runtimeModeLabel(
-                            enabled === true && mode === "off"
-                                ? "on_request"
-                                : mode,
-                        )}{" "}
+                        {label}{" "}
                         <span className="text-text-secondary ml-3 font-normal">
                             {environmentName(env)}
                         </span>
@@ -91,7 +117,11 @@ function RepositoryRuntimeStatus({
 export function ReviewRoutingSummary() {
     const { repositoryId, directoryId } = useCodeReviewRouteParams();
     const routing = useReviewRouting();
-    const enabled = useCodeReviewConfig()?.runtimeEnabled?.value;
+    const config = useCodeReviewConfig();
+    const enabled = config?.runtimeEnabled?.value;
+    const policyMode = config?.runtimePolicy?.mode?.value as
+        | ProofPolicyMode
+        | undefined;
     const runtimeReleased = isReleasedTo("kodyRuntime", useFeatureFlags());
     const canReadRuntime = usePermission(
         Action.Read,
@@ -139,13 +169,15 @@ export function ReviewRoutingSummary() {
                 ))}
                 {runtimeReleased && canReadRuntime && !directoryId && (
                     <div className="grid grid-cols-1 gap-2 py-3 sm:grid-cols-[12rem_minmax(0,1fr)] sm:items-start">
-                        <dt className="text-text-secondary">Kody Runtime</dt>
+                        <dt className="text-text-secondary">Proof</dt>
                         <dd className="text-text-primary min-w-0 font-medium break-words">
                             {repositoryId === "global" ? (
-                                enabled === undefined ? (
+                                policyMode ? (
+                                    proofPolicyLabel(policyMode)
+                                ) : enabled === undefined ? (
                                     "Use environment policy"
                                 ) : enabled ? (
-                                    "On"
+                                    "On request"
                                 ) : (
                                     "Off"
                                 )
@@ -153,6 +185,7 @@ export function ReviewRoutingSummary() {
                                 <RepositoryRuntimeStatus
                                     repositoryId={repositoryId}
                                     enabled={enabled}
+                                    policyMode={policyMode}
                                 />
                             )}
                         </dd>

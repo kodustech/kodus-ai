@@ -56,10 +56,11 @@ describe("RunFindingsView", () => {
                 findings={findings().slice(0, 1)}
             />,
         );
-        const proof = screen.getByRole("region", {
+        const card = screen.getByRole("article");
+        expect(card).toHaveTextContent("POST /orders");
+        const proof = within(card).getByRole("region", {
             name: "Base and pull request comparison",
         });
-        expect(proof).toHaveTextContent("POST /orders");
         expect(proof).toHaveTextContent("This PR");
         expect(proof).toHaveTextContent("500");
     });
