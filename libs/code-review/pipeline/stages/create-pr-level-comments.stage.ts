@@ -110,6 +110,11 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                 });
 
                 let commentResults: any[] = [];
+                // What is saved: the comment results, or, when the whole call
+                // failed, every suggestion as not delivered. A retry must not
+                // reuse Kody Rules whose PR-level comments never went out
+                // (#2412). Kept out of the context: approval reads it.
+                let resultsToSave: any[] = [];
                 const promptReplyErrors: Error[] = [];
 
                 try {
@@ -135,6 +140,7 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                         );
 
                     commentResults = result?.commentResults || [];
+                    resultsToSave = commentResults;
 
                     // Only count comments that were actually delivered. The
                     // underlying platform call can fail (e.g. GitHub 503) and
@@ -191,14 +197,18 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                     });
                     // Continua sem comentários
                     commentResults = [];
+                    resultsToSave = prLevelSuggestions.map((suggestion) => ({
+                        comment: { type: 'pr_level', suggestion },
+                        deliveryStatus: DeliveryStatus.FAILED,
+                    }));
                 }
 
                 // Transformar commentResults em ISuggestionByPR e salvar no banco
-                if (commentResults && commentResults.length > 0) {
+                if (resultsToSave.length > 0) {
                     try {
                         const transformedPrLevelSuggestions = stampExecution(
                             this.suggestionService.transformCommentResultsToPrLevelSuggestions(
-                                commentResults,
+                                resultsToSave,
                             ),
                             context.pipelineMetadata?.lastExecution?.uuid,
                         );
@@ -249,7 +259,7 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                                 prNumber: context.pullRequest.number,
                                 organizationAndTeamData:
                                     context.organizationAndTeamData,
-                                commentResultsCount: commentResults.length,
+                                commentResultsCount: resultsToSave.length,
                             },
                         });
                         // Continua sem transformar
