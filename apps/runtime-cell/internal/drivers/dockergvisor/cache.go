@@ -2,6 +2,8 @@ package dockergvisor
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -87,8 +89,14 @@ func (d *Driver) evictCaches() error {
 		free = d.hooks.freeBytes
 	}
 	root := filepath.Join(d.workDir(), "cache")
+	// A host made from a template has no cache directory until its first
+	// build exports one, and statfs fails with a bare ENOENT on it: with no
+	// directory there is no cache to evict.
+	if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if n, err := free(root); err != nil || n >= floor {
-		return err
+		return wrapFree(root, err)
 	}
 	all := d.caches.Current()
 	// The states' directories are EnvKey too (buildstate, under buildkit/env).
@@ -106,7 +114,7 @@ func (d *Driver) evictCaches() error {
 	})
 	for _, c := range all {
 		if n, err := free(root); err != nil || n >= floor {
-			return err
+			return wrapFree(root, err)
 		}
 		dropped, err := d.caches.Drop(c.Dir)
 		if err != nil {
@@ -117,4 +125,13 @@ func (d *Driver) evictCaches() error {
 		}
 	}
 	return nil
+}
+
+// wrapFree names the path whose free space could not be read: statfs's own
+// error carries none.
+func wrapFree(path string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("evict caches: free space of %s: %w", path, err)
 }
