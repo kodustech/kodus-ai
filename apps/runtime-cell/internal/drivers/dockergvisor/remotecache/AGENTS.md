@@ -27,7 +27,7 @@ docker-gvisor's exported BuildKit cache kept off the cell, in an OCI distributio
 
 ## Module map
 
-Files (3, tests apart): `check.go`, `image.go`, `remotecache.go`
+Files (4, tests apart): `check.go`, `image.go`, `image_compress.go`, `remotecache.go`
 
 Imports these Runtime modules:
 
