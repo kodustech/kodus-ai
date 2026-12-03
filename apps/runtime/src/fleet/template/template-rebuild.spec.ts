@@ -80,6 +80,22 @@ describe('the template rebuild pass', () => {
         await w.pass.tick();
         expect(w.finished).toHaveLength(1);
     });
+    it('tries again two minutes after a save the provider failed, not after the half hour a broken bake waits', async () => {
+        const w = world([record()]);
+        await w.templates.begin(tpl);
+        await w.templates.fail(tpl, 'save_failed:cancelled');
+        await w.pass.tick();
+        expect(w.finished).toEqual([]);
+        w.templates.rows[0].failedAt = Date.now() - 3 * 60_000;
+        await w.pass.tick();
+        expect(w.finished).toHaveLength(1);
+        const bake = world([record()]);
+        await bake.templates.begin(tpl);
+        await bake.templates.fail(tpl, 'bake_failed');
+        bake.templates.rows[0].failedAt = Date.now() - 3 * 60_000;
+        await bake.pass.tick();
+        expect(bake.finished).toEqual([]);
+    });
     it('builds nothing for an org no boat pool admits', async () => {
         const admitted = parseHostPool({ ...pool, admission: { allowOrgs: ['org-other'] } } as any);
         const finished: EnvironmentSetupRecord[] = [];

@@ -12,8 +12,14 @@ export const TEMPLATE_FAILURE_BACKOFF_MS = 30 * 60_000;
  */
 export const PROVIDER_BLOCKED_FAILURE = 'provider_blocked' as const;
 export const PROVIDER_BLOCKED_BACKOFF_HOURS = 2;
-/** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one. */
-const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND (updated_at > $5 OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours')))`;
+/**
+ * A build whose bake was fine but whose snapshot the provider did not save (boat cancelled the archival, dev 2026-12-03) says
+ * nothing about the environment: it backs off minutes, not the half hour a broken bake does. The daily setup limit still bounds it.
+ */
+export const SAVE_FAILED_PREFIX = 'save_failed' as const;
+export const SAVE_FAILED_BACKOFF_MINUTES = 2;
+/** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5) (a save the provider failed: in the last SAVE_FAILED_BACKOFF_MINUTES instead), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one. */
+const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND ((updated_at > $5 AND failure NOT LIKE '${SAVE_FAILED_PREFIX}%') OR (failure LIKE '${SAVE_FAILED_PREFIX}%' AND updated_at > now() - interval '${SAVE_FAILED_BACKOFF_MINUTES} minutes') OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours')))`;
 
 // runtime_env_templates (docs/runtime/host-providers.md §8.2): which saved
 // snapshot each environment's Run hosts start from, per pool. runtime-fleet

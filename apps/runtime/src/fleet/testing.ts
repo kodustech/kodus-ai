@@ -3,7 +3,7 @@ import type { HostPool } from '@libs/runtime/fleet/pool';
 import type { Demand, FleetStore, HostFailure, HostTrouble, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
 import { expiredRow, type KeptBuildHost, type KeptBuildHostKey, type KeptBuildHostStore } from './template/kept-build-hosts';
-import { PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, type TemplateRow, type TemplateStore } from './template/template-store';
+import { PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, type TemplateRow, type TemplateStore } from './template/template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template/template-watchdog';
 
 // Test doubles of runtime-fleet: the store in memory, a hub that mints and
@@ -290,7 +290,9 @@ const backsOff = (r: { state: string; failure?: string | null; failedAt?: number
     r.state === 'failed' &&
     r.cellBase === cellBase &&
     !r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) &&
-    ((r.failedAt ?? 0) > failedAfter.getTime() || (!!r.failure?.startsWith(PROVIDER_BLOCKED_FAILURE) && (r.failedAt ?? 0) > Date.now() - PROVIDER_BLOCKED_BACKOFF_HOURS * 3_600_000));
+    (((r.failedAt ?? 0) > failedAfter.getTime() && !r.failure?.startsWith(SAVE_FAILED_PREFIX)) ||
+        (!!r.failure?.startsWith(SAVE_FAILED_PREFIX) && (r.failedAt ?? 0) > Date.now() - SAVE_FAILED_BACKOFF_MINUTES * 60_000) ||
+        (!!r.failure?.startsWith(PROVIDER_BLOCKED_FAILURE) && (r.failedAt ?? 0) > Date.now() - PROVIDER_BLOCKED_BACKOFF_HOURS * 3_600_000));
 
 export class InMemoryTemplateStore implements TemplateStore {
     readonly rows: Array<TemplateRow & { failure?: string; setupHostId?: string; failedAt?: number; retired?: string; seq?: number; touchedAt?: number; mainSha?: string; mainSeen?: string; behind?: number; gone?: boolean }> = [];
