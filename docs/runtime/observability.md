@@ -384,7 +384,7 @@ minute (2 min, `STUCK_GRACE_MS`).
 | DBOS workflow | PENDING runtimeForkGate | 7 d + 1 h 25 min 35 s | createdAt | approval, then the Run it waits for |
 | DBOS workflow | PENDING runtimeAdmission | 30 min | createdAt | `ADMISSION_WAIT_MS` |
 | Suite shard | waiting_host (a suite of mode other than `run`) | 20 min | the shard row's `updated_at` | `HOST_WAIT_MS` for the hosts + `HOST_WAIT_MS` for the claim |
-| Suite shard | waiting_pr_image (a Run's suite) | 40 min | the shard row's `updated_at` | `HOST_WAIT_MS` for the hosts + `PR_IMAGE_WAIT_MS` for the claim |
+| Suite shard | waiting_pr_image (a Run's suite) | 100 min | the shard row's `updated_at` | `HOST_WAIT_MS` for the hosts + `SUITE_STAGE_HARD_MS` (the suite's deadline) for the claim |
 | Cell | connected_silent | 55 s | lastHeartbeatAt | `CELL_SILENCE_MS` (45 s) + 2 × `SILENCE_TICK_MS` |
 
 The detector (`apps/runtime/src/worker/maintenance/stuck-detector.ts`) is the last step of the maintenance pass, on the

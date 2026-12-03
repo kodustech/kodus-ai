@@ -62,6 +62,11 @@ export interface AcquireRequest {
      */
     awaitPrImage?: boolean;
     /**
+     * With `awaitPrImage`: when the suite that asks ends (epoch ms). The hub waits for the image while it can still arrive and
+     * never past this; absent, its own cap (RUNTIME_PR_IMAGE_WAIT_SECONDS) bounds the wait.
+     */
+    prImageDeadlineAt?: number;
+    /**
      * An environment's own setup (consumer `setup`, not a template build): the setup's key, which names the perRun host
      * bound to it (`setup:<org>/<hash>`). Placement alone reads it; the worker never sends it to the cell or the hub.
      */

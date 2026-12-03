@@ -132,7 +132,7 @@ describe('hang bounds', () => {
     it.each([
         ['ci', 'waiting_host', 2 * RUNTIME_LIMITS.suiteHostWaitMs],
         ['baseline', 'waiting_host', 2 * RUNTIME_LIMITS.suiteHostWaitMs],
-        ['run', 'waiting_pr_image', RUNTIME_LIMITS.suiteHostWaitMs + RUNTIME_LIMITS.suitePrImageWaitMs],
+        ['run', 'waiting_pr_image', RUNTIME_LIMITS.suiteHostWaitMs + RUNTIME_LIMITS.suiteStageHardMs],
     ])('a shard of a %s suite whose claim never turned ready is stuck once the engine\'s own waits have passed (%s)', (mode, state, bound) => {
         const shard = { organizationId: 'o1', environmentId: 'e1', suiteRunId: 'sr-1', shard: 2, mode, state: 'planned', updatedAt: iso(0) };
         const [inside, outside] = edge(bound);

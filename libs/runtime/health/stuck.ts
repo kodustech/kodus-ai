@@ -40,8 +40,11 @@ export const RUNTIME_LIMITS = {
     maintenanceTickMs: 15_000,
     /** suite-engine.ts HOST_WAIT_MS: how long a suite run waits for its hosts, and then for a shard's claim when it does not await a PR image. */
     suiteHostWaitMs: 10 * MINUTE,
-    /** suite-engine.ts PR_IMAGE_WAIT_MS: how long a Run's PR-side shard waits for the PR image its Run builds. */
-    suitePrImageWaitMs: 30 * MINUTE,
+    /**
+     * run-orchestrator.ts SUITE_STAGE_HARD_MS: the hard upper bound of a Run's suite stage, counted from the Run's start. A Run's PR-side
+     * shard waits for the PR image its Run builds until the suite's deadline (never longer), and the hub clamps its wait to it.
+     */
+    suiteStageHardMs: 90 * MINUTE,
     /** suite-engine.ts FRESH_HOST_SHARD: shards from this number are the fresh and main hosts, which have no claim wait of their own to bound. */
     suiteFirstExtraShard: 62,
 } as const;
@@ -61,7 +64,7 @@ export const SETUP_NO_PROGRESS_MS = HARD_EXPIRY_MINUTES.setup * MINUTE + RUNTIME
 
 /** The longest a suite shard goes from its plan to a ready claim: the wait for the run's hosts, then the claim's own wait (the PR image's, in a Run's suite). */
 export const SUITE_SHARD_HOST_BOUND_MS = 2 * RUNTIME_LIMITS.suiteHostWaitMs;
-export const SUITE_SHARD_PR_IMAGE_BOUND_MS = RUNTIME_LIMITS.suiteHostWaitMs + RUNTIME_LIMITS.suitePrImageWaitMs;
+export const SUITE_SHARD_PR_IMAGE_BOUND_MS = RUNTIME_LIMITS.suiteHostWaitMs + RUNTIME_LIMITS.suiteStageHardMs;
 
 export type StuckSubject = 'run' | 'setup' | 'claim' | 'sandbox' | 'admission' | 'workflow' | 'cell' | 'setup_queue' | 'suite_shard';
 
@@ -97,7 +100,7 @@ export const STUCK_BOUNDS: readonly StuckBound[] = [
     { subject: 'workflow', state: 'PENDING runtimeForkGate', boundMs: RUNTIME_LIMITS.approvalWaitMs + RUNTIME_LIMITS.queueTimeoutMs + RUNTIME_LIMITS.runTimeoutMs + RUNTIME_LIMITS.publishRetriesMs, from: 'createdAt', source: 'APPROVAL_WAIT_SECONDS, then the Run it waits for' },
     { subject: 'workflow', state: 'PENDING runtimeAdmission', boundMs: RUNTIME_LIMITS.admissionWaitMs, from: 'createdAt', source: 'ADMISSION_WAIT_MS' },
     { subject: 'suite_shard', state: 'waiting_host', boundMs: SUITE_SHARD_HOST_BOUND_MS, from: 'the shard row\'s updatedAt (its plan, or the plan rewritten when its host came)', source: 'suite-engine.ts HOST_WAIT_MS for the hosts + HOST_WAIT_MS for the claim' },
-    { subject: 'suite_shard', state: 'waiting_pr_image', boundMs: SUITE_SHARD_PR_IMAGE_BOUND_MS, from: 'the shard row\'s updatedAt, in a Run\'s suite (mode run)', source: 'suite-engine.ts HOST_WAIT_MS for the hosts + PR_IMAGE_WAIT_MS for the claim' },
+    { subject: 'suite_shard', state: 'waiting_pr_image', boundMs: SUITE_SHARD_PR_IMAGE_BOUND_MS, from: 'the shard row\'s updatedAt, in a Run\'s suite (mode run)', source: 'suite-engine.ts HOST_WAIT_MS for the hosts + the suite deadline (SUITE_STAGE_HARD_MS at most) for the claim' },
     { subject: 'cell', state: 'connected_silent', boundMs: RUNTIME_LIMITS.cellSilenceMs + 2 * RUNTIME_LIMITS.silenceTickMs, from: 'lastHeartbeatAt', source: 'cell-hub.ts CELL_SILENCE_MS + 2 × SILENCE_TICK_MS (the hub drops a silent cell; a session row still connected past it was not closed)' },
 ];
 

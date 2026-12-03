@@ -106,11 +106,11 @@ describe('the suite as a stage of the Run', () => {
         expect((stage.calls[0] as { step: unknown }).step).not.toBe(h.deps.step);
     });
 
-    it("tells the stage when the Run's 45 minutes end, less five minutes to judge and publish, counted from the Run's start (the suite starts before the machines have room), so a suite never runs the Run out of time", async () => {
+    it("tells the stage its own time: the build's 45 min, the shards at their 25 min cap and the 12 min re-run phase, less five minutes to judge and publish, counted from the Run's start (the suite starts before the machines have room); never a flat 40 min that cuts a suite whose image came at minute 35", async () => {
         const stage = stageOf({ status: 'ran', state: 'passed' });
         const { projection } = await run(stage);
         const [call] = stage.calls as Array<{ opts: { deadlineAt: string } }>;
-        expect(Date.parse(call.opts.deadlineAt)).toBe(Date.parse(projection.startedAt!) + 40 * 60_000);
+        expect(Date.parse(call.opts.deadlineAt)).toBe(Date.parse(projection.startedAt!) + (45 + 25 + 12 - 5) * 60_000);
     });
 
     it('retries a publish the broker failed, but not one the schema refused: that is refused the same way every time', async () => {

@@ -1,6 +1,7 @@
 import type { ClaimState } from '@libs/runtime/contracts/enums';
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { type Consumer, readyTimeoutMinutes } from '@libs/runtime/environment';
+import { RUNTIME_LIMITS } from '@libs/runtime/health/stuck';
 import { boundKeyKind, type GrantRepo, type ImageStoreConfig, type ImageStoreProvider, planGrant, PR_IMAGE_PUSH_HOLD_MS, type StoreGrant } from '@libs/runtime/fleet/image-store';
 import type { ImageStoreGrant, MessageBody, SharedImage } from '@libs/runtime/protocol';
 
@@ -106,6 +107,11 @@ export type StoreAsk = {
      * refused with the cause when there is none, never building the PR a second time in parallel.
      */
     awaitPrImage?: boolean;
+    /**
+     * With `awaitPrImage`: when the asking suite ends (epoch ms). The wait lasts while the image can still arrive and never past
+     * this (nor past SUITE_STAGE_HARD_MS from its start); absent, the hub's own cap (RUNTIME_PR_IMAGE_WAIT_SECONDS) bounds it.
+     */
+    prImageDeadlineAt?: number;
 };
 
 /** How long a failed `builder_ended` row is given to be taken up again by a new builder before a waiting shard believes it. */
@@ -134,6 +140,9 @@ export function bootGrantTtlSeconds(tokenTtlSeconds: number, req: Pick<StoreAsk,
     return Math.max(tokenTtlSeconds, Math.min(boot, MAX_BOOT_GRANT_TTL_SECONDS));
 }
 
+/** A held builder's credential must outlive the end of its hold by this much, or the sweep renews it. */
+const HELD_GRANT_MARGIN_MS = 60_000;
+
 /** How often the hub renews the credential of a claim that is still booting. */
 export const BOOTING_GRANT_REFRESH_MS = 120_000;
 
@@ -151,7 +160,9 @@ export class ImageStoreService {
              * The claim row, to tell a builder released after its boot (its PR image push may still be running) from one that
              * ended without a build. Without it, an ended builder is always taken as having no push.
              */
-            claimOf?: (claimId: string) => Promise<Pick<ClaimRow, 'state' | 'readyAt' | 'releasedAt' | 'stateChangedAt'> | null>;
+            claimOf?: (claimId: string) => Promise<(Pick<ClaimRow, 'state' | 'readyAt' | 'releasedAt' | 'stateChangedAt'> & Partial<Pick<ClaimRow, 'cellId'>>) | null>;
+            /** The cell's session, to renew a held builder's credential (the sweep); without it a held credential is not renewed. */
+            sessionOf?: (cellId: string) => Promise<CellSession | null>;
             metrics: ImageStoreMetrics;
             log: HubLog;
             now: () => Date;
@@ -245,6 +256,8 @@ export class ImageStoreService {
         const strict = req.awaitPrImage === true && req.ref.side === 'pr';
         const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
         const started = this.deps.now().getTime();
+        // The bound is the suite's deadline when it gave one (the image may arrive until the suite is over), else the hub's cap.
+        const limitMs = strict && req.prImageDeadlineAt !== undefined ? Math.min(req.prImageDeadlineAt - started, RUNTIME_LIMITS.suiteStageHardMs) : this.deps.waitMs;
         const refuse = (cause: string, row?: PrImageRow | null): PrImageUnavailable => {
             log('warn', 'image_store.pr_image_unavailable', { cause, reason: row?.reason ?? null, rowState: row?.state ?? null, builderClaim: row?.builderClaim ?? null, waitedMs: this.deps.now().getTime() - started });
             return { unavailable: cause };
@@ -287,12 +300,18 @@ export class ImageStoreService {
                     // Released after its boot: the cell's push may still run, and its result arrives after the release, until the hold.
                     if (!(await this.pushMayRun(row.builderClaim))) {
                         await this.endBuilder(row.builderClaim);
+                        // The builder is gone and no hold remains: nothing can still push this image, so a shard that must have it stops
+                        // here (no grace for a new builder: the row's only builder is the one this wait just watched end).
+                        if (strict) {
+                            this.deps.metrics.imageStorePrImage(waited ? 'waited_failed' : 'failed');
+                            return refuse('builder_ended', row);
+                        }
                         continue;
                     }
                 }
                 capCause = 'wait_timeout';
             }
-            if (elapsed >= this.deps.waitMs) {
+            if (elapsed >= limitMs) {
                 this.deps.metrics.imageStorePrImage('waited_timeout');
                 log('warn', 'image_store.pr_image_wait_timeout', { builderClaim: row?.builderClaim, waitedMs: elapsed });
                 return strict ? refuse(capCause, row) : undefined;
@@ -393,12 +412,15 @@ export class ImageStoreService {
      * is failed and its credential revoked. Read from the rows, so it survives a hub restart and needs no waiting shard.
      * Returns the claims it ended.
      */
-    async sweepHeldBuilders(): Promise<string[]> {
+    async sweepHeldBuilders(send?: (cellId: string, claimId: string, grant: ImageStoreGrant) => Promise<unknown>): Promise<string[]> {
         const ended: string[] = [];
         for (const claimId of await this.deps.book.pendingBuilders()) {
             const state = await this.deps.claimState(claimId);
             if (state !== null && LIVE_CLAIM_STATES.includes(state)) continue;
-            if (await this.pushMayRun(claimId)) continue;
+            if (await this.pushMayRun(claimId)) {
+                await this.renewHeld(claimId, send);
+                continue;
+            }
             try {
                 await this.endBuilder(claimId);
                 ended.push(claimId);
@@ -408,6 +430,29 @@ export class ImageStoreService {
             }
         }
         return ended;
+    }
+
+    /**
+     * A held builder's push credential renewed while the hold lasts: nothing renews it after the release (the lease keeper's renewals
+     * stop with the claim), and a token that expires inside the hold cuts the push the hold keeps alive. Renewed (for the hold's length,
+     * see `renewal`) only when the grant would end before the hold plus a minute, and sent to the cell that holds the images.
+     */
+    private async renewHeld(claimId: string, send?: (cellId: string, claimId: string, grant: ImageStoreGrant) => Promise<unknown>): Promise<void> {
+        try {
+            const claim = await this.deps.claimOf?.(claimId);
+            const rec = await this.deps.book.grantOf(claimId);
+            if (!claim?.cellId || !rec || !send || !this.deps.sessionOf) return;
+            const holdEnd = Date.parse(claim.releasedAt ?? claim.stateChangedAt ?? '') + PR_IMAGE_PUSH_HOLD_MS;
+            if (Date.parse(rec.expiresAt) >= holdEnd + HELD_GRANT_MARGIN_MS) return;
+            const grant = await this.renewal({ claimId }, await this.deps.sessionOf(claim.cellId));
+            if (grant) {
+                await send(claim.cellId, claimId, grant);
+                this.deps.log('info', 'image_store.held_grant_renewed', { claimId, expiresAt: grant.expiresAt });
+            }
+        } catch (e) {
+            degrade('image_store_renew', e, { claimId });
+            this.deps.log('warn', 'image_store.renew_failed', { claimId, error: (e as Error).message });
+        }
     }
 
     /** The builder is done for good: its credential revoked and a PR image it never finished failed, so its shards stop waiting. */

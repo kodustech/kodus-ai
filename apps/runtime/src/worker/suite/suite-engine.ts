@@ -236,8 +236,6 @@ const isRetriableBoot = (b: Blocked): boolean => b.blockers.length > 0 && b.bloc
 /** The pause before a shard asks again for a cell the hub does not hold. */
 const SHARD_CELL_RETRY_MS = 10_000;
 const HOST_POLL_MS = 5_000;
-/** The longest a Run's shard waits for the PR image when the suite has no deadline of its own. */
-export const PR_IMAGE_WAIT_MS = 30 * 60_000;
 /** The demand row lives 120 s unless asked again; the engine asks again at this pace while the run lives. */
 const DEMAND_REFRESH_MS = 45_000;
 /** A shard waiting for its claim says so at this pace (a fresh host waited 20 minutes in silence). */
@@ -728,7 +726,7 @@ export class SuiteEngine {
             idempotencyKey: `suite:${req.suiteRunId}:${shard}:${attempt}`,
             suiteRunId: req.suiteRunId,
             shard,
-            ...(this.awaitsPrImage(ctx, side) ? { awaitPrImage: true } : {}),
+            ...this.prImageAsk(ctx, side),
         }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, side))).finally(stopKeeping);
         if (isBlocked(claim)) return undefined;
         ctx.claims.push(claim.claimId);
@@ -740,11 +738,18 @@ export class SuiteEngine {
     /**
      * How long a shard's claim may wait: for room on its host, the host wait, never past the suite's deadline. A Run's PR-side shard
      * also waits for the PR image its Run's PR side is still building (the hub holds the acquire for it), so it is bounded by the
-     * suite's deadline alone while one is awaited: a build of 12 minutes is not a host that never came.
+     * suite's deadline alone while one is awaited (the hub gets the same deadline, `prImageDeadlineAt`, and stops its own wait there or
+     * as soon as the image cannot come): a build of 12 minutes is not a host that never came. One rule, no fixed cap of its own.
      */
     private claimDeadline(ctx: RunCtx, awaitingImage = false): number {
         const now = this.d.clock.now();
-        return awaitingImage && ctx.inputs.deadlineAt !== undefined ? ctx.inputs.deadlineAt : Math.min(now + (awaitingImage ? PR_IMAGE_WAIT_MS : HOST_WAIT_MS), ctx.inputs.deadlineAt ?? Infinity);
+        return awaitingImage && ctx.inputs.deadlineAt !== undefined ? ctx.inputs.deadlineAt : Math.min(now + HOST_WAIT_MS, ctx.inputs.deadlineAt ?? Infinity);
+    }
+
+    /** The PR image wait a shard's acquire asks of the hub: the suite's deadline, so the hub waits as long as the suite lives. */
+    private prImageAsk(ctx: RunCtx, side: 'pr' | 'base'): { awaitPrImage: true; prImageDeadlineAt?: number } | Record<string, never> {
+        if (!this.awaitsPrImage(ctx, side)) return {};
+        return { awaitPrImage: true, ...(ctx.inputs.deadlineAt !== undefined ? { prImageDeadlineAt: ctx.inputs.deadlineAt } : {}) };
     }
 
     /** A Run's PR-side shard takes the PR image its Run's PR side publishes, and never builds the PR itself. */
@@ -786,7 +791,7 @@ export class SuiteEngine {
                 idempotencyKey,
                 suiteRunId: req.suiteRunId,
                 shard: shard.shard,
-                ...(this.awaitsPrImage(ctx, ctx.side) ? { awaitPrImage: true } : {}),
+                ...this.prImageAsk(ctx, ctx.side),
                 // A bot's PR side runs as a fork's: no org secret, no approved egress host.
                 ...(ctx.side === 'pr' && req.prAuthorIsBot === true ? { forkPullRequest: true } : {}),
             }, this.d.clock, this.claimDeadline(ctx, this.awaitsPrImage(ctx, ctx.side)));

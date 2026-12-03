@@ -63,10 +63,10 @@ describe('StuckDetector', () => {
         const { detector, events, points } = await harness(source({ runs: async () => [], admissions: async () => [], suiteShards: async () => [shard, { ...shard, shard: 4 }] }));
         await detector.pass(new Date(T0 + 20 * MIN));
         expect(events).toEqual([]);
-        await detector.pass(new Date(T0 + 60 * MIN));
-        await detector.pass(new Date(T0 + 61 * MIN));
+        await detector.pass(new Date(T0 + 105 * MIN));
+        await detector.pass(new Date(T0 + 106 * MIN));
         expect(events).toEqual([
-            expect.objectContaining({ msg: 'runtime.stuck', 'kodus.runtime.stuck.subject': 'suite_shard', 'kodus.runtime.stuck.state': 'waiting_pr_image', suiteRunId: 'sr-1', shard: 3, 'kodus.organization.id': 'org-1', 'kodus.runtime.stuck.bound_ms': 40 * MIN }),
+            expect.objectContaining({ msg: 'runtime.stuck', 'kodus.runtime.stuck.subject': 'suite_shard', 'kodus.runtime.stuck.state': 'waiting_pr_image', suiteRunId: 'sr-1', shard: 3, 'kodus.organization.id': 'org-1', 'kodus.runtime.stuck.bound_ms': 100 * MIN }),
             expect.objectContaining({ suiteRunId: 'sr-1', shard: 4 }),
         ]);
         expect(await points('runtime.stuck.items')).toEqual(expect.arrayContaining([{ labels: { 'kodus.runtime.stuck.subject': 'suite_shard', 'kodus.runtime.stuck.state': 'waiting_pr_image' }, value: 2 }]));
