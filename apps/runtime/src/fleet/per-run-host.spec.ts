@@ -575,7 +575,12 @@ describe('the perRun host workflow', () => {
             ]);
             expect(JSON.stringify(logged)).not.toContain(SECRET);
             expect(logged.map((l) => l.msg).filter((m) => m.startsWith('fleet.host_log')).at(-1)).toBe('fleet.host_logs.end');
-            expect(w.provider.execCommands.map((c) => c.command)).toEqual(['sudo journalctl -u kodus-cell -u kodus-cell-reaper --no-pager -o cat -n 2000', 'sudo dmesg -T | tail -200']);
+            const [journal, dmesg] = w.provider.execCommands.map((c) => c.command);
+            // A cell that never started says only "Dependency failed": the failed units and every unit the cell requires are read too.
+            expect(journal).toContain('systemctl --failed');
+            for (const unit of ['kodus-cell', 'kodus-cell-enroll', 'kodus-cell-injector', 'kodus-cell-egress', 'docker', 'kodus-cell-reaper']) expect(journal).toContain(`-u ${unit} `);
+            expect(journal).toContain('-o short-iso');
+            expect(dmesg).toBe('sudo dmesg -T | tail -200');
             expect(w.provider.execCommands.every((c) => c.timeoutSeconds <= 30)).toBe(true);
         });
 
