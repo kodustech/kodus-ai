@@ -414,56 +414,43 @@ export const NewEnvironmentPage = () => {
 
             <Page.Content>
                 {mode === "choose" ? (
-                    <div className="grid gap-4 lg:grid-cols-3">
-                        {/* Path 1: With your agent */}
+                    <div className="grid max-w-4xl gap-5 md:grid-cols-2">
+                        {/* Path 1: With your agent or CLI */}
                         <div className="border-card-lv3/60 bg-card-lv1 flex flex-col justify-between gap-6 rounded-xl border p-6">
-                            <div className="flex flex-col gap-4">
+                            <div className="flex flex-col gap-5">
                                 <div className="flex flex-col gap-1.5">
                                     <h2 className="text-text-primary text-base font-semibold">
-                                        With your agent
+                                        With your agent or CLI
                                     </h2>
                                     <p className="text-text-secondary text-sm leading-relaxed">
-                                        Use Claude Code, Cursor, or Codex with
-                                        your own repo context to write and push
-                                        the recipe via Kodus CLI.
+                                        Let Claude Code, Cursor, or Codex
+                                        inspect your repo and configure it via
+                                        Kodus CLI — or run the commands yourself
+                                        in the terminal.
                                     </p>
                                 </div>
-                                <div className="border-card-lv3/50 bg-background/60 text-text-secondary rounded-lg border p-3.5 font-mono text-xs leading-relaxed">
-                                    {AGENT_PROMPT}
-                                </div>
-                            </div>
-                            <Button
-                                type="button"
-                                size="md"
-                                variant="primary"
-                                leftIcon={
-                                    copiedPrompt ? (
-                                        <CheckIcon />
-                                    ) : (
-                                        <SparklesIcon />
-                                    )
-                                }
-                                onClick={copyAgentPrompt}>
-                                {copiedPrompt
-                                    ? "Prompt copied"
-                                    : "Copy agent prompt"}
-                            </Button>
-                        </div>
 
-                        {/* Path 2: With Kodus CLI */}
-                        <div className="border-card-lv3/60 bg-card-lv1 flex flex-col justify-between gap-6 rounded-xl border p-6">
-                            <div className="flex flex-col gap-4">
-                                <div className="flex flex-col gap-1.5">
-                                    <h2 className="text-text-primary text-base font-semibold">
-                                        With Kodus CLI
-                                    </h2>
-                                    <p className="text-text-secondary text-sm leading-relaxed">
-                                        Install the CLI, authenticate with a
-                                        team key, and configure your environment
-                                        from the terminal.
-                                    </p>
-                                </div>
-                                <div className="flex flex-col gap-3">
+                                <Button
+                                    type="button"
+                                    size="md"
+                                    variant="primary"
+                                    leftIcon={
+                                        copiedPrompt ? (
+                                            <CheckIcon />
+                                        ) : (
+                                            <SparklesIcon />
+                                        )
+                                    }
+                                    onClick={copyAgentPrompt}>
+                                    {copiedPrompt
+                                        ? "Agent prompt copied"
+                                        : "Copy prompt for your agent"}
+                                </Button>
+
+                                <div className="border-card-lv3/50 flex flex-col gap-3 border-t pt-4">
+                                    <span className="text-text-tertiary text-xs font-medium">
+                                        Or run in your terminal
+                                    </span>
                                     <CopyableCommand
                                         step={1}
                                         label="Install the CLI"
@@ -481,6 +468,7 @@ export const NewEnvironmentPage = () => {
                                     />
                                 </div>
                             </div>
+
                             <NextLink
                                 href="/settings/team"
                                 className="text-text-tertiary hover:text-text-primary text-xs underline-offset-2 hover:underline">
@@ -488,9 +476,9 @@ export const NewEnvironmentPage = () => {
                             </NextLink>
                         </div>
 
-                        {/* Path 3: On the dashboard */}
+                        {/* Path 2: On the dashboard */}
                         <div className="border-card-lv3/60 bg-card-lv1 flex flex-col justify-between gap-6 rounded-xl border p-6">
-                            <div className="flex flex-col gap-4">
+                            <div className="flex flex-col gap-5">
                                 <div className="flex flex-col gap-1.5">
                                     <h2 className="text-text-primary text-base font-semibold">
                                         On the dashboard
@@ -498,24 +486,26 @@ export const NewEnvironmentPage = () => {
                                     <p className="text-text-secondary text-sm leading-relaxed">
                                         Configure everything right here in your
                                         browser — works for single or multi-repo
-                                        stacks.
+                                        stacks, with nothing to install.
                                     </p>
                                 </div>
-                                <ol className="text-text-secondary flex flex-col gap-2.5 text-sm">
+
+                                <ol className="text-text-secondary flex flex-col gap-3 text-sm">
                                     <li className="flex items-center gap-2.5">
                                         <TerminalIcon className="text-text-tertiary size-4 shrink-0" />
-                                        Name, repositories &amp; recipe YAML
+                                        1. Name, repositories &amp; recipe YAML
                                     </li>
                                     <li className="flex items-center gap-2.5">
                                         <KeyRoundIcon className="text-text-tertiary size-4 shrink-0" />
-                                        Secrets (optional)
+                                        2. Secrets (optional)
                                     </li>
                                     <li className="flex items-center gap-2.5">
                                         <GlobeIcon className="text-text-tertiary size-4 shrink-0" />
-                                        Outbound network access (optional)
+                                        3. Outbound network access (optional)
                                     </li>
                                 </ol>
                             </div>
+
                             <Button
                                 type="button"
                                 size="md"
