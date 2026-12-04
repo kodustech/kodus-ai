@@ -18,6 +18,7 @@ import { detectModelFamily } from '../kernel/model-family';
 import { registerProvider } from '../kernel/registry';
 import { anthropicEphemeralCacheHint } from '../kernel/anthropic-cache';
 import { withThinkingSignatureRepair } from './thinking-repair';
+import { withTextAnswerAsToolCall } from './text-answer-as-tool-call';
 import { anthropicModelListing } from './listing';
 import type {
     ModelCapabilities,
@@ -117,13 +118,21 @@ export const anthropicModule: ProviderModule = {
             // Compatible upstreams (Kimi/Z.ai/DeepSeek) emit `thinking` blocks with
             // no `signature`, which @ai-sdk/anthropic@4's schema rejects → repair the
             // response before it parses. No-op for native Anthropic (always signed).
+            //
+            // Some compatible upstreams also IGNORE a forced `tool_choice` and answer
+            // the structured call in a text block (#2867, measured on StepFun), which
+            // the SDK reads as "no object generated" → the same transport rewrites
+            // that one-object text answer into the tool call the SDK was waiting for.
+            // Both repairs are no-ops on a response they do not recognise.
             return createAnthropic({
                 apiKey: cfg.apiKey,
                 baseURL: `${anthropicCompatibleRootURL(cfg.baseURL || '')}/v1`,
                 // Compose, don't replace: a caller-supplied transport (the
                 // probe's redirect-refusing fetch) still needs the signature
                 // repair, and the repair still needs the caller's guard.
-                fetch: withThinkingSignatureRepair(opts?.fetch ?? fetch),
+                fetch: withTextAnswerAsToolCall(
+                    withThinkingSignatureRepair(opts?.fetch ?? fetch),
+                ),
                 // OpenCode Go also exposes an Anthropic Messages-compatible
                 // endpoint (opencode.ai/zen/go/v1/messages) alongside its
                 // OpenAI-compatible one — the SAME `x-opencode-session`
