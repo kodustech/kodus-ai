@@ -72,6 +72,34 @@ const SEED_SPANS = [
         'type': 'system',
         'gen_ai.run.name': 'code-review-security',
     }),
+    // rule learning on the managed model: no stamped route (#2890)
+    span({
+        'gen_ai.usage.total_tokens': 900,
+        'gen_ai.usage.input_tokens': 800,
+        'gen_ai.usage.output_tokens': 100,
+        'gen_ai.response.model': 'deepseek-v4-flash',
+        'type': 'system',
+        'gen_ai.run.name': 'generateKodyRules.generate',
+    }),
+    // rule upkeep whose run name lands in no area
+    span({
+        'gen_ai.usage.total_tokens': 300,
+        'gen_ai.usage.input_tokens': 250,
+        'gen_ai.usage.output_tokens': 50,
+        'gen_ai.response.model': 'deepseek-v4-flash',
+        'type': 'system',
+        'gen_ai.run.name': 'commentIrrelevanceFilter',
+    }),
+    // rule upkeep on a BYOK slot, route stamped by the router
+    span({
+        'gen_ai.usage.total_tokens': 700,
+        'gen_ai.usage.input_tokens': 600,
+        'gen_ai.usage.output_tokens': 100,
+        'gen_ai.response.model': 'claude-sonnet-5',
+        'type': 'byok',
+        'gen_ai.run.name': 'kody-rules.atom-decomposition',
+        'route': 'ruleGeneration',
+    }),
     // wrapper span with NO usage — must be left unstamped
     span({ 'gen_ai.response.model': 'claude-sonnet-5', 'type': 'system' }),
 ];
@@ -145,7 +173,7 @@ describe('token-usage migration (integration)', () => {
             sleepMs: 0,
             batch: 100,
         });
-        expect(first.stamped).toBe(3); // the 3 with usage; wrapper skipped
+        expect(first.stamped).toBe(6); // the 6 with usage; wrapper skipped
 
         // The load-bearing check: pipeline output === write-path deriveTu output.
         const docs = await c.find({ _id: { $in: ids } }).toArray();
@@ -168,6 +196,18 @@ describe('token-usage migration (integration)', () => {
             input: 250000,
             total: 300000,
         });
+
+        // Learning and upkeep count as Rule Generation on the managed path too.
+        for (const runName of [
+            'generateKodyRules.generate',
+            'commentIrrelevanceFilter',
+            'kody-rules.atom-decomposition',
+        ]) {
+            const doc = docs.find(
+                (d) => d.attributes['gen_ai.run.name'] === runName,
+            );
+            expect(doc?.attributes.tu?.route).toBe('ruleGeneration');
+        }
 
         const second = await backfillTokenUsageTu(db, {
             sleepMs: 0,
