@@ -76,8 +76,8 @@ func newWorkloadSeen() *workloadSeen {
 }
 
 // workloadWatchEnabled is whether this cell watches workloads at all: the driver reads the services' state. The
-// claim's memory events (Health) only add the cgroup's OOM count, so a cell without claim limits (a dev cell, a boat
-// host) watches too. The hello announces the feature on the same condition: announcing it while the loop never runs
+// claim's memory events (Health) only add the cgroup's OOM count, so a cell without claim limits (a dev cell, a host
+// with no claim limits) watches too. The hello announces the feature on the same condition: announcing it while the loop never runs
 // leaves the hub with no rows and no way to tell.
 func (a *Agent) workloadWatchEnabled() bool {
 	return a.cfg.Parts.ServiceStates != nil

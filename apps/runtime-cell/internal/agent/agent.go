@@ -406,7 +406,7 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 		}
 		// Only a driver that reads the services' state can watch a workload. The claim's memory events (Health) add
 		// the cgroup's OOM count where the cell has claim limits; without them a service's own exit, OOM kill and
-		// restarts are still reported (a boat host runs without claim limits).
+		// restarts are still reported (a dev cell runs without claim limits).
 		if feature == protocol.FeatureWorkloadWatch && !a.workloadWatchEnabled() {
 			continue
 		}

@@ -457,7 +457,7 @@ func TestAViewWhoseRemovalFailedIsDeletedByTheNextSweep(t *testing.T) {
 	}
 }
 
-// A boat host restores the state's directory on a lazily loaded FUSE disk
+// A host whose provider restores the state's directory on a lazily loaded FUSE disk
 // that takes no overlay upper layer: the state stays there (the template's
 // snapshot carries it) and each build's throwaway view goes on another disk
 // (ViewsRoot). The view is made, released and swept there, never next to the

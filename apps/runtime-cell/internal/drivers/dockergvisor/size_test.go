@@ -267,3 +267,47 @@ func TestClaimMemoryCountsAClaimAtItsMemoryLimit(t *testing.T) {
 		t.Fatal("New took an unreadable ready count")
 	}
 }
+
+// A host with fewer CPUs than a claim asks (-gvisor-cpus-max set above them) runs the claim's builds on the host's
+// CPUs: docker refuses a --cpus above the host's count, and CPU is a share. Memory is never stretched: a size above
+// the memory ceiling is still refused.
+func TestAClaimAskingMoreCPUsThanTheHostHasBuildsOnTheHostsCPUs(t *testing.T) {
+	docker := newMemDocker()
+	docker.plant(dockercli.Container{ID: "cegress", Name: "kodus-egress", Networks: map[string]string{"kodus-cell": "10.9.0.2"}})
+	d, err := New(context.Background(), docker, Config{
+		CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir(),
+		EgressContainer: "kodus-egress", BuilderImage: "moby/buildkit@sha256:abc", MemMax: "30g", CPUsMax: 8, HostCPUs: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Capabilities().MaxClaimSize; got.CPUs != 8 || got.MemoryMB != 30*1024 {
+		t.Fatalf("the cell grants %s, want 30720 MB / 8 CPUs", got)
+	}
+	recordChowns(d)
+	ctx := context.Background()
+	n, err := d.PrepareClaim(ctx, driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := spec()
+	s.ClaimID, s.ClaimGroupID, s.ClaimSize = "claim-1", n.WorkloadGroupID, driver.ClaimSize{MemoryMB: 14336, CPUs: 8}
+	ref, err := d.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.build(ctx, ref, []sandbox.Build{{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}}, n.WorkloadGroupID, d.resolvPath(n.WorkloadGroupID), netip.MustParsePrefix(docker.subnets[n.WorkloadGroupID]), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b := docker.builds[len(docker.builds)-1]; b.MemLimit != "14336m" || b.CPUs != "4" {
+		t.Fatalf("the build ran with --memory %s --cpus %s, want 14336m and the host's 4", b.MemLimit, b.CPUs)
+	}
+	if mem, cpus := d.limits(ref.MachineID); mem != "14336m" || cpus != "4" {
+		t.Fatalf("the services get --memory %s --cpus %s, want 14336m and 4", mem, cpus)
+	}
+	s2 := spec()
+	s2.ClaimID, s2.ClaimGroupID, s2.ClaimSize = "claim-2", n.WorkloadGroupID, driver.ClaimSize{MemoryMB: 40 * 1024, CPUs: 4}
+	if _, err := d.Create(ctx, s2); !errors.Is(err, driver.ErrSizeUnavailable) {
+		t.Fatalf("a size above the memory ceiling: err %v, want ErrSizeUnavailable", err)
+	}
+}

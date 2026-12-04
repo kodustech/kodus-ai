@@ -216,7 +216,7 @@ func TestTheWatcherStopsWithItsContext(t *testing.T) {
 	<-done
 }
 
-// A cell without claim limits (no memory reader, as on a boat host) still watches its services: a service that
+// A cell without claim limits (no memory reader, as on a dev cell) still watches its services: a service that
 // exited after ready is reported, and the hello offers the feature.
 func TestAServiceExitIsReportedWithoutAMemoryReader(t *testing.T) {
 	r := &stateReader{states: []driver.ServiceState{{Name: "app", Status: "running"}}}
@@ -298,7 +298,7 @@ func TestAnUnreadableCgroupDoesNotHideADeadService(t *testing.T) {
 	}
 }
 
-// A cell whose driver reads service states but has no claim budget (a dev cell, a boat host) announces the feature, so it must also run the loop.
+// A cell whose driver reads service states but has no claim budget (a dev cell, a host with no claim limits) announces the feature, so it must also run the loop.
 func TestACellWithoutClaimLimitsStillRunsTheWatcher(t *testing.T) {
 	r := &stateReader{}
 	h := newHarness(t, func(c *Config) { c.Parts.ServiceStates, c.Parts.Health = r, nil })

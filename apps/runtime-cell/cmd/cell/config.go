@@ -429,7 +429,7 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.DiskOuterPath, "disk-outer-path", "", "docker-gvisor: a path on the OUTER filesystem, the one that holds the sparse file of the build-state volume; the watchdog works with the smaller free space of it and -docker-data-root, because the sparse file can be full while the inner filesystem shows room; empty: only the inner disk")
 	fs.DurationVar(&s.DiskReadyGrace, "disk-ready-grace", agent.DefaultReadyGrace, "docker-gvisor: a claim that turned ready this recently is never the watchdog's victim, unless nothing else is left (logged as an alarm with the reason)")
 	fs.StringVar(&s.GVisorBuildStateKeep, "gvisor-build-state-keep", "20GB", "docker-gvisor: what BuildKit's GC keeps in one environment's state")
-	fs.StringVar(&s.GVisorBuildStateViewsDir, "gvisor-build-state-views-dir", "", "docker-gvisor: where each build's throwaway view of an environment's state goes (its overlay's upper, work and merged directories), on a disk that takes an overlay's upper layer; the states stay under the work directory. For a host whose work directory is on a FUSE disk (a boat host restored from a snapshot). Empty: next to the states")
+	fs.StringVar(&s.GVisorBuildStateViewsDir, "gvisor-build-state-views-dir", "", "docker-gvisor: where each build's throwaway view of an environment's state goes (its overlay's upper, work and merged directories), on a disk that takes an overlay's upper layer; the states stay under the work directory. For a host whose work directory is on a FUSE disk (a host a provider restored from a snapshot). Empty: next to the states")
 	fs.IntVar(&s.GVisorBuildStateMinFreeGB, "gvisor-build-state-min-free-gb", 20, "docker-gvisor: below this much free disk, the environment states cheapest to keep (rebuild time, last use) are removed, then exported build caches")
 	fs.StringVar(&s.GVisorBuildCacheRemote, "gvisor-build-cache-remote", "", "docker-gvisor: a local override, not needed when the pool has an image store (a claim whose grant has cache scope reads and, on main, writes the registry cache by itself): an OCI registry off the cell where the default branch's setup pushes its build cache and a build whose state and cache are gone pulls it, http(s)://host[:port]/<prefix> (plain HTTP only on loopback); empty: the build cache lives on the cell only")
 	fs.StringVar(&s.GVisorBakeShare, "gvisor-bake-share", "", "docker-gvisor: the org's OCI registry of baked images, http(s)://host[:port]/<prefix> (plain HTTP only on loopback): each bake's images are pushed there and a claim on any cell of the org pulls one by the digest the hub recorded instead of building it; empty: bakes stay on the cell")
@@ -593,6 +593,15 @@ func templateBuildRuntime(asked, sealUnit, cert, owner string) string {
 		return ""
 	}
 	return asked
+}
+
+// buildViewsVolatile: the build views ignore fsync (overlayfs volatile) on a
+// fleet host bound to a Run or a suite shard, whose disk is destroyed with
+// it. A template or setup host is saved and keeps every write; any other cell
+// lives on and keeps its views as before.
+func buildViewsVolatile(sealUnit, cert, owner string) bool {
+	key := fleetHostBoundKey(sealUnit, cert, owner)
+	return strings.HasPrefix(key, "run:") || strings.HasPrefix(key, "suite:")
 }
 
 // buildSectionRuntime is the runtime of a claim's build sections: the template

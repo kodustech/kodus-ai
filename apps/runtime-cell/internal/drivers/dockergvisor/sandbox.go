@@ -74,7 +74,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, req driver.SandboxRequest) (
 	}
 	cpus := d.cfg.CPUs
 	if spec.ClaimSize.CPUs > 0 {
-		cpus = strconv.Itoa(spec.ClaimSize.CPUs)
+		cpus = strconv.Itoa(d.grantedCPUs(spec.ClaimSize.CPUs))
 	}
 	// A claim with org secrets: the cell's trust files, over the tool
 	// image's system store too (machinetrust.SandboxMounts).
@@ -152,7 +152,7 @@ func (d *Driver) ratesFor(size driver.ClaimSize) driver.IORates {
 	if d.cfg.IOLimits == nil {
 		return driver.IORates{}
 	}
-	cpus := size.CPUs
+	cpus := d.grantedCPUs(size.CPUs)
 	if cpus <= 0 {
 		f, _ := strconv.ParseFloat(d.cfg.CPUs, 64)
 		cpus = max(1, int(f+0.5))

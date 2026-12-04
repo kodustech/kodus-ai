@@ -264,7 +264,7 @@ func (d *Driver) RecoverBakes(ctx context.Context) ([]driver.RecoveredBake, erro
 // catalog names are not waited for here: they load in the background
 // (startKeptLoads) and a claim waits for the ones it boots from. A host provider may
 // report the host running and start the cell while it still loads the disk's
-// images: boat restores a disk's docker images by loading each one after the
+// images: a provider may restore a disk's docker images by loading each one after the
 // host is usable. On dev the bake's image came 51 s after the cell started,
 // and a suite host took its first claim before the builder's image was back,
 // so its first build failed builder_failed ("No such image"). Without the

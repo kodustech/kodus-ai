@@ -133,7 +133,7 @@ func (k *recKeeper) KeepBakeImages(context.Context) (driver.BakeImagesKept, erro
 }
 func (k *recKeeper) count() int { k.mu.Lock(); defer k.mu.Unlock(); return k.n }
 
-// dev, 2026-11-29: boat saved the template's disk without the bake's image (it
+// dev, 2026-11-29: a provider saved the template's disk without the bake's image (it
 // keeps the cell's state directory, not Docker's images), so every Run host made
 // from it built the environment again. The cell writes the bakes' images to the
 // state directory before the seal, refusing it as busy meanwhile, and the seal

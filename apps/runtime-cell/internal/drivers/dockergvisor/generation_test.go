@@ -705,7 +705,7 @@ func TestAdoptionNeverUsesABakeOfAnotherOrg(t *testing.T) {
 	}
 }
 
-// A Run host made from a boat template: boat reports the host running and
+// A Run host made from a provider template that reports the host running and
 // starts the cell while it is still loading the disk's docker images (the
 // bake's 2 GB image came 51 s after the cell started on dev). The cell waits
 // for the images its adopted catalog names instead of retiring the bake and
@@ -762,7 +762,7 @@ func TestAHostMadeFromATemplateWaitsForTheDiskToLoadTheBakeImages(t *testing.T) 
 	}
 }
 
-// A suite host restored from a boat disk took its first claim while boat was
+// A suite host restored from a provider disk took its first claim while the provider was
 // still loading the disk's images, and its first build failed builder_failed:
 // "No such image" for the cell's own builder. A cell waits at start for the
 // images every boot runs, on any host and whether or not it adopted a catalog.

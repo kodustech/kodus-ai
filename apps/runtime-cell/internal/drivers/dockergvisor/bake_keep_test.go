@@ -12,7 +12,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
 )
 
-// dev, 2026-11-29: boat saved a template's disk with the bake catalog (the
+// dev, 2026-11-29: a provider saved a template's disk with the bake catalog (the
 // cell's state directory) but without the bake's image (Docker's store), so
 // every Run host made from it retired the bake and built the environment
 // again. The template's cell keeps the image as a tarball next to the catalog

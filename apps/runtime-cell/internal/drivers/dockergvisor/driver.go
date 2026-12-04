@@ -92,6 +92,9 @@ type Config struct {
 	// state goes (buildstate.Config.ViewsRoot), always a kernel overlay: a
 	// reflink clone never crosses disks. Empty: next to the states.
 	BuildStateViewsDir string
+	// BuildViewsVolatile mounts those views with overlayfs volatile (fsync is a
+	// no-op): only on a host whose disk ends with its Run or suite shard.
+	BuildViewsVolatile bool
 	// DiskMinFreeBytes is the cell's free-disk floor (-disk-min-free-gb),
 	// under which the agent's watchdog stops every claim of the cell. The
 	// driver keeps a margin of the same size above it (diskfloor.go): a
@@ -163,12 +166,12 @@ type Config struct {
 	// BuilderRuntime is the OCI runtime of a project's build sections when it
 	// is not Runtime: "runc" only on a fleet host bound to an environment
 	// template (main's code of one org, on a host of that org alone;
-	// docs/runtime/proposal-boat-boundaries.md item 3). Empty: Runtime.
+	// docs/runtime/host-providers.md). Empty: Runtime.
 	BuilderRuntime string
 	// WorkloadRuntime is the OCI runtime of the claim's workload containers
 	// (the compose services) when it is not Runtime: "runc" only on a fleet
-	// host bound to one org (-gvisor-workload-runtime, docs/runtime/proposal-boat-boundaries.md
-	// item 3). Everything else the cell starts (holder, observer, registry,
+	// host bound to one org (-gvisor-workload-runtime, docs/runtime/host-providers.md).
+	// Everything else the cell starts (holder, observer, registry,
 	// browser, copy helpers) stays under Runtime. Empty: Runtime.
 	WorkloadRuntime string
 	// Host is what the host gives the backends (KVM, arch); probed when nil.
@@ -301,6 +304,8 @@ type Config struct {
 type Driver struct {
 	d   Docker
 	cfg Config
+	// cpusNoted: the claim groups claim.cpus_granted was logged for (noteCPUs).
+	cpusNoted sync.Map
 	// place is where machines live and how a claim's network attaches;
 	// backend (gVisor) makes and ends them.
 	place   placement.Placement
@@ -621,13 +626,16 @@ func New(ctx context.Context, d Docker, cfg Config) (*Driver, error) {
 		// elsewhere: on the overlay a build that replaces a file of an earlier
 		// layer fails and runs again cold (buildstate.cloneMounter).
 		mounter, view := buildstate.MounterFor(root)
-		if cfg.BuildStateViewsDir != "" {
+		if useViewsDir(cfg.BuildStateViewsDir, view) {
 			mounter, view = buildstate.DefaultMounter(), "overlay"
+			if cfg.BuildViewsVolatile {
+				mounter, view = buildstate.VolatileMounter(), "overlay-volatile"
+			}
 		}
 		dr.log().Info("build.state.store", "root", root, "view", view, "views", cfg.BuildStateViewsDir)
 		if view == "overlay" && cfg.BuildStateViewsDir == "" {
 			// The overlay's upper layer lands next to the states: on a FUSE work
-			// dir (a boat host restored from a snapshot) the mount is refused
+			// dir (a host a provider restored from a snapshot) the mount is refused
 			// and every build reads no state (build.state.overlay_failed).
 			dr.log().Warn("build.state.views_beside_state", "root", root, "hint", "no reflink under the state root and no -gvisor-build-state-views-dir: an overlay's upper layer needs a local ext4/xfs disk")
 		}

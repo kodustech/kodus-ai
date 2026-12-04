@@ -868,7 +868,7 @@ type DiskReclaimer interface {
 
 // BakeImageKeeper keeps the images of the cell's bakes as files in the cell's
 // state directory, the part of a host's disk a provider's saved snapshot keeps
-// (boat keeps it, and not Docker's image store), so a host made from an
+// (some providers keep it and not Docker's image store), so a host made from an
 // environment template finds them (KeepBakeImages returns how many it wrote,
 // how many are kept and how many the catalog names).
 type BakeImageKeeper interface {

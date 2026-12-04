@@ -166,8 +166,8 @@ type Config struct {
 	// ViewsRoot, when set, holds each build's throwaway view (its upper,
 	// work and merged directories), the spare views and their trash, apart
 	// from the states under Root: a host whose state directory cannot take
-	// an overlay's upper layer (boat restores it on a lazily loaded FUSE
-	// disk) keeps the states there and the views on a local disk. Empty:
+	// an overlay's upper layer (a provider that restores it on a lazily
+	// loaded FUSE disk) keeps the states there and the views on a local disk. Empty:
 	// Root.
 	ViewsRoot string
 	// Cell, when set, gives the id the directories are keyed by, read at each

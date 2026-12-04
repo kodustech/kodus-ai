@@ -497,7 +497,7 @@ func TestABlobChangedAfterTheListingIsCutShort(t *testing.T) {
 
 // A proxy in front of the registry refuses a request body past its limit with 413: a layer larger
 // than the upload chunk goes up in PATCH requests under that limit and comes back byte for byte,
-// and one sent whole is refused as the boat ingress refused a built app's layer.
+// and one sent whole is refused as a dev host's ingress refused a built app's layer.
 func TestABlobLargerThanAChunkGoesUpInPiecesUnderAProxysLimit(t *testing.T) {
 	big := strings.Repeat("layer bytes ", 400) // 4,800 bytes
 	push := func(chunk int64) (*fakeRegistry, *Registry, string, error) {

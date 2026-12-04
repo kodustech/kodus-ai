@@ -148,7 +148,7 @@ func orValue(v, def string) string {
 }
 
 // bootstrapFile is what runtime-fleet hands a new host through its provider
-// (boat files, user data, cloud-init): the only secret is the token, single
+// (agent37 instance env, user data, cloud-init): the only secret is the token, single
 // use and short-lived (docs/runtime/host-providers.md §8.1).
 type bootstrapFile struct {
 	HubURL string `json:"hubUrl"`

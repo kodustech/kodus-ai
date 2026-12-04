@@ -10,17 +10,22 @@ import (
 )
 
 // overlayMounter mounts the read-only view of an environment's BuildKit
-// state with the kernel's overlayfs (the cell runs as root).
-type overlayMounter struct{}
+// state with the kernel's overlayfs (the cell runs as root). volatile: the
+// view ignores fsync (VolatileMounter).
+type overlayMounter struct{ volatile bool }
 
-func (overlayMounter) Overlay(lower, upper, work, target string) error {
+func (m overlayMounter) Overlay(lower, upper, work, target string) error {
 	for _, p := range []string{lower, upper, work} {
 		if strings.ContainsAny(p, ",:") {
 			return fmt.Errorf("buildstate: overlay path %q has a separator", p)
 		}
 	}
-	opts := "lowerdir=" + lower + ",upperdir=" + upper + ",workdir=" + work
-	return syscall.Mount("overlay", target, "overlay", syscall.MS_NOSUID|syscall.MS_NODEV, opts)
+	err := syscall.Mount("overlay", target, "overlay", syscall.MS_NOSUID|syscall.MS_NODEV, overlayOptions(lower, upper, work, m.volatile))
+	// A kernel before 5.10 has no volatile: the view is mounted as before.
+	if err == syscall.EINVAL && m.volatile {
+		err = syscall.Mount("overlay", target, "overlay", syscall.MS_NOSUID|syscall.MS_NODEV, overlayOptions(lower, upper, work, false))
+	}
+	return err
 }
 
 func (overlayMounter) Unmount(target string) error {
@@ -37,6 +42,14 @@ func (overlayMounter) Mounted(under string) ([]OverlayMount, error) {
 }
 
 func DefaultMounter() Mounter { return overlayMounter{} }
+
+// VolatileMounter is DefaultMounter with views that ignore fsync (overlayfs
+// volatile). For a host whose disk ends with its Run: a build's layer
+// extraction syncs every file, and on a disk whose flush costs tens of
+// milliseconds (agent37, 2026-12-04: 1000 files 45 s, volatile 0.04 s) a
+// cold base image takes longer to unpack than a boot waits. Never for a host
+// whose disk is saved (a template's): its data may still be in memory.
+func VolatileMounter() Mounter { return overlayMounter{volatile: true} }
 
 func FreeBytes(path string) (int64, error) {
 	var st syscall.Statfs_t

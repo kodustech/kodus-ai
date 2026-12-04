@@ -38,6 +38,7 @@ Imported by:
 
 - [`apps/runtime-cell/cmd/cell`](../../cmd/cell/AGENTS.md)
 - [`apps/runtime-cell/cmd/egress`](../../cmd/egress/AGENTS.md)
+- [`apps/runtime-cell/cmd/hostinit`](../../cmd/hostinit/AGENTS.md)
 - [`apps/runtime-cell/cmd/injector`](../../cmd/injector/AGENTS.md)
 - [`apps/runtime-cell/cmd/observer`](../../cmd/observer/AGENTS.md)
 - [`apps/runtime-cell/cmd/reaper`](../../cmd/reaper/AGENTS.md)

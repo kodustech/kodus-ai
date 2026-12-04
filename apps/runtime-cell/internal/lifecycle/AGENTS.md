@@ -29,6 +29,7 @@ Imported by:
 
 - [`apps/runtime-cell/cmd/cell`](../../cmd/cell/AGENTS.md)
 - [`apps/runtime-cell/cmd/egress`](../../cmd/egress/AGENTS.md)
+- [`apps/runtime-cell/cmd/hostinit`](../../cmd/hostinit/AGENTS.md)
 - [`apps/runtime-cell/cmd/injector`](../../cmd/injector/AGENTS.md)
 - [`apps/runtime-cell/cmd/kody-guest`](../../cmd/kody-guest/AGENTS.md)
 - [`apps/runtime-cell/cmd/observer`](../../cmd/observer/AGENTS.md)
@@ -36,6 +37,7 @@ Imported by:
 - [`apps/runtime-cell/cmd/resolver`](../../cmd/resolver/AGENTS.md)
 - [`apps/runtime-cell/internal/drivers/dockergvisor`](../drivers/dockergvisor/AGENTS.md)
 - [`apps/runtime-cell/internal/egress`](../egress/AGENTS.md)
+- [`apps/runtime-cell/internal/hostinit`](../hostinit/AGENTS.md)
 - [`apps/runtime-cell/internal/injector`](../injector/AGENTS.md)
 
 <!-- module-map:end -->

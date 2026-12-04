@@ -19,9 +19,9 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
-// A boat saved snapshot keeps a host's files, the cell's state directory among
-// them, but not Docker's image store: boat writes some images as tarballs by
-// rules of its own and loads them back on the new host. On dev (2026-11-29) it
+// A provider's saved snapshot may keep a host's files, the cell's state directory
+// among them, but not Docker's image store: one provider (dev, until 2026-12) wrote
+// some images as tarballs by rules of its own and loaded them back on the new host. On dev (2026-11-29) it
 // left a template's bake image out, so every Run host made from the template
 // found the catalog naming an image Docker did not have, retired the bake and
 // built the environment again (20 min instead of seconds). A template's cell
@@ -212,7 +212,7 @@ func (d *Driver) keptFailed(ref string) bool {
 }
 
 // keptWaitBound is how long a claim waits for a kept image still loading
-// (docker load of a multi-GB tarball took ~2 minutes on boat). It exceeds the
+// (docker load of a multi-GB tarball took ~2 minutes on dev). It exceeds the
 // loads (serial, a few minutes each) plus the one shared adoptWait after them,
 // so an image given up on yields a build and only a load genuinely still
 // running at the bound is ErrBakeDataUnavailable.

@@ -77,7 +77,7 @@ func (a *Agent) cellSeal() error {
 
 // sealKeep writes the bakes' images to the state directory before the seal
 // (driver.BakeImageKeeper): the host's saved disk keeps that directory, and
-// on boat not Docker's images (bake_keep.go). It takes minutes for a large
+// on some providers not Docker's images (bake_keep.go). It takes minutes for a large
 // image, longer than the fleet waits for a sealed cell to go, so the seal is
 // refused as busy (bake_running, asked again every 10 s) until it is done. A
 // write that failed is logged and the seal goes on: the template then holds

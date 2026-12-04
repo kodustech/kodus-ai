@@ -79,8 +79,32 @@ func maxClaimSize(cfg Config) (driver.ClaimSize, error) {
 	return out, nil
 }
 
+// grantedCPUs is the CPUs a claim's workload runs on for the CPUs it asked: what it asked, never more than the host
+// has (Config.HostCPUs, when known). A claim asks more than the host has only when -gvisor-cpus-max is set above it:
+// CPU is a share, so the workload runs on the host's CPUs, slower, and is never refused or killed for it. Memory is
+// never stretched this way: maxClaimSize still refuses a size above the memory ceiling. docker refuses a --cpus above
+// the host's count, and a cgroup quota above it bounds nothing.
+func (d *Driver) grantedCPUs(asked int) int {
+	if d.cfg.HostCPUs > 0 && asked > d.cfg.HostCPUs {
+		return d.cfg.HostCPUs
+	}
+	return asked
+}
+
+// noteCPUs logs, once per claim group, a claim that asked more CPUs than the host has: the report of a slow Run on a
+// small host starts here.
+func (d *Driver) noteCPUs(group string, size driver.ClaimSize) {
+	if size.CPUs <= 0 || d.grantedCPUs(size.CPUs) == size.CPUs {
+		return
+	}
+	if _, seen := d.cpusNoted.LoadOrStore(group, struct{}{}); seen {
+		return
+	}
+	d.log().Info("claim.cpus_granted", "group", group, "asked_cpus", size.CPUs, "granted_cpus", d.grantedCPUs(size.CPUs), "host_cpus", d.cfg.HostCPUs)
+}
+
 // limits are the memory and CPUs the machine's builds and services get: the
-// size its claim asked, field by field, else the cell's default.
+// size its claim asked, field by field (CPUs never above the host's), else the cell's default.
 func (d *Driver) limits(machine string) (mem, cpus string) {
 	mem, cpus = d.cfg.MemLimit, d.cfg.CPUs
 	s := d.peek(machine).size
@@ -88,7 +112,7 @@ func (d *Driver) limits(machine string) (mem, cpus string) {
 		mem = fmt.Sprintf("%dm", s.MemoryMB)
 	}
 	if s.CPUs > 0 {
-		cpus = strconv.Itoa(s.CPUs)
+		cpus = strconv.Itoa(d.grantedCPUs(s.CPUs))
 	}
 	return mem, cpus
 }

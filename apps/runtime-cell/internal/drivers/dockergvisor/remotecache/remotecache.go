@@ -122,7 +122,7 @@ type Registry struct {
 const DefaultConcurrency = 4
 
 // DefaultChunkBytes is the most one upload request carries. A proxy in front of a registry
-// refuses a body past its own limit with 413: a boat host's ingress did for a layer of a built
+// refuses a body past its own limit with 413: a dev host's ingress did for a layer of a built
 // app's image, and the largest blob that registry ever took through it is 499.8 MiB (a 500 MiB
 // limit). A larger blob goes up as PATCH requests of this size and a closing PUT with no body,
 // as the distribution API allows.

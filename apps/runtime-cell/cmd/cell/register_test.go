@@ -693,3 +693,35 @@ func TestAWarmKeyIsNoBoundKey(t *testing.T) {
 		t.Fatalf("bound key %q", got)
 	}
 }
+
+func TestBuildViewsVolatileOnlyOnARunOrSuiteHost(t *testing.T) {
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "cert.pem")
+	unit := filepath.Join(dir, "kodus-cell-seal.service")
+	if err := os.WriteFile(unit, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]bool{
+		"run:org-1/run-9": true, "run:org-1/run-9/pr": true, "suite:org-3/suite-run-1/2": true,
+		"template:org-2/env-1": false, "setup:org-4/0123456789abcdef0123456789abcdef": false, "warm:org-2/env-1": false,
+	} {
+		if err := os.WriteFile(boundKeyFile(cert), []byte(k+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := buildViewsVolatile(unit, cert, "kodus"); got != want {
+			t.Fatalf("%s: volatile %v, want %v", k, got, want)
+		}
+		if buildViewsVolatile(unit, cert, "customer") {
+			t.Fatalf("%s on a customer cell is volatile", k)
+		}
+	}
+	if err := os.Remove(unit); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(boundKeyFile(cert), []byte("run:org-1/run-9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if buildViewsVolatile(unit, cert, "kodus") {
+		t.Fatal("a host without the seal unit is volatile")
+	}
+}

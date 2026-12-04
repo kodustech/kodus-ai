@@ -61,7 +61,8 @@ func (d *Driver) groupFor(ctx context.Context, network, org string, size driver.
 		return limitGroup{}, ErrResourceEnforcement
 	}
 	if size.CPUs > 0 {
-		cpu = float64(size.CPUs)
+		cpu = float64(d.grantedCPUs(size.CPUs))
+		d.noteCPUs(network, size)
 	}
 	pids := d.cfg.PidsLimit
 	if pids == 0 {
