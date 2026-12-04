@@ -1,3 +1,8 @@
+import {
+    IPullRequestsService,
+    PULL_REQUESTS_SERVICE_TOKEN,
+} from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
+import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
 import { isHumanReviewLabelName } from '@libs/code-review/domain/approval/human-review-label-name';
 import { Inject, Injectable } from '@nestjs/common';
 import { hasCompletePrFileList } from '@libs/code-review/domain/review-files';
@@ -62,6 +67,8 @@ export class HumanReviewLabelsService {
         @Inject(CODE_BASE_CONFIG_SERVICE_TOKEN)
         private readonly configs: ICodeBaseConfigService,
         private readonly checks?: GithubChecksService,
+        @Inject(PULL_REQUESTS_SERVICE_TOKEN)
+        private readonly pullRequests?: IPullRequestsService,
     ) {}
 
     async refresh(target: HumanReviewTarget, track: boolean) {
@@ -226,18 +233,45 @@ export class HumanReviewLabelsService {
                     pending.baseSha === live.base?.sha &&
                     approvalPrMetadataKey(live) === pending.metadataKey
                 ) {
-                    const comments = await this.git.getPullRequestReviewThreads(
-                        t,
-                        PlatformType.GITHUB,
+                    const stored =
+                        await this.pullRequests?.findByNumberAndRepositoryId(
+                            t.prNumber,
+                            t.repository.id,
+                            t.organizationAndTeamData,
+                            {
+                                'files.suggestions.comment': 1,
+                                'files.suggestions.implementationStatus': 1,
+                            },
+                        );
+                    if (!stored) throw new Error('Stored findings unavailable');
+                    const implemented = new Set(
+                        stored.files.flatMap((file) =>
+                            (file.suggestions ?? [])
+                                .filter(
+                                    (suggestion) =>
+                                        suggestion.implementationStatus ===
+                                            ImplementationStatus.IMPLEMENTED &&
+                                        suggestion.comment?.id,
+                                )
+                                .map((suggestion) =>
+                                    String(suggestion.comment.id),
+                                ),
+                        ),
                     );
+                    const remaining = pending.commentIds.filter(
+                        (id: string) => !implemented.has(id),
+                    );
+                    const comments = remaining.length
+                        ? await this.git.getPullRequestReviewThreads(
+                              t,
+                              PlatformType.GITHUB,
+                          )
+                        : [];
                     if (!Array.isArray(comments))
                         throw new Error('Review threads unavailable');
                     if (
-                        hasOpenFinding(
-                            pending.commentIds,
-                            comments,
-                            PlatformType.GITHUB,
-                        )
+                        remaining.length &&
+                        hasOpenFinding(remaining, comments, PlatformType.GITHUB)
                     ) {
                         await this.db.query(
                             `UPDATE ${table} SET failures=0,next_check=now()+interval '1 minute' WHERE key=$1 AND revision=$2`,
