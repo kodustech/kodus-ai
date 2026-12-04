@@ -166,7 +166,6 @@ describe('custom agent config schemas', () => {
                 [
                     {
                         path: 'docs/ledger.md',
-                        kind: 'doc',
                         linkedTo: ['main-review', { agentId: 'ghost' }],
                     },
                 ],
@@ -178,7 +177,6 @@ describe('custom agent config schemas', () => {
                 [
                     {
                         path: 'docs/ledger.md',
-                        kind: 'doc',
                         linkedTo: [{ agentId: 'ledger' }],
                     },
                 ],

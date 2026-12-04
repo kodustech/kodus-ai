@@ -54,6 +54,7 @@ import { SANDBOX_LEASE_CLEANUP_STATUS } from '../repositories/schemas/sandbox-le
 import { NULL_SANDBOX_INSTANCE } from '../providers/null-sandbox.service';
 import {
     buildE2BRemoteCommands,
+    E2B_CONNECT_TIMEOUT_MS,
     runE2BCommand,
     syncE2BSandboxRepo,
 } from '../providers/e2b-sandbox.service';
@@ -76,11 +77,11 @@ import {
 const IDLE_TIMEOUT_MS = 300_000; // 5 minutes — default for conversation flow
 
 /**
- * What a joiner's `Sandbox.connect` sets the E2B timeout to (the SDK's
- * default), and the least a sandbox held again gets back when a release's
- * idle timeout landed after the joiner connected.
+ * What a joiner's `Sandbox.connect` sets the E2B timeout to, and the least a
+ * sandbox held again gets back when a release's idle timeout landed after the
+ * joiner connected.
  */
-const JOINER_MIN_TIMEOUT_MS = 300_000;
+const JOINER_MIN_TIMEOUT_MS = E2B_CONNECT_TIMEOUT_MS;
 
 /**
  * How long a release waits for the holder's commands still running on the
@@ -1681,7 +1682,10 @@ export class SandboxLeaseManager
 
         let e2bSandbox: Sandbox;
         try {
-            e2bSandbox = await Sandbox.connect(sandboxId, { apiKey });
+            e2bSandbox = await Sandbox.connect(sandboxId, {
+                apiKey,
+                timeoutMs: JOINER_MIN_TIMEOUT_MS,
+            });
         } catch (err) {
             // Sandbox no longer exists in E2B (idle-kill timer fired,
             // reaper killed it, or it hit ceiling). Clean up the stale

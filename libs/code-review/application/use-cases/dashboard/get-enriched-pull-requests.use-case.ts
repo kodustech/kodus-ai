@@ -909,6 +909,7 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
             this.logger.warn({
                 message:
                     'Could not fetch the current PR head for review history',
+                context: GetEnrichedPullRequestsUseCase.name,
                 error:
                     error instanceof Error
                         ? new Error(error.message)

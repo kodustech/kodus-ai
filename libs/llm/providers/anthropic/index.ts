@@ -18,6 +18,7 @@ import { detectModelFamily } from '../kernel/model-family';
 import { registerProvider } from '../kernel/registry';
 import { anthropicEphemeralCacheHint } from '../kernel/anthropic-cache';
 import { withThinkingSignatureRepair } from './thinking-repair';
+import { withForcedJsonToolRestored } from './forced-json-tool';
 import { anthropicModelListing } from './listing';
 import type {
     ModelCapabilities,
@@ -122,8 +123,12 @@ export const anthropicModule: ProviderModule = {
                 baseURL: `${anthropicCompatibleRootURL(cfg.baseURL || '')}/v1`,
                 // Compose, don't replace: a caller-supplied transport (the
                 // probe's redirect-refusing fetch) still needs the signature
-                // repair, and the repair still needs the caller's guard.
-                fetch: withThinkingSignatureRepair(opts?.fetch ?? fetch),
+                // repair, and the repair still needs the caller's guard. The
+                // forced json tool is restored on the request side for the
+                // brands that accept it with thinking (forced-json-tool.ts).
+                fetch: withThinkingSignatureRepair(
+                    withForcedJsonToolRestored(opts?.fetch ?? fetch),
+                ),
                 // OpenCode Go also exposes an Anthropic Messages-compatible
                 // endpoint (opencode.ai/zen/go/v1/messages) alongside its
                 // OpenAI-compatible one — the SAME `x-opencode-session`

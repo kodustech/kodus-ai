@@ -24,8 +24,8 @@ export function globalCacheMaxBytes(
 
 /**
  * Bounds of the process-wide cache. `store`/`max` are not read by
- * @nestjs/cache-manager 3 (see bounded-memory-store.ts), so the bounds live in
- * the store itself. The entry cap leaves room for the size budget: file
+ * @nestjs/cache-manager 3 or 12 (see bounded-memory-store.ts), so the bounds
+ * live in the store itself. The entry cap leaves room for the size budget: file
  * contents average tens of KB, so 50k entries would stop the cache near 1 GB.
  * No single value above 8 MB is cached.
  */

@@ -67,6 +67,6 @@ describe('UpdateCliRepositorySettingsUseCase', () => {
             repositoryId: 'repo-1',
             skipAuthorization: true,
         });
-        expect(result.requestChangesMinSeverity).toBe('medium');
+        expect(result).toMatchObject({ requestChangesMinSeverity: 'medium' });
     });
 });

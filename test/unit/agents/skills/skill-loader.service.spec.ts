@@ -75,9 +75,10 @@ contracts:
         fs.writeFileSync(overlayPath, 'TEAM OVERLAY', 'utf-8');
 
         jest.spyOn(service, 'loadFromFilesystem').mockReturnValue('BASE');
+        // (skillName, fileName)
         jest.spyOn(service, 'resolveSkillFilePath').mockImplementation(
-            (_skillName: string, fileName: string) =>
-                fileName === path.join('overrides', 'teams', 'team-1.md')
+            (...args: unknown[]) =>
+                args[1] === path.join('overrides', 'teams', 'team-1.md')
                     ? overlayPath
                     : null,
         );

@@ -42,7 +42,7 @@ import {
 } from '@libs/centralized-config/utils/path-encoder';
 import { Inject, Injectable } from '@nestjs/common';
 import path from 'path';
-import { CustomMessageConfig } from 'apps/web/src/lib/services/pull-request-messages/types';
+import { ICustomMessageConfig as CustomMessageConfig } from '@libs/code-review/domain/pullRequestMessages/interfaces/pullRequestMessages.interface';
 import { KodusConfigFile } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { DeepPartial } from 'typeorm';
 import { CreateOrUpdateKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/create-or-update.use-case';

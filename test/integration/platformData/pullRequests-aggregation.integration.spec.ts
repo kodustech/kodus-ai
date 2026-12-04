@@ -16,6 +16,7 @@ import {
 } from '@libs/platformData/infrastructure/adapters/repositories/schemas/pullRequests.model';
 import { PullRequestsRepository } from '@libs/platformData/infrastructure/adapters/repositories/pullRequests.repository';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
+import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
 import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
 import { IPullRequests } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { resolveMongoTestGate } from '../mongo-test-uri';
@@ -121,7 +122,7 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
                     // Optional overrides so a case can exercise the deep-link
                     // ranking (unresolved first, then severity).
                     severity?: string;
-                    implementationStatus?: string;
+                    implementationStatus?: ImplementationStatus;
                 }>;
             }>;
         }): Promise<IPullRequests> {
@@ -565,7 +566,7 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
                                 {
                                     deliveryStatus: DeliveryStatus.SENT,
                                     severity: 'critical',
-                                    implementationStatus: 'implemented',
+                                    implementationStatus: ImplementationStatus.IMPLEMENTED,
                                 },
                                 {
                                     deliveryStatus: DeliveryStatus.SENT,

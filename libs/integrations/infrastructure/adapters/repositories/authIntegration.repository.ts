@@ -33,11 +33,12 @@ export class AuthIntegrationRepository implements IAuthIntegrationRepository {
 
             const findOptions: FindManyOptions<AuthIntegrationModel> = {
                 where: { ...otherFilterAttributes },
-                relations: [
-                    'organization',
-                    'organization.teams',
-                    'integration',
-                ],
+                relations: {
+                    organization: {
+                        teams: true,
+                    },
+                    integration: true,
+                },
             };
 
             // Adds organization condition, if defined
@@ -130,7 +131,10 @@ export class AuthIntegrationRepository implements IAuthIntegrationRepository {
                           }
                         : {}),
                 },
-                relations: ['organization', 'team'],
+                relations: {
+                    organization: true,
+                    team: true,
+                },
             };
 
             const authIntegrations =
@@ -269,7 +273,9 @@ export class AuthIntegrationRepository implements IAuthIntegrationRepository {
     ): Promise<string | undefined> {
         try {
             const findOptions: FindManyOptions<AuthIntegrationModel> = {
-                relations: ['integration'],
+                relations: {
+                    integration: true,
+                },
                 where: {
                     authDetails: Raw((alias) => `${alias} @> :authDetails`, {
                         authDetails: JSON.stringify(authDetails),

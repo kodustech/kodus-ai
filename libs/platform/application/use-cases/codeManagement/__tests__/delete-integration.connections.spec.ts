@@ -1,3 +1,4 @@
+import { PrimaryHandover } from '@libs/platform/application/services/billing/connection-billing.service';
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
         log: jest.fn(),
@@ -79,7 +80,7 @@ const build = (opts: {
 
     const connectionBilling = {
         detachSeatsBeforeRemoving: jest.fn(async () => undefined),
-        ensurePrimary: jest.fn(async () => ({
+        ensurePrimary: jest.fn(async (): Promise<PrimaryHandover> => ({
             status: 'bound',
             primaryConnectionId: 'gl-b',
         })),
