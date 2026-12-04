@@ -27,6 +27,11 @@ import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/sta
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
 import { PlatformType } from '@libs/core/domain/enums';
 
+const listFiles = (names: string[], shown = 5) =>
+    names.length > shown
+        ? `${names.slice(0, shown).join(', ')} and ${names.length - shown} more files`
+        : names.join(', ');
+
 @Injectable()
 export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelineContext> {
     readonly stageName = 'ValidateNewCommitsStage';
@@ -297,13 +302,23 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                 });
 
                 if (rebaseInterdiffFiles && !rebaseInterdiffFiles.length) {
+                    // Files whose every reviewed change left the PR have
+                    // nothing left in it to review, but the push did change
+                    // something.
+                    const gone = interdiff?.revertedFiles ?? [];
+                    const message = gone.length
+                        ? StageMessageHelper.skippedWithReason(
+                              PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                              `The rebase took the reviewed changes to ${listFiles(gone)} out of the PR`,
+                          )
+                        : StageMessageHelper.skippedWithReason(
+                              PipelineReasons.COMMITS.REBASE_NO_CHANGES,
+                              'The rebase changed nothing since the last review',
+                          );
                     return this.updateContext(context, (draft) => {
                         draft.statusInfo = {
                             status: AutomationStatus.SKIPPED,
-                            message: StageMessageHelper.skippedWithReason(
-                                PipelineReasons.COMMITS.REBASE_NO_CHANGES,
-                                'The rebase changed nothing since the last review',
-                            ),
+                            message,
                         };
                         draft.prAllCommits = allCommits;
                         if (lastExecutionResult) {

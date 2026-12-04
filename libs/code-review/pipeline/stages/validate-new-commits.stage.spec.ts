@@ -635,12 +635,16 @@ describe('ValidateNewCommitsStage', () => {
                 );
                 expect(result.pipelineMetadata?.forceFullRerun).toBe(false);
                 expect(result.rebaseInterdiffFiles).toEqual(whole);
-                expect(result.orphanedBaseCommit?.interdiff).toEqual(
-                    expect.objectContaining({
-                        filesToReview: 1,
-                        revertedFiles: 1,
-                    }),
-                );
+                expect(result.orphanedBaseCommit?.interdiff).toEqual({
+                    filesToReview: 1,
+                    unchangedFiles: 1,
+                    partialFiles: 1,
+                    uncomparedFiles: 1,
+                    revertedFiles: 1,
+                    hunksKept: 1,
+                    hunksDropped: 3,
+                    previousDiffBase: 'base_branch',
+                });
             });
 
             it('skips when the push only took reviewed changes out of the PR (#2872)', async () => {
@@ -656,12 +660,42 @@ describe('ValidateNewCommitsStage', () => {
                 expect(result.statusInfo?.status).toBe(
                     AutomationStatus.SKIPPED,
                 );
+                expect(result.statusInfo?.message).toBe(
+                    StageMessageHelper.skippedWithReason(
+                        PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                        'The rebase took the reviewed changes to src/pay.ts out of the PR',
+                    ),
+                );
                 expect(result.pipelineMetadata?.forceFullRerun).toBe(false);
-                expect(result.orphanedBaseCommit?.interdiff).toEqual(
-                    expect.objectContaining({
-                        filesToReview: 0,
-                        revertedFiles: 1,
-                    }),
+                expect(result.orphanedBaseCommit?.interdiff).toEqual({
+                    filesToReview: 0,
+                    unchangedFiles: 1,
+                    partialFiles: 0,
+                    uncomparedFiles: 0,
+                    revertedFiles: 1,
+                    hunksKept: 0,
+                    hunksDropped: 3,
+                    previousDiffBase: 'base_branch',
+                });
+            });
+
+            it('names the first files and counts the rest when many left the PR', async () => {
+                orphan();
+                const gone = Array.from(
+                    { length: 7 },
+                    (_, i) => `src/gone-${i + 1}.ts`,
+                );
+                mockPullRequestManagerService.getRebaseInterdiff.mockResolvedValue(
+                    interdiff([], gone),
+                );
+
+                const result = await stage.execute(context);
+
+                expect(result.statusInfo?.message).toBe(
+                    StageMessageHelper.skippedWithReason(
+                        PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                        'The rebase took the reviewed changes to src/gone-1.ts, src/gone-2.ts, src/gone-3.ts, src/gone-4.ts, src/gone-5.ts and 2 more files out of the PR',
+                    ),
                 );
             });
 
@@ -779,8 +813,15 @@ describe('ValidateNewCommitsStage', () => {
                 expect(result.statusInfo?.status).toBe(
                     AutomationStatus.SKIPPED,
                 );
-                expect(result.orphanedBaseCommit?.interdiff).not.toEqual({
-                    fallback: 'base_branch_changed',
+                expect(result.orphanedBaseCommit?.interdiff).toEqual({
+                    filesToReview: 0,
+                    unchangedFiles: 1,
+                    partialFiles: 0,
+                    uncomparedFiles: 0,
+                    revertedFiles: 0,
+                    hunksKept: 0,
+                    hunksDropped: 3,
+                    previousDiffBase: 'base_branch',
                 });
             });
 

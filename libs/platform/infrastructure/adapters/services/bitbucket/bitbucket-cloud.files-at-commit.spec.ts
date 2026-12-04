@@ -101,9 +101,11 @@ describe('BitbucketCloudService.getPullRequestFilesAtCommit', () => {
             headSha: 'old-head',
         });
 
-        expect(getDiff).toHaveBeenCalledWith(
-            expect.objectContaining({ spec: 'old-head..74c9bed99c55' }),
-        );
+        expect(getDiff).toHaveBeenCalledWith({
+            repo_slug: '{repo-1}',
+            workspace: '{ws-1}',
+            spec: 'old-head..74c9bed99c55',
+        });
         expect(api.pullrequests.get).not.toHaveBeenCalled();
     });
 

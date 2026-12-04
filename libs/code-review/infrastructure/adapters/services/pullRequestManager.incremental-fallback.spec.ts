@@ -230,7 +230,15 @@ describe('PullRequestHandlerService — unreadable incremental diff', () => {
                 headSha: 'reviewed-sha',
             }),
         );
-        expect(files[0].patch).not.toContain('+b');
+        expect(files).toEqual([
+            {
+                filename: 'src/own.ts',
+                patch: '@@ -1,1 +1,2 @@\n b\n+c',
+                additions: 1,
+                deletions: 0,
+                changes: 1,
+            },
+        ]);
     });
 
     it('keeps the interdiff when the last review saw the same base branch', async () => {
