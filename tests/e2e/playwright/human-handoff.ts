@@ -592,8 +592,8 @@ try {
     });
     assert.equal(execution(pr)?.humanReview?.headSha, (await observe(pr)).sha);
     await setLabelEnabled(false);
-    await save();
-    await auto.click();
+    await auto.setChecked(true);
+    assert.equal(await auto.isChecked(), true);
     await save();
     const autoPr = await open('automatic');
     await wait(
