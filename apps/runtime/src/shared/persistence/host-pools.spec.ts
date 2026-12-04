@@ -11,4 +11,13 @@ describe('poolViewOf', () => {
         expect(poolViewOf(row('perRun', undefined)).ownHostPerSide).toBeUndefined();
         expect(poolViewOf(row('pooled', { ownHostPerSide: true })).ownHostPerSide).toBeUndefined();
     });
+
+    // Behavior: the suite reads the account ceiling the fleet wrote; a null (no limit) or a junk value is no ceiling.
+    it('carries the account ceiling the fleet wrote, and none for null or junk', () => {
+        const withMax = (maxHosts: unknown) => poolViewOf({ ...row('perRun', undefined), status: { scalable: true, maxHosts } }).maxHosts;
+        expect(withMax(1)).toBe(1);
+        expect(withMax(null)).toBeUndefined();
+        expect(withMax(0)).toBeUndefined();
+        expect(withMax('2')).toBeUndefined();
+    });
 });

@@ -149,6 +149,8 @@ export interface SuiteHostDemand {
     request(d: { organizationId: string; environmentId: string; suiteRunId: string; shards: readonly number[] }): Promise<void>;
     status(): Promise<SuiteShardHost[]>;
     end(): Promise<void>;
+    /** The hosts the pool's provider account holds awake at once; undefined: no limit known. Absent: no limit. */
+    maxHosts?(): Promise<number | undefined>;
 }
 
 export interface SuiteEngineDeps {
@@ -558,7 +560,9 @@ export class SuiteEngine {
 
     private async firstPass(ctx: RunCtx): Promise<void> {
         const { req, inputs } = ctx;
-        const headroom = (await this.d.headroom?.()) ?? Number.MAX_SAFE_INTEGER;
+        // Never more shards than the account can hold awake at once: a plan past it holds the hosts that came and waits for ones
+        // that cannot come until it ends (one 32 GB agent37 account fits one host). A smaller plan runs, longer.
+        const headroom = Math.min((await this.d.headroom?.()) ?? Number.MAX_SAFE_INTEGER, (await this.d.demand.maxHosts?.().catch(() => undefined)) ?? Number.MAX_SAFE_INTEGER);
         // The stored times are the wall time a spec costs a shard, the runner's own start included (stats are learned that way, see `conclude`).
         const timeLeftMs = inputs.deadlineAt !== undefined ? inputs.deadlineAt - clockNow(this.d) : undefined;
         const wanted = shardCount({

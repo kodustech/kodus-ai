@@ -37,6 +37,8 @@ export interface PoolStatus {
     reason?: string;
     /** What one host of the pool's class holds, from the provider adapter: placement splits a Run's sides across hosts when the pair does not fit one. */
     hostClass?: { memoryMb: number; cpus: number };
+    /** The hosts of the pool's class the provider account holds awake at once (agent37: its memory limit over one host's memory); null: no limit. */
+    maxHosts?: number | null;
 }
 
 export interface Demand {

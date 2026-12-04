@@ -182,7 +182,8 @@ describe('the fleet reconcile pass', () => {
 
         await reconcileOnce(deps);
         expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1']);
-        expect(w.store.pools.get(w.poolId)!.status).toMatchObject({ scalable: true });
+        // The ceiling a suite plans its shards under.
+        expect(w.store.pools.get(w.poolId)!.status).toMatchObject({ scalable: true, maxHosts: 1 });
         expect(logs).toContainEqual(['fleet.pool.waiting_for_room', { poolId: w.poolId, waiting: 3, started: 1 }]);
 
         // The Run's host is awake: the account is full, nothing more starts, and placement still sends the pool Runs.

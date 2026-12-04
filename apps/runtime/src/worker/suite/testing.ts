@@ -436,6 +436,8 @@ export class FakeSuiteDemand implements SuiteHostDemand {
     readonly stuck = new Set<number>();
     /** When set, every host stays starting until the clock reaches it (a host that takes long to register). */
     readyAt?: number;
+    /** The account ceiling the pool reports; unset: none. */
+    maxHosts?: () => Promise<number | undefined>;
     private asked = new Set<number>();
     async request(d: { shards: readonly number[] }) {
         this.requested.push([...d.shards]);

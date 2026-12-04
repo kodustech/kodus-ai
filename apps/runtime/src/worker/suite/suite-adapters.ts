@@ -29,6 +29,14 @@ export class PlacementSuiteDemand implements SuiteHostDemand {
         await this.demand.request({ poolId: first, ...d });
     }
 
+    /** The account ceiling of the pool the shards' demand goes to (`maxHosts` on its status); undefined: none known or no such pool. */
+    async maxHosts(): Promise<number | undefined> {
+        const placement = candidatePools(await this.pools.list(), { organizationId: this.scope.organizationId, consumer: 'suite', suiteRunId: this.scope.suiteRunId, shard: 0 });
+        const first = placement?.pools[0];
+        if (!first || !placement.perRun.includes(first)) return undefined;
+        return (await this.pools.list()).find((p) => p.poolId === first)?.maxHosts;
+    }
+
     async status(): Promise<SuiteShardHost[]> {
         if (this.noPool) return this.noPool.map((shard) => ({ shard, state: 'failed' as const, failure: 'no_pool' }));
         return this.demand.status(this.scope.organizationId, this.scope.suiteRunId);

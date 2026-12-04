@@ -33,6 +33,12 @@ describe('the host demand of a suite run', () => {
         expect(w.ended).toEqual(['run-1']);
     });
 
+    it("reads the account ceiling of the pool its shards go to, and none when no perRun pool takes them", async () => {
+        expect(await world([pool({ maxHosts: 1 })]).adapter.maxHosts()).toBe(1);
+        expect(await world([pool({})]).adapter.maxHosts()).toBeUndefined();
+        expect(await world([pool({ scope: 'org:org-b', maxHosts: 1 })]).adapter.maxHosts()).toBeUndefined();
+    });
+
     it('with no perRun pool for this org every asked shard is failed at once, so the engine does not wait ten minutes for a host that cannot come', async () => {
         const w = world([pool({ scope: 'org:org-b' }), pool({ poolId: 'static-1', provider: 'static', lifecycle: 'pooled' })]);
         await w.adapter.request(ask);

@@ -74,6 +74,16 @@ describe('the first pass of a suite run', () => {
         expect(w.cell.acquires.map((a) => ({ consumer: a.consumer, side: a.ref.side, sha: a.ref.sha, suiteRunId: a.suiteRunId, shard: a.shard })).sort((x, y) => x.shard! - y.shard!)).toEqual([0, 1, 2].map((shard) => ({ consumer: 'suite', side: 'pr', sha: 'b'.repeat(40), suiteRunId: 'sr-1', shard })));
     });
 
+    it('plans no more shards than the account holds awake at once, so it never holds one host and waits on others that cannot come', async () => {
+        // dev, 2026-12-04: a 32 GB agent37 account holds one host; a suite of three shards got one, waited for two, and its
+        // specs and the next suite ended infra while the Run waited behind it.
+        const w = world({ specs: { 'a.cy.ts': { ms: 9 * MIN }, 'b.cy.ts': { ms: 8 * MIN }, 'c.cy.ts': { ms: 4 * MIN } } });
+        w.demand.maxHosts = async () => 1;
+        const out = await w.engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts', 'c.cy.ts']));
+        expect(w.demand.requested[0]).toEqual([0]);
+        expect(Object.values(statusOf(out))).toEqual(['passed', 'passed', 'passed']);
+    });
+
     it('keeps asking for the hosts while it waits for them, so a host that registers after the demand row would lapse still serves its shard', async () => {
         // dev, 2026-11-25: the suite asked once, the rows lapsed after 120 s, and the three hosts that registered at 3 min
         // were ended as served the second they came; every spec was infra.

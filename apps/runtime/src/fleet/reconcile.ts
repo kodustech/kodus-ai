@@ -109,7 +109,7 @@ function byPriority<T extends { boundKey: string }>(demand: T[]): T[] {
     return demand.map((x, i) => ({ x, i })).sort((a, b) => rank(a.x.boundKey) - rank(b.x.boundKey) || a.i - b.i).map(({ x }) => x);
 }
 
-async function statusOf(p: StoredPool, d: ReconcileDeps): Promise<{ scalable: boolean; reason?: string; hostClass?: { memoryMb: number; cpus: number }; room: number }> {
+async function statusOf(p: StoredPool, d: ReconcileDeps): Promise<{ scalable: boolean; reason?: string; hostClass?: { memoryMb: number; cpus: number }; maxHosts?: number | null; room: number }> {
     if (p.pool.lifecycle !== 'perRun') return { scalable: false, reason: 'lifecycle_not_built', room: 0 };
     const provider = d.providerFor(p.pool.provider);
     if (!provider) return { scalable: false, reason: 'provider_not_configured', room: 0 };
@@ -133,7 +133,9 @@ async function statusOf(p: StoredPool, d: ReconcileDeps): Promise<{ scalable: bo
     // How many hosts the account holds now (agent37: memory awake under the account's limit). A full account is a queue, not
     // a broken pool: the pool stays scalable, placement keeps sending it Runs, and their demand waits for a host to end.
     const room = !quotas ? Infinity : !quotas.canStart ? 0 : quotas.maxActiveHosts === null ? Infinity : Math.max(1, quotas.maxActiveHosts - quotas.activeHosts);
-    return { scalable: true, hostClass: { memoryMb: facts.memoryMb, cpus: facts.vcpu }, room };
+    // The account's ceiling, so a suite never plans more shards than can be awake at once (it would hold some and wait on the rest).
+    // Written only from an answered read: an unanswered one keeps the last.
+    return { scalable: true, hostClass: { memoryMb: facts.memoryMb, cpus: facts.vcpu }, ...(quotas ? { maxHosts: quotas.maxActiveHosts } : {}), room };
 }
 
 /**

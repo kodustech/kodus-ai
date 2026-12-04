@@ -24,6 +24,8 @@ export interface PoolView {
     scalable: boolean;
     /** What one perRun host of the pool's class holds (the controller's word, from the provider adapter); absent: unknown, so the pair is assumed to fit. */
     hostClass?: HostCapacity;
+    /** The hosts of the pool's class the provider account holds awake at once (the controller's word); absent: no limit known. */
+    maxHosts?: number;
     /** perRun.ownHostPerSide: a Run's base and PR always get a host each, whatever their size (the PR's code never shares a machine with the base). */
     ownHostPerSide?: boolean;
 }

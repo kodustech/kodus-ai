@@ -31,6 +31,7 @@ export function poolViewOf(row: { pool_id: string; scope: string; provider: stri
         // A pool the controller never wrote a status for is scalable only when it is static (nothing to scale).
         scalable: row.provider === 'static' ? true : row.status?.scalable === true,
         ...(Number(row.status?.hostClass?.memoryMb) > 0 && Number(row.status?.hostClass?.cpus) > 0 ? { hostClass: { memoryMb: Number(row.status.hostClass.memoryMb), cpus: Number(row.status.hostClass.cpus) } } : {}),
+        ...(Number.isInteger(row.status?.maxHosts) && row.status.maxHosts > 0 ? { maxHosts: row.status.maxHosts } : {}),
         ...(row.lifecycle === 'perRun' && row.spec?.perRun?.ownHostPerSide === true ? { ownHostPerSide: true } : {}),
     };
 }
