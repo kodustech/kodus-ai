@@ -575,6 +575,7 @@ jobs:
                   GH_TEST_TOKEN: ${{ secrets.GH_TEST_TOKEN }}
                   GH_INTEGRATION_TOKEN: ${{ secrets.GH_INTEGRATION_TOKEN_PAID }}
                   HANDOFF_QA_FIREWORKS_KEY: ${{ secrets.BYOK_FIREWORKS_API_KEY }}
+                  HANDOFF_QA_OPENAI_KEY: ${{ secrets.E2E_LLM_API_KEY || secrets.BYOK_OPENAI_API_KEY }}
                   HANDOFF_QA_ANTHROPIC_KEY: ${{ secrets.BYOK_ANTHROPIC_API_KEY }}
                   GH_TEST_REPO_CLOUD: ${{ secrets.GH_TEST_REPO_CLOUD }}
               run: |

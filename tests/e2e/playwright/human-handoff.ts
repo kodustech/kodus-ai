@@ -169,12 +169,19 @@ async function configureReviewModel() {
         false,
         'Use a fresh QA tenant without saved credentials',
     );
+    type Probe = { ok?: boolean; code?: string; httpStatus?: number };
     const choices = [
         {
             provider: 'openai_compatible',
             model: 'accounts/fireworks/models/deepseek-v4p1-flash',
             apiKey: process.env.HANDOFF_QA_FIREWORKS_KEY,
             baseURL: 'https://api.fireworks.ai/inference/v1',
+        },
+        {
+            provider: 'openai',
+            model: 'gpt-5.4-mini',
+            apiKey: process.env.HANDOFF_QA_OPENAI_KEY,
+            baseURL: undefined,
         },
         {
             provider: 'anthropic',
@@ -184,8 +191,14 @@ async function configureReviewModel() {
         },
     ];
     for (const choice of choices) {
-        if (!choice.apiKey) continue;
-        const probe = await http<{ data?: { ok?: boolean } }>(
+        if (!choice.apiKey) {
+            record('qa-model-probe', {
+                model: choice.model,
+                code: 'binding_missing',
+            });
+            continue;
+        }
+        const probe = await http<Probe & { data?: Probe }>(
             orgApi + '/test-byok',
             {
                 method: 'POST',
@@ -194,13 +207,15 @@ async function configureReviewModel() {
                 timeoutMs: 45000,
             },
         );
-        const result = probe.body;
+        const result = probe.body.data ?? probe.body;
         record('qa-model-probe', {
             model: choice.model,
             status: probe.status,
-            usable: result.data?.ok === true,
+            usable: result.ok === true,
+            code: result.code,
+            upstreamStatus: result.httpStatus,
         });
-        if (probe.status >= 300 || !result.data?.ok) continue;
+        if (probe.status >= 300 || !result.ok) continue;
         const configValue = {
             version: 2,
             credentials: [
