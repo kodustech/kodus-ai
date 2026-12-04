@@ -102,7 +102,10 @@ export const IntentPullRequestsSheet = ({
                                         ? "bg-primary-light text-background border-transparent font-semibold"
                                         : "border-card-lv3 bg-card-lv2 text-text-primary",
                                 )}>
-                                {tab.label} · {gaps[tab.count]}
+                                {tab.label} · {gaps[tab.count]}{" "}
+                                {gaps[tab.count] === 1
+                                    ? "requirement"
+                                    : "requirements"}
                             </button>
                         ))}
                     </div>

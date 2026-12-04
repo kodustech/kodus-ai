@@ -43,4 +43,41 @@ describe('PendingBusinessLogicValidations (#2747)', () => {
 
         await expect(pending.take(abandoned)).resolves.toBeUndefined();
     });
+
+    it('settles a validation that never ends as failed once the review waited long enough', async () => {
+        jest.useFakeTimers();
+        const pending = new PendingBusinessLogicValidations();
+        const hung = pending.add(new Promise<SettledValidation>(() => {}));
+
+        const settled = pending.take(hung, { waitAtMostMs: 15 * 60_000 });
+        jest.advanceTimersByTime(15 * 60_000);
+
+        await expect(settled).resolves.toMatchObject({
+            failed: expect.objectContaining({
+                message: expect.stringContaining('did not end within 15 min'),
+            }),
+        });
+        await expect(pending.take(hung)).resolves.toBeUndefined();
+    });
+
+    it('returns what a validation published when it ends within the wait', async () => {
+        jest.useFakeTimers();
+        const pending = new PendingBusinessLogicValidations();
+        const id = pending.add(Promise.resolve(published));
+
+        await expect(pending.take(id, { waitAtMostMs: 60_000 })).resolves.toBe(
+            published,
+        );
+    });
+
+    it('forgets a validation that hung for longer than any review runs', async () => {
+        jest.useFakeTimers({ now: new Date('2026-12-01T10:00:00Z') });
+        const pending = new PendingBusinessLogicValidations();
+        const hung = pending.add(new Promise<SettledValidation>(() => {}));
+
+        jest.setSystemTime(new Date('2026-12-01T13:30:00Z'));
+        pending.add(Promise.resolve(published));
+
+        await expect(pending.take(hung)).resolves.toBeUndefined();
+    });
 });

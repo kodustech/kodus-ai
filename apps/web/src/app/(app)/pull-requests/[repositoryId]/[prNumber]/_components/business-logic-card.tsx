@@ -4,6 +4,7 @@ import { useState } from "react";
 import { usePullRequestBusinessLogic } from "@services/business-logic/hooks";
 import {
     NOT_CHECKED_GROUP_LABEL,
+    NOT_CHECKED_REASON_LABEL,
     REQUIREMENT_STATE_LABEL,
 } from "@services/business-logic/labels";
 import type { PullRequestBusinessLogic } from "@services/business-logic/types";
@@ -44,6 +45,14 @@ const NOT_CHECKED: Record<string, { text: string; tone: string }> = {
 
 /** Advice for a reason the group's text would get wrong; checked first. */
 const NOT_CHECKED_BY_REASON: Record<string, string> = {
+    task_not_found:
+        "The task this PR names doesn't exist in the tracker. Fix the task id in the title, branch or description, then check again.",
+    task_missing:
+        "The task id this PR names looks like a typo: the project exists but not that task. Fix the id, then check again.",
+    tracker_unavailable:
+        "The tracker didn't answer when Kody tried to read the task. This is usually temporary: check again in a moment.",
+    task_required:
+        "This repository requires a task on every PR, and this one names none. Mention one in the title, branch or description (KOD-123, #45 or a link) to check it.",
     too_many_references: `This PR names more than 3 tasks, which reads like a release, so nothing was checked. Comment "${RECHECK} KOD-123" with the one task id to check it against that task.`,
     too_large_for_model:
         "This PR is too large for the Business Rules model to read at once. Split it, or pick a model with a larger context window in Routing (or in the repository's code review settings, when it sets its own model), then check again.",
@@ -254,6 +263,24 @@ export function BusinessLogicCard({
                         </div>
                     )}
                 </>
+            )}
+
+            {result.skippedSince && (
+                <p className="text-xs text-[var(--text-muted)]">
+                    A re-check{" "}
+                    {formatDistanceToNow(
+                        new Date(result.skippedSince.checkedAt),
+                        { addSuffix: true },
+                    )}{" "}
+                    didn&apos;t run
+                    {result.skippedSince.notCheckedReason &&
+                    NOT_CHECKED_REASON_LABEL[
+                        result.skippedSince.notCheckedReason
+                    ]
+                        ? ` (${NOT_CHECKED_REASON_LABEL[result.skippedSince.notCheckedReason]})`
+                        : ""}
+                    , so the result above still stands.
+                </p>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">

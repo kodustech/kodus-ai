@@ -557,3 +557,104 @@ describe('parseIntentBucket · a bucket from the query string', () => {
         expect(parseIntentBucket('gaps_open')).toBe('gaps_open');
     });
 });
+
+describe('the standing result of a PR (QA of #2763)', () => {
+    const at = (minute: number) =>
+        new Date(`2026-12-04T20:${String(minute).padStart(2, '0')}:00Z`);
+    const pass = (over: Partial<ValidationRunRecord> = {}) =>
+        run({
+            pullRequestNumber: 51,
+            passed: true,
+            createdAt: at(20),
+            tasks: [task([requirement({ state: 'met' })])],
+            ...over,
+        });
+    const skip = (
+        skipReason: string,
+        over: Partial<ValidationRunRecord> = {},
+    ) =>
+        run({
+            pullRequestNumber: 51,
+            outcome: 'skipped',
+            skipReason,
+            createdAt: at(21),
+            ...over,
+        });
+
+    it('keeps a verdict when a later re-check was skipped, and says the re-check did not run', () => {
+        const view = pullRequestView({
+            latest: pass(),
+            skippedSince: skip('too_large_for_model'),
+            checks: 2,
+        });
+
+        expect(view).toMatchObject({
+            status: 'met',
+            checkedAt: at(20).toISOString(),
+            skippedSince: {
+                checkedAt: at(21).toISOString(),
+                notChecked: 'couldnt_judge',
+                notCheckedReason: 'too_large_for_model',
+            },
+        });
+    });
+
+    it('counts the PR as met in the Cockpit and its list after a skipped re-check', () => {
+        const runs = [skip('tracker_unavailable'), pass()];
+
+        expect(summarizeIntent(runs)).toMatchObject({
+            met: 1,
+            notChecked: expect.objectContaining({ couldnt_read: 0 }),
+        });
+        expect(pullRequestsIn(runs, 'met').total).toBe(1);
+        expect(pullRequestsIn(runs, 'couldnt_read').total).toBe(0);
+    });
+
+    it('prefers the verdict written on the PR over a newer CLI check, which never writes there', () => {
+        const runs = [
+            run({
+                pullRequestNumber: 51,
+                door: 'cli',
+                passed: false,
+                createdAt: at(22),
+                tasks: [task([requirement({ state: 'missing' })])],
+            }),
+            pass(),
+        ];
+
+        expect(pullRequestsIn(runs, 'met').total).toBe(1);
+        expect(pullRequestsIn(runs, 'not_met').total).toBe(0);
+    });
+
+    it('still counts a PR only the CLI checked, and a PR never checked as not checked', () => {
+        const runs = [
+            run({ pullRequestNumber: 7, door: 'cli', passed: true }),
+            skip('no_reference', { pullRequestNumber: 8 }),
+        ];
+
+        expect(pullRequestsIn(runs, 'met').total).toBe(1);
+        expect(pullRequestsIn(runs, 'no_task').total).toBe(1);
+    });
+
+    it('counts a waived requirement of the previous check as met, as the card counts the current one', () => {
+        const view = pullRequestView({
+            latest: pass(),
+            previousValidated: pass({
+                passed: false,
+                createdAt: at(10),
+                tasks: [
+                    task([
+                        requirement({
+                            state: 'missing',
+                            accepted: { by: 'lead', at: '2026-12-04' },
+                        }),
+                        requirement({ state: 'missing' }),
+                    ]),
+                ],
+            }),
+            checks: 2,
+        });
+
+        expect(view?.previous).toEqual({ met: 1, total: 2 });
+    });
+});

@@ -7,7 +7,7 @@ import {
     authorsByPr,
     gapFate,
     type GapFate,
-    latestPerPr,
+    standingPerPr,
     newestFirst,
     notChecked,
     type NotCheckedReason,
@@ -162,7 +162,7 @@ export function pullRequestsIn(
     const authorOf = authorsByPr(sorted);
     const rows: IntentPullRequest[] = [];
     let total = 0;
-    for (const run of latestPerPr(sorted)) {
+    for (const run of standingPerPr(sorted)) {
         const details = rule(run, authorOf);
         if (!details) {
             continue;

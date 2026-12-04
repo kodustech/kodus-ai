@@ -63,6 +63,8 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
     // The whole check, when the service can't say: the judge's 5 min, then
     // the gap checks. Beside the review, a long limit costs little.
     private static readonly DEFAULT_TIMEOUT_MS = 600_000;
+    /** How long past its limit the review waits for a validation to publish. */
+    private static readonly SETTLE_GRACE_MS = 5 * 60_000;
     constructor(
         private readonly businessValidationService: BusinessValidationService,
         private readonly publisher: BusinessLogicPublisher,
@@ -108,7 +110,13 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
         if (!id) {
             return context;
         }
-        const settled: SettledValidation = (await this.pending.take(id)) ?? {
+        const settled: SettledValidation = (await this.pending.take(id, {
+            // The validation's own limit covers the judge; this also bounds
+            // the diff read and the publish, which run outside it.
+            waitAtMostMs:
+                this.timeLimitMs() +
+                BusinessLogicValidationStage.SETTLE_GRACE_MS,
+        })) ?? {
             failed: new Error(
                 'The business logic validation this review started was not found',
             ),
@@ -434,6 +442,13 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
         });
     }
 
+    private timeLimitMs(): number {
+        return (
+            this.businessValidationService.timeLimitMs?.() ??
+            BusinessLogicValidationStage.DEFAULT_TIMEOUT_MS
+        );
+    }
+
     private async withTimeout<T>(
         promise: Promise<T>,
         stop: AbortController,
@@ -443,7 +458,7 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
             timer = setTimeout(() => {
                 stop.abort();
                 reject(new Error('BusinessLogicValidation timeout'));
-            }, this.businessValidationService.timeLimitMs?.() ?? BusinessLogicValidationStage.DEFAULT_TIMEOUT_MS);
+            }, this.timeLimitMs());
         });
         try {
             return await Promise.race([promise, timeout]);

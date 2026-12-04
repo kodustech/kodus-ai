@@ -25,14 +25,23 @@ export class PendingBusinessLogicValidations {
 
     private readonly pending = new Map<
         string,
-        { done: Promise<SettledValidation>; endedAt?: number }
+        {
+            done: Promise<SettledValidation>;
+            startedAt: number;
+            endedAt?: number;
+        }
     >();
 
     /** Holds a started validation; the id is what the review keeps to collect it. */
     add(work: Promise<SettledValidation>): string {
         this.forgetAbandoned();
         const id = randomUUID();
-        const entry: { done: Promise<SettledValidation>; endedAt?: number } = {
+        const entry: {
+            done: Promise<SettledValidation>;
+            startedAt: number;
+            endedAt?: number;
+        } = {
+            startedAt: Date.now(),
             done: work.finally(() => {
                 entry.endedAt = Date.now();
             }),
@@ -41,15 +50,40 @@ export class PendingBusinessLogicValidations {
         return id;
     }
 
-    /** The validation's end, once; `undefined` for an id it doesn't hold. */
-    async take(id: string): Promise<SettledValidation | undefined> {
+    /**
+     * The validation's end, once; `undefined` for an id it doesn't hold.
+     * With `waitAtMostMs`, a validation still running by then (a Git
+     * provider call that never answers) settles as failed, so the review
+     * goes on.
+     */
+    async take(
+        id: string,
+        { waitAtMostMs }: { waitAtMostMs?: number } = {},
+    ): Promise<SettledValidation | undefined> {
         const entry = this.pending.get(id);
         if (!entry) {
             return undefined;
         }
+        let timer: NodeJS.Timeout | undefined;
         try {
-            return await entry.done;
+            if (waitAtMostMs === undefined) {
+                return await entry.done;
+            }
+            const gaveUp = new Promise<SettledValidation>((resolve) => {
+                timer = setTimeout(
+                    () =>
+                        resolve({
+                            failed: new Error(
+                                `The business logic validation did not end within ${Math.round(waitAtMostMs / 60_000)} min of the review reaching it`,
+                            ),
+                        }),
+                    waitAtMostMs,
+                );
+                timer.unref?.();
+            });
+            return await Promise.race([entry.done, gaveUp]);
         } finally {
+            clearTimeout(timer);
             this.pending.delete(id);
         }
     }
@@ -57,11 +91,10 @@ export class PendingBusinessLogicValidations {
     private forgetAbandoned(): void {
         const now = Date.now();
         for (const [id, entry] of this.pending) {
-            if (
-                entry.endedAt !== undefined &&
-                now - entry.endedAt >
-                    PendingBusinessLogicValidations.FORGET_AFTER_MS
-            ) {
+            // Ended and never collected, or still hanging long after any
+            // review could be waiting for it.
+            const since = entry.endedAt ?? entry.startedAt;
+            if (now - since > PendingBusinessLogicValidations.FORGET_AFTER_MS) {
                 this.pending.delete(id);
             }
         }
