@@ -87,6 +87,11 @@ on:
                 required: false
                 default: false
                 type: boolean
+            human_handoff_smoke:
+                description: Validate human approval and label lifecycle on the disposable GitHub cloud fixture
+                required: false
+                default: false
+                type: boolean
             risk_pipeline_inspect:
                 description: 'Read existing QA execution evidence only: organizationId,repositoryId,prNumber,sinceISO'
                 required: false
@@ -558,6 +563,41 @@ jobs:
                   name: preview-risk-routing-ui
                   path: risk-routing-evidence/
                   if-no-files-found: warn
+
+            - name: Human handoff on the cloud QA fixture
+              if: steps.up.outcome == 'success' && inputs.human_handoff_smoke == true
+              env:
+                  URLS: ${{ steps.up.outputs.urls }}
+                  CLOUD_TENANT_PAID_PASSWORD: ${{ secrets.PREVIEW_SEED_PASSWORD }}
+                  RUNO_SERVER: ${{ vars.PREVIEW_RUNO_SERVER }}
+                  RUNO_TOKEN: ${{ secrets.PREVIEW_RUNO_TOKEN }}
+                  HEAD_REF: ${{ steps.target.outputs.branch }}
+                  GH_TEST_TOKEN: ${{ secrets.GH_TEST_TOKEN }}
+                  GH_INTEGRATION_TOKEN: ${{ secrets.GH_INTEGRATION_TOKEN_PAID }}
+                  GH_TEST_REPO_CLOUD: ${{ secrets.GH_TEST_REPO_CLOUD }}
+              run: |
+                  set -euo pipefail
+                  for entry in $URLS; do
+                    case "$entry" in cloud=*) export CLOUD_WEB_BASE_URL="${entry#cloud=}" ;; esac
+                  done
+                  : "${CLOUD_WEB_BASE_URL:?cloud preview required}"
+                  test "$GH_TEST_REPO_CLOUD" = kodus-e2e/tiny-url-cloud
+                  export CLOUD_TENANT_PAID_EMAIL="preview-risk-${GITHUB_RUN_ID}@kodus.io"
+                  $RUNO exec --branch "$HEAD_REF" --profile cloud -- "PREVIEW_SEED_EMAIL=$CLOUD_TENANT_PAID_EMAIL pnpm run seed:preview >/dev/null 2>&1"
+                  qa="PREVIEW_RISK_ROUTING_QA=true PREVIEW_SEED_EMAIL=$CLOUD_TENANT_PAID_EMAIL PREVIEW_QA_SNAPSHOT_KEY=${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+                  $RUNO exec --branch "$HEAD_REF" --profile cloud -- "$qa PREVIEW_QA_SETTINGS_MODE=snapshot node scripts/preview/prepare-risk-routing-qa.cjs"
+                  trap '$RUNO exec --branch "$HEAD_REF" --profile cloud -- "$qa PREVIEW_QA_SETTINGS_MODE=restore node scripts/preview/prepare-risk-routing-qa.cjs"' EXIT
+                  cd tests/e2e
+                  npm ci
+                  npx playwright install --with-deps chromium
+                  ./node_modules/.bin/tsx playwright/human-handoff.ts
+
+            - name: Upload human handoff evidence
+              if: always() && inputs.human_handoff_smoke == true
+              uses: actions/upload-artifact@v4
+              with:
+                  name: human-handoff-evidence
+                  path: tests/e2e/evidence/human-handoff/
 
             - name: Risk pipeline end-to-end on GitHub
               if: steps.env.outputs.configured == 'true' && inputs.risk_pipeline_smoke == true && steps.up.outcome == 'success'

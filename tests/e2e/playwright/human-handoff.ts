@@ -1,0 +1,299 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+import {
+    login,
+    registerIntegration,
+    registerRepo,
+    finishOnboarding,
+} from '../lib/onboarding.js';
+import { GitHubProvider } from '../providers/github.js';
+import type { OpenedPR, TargetContext } from '../lib/types.js';
+
+const fixture = 'kodus-e2e/tiny-url-cloud';
+const web = process.env.CLOUD_WEB_BASE_URL!.replace(/\/$/, '');
+const run = process.env.GITHUB_RUN_ID!;
+const email = process.env.CLOUD_TENANT_PAID_EMAIL!;
+assert.match(web, /^https:\/\/[a-z0-9.-]+\.sslip\.io$/);
+assert.match(run, /^\d+$/);
+assert.equal(email, `preview-risk-${run}@kodus.io`);
+assert.equal(process.env.GH_TEST_REPO_CLOUD, fixture);
+const password = process.env.CLOUD_TENANT_PAID_PASSWORD!;
+const target: TargetContext = {
+    target: 'cloud',
+    webBaseUrl: web,
+    apiBaseUrl: web + '/api/proxy/api',
+};
+const api = 'https://api.github.com/repos/' + fixture;
+const provider = new GitHubProvider({ target: 'cloud', repoOverride: fixture });
+const headers = {
+    Authorization: 'Bearer ' + process.env.GH_TEST_TOKEN,
+    Accept: 'application/vnd.github+json',
+};
+const out = 'evidence/human-handoff';
+const label = 'kody-ready-qa-' + run;
+const file = 'src/qa-human-handoff.ts';
+const clean = 'export const daysPerWeek = 7;\n';
+const prs: OpenedPR[] = [];
+const observations: object[] = [];
+mkdirSync(out, { recursive: true });
+async function read<T>(path: string) {
+    const response = await fetch(api + path, { headers });
+    assert.ok(response.ok, `GitHub ${path} HTTP ${response.status}`);
+    return response.json() as Promise<T>;
+}
+function record(name: string, value: object) {
+    observations.push({ name, time: new Date().toISOString(), ...value });
+    writeFileSync(
+        out + '/observations.json',
+        JSON.stringify({ web, run, observations }, null, 2),
+    );
+    console.log(name, JSON.stringify(value));
+}
+async function observe(pr: OpenedPR) {
+    const pull = await read<{
+        head: { sha: string };
+        labels: { name: string }[];
+    }>('/pulls/' + pr.number);
+    const sha = pull.head.sha;
+    const [reviews, comments, checks, statuses] = await Promise.all([
+        read<{ state: string; commit_id: string }[]>(
+            `/pulls/${pr.number}/reviews`,
+        ),
+        read<{ commit_id: string; path: string }[]>(
+            `/pulls/${pr.number}/comments`,
+        ),
+        read<{
+            check_runs: {
+                name: string;
+                output?: { title: string };
+                conclusion: string | null;
+            }[];
+        }>(`/commits/${sha}/check-runs`),
+        read<{
+            statuses: { context: string; state: string; description: string }[];
+        }>(`/commits/${sha}/status`),
+    ]);
+    const current = checks.check_runs.filter(
+        (c) => c.name === 'Kody Code Review',
+    );
+    return {
+        url: pr.url,
+        sha,
+        labels: pull.labels.map((x) => x.name) as string[],
+        approvals: reviews.filter(
+            (r) => r.state === 'APPROVED' && r.commit_id === sha,
+        ).length,
+        findings: comments.filter((c) => c.commit_id === sha && c.path === file)
+            .length,
+        checks: current.map((c) => ({
+            title: c.output?.title,
+            conclusion: c.conclusion,
+        })),
+        statuses: statuses.statuses.map((s) => ({
+            context: s.context,
+            state: s.state,
+            description: s.description,
+        })),
+    };
+}
+async function wait(
+    pr: OpenedPR,
+    name: string,
+    accept: (state: Awaited<ReturnType<typeof observe>>) => boolean,
+    timeout = 480000,
+) {
+    const until = Date.now() + timeout;
+    do {
+        const state = await observe(pr);
+        if (accept(state)) {
+            record(name, state);
+            return state;
+        }
+        if (Date.now() >= until) {
+            record(name + '-timeout', state);
+            throw Error(name + ' not observed');
+        }
+        await delay(5000);
+    } while (true);
+}
+const session = await login(target, { email, password });
+const repo = await provider.repoRef();
+assert.equal(repo.full_name, fixture);
+const hooksBefore = await provider.listWebhooks();
+const hookHost = 'webhooks.' + new URL(web).hostname;
+assert.ok(
+    !hooksBefore.some((h) => new URL(h.url).hostname === hookHost),
+    'A different tenant already connected this fixture to the preview',
+);
+const labelPreflight = await fetch(api + '/labels/' + label, { headers });
+assert.equal(labelPreflight.status, 404, 'QA label must be unique');
+const open = async (suffix: string) => {
+    const pr = await provider.openPR({
+        branch: `e2e/handoff-${run}-${suffix}`,
+        baseBranch: 'main',
+        title: '[QA] Human review handoff ' + suffix,
+        body: 'Disposable validation on the isolated Runo cloud preview.',
+        fixtureFiles: { [file]: clean },
+    });
+    prs.push(pr);
+    record('opened', { url: pr.url, branch: pr.branch });
+    return pr;
+};
+const browser = await chromium.launch();
+try {
+    await registerIntegration(target, provider, session);
+    const selected = await registerRepo(target, provider, session);
+    assert.equal(String(selected.id), String(repo.id));
+    assert.ok(
+        (await provider.listWebhooks()).some(
+            (h) => new URL(h.url).hostname === hookHost && h.active,
+        ),
+        'Active webhook for this preview required',
+    );
+    await finishOnboarding(target, session, selected);
+    const seat = await fetch(web + '/api/proxy/billing/assign-license', {
+        method: 'POST',
+        headers: {
+            'Authorization': 'Bearer ' + session.accessToken,
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+            organizationId: session.organizationId,
+            teamId: session.teamId,
+            users: [
+                {
+                    gitId: await provider.currentUserId(),
+                    gitTool: provider.licenseGitTool(),
+                    licenseStatus: 'active',
+                },
+            ],
+            userName: 'Handoff QA',
+        }),
+    });
+    assert.ok(seat.ok, 'QA seat assignment failed: ' + seat.status);
+    const page = await browser.newPage({
+        viewport: { width: 1440, height: 1000 },
+    });
+    const csrf = await (await page.request.get(web + '/api/auth/csrf')).json();
+    await page.request.post(web + '/api/auth/callback/credentials', {
+        form: {
+            csrfToken: csrf.csrfToken,
+            email,
+            password,
+            json: 'true',
+            redirect: 'false',
+        },
+        maxRedirects: 0,
+    });
+    await page.goto(web + '/settings/code-review/global/approval');
+    const checkbox = page.getByRole('checkbox', { name: 'Add a GitHub label' });
+    await checkbox.waitFor();
+    const auto = page
+        .locator('[data-field-name="pullRequestApprovalActive"] [role=switch]')
+        .first();
+    const save = async () => {
+        const [response] = await Promise.all([
+            page.waitForResponse(
+                (r) =>
+                    r.request().method() === 'POST' &&
+                    r.url().includes('create-or-update-code-review'),
+            ),
+            page
+                .getByRole('button', { name: 'Save settings', exact: true })
+                .click(),
+        ]);
+        assert.ok(response.ok(), 'Save failed: ' + response.status());
+        await page
+            .getByText('Settings saved', { exact: true })
+            .last()
+            .waitFor();
+        await page.reload();
+        await checkbox.waitFor();
+    };
+    await page.screenshot({
+        path: out + '/approval-before.png',
+        fullPage: true,
+    });
+    assert.equal(await checkbox.isChecked(), false);
+    if (await auto.isChecked()) await auto.click();
+    await checkbox.click();
+    await page.getByLabel('Label name').fill(label);
+    await save();
+    assert.ok(await checkbox.isChecked());
+    assert.equal(await page.getByLabel('Label name').inputValue(), label);
+    assert.equal(await auto.isChecked(), false);
+    await page.screenshot({
+        path: out + '/approval-saved.png',
+        fullPage: true,
+    });
+    record('settings-saved-and-reloaded', {
+        preview: web,
+        repository: repo.full_name,
+    });
+    const pr = await open('lifecycle');
+    const ready = (s: Awaited<ReturnType<typeof observe>>) =>
+        s.labels.includes(label) && s.approvals === 0;
+    const initial = await wait(pr, 'current-clean-head-ready', ready);
+    await provider.pushFollowupCommit(
+        pr,
+        {
+            [file]: 'export function average(values: number[]) {\n  return values.reduce((a, b) => a + b, 0) / 0;\n}\n',
+        },
+        'Introduce a deterministic arithmetic defect',
+    );
+    await wait(
+        pr,
+        'new-head-label-removed',
+        (s) =>
+            s.sha !== initial.sha && !s.labels.includes(label) && !s.approvals,
+        120000,
+    );
+    await wait(
+        pr,
+        'current-head-finding',
+        (s) => s.findings > 0 && !s.labels.includes(label) && !s.approvals,
+    );
+    await provider.pushFollowupCommit(
+        pr,
+        { [file]: clean + 'export const hoursPerDay = 24;\n' },
+        'Remove the arithmetic defect',
+    );
+    await wait(pr, 'clean-rereview-restored', ready);
+    await checkbox.click();
+    await save();
+    assert.equal(await checkbox.isChecked(), false);
+    await page.screenshot({
+        path: out + '/approval-disabled.png',
+        fullPage: true,
+    });
+    await wait(
+        pr,
+        'disabled-label-removed',
+        (s) => !s.labels.includes(label) && !s.approvals,
+    );
+    await auto.click();
+    await save();
+    const autoPr = await open('automatic');
+    await wait(
+        autoPr,
+        'formal-approval',
+        (s) => s.approvals > 0 && !s.labels.includes(label),
+    );
+} finally {
+    await browser.close();
+    for (const pr of prs) await provider.closePR(pr);
+    for (const hook of await provider.listWebhooks()) {
+        if (
+            new URL(hook.url).hostname === hookHost &&
+            !hooksBefore.some((h) => h.id === hook.id)
+        )
+            await provider.deleteWebhook(hook.id);
+    }
+    const removed = await fetch(api + '/labels/' + label, {
+        headers,
+        method: 'DELETE',
+    });
+    assert.ok(removed.ok || removed.status === 404, 'QA label cleanup failed');
+}
