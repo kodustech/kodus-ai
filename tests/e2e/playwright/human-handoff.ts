@@ -147,6 +147,86 @@ const open = async (suffix: string) => {
     record('opened', { url: pr.url, branch: pr.branch });
     return pr;
 };
+const modelId = 'handoff-qa-' + run;
+const orgApi = target.apiBaseUrl + '/organization-parameters';
+const orgHeaders = {
+    'Authorization': 'Bearer ' + session.accessToken,
+    'Content-Type': 'application/json',
+};
+let configuredModel = false;
+async function configureReviewModel() {
+    const status = await fetch(orgApi + '/llm-config/status', {
+        headers: orgHeaders,
+    });
+    assert.ok(status.ok);
+    const before = (await status.json()) as {
+        data: { models: unknown[]; byok: { configured: boolean } };
+    };
+    assert.equal(
+        before.data.byok.configured,
+        false,
+        'Use a fresh QA tenant without saved credentials',
+    );
+    const choices = [
+        {
+            provider: 'openai_compatible',
+            model: 'accounts/fireworks/models/deepseek-v4p1-flash',
+            apiKey: process.env.HANDOFF_QA_FIREWORKS_KEY,
+            baseURL: 'https://api.fireworks.ai/inference/v1',
+        },
+        {
+            provider: 'anthropic',
+            model: 'claude-sonnet-4-6',
+            apiKey: process.env.HANDOFF_QA_ANTHROPIC_KEY,
+            baseURL: undefined,
+        },
+    ];
+    for (const choice of choices) {
+        if (!choice.apiKey) continue;
+        const probe = await fetch(orgApi + '/test-byok', {
+            method: 'POST',
+            headers: orgHeaders,
+            body: JSON.stringify(choice),
+        });
+        const result = (await probe.json()) as { data?: { ok?: boolean } };
+        record('qa-model-probe', {
+            model: choice.model,
+            status: probe.status,
+            usable: result.data?.ok === true,
+        });
+        if (!probe.ok || !result.data?.ok) continue;
+        const configValue = {
+            version: 2,
+            credentials: [
+                {
+                    id: modelId,
+                    provider: choice.provider,
+                    apiKey: choice.apiKey,
+                    settings: choice.baseURL ? { baseURL: choice.baseURL } : {},
+                },
+            ],
+            models: [
+                { id: modelId, credentialId: modelId, model: choice.model },
+            ],
+            routing: {
+                mode: 'manual',
+                defaultModelId: modelId,
+                taskOverrides: {},
+            },
+        };
+        const response = await fetch(orgApi + '/create-or-update', {
+            method: 'POST',
+            headers: orgHeaders,
+            body: JSON.stringify({ key: 'byok_config', configValue }),
+        });
+        assert.ok(response.ok, 'Isolated model setup HTTP ' + response.status);
+        configuredModel = true;
+        return;
+    }
+    throw Error(
+        'No configured QA inference credential passed the real model probe',
+    );
+}
 const browser = await chromium.launch();
 try {
     await registerIntegration(target, provider, session);
@@ -158,6 +238,7 @@ try {
         ),
         'Active webhook for this preview required',
     );
+    await configureReviewModel();
     await finishOnboarding(target, session, selected);
     const seat = await fetch(web + '/api/proxy/billing/assign-license', {
         method: 'POST',
@@ -368,4 +449,24 @@ try {
         method: 'DELETE',
     });
     assert.ok(removed.ok || removed.status === 404, 'QA label cleanup failed');
+    if (configuredModel) {
+        const removedModel = await fetch(
+            orgApi + '/delete-byok-config?modelId=' + modelId,
+            { method: 'DELETE', headers: orgHeaders },
+        );
+        assert.ok(
+            removedModel.ok,
+            'Isolated QA provider cleanup HTTP ' + removedModel.status,
+        );
+    }
+    const disconnect = await fetch(
+        target.apiBaseUrl +
+            '/code-management/delete-integration?teamId=' +
+            encodeURIComponent(session.teamId),
+        { method: 'DELETE', headers: orgHeaders },
+    );
+    assert.ok(
+        disconnect.ok,
+        'Isolated QA integration cleanup HTTP ' + disconnect.status,
+    );
 }
