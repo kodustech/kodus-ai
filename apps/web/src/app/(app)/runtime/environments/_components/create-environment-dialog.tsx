@@ -26,8 +26,8 @@ import { toast } from "@components/ui/toaster/use-toast";
 import { shortRepositoryName } from "@services/runtime/format";
 import { environmentHref } from "@services/runtime/model/environment";
 import {
-    aliasError,
-    defaultAliasOf,
+    aliasProblem,
+    defaultRepositoryAlias,
 } from "@services/runtime/model/environment-repositories";
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
 import { useCreateRuntimeEnvironment } from "@services/runtime/queries";
@@ -88,7 +88,7 @@ export const CreateEnvironmentDialog = ({
         const repo = repositories.find((r) => r.repositoryId === repositoryId);
         if (!repo) return;
         const repoName = repo.repositoryName ?? repo.repositoryId;
-        const baseAlias = defaultAliasOf(repoName);
+        const baseAlias = defaultRepositoryAlias(repoName);
         let alias = baseAlias;
         let suffix = 2;
         while (selected.some((s) => s.alias === alias)) {
@@ -131,8 +131,8 @@ export const CreateEnvironmentDialog = ({
     for (const item of selected) {
         const others = selected
             .filter((s) => s.repositoryId !== item.repositoryId)
-            .map((s) => s.alias);
-        const err = aliasError(item.alias, others);
+            .map((s) => ({ alias: s.alias, name: s.repositoryName }));
+        const err = aliasProblem(item.alias, others);
         if (err) aliasErrors.set(item.repositoryId, err);
     }
 
@@ -269,8 +269,8 @@ export const CreateEnvironmentDialog = ({
                                                 </span>
                                                 <Button
                                                     type="button"
-                                                    size="sm"
-                                                    variant="ghost"
+                                                    size="xs"
+                                                    variant="tertiary"
                                                     aria-label={`Remove ${repo.repositoryName}`}
                                                     onClick={() =>
                                                         removeRepo(
@@ -412,12 +412,14 @@ export const CreateEnvironmentDialog = ({
                 <DialogFooter>
                     <Button
                         type="button"
-                        variant="ghost"
+                        size="md"
+                        variant="cancel"
                         onClick={() => setOpen(false)}>
                         Cancel
                     </Button>
                     <Button
                         type="button"
+                        size="md"
                         variant="primary"
                         disabled={!canSubmit}
                         loading={create.isPending}
