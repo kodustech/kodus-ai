@@ -1,3 +1,4 @@
+import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import { Octokit } from '@octokit/rest';
@@ -65,6 +66,131 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                 await db.destroy();
             }
         });
+
+        it.each(['resolved', 'implemented', 'head changed'])(
+            'rechecks prior findings against the same clean review (%s)',
+            async (mode) => {
+                // Session-local execution tables keep fixture data isolated, even on a shared test database.
+                const pool = new DataSource({
+                    ...db.options,
+                    extra: { max: 1 },
+                });
+                await pool.initialize();
+                try {
+                    await pool.query(
+                        'CREATE TEMP TABLE automation_execution(uuid uuid PRIMARY KEY,status text,"dataExecution" jsonb)',
+                    );
+                    await pool.query(
+                        'CREATE TEMP TABLE code_review_execution(automation_execution_id uuid,stage_name text,message text)',
+                    );
+                    const uuid = randomUUID();
+                    const pr = { ...target, prNumber: 42 };
+                    const live = {
+                        head: { sha: 'clean' },
+                        base: { sha: 'base' },
+                        labels: [],
+                        state: 'open',
+                        prURL: 'https://github.com/test/sample/pull/42',
+                    };
+                    const pending = {
+                        headSha: 'clean',
+                        baseSha: 'base',
+                        metadataKey: approvalPrMetadataKey(live),
+                        reason: 'Automatic approval is disabled.',
+                        commentIds: ['11'],
+                    };
+                    await pool.query(
+                        "INSERT INTO automation_execution VALUES ($1,'success',$2)",
+                        [
+                            uuid,
+                            {
+                                platformType: 'GITHUB',
+                                providerHost: 'github.com',
+                                pendingHumanReview: pending,
+                            },
+                        ],
+                    );
+                    await pool.query(
+                        "INSERT INTO code_review_execution VALUES ($1,'Kody Review Finished','finished')",
+                        [uuid],
+                    );
+                    let resolved = false;
+                    let implemented = false;
+                    const git = {
+                        getPullRequest: async () => live,
+                        getPullRequestReviewThreads: async () => [
+                            { id: '11', isResolved: resolved },
+                        ],
+                    };
+                    const latest = async () =>
+                        (
+                            await pool.query(
+                                'SELECT * FROM automation_execution WHERE uuid=$1',
+                                [uuid],
+                            )
+                        )[0];
+                    const service = new HumanReviewLabelsService(
+                        pool,
+                        git as any,
+                        { findLatestExecutionByFilters: latest } as any,
+                        {
+                            getApprovalLabelConfig: async () => ({
+                                humanReviewLabelEnabled: false,
+                            }),
+                        } as any,
+                        undefined,
+                        {
+                            findByNumberAndRepositoryId: async () => ({
+                                files: [
+                                    {
+                                        suggestions: [
+                                            {
+                                                comment: { id: '11' },
+                                                implementationStatus:
+                                                    implemented
+                                                        ? 'implemented'
+                                                        : 'not_implemented',
+                                            },
+                                        ],
+                                    },
+                                ],
+                            }),
+                        } as any,
+                    );
+                    await service.refresh(pr, true);
+                    expect(
+                        (await latest()).dataExecution.humanReview,
+                    ).toBeUndefined();
+                    resolved = mode === 'resolved' || mode === 'head changed';
+                    implemented = mode === 'implemented';
+                    if (mode === 'head changed') live.head.sha = 'newer';
+                    await service.refresh(pr, false);
+                    const result = await latest();
+                    const [timeline] = await pool.query(
+                        'SELECT message FROM code_review_execution WHERE automation_execution_id=$1',
+                        [uuid],
+                    );
+                    if (mode === 'head changed') {
+                        expect(
+                            result.dataExecution.humanReview,
+                        ).toBeUndefined();
+                        expect(timeline.message).toBe('finished');
+                    } else {
+                        expect(result.dataExecution.humanReview).toEqual({
+                            headSha: 'clean',
+                            baseSha: 'base',
+                            reason: pending.reason,
+                        });
+                        expect(
+                            result.dataExecution.pendingHumanReview,
+                        ).toBeUndefined();
+                        expect(timeline.message).toContain(pending.reason);
+                    }
+                } finally {
+                    await pool.destroy();
+                }
+            },
+        );
 
         it('adds, invalidates, retries and renames only the owned label, checking the latest run and live head', async () => {
             let head = 'first';
