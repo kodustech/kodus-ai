@@ -539,6 +539,8 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                         'approvalPolicies',
                         'approvalLabels',
                         'approvalAuthors',
+                        'humanReviewLabelEnabled',
+                        'humanReviewLabelName',
                         'approvalSensitivePaths',
                     ].some((key) => directory.configs?.[key] !== undefined),
             ),

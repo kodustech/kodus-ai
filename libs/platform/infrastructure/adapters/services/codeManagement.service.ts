@@ -1856,6 +1856,28 @@ export class CodeManagementService implements ICodeManagementService {
         return codeManagementService.isDraftPullRequest(params);
     }
 
+    async updateHumanReviewLabel(
+        params: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: Partial<Repository>;
+            prNumber: number;
+            name: string;
+            add: boolean;
+        },
+        platform?: PlatformType,
+    ): Promise<void> {
+        const routed = await this.route(params, platform);
+        const provider =
+            this.platformIntegrationFactory.getCodeManagementService(
+                routed.type,
+            );
+        if (!provider?.updateHumanReviewLabel)
+            throw new Error(
+                'Human review labels are unavailable for this provider.',
+            );
+        await provider.updateHumanReviewLabel(routed.params);
+    }
+
     async getReviewStatusByPullRequest(
         params: {
             organizationAndTeamData: OrganizationAndTeamData;

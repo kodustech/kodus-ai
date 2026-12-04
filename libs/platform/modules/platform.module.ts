@@ -1,3 +1,4 @@
+import { HumanReviewLabelsService } from '@libs/platform/application/services/human-review-labels.service';
 import { Module, forwardRef } from '@nestjs/common';
 
 import { AuthIntegrationModule } from '@libs/integrations/modules/authIntegration.module';
@@ -82,6 +83,7 @@ import { SandboxModule } from '@libs/sandbox/modules/sandbox.module';
         forwardRef(() => PermissionValidationModule),
     ],
     providers: [
+        HumanReviewLabelsService,
         ...CodeManagementUseCases,
         GetConnectionsUseCase,
         UpdateConnectionUseCase,
@@ -122,6 +124,7 @@ import { SandboxModule } from '@libs/sandbox/modules/sandbox.module';
         },
     ],
     exports: [
+        HumanReviewLabelsService,
         PlatformCoreModule,
         GithubModule,
         ...CodeManagementUseCases,

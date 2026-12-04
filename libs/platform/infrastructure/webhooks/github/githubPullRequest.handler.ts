@@ -1,3 +1,4 @@
+import { HumanReviewLabelsService } from '@libs/platform/application/services/human-review-labels.service';
 import { classifyGitHubError } from '@libs/core/workflow/domain/errors/classify-github-error';
 import { reviewCommandAccess } from '@libs/platform/application/services/commenter-access';
 import { isRateLimitError } from '@libs/core/workflow/domain/errors/rate-limit.error';
@@ -70,6 +71,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         private readonly syncAllRepositoriesUseCase: SyncAllRepositoriesUseCase,
         @Optional()
         private readonly enqueueAstGraphUpdateOnMergedUseCase?: EnqueueAstGraphUpdateOnMergedUseCase,
+        private readonly humanReviewLabels?: HumanReviewLabelsService,
     ) {}
 
     public canHandle(params: IWebhookEventParams): boolean {
@@ -313,6 +315,21 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 organizationAndTeamData: context?.organizationAndTeamData,
             });
 
+            if (
+                payload.action === 'synchronize' ||
+                payload.action === 'closed'
+            ) {
+                await this.humanReviewLabels?.refresh(
+                    {
+                        repository,
+                        prNumber,
+                        organizationAndTeamData:
+                            context.organizationAndTeamData,
+                        teamAutomationId: context.teamAutomationId,
+                    },
+                    false,
+                );
+            }
             if (this.enqueueCodeReviewJobUseCase) {
                 this.enqueueCodeReviewJobUseCase
                     .execute({

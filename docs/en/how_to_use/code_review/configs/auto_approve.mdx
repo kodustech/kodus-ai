@@ -22,7 +22,13 @@ When a review is clean, Kody submits a review approval to your Git provider. It 
 
 ## Enable automatic approval
 
-Open **Code review → General**, turn on **Automatic PR approval** and click **Save settings**. On workspaces with approval policies, approval also requires an enabled policy that matches the PR.
+Open **Code review → Approval**, turn on **Automatic PR approval** and click **Save settings**. On workspaces with approval policies, approval also requires an enabled policy that matches the PR.
+
+## Ready for human review
+
+A completed, clean review that needs a person shows **Kody review passed · Human approval required** and explains the reason. This also works with automatic approval off.
+
+Under **Code review → Approval**, turn on **Add a GitHub label** to mark these pull requests. The default name is `kody-ready-for-human-review`. Choose a name distinct from your approval policy labels. A new commit clears the managed label until Kody completes another clean review of that commit. Labeling is off by default.
 
 ## Approval policies
 
@@ -36,7 +42,7 @@ Policies support Global, Repository and Directory scope. They apply to the compl
 
 Use this example when you want Kody to approve clean PRs that only change files under `docs/`.
 
-1. In **Code review → General**, go to **Approval policies** and click **Add policy**.
+1. In **Code review → Approval**, go to **Approval policies** and click **Add policy**.
 2. Name it `Documentation only`. In **Add condition**, choose **Changed files**. Under **Included files**, click **Add files**, type `docs/**` and press Enter.
 3. Click **Apply**, then turn on the new policy. Turn on **Automatic PR approval** and click **Save settings**.
 

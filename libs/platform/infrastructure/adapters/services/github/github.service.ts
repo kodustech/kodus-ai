@@ -7840,6 +7840,51 @@ This is an experimental feature that generates committable changes. Review the d
         }
     }
 
+    async updateHumanReviewLabel(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+        name: string;
+        add: boolean;
+    }): Promise<void> {
+        const auth = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        const client = await this.instanceOctokit(
+            params.organizationAndTeamData,
+            auth,
+        );
+        const issue = {
+            owner: this.ownerOf(params.repository, auth),
+            repo: params.repository.name,
+            issue_number: params.prNumber,
+        };
+        if (params.add) {
+            const definition = {owner:issue.owner,repo:issue.repo,name:params.name};
+            try {
+                await client.rest.issues.getLabel(definition);
+            } catch (error) {
+                if (error?.status !== 404) throw error;
+                try {
+                    await client.rest.issues.createLabel({...definition,color:'d4c5f9'});
+                } catch (creationError) {
+                    // Another PR in the repository can create this label concurrently.
+                    if (creationError?.status !== 422) throw creationError;
+                    await client.rest.issues.getLabel(definition);
+                }
+            }
+            await client.rest.issues.addLabels({
+                ...issue,
+                labels: [params.name],
+            });
+        } else {
+            await client.rest.issues.removeLabel({
+                ...issue,
+                name: params.name,
+            });
+        }
+    }
+
     async getReviewStatusByPullRequest(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;

@@ -1,3 +1,11 @@
+import { humanReviewCandidate } from '@libs/code-review/domain/approval/ready-for-human-review';
+import { deliveredReviewFindingsHoldReason } from '@libs/code-review/domain/approval/verify-delivered-review-findings';
+import {
+    PULL_REQUESTS_SERVICE_TOKEN,
+    IPullRequestsService,
+} from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
+import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
 import { StageVisibility } from '@libs/core/infrastructure/pipeline/enums/stage-visibility.enum';
@@ -45,6 +53,8 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         @Inject(COMMENT_MANAGER_SERVICE_TOKEN)
         private readonly commentManagerService: ICommentManagerService,
         private readonly ownChangeRequest: OwnChangeRequestService,
+        @Inject(PULL_REQUESTS_SERVICE_TOKEN)
+        private readonly pullRequests?: IPullRequestsService,
     ) {
         super();
     }
@@ -318,7 +328,65 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
             },
         });
 
-        return context;
+        if (!humanReviewCandidate(context)) return context;
+        const request = { organizationAndTeamData, repository, prNumber };
+        const stored = await this.pullRequests?.findByNumberAndRepositoryId(
+            prNumber,
+            repository.id,
+            organizationAndTeamData,
+            {
+                'files.suggestions.comment': 1,
+                'files.suggestions.deliveryStatus': 1,
+                'files.suggestions.implementationStatus': 1,
+            },
+        );
+        if (!stored) return context;
+        const pending = stored.files
+            .flatMap((file) => file.suggestions ?? [])
+            .filter(
+                (suggestion) =>
+                    suggestion.deliveryStatus === DeliveryStatus.SENT &&
+                    suggestion.implementationStatus !==
+                        ImplementationStatus.IMPLEMENTED,
+            );
+        const hold = await deliveredReviewFindingsHoldReason(
+            pending,
+            { lineFindings: 0 },
+            context.platformType,
+            () =>
+                context.platformType === PlatformType.GITHUB
+                    ? this.codeManagementService.getPullRequestReviewThreads(
+                          request,
+                          context.platformType,
+                      )
+                    : this.codeManagementService.getPullRequestReviewComments(
+                          request,
+                          context.platformType,
+                      ),
+        );
+        if (hold) return context;
+        const live = await this.codeManagementService.getPullRequest(
+            {
+                ...request,
+                includeLabels: !!context.approvalDecision?.reviewedMetadataKey,
+            },
+            context.platformType,
+        );
+        if (
+            live?.head?.sha !== pullRequest.head.sha ||
+            live?.base?.sha !== pullRequest.base.sha ||
+            live.state !== 'open'
+        )
+            return context;
+        if (
+            context.approvalDecision?.reviewedMetadataKey &&
+            approvalPrMetadataKey(live) !==
+                context.approvalDecision.reviewedMetadataKey
+        )
+            return context;
+        return this.updateContext(context, (draft) => {
+            draft.noPendingReviewFindings = true;
+        });
     }
 
     /**

@@ -1,3 +1,4 @@
+import { HumanReviewLabelCron } from './cron/human-review-label.cron';
 import { DynamicModule, Module, Provider } from '@nestjs/common';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -144,6 +145,7 @@ export class WorkerModule {
                         provide: CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN,
                         useClass: ConditionalApprovalAccessService,
                     },
+                    HumanReviewLabelCron,
                     RefreshCodeAreaRiskMapCron,
                     BusinessLogicRecheckCron,
                     LangfuseShutdownProvider,

@@ -1,3 +1,5 @@
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { HumanReviewLabelsService } from '@libs/platform/application/services/human-review-labels.service';
 import { getObservability } from '@libs/core/observability';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
@@ -86,6 +88,7 @@ export class AutomationCodeReviewService implements Omit<
         private readonly codeReviewHandlerService: CodeReviewHandlerService,
         private readonly distributedLockService: DistributedLockService,
         private readonly enqueueImplementationCheckUseCase: EnqueueImplementationCheckUseCase,
+        private readonly humanReviewLabels?: HumanReviewLabelsService,
     ) {}
 
     async setup(payload?: any): Promise<any> {
@@ -531,6 +534,8 @@ export class AutomationCodeReviewService implements Omit<
                 );
             }
 
+            if (result?.execution)
+                await this.refreshHumanReviewLabel(payload, false);
             return result?.execution;
         } catch (error: any) {
             // Check for unique constraint violation (PostgreSQL error code 23505)
@@ -561,6 +566,28 @@ export class AutomationCodeReviewService implements Omit<
             });
             return null;
         }
+    }
+
+    private async refreshHumanReviewLabel(payload: any, track: boolean) {
+        if (
+            payload.platformType !== PlatformType.GITHUB ||
+            !payload.repository?.id ||
+            !payload.pullRequest?.number
+        )
+            return;
+        await this.humanReviewLabels?.refresh(
+            {
+                organizationAndTeamData: payload.organizationAndTeamData,
+                teamAutomationId: payload.teamAutomationId,
+                repository: {
+                    id: payload.repository.id,
+                    name: payload.repository.name,
+                    fullName: payload.repository.fullName,
+                },
+                prNumber: payload.pullRequest.number,
+            },
+            track,
+        );
     }
 
     private async updateAutomationExecution(
@@ -633,6 +660,10 @@ export class AutomationCodeReviewService implements Omit<
         );
 
         if (persisted) {
+            await this.refreshHumanReviewLabel(
+                payload,
+                !!result.humanReview && result.humanReviewLabelEnabled === true,
+            );
             await this.enqueueImplementationCheck(payload, finalStatus, result);
         }
 
@@ -764,6 +795,9 @@ export class AutomationCodeReviewService implements Omit<
                 : 'Code review failed.';
         }
 
+        if (finalStatus === AutomationStatus.SUCCESS && result?.humanReview) {
+            return `Kody review passed · Human approval required. ${result.humanReview.reason}`;
+        }
         return (
             result?.statusInfo?.message || 'Automation completed successfully.'
         );
@@ -895,6 +929,8 @@ export class AutomationCodeReviewService implements Omit<
                 approvalPolicyEligibility: result.approvalPolicyEligibility,
             });
         }
+        if (result.humanReview)
+            Object.assign(baseData, { humanReview: result.humanReview });
         if (result.approvalReviewSummary) {
             Object.assign(baseData, {
                 approvalReviewSummary: result.approvalReviewSummary,

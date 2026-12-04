@@ -1002,6 +1002,16 @@ class CodeReviewConfigWithoutLLMProviderDto {
 
     @IsOptional()
     @IsBoolean()
+    humanReviewLabelEnabled?: boolean;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(50)
+    @Matches(/^\S(?:[^\r\n]*\S)?$/)
+    humanReviewLabelName?: string;
+
+    @IsOptional()
+    @IsBoolean()
     kodusConfigFileOverridesWebPreferences?: boolean;
 
     @IsOptional()

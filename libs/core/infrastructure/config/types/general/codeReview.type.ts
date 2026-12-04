@@ -950,6 +950,8 @@ export type CodeReviewConfig = {
     /** When enabled, only a low-risk judgment on the reviewed head can approve. */
     approvalRiskActive?: boolean;
     approvalRiskInstructions?: string;
+    humanReviewLabelEnabled?: boolean;
+    humanReviewLabelName?: string;
     /** Explicit team vetoes, independent of the calculated area map. */
     approvalSensitivePaths?: string[];
     kodusConfigFileOverridesWebPreferences: boolean;

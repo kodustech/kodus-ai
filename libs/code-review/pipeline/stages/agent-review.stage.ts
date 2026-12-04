@@ -2178,7 +2178,16 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 return context;
             }
 
-            return this.publishFindings(context, {
+            const reviewed = this.updateContext(context, (draft) => {
+                draft.mainReviewCompleted =
+                    scope === 'all' &&
+                    generalistCompletion.completed &&
+                    completedPrimaryAgents.length > 0 &&
+                    !result.incomplete?.length &&
+                    !result.unverified?.length &&
+                    !result.failures?.length;
+            });
+            return this.publishFindings(reviewed, {
                 deduped,
                 allDiscarded,
                 customAgentsById,
