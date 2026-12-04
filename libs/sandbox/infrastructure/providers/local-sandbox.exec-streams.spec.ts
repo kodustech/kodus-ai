@@ -39,6 +39,14 @@ describe('LocalSandboxService exec — separates stdout and stderr', () => {
         expect(r.stderr ?? '').not.toMatch(/hello world/);
     });
 
+    it('gives a single command no input instead of waiting for it', async () => {
+        const started = Date.now();
+        const r = await rc.exec('cat');
+        expect(r.exitCode).toBe(0);
+        expect(r.stdout).toBe('');
+        expect(Date.now() - started).toBeLessThan(3000);
+    });
+
     it('keeps stderr out of stdout in a pipeline', async () => {
         const r = await rc.exec('cat nonexistent.txt | head');
         expect(r.stderr).toMatch(/nonexistent/i);

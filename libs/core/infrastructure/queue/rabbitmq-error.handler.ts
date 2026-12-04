@@ -12,6 +12,14 @@ import {
     CLAIM_CONFLICT_REQUEUE_DELAY_MS,
     isClaimConflictError,
 } from '@libs/core/workflow/domain/errors/claim-conflict.error';
+import {
+    isRetryTarget,
+    pickRetryBucket,
+    RETRY_BUCKET_HEADER,
+    RETRY_EXCHANGE,
+    RETRY_TARGET_HEADER,
+    RetryTargetExchange,
+} from './config/rabbitmq-retry-topology';
 
 /**
  * Backoff configuration for consumer retries.
@@ -43,9 +51,10 @@ const RATE_LIMITED_MAX_DELAY_MS = 60 * 60 * 1000;
  *
  * IMPORTANT: Requires the following RabbitMQ topology:
  * - For any `<base>` exchange in use:
- *   - `<base>.delayed` (type: x-delayed-message, x-delayed-type: topic)
  *   - `<base>.dlx` (type: topic)
- * - The delayed exchange plugin must be installed: rabbitmq_delayed_message_exchange
+ *   - an entry in RETRY_TARGET_EXCHANGES, so a retry can return to it
+ * - The retry wait queues (rabbitmq-retry-topology.ts), declared by
+ *   RabbitMQDLQInitializer. No broker plugin is needed.
  */
 @Injectable()
 export class RabbitMQErrorHandler implements OnModuleInit {
@@ -93,8 +102,12 @@ export class RabbitMQErrorHandler implements OnModuleInit {
         const headers = { ...msg.properties.headers };
         const retryCount = (headers[this.RETRY_COUNT_HEADER] || 0) as number;
         const messageId = msg.properties.messageId;
-        const baseExchange = this.getBaseExchange(msg.fields.exchange);
-        const delayedExchange = `${baseExchange}.delayed`;
+        // A retry comes back through the return exchange, so the exchange it
+        // was delivered from no longer names its base; the header does.
+        const target = headers[RETRY_TARGET_HEADER];
+        const baseExchange = isRetryTarget(target)
+            ? target
+            : this.getBaseExchange(msg.fields.exchange);
         const dlxExchange = `${baseExchange}.dlx`;
 
         const metadata = {
@@ -111,22 +124,21 @@ export class RabbitMQErrorHandler implements OnModuleInit {
         try {
             if (isClaimConflictError(error) && error.returnToQueue) {
                 await this.returnToQueue(msg, headers, error, baseExchange);
-            } else if (isClaimConflictError(error)) {
-                await this.requeueHeldClaim(
-                    msg,
-                    headers,
-                    error,
-                    delayedExchange,
-                );
-                channel.ack(msg);
-                return;
-            } else if (retryCount < this.maxRetriesConsumer) {
+            } else if (
+                isClaimConflictError(error) &&
+                isRetryTarget(baseExchange)
+            ) {
+                await this.requeueHeldClaim(msg, headers, error, baseExchange);
+            } else if (
+                retryCount < this.maxRetriesConsumer &&
+                isRetryTarget(baseExchange)
+            ) {
                 await this.retryWithDelay(
                     msg,
                     headers,
                     retryCount,
                     error,
-                    delayedExchange,
+                    baseExchange,
                 );
             } else {
                 await this.sendToDLQ(
@@ -168,8 +180,7 @@ export class RabbitMQErrorHandler implements OnModuleInit {
     /**
      * Work this worker's shutdown stopped (a deep-scan slice preempted by a
      * deploy; its consumer is already cancelled). A fresh copy goes to the
-     * queue's own exchange, not the delayed one, whose copies were never
-     * delivered (#2654), and starts a new delivery count, so deploys do not
+     * queue's own exchange, not a wait queue, and starts a new delivery count, so deploys do not
      * add up toward the quorum queue's delivery limit. x-retry-count is
      * left alone, as for a held claim. If the publish is not confirmed the
      * original stays unacked and the broker redelivers it.
@@ -218,14 +229,13 @@ export class RabbitMQErrorHandler implements OnModuleInit {
         msg: ConsumeMessage,
         headers: Record<string, any>,
         error: { message?: string; requeueDelayMs?: number },
-        delayedExchange: string,
+        baseExchange: RetryTargetExchange,
     ): Promise<void> {
         const delayMs =
             typeof error.requeueDelayMs === 'number' && error.requeueDelayMs > 0
                 ? error.requeueDelayMs
                 : CLAIM_CONFLICT_REQUEUE_DELAY_MS;
-
-        headers['x-delay'] = delayMs;
+        const bucketMs = pickRetryBucket(delayMs);
 
         this.logger.warn({
             message:
@@ -236,23 +246,12 @@ export class RabbitMQErrorHandler implements OnModuleInit {
                 routingKey: msg.fields.routingKey,
                 retryCount: headers[this.RETRY_COUNT_HEADER] || 0,
                 delayMs,
+                bucketMs,
                 error: error?.message,
             },
         });
 
-        await this.amqpConnection.publish(
-            delayedExchange,
-            msg.fields.routingKey,
-            msg.content,
-            {
-                messageId: msg.properties.messageId,
-                correlationId: msg.properties.correlationId,
-                contentType: msg.properties.contentType,
-                contentEncoding: msg.properties.contentEncoding,
-                persistent: true,
-                headers: headers,
-            },
-        );
+        await this.publishToWaitQueue(msg, headers, baseExchange, bucketMs);
     }
 
     private async retryWithDelay(
@@ -260,7 +259,7 @@ export class RabbitMQErrorHandler implements OnModuleInit {
         headers: Record<string, any>,
         retryCount: number,
         error: any,
-        delayedExchange: string,
+        baseExchange: RetryTargetExchange,
     ): Promise<void> {
         const nextRetryCount = retryCount + 1;
         headers[this.RETRY_COUNT_HEADER] = nextRetryCount;
@@ -268,8 +267,7 @@ export class RabbitMQErrorHandler implements OnModuleInit {
         const delayMs = isRateLimitError(error)
             ? this.computeRateLimitedDelay(error.resetAt)
             : this.computeTransientDelay(nextRetryCount);
-
-        headers['x-delay'] = delayMs;
+        const bucketMs = pickRetryBucket(delayMs);
 
         this.logger.warn({
             message: `Message processing failed, retrying (${nextRetryCount}/${this.maxRetriesConsumer})`,
@@ -279,12 +277,31 @@ export class RabbitMQErrorHandler implements OnModuleInit {
                 routingKey: msg.fields.routingKey,
                 retryCount: nextRetryCount,
                 delayMs,
+                bucketMs,
+                baseExchange,
                 error: error?.message,
             },
         });
 
+        await this.publishToWaitQueue(msg, headers, baseExchange, bucketMs);
+    }
+
+    /** Parks a copy in the wait queue for `bucketMs`; it then returns to `baseExchange`. */
+    private async publishToWaitQueue(
+        msg: ConsumeMessage,
+        headers: Record<string, any>,
+        baseExchange: RetryTargetExchange,
+        bucketMs: number,
+    ): Promise<void> {
+        // Left over from a retry published before #1663; meaningless now.
+        delete headers['x-delay'];
+        headers[RETRY_TARGET_HEADER] = baseExchange;
+        headers[RETRY_BUCKET_HEADER] = String(bucketMs);
+
+        // The original routing key, unchanged: it is the key the message
+        // dead-letters with, and the base exchange routes on it.
         await this.amqpConnection.publish(
-            delayedExchange,
+            RETRY_EXCHANGE,
             msg.fields.routingKey,
             msg.content,
             {
@@ -373,6 +390,8 @@ export class RabbitMQErrorHandler implements OnModuleInit {
     }
 
     private getBaseExchange(exchange: string): string {
+        // `.delayed` is no longer declared, but a broker upgraded from before
+        // #1663 still delivers the retries its plugin was holding through it.
         if (exchange.endsWith('.delayed')) {
             return exchange.slice(0, -'.delayed'.length);
         }

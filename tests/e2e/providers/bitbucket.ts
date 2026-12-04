@@ -18,6 +18,7 @@ import {
 import { ensureOk, http } from "../lib/http.js";
 import { prepareBranch } from "../lib/git.js";
 import { logger } from "../lib/log.js";
+import { isKodyLicenseNotice } from "../lib/kody-markers.js";
 
 const log = logger("bitbucket");
 
@@ -471,6 +472,10 @@ export class BitbucketProvider extends BaseProvider {
         if (raw.includes("Code Review Started!")) {
             return { keep: false, reason: "'Code Review Started!' placeholder" };
         }
+        // The seat gate's notice: proof the review was blocked, not a review.
+        if (isKodyLicenseNotice(raw)) {
+            return { keep: false, reason: "license-not-found notice" };
+        }
         // Bitbucket-only leftover: when the gate skips the pipeline mid-flow,
         // Kody overwrites its "Code Review Started!" placeholder so only the
         // docs.kodus.io feedback footer remains (~80 chars of just the 👎
@@ -760,10 +765,10 @@ export class BitbucketProvider extends BaseProvider {
         pr: { number: number },
         opts: { sinceIso: string; timeoutSec?: number },
     ): Promise<boolean> {
-        // USER_NOT_LICENSED → on Bitbucket the stage posts a 👎 PR comment
-        // linking the emoji-meaning docs (createIssueComment with
-        // `[👎](https://docs.kodus.io/...what-each-emoji-means)`) rather than
-        // a reaction. Match the 👎 in the comment body.
+        // USER_NOT_LICENSED → Bitbucket has no PR reactions, so the stage
+        // posts a comment. Since #2594 that comment is the "Kodus license not
+        // found" notice; before it, a 👎 linking the emoji docs. Accept both so
+        // the detector holds across the version boundary (upgrade scenarios).
         const found = await pollUntil<boolean>(
             async () => {
                 const resp = await http<{
@@ -773,9 +778,10 @@ export class BitbucketProvider extends BaseProvider {
                     { headers: this.headers() },
                 );
                 if (resp.status < 200 || resp.status >= 300) return null;
-                return (resp.body.values ?? []).some((c) =>
-                    (c.content?.raw ?? "").includes("👎"),
-                )
+                return (resp.body.values ?? []).some((c) => {
+                    const raw = c.content?.raw ?? "";
+                    return raw.includes("👎") || isKodyLicenseNotice(raw);
+                })
                     ? true
                     : null;
             },

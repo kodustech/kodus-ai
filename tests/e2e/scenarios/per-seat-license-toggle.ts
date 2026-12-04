@@ -330,7 +330,7 @@ async function runReviewPhase(
                 );
                 ctx.assert(
                     blockSignalSeen,
-                    `[${opts.label}] no review appeared AND no 👎 license-block signal on PR #${pr.number} within timeout — cannot confirm the seat gate blocked the review (a lost/mis-routed webhook would look identical). This is the failure shape that masked the seat-enforcement regression.`,
+                    `[${opts.label}] no review appeared AND no license-block signal (👎/🔒 reaction or "Kodus license not found" notice) on PR #${pr.number} within timeout — cannot confirm the seat gate blocked the review (a lost/mis-routed webhook would look identical). This is the failure shape that masked the seat-enforcement regression.`,
                 );
             }
         }

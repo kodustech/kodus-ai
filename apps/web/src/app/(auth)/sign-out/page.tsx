@@ -8,7 +8,7 @@ import { Spinner } from "@components/ui/spinner";
 import { useReactQueryInvalidateQueries } from "@hooks/use-invalidate-queries";
 import { signOut } from "next-auth/react";
 import { deleteFiltersInLocalStorage } from "src/app/(app)/issues/_constants";
-import { getSetupCookieName } from "src/app/(setup)/setup/_components/setup-step-tracker";
+import { getSetupCookieName } from "src/app/(setup)/setup/_config/setup-progress-cookie";
 import { ClientSideCookieHelpers } from "src/core/utils/cookie";
 
 function SignOutContent() {
@@ -26,7 +26,9 @@ function SignOutContent() {
                 const session = await res.json();
                 const userId = session?.user?.userId as string | undefined;
                 if (userId) {
-                    ClientSideCookieHelpers(getSetupCookieName(userId)).delete();
+                    ClientSideCookieHelpers(
+                        getSetupCookieName(userId),
+                    ).delete();
                 }
             } catch {
                 // Session fetch can fail if the auth cookie is already

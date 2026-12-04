@@ -27,6 +27,7 @@ import { AuthorizationService } from '@libs/identity/infrastructure/adapters/ser
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { LLM_TASK } from '@libs/llm/byok-config';
 import {
+    DETECTOR_INPUT_FIELDS,
     IKodyRuleDetectorCompiler,
     KODY_RULE_DETECTOR_COMPILER_TOKEN,
 } from '../../domain/contracts/kody-rule-detector-compiler.contract';
@@ -41,6 +42,36 @@ import {
     KodyRulesType,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
+
+const LOGGED_ERROR_TYPES = [
+    'Error',
+    'TypeError',
+    'RangeError',
+    'MongoServerError',
+    'MongoNetworkError',
+    'MongoNetworkTimeoutError',
+    'MongoServerSelectionError',
+    'MongoBulkWriteError',
+    'MongooseError',
+    'ValidationError',
+    'CastError',
+    'VersionError',
+    'DocumentNotFoundError',
+    'HttpException',
+    'BadRequestException',
+    'ForbiddenException',
+    'NotFoundException',
+    'UnauthorizedException',
+] as const;
+
+const LOGGED_SYSTEM_CODES = [
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'EPIPE',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+] as const;
 
 @Injectable()
 export class CreateOrUpdateKodyRulesUseCase {
@@ -201,33 +232,6 @@ export class CreateOrUpdateKodyRulesUseCase {
                         },
                     });
                 });
-
-                // T0 (#1449): compile a deterministic detector for mechanical
-                // rules so review checks them in pure code. Fire-and-forget,
-                // gated — a rule only gets a detector if it passes the compile
-                // gate; otherwise it stays semantic. Never blocks the save.
-                this.detectorCompiler
-                    .compileAndSave(organizationAndTeamData, result.uuid, {
-                        ...kodyRule,
-                        uuid: result.uuid,
-                        // Carry the persisted detector (the DTO has none) so
-                        // compileAndSave can clear a stale one when an edited
-                        // rule stops being mechanical.
-                        detector: (result as IKodyRule).detector,
-                        // Carry the stored compile records too: the compile
-                        // gate skips a rule only when it finds its own
-                        // compileAttempt/contextNeed, which the DTO never has.
-                        compileAttempt: (result as IKodyRule).compileAttempt,
-                        contextNeed: (result as IKodyRule).contextNeed,
-                    })
-                    .catch((error) => {
-                        this.logger.error({
-                            message: 'Background detector compile failed',
-                            context: CreateOrUpdateKodyRulesUseCase.name,
-                            error: this.normalizeError(error),
-                            metadata: { ruleId: result.uuid },
-                        });
-                    });
             } else {
                 this.logger.warn({
                     message:
@@ -243,22 +247,81 @@ export class CreateOrUpdateKodyRulesUseCase {
                 });
             }
 
+            // The save already returned the committed rule. Re-reading each rule
+            // here would add Mongo traffic to every centralized sync.
+            if (
+                result.uuid &&
+                result.repositoryId &&
+                result.rule &&
+                DETECTOR_INPUT_FIELDS.some(
+                    (field) => kodyRule[field] !== undefined,
+                )
+            ) {
+                void this.detectorCompiler
+                    .compileAndSave(
+                        organizationAndTeamData,
+                        result.uuid,
+                        result,
+                    )
+                    .catch((error) =>
+                        this.logDetectorCompileFailure(
+                            organizationId,
+                            result.uuid,
+                            error,
+                        ),
+                    );
+            }
+
             return result;
         } catch (error) {
             this.logger.error({
                 message: 'Could not create or update Kody rules',
                 context: CreateOrUpdateKodyRulesUseCase.name,
                 serviceName: 'CreateOrUpdateKodyRulesUseCase',
-                error: this.normalizeError(error),
                 metadata: {
-                    kodyRule,
-                    organizationAndTeamData: {
-                        organizationId,
-                    },
+                    organizationId,
+                    ruleId: kodyRule?.uuid,
+                    ...this.errorSummary(error),
                 },
             });
             throw error;
         }
+    }
+
+    // The MCP scheduler only takes identifiers. The compiler reads the
+    // committed rule inside its organization when the job starts.
+    async scheduleDetectorCompile(
+        organizationId: string,
+        ruleId: string,
+        teamId?: string,
+    ): Promise<void> {
+        if (!organizationId || !ruleId) return;
+        try {
+            const saved = await this.kodyRulesService.findById(
+                ruleId,
+                organizationId,
+            );
+            if (!saved?.repositoryId || !saved.rule) return;
+            await this.detectorCompiler.compileAndSave(
+                { organizationId, teamId },
+                ruleId,
+                saved,
+            );
+        } catch (error) {
+            this.logDetectorCompileFailure(organizationId, ruleId, error);
+        }
+    }
+
+    private logDetectorCompileFailure(
+        organizationId: string,
+        ruleId: string,
+        error: unknown,
+    ): void {
+        this.logger.error({
+            message: 'Background detector compile failed',
+            context: CreateOrUpdateKodyRulesUseCase.name,
+            metadata: { organizationId, ruleId, ...this.errorSummary(error) },
+        });
     }
 
     /**
@@ -480,6 +543,9 @@ export class CreateOrUpdateKodyRulesUseCase {
                     ruleContent: effectiveRule,
                     ruleType,
                     operation: kodyRule.uuid ? 'update' : 'create',
+                    ruleSource: existingRule
+                        ? (existingRule as Partial<IKodyRule>).centralizedConfig
+                        : undefined,
                 }),
             );
 
@@ -795,6 +861,30 @@ export class CreateOrUpdateKodyRulesUseCase {
                 resolve();
             });
         });
+    }
+
+    // Error fields are runtime data that can quote the rule, so only values
+    // from fixed lists reach the log.
+    private errorSummary(error: unknown): {
+        errorType?: string;
+        errorCode?: string | number;
+    } {
+        if (!(error instanceof Error)) return {};
+        const type = LOGGED_ERROR_TYPES.find(
+            (name) => error.constructor?.name === name,
+        );
+        const code = (error as { code?: unknown }).code;
+        // Mongo server codes are protocol numbers, e.g. 11000 duplicate key.
+        const mongoCode =
+            type?.startsWith('Mongo') && Number.isInteger(code)
+                ? (code as number)
+                : undefined;
+        const systemCode = LOGGED_SYSTEM_CODES.find((c) => c === code);
+        const errorCode = mongoCode ?? systemCode;
+        return {
+            ...(type && { errorType: type }),
+            ...(errorCode !== undefined && { errorCode }),
+        };
     }
 
     private normalizeError(error: unknown): Error {

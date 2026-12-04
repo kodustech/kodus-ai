@@ -33,7 +33,7 @@ export type SandboxLeaseCleanupStatus =
  * cleaned up properly.
  */
 @Schema({ collection: 'sandbox_leases', timestamps: false })
-export class SandboxLeaseModel extends CoreDocument {
+export class SandboxLeaseModel extends CoreDocument<string> {
     // prKey: "{orgId}:{repoId}:{prNumber}" — used as the document _id.
     // SECURITY: regex enforces that the first segment is a UUID (the
     // organizationId) so a malformed prKey can never reach Mongo. A doc

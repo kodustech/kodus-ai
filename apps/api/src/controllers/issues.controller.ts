@@ -19,6 +19,7 @@ import {
     ResourceType,
 } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import {
+    AppliesConnectionScope,
     CheckPolicies,
     PolicyGuard,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
@@ -36,6 +37,7 @@ import {
 
 import { GetIssuesByFiltersDto } from '../dtos/get-issues-by-filters.dto';
 import {
+    IssuesFixPromptAvailabilityResponseDto,
     IssuesFixPromptRequestDto,
     IssuesFixPromptResponseDto,
 } from '../dtos/issues-fix-prompt.dto';
@@ -72,6 +74,7 @@ export class IssuesController {
 
     @Get()
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -89,6 +92,7 @@ export class IssuesController {
 
     @Get('count')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -104,8 +108,33 @@ export class IssuesController {
         return await this.getTotalIssuesUseCase.execute(query);
     }
 
+    @Get('fix-prompt')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.Issues,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Whether the fix prompt is available',
+        description:
+            "The fix prompt is part of the deep scan's private alpha. Says whether it is enabled for the caller's organization, so a client offers it only there.",
+    })
+    @ApiOkResponse({ type: IssuesFixPromptAvailabilityResponseDto })
+    async fixPromptAvailability() {
+        const organizationId = this.request?.user?.organization?.uuid;
+        if (!organizationId) {
+            throw new BadRequestException('Organization not found');
+        }
+        return {
+            enabled: await this.deepScanGate.isEnabledFor(organizationId),
+        };
+    }
+
     @Post('fix-prompt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -132,6 +161,7 @@ export class IssuesController {
 
     @Get(':id')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,

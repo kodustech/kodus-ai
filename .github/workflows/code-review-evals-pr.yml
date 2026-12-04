@@ -113,7 +113,7 @@ jobs:
             - uses: pnpm/action-setup@v4
             - uses: actions/setup-node@v4
               with:
-                  node-version: '22'
+                  node-version: '24'
                   cache: 'pnpm'
             - name: Install deps
               run: pnpm install --frozen-lockfile
@@ -166,6 +166,9 @@ jobs:
               if: steps.approval-evidence.outputs.needed == 'true'
               env:
                   API_NODE_ENV: test
+                  # Nest 12 is ESM-only: jest loads it through require(esm),
+                  # which needs Node 24.9+ and the VM modules API.
+                  NODE_OPTIONS: --experimental-vm-modules
               run: |
                   mkdir -p eval-results
                   pnpm exec jest --runInBand --json --outputFile=eval-results/approval-risk-regressions.json --runTestsByPath \
@@ -230,7 +233,7 @@ jobs:
             - uses: pnpm/action-setup@v4
             - uses: actions/setup-node@v4
               with:
-                  node-version: '22'
+                  node-version: '24'
                   cache: 'pnpm'
             - name: Install deps
               run: pnpm install --frozen-lockfile
@@ -305,7 +308,7 @@ jobs:
             - uses: pnpm/action-setup@v4
             - uses: actions/setup-node@v4
               with:
-                  node-version: '22'
+                  node-version: '24'
                   cache: 'pnpm'
             - name: Install deps
               run: pnpm install --frozen-lockfile

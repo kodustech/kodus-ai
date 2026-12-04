@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
+import { isGraphJobLeaseKey } from '../../domain/contracts/sandbox-lease-manager.contract';
 
 import { SANDBOX_LEASE_CLEANUP_STATUS } from './schemas/sandbox-lease.model';
 import { SandboxLeaseModel } from './schemas/sandbox-lease.model';
@@ -109,8 +110,12 @@ export class SandboxLeaseRepository {
                 $set: consumer ? { consumer } : {},
                 $inc: { leaseCount: 1 },
             },
-            { upsert: true, new: true },
+            { upsert: true, returnDocument: 'after' },
         );
+
+        // A graph checkout belongs to a single job. A delivery rejoining a crashed
+        // holder must not extend that holder's original cleanup deadline.
+        if (isGraphJobLeaseKey(prKey)) return doc;
 
         // A joiner that needs longer (an Ultra review's Kody Rules on the
         // PR's lease) pushes the expiry out; the reaper kills by this date, in
@@ -136,7 +141,7 @@ export class SandboxLeaseRepository {
                     expiresAt: { $lt: target },
                 },
                 { $set: { expiresAt: target } },
-                { new: true },
+                { returnDocument: 'after' },
             );
             if (extended) return extended;
         }
@@ -147,12 +152,23 @@ export class SandboxLeaseRepository {
     /**
      * Atomically decrement leaseCount by 1. Returns the updated document
      * (which may have leaseCount === 0 after the decrement).
+     *
+     * With `sandboxId`, only the lease on that sandbox is decremented. A
+     * holder's lease can be retired and a new one created for the same prKey
+     * (a joiner whose connect failed, the TTL reaper, a PR closed and
+     * reopened); the old holder's release must then find nothing, not take
+     * the new holder's count to 0 (#2628).
      */
-    async decrementLease(prKey: string): Promise<SandboxLeaseModel | null> {
+    async decrementLease(
+        prKey: string,
+        sandboxId?: string,
+    ): Promise<SandboxLeaseModel | null> {
         return this.leaseModel.findOneAndUpdate(
-            { _id: prKey },
+            sandboxId === undefined
+                ? { _id: prKey }
+                : { _id: prKey, sandboxId },
             { $inc: { leaseCount: -1 } },
-            { new: true },
+            { returnDocument: 'after' },
         );
     }
 
@@ -257,18 +273,18 @@ export class SandboxLeaseRepository {
         prKey: string,
         sandboxId: string,
         opts: { idleKillAt: Date; busyKillAt: Date; ownHolds?: number },
-    ): Promise<void> {
+    ): Promise<string> {
         const detached = await this.leaseModel
             .findOneAndDelete({ _id: prKey, sandboxId })
             .select('leaseCount')
             .lean();
-        const otherHolders =
-            (detached?.leaseCount ?? 0) - (opts.ownHolds ?? 0);
+        const otherHolders = (detached?.leaseCount ?? 0) - (opts.ownHolds ?? 0);
         const killAt = otherHolders > 0 ? opts.busyKillAt : opts.idleKillAt;
 
         const orgSegment = prKey.split(':')[0];
+        const retiredId = `${orgSegment}:retired:${sandboxId}`;
         await this.leaseModel.updateOne(
-            { _id: `${orgSegment}:retired:${sandboxId}` },
+            { _id: retiredId },
             {
                 $setOnInsert: {
                     sandboxId,
@@ -282,6 +298,58 @@ export class SandboxLeaseRepository {
             },
             { upsert: true },
         );
+        return retiredId;
+    }
+
+    /**
+     * Take an idle lease off its prKey before the idle-kill cron kills its
+     * sandbox. findReadyToKill is a read: a holder can join between it and
+     * the kill. The delete only matches while nobody holds the lease and its
+     * killAt has passed, so a joiner either got in first (the lease stays,
+     * nothing is killed) or arrives after it and creates a new sandbox. The
+     * kill then runs against a retired doc (as in retire()), which no acquire
+     * matches, and which keeps the sandbox tracked if the kill fails.
+     *
+     * Returns the id of the doc the kill goes on, or null when a holder
+     * joined. A retired doc is returned as is.
+     */
+    async detachIdle(
+        leaseId: string,
+        sandboxId: string,
+        now: Date,
+    ): Promise<string | null> {
+        if (leaseId.split(':')[1] === 'retired') return leaseId;
+
+        const detached = await this.leaseModel
+            .findOneAndDelete({
+                _id: leaseId,
+                sandboxId,
+                killAt: { $lte: now },
+                leaseCount: { $not: { $gt: 0 } },
+            })
+            .select('killRetryCount')
+            .lean();
+        if (!detached) return null;
+
+        const orgSegment = leaseId.split(':')[0];
+        const retiredId = `${orgSegment}:retired:${sandboxId}`;
+        await this.leaseModel.updateOne(
+            { _id: retiredId },
+            {
+                $setOnInsert: {
+                    sandboxId,
+                    state: 'READY',
+                    leaseCount: 0,
+                    createdAt: now,
+                    expiresAt: now,
+                    killAt: now,
+                    organizationId: orgSegment,
+                    killRetryCount: detached.killRetryCount ?? 0,
+                },
+            },
+            { upsert: true },
+        );
+        return retiredId;
     }
 
     /**
@@ -303,16 +371,23 @@ export class SandboxLeaseRepository {
      * deployment) can pick up via findReadyToKill().
      *
      * Only sets killAt when the lease has a real sandboxId — there's no
-     * point scheduling a kill for a NullSandbox or a CREATING-only lease.
+     * point scheduling a kill for a NullSandbox or a CREATING-only lease —
+     * and only while nobody holds it. A release reads leaseCount 0 and writes
+     * killAt in two steps; a holder that joins in between has already cleared
+     * killAt, and this write must not land after it (#2628).
+     *
+     * Returns whether the kill was scheduled.
      */
-    async setKillAt(prKey: string, killAt: Date): Promise<void> {
-        await this.leaseModel.updateOne(
+    async setKillAt(prKey: string, killAt: Date): Promise<boolean> {
+        const result = await this.leaseModel.updateOne(
             {
                 _id: prKey,
                 sandboxId: { $exists: true, $ne: '' },
+                leaseCount: { $not: { $gt: 0 } },
             },
             { $set: { killAt } },
         );
+        return result.matchedCount === 1;
     }
 
     /**
@@ -328,7 +403,7 @@ export class SandboxLeaseRepository {
     }
 
     /**
-     * Find leases whose idle-kill timestamp has elapsed. Drives the
+     * Find unheld leases whose idle-kill timestamp has elapsed. Drives the
      * `killIdleSandboxes` cron — runs against the sparse compound index
      * `{ killAt: 1, sandboxId: 1 }` so it only scans docs that are actually
      * waiting to be killed.
@@ -341,17 +416,15 @@ export class SandboxLeaseRepository {
     ): Promise<
         Pick<
             SandboxLeaseModel,
-            | '_id'
-            | 'sandboxId'
-            | 'killAt'
-            | 'killRetryCount'
-            | 'organizationId'
+            '_id' | 'sandboxId' | 'killAt' | 'killRetryCount' | 'organizationId'
         >[]
     > {
         return this.leaseModel
             .find({
                 killAt: { $lte: now },
                 sandboxId: { $exists: true, $ne: '' },
+                // A held sandbox is never idle, whatever killAt says.
+                leaseCount: { $not: { $gt: 0 } },
             })
             .select('_id sandboxId killAt killRetryCount organizationId')
             .lean();
@@ -415,7 +488,7 @@ export class SandboxLeaseRepository {
                     },
                     $inc: { cleanupAttempts: 1 },
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
     }

@@ -50,6 +50,10 @@ ormlogs.log
 poc-env
 # Dev-only tooling for generating benchmark PRs — not called by the runtime
 scripts/pr-creator
+# Fake secrets used to benchmark the secret scanner, and script tests: never
+# needed at runtime, and the image scanner reads them as leaked credentials.
+scripts/security-benchmark
+scripts/**/*.spec.ts
 # CLI app is a standalone tool (apps/cli/), not part of the API/worker/web/
 # webhooks/mcp-manager runtime. Skipped from build context to reduce context
 # transfer time. If you ever build a Docker image FOR the CLI, override this

@@ -1,4 +1,8 @@
+import { isTransientProviderError } from './transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
+import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
+import { assertGitServerUrlAllowed } from './git-server-url.guard';
+import { integrationRequestGuard } from '@libs/llm/gateway-address-guard';
 import { forgejoConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -34,6 +38,7 @@ import {
     TranslationsCategory,
 } from '@libs/common/utils/translations/translations';
 import {
+    CreateAuthIntegrationResult,
     CreateAuthIntegrationStatus,
     IntegrationCategory,
     IntegrationConfigKey,
@@ -172,6 +177,18 @@ import {
     WebhookSetupResult,
 } from './webhook-setup/webhook-setup';
 import { recordWebhookSetupOutcome } from './webhook-setup/webhook-setup-failures.service';
+import {
+    logIntegrationLinkFailure,
+    toIntegrationLinkError,
+} from './integration-link-error';
+
+/** What a Forgejo client call resolves to, failed or not. */
+type ForgejoResult = {
+    error?: unknown;
+    response?: { status?: number; headers?: unknown };
+    code?: unknown;
+    message?: unknown;
+};
 
 /**
  * The Forgejo client returns failures instead of throwing. Turns one into an
@@ -182,12 +199,7 @@ import { recordWebhookSetupOutcome } from './webhook-setup/webhook-setup-failure
  * `code` and message are what tell a transport failure, so they are kept;
  * its `config` holds the token, so it is not passed on.
  */
-function throwIfForgejoFailed(result: {
-    error?: unknown;
-    response?: { status?: number; headers?: unknown };
-    code?: unknown;
-    message?: unknown;
-}): void {
+function throwIfForgejoFailed(result: ForgejoResult): void {
     // `error` is the response body, and a proxy's 429 or 502 often has none
     // (`error === ""`): the status, or the result being the axios error
     // itself, is what says the request failed.
@@ -198,20 +210,23 @@ function throwIfForgejoFailed(result: {
     if (!failed) {
         return;
     }
+    // Read as the client's result shape: `failed` above narrowed `result` to
+    // `Error | ForgejoResult`, and an axios error carries these fields too.
+    const failure: ForgejoResult = result;
 
-    if (!result.response) {
+    if (!failure.response) {
         throw Object.assign(
             new Error(
-                typeof result.message === 'string'
-                    ? result.message
+                typeof failure.message === 'string'
+                    ? failure.message
                     : 'Forgejo request got no response',
             ),
-            typeof result.code === 'string' ? { code: result.code } : {},
+            typeof failure.code === 'string' ? { code: failure.code } : {},
         );
     }
 
-    const status = result.response?.status;
-    const rawHeaders = result.response?.headers as
+    const status = failure.response?.status;
+    const rawHeaders = failure.response?.headers as
         | { forEach?: (cb: (value: string, key: string) => void) => void }
         | Record<string, unknown>
         | undefined;
@@ -226,8 +241,8 @@ function throwIfForgejoFailed(result: {
         }
     }
     const detail =
-        (result.error as { message?: string })?.message ??
-        (typeof result.error === 'string' ? result.error : undefined);
+        (failure.error as { message?: string })?.message ??
+        (typeof failure.error === 'string' ? failure.error : undefined);
 
     throw Object.assign(
         // An empty body gives an empty detail: the status says more.
@@ -277,6 +292,12 @@ export class ForgejoService implements Omit<
             headers: {
                 Authorization: `token ${token}`,
             },
+            // The host is the org's: the socket judges what it resolves to,
+            // and every redirect hop is judged again (gateway-address-guard.ts).
+            ...integrationRequestGuard(
+                `${authDetail.host}/api/v1`,
+                'Git server',
+            ),
         });
     }
 
@@ -314,10 +335,17 @@ export class ForgejoService implements Omit<
             updated_at?: string;
             user?: ForgejoUser;
             resolver?: ForgejoUser | null;
+            path?: string;
+            position?: number;
+            original_position?: number;
         },
     ): PullRequestReviewComment {
         return {
             id: comment.id,
+            // File and line group a conversation: Forgejo has no reply link.
+            path: comment.path,
+            position: comment.position,
+            originalPosition: comment.original_position,
             // The comment id, not the review's: Forgejo reviews are not
             // comment threads, and the only behavioural reader of this field -
             // the reactions lookup - needs the per-comment identity, which the
@@ -500,6 +528,7 @@ export class ForgejoService implements Omit<
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.FORGEJO,
             });
 
@@ -1114,14 +1143,22 @@ export class ForgejoService implements Omit<
         token: string;
         host: string;
         organizationAndTeamData: OrganizationAndTeamData;
-    }): Promise<{ success: boolean; status: CreateAuthIntegrationStatus }> {
+        newConnection?: boolean;
+    }): Promise<CreateAuthIntegrationResult> {
         try {
             const { token, host, organizationAndTeamData } = params;
 
-            if (!host) throw new Error('Forgejo host URL is required');
-            if (!token) throw new Error('Forgejo access token is required');
+            if (!host) {
+                throw new BadRequestException('Forgejo host URL is required');
+            }
+            if (!token) {
+                throw new BadRequestException(
+                    'Forgejo access token is required',
+                );
+            }
 
             const normalizedHost = host.replace(/\/+$/, '');
+            await assertGitServerUrlAllowed(normalizedHost);
 
             const authDetails: ForgejoAuthDetail = {
                 accessToken: encrypt(token),
@@ -1134,14 +1171,20 @@ export class ForgejoService implements Omit<
             });
             if (!checkRepos.success) return checkRepos;
 
-            const integration = await this.integrationService.findOne({
-                organization: { uuid: organizationAndTeamData.organizationId },
-                team: { uuid: organizationAndTeamData.teamId },
-                platform: PlatformType.FORGEJO,
-            });
+            const integration =
+                await this.integrationService.connectionToUpdate(
+                    organizationAndTeamData,
+                    PlatformType.FORGEJO,
+                    params.newConnection,
+                );
 
+            let integrationId = integration?.uuid;
             if (!integration) {
-                await this.addAccessToken(organizationAndTeamData, authDetails);
+                const created = await this.addAccessToken(
+                    organizationAndTeamData,
+                    authDetails,
+                );
+                integrationId = created?.uuid;
             } else {
                 await this.updateAuthIntegration({
                     organizationAndTeamData,
@@ -1154,25 +1197,28 @@ export class ForgejoService implements Omit<
             return {
                 success: true,
                 status: CreateAuthIntegrationStatus.SUCCESS,
+                integrationId,
             };
         } catch (err) {
-            const errorMessage =
-                err?.response?.data?.message || err?.message || 'Unknown error';
-            this.logger.error({
-                message: 'Error authenticating with Forgejo token',
+            const linkError = toIntegrationLinkError(err, 'Forgejo');
+            logIntegrationLinkFailure(this.logger, {
+                provider: 'Forgejo',
                 context: ForgejoService.name,
-                error: err,
-                metadata: { errorMessage },
+                err,
+                linkError,
+                // Named fields only: params carries the token.
+                metadata: {
+                    organizationAndTeamData: params?.organizationAndTeamData,
+                    host: params?.host,
+                },
             });
-            throw new BadRequestException(
-                `Error authenticating with Forgejo: ${errorMessage}`,
-            );
+            throw linkError;
         }
     }
 
     private async checkRepositoryPermissions(params: {
         authDetails: ForgejoAuthDetail;
-    }): Promise<{ success: boolean; status: CreateAuthIntegrationStatus }> {
+    }): Promise<CreateAuthIntegrationResult> {
         try {
             const client = this.createForgejoClient(params.authDetails);
 
@@ -1230,7 +1276,7 @@ export class ForgejoService implements Omit<
     private async addAccessToken(
         organizationAndTeamData: OrganizationAndTeamData,
         authDetails: ForgejoAuthDetail,
-    ): Promise<void> {
+    ): Promise<{ uuid: string }> {
         const integrationUuid = uuidv4();
         const authIntegrationUuid = uuidv4();
 
@@ -1251,6 +1297,8 @@ export class ForgejoService implements Omit<
             organization: { uuid: organizationAndTeamData.organizationId },
             team: { uuid: organizationAndTeamData.teamId },
         });
+
+        return { uuid: newIntegration.uuid };
     }
 
     async updateAuthIntegration(params: {
@@ -1303,6 +1351,7 @@ export class ForgejoService implements Omit<
                     uuid: params.organizationAndTeamData.organizationId,
                 },
                 team: { uuid: params.organizationAndTeamData.teamId },
+                ...connectionScope(params.organizationAndTeamData),
                 platform: PlatformType.FORGEJO,
             });
 
@@ -1383,6 +1432,7 @@ export class ForgejoService implements Omit<
         const integration = await this.integrationService.findOne({
             organization: { uuid: organizationAndTeamData.organizationId },
             team: { uuid: organizationAndTeamData.teamId },
+            ...connectionScope(organizationAndTeamData),
             platform: PlatformType.FORGEJO,
         });
 
@@ -1471,6 +1521,7 @@ export class ForgejoService implements Omit<
                     uuid: params.organizationAndTeamData.organizationId,
                 },
                 team: { uuid: params.organizationAndTeamData.teamId },
+                ...connectionScope(params.organizationAndTeamData),
                 platform: PlatformType.FORGEJO,
             });
 
@@ -1611,6 +1662,7 @@ export class ForgejoService implements Omit<
             const result = await repoGet({
                 client,
                 path: { owner: repoInfo.owner, repo: repoInfo.repo },
+                throwOnError: params.strict,
             });
             return result.data?.default_branch || fallback('none returned');
         } catch (error) {
@@ -3932,6 +3984,7 @@ export class ForgejoService implements Omit<
         ref?: string;
         file?: { filename?: string };
         pullRequest?: { head?: { ref?: string }; base?: { ref?: string } };
+        throwOnReadError?: boolean;
     }): Promise<any | null> {
         try {
             const authDetail = await this.getAuthDetails(
@@ -3961,6 +4014,7 @@ export class ForgejoService implements Omit<
                     filepath: filePath,
                 },
                 query: { ref },
+                throwOnError: params.throwOnReadError,
             });
             const content = result.data;
 
@@ -3987,7 +4041,9 @@ export class ForgejoService implements Omit<
 
             return { data: file };
         } catch (error) {
-            if ((error as any)?.status === 404) {
+            const status =
+                (error as any)?.status ?? (error as any)?.response?.status;
+            if (status === 404) {
                 return null;
             }
             this.logger.error({
@@ -3995,6 +4051,9 @@ export class ForgejoService implements Omit<
                 context: ForgejoService.name,
                 error,
             });
+            if (params.throwOnReadError && isTransientProviderError(error)) {
+                throw error;
+            }
             return null;
         }
     }
@@ -4422,7 +4481,20 @@ export class ForgejoService implements Omit<
                 return;
             }
 
-            for (const repo of repositories) {
+            // The hook URL is shared: a repository another connection still
+            // lists keeps it.
+            const integrationId = (authDetail as { integrationId?: string })
+                .integrationId;
+            const listedElsewhere = integrationId
+                ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
+                      params.organizationAndTeamData.organizationId,
+                      integrationId,
+                  )
+                : new Set<string>();
+
+            for (const repo of repositories.filter(
+                (r) => !listedElsewhere.has(String(r?.id)),
+            )) {
                 const repoInfo = this.extractRepoInfo(
                     repo.name,
                     'deleteWebhook',
@@ -4503,6 +4575,7 @@ export class ForgejoService implements Omit<
                             uuid: organizationAndTeamData.organizationId,
                         },
                         team: { uuid: organizationAndTeamData.teamId },
+                        ...connectionScope(organizationAndTeamData),
                         platform: PlatformType.FORGEJO,
                     })
                 )?.uuid;

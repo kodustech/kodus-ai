@@ -54,6 +54,7 @@ jest.mock('@libs/llm/reasoning-options', () => ({
 import {
     runStructuredReviewCall,
     runTextReviewCall,
+    withJsonUserHint,
 } from '@libs/llm/structured-review-call';
 import {
     NoObjectGeneratedError,
@@ -66,6 +67,7 @@ import { buildProviderOptions } from '@libs/llm/reasoning-options';
 import { setLlmObservability } from '@libs/llm/llm-observability';
 import { retriesWereExhausted } from '@libs/llm/error-classifier';
 import { sleep } from '@libs/llm/retry-policy';
+import { noteAnswered, rateLimitKey } from '@libs/llm/rate-limit-window';
 import { runWithUsageMeter } from '@libs/llm/usage-meter';
 import {
     buildModelFromSlot,
@@ -96,6 +98,12 @@ const base = {
 };
 
 const modelsUsed = () => mockGenerate.mock.calls.map((c) => c[0].model);
+/** The slot with an org fallback, as `resolveTaskSlot` stamps it. */
+const withFallback = (slot: object) =>
+    ({
+        ...slot,
+        fallback: { provider: 'openai', model: 'fallback-model' },
+    }) as any;
 
 /** No 2nd (fallback) model is ever built — the run resolves ONE model. The
  *  builder is only ever handed the resolved `main` slot, never a fallback slot. */
@@ -1149,9 +1157,9 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         assertNoSecondModelBuilt();
     });
 
-    it('RATE_LIMIT (429) while IN COOLDOWN → no re-issue, throws marked exhausted', async () => {
+    it('RATE_LIMIT (429) while IN COOLDOWN with a fallback → no re-issue, throws marked exhausted', async () => {
         // Slot in cooldown (arm-then-honor): a 429 never re-fires into it, and
-        // the error is left eligible for the fallback.
+        // the error is left eligible for the fallback, which is its own slot.
         mockGetLimiter.mockReturnValue({ isInCooldown: () => true });
         const rateErr: any = new Error('rate limit exceeded');
         rateErr.status = 429;
@@ -1159,7 +1167,7 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
 
         const thrown = await runStructuredReviewCall({
             ...base,
-            byokConfig: { main: { provider: 'openai' } } as any,
+            byokConfig: withFallback({ main: { provider: 'openai' } }),
         }).catch((e) => e);
 
         expect(thrown).toBe(rateErr);
@@ -1167,6 +1175,32 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         expect(mockGenerate).toHaveBeenCalledTimes(1);
         assertNoSecondModelBuilt();
     });
+
+    // #2130 QA of #2803 (S7): with cooldownMs set and no fallback, every
+    // one-shot call failed at once on the first 429, though nothing else
+    // could serve it. The limiter holds the re-issue until the cooldown ends.
+    it.each([
+        ['naming no window', 'rate limit exceeded'],
+        ['naming its window', 'Resource exhausted. Please retry in 20s.'],
+    ])(
+        'RATE_LIMIT (429) %s while IN COOLDOWN with no fallback → waits and re-issues',
+        async (_, message) => {
+            mockGetLimiter.mockReturnValue({ isInCooldown: () => true });
+            mockGenerate
+                .mockRejectedValueOnce(
+                    Object.assign(new Error(message), { status: 429 }),
+                )
+                .mockResolvedValueOnce(ok({ violations: ['after cooldown'] }));
+
+            const out = await runStructuredReviewCall({
+                ...base,
+                byokConfig: { main: { provider: 'openai' } } as any,
+            });
+
+            expect(out).toEqual({ violations: ['after cooldown'] });
+            expect(mockGenerate).toHaveBeenCalledTimes(2);
+        },
+    );
 
     it('RATE_LIMIT (429) with NO cooldown → one re-issue after a seconds-long wait', async () => {
         mockGetLimiter.mockReturnValue(null);
@@ -1183,6 +1217,217 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         const waitMs = (sleep as jest.Mock).mock.calls.at(-1)[0];
         expect(waitMs).toBeGreaterThanOrEqual(2_000);
         assertNoSecondModelBuilt();
+    });
+
+    // QA of #2700: the re-issue came 2-4 s after a 429 that asked for 4.86 s,
+    // landed inside the window and gave up (#2130).
+    it("RATE_LIMIT (429) naming its window → one re-issue after the provider's wait", async () => {
+        mockGetLimiter.mockReturnValue(null);
+        const rateErr: any = new Error(
+            'You exceeded your current quota, please check your plan and billing details. Please retry in 4.86s.',
+        );
+        rateErr.status = 429;
+        mockGenerate
+            .mockRejectedValueOnce(rateErr)
+            .mockResolvedValueOnce(ok({ violations: ['reissued'] }));
+
+        const out = await runStructuredReviewCall({ ...base });
+
+        expect(out).toEqual({ violations: ['reissued'] });
+        // The named wait, plus at most a second of spread.
+        const waitMs = (sleep as jest.Mock).mock.calls.at(-1)[0];
+        expect(waitMs).toBeGreaterThanOrEqual(4_860);
+        expect(waitMs).toBeLessThanOrEqual(5_860);
+    });
+
+    // QA of #2792: four one-shot calls on one per-minute limit waited the same
+    // named window and re-sent together; the limit let two through, and the
+    // other two met a second 429 naming when a slot frees, and gave up.
+    it('RATE_LIMIT (429) naming its window again → waits it again, then answers', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        (sleep as jest.Mock).mockClear();
+        const random = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+        const windowed = (s: string) =>
+            Object.assign(
+                new Error(`Resource exhausted. Please retry in ${s}.`),
+                { status: 429 },
+            );
+        mockGenerate
+            .mockRejectedValueOnce(windowed('20s'))
+            .mockRejectedValueOnce(windowed('19.99s'))
+            .mockRejectedValueOnce(windowed('0.5s'))
+            .mockResolvedValueOnce(ok({ violations: ['third re-issue'] }));
+
+        const out = await runStructuredReviewCall({ ...base });
+
+        expect(out).toEqual({ violations: ['third re-issue'] });
+        expect(mockGenerate).toHaveBeenCalledTimes(4);
+        const waits = (sleep as jest.Mock).mock.calls.map((c) => c[0]);
+        expect(waits).toHaveLength(3);
+        // Each named window, plus half of the one-second spread.
+        expect(waits).toEqual([20_500, 20_490, 1_000]);
+        random.mockRestore();
+        assertNoSecondModelBuilt();
+    });
+
+    // The QA's own setup: one key answers 429 for 20 s, then lets N requests
+    // through per rolling 20 s and tells the rest when a slot frees. Each row
+    // runs under ten spreads: one random draw passed 6 on 2 and another
+    // failed it, 7 of 25 runs (#2803 review). 7 and 8 on 2 are two reviews
+    // of one org running Kody Rules shards at once.
+    const seeded = (seed: number) => () => {
+        seed = (seed + 0x6d2b79f5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    const answeredOnOneLimit = async (
+        callers: number,
+        perWindow: number,
+        seed: number,
+    ): Promise<number> => {
+        jest.useFakeTimers({ now: 0 });
+        const random = jest
+            .spyOn(Math, 'random')
+            .mockImplementation(seeded(seed));
+        try {
+            mockGetLimiter.mockReturnValue(null);
+            (sleep as jest.Mock).mockImplementation(
+                (ms: number) => new Promise((done) => setTimeout(done, ms)),
+            );
+            const granted: number[] = [];
+            const limited = (ms: number) =>
+                Object.assign(
+                    new Error(
+                        `Resource exhausted. Please retry in ${(ms / 1000).toFixed(2)}s.`,
+                    ),
+                    { status: 429 },
+                );
+            mockGenerate.mockImplementation(() => {
+                const now = Date.now();
+                if (now < 20_000) return Promise.reject(limited(20_000 - now));
+                const open = granted.filter((t) => t > now - 20_000);
+                if (open.length >= perWindow) {
+                    return Promise.reject(limited(open[0] + 20_000 - now));
+                }
+                granted.push(now);
+                return Promise.resolve(ok({ violations: ['answered'] }));
+            });
+
+            const all = Promise.allSettled(
+                Array.from({ length: callers }, () =>
+                    runStructuredReviewCall({ ...base }),
+                ),
+            );
+            await jest.advanceTimersByTimeAsync(400_000);
+            const results = await all;
+            return results.filter((r) => r.status === 'fulfilled').length;
+        } finally {
+            random.mockRestore();
+            jest.useRealTimers();
+            (sleep as jest.Mock).mockImplementation(() => Promise.resolve());
+            mockGenerate.mockReset();
+        }
+    };
+
+    it.each([
+        [4, 2],
+        [6, 2],
+        [7, 2],
+        [8, 2],
+        [10, 2],
+        [4, 3],
+    ])(
+        '%i one-shot calls on one limit of %i per 20 s all answer, with no fallback, whatever the spread',
+        async (callers, perWindow) => {
+            for (let seed = 1; seed <= 10; seed++) {
+                expect(await answeredOnOneLimit(callers, perWindow, seed)).toBe(
+                    callers,
+                );
+            }
+        },
+    );
+
+    // The re-issues stop at 180 s of named windows (at most eight), so a
+    // limit that never frees reaches the fallback in about three minutes.
+    it.each([
+        ['20s', 9],
+        ['60s', 4],
+    ])(
+        'RATE_LIMIT (429) naming %s every time → the fallback after 180 s of windows',
+        async (window, calls) => {
+            mockGetLimiter.mockReturnValue(null);
+            (sleep as jest.Mock).mockClear();
+            const windowed = () =>
+                Object.assign(new Error(`Please retry in ${window}.`), {
+                    status: 429,
+                });
+            const errors = Array.from({ length: calls }, windowed);
+            errors.forEach((e) => mockGenerate.mockRejectedValueOnce(e));
+
+            const thrown = await runStructuredReviewCall({ ...base }).catch(
+                (e) => e,
+            );
+
+            expect(thrown).toBe(errors.at(-1));
+            expect(retriesWereExhausted(thrown)).toBe(true);
+            expect(mockGenerate).toHaveBeenCalledTimes(calls);
+            const waited = (sleep as jest.Mock).mock.calls.reduce(
+                (sum, c) => sum + c[0],
+                0,
+            );
+            expect(waited).toBeLessThanOrEqual(180_000 + (calls - 1) * 1_000);
+        },
+    );
+
+    it('a window, then a 429 naming none → that 429 goes to the fallback', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        const spent = Object.assign(
+            new Error('Usage limit reached for 5 hour.'),
+            { status: 429 },
+        );
+        mockGenerate
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Please retry in 20s.'), {
+                    status: 429,
+                }),
+            )
+            .mockRejectedValueOnce(spent);
+
+        const thrown = await runStructuredReviewCall({ ...base }).catch(
+            (e) => e,
+        );
+
+        expect(thrown).toBe(spent);
+        expect(retriesWereExhausted(thrown)).toBe(true);
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
+    it('a window, then the slot cools down → no more re-issues when a fallback can serve', async () => {
+        const limiter = { isInCooldown: jest.fn(() => false) };
+        mockGetLimiter.mockReturnValue(limiter);
+        const again = Object.assign(new Error('Please retry in 20s.'), {
+            status: 429,
+        });
+        mockGenerate
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Please retry in 20s.'), {
+                    status: 429,
+                }),
+            )
+            .mockImplementationOnce(() => {
+                limiter.isInCooldown.mockReturnValue(true);
+                return Promise.reject(again);
+            });
+
+        const thrown = await runStructuredReviewCall({
+            ...base,
+            byokConfig: withFallback({ provider: 'openai' }),
+        }).catch((e) => e);
+
+        expect(thrown).toBe(again);
+        expect(retriesWereExhausted(thrown)).toBe(true);
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
     });
 
     it('RATE_LIMIT (429) twice → throws the second 429 marked exhausted', async () => {
@@ -1243,6 +1488,123 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         expect(retriesWereExhausted(thrown)).toBe(true);
         expect(mockGenerate).toHaveBeenCalledTimes(2);
         assertNoSecondModelBuilt();
+    });
+
+    // #2831 review: a one-shot call is cancelled with its review. Each
+    // request carries the call's signal.
+    it('aborts its requests with the signal it was given', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        const controller = new AbortController();
+        mockGenerate.mockResolvedValueOnce(ok({ violations: [] }));
+
+        await runStructuredReviewCall({ ...base, signal: controller.signal });
+        const sent = mockGenerate.mock.calls[0][0].abortSignal as AbortSignal;
+        controller.abort();
+
+        expect(sent.aborted).toBe(true);
+    });
+
+    // #2831 review: waiting its turn in a busy queue (up to 15 minutes of
+    // windows) is only for a call its review can cancel; one with no signal
+    // keeps the 180 s budget.
+    it.each([
+        ['with no signal', undefined, 4],
+        ['with a signal', new AbortController().signal, 16],
+    ])(
+        'a busy queue holds a call %s for at most its budget',
+        async (_, signal, requests) => {
+            mockGetLimiter.mockReturnValue(null);
+            const slot = {
+                provider: 'openai_compatible',
+                baseURL: 'https://queue.example/v1',
+                model: `m-${requests}`,
+            };
+            const key = rateLimitKey(slot, 'org-busy');
+            // Waits are instant here; time still has to pass between answers.
+            let now = 1_000_000;
+            const clock = jest
+                .spyOn(Date, 'now')
+                .mockImplementation(() => (now += 1_000));
+            mockGenerate.mockImplementation(async () => {
+                noteAnswered(key); // the limit answers other calls meanwhile
+                throw Object.assign(new Error('Please retry in 60s.'), {
+                    status: 429,
+                });
+            });
+
+            const thrown = await runStructuredReviewCall({
+                ...base,
+                byokConfig: slot as any,
+                organizationId: 'org-busy',
+                signal,
+            }).catch((e) => e);
+
+            clock.mockRestore();
+            expect(retriesWereExhausted(thrown)).toBe(true);
+            expect(mockGenerate).toHaveBeenCalledTimes(requests);
+        },
+    );
+
+    // #2130 QA of #2803, S8a: the re-issue loop met a 500 after two windows
+    // and threw it; it gets the transient re-issue like any first failure.
+    it('two windows, then a 500 → the transient re-issue still answers', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        const windowed = () =>
+            Object.assign(new Error('Please retry in 20s.'), { status: 429 });
+        mockGenerate
+            .mockRejectedValueOnce(windowed())
+            .mockRejectedValueOnce(windowed())
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Internal server error'), {
+                    status: 500,
+                }),
+            )
+            .mockResolvedValueOnce(ok({ violations: ['answered'] }));
+
+        const out = await runStructuredReviewCall({ ...base });
+
+        expect(out).toEqual({ violations: ['answered'] });
+        expect(mockGenerate).toHaveBeenCalledTimes(4);
+    });
+
+    // #2130 QA of #2803, S8b: an unparseable answer was re-asked, the re-ask
+    // met a per-minute 429 and the call gave up 7 ms later, without a fallback
+    // to take it. The re-ask waits the named window like any request.
+    it('a re-ask that meets a named window waits it, then answers', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        (sleep as jest.Mock).mockClear();
+        const parseFail = new NoObjectGeneratedError({
+            message: 'No object generated: could not parse the response',
+            text: 'Sorry, I am not able to produce that format right now.',
+            cause: new JSONParseError({ text: 'Sorry', cause: null }),
+            usage: undefined,
+            finishReason: 'stop',
+            response: undefined,
+        } as any);
+        mockGenerate
+            .mockRejectedValueOnce(parseFail)
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Please retry in 20s.'), {
+                    status: 429,
+                }),
+            )
+            .mockResolvedValueOnce(ok({ groups: [1] }));
+
+        const out = await runStructuredReviewCall({
+            ...base,
+            schema: z.object({ groups: z.array(z.number()) }),
+            byokConfig: {
+                provider: 'open_router',
+                model: 'z-ai/glm-5.3',
+                apiKey: 'enc',
+            } as any,
+        });
+
+        expect(out).toEqual({ groups: [1] });
+        expect(mockGenerate).toHaveBeenCalledTimes(3);
+        expect(
+            (sleep as jest.Mock).mock.calls.at(-1)[0],
+        ).toBeGreaterThanOrEqual(20_000);
     });
 
     it('transient failure NOT in cooldown → still exactly ONE same-model re-issue', async () => {
@@ -1386,6 +1748,118 @@ describe('MATRIX C — unparseable / transport (the fail-safe layer)', () => {
     });
 });
 
+describe('reroute-json — no valid object re-asks once through the reroute', () => {
+    it('re-asks with the JSON hint, still without Output.object, and returns the second answer', async () => {
+        mockGenerate
+            .mockResolvedValueOnce({ text: 'no object here', usage: {} })
+            .mockResolvedValueOnce({ text: '{"keep":true}', usage: {} });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).resolves.toEqual({ keep: true });
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+        const second = mockGenerate.mock.calls[1][0];
+        // Output.object is what an always-thinking model rejects.
+        expect(second.output).toBeUndefined();
+        expect(second.prompt).toBe(withJsonUserHint('usr'));
+        assertNoSecondModelBuilt();
+    });
+
+    it('throws after the second request when it has no valid object either (no 3rd call)', async () => {
+        mockGenerate
+            .mockResolvedValueOnce({ text: 'no object here', usage: {} })
+            .mockResolvedValueOnce({ text: 'still none', usage: {} });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).rejects.toThrow('produced no valid object');
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
+    it('a 429 on the re-ask is handed to the fallback (retries exhausted)', async () => {
+        const limited: any = new Error('429 Too Many Requests');
+        limited.status = 429;
+        mockGenerate
+            .mockResolvedValueOnce({ text: 'no object here', usage: {} })
+            .mockRejectedValueOnce(limited);
+        const err = await runStructuredReviewCall({
+            ...base,
+            schema: keepSchema,
+            byokConfig: zooKimiSlot,
+        }).catch((e) => e);
+        expect(err).toBe(limited);
+        expect(retriesWereExhausted(err)).toBe(true);
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
+    it('a reply the token limit cut off is not re-asked into the same limit', async () => {
+        mockGenerate.mockResolvedValueOnce({
+            text: '{"keep":',
+            finishReason: 'length',
+            usage: {},
+        });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).rejects.toThrow('produced no valid object');
+        expect(mockGenerate).toHaveBeenCalledTimes(1);
+    });
+
+    // Review on #2700: the OpenAI-compatible SDK maps an upstream's max_tokens
+    // to 'other'; a filter or a refusal would refuse again.
+    it.each(['other', 'content-filter'])(
+        'a reply that finished with %s is not re-asked',
+        async (finishReason) => {
+            mockGenerate.mockResolvedValueOnce({
+                text: '{"keep":',
+                finishReason,
+                usage: {},
+            });
+            await expect(
+                runStructuredReviewCall({
+                    ...base,
+                    schema: keepSchema,
+                    byokConfig: zooKimiSlot,
+                }),
+            ).rejects.toThrow('produced no valid object');
+            expect(mockGenerate).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it('the re-ask, the last request, takes an answer followed by a quoted line', async () => {
+        const answerThenQuote =
+            '{"keep":true}\n```ts\nconst x = await fetchUser(id);\n```';
+        mockGenerate
+            .mockResolvedValueOnce({
+                text: answerThenQuote,
+                finishReason: 'stop',
+                usage: {},
+            })
+            .mockResolvedValueOnce({
+                text: answerThenQuote,
+                finishReason: 'stop',
+                usage: {},
+            });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).resolves.toEqual({ keep: true });
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+});
+
 describe('reroute-json — a 429 is re-issued once, then handed to the fallback', () => {
     const rerouteSlot = {
         provider: 'moonshot',
@@ -1434,7 +1908,7 @@ describe('reroute-json — a 429 is re-issued once, then handed to the fallback'
         expect(mockGenerate).toHaveBeenCalledTimes(2);
     });
 
-    it('429 while the slot is in cooldown → no re-issue, marked exhausted', async () => {
+    it('429 while the slot is in cooldown, with a fallback → no re-issue, marked exhausted', async () => {
         mockGetLimiter.mockReturnValue({ isInCooldown: () => true });
         const rateErr = rateLimited('too many requests');
         mockGenerate.mockRejectedValueOnce(rateErr);
@@ -1442,7 +1916,7 @@ describe('reroute-json — a 429 is re-issued once, then handed to the fallback'
         const thrown = await runStructuredReviewCall({
             ...base,
             schema: keepSchema,
-            byokConfig: rerouteSlot,
+            byokConfig: withFallback(rerouteSlot),
         }).catch((e) => e);
 
         expect(thrown).toBe(rateErr);
@@ -1567,7 +2041,7 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
             ...base,
             user,
             byokConfig: claude,
-            promptCache: { userPrefix: head },
+            promptCache: { userPrefixes: [head] },
         });
         expect(sent().prompt).toBeUndefined();
         expect(sent().messages).toEqual([
@@ -1594,7 +2068,7 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
             ...base,
             user,
             byokConfig: claudeOnBedrock,
-            promptCache: { userPrefix: head },
+            promptCache: { userPrefixes: [head] },
         });
         expect(sent().messages[0].content[0].providerOptions).toEqual({
             bedrock: { cachePoint: { type: 'default' } },
@@ -1607,7 +2081,7 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
             ...base,
             user,
             byokConfig: gpt,
-            promptCache: { userPrefix: head },
+            promptCache: { userPrefixes: [head] },
         });
         expect(sent().messages[0].content[0].providerOptions).toEqual({
             openai: { promptCacheBreakpoint: { mode: 'explicit' } },
@@ -1624,7 +2098,7 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
             ...base,
             user,
             byokConfig: gemini,
-            promptCache: { userPrefix: head },
+            promptCache: { userPrefixes: [head] },
         });
         expect(sent().prompt).toBe(user);
         expect(sent().messages).toBeUndefined();
@@ -1665,7 +2139,7 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
             schema: z.object({ ok: z.boolean() }),
             user,
             byokConfig: gpt,
-            promptCache: { userPrefix: head },
+            promptCache: { userPrefixes: [head] },
         });
         expect(mockGenerate).toHaveBeenCalledTimes(2);
         const [headPart, tailPart] = sent(1).messages[0].content;
@@ -1690,7 +2164,7 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
             schema: z.object({ ok: z.boolean() }),
             user,
             byokConfig: glm,
-            promptCache: { userPrefix: head },
+            promptCache: { userPrefixes: [head] },
         });
         expect(sent().prompt.startsWith(user)).toBe(true);
         expect(sent().prompt.toLowerCase()).toContain('json');
@@ -1707,7 +2181,7 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
             ...base,
             user,
             byokConfig: claude,
-            promptCache: { userPrefix: head },
+            promptCache: { userPrefixes: [head] },
         });
         expect(mockGenerate).toHaveBeenCalledTimes(2);
         expect(sent(1).messages[0].content[0].text).toBe(head);
@@ -1719,7 +2193,7 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
             ...base,
             user,
             byokConfig: claude,
-            promptCache: { userPrefix: head },
+            promptCache: { userPrefixes: [head] },
             providerOptions: {
                 anthropic: {
                     cacheControl: { type: 'ephemeral' },
@@ -1746,7 +2220,7 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
             },
             user,
             byokConfig: claude,
-            promptCache: { userPrefix: head },
+            promptCache: { userPrefixes: [head] },
             providerOptions: {
                 anthropic: { cacheControl: { type: 'ephemeral' } },
             },
@@ -1765,13 +2239,44 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
         expect(logged?.metadata).not.toHaveProperty('note');
     });
 
+    it('records how many breakpoints the user turn carries', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            user,
+            byokConfig: claude,
+            promptCache: { userPrefixes: ['<Rules>\n', head] },
+        });
+        expect(sent().messages[0].content).toHaveLength(3);
+        expect(spanAttrs().promptCacheMarked).toBe('userPrefix');
+        expect(spanAttrs().promptCacheUserBreakpoints).toBe(2);
+    });
+
+    it('leaves the automatic cacheControl of a call that marks nothing alone', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            user,
+            byokConfig: claude,
+            promptCache: { userPrefixes: [] },
+            providerOptions: {
+                anthropic: { cacheControl: { type: 'ephemeral' } },
+            },
+        });
+        expect(sent().prompt).toBe(user);
+        expect(sent().providerOptions).toEqual({
+            anthropic: { cacheControl: { type: 'ephemeral' } },
+        });
+        expect(spanAttrs().promptCacheAutoDropped).toBeUndefined();
+    });
+
     it('records a declared head the turn does not start with', async () => {
         mockGenerate.mockResolvedValueOnce(answer);
         await runStructuredReviewCall({
             ...base,
             user,
             byokConfig: claude,
-            promptCache: { userPrefix: 'something else' },
+            promptCache: { userPrefixes: ['something else'] },
         });
         expect(sent().prompt).toBe(user);
         expect(spanAttrs().promptCacheSkipped).toBe('prefix-mismatch');
@@ -1784,7 +2289,7 @@ describe('promptCache — a one-shot call that shares a prefix with sibling call
             user,
             runName: 'text.run',
             byokConfig: claude,
-            promptCache: { userPrefix: head },
+            promptCache: { userPrefixes: [head] },
         });
         expect(sent().messages[0].content[0].text).toBe(head);
     });

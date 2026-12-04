@@ -327,7 +327,17 @@ export class BusinessLogicPublisher {
               ])
             : [[], undefined];
         const previousVerdict = earlier.find((r) => r.outcome === 'validated');
-        const outcome = carryOver(input.result.outcome, previousVerdict?.tasks);
+        const outcome = carryOver(
+            input.result.outcome,
+            previousVerdict?.tasks,
+            {
+                // Reworded out-of-scope changes match by their files only on the
+                // commit the previous verdict judged (`matchOutOfScope`).
+                sameCommit:
+                    !!input.headSha &&
+                    previousVerdict?.headSha === input.headSha,
+            },
+        );
         const history = checkedCommits(earlier, input.headSha);
         return { scope, outcome, previousComment, history };
     }
@@ -376,7 +386,10 @@ export class BusinessLogicPublisher {
         const run = buildRun(request, result, {
             trigger: input.trigger,
             headSha: input.headSha,
-            author: detectAuthor(input.commits, input.authorLogin),
+            author: detectAuthor(input.commits, input.authorLogin, {
+                body: request.pullRequest?.body,
+                headRef: request.pullRequest?.headRef,
+            }),
             pendingSince: input.pendingSince,
             previewId: input.previewId,
         });

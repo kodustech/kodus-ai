@@ -345,6 +345,7 @@ kodus config remote keys                                # Every setting you can 
 kodus config remote set . suggestionControl.severityLevelFilter high
 kodus config remote set global runOnDraft true
 kodus config remote unset . runOnDraft                  # Inherit from the level above again
+kodus config remote risk-rules .                        # Risk rules in effect, with their ids
 kodus config remote add-ignore-file . "**/*.generated.ts"
 kodus config remote add-base-branch . "release/*"
 kodus config remote add-ignore-title . "WIP"
@@ -414,6 +415,7 @@ kodus config centralized download --out ./centralized-config.zip
 | ------------------------------ | --------------------------- | --------------------------------- |
 | `--sync-option <pr or manual>` | `init`                      | Sync strategy. Default is `pr`    |
 | `--out <path>`                 | `download`                  | Required output path for ZIP file |
+| `--connection <id>`            | all centralized subcommands | The Git connection, when the workspace has several. See [Git Connections](/en/how_to_use/organization/git_connections#centralized-config) |
 | `--json`                       | all centralized subcommands | Output structured JSON            |
 
 For a complete walkthrough, see the [Centralized Config guide](/en/how_to_use/code_review/configs/centralized_config#cli).

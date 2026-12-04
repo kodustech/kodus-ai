@@ -65,8 +65,8 @@ const STAGES = [
         name: 'Business logic',
         short: 'Checks the PR against its linked task',
         group: 'Before the agents',
-        does: 'Before the agents run, reads the task the PR links (a Jira ticket, say) and the diff, and comments on what the PR leaves out of the task.',
-        pipeline: ['BusinessLogicValidationStage'],
+        does: 'Starts as the agents start and runs beside them: reads the task the PR links (a Jira ticket, say) and the diff, and comments on what the PR leaves out of the task. The review collects its outcome before the PR-level comments.',
+        pipeline: ['BusinessLogicValidationStage', 'AwaitBusinessLogicValidationStage'],
         tests: [
             {
                 kind: 'unit',

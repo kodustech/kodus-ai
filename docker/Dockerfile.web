@@ -10,7 +10,9 @@
 # standalone output uses repo-relative paths.
 
 # 1) Builder stage: install all deps and build
-FROM docker.io/library/node:22.23.4-slim AS builder
+# Both stages Alpine: the standalone bundle carries native modules traced in
+# the builder (sharp), so the builder's libc must match the runtime's.
+FROM docker.io/library/node:24.23.0-alpine3.24 AS builder
 WORKDIR /usr/src/app
 
 ARG RELEASE_VERSION=local
@@ -50,6 +52,17 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #   - libs/common/utils/safe-regex.ts — the Business Logic settings preview
 #     runs the same ReDoS guard (isRegexSafe) the server applies to a team's
 #     task id pattern. A zero-dependency leaf, so only the file is copied.
+#   - libs/common/utils/csv.ts — the subscription page writes its PR licenses
+#     and workspace members CSV exports with toCsv. A zero-dependency leaf,
+#     so only the file is copied.
+#   - libs/core/infrastructure/config/types/general/risk-rule-ids.ts — the risk
+#     page reads the same cap on stored risk rules (MAX_RISK_CRITERIA) the
+#     settings schema enforces. A zero-dependency leaf, so only the file is copied.
+#   - libs/security-scan/domain/scan-schedule.ts — the deep-scan schedules dialog
+#     shows the next run with the same nextRunAt the scheduler uses. Its imports
+#     are type-only (erased, and the build skips type checks), so only the file
+#     is copied.
+# docker/dockerfile-web.spec.ts fails when the web imports a lib not copied here.
 # Anything else in the repo (apps/api, libs/code-review, etc.) would just
 # bloat the build context without being touched by Next.
 COPY apps/web ./apps/web
@@ -59,6 +72,9 @@ COPY libs/llm/llm-tasks.ts ./libs/llm/llm-tasks.ts
 COPY libs/llm/routing-refusal.ts ./libs/llm/routing-refusal.ts
 COPY libs/common/utils/safe-regex.ts ./libs/common/utils/safe-regex.ts
 COPY libs/common/utils/glob-pattern-validation.ts ./libs/common/utils/glob-pattern-validation.ts
+COPY libs/common/utils/csv.ts ./libs/common/utils/csv.ts
+COPY libs/core/infrastructure/config/types/general/risk-rule-ids.ts ./libs/core/infrastructure/config/types/general/risk-rule-ids.ts
+COPY libs/security-scan/domain/scan-schedule.ts ./libs/security-scan/domain/scan-schedule.ts
 
 WORKDIR /usr/src/app/apps/web
 # Turbopack persists its compiler artifacts to .next/cache, and since Next 16.3
@@ -79,13 +95,11 @@ RUN --mount=type=cache,target=/usr/src/app/apps/web/.next/cache,sharing=private 
     pnpm build
 
 # 2) Production stage: only the final artifacts
-FROM docker.io/library/node:22.23.4-slim AS production
+FROM docker.io/library/node:24.23.0-alpine3.24 AS production
 
-RUN --mount=type=cache,target=/var/cache/apt,sharing=private \
-    --mount=type=cache,target=/var/lib/apt,sharing=private \
-    rm -f /etc/apt/apt.conf.d/docker-clean \
-  && apt-get update \
-  && apt-get install -y --no-install-recommends curl
+# `apk upgrade` takes the distro's security fixes released after the base
+# image was built.
+RUN apk upgrade --no-cache && apk add --no-cache curl
 
 WORKDIR /usr/src/app
 

@@ -294,6 +294,55 @@ describe('BusinessValidationService · a MISSING the repository refutes', () => 
         expect(result.status).not.toBe('issues_found');
     });
 
+    // QA of #2681: the judge left `fee.service.ts` out on a 24k window, the
+    // second look found the requirement there, and the comment said
+    // "already in the code, outside this PR's diff". The file is the PR's.
+    it('does not call code outside the diff when it is in a file of this PR the judge left out', async () => {
+        const result = await (
+            new Service({
+                state: 'met',
+                evidence: [{ file: 'src/enrollment/fee.service.ts', line: 19 }],
+                note: 'Starts from the base fee.',
+            }) as any
+        ).checkGaps(
+            {
+                door: 'auto',
+                organizationAndTeamData: { organizationId: 'org-1' },
+                repositoryReader: reader,
+            },
+            verdict,
+            'task',
+            '=== FILE: fixtures/students.min.json ===\nStatus: added\n\n+[]',
+            'en-US',
+            async () => ({ modelSlot: undefined }),
+            ['src/enrollment/fee.service.ts'],
+        );
+        expect(result.requirements[0].state).toBe('met');
+        expect(result.requirements[0].foundOutsideDiff).toBeUndefined();
+    });
+
+    it('does not call code outside the diff when it is in a file the judge read', async () => {
+        const result = await (
+            new Service({
+                state: 'met',
+                evidence: [{ file: 'src/filter.ts', line: 3 }],
+                note: 'x',
+            }) as any
+        ).checkGaps(
+            {
+                door: 'auto',
+                organizationAndTeamData: { organizationId: 'org-1' },
+                repositoryReader: reader,
+            },
+            verdict,
+            'task',
+            '=== FILE: src/filter.ts ===\nStatus: modified\n\n+x',
+            'en-US',
+            async () => ({ modelSlot: undefined }),
+        );
+        expect(result.requirements[0].foundOutsideDiff).toBeUndefined();
+    });
+
     it('keeps it MISSING when nothing is found, or there is no repository to read', async () => {
         expect(
             (await check(new Service(undefined), reader)).requirements[0].state,
@@ -1099,5 +1148,117 @@ describe('legacyOutcomeLabels', () => {
                 message: '',
             } as any).taskContextStatus,
         ).toBe('unknown');
+    });
+});
+
+describe('BusinessValidationService · a judge that runs out of time (#2747)', () => {
+    const task = {
+        tracker: 'Linear',
+        id: 'KOD-2',
+        title: 'Refund partial orders',
+        description: 'Refund only the items that were returned.',
+        acceptanceCriteria: ['Refund only the returned items'],
+    };
+
+    async function outcomeWhenTheJudgeTimesOut(
+        modelSlot?: object,
+        override: { byokModelId?: string; byokModel?: string } = {},
+    ) {
+        const service = new BusinessValidationService(
+            {} as any,
+            {} as any,
+            { findByKey: async () => undefined } as any,
+            {
+                loadInstructions: () => '',
+                listReferences: () => [],
+                loadSkillMetaFromFilesystem: () => ({
+                    executionPolicy: { analyzerTimeoutMs: 300_000 },
+                }),
+            } as any,
+        );
+        const judge = {
+            modelSlot,
+            translate: async (m: string) => m,
+            judge: async () => ({
+                needsMoreInfo: true,
+                reason: 'analyzer_timeout',
+                missingInfo: 'Analyzer timed out after 300000ms',
+            }),
+        };
+        return (service as any).decide(
+            {
+                door: 'auto',
+                organizationAndTeamData: { organizationId: 'org-1' },
+                pullRequest: { number: 3, body: 'Closes KOD-2' },
+                diff: '## src/refund.ts\n+export const refund = () => 1;',
+                ...override,
+            },
+            resolveBusinessLogicSettings({}),
+            { kind: 'found', attempts: [], tasks: [{ task }] },
+            [ref('KOD-2')],
+            ['Linear'],
+            async () => judge,
+        );
+    }
+
+    it("names the team's model and its limit, and points at a faster model instead of a retry", async () => {
+        const outcome = await outcomeWhenTheJudgeTimesOut({
+            provider: 'openai_compatible',
+            model: 'glm-5.3-flash',
+            apiKey: '',
+        });
+
+        expect(outcome).toMatchObject({
+            kind: 'skipped',
+            reason: 'judge_timeout',
+        });
+        expect(outcome.message).toContain('glm-5.3-flash');
+        expect(outcome.message).toContain('300 seconds');
+        expect(outcome.message).toContain('faster model');
+    });
+
+    it("points at the repository's model setting when it overrides Routing", async () => {
+        const outcome = await outcomeWhenTheJudgeTimesOut(
+            { provider: 'openai', model: 'gpt-5.5', apiKey: '' },
+            { byokModelId: 'model-1' },
+        );
+
+        expect(outcome.message).toContain('gpt-5.5');
+        expect(outcome.message).toContain("repository's (or directory's)");
+        expect(outcome.message).not.toContain('Routing).');
+    });
+
+    it('asks for a re-check when the model is the one Kodus runs', async () => {
+        const outcome = await outcomeWhenTheJudgeTimesOut(undefined);
+
+        expect(outcome.reason).toBe('judge_timeout');
+        expect(outcome.message).toContain('@kody -v business-logic');
+        expect(outcome.message).not.toContain('faster model');
+    });
+});
+
+describe('BusinessValidationService · how long the judge may take (#2747)', () => {
+    const serviceWith = (skill: Record<string, unknown>) =>
+        new BusinessValidationService(
+            {} as any,
+            {} as any,
+            { findByKey: async () => undefined } as any,
+            {
+                loadSkillMetaFromFilesystem: () => ({
+                    executionPolicy: skill,
+                }),
+            } as any,
+        );
+
+    it('waits five minutes for the judge when the skill sets no limit', () => {
+        expect((serviceWith({}) as any).policy().analyzerTimeoutMs).toBe(
+            300_000,
+        );
+    });
+
+    it('lets the whole check run past the judge, for the gap checks', () => {
+        expect(serviceWith({ analyzerTimeoutMs: 400_000 }).timeLimitMs()).toBe(
+            700_000,
+        );
     });
 });

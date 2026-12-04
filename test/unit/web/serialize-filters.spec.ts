@@ -62,6 +62,7 @@ describe("applyFiltersToParams", () => {
                 origins: new Set(["Auto-sync"]),
                 severities: new Set(["high"]),
                 withSyncErrors: true,
+                pausedOnly: false,
             },
             onlyOrphans: true,
         });
@@ -88,6 +89,7 @@ describe("applyFiltersToParams", () => {
                 origins: new Set(),
                 severities: new Set(),
                 withSyncErrors: false,
+                pausedOnly: false,
             },
             onlyOrphans: false,
         });

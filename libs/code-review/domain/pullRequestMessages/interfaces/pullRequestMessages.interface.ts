@@ -22,3 +22,14 @@ export interface IPullRequestMessages {
         suggestionCopyPrompt?: boolean;
     };
 }
+
+/** Every message and setting a config level resolves to once defaults apply. */
+export interface ICustomMessageConfig {
+    startReviewMessage: IPullRequestMessageContent;
+    endReviewMessage: IPullRequestMessageContent;
+    errorReviewMessage: IPullRequestMessageContent;
+    globalSettings: {
+        hideComments: boolean;
+        suggestionCopyPrompt: boolean;
+    };
+}

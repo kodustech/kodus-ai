@@ -1,32 +1,24 @@
 "use client";
 
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import { Card } from "@components/ui/card";
 import { Link } from "@components/ui/link";
 import { Skeleton } from "@components/ui/skeleton";
 import { useIntentCockpit } from "@services/business-logic/hooks";
-import type { RequirementTopic } from "@services/business-logic/types";
+import type {
+    IntentBucket,
+    NotCheckedReason,
+} from "@services/business-logic/types";
 import { formatDate, subDays } from "date-fns";
 import { useQueryState } from "nuqs";
 import { useAllTeams } from "src/core/providers/all-teams-context";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { COCKPIT_PARAM } from "../_constants";
-
-const TOPICS: Record<RequirementTopic, string> = {
-    empty_and_error_states: "Empty and error states",
-    permissions: "Permission checks",
-    default_values: "Default values",
-    validation: "Input validation",
-    audit_and_logging: "Audit log entries",
-    data_and_persistence: "Saving and loading data",
-    notifications: "Notifications",
-    ui_and_copy: "Screens and copy",
-    integrations: "Integrations",
-    performance: "Performance",
-    other: "Other",
-};
+import { TOPICS } from "./intent-labels";
+import { NotCheckedCard } from "./intent-not-checked-card";
+import { IntentPullRequestsSheet } from "./intent-pull-requests-sheet";
 
 const percent = (value?: number) =>
     value === undefined ? "—" : `${Math.round(value * 100)}%`;
@@ -53,23 +45,47 @@ const rangeFrom = (
     };
 };
 
+/** A number that opens the pull requests it counts. */
 const Metric = ({
     label,
     value,
     hint,
+    detail,
+    onOpen,
 }: {
     label: string;
     value: string;
     hint: ReactNode;
-}) => (
-    <Card color="lv1" className="flex flex-col gap-1 px-5 py-4">
-        <span className="text-text-secondary text-xs">{label}</span>
-        <span className="text-text-primary text-2xl font-semibold">
-            {value}
-        </span>
-        <span className="text-text-tertiary text-xs">{hint}</span>
-    </Card>
-);
+    detail?: ReactNode;
+    onOpen?: () => void;
+}) => {
+    const body = (
+        <>
+            <span className="text-text-secondary text-xs">{label}</span>
+            <span className="text-text-primary text-2xl font-semibold">
+                {value}
+            </span>
+            <span className="text-text-secondary text-xs">{hint}</span>
+            {detail && (
+                <span className="text-text-tertiary text-xs">{detail}</span>
+            )}
+        </>
+    );
+    return (
+        <Card color="lv1" className="p-0">
+            {onOpen ? (
+                <button
+                    type="button"
+                    onClick={onOpen}
+                    className="hover:bg-card-lv2 flex h-full w-full flex-col gap-1 rounded-xl px-5 py-4 text-left transition-colors">
+                    {body}
+                </button>
+            ) : (
+                <div className="flex flex-col gap-1 px-5 py-4">{body}</div>
+            )}
+        </Card>
+    );
+};
 
 /**
  * The repository the picker chose, as the other tabs read it: the URL (an
@@ -89,9 +105,11 @@ const repositoryFrom = (
     }
 };
 
+
 /**
  * Delivered as asked: pull requests checked against their task, by who
- * wrote the code and by team (UC-42). Read from Business Logic runs.
+ * wrote the code and by team (UC-42). Every number opens the pull requests
+ * it counts. Read from Business Logic runs.
  */
 export const IntentTab = ({
     cookieValue,
@@ -108,18 +126,24 @@ export const IntentTab = ({
     );
     const [repositoryParam] = useQueryState(COCKPIT_PARAM.repository);
     const repository = repositoryFrom(repositoryParam, repositoryCookieValue);
-    const { data, isLoading, isError } = useIntentCockpit({
+    const filters = {
         ...range,
         teamId,
         ...(repository ? { repository } : {}),
-    });
+    };
+    const { data, isLoading, isError } = useIntentCockpit(filters);
     const { teams } = useAllTeams();
+    const [open, setOpen] = useState<{
+        bucket: IntentBucket;
+        title: string;
+    }>();
     const teamName = (id: string) =>
         teams?.find((t) => t.uuid === id)?.name ?? "Team";
 
     if (isLoading) {
         return <Skeleton className="h-64 w-full rounded-xl" />;
     }
+
     if (isError || !data) {
         return (
             <Card color="lv1" className="px-5 py-4 text-sm">
@@ -127,7 +151,8 @@ export const IntentTab = ({
             </Card>
         );
     }
-    if (!data.pullRequests) {
+
+    if (!data.ranOn && !data.pullRequests) {
         return (
             <Card color="lv1" className="flex flex-col gap-2 px-5 py-4 text-sm">
                 <span className="text-text-primary font-medium">
@@ -148,6 +173,9 @@ export const IntentTab = ({
         data.metRate !== undefined && data.previousMetRate !== undefined
             ? Math.round((data.metRate - data.previousMetRate) * 100)
             : undefined;
+    const { gaps } = data;
+    const show = (bucket: IntentBucket, title: string) =>
+        setOpen({ bucket, title });
 
     return (
         <div className="flex flex-col gap-4">
@@ -155,65 +183,118 @@ export const IntentTab = ({
                 <Metric
                     label="Met their task"
                     value={percent(data.metRate)}
-                    hint={
+                    hint={`${data.met} of ${data.pullRequests} PRs checked`}
+                    detail={
                         delta === undefined
-                            ? `${data.pullRequests} PRs checked`
+                            ? undefined
                             : `${delta >= 0 ? "+" : ""}${delta} pts vs the previous period`
+                    }
+                    onOpen={
+                        data.pullRequests
+                            ? () =>
+                                  show(
+                                      "not_met",
+                                      "PRs that didn't meet their task",
+                                  )
+                            : undefined
+                    }
+                />
+                <Metric
+                    label="Gaps fixed after Kody flagged"
+                    value={
+                        gaps.flagged ? percent(gaps.fixed / gaps.flagged) : "—"
+                    }
+                    hint={`${gaps.fixed} of ${gaps.flagged} gaps`}
+                    detail={`${gaps.open} still open · ${gaps.waived} waived`}
+                    onOpen={
+                        gaps.flagged
+                            ? () => show("gaps_open", "Gaps Kody flagged")
+                            : undefined
                     }
                 />
                 <Metric
                     label="Changes not in the task"
                     value={percent(data.notInTaskRate)}
-                    hint="of PRs had at least one"
+                    hint={`${data.notInTask.pullRequests} of ${data.pullRequests} PRs had one`}
+                    detail={
+                        data.notInTask.accepted
+                            ? `${data.notInTask.accepted} accepted by a reviewer`
+                            : undefined
+                    }
+                    onOpen={
+                        data.notInTask.pullRequests
+                            ? () =>
+                                  show("not_in_task", "Changes not in the task")
+                            : undefined
+                    }
                 />
                 <Metric
-                    label="Findings accepted"
-                    value={percent(data.agreedRate)}
-                    hint="how often devs agreed with Kody"
-                />
-                <Metric
-                    label="Without a readable task"
-                    value={percent(data.withoutTaskRate)}
-                    hint={
-                        <Link href="/settings/code-review/global/business-logic">
-                            see why
-                        </Link>
+                    label="Checked against a task"
+                    value={
+                        data.ranOn
+                            ? percent(data.pullRequests / data.ranOn)
+                            : "—"
+                    }
+                    hint={`${data.pullRequests} of ${data.ranOn} PRs`}
+                    detail={
+                        data.ranOn > data.pullRequests
+                            ? "Why the rest weren't: below"
+                            : undefined
                     }
                 />
             </div>
+
+            <NotCheckedCard
+                notChecked={data.notChecked}
+                byReason={data.notCheckedByReason}
+                onOpen={show}
+            />
 
             <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
                 <Card color="lv1" className="flex flex-col gap-3 px-5 py-4">
                     <span className="text-text-primary text-sm font-medium">
                         By who wrote the code
                     </span>
-                    <ul className="flex flex-col gap-2">
+                    <ul className="flex flex-col gap-1">
                         {data.byAuthor.map((row) => (
-                            <li
-                                key={row.author}
-                                className="flex items-center gap-3 text-sm">
-                                <span className="text-text-secondary w-36 shrink-0 truncate">
-                                    {row.author}
-                                </span>
-                                <span className="bg-card-lv3 relative h-2 flex-1 overflow-hidden rounded-full">
-                                    <span
-                                        className="bg-primary-light absolute inset-y-0 left-0 rounded-full"
-                                        style={{
-                                            width: `${Math.round(row.metRate * 100)}%`,
-                                        }}
-                                    />
-                                </span>
-                                <span className="text-text-primary w-12 text-right tabular-nums">
-                                    {percent(row.metRate)}
-                                </span>
+                            <li key={row.author}>
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        show(
+                                            `author:${row.author}`,
+                                            `PRs by ${row.author}`,
+                                        )
+                                    }
+                                    className="hover:bg-card-lv2 flex w-full items-center gap-3 rounded-md py-1.5 text-left text-sm">
+                                    <span className="text-text-secondary w-36 shrink-0 truncate">
+                                        {row.author}
+                                    </span>
+                                    <span className="bg-card-lv3 relative h-2 flex-1 overflow-hidden rounded-full">
+                                        <span
+                                            className="bg-primary-light absolute inset-y-0 left-0 rounded-full"
+                                            style={{
+                                                width: `${Math.round(row.metRate * 100)}%`,
+                                            }}
+                                        />
+                                    </span>
+                                    <span className="text-text-primary w-12 text-right tabular-nums">
+                                        {percent(row.metRate)}
+                                    </span>
+                                    <span className="text-text-tertiary w-16 text-right text-xs tabular-nums">
+                                        {row.pullRequests} PRs
+                                    </span>
+                                </button>
                             </li>
                         ))}
                     </ul>
                     <span className="text-text-tertiary text-xs">
                         Share of PRs that met their task. Who wrote it comes
-                        from the commit author and Co-Authored-By trailers
+                        from commit authors, Co-Authored-By trailers, the line
+                        an agent adds to the PR description and its branch
+                        prefix
                         {data.unidentifiedRate
-                            ? `; ${percent(data.unidentifiedRate)} of PRs carry neither`
+                            ? `; ${percent(data.unidentifiedRate)} of PRs carry none of these`
                             : ""}
                         .
                     </span>
@@ -224,17 +305,25 @@ export const IntentTab = ({
                         Most often missed
                     </span>
                     {data.mostMissed.length ? (
-                        <ul className="flex flex-col gap-2 text-sm">
+                        <ul className="flex flex-col">
                             {data.mostMissed.map((row) => (
-                                <li
-                                    key={row.topic}
-                                    className="flex justify-between gap-4">
-                                    <span className="text-text-primary">
-                                        {TOPICS[row.topic]}
-                                    </span>
-                                    <span className="text-text-secondary tabular-nums">
-                                        {row.pullRequests} PRs
-                                    </span>
+                                <li key={row.topic}>
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            show(
+                                                `topic:${row.topic}`,
+                                                TOPICS[row.topic],
+                                            )
+                                        }
+                                        className="hover:bg-card-lv2 flex w-full justify-between gap-4 rounded-md py-1.5 text-left text-sm">
+                                        <span className="text-text-primary">
+                                            {TOPICS[row.topic]}
+                                        </span>
+                                        <span className="text-text-secondary tabular-nums">
+                                            {row.pullRequests} PRs ›
+                                        </span>
+                                    </button>
                                 </li>
                             ))}
                         </ul>
@@ -245,7 +334,7 @@ export const IntentTab = ({
                     )}
                     <span className="text-text-tertiary text-xs">
                         Good candidates for a team Kody Rule or a ticket
-                        template.
+                        template. Open a topic to see what was missed.
                     </span>
                 </Card>
             </div>
@@ -296,6 +385,18 @@ export const IntentTab = ({
                     </table>
                 </Card>
             )}
+
+            <IntentPullRequestsSheet
+                filters={filters}
+                open={open}
+                gaps={gaps}
+                onBucket={(bucket) =>
+                    setOpen((current) =>
+                        current ? { ...current, bucket } : current,
+                    )
+                }
+                onClose={() => setOpen(undefined)}
+            />
         </div>
     );
 };

@@ -13,7 +13,7 @@ import type {
 } from '@libs/ai-engine/infrastructure/adapters/services/context/context-pack';
 import { IExternalPromptContext } from '@libs/ai-engine/domain/prompt/interfaces/promptExternalReference.interface';
 import { ContextAugmentationsMap } from '@libs/ai-engine/infrastructure/adapters/services/context/interfaces/code-review-context-pack.interface';
-import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
+import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
 import {
     CreateSandboxParams,
     SandboxInstance,
@@ -179,7 +179,10 @@ export interface CodeReviewPipelineContext extends PipelineContext {
         pipelineName?: string;
         parentPipelineId?: string;
         rootPipelineId?: string;
-        lastExecution?: AutomationExecutionEntity;
+        /** The execution this run writes to: its uuid, plus the data the
+         *  trigger carried over from the previous successful run (a plain
+         *  object, not an AutomationExecutionEntity). */
+        lastExecution?: Partial<IAutomationExecution> & { uuid: string };
         notificationHandled?: boolean;
         showStatusFeedback?: boolean;
         forceFullRerun?: boolean;
@@ -259,10 +262,17 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      * which is NOT what we want when only this validation is skipped.
      */
     businessLogicOutcome?: {
-        kind: 'success' | 'gap_found' | 'skipped' | 'error';
+        /** `pending`: started beside the review, not ended yet (#2747). */
+        kind: 'pending' | 'success' | 'gap_found' | 'skipped' | 'error';
         message: string;
         reason?: string;
     };
+
+    /**
+     * The validation BusinessLogicValidationStage started beside the review;
+     * AwaitBusinessLogicValidationStage settles it (#2747).
+     */
+    businessLogicPendingId?: string;
 
     /**
      * Set by BusinessLogicValidationStage when a business-logic message was
@@ -383,6 +393,14 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      * is not reported as a review that lost its checkout.
      */
     sandboxSuperseded?: boolean;
+
+    /**
+     * Why the review has no sandbox, in words for the team, when the reason
+     * is theirs to act on: today only a Git host that refused Kodus's shared
+     * network for a team without the fixed outbound IP. The "sandbox
+     * unavailable" warning carries it instead of the generic text.
+     */
+    sandboxUnavailableDetail?: string;
 
     /**
      * Team CLIs installed and fenced in the E2B sandbox for the custom agents

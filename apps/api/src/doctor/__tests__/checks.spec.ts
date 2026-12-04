@@ -3,7 +3,7 @@ jest.mock('@libs/llm/llm', () => ({ LLM: { run: jest.fn() } }));
 import {
     BrokerProbe,
     brokerCheck,
-    DelayedRoundTrip,
+    RetryRoundTrip,
     REVIEW_JOB_TYPES,
     staleJobsCheck,
 } from '../checks/broker.checks';
@@ -92,8 +92,8 @@ function expectActionable(results: DoctorResult[]) {
 const healthyBroker = (
     over: {
         consumers?: Record<string, number | null>;
-        delayed?: boolean;
-        delayedTrip?: DelayedRoundTrip;
+        retryPath?: boolean;
+        retryTrip?: RetryRoundTrip;
         connectError?: Error;
     } = {},
 ): BrokerProbe => ({
@@ -104,9 +104,9 @@ const healthyBroker = (
         return {
             consumerCount: async (q: string) =>
                 over.consumers && q in over.consumers ? over.consumers[q] : 1,
-            exchangeExists: async () => over.delayed ?? true,
-            delayedRoundTrip: async () =>
-                over.delayedTrip ?? { outcome: 'arrived' },
+            exchangeExists: async () => over.retryPath ?? true,
+            retryRoundTrip: async () =>
+                over.retryTrip ?? { outcome: 'arrived' },
             close: async () => undefined,
         };
     }),
@@ -281,12 +281,12 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             ).toBe('fail');
         });
 
-        it('delayed messages that never come back degrade (RabbitMQ 4.2 + khepri_db, #2654)', async () => {
+        it('a retry that never comes back degrades', async () => {
             const results = await brokerCheck(
-                healthyBroker({ delayedTrip: { outcome: 'lost' } }),
+                healthyBroker({ retryTrip: { outcome: 'lost' } }),
             ).run(ctx());
             expect(
-                results.find((r) => r.check === 'broker.delayed_delivery'),
+                results.find((r) => r.check === 'broker.retry_delivery'),
             ).toMatchObject({ status: 'warn' });
             expectActionable(results);
         });
@@ -294,7 +294,7 @@ describe('doctor checks — each condition in scope, one at a time', () => {
         it('a broker that blocks publishers (resource alarm, #1694) fails, and the worker lines are kept', async () => {
             const results = await brokerCheck(
                 healthyBroker({
-                    delayedTrip: {
+                    retryTrip: {
                         outcome: 'blocked',
                         reason: 'low on disk',
                     },
@@ -312,12 +312,12 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             expectActionable(results);
         });
 
-        it('delayed-message plugin missing', async () => {
+        it('retry path missing', async () => {
             const results = await brokerCheck(
-                healthyBroker({ delayed: false }),
+                healthyBroker({ retryPath: false }),
             ).run(ctx());
             expect(
-                results.find((r) => r.check === 'broker.delayed_plugin')
+                results.find((r) => r.check === 'broker.retry_path')
                     ?.status,
             ).toBe('fail');
             expectActionable(results);

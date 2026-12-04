@@ -1,14 +1,16 @@
 import type { RequirementTopic } from '../judge/validation.types';
+import {
+    authorsByPr,
+    gapFate,
+    latestPerPr,
+    NOT_IDENTIFIED,
+    notChecked,
+    type NotCheckedReason,
+    type PrKey,
+    prKey,
+    wasFlagged,
+} from './run-classification';
 import type { ValidationRunRecord } from './validation-run.repository';
-
-/** Skip reasons that mean "we couldn't read a task", as the card counts them. */
-const COULDNT_READ = new Set([
-    'task_not_found',
-    'tracker_unavailable',
-    'no_capable_tracker',
-    'task_too_thin',
-    'task_missing',
-]);
 
 export interface BusinessLogicStatus {
     /** `paused` when the task source stopped answering and hasn't answered since (UC-06). */
@@ -21,34 +23,12 @@ export interface BusinessLogicStatus {
         metRate?: number;
         /** Share of flagged requirements nobody waived or overturned. */
         agreedRate?: number;
+        /** PRs not checked for a reason the setup can fix: every one but "names no task". */
         couldntRead: number;
         couldntReadByReason: Record<string, number>;
     };
     /** PRs that referenced a kind of task no connected tracker reads (UC-07). */
     pointsElsewhere?: { pullRequests: number; kind: string };
-}
-
-type PrKey = string;
-
-function prKey(run: ValidationRunRecord): PrKey | undefined {
-    return run.pullRequestNumber !== undefined && run.repositoryId
-        ? `${run.repositoryId}#${run.pullRequestNumber}`
-        : undefined;
-}
-
-/** The latest run per PR, from runs sorted newest first. */
-function latestPerPr(runs: ValidationRunRecord[]): ValidationRunRecord[] {
-    const seen = new Set<PrKey>();
-    const latest: ValidationRunRecord[] = [];
-    for (const run of runs) {
-        const key = prKey(run);
-        if (!key || seen.has(key)) {
-            continue;
-        }
-        seen.add(key);
-        latest.push(run);
-    }
-    return latest;
 }
 
 /** The settings card: is it working, and what happened over the window. Runs newest first. */
@@ -78,11 +58,14 @@ export function summarizeStatus(
         : undefined;
 
     const couldntReadByReason: Record<string, number> = {};
+    // Every PR Business Logic didn't check for a reason on its side (the
+    // task source, the task, the model), as the Cockpit sorts them. A PR
+    // that names no task is the team's process, not the setup's.
     for (const run of latest) {
-        const reason = run.outcome === 'skipped' ? run.skipReason : run.outcome;
-        if (reason && COULDNT_READ.has(reason)) {
-            couldntReadByReason[reason] =
-                (couldntReadByReason[reason] ?? 0) + 1;
+        const why = notChecked(run);
+        if (why && why.group !== 'no_task') {
+            couldntReadByReason[why.reason] =
+                (couldntReadByReason[why.reason] ?? 0) + 1;
         }
     }
 
@@ -208,18 +191,30 @@ function agreement(runs: ValidationRunRecord[]): { agreedRate?: number } {
 }
 
 export interface IntentCockpit {
+    /** PRs checked against a task. */
     pullRequests: number;
+    /** Of those, how many met it. */
+    met: number;
     /** Of PRs checked against a task, the share whose last verdict passed. */
     metRate?: number;
     /** Of PRs checked, the share with at least one change not in the task. */
     notInTaskRate?: number;
-    agreedRate?: number;
     /** Of PRs Business Logic ran on, the share with no readable task. */
     withoutTaskRate?: number;
     byAuthor: Array<{ author: string; pullRequests: number; metRate: number }>;
     /** The share of checked PRs whose author couldn't be identified. */
     unidentifiedRate?: number;
     mostMissed: Array<{ topic: RequirementTopic; pullRequests: number }>;
+    /** PRs Business Logic ran on in the range, checked or not. */
+    ranOn: number;
+    /** Of the PRs not checked against a task, why, in the four ways a lead acts on. */
+    notChecked: Record<NotCheckedReason, number>;
+    /** The same PRs per reason, by the run's own reason (`judge_timeout`, `task_not_found`, …). */
+    notCheckedByReason: Record<NotCheckedReason, Record<string, number>>;
+    /** What became of the requirements Kody flagged MISSING or PARTIAL. */
+    gaps: { flagged: number; fixed: number; open: number; waived: number };
+    /** Checked PRs with a change the task didn't ask for, and how many a reviewer accepted. */
+    notInTask: { pullRequests: number; accepted: number };
     byTeam: Array<{
         teamId: string;
         pullRequests: number;
@@ -229,37 +224,20 @@ export interface IntentCockpit {
     }>;
 }
 
-const WITHOUT_TASK = new Set([
-    'no_reference',
-    'task_required',
-    'task_not_found',
-    'task_too_thin',
-    'task_missing',
-    'no_capable_tracker',
-]);
-
 /** The Cockpit's intent view: delivered as asked, by who wrote it and by team (UC-42). */
 export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
     const latest = latestPerPr(runs.filter((r) => prKey(r)));
-    const firstAuthor = new Map<PrKey, ValidationRunRecord['author']>();
-    for (const run of [...runs].reverse()) {
-        const key = prKey(run);
-        if (key && run.author && !firstAuthor.has(key)) {
-            firstAuthor.set(key, run.author);
-        }
-    }
+    const authorOf = authorsByPr(runs);
 
     const summarize = (group: ValidationRunRecord[]) => {
         const checked = group.filter((r) => r.outcome === 'validated');
-        const counted = group.filter(
-            (r) =>
-                r.outcome !== 'skipped' || WITHOUT_TASK.has(r.skipReason ?? ''),
-        );
-        const withoutTask = counted.filter((r) =>
-            WITHOUT_TASK.has(
-                r.outcome === 'skipped' ? (r.skipReason ?? '') : r.outcome,
-            ),
-        );
+        // Without a task: the PR named none, Kody couldn't read it, or it
+        // says too little. A PR Kody couldn't judge had a task: left out.
+        const withoutTask = group.filter((r) => {
+            const group = notChecked(r)?.group;
+            return !!group && group !== 'couldnt_judge';
+        });
+        const counted = checked.length + withoutTask.length;
         return {
             checked,
             metRate: checked.length
@@ -270,46 +248,47 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
                       r.tasks.some((t) => (t.outOfScope ?? []).length > 0),
                   ).length / checked.length
                 : undefined,
-            withoutTaskRate: counted.length
-                ? withoutTask.length / counted.length
-                : undefined,
+            withoutTaskRate: counted ? withoutTask.length / counted : undefined,
         };
     };
 
     const all = summarize(latest);
 
+    // One pass over the checked PRs: who wrote each, what it missed, what
+    // became of each gap, and the changes not in its task.
     const authors = new Map<string, ValidationRunRecord[]>();
+    const missed = new Map<RequirementTopic, Set<PrKey>>();
+    const gaps = { fixed: 0, open: 0, waived: 0 };
+    const notInTask = { pullRequests: 0, accepted: 0 };
     let unidentified = 0;
     for (const run of all.checked) {
-        const author =
-            run.firstAuthor ?? firstAuthor.get(prKey(run)!) ?? run.author;
-        const name =
-            author?.kind === 'agent'
-                ? (author.agent ?? 'Agent')
-                : author?.kind === 'person'
-                  ? 'People'
-                  : 'Not identified';
-        if (name === 'Not identified') {
+        const name = authorOf(run);
+        if (name === NOT_IDENTIFIED) {
             unidentified += 1;
         }
         authors.set(name, [...(authors.get(name) ?? []), run]);
-    }
-
-    const missed = new Map<RequirementTopic, Set<PrKey>>();
-    for (const run of all.checked) {
+        let changes = 0;
         for (const task of run.tasks) {
             for (const r of task.requirements ?? []) {
-                const wasMissing =
-                    r.state === 'missing' ||
-                    r.state === 'partial' ||
-                    r.previousState === 'missing' ||
-                    r.previousState === 'partial';
-                if (wasMissing && r.topic && r.topic !== 'other') {
+                const fate = gapFate(r);
+                if (fate) {
+                    gaps[fate] += 1;
+                }
+                if (wasFlagged(r) && r.topic && r.topic !== 'other') {
                     const set = missed.get(r.topic) ?? new Set<PrKey>();
                     set.add(prKey(run)!);
                     missed.set(r.topic, set);
                 }
             }
+            for (const c of task.outOfScope ?? []) {
+                changes += 1;
+                if (c.accepted) {
+                    notInTask.accepted += 1;
+                }
+            }
+        }
+        if (changes) {
+            notInTask.pullRequests += 1;
         }
     }
 
@@ -320,13 +299,40 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
         }
     }
 
+    const notCheckedCount: Record<NotCheckedReason, number> = {
+        no_task: 0,
+        couldnt_read: 0,
+        too_thin: 0,
+        couldnt_judge: 0,
+    };
+    const notCheckedByReason: Record<
+        NotCheckedReason,
+        Record<string, number>
+    > = { no_task: {}, couldnt_read: {}, too_thin: {}, couldnt_judge: {} };
+    for (const run of latest) {
+        const why = notChecked(run);
+        if (why) {
+            notCheckedCount[why.group] += 1;
+            const reasons = notCheckedByReason[why.group];
+            reasons[why.reason] = (reasons[why.reason] ?? 0) + 1;
+        }
+    }
+
     return {
+        ranOn: latest.length,
+        notChecked: notCheckedCount,
+        notCheckedByReason,
+        gaps: {
+            flagged: gaps.fixed + gaps.open + gaps.waived,
+            ...gaps,
+        },
+        notInTask,
         pullRequests: all.checked.length,
+        met: all.checked.filter((r) => r.passed).length,
         ...(all.metRate !== undefined ? { metRate: all.metRate } : {}),
         ...(all.notInTaskRate !== undefined
             ? { notInTaskRate: all.notInTaskRate }
             : {}),
-        ...agreement(runs),
         ...(all.withoutTaskRate !== undefined
             ? { withoutTaskRate: all.withoutTaskRate }
             : {}),

@@ -5,6 +5,7 @@
  * and the parse schema's field list are all derived from these two.
  */
 import { z } from 'zod';
+import { expandTypeArrayUnions } from '@libs/llm/strict-wire-schema';
 
 import type { JSONSchema } from '@libs/agent-harness/domain/contracts/json-schema.contract';
 import { FINDER_LABELS } from '@libs/code-review/infrastructure/agents/engine/finding-labels';
@@ -57,7 +58,10 @@ export const LEAN_LOCATION_FIELDS = LEAN_FINDER_FIELDS.filter(
 /** An object schema as provider strict tool use needs it:
  *  additionalProperties false, every key in a fixed order. */
 function strictObject(item: z.ZodObject): JSONSchema {
-    const { properties, required } = z.toJSONSchema(item) as {
+    const json = z.toJSONSchema(item);
+    // Keep zod 4.4's `anyOf` spelling of bare-type unions on the wire.
+    expandTypeArrayUnions(json);
+    const { properties, required } = json as {
         properties: Record<string, JSONSchema>;
         required?: string[];
     };

@@ -8,7 +8,11 @@ import type {
     ConfigRepository,
     ConfigTeam,
 } from '../../types/config.js';
-import type { IssueListItem, IssuesFixPrompt } from '../../types/issues.js';
+import type {
+    IssueListItem,
+    IssuesFixPrompt,
+    IssuesFixPromptAvailability,
+} from '../../types/issues.js';
 import type { RepositorySettings } from '../../types/repo-config.js';
 import type {
     CodeReviewScope,
@@ -18,6 +22,7 @@ import type {
     SaveCodeReviewConfigResult,
     PreviewPrRiskParams,
     PreviewPrRiskResult,
+    DefaultRiskRules,
     PreviewPrApprovalParams,
     PreviewPrApprovalResult,
     TestByokModelResult,
@@ -181,6 +186,7 @@ export interface IConfigApi {
         accessToken: string,
         params: PreviewPrRiskParams,
     ): Promise<PreviewPrRiskResult>;
+    getDefaultRiskCriteria(accessToken: string): Promise<DefaultRiskRules>;
     previewPrApproval(
         accessToken: string,
         params: PreviewPrApprovalParams,
@@ -227,6 +233,9 @@ export interface IRulesApi {
 export interface IIssuesApi {
     listIssues(accessToken: string): Promise<IssueListItem[]>;
     fixPrompt(accessToken: string, ids: string[]): Promise<IssuesFixPrompt>;
+    fixPromptAvailability(
+        accessToken: string,
+    ): Promise<IssuesFixPromptAvailability>;
 }
 
 export interface IKodusApi {

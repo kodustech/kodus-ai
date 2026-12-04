@@ -2,7 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { Button } from "@components/ui/button";
-import { DataTableColumnHeader } from "@components/ui/data-table";
+import {
+    DataTableColumnHeader,
+    type DataTableColumnDef,
+} from "@components/ui/data-table";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -20,7 +23,6 @@ import { updateCodeReviewParameterRepositories } from "@services/parameters/fetc
 import { ParametersConfigKey } from "@services/parameters/types";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import { ColumnDef } from "@tanstack/react-table";
 import { Ellipsis } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { IntegrationCategory } from "src/core/types";
@@ -28,7 +30,7 @@ import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side"
 
 import { DeleteModal } from "./_modals/remove-repository-modal";
 
-export const columns: ColumnDef<Repository>[] = [
+export const columns: DataTableColumnDef<Repository>[] = [
     {
         id: "name",
         header: ({ column }) => (
@@ -61,9 +63,15 @@ export const columns: ColumnDef<Repository>[] = [
                     .rows.map((r) => r.original)
                     .filter((r) => r.id !== row.original.id);
 
+                // The connection's own list: with several, the save names it.
+                const { connectionId } = row.original as {
+                    connectionId?: string;
+                };
                 await createOrUpdateRepositories(
                     repositoriesWithoutThisOne,
                     teamId,
+                    "replace",
+                    connectionId ? { connectionId } : undefined,
                 );
 
                 await updateCodeReviewParameterRepositories(teamId);

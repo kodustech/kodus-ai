@@ -130,6 +130,9 @@ describe('DocumentationSearchExaService', () => {
         expect(exaQuery).toContain('Package: @nestjs/common');
         expect(exaQuery).toContain('Language context: TypeScript');
         expect(exaQuery.toLowerCase()).toContain('official');
+        // A search that never answers must not hold a limiter slot forever:
+        // exa-js applies no timeout unless one is passed per request.
+        expect(exaSearchMock.mock.calls[0][2]).toEqual({ timeout: 30_000 });
         expect(result['src/a.ts']).toHaveLength(1);
         expect(result['src/a.ts'][0]).toEqual(
             expect.objectContaining({

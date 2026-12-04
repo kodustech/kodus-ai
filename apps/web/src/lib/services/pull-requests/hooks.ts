@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { fetchEventSource } from "@microsoft/fetch-event-source";
 import {
+    noop,
     useInfiniteQuery,
     useQuery,
     useQueryClient,
@@ -359,12 +360,14 @@ export const usePrefetchPullRequestReview = () => {
     const queryClient = useQueryClient();
     return useCallback(
         (repositoryId: string, prNumber: number) => {
-            // prefetchQuery swallows its own errors; fire-and-forget matches
+            // Fire-and-forget: errors are swallowed (as prefetchQuery did), matching
             // the codebase's other prefetch call sites (navbar).
-            queryClient.prefetchQuery({
-                ...suggestionsQuery(repositoryId, prNumber),
-                staleTime: 30_000,
-            });
+            queryClient
+                .query({
+                    ...suggestionsQuery(repositoryId, prNumber),
+                    staleTime: 30_000,
+                })
+                .catch(noop);
         },
         [queryClient],
     );
