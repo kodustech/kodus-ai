@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { http } from '../lib/http.js';
 import {
     login,
     registerIntegration,
@@ -155,13 +156,14 @@ const orgHeaders = {
 };
 let configuredModel = false;
 async function configureReviewModel() {
-    const status = await fetch(orgApi + '/llm-config/status', {
-        headers: orgHeaders,
-    });
-    assert.ok(status.ok);
-    const before = (await status.json()) as {
-        data: { models: unknown[]; byok: { configured: boolean } };
-    };
+    const status = await http<{ data: { byok: { configured: boolean } } }>(
+        orgApi + '/llm-config/status',
+        {
+            headers: orgHeaders,
+        },
+    );
+    assert.equal(status.status, 200, 'QA model status HTTP ' + status.status);
+    const before = status.body;
     assert.equal(
         before.data.byok.configured,
         false,
@@ -183,18 +185,22 @@ async function configureReviewModel() {
     ];
     for (const choice of choices) {
         if (!choice.apiKey) continue;
-        const probe = await fetch(orgApi + '/test-byok', {
-            method: 'POST',
-            headers: orgHeaders,
-            body: JSON.stringify(choice),
-        });
-        const result = (await probe.json()) as { data?: { ok?: boolean } };
+        const probe = await http<{ data?: { ok?: boolean } }>(
+            orgApi + '/test-byok',
+            {
+                method: 'POST',
+                headers: orgHeaders,
+                body: choice,
+                timeoutMs: 45000,
+            },
+        );
+        const result = probe.body;
         record('qa-model-probe', {
             model: choice.model,
             status: probe.status,
             usable: result.data?.ok === true,
         });
-        if (!probe.ok || !result.data?.ok) continue;
+        if (probe.status >= 300 || !result.data?.ok) continue;
         const configValue = {
             version: 2,
             credentials: [
@@ -214,12 +220,15 @@ async function configureReviewModel() {
                 taskOverrides: {},
             },
         };
-        const response = await fetch(orgApi + '/create-or-update', {
+        const response = await http(orgApi + '/create-or-update', {
             method: 'POST',
             headers: orgHeaders,
-            body: JSON.stringify({ key: 'byok_config', configValue }),
+            body: { key: 'byok_config', configValue },
         });
-        assert.ok(response.ok, 'Isolated model setup HTTP ' + response.status);
+        assert.ok(
+            response.status >= 200 && response.status < 300,
+            'Isolated model setup HTTP ' + response.status,
+        );
         configuredModel = true;
         return;
     }
@@ -434,6 +443,11 @@ try {
         'formal-approval',
         (s) => s.approvals > 0 && !s.labels.includes(label),
     );
+} catch (error) {
+    record('stopped', {
+        reason: error instanceof Error ? error.message : 'Unexpected error',
+    });
+    throw error;
 } finally {
     await browser.close();
     for (const pr of prs) await provider.closePR(pr);
@@ -450,23 +464,23 @@ try {
     });
     assert.ok(removed.ok || removed.status === 404, 'QA label cleanup failed');
     if (configuredModel) {
-        const removedModel = await fetch(
+        const removedModel = await http(
             orgApi + '/delete-byok-config?modelId=' + modelId,
             { method: 'DELETE', headers: orgHeaders },
         );
         assert.ok(
-            removedModel.ok,
+            removedModel.status >= 200 && removedModel.status < 300,
             'Isolated QA provider cleanup HTTP ' + removedModel.status,
         );
     }
-    const disconnect = await fetch(
+    const disconnect = await http(
         target.apiBaseUrl +
             '/code-management/delete-integration?teamId=' +
             encodeURIComponent(session.teamId),
         { method: 'DELETE', headers: orgHeaders },
     );
     assert.ok(
-        disconnect.ok,
+        disconnect.status >= 200 && disconnect.status < 300,
         'Isolated QA integration cleanup HTTP ' + disconnect.status,
     );
 }
