@@ -170,86 +170,63 @@ async function configureReviewModel() {
         'Use a fresh QA tenant without saved credentials',
     );
     type Probe = { ok?: boolean; code?: string; httpStatus?: number };
-    const choices = [
-        {
-            provider: 'openai_compatible',
-            model: 'accounts/fireworks/models/deepseek-v4p1-flash',
-            apiKey: process.env.HANDOFF_QA_FIREWORKS_KEY,
-            baseURL: 'https://api.fireworks.ai/inference/v1',
-        },
-        {
-            provider: 'openai',
-            model: 'gpt-5.4-mini',
-            apiKey: process.env.HANDOFF_QA_OPENAI_KEY,
-            baseURL: undefined,
-        },
-        {
-            provider: 'anthropic',
-            model: 'claude-sonnet-4-6',
-            apiKey: process.env.HANDOFF_QA_ANTHROPIC_KEY,
-            baseURL: undefined,
-        },
-    ];
-    for (const choice of choices) {
-        if (!choice.apiKey) {
-            record('qa-model-probe', {
-                model: choice.model,
-                code: 'binding_missing',
-            });
-            continue;
-        }
-        const probe = await http<Probe & { data?: Probe }>(
-            orgApi + '/test-byok',
-            {
-                method: 'POST',
-                headers: orgHeaders,
-                body: choice,
-                timeoutMs: 45000,
-            },
-        );
-        const result = probe.body.data ?? probe.body;
-        record('qa-model-probe', {
-            model: choice.model,
-            status: probe.status,
-            usable: result.ok === true,
-            code: result.code,
-            upstreamStatus: result.httpStatus,
-        });
-        if (probe.status >= 300 || !result.ok) continue;
-        const configValue = {
-            version: 2,
-            credentials: [
-                {
-                    id: modelId,
-                    provider: choice.provider,
-                    apiKey: choice.apiKey,
-                    settings: choice.baseURL ? { baseURL: choice.baseURL } : {},
-                },
-            ],
-            models: [
-                { id: modelId, credentialId: modelId, model: choice.model },
-            ],
-            routing: {
-                mode: 'manual',
-                defaultModelId: modelId,
-                taskOverrides: {},
-            },
-        };
-        const response = await http(orgApi + '/create-or-update', {
-            method: 'POST',
-            headers: orgHeaders,
-            body: { key: 'byok_config', configValue },
-        });
-        assert.ok(
-            response.status >= 200 && response.status < 300,
-            'Isolated model setup HTTP ' + response.status,
-        );
-        configuredModel = true;
-        return;
-    }
-    throw Error(
-        'No configured QA inference credential passed the real model probe',
+    const choice = {
+        provider: process.env.E2E_LLM_PROVIDER,
+        model: process.env.E2E_LLM_MODEL,
+        baseURL: process.env.E2E_LLM_BASE_URL,
+        apiKey: process.env.E2E_LLM_API_KEY,
+    };
+    assert.equal(choice.provider, 'openai_compatible');
+    assert.equal(choice.baseURL, 'https://litellm.kodus.io/v1');
+    assert.ok(
+        choice.model && choice.apiKey && choice.apiKey !== 'preview-disabled',
+        'Missing E2E model binding',
     );
+    const probe = await http<Probe & { data?: Probe }>(orgApi + '/test-byok', {
+        method: 'POST',
+        headers: orgHeaders,
+        body: choice,
+        timeoutMs: 45000,
+    });
+    const result = probe.body.data ?? probe.body;
+    record('qa-model-probe', {
+        model: choice.model,
+        status: probe.status,
+        usable: result.ok === true,
+        code: result.code,
+        upstreamStatus: result.httpStatus,
+    });
+    assert.ok(
+        probe.status < 300 && result.ok,
+        'Designated E2E model probe failed',
+    );
+    const configValue = {
+        version: 2,
+        credentials: [
+            {
+                id: modelId,
+                provider: choice.provider,
+                apiKey: choice.apiKey,
+                settings: choice.baseURL ? { baseURL: choice.baseURL } : {},
+            },
+        ],
+        models: [{ id: modelId, credentialId: modelId, model: choice.model }],
+        routing: {
+            mode: 'manual',
+            defaultModelId: modelId,
+            taskOverrides: {},
+        },
+    };
+    const response = await http(orgApi + '/create-or-update', {
+        method: 'POST',
+        headers: orgHeaders,
+        body: { key: 'byok_config', configValue },
+    });
+    assert.ok(
+        response.status >= 200 && response.status < 300,
+        'Isolated model setup HTTP ' + response.status,
+    );
+    configuredModel = true;
 }
 const browser = await chromium.launch();
 try {

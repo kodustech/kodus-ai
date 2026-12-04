@@ -574,9 +574,10 @@ jobs:
                   HEAD_REF: ${{ steps.target.outputs.branch }}
                   GH_TEST_TOKEN: ${{ secrets.GH_TEST_TOKEN }}
                   GH_INTEGRATION_TOKEN: ${{ secrets.GH_INTEGRATION_TOKEN_PAID }}
-                  HANDOFF_QA_FIREWORKS_KEY: ${{ secrets.BYOK_FIREWORKS_API_KEY }}
-                  HANDOFF_QA_OPENAI_KEY: ${{ secrets.E2E_LLM_API_KEY || secrets.BYOK_OPENAI_API_KEY }}
-                  HANDOFF_QA_ANTHROPIC_KEY: ${{ secrets.BYOK_ANTHROPIC_API_KEY }}
+                  E2E_LLM_API_KEY: ${{ secrets.E2E_LLM_API_KEY }}
+                  E2E_LLM_PROVIDER: ${{ vars.E2E_LLM_PROVIDER || 'openai_compatible' }}
+                  E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
+                  E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
                   GH_TEST_REPO_CLOUD: ${{ secrets.GH_TEST_REPO_CLOUD }}
               run: |
                   set -euo pipefail
