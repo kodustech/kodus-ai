@@ -3,6 +3,7 @@
 import { useState } from "react";
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
+import { RecipeGuideDialog } from "@components/runtime/recipe-guide-dialog";
 import { Button } from "@components/ui/button";
 import { Heading } from "@components/ui/heading";
 import { Input } from "@components/ui/input";
@@ -702,10 +703,19 @@ export const NewEnvironmentPage = () => {
                                         )}
 
                                         <div className="flex flex-col gap-1.5">
-                                            <div className="flex items-center justify-between gap-2">
-                                                <Label htmlFor="env-wizard-recipe">
-                                                    Recipe YAML
-                                                </Label>
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex items-center gap-3">
+                                                    <Label htmlFor="env-wizard-recipe">
+                                                        Recipe YAML
+                                                    </Label>
+                                                    <RecipeGuideDialog
+                                                        onUseExample={(yaml) =>
+                                                            setRecipeContent(
+                                                                yaml,
+                                                            )
+                                                        }
+                                                    />
+                                                </div>
                                                 {!recipeContent.trim() && (
                                                     <button
                                                         type="button"

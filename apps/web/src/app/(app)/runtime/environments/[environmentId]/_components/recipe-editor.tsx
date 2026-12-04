@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { RecipeGuideDialog } from "@components/runtime/recipe-guide-dialog";
 import { RuntimeSection } from "@components/runtime/section";
 import { Button } from "@components/ui/button";
 import { toast } from "@components/ui/toaster/use-toast";
@@ -86,7 +87,12 @@ export const EnvironmentRecipeEditor = ({
                     </Button>
                 ) : undefined
             }>
-            <p className="text-text-tertiary text-xs">{sourceLabel}</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-text-tertiary text-xs">{sourceLabel}</p>
+                <RecipeGuideDialog
+                    onUseExample={canEdit ? (yaml) => setDraft(yaml) : undefined}
+                />
+            </div>
             <textarea
                 aria-label="Environment recipe YAML"
                 value={draft}
