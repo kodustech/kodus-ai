@@ -44,7 +44,13 @@ describe('GitHub connections in one workspace', () => {
             },
         };
         svc.assertGithubOAuthEnv = jest.fn();
-        svc.configService = { get: () => 'https://app.example.test/' };
+        // Every URL setting is the web app's; the App stays on github.com.
+        svc.configService = {
+            get: (key: string) =>
+                key === 'API_GITHUB_APP_HOST'
+                    ? undefined
+                    : 'https://app.example.test/',
+        };
         svc.createOctokitInstance = jest.fn().mockReturnValue(appOctokit);
         svc.createUserOctokit = jest.fn().mockReturnValue({
             paginate: jest.fn().mockResolvedValue([{ id: 4242 }]),

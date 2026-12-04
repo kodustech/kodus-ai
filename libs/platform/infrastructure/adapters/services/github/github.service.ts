@@ -836,7 +836,8 @@ export class GithubService
 
         progress.step = 'check-existing-links';
         // Every active link, not one of them: an installation linked to the
-        // caller's organization may also be linked to another one.
+        // caller's organization may also be linked to another one. A link made
+        // on another server names another installation with the same id.
         const linked = (
             await Promise.all(
                 [Number(installationId), installationId].map((id) =>
@@ -846,7 +847,14 @@ export class GithubService
                     }),
                 ),
             )
-        ).flat();
+        )
+            .flat()
+            .filter(
+                (integration) =>
+                    !this.appInstallationLinkedElsewhere(
+                        integration?.authDetails,
+                    ),
+            );
         if (
             linked.some(
                 (integration) =>
@@ -9402,7 +9410,10 @@ This is an experimental feature that generates committable changes. Review the d
         return result;
     }
 
-    /** Active credentials, other than `authIntegrationId`, on the same installation. */
+    /**
+     * Active credentials, other than `authIntegrationId`, on the same
+     * installation: same id, linked on the App's server.
+     */
     private async otherLinksOfInstallation(
         installationId: string | number,
         authIntegrationId: string,
@@ -9416,7 +9427,12 @@ This is an experimental feature that generates committable changes. Review the d
                     }),
                 ),
             )
-        ).flat();
+        )
+            .flat()
+            .filter(
+                (auth) =>
+                    !this.appInstallationLinkedElsewhere(auth?.authDetails),
+            );
         return [
             ...new Set(
                 linked

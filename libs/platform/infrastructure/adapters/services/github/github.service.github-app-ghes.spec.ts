@@ -172,7 +172,7 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
             fetchSpy.mockRestore();
         });
 
-        function linkableService() {
+        function linkableService(existingLinks: any[] = []) {
             const svc = createService({
                 ...appEnv,
                 API_GITHUB_PRIVATE_KEY: privateKey,
@@ -182,7 +182,11 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
             const authIntegrations: any[] = [];
             const integrations: any[] = [];
             svc.authIntegrationService = {
-                find: jest.fn().mockResolvedValue([]),
+                find: jest.fn(async (filter: any) =>
+                    typeof filter.authDetails.installationId === 'number'
+                        ? existingLinks
+                        : [],
+                ),
                 create: jest.fn(async (record: any) => {
                     authIntegrations.push(record);
                     return record;
@@ -251,6 +255,39 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
             );
             expect(new Set(origins)).toEqual(
                 new Set(['https://ghe.example.com']),
+            );
+        });
+
+        it('is not blocked by another organization linking the same id on another server', async () => {
+            const { svc } = linkableService([
+                {
+                    organization: { uuid: 'other-org' },
+                    authDetails: {
+                        authMode: AuthMode.OAUTH,
+                        installationId: Number(INSTALLATION),
+                    },
+                },
+            ]);
+
+            const result = await link(svc);
+
+            expect(result.success).toBe(true);
+        });
+
+        it('refuses an installation another organization linked on the App host', async () => {
+            const { svc } = linkableService([
+                {
+                    organization: { uuid: 'other-org' },
+                    authDetails: {
+                        authMode: AuthMode.OAUTH,
+                        installationId: Number(INSTALLATION),
+                        host: 'https://ghe.example.com',
+                    },
+                },
+            ]);
+
+            await expect(link(svc)).rejects.toThrow(
+                'This GitHub installation is already connected to another Kodus organization.',
             );
         });
 
@@ -331,9 +368,14 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
                 { authMode: AuthMode.OAUTH, installationId: '42' },
             );
 
-            await expect(
-                svc.getGithubAuthDetails(organizationAndTeamData),
-            ).rejects.toThrow(/made on https:\/\/github\.com.*Reconnect/);
+            const error = await svc
+                .getGithubAuthDetails(organizationAndTeamData)
+                .catch((e: unknown) => e);
+
+            expect(error).toBeInstanceOf(InstallationUnavailableError);
+            expect(error.message).toBe(
+                "This GitHub connection was made on https://github.com, but this Kodus deployment's GitHub App is on https://ghe.example.com. Reconnect GitHub.",
+            );
         });
 
         it('refuses an install linked on GHES when the App is on github.com', async () => {
@@ -390,7 +432,7 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
     });
 
     describe('disconnecting an App install', () => {
-        function disconnectable(storedHost?: string) {
+        function disconnectable(storedHost?: string, otherLinks: any[] = []) {
             const svc = createService({
                 API_GITHUB_APP_HOST: 'https://ghe.example.com',
             });
@@ -399,7 +441,11 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
                 .fn()
                 .mockReturnValue({ apps: { deleteInstallation } });
             svc.authIntegrationService = {
-                find: jest.fn().mockResolvedValue([]),
+                find: jest.fn(async (filter: any) =>
+                    typeof filter.authDetails.installationId === 'number'
+                        ? otherLinks
+                        : [],
+                ),
             };
             svc.integrationService = {
                 findOne: jest.fn().mockResolvedValue({
@@ -427,6 +473,47 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
             expect(deleteInstallation).toHaveBeenCalledWith({
                 installation_id: '42',
             });
+        });
+
+        it('uninstalls when the only other link with that id was made on another server', async () => {
+            const { svc, deleteInstallation } = disconnectable(
+                'https://ghe.example.com',
+                [
+                    {
+                        uuid: 'stale',
+                        authDetails: {
+                            authMode: AuthMode.OAUTH,
+                            installationId: 42,
+                        },
+                    },
+                ],
+            );
+
+            await svc.deleteWebhook({ organizationAndTeamData });
+
+            expect(deleteInstallation).toHaveBeenCalledWith({
+                installation_id: '42',
+            });
+        });
+
+        it('keeps it installed for another link with that id on the App host', async () => {
+            const { svc, deleteInstallation } = disconnectable(
+                'https://ghe.example.com',
+                [
+                    {
+                        uuid: 'a2',
+                        authDetails: {
+                            authMode: AuthMode.OAUTH,
+                            installationId: 42,
+                            host: 'https://ghe.example.com',
+                        },
+                    },
+                ],
+            );
+
+            await svc.deleteWebhook({ organizationAndTeamData });
+
+            expect(deleteInstallation).not.toHaveBeenCalled();
         });
 
         it('does not uninstall what its id names on the App host when it was linked elsewhere', async () => {
