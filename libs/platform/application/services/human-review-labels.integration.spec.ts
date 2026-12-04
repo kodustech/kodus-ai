@@ -71,6 +71,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             let state = 'open';
             let changedFilesCount: number | undefined;
             let userAddsDuringWrite = false;
+            let reads = 0;
             let humanRemoval: string | undefined;
             let pushDuringWrite = false;
             let fail = false;
@@ -85,6 +86,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     options.method === 'GET' &&
                     path === '/repos/test/sample/pulls/9'
                 ) {
+                    reads++;
                     body = {
                         number: 9,
                         html_url: 'https://github.com/test/sample/pull/9',
@@ -329,6 +331,32 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             config.humanReviewLabelEnabled = false;
             await refresh(false);
             expect([...labels]).toEqual(['maintenance']);
+            const disabledReads = reads;
+            await refresh(false);
+            expect(reads).toBe(disabledReads);
+            config.reviewSettingsError = true;
+            await refresh(false);
+            for (let attempt = 1; attempt <= 10; attempt++) {
+                const [scheduled] = await db.query(
+                    "SELECT failures,next_check='infinity' AS suspended,extract(epoch from (next_check-now())) AS seconds FROM kodus_workflow.human_review_labels WHERE target->>'teamAutomationId'=$1",
+                    [target.teamAutomationId],
+                );
+                expect(scheduled.failures).toBe(attempt);
+                expect(scheduled.suspended).toBe(attempt === 10);
+                if (attempt < 10) {
+                    expect(Number(scheduled.seconds)).toBeGreaterThan(
+                        59 * Math.min(360, 2 ** (attempt - 1)),
+                    );
+                    await db.query(
+                        "UPDATE kodus_workflow.human_review_labels SET next_check=now() WHERE target->>'teamAutomationId'=$1",
+                        [target.teamAutomationId],
+                    );
+                    await service.retryDue();
+                }
+            }
+            await service.retryDue();
+            expect(reads).toBe(disabledReads);
+            config.reviewSettingsError = false;
             config.humanReviewLabelEnabled = true;
             fail = true;
             await refresh();

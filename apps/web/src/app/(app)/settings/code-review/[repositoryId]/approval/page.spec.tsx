@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom";
 
+import { useState } from "react";
 import { toast } from "@components/ui/toaster/use-toast";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -12,7 +13,12 @@ import {
 } from "@testing-library/react";
 import { FormProvider, useForm } from "react-hook-form";
 
+import { EnableCommittableSuggestions } from "../general/_components/enable-committable-suggestions";
 import Approval from "./page";
+
+jest.mock("@services/setup/hooks", () => ({
+    useSuspenseGetConnections: () => [],
+}));
 
 const save = jest.fn();
 let canEdit = true;
@@ -69,11 +75,13 @@ jest.mock("@services/parameters/fetch", () => ({
     createOrUpdateCodeReviewParameter: (...args: unknown[]) => save(...args),
 }));
 
-function Host() {
+function Host({ general = false }: { general?: boolean }) {
+    const [onGeneral, setOnGeneral] = useState(general);
     const form = useForm({
         disabled: !canEdit,
         mode: "all",
         defaultValues: {
+            enableCommittableSuggestions: { value: true, level: "global" },
             pullRequestApprovalActive: { value: false, level: "global" },
             approvalPolicies: { value: [], level: "global" },
             approvalSensitivePaths: { value: [], level: "global" },
@@ -86,7 +94,16 @@ function Host() {
     });
     return (
         <FormProvider {...form}>
-            <Approval />
+            {onGeneral ? (
+                <>
+                    <EnableCommittableSuggestions />
+                    <button onClick={() => setOnGeneral(false)}>
+                        Approval tab
+                    </button>
+                </>
+            ) : (
+                <Approval />
+            )}
         </FormProvider>
     );
 }
@@ -217,4 +234,32 @@ it("saves automatic approval after hiding an invalid unsaved label name", async 
     fireEvent.click(submit);
     await waitFor(() => expect(save).toHaveBeenCalled());
     expect(save.mock.calls[0][0]).toEqual({ pullRequestApprovalActive: true });
+});
+
+it("accepts a non-GitHub save after visiting General with a disabled registered field", async () => {
+    github = false;
+    jest.mocked(toast).mockClear();
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <Host general />
+        </QueryClientProvider>,
+    );
+    expect(screen.getByRole("switch")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Approval tab" }));
+    fireEvent.click(
+        await screen.findByRole("switch", { name: "Automatic PR approval" }),
+    );
+    const button = screen.getByRole("button", { name: "Save settings" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith({
+            description: "Settings saved",
+            variant: "success",
+        }),
+    );
+    expect(save.mock.calls[0][0]).toEqual({ pullRequestApprovalActive: true });
+    expect(
+        screen.getByRole("switch", { name: "Automatic PR approval" }),
+    ).toBeChecked();
 });
