@@ -658,56 +658,62 @@ export const NewEnvironmentPage = () => {
                                                                 }
                                                             </span>
                                                             <div className="flex flex-wrap items-center gap-3">
-                                                                <div className="flex items-center gap-1.5">
-                                                                    <span className="text-text-tertiary font-mono text-xs">
-                                                                        ws/
-                                                                    </span>
-                                                                    <div className="w-40">
-                                                                        <Input
-                                                                            aria-label={`Mount folder for ${repo.repositoryName}`}
-                                                                            value={
-                                                                                repo.alias
-                                                                            }
-                                                                            onChange={(
-                                                                                e,
-                                                                            ) =>
-                                                                                updateRepo(
-                                                                                    repo.repositoryId,
-                                                                                    {
-                                                                                        alias: e
-                                                                                            .target
-                                                                                            .value,
-                                                                                    },
-                                                                                )
-                                                                            }
-                                                                            aria-invalid={
-                                                                                !!err
-                                                                            }
-                                                                        />
-                                                                    </div>
-                                                                </div>
                                                                 {selected.length >
                                                                     1 && (
-                                                                    <label className="text-text-secondary flex cursor-pointer items-center gap-2 text-xs">
-                                                                        <Switch
-                                                                            size="sm"
-                                                                            checked={
-                                                                                repo.pairBranches
-                                                                            }
-                                                                            onCheckedChange={(
-                                                                                pairBranches,
-                                                                            ) =>
-                                                                                updateRepo(
-                                                                                    repo.repositoryId,
-                                                                                    {
-                                                                                        pairBranches,
-                                                                                    },
-                                                                                )
-                                                                            }
-                                                                        />
-                                                                        Match PR
-                                                                        branch
-                                                                    </label>
+                                                                    <>
+                                                                        <div className="flex items-center gap-1.5">
+                                                                            <span className="text-text-tertiary text-xs">
+                                                                                Folder:
+                                                                            </span>
+                                                                            <span className="text-text-tertiary font-mono text-xs">
+                                                                                ws/
+                                                                            </span>
+                                                                            <div className="w-56">
+                                                                                <Input
+                                                                                    aria-label={`Mount folder for ${repo.repositoryName}`}
+                                                                                    value={
+                                                                                        repo.alias
+                                                                                    }
+                                                                                    onChange={(
+                                                                                        e,
+                                                                                    ) =>
+                                                                                        updateRepo(
+                                                                                            repo.repositoryId,
+                                                                                            {
+                                                                                                alias: e
+                                                                                                    .target
+                                                                                                    .value,
+                                                                                            },
+                                                                                        )
+                                                                                    }
+                                                                                    aria-invalid={
+                                                                                        !!err
+                                                                                    }
+                                                                                />
+                                                                            </div>
+                                                                        </div>
+                                                                        <label className="text-text-secondary flex cursor-pointer items-center gap-2 text-xs">
+                                                                            <Switch
+                                                                                size="sm"
+                                                                                checked={
+                                                                                    repo.pairBranches
+                                                                                }
+                                                                                onCheckedChange={(
+                                                                                    pairBranches,
+                                                                                ) =>
+                                                                                    updateRepo(
+                                                                                        repo.repositoryId,
+                                                                                        {
+                                                                                            pairBranches,
+                                                                                        },
+                                                                                    )
+                                                                                }
+                                                                            />
+                                                                            Match
+                                                                            PR
+                                                                            branch
+                                                                        </label>
+                                                                    </>
                                                                 )}
                                                                 <Button
                                                                     type="button"
