@@ -414,7 +414,7 @@ export const NewEnvironmentPage = () => {
 
             <Page.Content>
                 {mode === "choose" ? (
-                    <div className="grid max-w-4xl gap-5 md:grid-cols-2">
+                    <div className="grid w-full gap-5 md:grid-cols-2">
                         {/* Path 1: With your agent or CLI */}
                         <div className="border-card-lv3/60 bg-card-lv1 flex flex-col justify-between gap-6 rounded-xl border p-6">
                             <div className="flex flex-col gap-5">
@@ -517,7 +517,7 @@ export const NewEnvironmentPage = () => {
                         </div>
                     </div>
                 ) : (
-                    <div className="border-card-lv3/60 bg-card-lv1 flex max-w-4xl flex-col rounded-xl border p-6">
+                    <div className="border-card-lv3/60 bg-card-lv1 flex w-full flex-col rounded-xl border p-6">
                         {/* Step 1: Name, repositories & recipe */}
                         <div className="flex gap-4">
                             <div className="flex flex-col items-center">
