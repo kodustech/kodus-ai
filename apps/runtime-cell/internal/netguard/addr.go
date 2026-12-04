@@ -20,6 +20,13 @@ var (
 	benchmark = mustCIDR("198.18.0.0/15")
 	ietf      = mustCIDR("192.0.0.0/24")
 	reserved  = mustCIDR("240.0.0.0/4")
+	// NAT64 (RFC 6052 well-known prefix) carries an IPv4 address in its last
+	// four bytes: through a translator, 64:ff9b::a9fe:a9fe is the metadata service.
+	nat64 = mustCIDR("64:ff9b::/96")
+	// Local-use NAT64 (RFC 8215) and 6to4 / Teredo name no public host a claim needs.
+	nat64Local = mustCIDR("64:ff9b:1::/48")
+	sixToFour  = mustCIDR("2002::/16")
+	teredo     = mustCIDR("2001::/32")
 )
 
 func mustCIDR(s string) *net.IPNet {
@@ -96,6 +103,14 @@ func RefusedDestination(ip net.IP, internal []*net.IPNet) string {
 	}
 	if ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
 		return "special_address"
+	}
+	if ip.To4() == nil {
+		if nat64.Contains(ip) {
+			return RefusedDestination(net.IP(ip.To16()[12:]), internal)
+		}
+		if nat64Local.Contains(ip) || sixToFour.Contains(ip) || teredo.Contains(ip) {
+			return "special_address"
+		}
 	}
 	v4 := ip.To4()
 	special := ip.IsLoopback() || ip.IsPrivate() ||

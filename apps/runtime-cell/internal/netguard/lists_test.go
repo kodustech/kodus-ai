@@ -138,3 +138,25 @@ func TestS59EveryAPIDenialLeavesEverySource(t *testing.T) {
 		t.Fatalf("refused %d of %d", len(refused), len(hosts))
 	}
 }
+
+// A Kodus host or the host provider's control plane is on the list: an approval
+// for them, whoever makes it, never reaches the claim. A deployment whose
+// hosts differ adds them with -deny-hosts.
+func TestKodusAndTheHostProvidersControlHostsAreDenied(t *testing.T) {
+	var zero DenyList
+	for _, h := range []string{"kodus.io", "api.kodus.io", "evidence.kodus.io", "a.b.kodus.io", "api.agent37.com", "agent37.app", "sandbox.agent37.app", "abc123.agent37.app"} {
+		if !zero.Denies(h) {
+			t.Errorf("%s: a claim could reach Kodus or its host provider", h)
+		}
+	}
+	for _, h := range []string{"notkodus.io", "kodus.io.example.com", "notagent37.app"} {
+		if zero.Denies(h) {
+			t.Errorf("%s denied: it is not Kodus's", h)
+		}
+	}
+	// The evidence endpoint is the only Kodus name a cell may be told it owns, and only that exact host.
+	owned := ParseOwnedHosts("evidence.kodus.io")
+	if OnKodusDenyList("evidence.kodus.io", owned) || !OnKodusDenyList("api.kodus.io", owned) {
+		t.Error("an owned host opens more than its exact name")
+	}
+}

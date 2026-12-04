@@ -21,6 +21,19 @@ func TestRefusedDestination(t *testing.T) {
 		"10.20.0.7":       "",
 		"93.184.216.34":   "",
 		"192.0.2.10":      "",
+		// IPv4 spelled as IPv6, and translators that carry an IPv4 address.
+		"::ffff:169.254.169.254": "link_local",
+		"::ffff:10.0.0.5":        "internal_address",
+		"::ffff:127.0.0.1":       "internal_address",
+		"64:ff9b::a9fe:a9fe":     "link_local",
+		"64:ff9b::a00:5":         "internal_address",
+		"64:ff9b::5db8:d822":     "",
+		"64:ff9b:1::1":           "special_address",
+		"2002:a9fe:a9fe::1":      "special_address",
+		"2001:0:4136:e378::1":    "special_address",
+		"fe80::1":                "link_local",
+		"fd00:ec2::254":          "internal_address",
+		"::1":                    "internal_address",
 	}
 	for ip, want := range cases {
 		if got := RefusedDestination(net.ParseIP(ip), own); got != want {
