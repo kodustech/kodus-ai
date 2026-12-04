@@ -191,6 +191,20 @@ import {
  * `code` and message are what tell a transport failure, so they are kept;
  * its `config` holds the token, so it is not passed on.
  */
+/** Gitea's answer to a hook type it does not have, such as `forgejo`. */
+function isInvalidHookTypeError(result: {
+    error?: unknown;
+    response?: { status?: number };
+}): boolean {
+    const message = (result?.error as { message?: unknown } | undefined)
+        ?.message;
+    return (
+        result?.response?.status === 422 &&
+        typeof message === 'string' &&
+        message.startsWith('Invalid hook type')
+    );
+}
+
 function throwIfForgejoFailed(result: {
     error?: unknown;
     response?: { status?: number; headers?: unknown };
@@ -4673,12 +4687,12 @@ export class ForgejoService implements Omit<
                 );
 
                 if (!existingHook) {
-                    throwIfForgejoFailed(
-                        await repoCreateHook({
+                    const createHook = (type: 'forgejo' | 'gitea') =>
+                        repoCreateHook({
                             client,
                             path,
                             body: {
-                                type: 'forgejo',
+                                type,
                                 config: {
                                     url: webhookUrl,
                                     content_type: 'json',
@@ -4686,8 +4700,16 @@ export class ForgejoService implements Omit<
                                 events: desiredEvents,
                                 active: true,
                             },
-                        }),
-                    );
+                        });
+
+                    let created = await createHook('forgejo');
+                    // Gitea has no `forgejo` hook type and answers 422. A
+                    // `gitea` hook carries the same payload and the same
+                    // X-Gitea-Event header, which the receiver already reads.
+                    if (isInvalidHookTypeError(created)) {
+                        created = await createHook('gitea');
+                    }
+                    throwIfForgejoFailed(created);
 
                     this.logger.log({
                         message: 'Forgejo webhook created',
