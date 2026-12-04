@@ -30,6 +30,8 @@ A completed, clean review that needs a person shows **Kody review passed · Huma
 
 Under **Code review → Approval**, turn on **Add a GitHub label** to mark these pull requests. The default name is `kody-ready-for-human-review`. Choose a name distinct from your approval policy labels. A new commit clears the managed label until Kody completes another clean review of that commit. Labeling is off by default.
 
+If someone removes the label from a pull request, Kody respects that choice for the current review. The review still shows that human approval is required. A new clean review can apply the label again.
+
 ## Approval policies
 
 Each policy has a name, a switch and optional conditions. All conditions within a policy must match. Any enabled policy can authorize approval; the first match in the saved order is recorded on the PR.
