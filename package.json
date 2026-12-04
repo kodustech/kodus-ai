@@ -214,7 +214,7 @@
         "docker:start:worker": "docker compose -f docker-compose.dev.yml --profile local-db up worker db_postgres db_mongodb",
         "docker:start:env": "bash ./scripts/docker/docker-start-env.sh",
         "docker:prod:sim": "bash ./scripts/docker/simulate-prod.sh",
-        "sentry:sourcemaps": "sentry-cli sourcemaps inject --org kodus --project kodus-orchestrator ./dist && sentry-cli sourcemaps upload --org kodus --project kodus-orchestrator ./dist",
+        "sentry:sourcemaps": "sentry sourcemap inject --org kodus --project kodus-orchestrator ./dist && sentry sourcemap upload --org kodus --project kodus-orchestrator ./dist",
         "typecheck": "tsc --noEmit -p tsconfig.json",
         "typecheck:libs-gate": "bash scripts/typecheck-libs-gate.sh",
         "kodus:catalog:check": "TS_NODE_PROJECT=tsconfig.json node -r ts-node/register/transpile-only -r tsconfig-paths/register scripts/check-kodus-catalog-prices.ts",
