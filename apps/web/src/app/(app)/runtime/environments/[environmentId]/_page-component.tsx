@@ -483,59 +483,6 @@ export const EnvironmentDetailPage = ({
                                             </p>
                                         )}
                                     </RuntimeSection>
-                                    <RuntimeDisclosure
-                                        id={ENVIRONMENT_SECTION.setup}
-                                        title="Last setup"
-                                        summary={setupTakeaway(env)}
-                                        defaultOpen={isEnvironmentBusy(env)}>
-                                        <EnvironmentSetupCard env={env} />
-                                        {repositories.some(
-                                            (repo) => repo.lastSetupSha,
-                                        ) && (
-                                            <TableContainer>
-                                                <Table aria-label="Repository commits in the last setup">
-                                                    <TableBody>
-                                                        {repositories.map(
-                                                            (repo) => (
-                                                                <TableRow
-                                                                    key={
-                                                                        repo.repositoryId
-                                                                    }>
-                                                                    <TableCell>
-                                                                        {repo.fullName ||
-                                                                            repo.repositoryName}
-                                                                    </TableCell>
-                                                                    <TableCell>
-                                                                        {repo.lastSetupSha ? (
-                                                                            <code
-                                                                                title={
-                                                                                    repo.lastSetupSha
-                                                                                }>
-                                                                                {shortSha(
-                                                                                    repo.lastSetupSha,
-                                                                                )}
-                                                                            </code>
-                                                                        ) : (
-                                                                            <span className="text-text-tertiary">
-                                                                                Not
-                                                                                in
-                                                                                the
-                                                                                last
-                                                                                setup
-                                                                            </span>
-                                                                        )}
-                                                                    </TableCell>
-                                                                </TableRow>
-                                                            ),
-                                                        )}
-                                                    </TableBody>
-                                                </Table>
-                                            </TableContainer>
-                                        )}
-                                        <KodyAttempts
-                                            learn={env.setup?.learn}
-                                        />
-                                    </RuntimeDisclosure>
                                 </div>
                                 {env.machineSize !== undefined && (
                                     <RuntimeSection
@@ -562,6 +509,50 @@ export const EnvironmentDetailPage = ({
                                     </RuntimeSection>
                                 )}
                             </div>
+                            <RuntimeDisclosure
+                                id={ENVIRONMENT_SECTION.setup}
+                                title="Last setup"
+                                summary={setupTakeaway(env)}
+                                defaultOpen={isEnvironmentBusy(env)}>
+                                <EnvironmentSetupCard env={env} />
+                                {repositories.some(
+                                    (repo) => repo.lastSetupSha,
+                                ) && (
+                                    <TableContainer>
+                                        <Table aria-label="Repository commits in the last setup">
+                                            <TableBody>
+                                                {repositories.map((repo) => (
+                                                    <TableRow
+                                                        key={repo.repositoryId}>
+                                                        <TableCell>
+                                                            {repo.fullName ||
+                                                                repo.repositoryName}
+                                                        </TableCell>
+                                                        <TableCell>
+                                                            {repo.lastSetupSha ? (
+                                                                <code
+                                                                    title={
+                                                                        repo.lastSetupSha
+                                                                    }>
+                                                                    {shortSha(
+                                                                        repo.lastSetupSha,
+                                                                    )}
+                                                                </code>
+                                                            ) : (
+                                                                <span className="text-text-tertiary">
+                                                                    Not in the
+                                                                    last setup
+                                                                </span>
+                                                            )}
+                                                        </TableCell>
+                                                    </TableRow>
+                                                ))}
+                                            </TableBody>
+                                        </Table>
+                                    </TableContainer>
+                                )}
+                                <KodyAttempts learn={env.setup?.learn} />
+                            </RuntimeDisclosure>
                         </div>
                         {tab === "advanced" && (
                             <div
@@ -628,6 +619,23 @@ export const EnvironmentDetailPage = ({
                                     )}
                                     previewSecrets={env.previewSecrets}
                                 />
+                                {hasBake && !isEnvironmentBusy(env) && (
+                                    <RuntimeDisclosure
+                                        id={ENVIRONMENT_SECTION.simulation}
+                                        title="Simulate on past PRs"
+                                        summary="Run Proof on open or merged PRs without posting comments.">
+                                        <SimulateOnPastPrs
+                                            environmentId={env.environmentId}
+                                            repositoryName={env.repositoryName}
+                                            repositories={
+                                                repositories.length > 1
+                                                    ? repositories
+                                                    : undefined
+                                            }
+                                            canEdit={canEdit}
+                                        />
+                                    </RuntimeDisclosure>
+                                )}
                             </div>
                         )}
                     </>
@@ -675,24 +683,6 @@ export const EnvironmentDetailPage = ({
                     repositoryId={env.repositoryId}
                     canManage={canManageRuntime && !runOnly}
                 />
-
-                {!runOnly && hasBake && !isEnvironmentBusy(env) && (
-                    <RuntimeSection
-                        id={ENVIRONMENT_SECTION.simulation}
-                        title="Simulate on past PRs"
-                        description="Runs Kody Runtime on pull requests already merged or open, with the current setup, to see what it would have said. Nothing is posted.">
-                        <SimulateOnPastPrs
-                            environmentId={env.environmentId}
-                            repositoryName={env.repositoryName}
-                            repositories={
-                                repositories.length > 1
-                                    ? repositories
-                                    : undefined
-                            }
-                            canEdit={canEdit}
-                        />
-                    </RuntimeSection>
-                )}
 
                 {!runOnly && (
                     <EnvironmentSuiteSection

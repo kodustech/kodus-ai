@@ -107,7 +107,7 @@ export const SimulateOnPastPrs = ({
                         }}
                         disabled={!canEdit || !environmentId}>
                         <SelectTrigger
-                            className="w-64"
+                            className="w-72 shrink-0 whitespace-nowrap"
                             aria-label="Repository of the pull requests">
                             <SelectValue />
                         </SelectTrigger>
