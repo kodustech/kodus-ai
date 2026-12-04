@@ -49,12 +49,12 @@ export class HumanReviewLabelsService {
             const rows = track
                 ? await this.db.query(
                       `INSERT INTO ${table}(key,target) VALUES ($1,$2)
-                        ON CONFLICT (key) DO UPDATE SET target=excluded.target, revision=${table}.revision+1, next_check=now()
+                        ON CONFLICT (key) DO UPDATE SET target=excluded.target, revision=gen_random_uuid(), next_check=now()
                         RETURNING key`,
                       [key, target],
                   )
                 : await this.db.query(
-                      `UPDATE ${table} SET revision=revision+1, next_check=now() WHERE key=$1 RETURNING key`,
+                      `UPDATE ${table} SET revision=gen_random_uuid(), next_check=now() WHERE key=$1 RETURNING key`,
                       [key],
                   );
             if (rows.length) await this.reconcile(key);
@@ -186,7 +186,7 @@ export class HumanReviewLabelsService {
                                 PlatformType.GITHUB,
                             );
                         await tx.query(
-                            `UPDATE ${table} SET managed=NULL,revision=revision+1 WHERE key=$1`,
+                            `UPDATE ${table} SET managed=NULL,revision=gen_random_uuid() WHERE key=$1`,
                             [key],
                         );
                         return true;
@@ -196,7 +196,7 @@ export class HumanReviewLabelsService {
                         // response or a crash still leaves a name to clean up.
                         if (!row.managed) {
                             await tx.query(
-                                `UPDATE ${table} SET managed=$2,revision=revision+1 WHERE key=$1`,
+                                `UPDATE ${table} SET managed=$2,revision=gen_random_uuid() WHERE key=$1`,
                                 [key, name],
                             );
                         } else {
@@ -205,7 +205,7 @@ export class HumanReviewLabelsService {
                                 PlatformType.GITHUB,
                             );
                             await tx.query(
-                                `UPDATE ${table} SET revision=revision+1 WHERE key=$1`,
+                                `UPDATE ${table} SET revision=gen_random_uuid() WHERE key=$1`,
                                 [key],
                             );
                         }
