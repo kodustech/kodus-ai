@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { RelativeTime } from "@components/runtime/relative-time";
 import { RuntimeSection } from "@components/runtime/section";
-import { Button } from "@components/ui/button";
 import { Input } from "@components/ui/input";
 import { Label } from "@components/ui/label";
 import {
@@ -71,21 +70,45 @@ const PreviewSettingsForm = ({ view }: { view: RuntimePreviewSettingsView }) => 
     const used = view.usedMinutesThisMonth;
     const cap = view.settings.monthlyMachineMinutes;
 
+    const commitDraft = (nextDraft: PreviewSettingsDraft, rollbackDraft?: PreviewSettingsDraft) => {
+        if (!view.available || update.isPending) return;
+        const nextParsed = previewSettingsFromDraft(nextDraft);
+        if (!nextParsed.ok) return;
+        if (JSON.stringify(nextDraft) === JSON.stringify(draftOf(view))) return;
+        update.mutate(nextParsed.settings, {
+            onSuccess: () =>
+                toast({
+                    variant: "success",
+                    title: "Preview settings saved",
+                    description: "They apply the next time a preview opens.",
+                }),
+            onError: (error) => {
+                if (rollbackDraft) setDraft(rollbackDraft);
+                toast({
+                    variant: "danger",
+                    title: "Couldn't save the preview settings",
+                    description: runtimeErrorMessage(error, {
+                        fallback: "Try again in a moment.",
+                        403: "Only the owner of the organization can change them.",
+                    }),
+                });
+            },
+        });
+    };
+
+    const setAndSave = (patch: Partial<PreviewSettingsDraft>) => {
+        const previous = draft;
+        const next = { ...draft, ...patch };
+        setDraft(next);
+        commitDraft(next, previous);
+    };
+
     return (
         <form
             className="flex flex-col gap-5"
             onSubmit={(event) => {
                 event.preventDefault();
-                if (!parsed.ok || !dirty) return;
-                update.mutate(parsed.settings, {
-                    onSuccess: () => toast({ variant: "success", title: "Preview settings saved", description: "They apply the next time a preview opens." }),
-                    onError: (error) =>
-                        toast({
-                            variant: "danger",
-                            title: "Couldn't save the preview settings",
-                            description: runtimeErrorMessage(error, { fallback: "Try again in a moment.", 403: "Only the owner of the organization can change them." }),
-                        }),
-                });
+                commitDraft(draft);
             }}>
             {!view.available && (
                 <p className="text-warning text-sm" role="status">
@@ -93,7 +116,7 @@ const PreviewSettingsForm = ({ view }: { view: RuntimePreviewSettingsView }) => 
                 </p>
             )}
             <label className="flex items-center gap-3 text-sm">
-                <Switch checked={draft.enabled} disabled={disabled} onCheckedChange={(enabled) => set({ enabled })} aria-label="Previews" />
+                <Switch checked={draft.enabled} disabled={disabled} onCheckedChange={(enabled) => setAndSave({ enabled })} aria-label="Previews" />
                 <span className="flex flex-col">
                     <span className="text-text-primary">Previews {draft.enabled ? "on" : "off"}</span>
                     <span className="text-text-tertiary text-xs">
@@ -103,7 +126,7 @@ const PreviewSettingsForm = ({ view }: { view: RuntimePreviewSettingsView }) => 
             </label>
             <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Pull requests from forks" hint="When on, only a commit a maintainer approved and a Run tested, and never with your secrets.">
-                    <Select value={draft.forks} onValueChange={(v) => set({ forks: v === "members" ? "members" : "off" })} disabled={disabled}>
+                    <Select value={draft.forks} onValueChange={(v) => setAndSave({ forks: v === "members" ? "members" : "off" })} disabled={disabled}>
                         <SelectTrigger aria-label="Pull requests from forks">
                             <SelectValue />
                         </SelectTrigger>
@@ -114,10 +137,21 @@ const PreviewSettingsForm = ({ view }: { view: RuntimePreviewSettingsView }) => 
                     </Select>
                 </Field>
                 <Field label="Stop after this many idle minutes" hint="15 by default. A stopped preview wakes on the next visit.">
-                    <Input type="number" min={5} max={60} step={1} inputMode="numeric" aria-label="Idle minutes" value={draft.idleMinutes} disabled={disabled} onChange={(e) => set({ idleMinutes: e.target.value })} />
+                    <Input
+                        type="number"
+                        min={5}
+                        max={60}
+                        step={1}
+                        inputMode="numeric"
+                        aria-label="Idle minutes"
+                        value={draft.idleMinutes}
+                        disabled={disabled}
+                        onChange={(e) => set({ idleMinutes: e.target.value })}
+                        onBlur={() => commitDraft(draft)}
+                    />
                 </Field>
                 <Field label="Longest time per start" hint="2 hours by default; a visit after it boots the preview again.">
-                    <Select value={String(draft.ceilingMinutes)} onValueChange={(v) => set({ ceilingMinutes: Number(v) })} disabled={disabled}>
+                    <Select value={String(draft.ceilingMinutes)} onValueChange={(v) => setAndSave({ ceilingMinutes: Number(v) })} disabled={disabled}>
                         <SelectTrigger aria-label="Longest time per start">
                             <SelectValue />
                         </SelectTrigger>
@@ -133,7 +167,18 @@ const PreviewSettingsForm = ({ view }: { view: RuntimePreviewSettingsView }) => 
                 <Field
                     label="Monthly cap (machine-minutes)"
                     hint={`Empty: no cap. ${used === null ? "" : `Used this month: ${used.toLocaleString()}${cap ? ` of ${cap.toLocaleString()}` : ""}. `}Past it, previews do not start until next month.`}>
-                    <Input type="number" min={60} step={60} inputMode="numeric" aria-label="Monthly cap" placeholder="No cap" value={draft.monthlyMachineMinutes} disabled={disabled} onChange={(e) => set({ monthlyMachineMinutes: e.target.value })} />
+                    <Input
+                        type="number"
+                        min={60}
+                        step={60}
+                        inputMode="numeric"
+                        aria-label="Monthly cap"
+                        placeholder="No cap"
+                        value={draft.monthlyMachineMinutes}
+                        disabled={disabled}
+                        onChange={(e) => set({ monthlyMachineMinutes: e.target.value })}
+                        onBlur={() => commitDraft(draft)}
+                    />
                 </Field>
             </div>
             <p className="text-text-tertiary text-xs">
@@ -144,11 +189,6 @@ const PreviewSettingsForm = ({ view }: { view: RuntimePreviewSettingsView }) => 
                     {parsed.error}
                 </p>
             )}
-            <div>
-                <Button type="submit" size="md" variant="primary" disabled={disabled || !dirty || !parsed.ok} loading={update.isPending}>
-                    Save
-                </Button>
-            </div>
         </form>
     );
 };

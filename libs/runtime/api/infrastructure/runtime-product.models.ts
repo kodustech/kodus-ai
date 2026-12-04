@@ -13,10 +13,13 @@ import { CoreModel } from '@libs/core/infrastructure/repositories/model/typeOrm'
 
 // Product Postgres tables of the Kody Runtime (§8), written only by the API.
 
-/** One environment per connected repo; `uuid` is the environmentId. */
+/** A Runtime environment; `uuid` is the environmentId. */
 @Entity('runtime_environments')
-@Index('UQ_runtime_environments_org_repo', ['organizationId', 'repositoryId'], { unique: true })
+@Index('IDX_runtime_environments_org_repo', ['organizationId', 'repositoryId'])
 export class RuntimeEnvironmentModel extends CoreModel {
+    @Column({ name: 'name', type: 'varchar', length: 128, default: '' })
+    name: string;
+
     @Column({ name: 'organization_id', type: 'varchar', length: 128 })
     organizationId: string;
 

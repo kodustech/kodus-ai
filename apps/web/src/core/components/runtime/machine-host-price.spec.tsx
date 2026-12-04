@@ -21,7 +21,6 @@ beforeEach(() => {
 });
 
 const field = () => screen.getByLabelText("Price per host-hour, in US$");
-const save = () => screen.getByRole("button", { name: "Save" });
 
 describe("the org's price per host-hour field", () => {
     it("says the org's own hosts are not priced until a price is set, and how a price is used", () => {
@@ -36,14 +35,17 @@ describe("the org's price per host-hour field", () => {
             screen.getByText(/by the share of the host its machines held/),
         ).toBeInTheDocument();
         expect(
+            screen.queryByRole("button", { name: "Save" }),
+        ).not.toBeInTheDocument();
+        expect(
             screen.queryByRole("button", { name: "Remove the price" }),
         ).not.toBeInTheDocument();
     });
 
-    it("saves a price above $0", () => {
+    it("saves a price above $0 on blur", () => {
         render(<MachineHostPrice value={null} canEdit />);
         fireEvent.change(field(), { target: { value: "0.1344" } });
-        fireEvent.click(save());
+        fireEvent.blur(field());
         expect(mutate).toHaveBeenCalledWith(
             { machineUsdPerHostHour: 0.1344 },
             expect.anything(),
@@ -56,8 +58,8 @@ describe("the org's price per host-hour field", () => {
         expect(screen.getByRole("alert")).toHaveTextContent(
             "Enter a price above $0 and at most $1,000.",
         );
-        expect(save()).toBeDisabled();
-        fireEvent.submit(save().closest("form")!);
+        fireEvent.blur(field());
+        fireEvent.submit(field().closest("form")!);
         expect(mutate).not.toHaveBeenCalled();
     });
 
@@ -74,7 +76,6 @@ describe("the org's price per host-hour field", () => {
     it("is read-only for members who cannot edit the organization's settings", () => {
         render(<MachineHostPrice value={0.5} canEdit={false} />);
         expect(field()).toBeDisabled();
-        expect(save()).toBeDisabled();
         expect(
             screen.getByRole("button", { name: "Remove the price" }),
         ).toBeDisabled();

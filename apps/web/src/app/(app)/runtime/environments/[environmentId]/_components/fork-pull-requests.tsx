@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { Button } from "@components/ui/button";
 import { Label } from "@components/ui/label";
 import { RadioGroup } from "@components/ui/radio-group";
 import { toast } from "@components/ui/toaster/use-toast";
@@ -33,19 +32,23 @@ export const ForkPullRequestsSetting = ({
     // Remounted with a new `key` when the saved value changes.
     const [choice, setChoice] = useState<ForkPullRequestPolicy>(setting);
     const update = useUpdateEnvironmentSettings();
-    const dirty = choice !== setting;
 
-    const save = () =>
+    const select = (next: ForkPullRequestPolicy) => {
+        if (!canEdit || next === choice || update.isPending) return;
+        const previous = choice;
+        setChoice(next);
         update.mutate(
-            { environmentId, forkPullRequests: choice },
+            { environmentId, forkPullRequests: next },
             {
                 onSuccess: () =>
                     toast({
                         variant: "success",
                         title: "Fork policy saved",
-                        description: "It applies to the next pull request event.",
+                        description:
+                            "It applies to the next pull request event.",
                     }),
-                onError: (error) =>
+                onError: (error) => {
+                    setChoice(previous);
                     toast({
                         variant: "danger",
                         title: "Couldn't save the fork policy",
@@ -53,24 +56,21 @@ export const ForkPullRequestsSetting = ({
                             fallback: "Try again in a moment.",
                             403: "Only the owner of the organization can change it.",
                         }),
-                    }),
+                    });
+                },
             },
         );
+    };
 
     return (
-        <form
-            className="flex flex-col gap-4"
-            onSubmit={(event) => {
-                event.preventDefault();
-                if (dirty) save();
-            }}>
+        <div className="flex flex-col gap-4">
             {held && <p className="text-warning text-sm">{held}</p>}
             <RadioGroup.Root
                 aria-label="Pull requests from forks"
                 value={choice}
                 onValueChange={(value) => {
                     const o = forkPolicyOption(value);
-                    if (o) setChoice(o.value);
+                    if (o) select(o.value);
                 }}
                 disabled={!canEdit || update.isPending}
                 className="gap-2">
@@ -88,22 +88,11 @@ export const ForkPullRequestsSetting = ({
                     </Label>
                 ))}
             </RadioGroup.Root>
-            <div>
-                <Button
-                    type="submit"
-                    size="md"
-                    variant="primary"
-                    disabled={!canEdit || !dirty}
-                    loading={update.isPending}>
-                    Save
-                </Button>
-            </div>
             <p className="text-text-tertiary text-xs">
-                A Run on a fork gets a quarter of the LLM budget and never
-                uses a machine kept ready.
+                Fork runs use a quarter of the LLM budget.
                 {!canEdit &&
                     " Only the owner of the organization can change it."}
             </p>
-        </form>
+        </div>
     );
 };

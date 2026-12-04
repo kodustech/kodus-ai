@@ -41,6 +41,7 @@ import {
 
 import { AgentPromptHint } from "./_components/agent-prompt-hint";
 import { ConnectCell, RevokeCell } from "./_components/cell-actions";
+import { CreateEnvironmentDialog } from "./_components/create-environment-dialog";
 import { EnvironmentsTable } from "./_components/environments-table";
 import { FirstRun } from "./_components/first-run";
 
@@ -149,15 +150,22 @@ export const EnvironmentsPage = () => {
         <Page.Root>
             <RuntimeHeader />
             <Page.Content>
-                <p className="text-text-secondary -mt-2 max-w-3xl text-sm">
-                    {envs.length > 0
-                        ? "Isolated environments Kody boots to verify pull requests and run scans."
-                        : onboarding
-                          ? "An environment groups the repositories Kody starts together to test their pull requests."
-                          : canCreate
-                            ? "An environment groups the repositories Kody starts together. Press Set up on a repository to get started."
-                            : "An environment groups the repositories Kody starts together. Someone who can edit repository settings sets them up here."}
-                </p>
+                <div className="-mt-2 flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-text-secondary max-w-3xl text-sm">
+                        {envs.length > 0
+                            ? "Isolated environments Kody boots to verify pull requests and run scans."
+                            : onboarding
+                              ? "An environment groups the repositories Kody starts together to test their pull requests."
+                              : canCreate
+                                ? "Create an environment to group repositories and store the setup recipe directly in Kodus."
+                                : "An environment groups the repositories Kody starts together. Someone who can edit repository settings sets them up here."}
+                    </p>
+                    {canCreate && (
+                        <CreateEnvironmentDialog
+                            repositories={settings.data?.repositories ?? []}
+                        />
+                    )}
+                </div>
                 {canCreate && !onboarding && envs.length === 0 && (
                     <AgentPromptHint />
                 )}

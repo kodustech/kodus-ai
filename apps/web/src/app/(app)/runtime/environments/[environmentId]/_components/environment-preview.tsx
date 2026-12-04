@@ -6,7 +6,6 @@ import {
     PreviewSideRow,
 } from "@components/runtime/run-preview";
 import { RuntimeSection } from "@components/runtime/section";
-import { Button } from "@components/ui/button";
 import { Label } from "@components/ui/label";
 import { RadioGroup } from "@components/ui/radio-group";
 import { toast } from "@components/ui/toaster/use-toast";
@@ -93,9 +92,13 @@ const PreviewSecretsSetting = ({
 }) => {
     const [choice, setChoice] = useState<PreviewSecrets>(setting);
     const update = useUpdateEnvironmentSettings();
-    const save = () =>
+    const handleChange = (value: string) => {
+        const next: PreviewSecrets = value === "run" ? "run" : "none";
+        if (next === choice) return;
+        const previous = choice;
+        setChoice(next);
         update.mutate(
-            { environmentId, previewSecrets: choice },
+            { environmentId, previewSecrets: next },
             {
                 onSuccess: () =>
                     toast({
@@ -103,7 +106,8 @@ const PreviewSecretsSetting = ({
                         title: "Preview secrets saved",
                         description: "It applies the next time a preview of this environment opens.",
                     }),
-                onError: (error) =>
+                onError: (error) => {
+                    setChoice(previous);
                     toast({
                         variant: "danger",
                         title: "Couldn't save the preview secrets",
@@ -111,21 +115,18 @@ const PreviewSecretsSetting = ({
                             fallback: "Try again in a moment.",
                             403: "Only an owner of the organization can change it.",
                         }),
-                    }),
+                    });
+                },
             },
         );
+    };
     return (
-        <form
-            className="flex flex-col gap-3"
-            onSubmit={(event) => {
-                event.preventDefault();
-                if (choice !== setting) save();
-            }}>
+        <div className="flex flex-col gap-3">
             <span className="text-text-primary text-sm font-semibold">Secrets in previews</span>
             <RadioGroup.Root
                 aria-label="Secrets in previews"
                 value={choice}
-                onValueChange={(value) => setChoice(value === "run" ? "run" : "none")}
+                onValueChange={handleChange}
                 disabled={update.isPending}
                 className="gap-2">
                 {SECRET_OPTIONS.map((o) => (
@@ -138,11 +139,6 @@ const PreviewSecretsSetting = ({
                     </Label>
                 ))}
             </RadioGroup.Root>
-            <div>
-                <Button type="submit" size="sm" variant="secondary" disabled={choice === setting} loading={update.isPending}>
-                    Save
-                </Button>
-            </div>
-        </form>
+        </div>
     );
 };

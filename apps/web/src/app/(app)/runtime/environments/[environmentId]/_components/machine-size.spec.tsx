@@ -47,7 +47,7 @@ describe("MachineSizeSetting", () => {
         expect(
             screen.getByRole("radio", { name: /Small.*4 GB · 2 CPUs/ }),
         ).toBeChecked();
-        expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+        expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
         expect(screen.queryByText(/Set it up again/)).not.toBeInTheDocument();
     });
 
@@ -114,7 +114,6 @@ describe("MachineSizeSetting", () => {
         );
         for (const radio of screen.getAllByRole("radio"))
             expect(radio).toBeDisabled();
-        expect(screen.getByRole("button", { name: /Save/ })).toBeDisabled();
     });
 
     it("toasts the error when the save fails", () => {
@@ -127,7 +126,6 @@ describe("MachineSizeSetting", () => {
             />,
         );
         fireEvent.click(screen.getByRole("radio", { name: /^Medium/ }));
-        fireEvent.click(screen.getByRole("button", { name: "Save" }));
         act(() => mutate.mock.calls[0][1].onError(new Error("boom")));
         expect(toast).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -147,7 +145,6 @@ describe("MachineSizeSetting", () => {
             />,
         );
         fireEvent.click(screen.getByRole("radio", { name: /^Large/ }));
-        fireEvent.click(screen.getByRole("button", { name: "Save" }));
         expect(mutate).toHaveBeenCalledWith(
             { environmentId: "env-1", machineSize: "large" },
             expect.anything(),
@@ -164,7 +161,6 @@ describe("MachineSizeSetting", () => {
             />,
         );
         fireEvent.click(screen.getByRole("radio", { name: /Host default/ }));
-        fireEvent.click(screen.getByRole("button", { name: "Save" }));
         expect(mutate).toHaveBeenLastCalledWith(
             { environmentId: "env-1", machineSize: null },
             expect.anything(),

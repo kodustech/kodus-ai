@@ -57,7 +57,7 @@ const setupRecord = (over: Partial<EnvironmentSetupRecord> = {}): EnvironmentSet
     ...over,
 });
 
-function make(rec = setupRecord(), opts: { recipeOnBranch?: string | null; deny?: boolean } = {}) {
+function make(rec = setupRecord(), opts: { recipeOnBranch?: string | null; submittedRecipe?: string | null; deny?: boolean } = {}) {
     const git = {
         getDefaultBranchHead: jest.fn().mockResolvedValue({
             status: 'ok',
@@ -91,19 +91,36 @@ function make(rec = setupRecord(), opts: { recipeOnBranch?: string | null; deny?
         }),
         setup: jest.fn().mockResolvedValue(rec),
     };
+    const storedProduct =
+        opts.submittedRecipe === undefined
+            ? product
+            : opts.submittedRecipe === null
+              ? { ...product, submittedRecipe: null }
+              : {
+                    ...product,
+                    submittedRecipe: {
+                        content: opts.submittedRecipe,
+                        keyId: 'user:1',
+                        submittedAt: '2026-11-03T12:00:00.000Z',
+                    },
+                };
+    const products = {
+        get: jest.fn().mockResolvedValue(storedProduct),
+        setSubmittedRecipe: jest.fn().mockResolvedValue(undefined),
+    };
     const useCase = new ApplyBlockerFixUseCase(
         environment as any,
-        { get: jest.fn().mockResolvedValue(product) },
+        products as any,
         authorization as any,
         setups as any,
         approveEgress as any,
         git as any,
     );
-    return { useCase, git, setups, approveEgress, authorization };
+    return { useCase, git, setups, approveEgress, authorization, products };
 }
 
 describe('ApplyBlockerFixUseCase', () => {
-    it('opens a recipe PR with the one-field change, read from the default branch, and says so', async () => {
+    it('applies a recipe fix directly to Kodus DB and requests a rebuild', async () => {
         const t = make();
         const out = await t.useCase.execute({
             user,
@@ -113,66 +130,55 @@ describe('ApplyBlockerFixUseCase', () => {
         });
         expect(out).toEqual({
             action: 'set_env',
-            pullRequest: {
-                number: 41,
-                url: 'https://github.com/acme/shop/pull/41',
-            },
+            setupRequested: true,
         });
-        expect(t.git.readFileAtCommit).toHaveBeenCalledWith(
+        expect(t.git.openPullRequestWithFiles).not.toHaveBeenCalled();
+        expect(t.products.setSubmittedRecipe).toHaveBeenCalledWith(
+            ORG,
+            'env-1',
             expect.objectContaining({
-                path: '.kodus/workspace.yaml',
-                sha: 'f00dbabe1234',
+                content: expect.stringContaining('    public: web # ready check\n    env:\n      STRIPE_SECRET_KEY: "kodus-test-value"\n'),
             }),
         );
-        const pr = t.git.openPullRequestWithFiles.mock.calls[0][0];
-        expect(pr).toMatchObject({
-            baseBranch: 'main',
-            branch: 'kody-runtime/fix-set-env-stripe-secret-key-f00dbab',
-            repositoryName: 'acme/shop',
-            teamId: 'team-1',
-        });
-        expect(pr.files).toEqual([
-            {
-                path: '.kodus/workspace.yaml',
-                content: expect.stringContaining('    public: web # ready check\n    env:\n      STRIPE_SECRET_KEY: "kodus-test-value"\n'),
-            },
-        ]);
-        expect(pr.body).toContain('+      STRIPE_SECRET_KEY: "kodus-test-value"');
+        expect(t.setups.request).toHaveBeenCalledWith(
+            expect.objectContaining({ environmentId: 'env-1' }),
+            user,
+        );
         expect(t.authorization.ensure).toHaveBeenCalledWith(expect.objectContaining({ action: 'update', repoIds: ['repo-1'] }));
     });
 
-    it('refuses when the recipe on the default branch already has the change or is gone', async () => {
+    it('refuses when the stored recipe already has the change or is absent', async () => {
         const already = RECIPE.replace(
             '    public: web # ready check\n',
             '    public: web # ready check\n    env:\n      STRIPE_SECRET_KEY: "kodus-test-value"\n',
         );
         await expect(
-            make(undefined, { recipeOnBranch: already }).useCase.execute({
+            make(undefined, { submittedRecipe: already }).useCase.execute({
                 user,
                 environmentId: 'env-1',
                 signature: 'missing_env:STRIPE_SECRET_KEY',
                 fixId: 'set_env:STRIPE_SECRET_KEY',
             }),
         ).rejects.toBeInstanceOf(ConflictException);
+        const noRecipeSetup = setupRecord({ recipe: { path: '.kodus/workspace.yaml', sha: 'abc', state: 'absent' } });
         await expect(
-            make(undefined, { recipeOnBranch: null }).useCase.execute({
+            make(noRecipeSetup, { submittedRecipe: null }).useCase.execute({
                 user,
                 environmentId: 'env-1',
                 signature: 'missing_env:STRIPE_SECRET_KEY',
                 fixId: 'set_env:STRIPE_SECRET_KEY',
             }),
-        ).rejects.toBeInstanceOf(ConflictException);
+        ).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it('answers 503 with a plain message when the Git platform fails (bad credentials, outage)', async () => {
+    it('answers 503 with a plain message when the Git platform fails on openRecipePullRequest', async () => {
         const t = make();
         t.git.getDefaultBranchHead.mockRejectedValue(new Error('Bad credentials - https://docs.github.com/rest'));
         const err = await t.useCase
-            .execute({
-                user,
-                environmentId: 'env-1',
-                signature: 'missing_env:STRIPE_SECRET_KEY',
-                fixId: 'set_env:STRIPE_SECRET_KEY',
+            .openRecipePullRequest(product, '.kodus/workspace.yaml', 'set_env:STRIPE_SECRET_KEY', 'Set STRIPE_SECRET_KEY', {
+                kind: 'set_env',
+                name: 'STRIPE_SECRET_KEY',
+                value: 'kodus-test-value',
             })
             .catch((e) => e);
         expect(err).toBeInstanceOf(ServiceUnavailableException);

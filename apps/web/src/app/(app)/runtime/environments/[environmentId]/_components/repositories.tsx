@@ -320,8 +320,7 @@ export const AddRepositoryDialog = ({
                         Add a repository to {environmentName(env)}
                     </DialogTitle>
                     <DialogDescription>
-                        It boots with {namesInWords(others, 3)} in every Run of
-                        this environment.
+                        Boot another repository alongside this environment.
                     </DialogDescription>
                 </DialogHeader>
                 <form
@@ -360,7 +359,7 @@ export const AddRepositoryDialog = ({
                             <NextLink
                                 href={CONNECT_REPOSITORIES_HREF}
                                 className="text-primary-light hover:underline">
-                                Connect it in the Git settings
+                                Connect it in Git settings
                             </NextLink>
                             .
                         </span>
@@ -375,7 +374,7 @@ export const AddRepositoryDialog = ({
                         <label
                             htmlFor={aliasId}
                             className="text-sm font-medium">
-                            Folder
+                            Mount folder
                         </label>
                         <div className="flex items-center gap-2">
                             <span className="text-text-tertiary font-mono text-sm">
@@ -386,6 +385,7 @@ export const AddRepositoryDialog = ({
                                 size="md"
                                 value={alias}
                                 disabled={!chosen}
+                                placeholder="e.g. payments-service"
                                 onChange={(e) => {
                                     setAlias(e.target.value.trim());
                                     setAliasEdited(true);
@@ -405,47 +405,31 @@ export const AddRepositoryDialog = ({
                             }>
                             {problem ??
                                 (chosen
-                                    ? `The setup file's compose reaches it as ../${alias}.`
-                                    : "Where it sits beside the other repositories.")}
+                                    ? `Available to your setup recipe at ../${alias}.`
+                                    : "Folder name where this repository is cloned inside the environment.")}
                         </span>
                     </div>
 
-                    <div className="flex flex-col gap-3">
-                        <div className="flex items-start gap-3">
-                            <Switch
-                                id={pairId}
-                                size="sm"
-                                checked={pairBranches}
-                                onCheckedChange={setPairBranches}
-                                aria-describedby={`${pairId}-hint`}
-                            />
-                            <span className="flex flex-col gap-0.5">
-                                <label
-                                    htmlFor={pairId}
-                                    className="text-sm font-medium">
-                                    Pair branches with the same name
-                                </label>
-                                <span
-                                    id={`${pairId}-hint`}
-                                    className="text-text-tertiary text-xs">
-                                    When a pull request elsewhere comes from a
-                                    branch this repository also has an open pull
-                                    request from, the Run boots that pull
-                                    request too instead of the default branch.
-                                </span>
+                    <div className="flex items-start gap-3">
+                        <Switch
+                            id={pairId}
+                            size="sm"
+                            checked={pairBranches}
+                            onCheckedChange={setPairBranches}
+                            aria-describedby={`${pairId}-hint`}
+                        />
+                        <span className="flex flex-col gap-0.5">
+                            <label
+                                htmlFor={pairId}
+                                className="text-sm font-medium">
+                                Match PR branch names
+                            </label>
+                            <span
+                                id={`${pairId}-hint`}
+                                className="text-text-tertiary text-xs">
+                                If this repository has an open PR with the same
+                                branch name, boot that branch instead of main.
                             </span>
-                        </div>
-                    </div>
-
-                    <div className="bg-card-lv2 flex flex-col gap-1 rounded-lg p-3">
-                        <span className="text-sm font-medium">
-                            What happens next
-                        </span>
-                        <span className="text-text-secondary text-xs">
-                            Kody reads the new repository and sets the
-                            environment up again with it. {NEXT_SETUP} The setup
-                            file in {repositoryLabel(current[0])} must build and
-                            start it: if it does not yet, the setup says so.
                         </span>
                     </div>
 

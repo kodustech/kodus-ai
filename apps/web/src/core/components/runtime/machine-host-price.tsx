@@ -67,7 +67,7 @@ export const MachineHostPrice = ({
                 className="flex flex-wrap items-center gap-3"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    if (canSave) send(usdPerHour);
+                    if (canSave && !update.isPending) send(usdPerHour);
                 }}>
                 {/* Input's wrapper grows (flex-1): a fixed-width box keeps the field short. */}
                 <div className="w-56">
@@ -82,21 +82,16 @@ export const MachineHostPrice = ({
                         aria-describedby={error ? ERROR_ID : undefined}
                         placeholder="Not set"
                         value={draft}
-                        disabled={!canEdit}
+                        disabled={!canEdit || update.isPending}
                         onChange={(event) => setDraft(event.target.value)}
+                        onBlur={() => {
+                            if (canSave && !update.isPending) send(usdPerHour);
+                        }}
                     />
                 </div>
                 <span className="text-text-tertiary text-sm">
                     US$ per host-hour
                 </span>
-                <Button
-                    type="submit"
-                    size="md"
-                    variant="primary"
-                    disabled={!canSave}
-                    loading={update.isPending}>
-                    Save
-                </Button>
                 {value !== null && (
                     <Button
                         type="button"

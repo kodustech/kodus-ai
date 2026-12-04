@@ -8,7 +8,7 @@ import {
     useResumeSuiteSelection,
     useUpdateEnvironmentSettings,
 } from "@services/runtime/queries";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
 import { EnvironmentSuiteSection } from "./e2e-suite";
 
@@ -116,7 +116,7 @@ describe("Settings, e2e suite", () => {
             expect(within(recipe).getByText(text)).toBeInTheDocument();
         expect(
             within(recipe).getByRole("link", {
-                name: "Edit .kodus/workspace.yaml",
+                name: "Edit recipe",
             }),
         ).toHaveAttribute("href", "/runtime/environments/env-1#recipe");
         // The shard ceiling and the gate are the recipe's: no select, no radio.
@@ -179,7 +179,7 @@ describe("Settings, e2e suite", () => {
         ).not.toBeInTheDocument();
     });
 
-    it("has the two switches the environment owns, as they are saved, and Save sends only what changed", () => {
+    it("has the two switches the environment owns, and toggling a switch saves immediately", () => {
         show(suite({ ci: { enabled: false, source: "deployment" } }));
         const selection = screen.getByRole("switch", {
             name: "Run only the specs the change reaches",
@@ -189,24 +189,23 @@ describe("Settings, e2e suite", () => {
         });
         expect(selection).toBeChecked();
         expect(ci).not.toBeChecked();
-        const save = screen.getByRole("button", { name: "Save" });
-        expect(save).toBeDisabled();
+        expect(
+            screen.queryByRole("button", { name: "Save" }),
+        ).not.toBeInTheDocument();
         fireEvent.click(selection);
-        fireEvent.click(save);
         expect(update).toHaveBeenCalledWith(
             { environmentId: "env-1", suiteSelection: false },
             expect.anything(),
         );
         update.mockReset();
         fireEvent.click(ci);
-        fireEvent.click(screen.getByRole("button", { name: "Save" }));
         expect(update).toHaveBeenCalledWith(
-            { environmentId: "env-1", suiteSelection: false, suiteCi: true },
+            { environmentId: "env-1", suiteCi: true },
             expect.anything(),
         );
     });
 
-    it("says where the CI default comes from, and Cancel puts the switches back", () => {
+    it("says where the CI default comes from, and rolls back when a save fails", () => {
         show(suite({ ci: { enabled: true, source: "deployment" } }));
         expect(
             screen.getByText(/follows this deployment's default/i),
@@ -217,9 +216,12 @@ describe("Settings, e2e suite", () => {
         expect(ci).toBeChecked();
         fireEvent.click(ci);
         expect(ci).not.toBeChecked();
-        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        expect(update).toHaveBeenCalledWith(
+            { environmentId: "env-1", suiteCi: false },
+            expect.anything(),
+        );
+        act(() => update.mock.calls[0][1].onError(new Error("boom")));
         expect(ci).toBeChecked();
-        expect(update).not.toHaveBeenCalled();
     });
 
     it("is read only for who may not manage the environment: the switches are off the table and there is no Save", () => {

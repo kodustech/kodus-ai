@@ -36,9 +36,20 @@ export type RuntimeEnvironmentState = EnvironmentSetupRecord['state'] | ProductE
 
 export interface RuntimeEnvironmentView {
     environmentId: string;
-    /** The primary repository: the one that holds the recipe and names the environment. */
+    /** Display name of the environment. */
+    name?: string;
+    /** The primary repository (first repository of the environment). */
     repositoryId: string;
     repositoryName?: string;
+    /**
+     * The recipe stored in Kodus DB for this environment (edited in UI/CLI or saved from a fix).
+     * Absent when Kody infers/authors the recipe automatically.
+     */
+    recipe?: {
+        content: string;
+        files?: Array<{ path: string; content: string }>;
+        updatedAt?: string;
+    };
     /**
      * The environment has a row in the product table: it can be set up and
      * configured. False for one only earlier Runs know (an id that predates

@@ -176,45 +176,18 @@ export class RuntimeSetupRequester {
         }
         const ref = { sha: head.sha, branch: head.branch };
 
-        // The Runtime-only recipe first, then the shared one (§6).
-        let content: string | null | 'unsupported_platform' = null;
-        let path: (typeof RUNTIME_RECIPE_PATHS)[number] = RUNTIME_RECIPE_PATH;
-        for (const candidate of RUNTIME_RECIPE_PATHS) {
-            try {
-                content = await this.git.readFileAtCommit({ ...orgTeam, ...repo, path: candidate, sha: head.sha, maxBytes: RUNTIME_RECIPE_MAX_BYTES });
-            } catch (e) {
-                this.warnGitFailure('recipe', env, e);
-                return blocked('recipe_unreadable', `${candidate} on ${head.branch} could not be read (larger than ${RUNTIME_RECIPE_MAX_BYTES} bytes or a Git API error).`, { ...base, ref });
-            }
-            if (content === 'unsupported_platform') {
-                return blocked('unsupported_platform', 'This Git platform cannot read the recipe at a commit yet (GitHub only).', { ...base, ref });
-            }
-            path = candidate;
-            if (content !== null) break;
-        }
-        // Not found anywhere: recorded as absent at the shared path.
-        if (content === null) path = RUNTIME_RECIPE_PATH;
-        let recipe: NonNullable<Resolved['recipe']> = { path, sha: head.sha, content };
-        // A committed recipe: its .kodus/ build files at this commit travel with it, for a PR branch cut before them (the Runs'
-        // claims lay them only where the checkout has none). Over the authored-files bounds or unreadable: none, as before.
-        if (content !== null) {
-            const buildFiles = await readCommittedBuildFiles(this.git, { ...orgTeam, ...repo, sha: head.sha }, content);
-            if (buildFiles) recipe = { ...recipe, buildFiles };
-        }
-        // No recipe committed, but a developer's agent sent one (env_recipe_submit): it boots, with its .kodus/ files,
-        // until a recipe is committed. A committed recipe always wins; Kodus infers nothing over one a developer sent.
-        const submitted = content === null ? env.submittedRecipe : undefined;
-        if (submitted) {
+        // Recipes live in Kodus DB (`env.submittedRecipe`), never read from the Git repository.
+        let recipe: NonNullable<Resolved['recipe']> = { path: RUNTIME_RECIPE_PATH, sha: head.sha, content: null };
+        if (env.submittedRecipe) {
             recipe = {
                 path: RUNTIME_RECIPE_PATH,
                 sha: head.sha,
-                content: submitted.content,
+                content: env.submittedRecipe.content,
                 origin: 'submitted',
-                ...(submitted.files?.length ? { files: submitted.files } : {}),
+                ...(env.submittedRecipe.files?.length ? { files: env.submittedRecipe.files } : {}),
             };
-        }
-        // No recipe: Kodus writes one from the repository files (deterministic, no LLM). The PR offering it comes after it boots (ENV-06).
-        else if (content === null) {
+        } else {
+            // No recipe saved in Kodus yet: infer deterministically or let the Runtime worker AI-author one.
             const inferred = await inferRecipeAtCommit(this.git, { ...orgTeam, ...repo, sha: head.sha });
             if (inferred?.status === 'inferred') recipe = { path: RUNTIME_RECIPE_PATH, sha: head.sha, content: inferred.content, origin: 'inferred' };
             else if (inferred) recipe = { ...recipe, inference: { reason: inferred.reason, message: inferred.message.slice(0, 500) } };

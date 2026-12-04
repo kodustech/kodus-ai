@@ -735,6 +735,8 @@ export interface RuntimeReviewSettingsReader {
 /** An environment row of the product Postgres (`runtime_environments`, §8). */
 export interface ProductEnvironment {
     environmentId: string;
+    /** Display name of the environment (defaults to the first repository's short name). */
+    name?: string;
     organizationId: string;
     teamId: string;
     repositoryId: string;
@@ -780,6 +782,7 @@ export interface SubmittedRecipe {
 
 /** What the org admin sets on one environment (PATCH /runtime/environments/:id/settings). */
 export type ProductEnvironmentSettings = Partial<{
+    name: string;
     diagnosticHold: boolean;
     machineSize: MachineSizePreset | null;
     forkPullRequests: ForkPullRequestPolicy;

@@ -437,7 +437,7 @@ const AGENT_CARDS: AgentCard[] = [
     {
         task: "runtime",
         Icon: FlaskConicalIcon,
-        title: "Kody Runtime",
+        title: "Proof",
     },
 ];
 

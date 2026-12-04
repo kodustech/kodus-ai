@@ -71,6 +71,7 @@ import {
     ListRuntimeEnvironmentsUseCase,
     ListEnvironmentStatusesUseCase,
     RequestEnvironmentSetupUseCase,
+    UpdateEnvironmentRecipeUseCase,
     UpdateEnvironmentSettingsUseCase,
     RuntimeEnvironmentsReader,
 } from '@libs/runtime/api/application/use-cases/environments.use-cases';
@@ -118,6 +119,7 @@ import { signRunToken, signSetupToken } from '@libs/runtime/api/domain/run-token
 import { RUNTIME_SETUP_CALL_COUNTER } from '@libs/runtime/api/domain/setup-calls';
 import { RuntimeSetupRepoTokensUseCase } from '@libs/runtime/api/application/use-cases/setup-repo-tokens.use-case';
 import { RuntimeReaderAuthGuard } from '@libs/runtime/api/infrastructure/runtime-reader.guard';
+import { RuntimeCliOrJwtGuard } from '@libs/runtime/api/infrastructure/runtime-cli-auth.guard';
 import {
     clock,
     config,
@@ -294,6 +296,7 @@ describe('Runtime controllers over HTTP', () => {
                 { provide: TEAM_CLI_KEY_SERVICE_TOKEN, useValue: teamKeys },
                 { provide: TEAM_SERVICE_TOKEN, useValue: { findOneOrganizationIdByTeamId: async () => ORG } },
                 RuntimeReaderAuthGuard,
+                RuntimeCliOrJwtGuard,
                 RuntimeOncallGuard,
                 SetTeamCliKeyRepositoriesUseCase,
                 { provide: EventEmitter2, useValue: audit },
@@ -384,6 +387,7 @@ describe('Runtime controllers over HTTP', () => {
                 UpdateEnvironmentLessonUseCase,
                 CreateRuntimeEnvironmentUseCase,
                 RequestEnvironmentSetupUseCase,
+                UpdateEnvironmentRecipeUseCase,
                 UpdateEnvironmentSettingsUseCase,
                 GetRuntimeSettingsUseCase,
                 GetRuntimeMachineMinutesUseCase,

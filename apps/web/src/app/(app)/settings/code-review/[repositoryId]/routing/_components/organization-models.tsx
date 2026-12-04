@@ -47,7 +47,7 @@ const primaryTasks: {
         label: "Heavy model",
         title: "Heavy review",
     },
-    { task: "runtime", label: "Kody Runtime model", title: "Kody Runtime" },
+    { task: "runtime", label: "Proof model", title: "Proof" },
 ];
 
 const otherTasks: LlmTask[] = [

@@ -276,14 +276,11 @@ describe("Add a repository", () => {
         ]);
         expect(dialog).toHaveTextContent("Add a repository to app");
         expect(dialog).toHaveTextContent(
-            "It boots with acme/app, acme/billing and acme/auth-service in every Run",
-        );
-        expect(dialog).toHaveTextContent(
-            /Runs keep using the last good setup until the new one boots/,
+            "Boot another repository alongside this environment.",
         );
         expect(
             within(dialog).getByRole("link", {
-                name: /Connect it in the Git settings/,
+                name: /Connect it in Git settings/,
             }),
         ).toHaveAttribute("href", "/settings/git/repositories");
     });
@@ -297,7 +294,7 @@ describe("Add a repository", () => {
             },
         );
         expect(
-            within(dialog).getByRole("textbox", { name: "Folder" }),
+            within(dialog).getByRole("textbox", { name: "Mount folder" }),
         ).toHaveValue("worker");
         expect(
             within(dialog).queryByRole("switch", {
@@ -306,7 +303,7 @@ describe("Add a repository", () => {
         ).not.toBeInTheDocument();
         fireEvent.click(
             within(dialog).getByRole("switch", {
-                name: "Pair branches with the same name",
+                name: "Match PR branch names",
             }),
         );
         fireEvent.click(
@@ -331,7 +328,9 @@ describe("Add a repository", () => {
                 target: { value: "r-tokens" },
             },
         );
-        const folder = within(dialog).getByRole("textbox", { name: "Folder" });
+        const folder = within(dialog).getByRole("textbox", {
+            name: "Mount folder",
+        });
         fireEvent.change(folder, { target: { value: "billing" } });
         expect(folder).toHaveAttribute("aria-invalid", "true");
         expect(

@@ -235,15 +235,20 @@ describe('the proven fix reaches the dev', () => {
             openPullRequestWithFiles: jest.fn().mockResolvedValue({ number: 41, url: 'https://github.com/acme/shop/pull/41' }),
         };
         const product = { environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop' };
+        const products = {
+            get: jest.fn().mockResolvedValue(product),
+            setSubmittedRecipe: jest.fn().mockResolvedValue(undefined),
+        };
+        const setups = { request: jest.fn().mockResolvedValue(product) };
         const environment = {
             load: jest.fn(async () => ({ env: { environmentId: 'env-1', organizationId: ORG, repositoryId: REPO }, runs: [] })),
             setup: jest.fn().mockResolvedValue(setup),
         };
         const uc = new ApplyBlockerFixUseCase(
             environment as any,
-            { get: jest.fn().mockResolvedValue(product) },
+            products as any,
             { ensure: jest.fn() } as any,
-            {} as any,
+            setups as any,
             {} as any,
             git as any,
         );
@@ -253,13 +258,16 @@ describe('the proven fix reaches the dev', () => {
             signature: group.signature,
             fixId: 'kody:set_health_path:/healthz',
         });
-        expect(out).toMatchObject({ action: 'set_health_path', pullRequest: { number: 41 } });
-        const pr = git.openPullRequestWithFiles.mock.calls[0][0];
-        expect(pr.files[0].content).toBe(setup.learn!.proven!.content);
-        expect(pr.body).toContain(KODY_FIX_ORIGIN);
+        expect(out).toMatchObject({ action: 'set_health_path', setupRequested: true });
+        expect(products.setSubmittedRecipe).toHaveBeenCalledWith(
+            ORG,
+            'env-1',
+            expect.objectContaining({ content: setup.learn!.proven!.content }),
+        );
+        expect(setups.request).toHaveBeenCalled();
     });
 
-    it("the environment view shows the attempts, never a repository recipe's text", async () => {
+    it('the environment view shows the attempts and the stored recipe text', async () => {
         const setup = provenHealth();
         const builder = new EnvironmentViewBuilder(
             { listByOrganization: async () => [], get: async () => null } as any,
@@ -272,7 +280,7 @@ describe('the proven fix reaches the dev', () => {
         expect(view.setup?.learn?.attempts[0]).toMatchObject({ result: 'booted', fix: { label: 'Check /healthz for the ready check' } });
         expect(view.setup?.learn?.proven).toMatchObject({ origin: 'repository', cleanBoots: 2 });
         expect(view.setup?.learn?.proven).not.toHaveProperty('content');
-        expect(JSON.stringify(view)).not.toContain('# ready check');
+        expect(view.setup?.recipe?.content).toContain('# ready check');
     });
 
     it("an inferred recipe: the recipe PR adds it with Kody's change, rebuilt from the typed change and checked against what booted", async () => {

@@ -297,7 +297,7 @@ it("hides the deep scan's model outside its private alpha", async () => {
 it("sets the Runtime model in Models where Kody Runtime is released", async () => {
     mount({ kodyRuntime: true });
     await waitFor(() => expect(latest.canEdit).toBe(true));
-    const label = "Kody Runtime model";
+    const label = "Proof model";
     const models = screen.getByRole("region", { name: "Models" });
     const control = within(models).getByRole("combobox", { name: label });
     expect(control).toHaveTextContent("Use default · Model Alpha");
@@ -314,7 +314,7 @@ it("hides Kody Runtime's model where Kody Runtime is not released", async () => 
     await waitFor(() => expect(latest.canEdit).toBe(true));
     expect(await screen.findByText("Custom Agents")).toBeInTheDocument();
     expect(
-        screen.queryByRole("combobox", { name: "Kody Runtime model" }),
+        screen.queryByRole("combobox", { name: "Proof model" }),
     ).not.toBeInTheDocument();
 });
 it("re-reads the config, preserves a new provider/model and unrelated routes, and never resubmits masks as keys", async () => {

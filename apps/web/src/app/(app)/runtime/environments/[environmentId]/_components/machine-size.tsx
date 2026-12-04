@@ -1,9 +1,6 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { Page } from "@components/ui/page";
-import { Button } from "@components/ui/button";
 import { Label } from "@components/ui/label";
 import { RadioGroup } from "@components/ui/radio-group";
 import { toast } from "@components/ui/toaster/use-toast";
@@ -34,7 +31,6 @@ export const MachineSizeSetting = ({
     canEdit,
     selfHosted = false,
     setupAction,
-    saveTarget,
 }: {
     environmentId: string;
     /** The saved preset; null or absent: the cell's default. */
@@ -57,16 +53,17 @@ export const MachineSizeSetting = ({
     const saved: Choice = setting ?? (selfHosted ? "default" : "small");
     const [choice, setChoice] = useState<Choice>(saved);
     const update = useUpdateEnvironmentSettings();
-    const dirty = choice !== saved;
     const pending =
-        hasSetup &&
-        machineSizeAwaitsSetup(setting ?? "default", bootedAt);
+        hasSetup && machineSizeAwaitsSetup(setting ?? "default", bootedAt);
 
-    const save = () =>
+    const select = (next: Choice) => {
+        if (!canEdit || next === choice || update.isPending) return;
+        const previous = choice;
+        setChoice(next);
         update.mutate(
             {
                 environmentId,
-                machineSize: choice === "default" ? null : choice,
+                machineSize: next === "default" ? null : next,
             },
             {
                 onSuccess: () =>
@@ -77,7 +74,8 @@ export const MachineSizeSetting = ({
                             ? "It applies from the next setup."
                             : undefined,
                     }),
-                onError: (error) =>
+                onError: (error) => {
+                    setChoice(previous);
                     toast({
                         variant: "danger",
                         title: "Couldn't save the machine size",
@@ -85,9 +83,11 @@ export const MachineSizeSetting = ({
                             fallback: "Try again in a moment.",
                             403: "Only the owner of the organization can change it.",
                         }),
-                    }),
+                    });
+                },
             },
         );
+    };
 
     return (
         <div className="flex flex-col gap-4">
@@ -104,67 +104,31 @@ export const MachineSizeSetting = ({
                 </div>
             )}
 
-            <form
-                className="flex flex-col gap-4"
-                onSubmit={(event) => {
-                    event.preventDefault();
-                    if (dirty) save();
-                }}>
-                <RadioGroup.Root
-                    aria-label="Machine size"
-                    value={choice}
-                    onValueChange={(value) => {
-                        const o = machineSizeOption(value);
-                        if (o) setChoice(o.value);
-                    }}
-                    disabled={!canEdit || update.isPending}
-                    className="gap-2">
-                    {options.map((o) => (
-                        <Label
-                            key={o.value}
-                            className="flex cursor-pointer items-start gap-3 text-sm leading-snug">
-                            <RadioGroup.Item
-                                value={o.value}
-                                className="mt-0.5"
-                            />
-                            <span className="flex flex-col gap-0.5">
-                                <span className="text-text-primary">
-                                    {o.label}
-                                </span>
-                                <span className="text-text-secondary text-xs font-normal">
-                                    {o.size
-                                        ? formatMachineSize(o.size)
-                                        : "Uses the host configuration"}
-                                </span>
+            <RadioGroup.Root
+                aria-label="Machine size"
+                value={choice}
+                onValueChange={(value) => {
+                    const o = machineSizeOption(value);
+                    if (o) select(o.value);
+                }}
+                disabled={!canEdit || update.isPending}
+                className="gap-2">
+                {options.map((o) => (
+                    <Label
+                        key={o.value}
+                        className="flex cursor-pointer items-start gap-3 text-sm leading-snug">
+                        <RadioGroup.Item value={o.value} className="mt-0.5" />
+                        <span className="flex flex-col gap-0.5">
+                            <span className="text-text-primary">{o.label}</span>
+                            <span className="text-text-secondary text-xs font-normal">
+                                {o.size
+                                    ? formatMachineSize(o.size)
+                                    : "Uses the host configuration"}
                             </span>
-                        </Label>
-                    ))}
-                </RadioGroup.Root>
-                {saveTarget ? (
-                    createPortal(
-                        <Page.SaveActions
-                            isDirty={dirty}
-                            isSaving={update.isPending}
-                            canSave={canEdit}
-                            onReset={() => setChoice(saved)}
-                            onSave={save}
-                            saveLabel="Save changes"
-                        />,
-                        saveTarget,
-                    )
-                ) : (
-                    <div>
-                        <Button
-                            type="submit"
-                            size="md"
-                            variant="primary"
-                            disabled={!canEdit || !dirty}
-                            loading={update.isPending}>
-                            Save
-                        </Button>
-                    </div>
-                )}
-            </form>
+                        </span>
+                    </Label>
+                ))}
+            </RadioGroup.Root>
 
             {selfHosted && (
                 <p className="text-text-tertiary text-xs">

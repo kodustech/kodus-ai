@@ -1,6 +1,7 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
+import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import type { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
@@ -12,9 +13,11 @@ import {
     ListEnvironmentStatusesUseCase,
     ListRuntimeEnvironmentsUseCase,
     RequestEnvironmentSetupUseCase,
+    UpdateEnvironmentRecipeUseCase,
     UpdateEnvironmentSettingsUseCase,
 } from '@libs/runtime/api/application/use-cases/environments.use-cases';
 import { ApplyBlockerFixUseCase } from '@libs/runtime/api/application/use-cases/apply-blocker-fix.use-case';
+import { RuntimeCliOrJwtGuard } from '@libs/runtime/api/infrastructure/runtime-cli-auth.guard';
 
 import { ProposeInferredRecipeUseCase } from '@libs/runtime/api/application/use-cases/propose-inferred-recipe.use-case';
 import { ListEnvironmentLessonsUseCase, UpdateEnvironmentLessonUseCase } from '@libs/runtime/api/application/use-cases/lessons.use-cases';
@@ -28,6 +31,7 @@ import {
     ApplyBlockerFixDto,
     CreateRuntimeEnvironmentDto,
     SimulateRunDto,
+    UpdateEnvironmentRecipeDto,
     UpdateEnvironmentRepositoryDto,
     UpdateEnvironmentSettingsDto,
 } from './runtime.dto';
@@ -35,13 +39,15 @@ import { RuntimeReleaseGuard } from './runtime-release.guard';
 
 /**
  * Kody Runtime environments (§7): read from the product table and the Run
- * projection; another org's environment is 404. Writes check the repo.
+ * projection; another org's environment is 404. Accepts dashboard JWT or a
+ * team CLI key (`x-team-key` / `Bearer kodus_*`).
  */
 @ApiTags('Kody Runtime')
 @ApiStandardResponses()
 @ApiBearerAuth('jwt')
+@Public()
 @Controller('runtime/environments')
-@UseGuards(RuntimeReleaseGuard, PolicyGuard)
+@UseGuards(RuntimeCliOrJwtGuard, RuntimeReleaseGuard, PolicyGuard)
 export class RuntimeEnvironmentsController {
     constructor(
         private readonly listEnvironmentsUseCase: ListRuntimeEnvironmentsUseCase,
@@ -54,6 +60,7 @@ export class RuntimeEnvironmentsController {
         private readonly listLessonsUseCase: ListEnvironmentLessonsUseCase,
         private readonly updateLessonUseCase: UpdateEnvironmentLessonUseCase,
         private readonly updateEnvironmentSettingsUseCase: UpdateEnvironmentSettingsUseCase,
+        private readonly updateEnvironmentRecipeUseCase: UpdateEnvironmentRecipeUseCase,
         private readonly simulateRunUseCase: SimulateRuntimeRunUseCase,
         private readonly repositoriesUseCase: EnvironmentRepositoriesUseCase,
         private readonly listStatusesUseCase: ListEnvironmentStatusesUseCase,
@@ -82,9 +89,31 @@ export class RuntimeEnvironmentsController {
     @Post()
     @HttpCode(202)
     @CheckPolicies(checkPermissions({ action: Action.Update, resource: ResourceType.CodeReviewSettings }))
-    @ApiOperation({ summary: 'Create an environment', description: 'One per connected repo (idempotent); asks the Runtime for its setup.' })
+    @ApiOperation({ summary: 'Create an environment', description: 'Creates a standalone environment with name, repositories, and optional recipe stored in Kodus DB, then requests its setup.' })
     createEnvironment(@Req() req: UserRequest, @Body() body: CreateRuntimeEnvironmentDto) {
-        return this.createEnvironmentUseCase.execute({ user: req.user, repositoryId: body.repositoryId });
+        return this.createEnvironmentUseCase.execute({
+            user: req.user,
+            name: body.name,
+            repositoryId: body.repositoryId,
+            repositories: body.repositories,
+            recipe: body.recipe,
+        });
+    }
+
+    @Put(':id/recipe')
+    @CheckPolicies(checkPermissions({ action: Action.Update, resource: ResourceType.RuntimeEnvironment }))
+    @ApiOperation({
+        summary: 'Save environment recipe',
+        description: 'Validates and saves the environment recipe YAML directly in Kodus DB and triggers a rebuild unless rebuild is false.',
+    })
+    updateRecipe(@Req() req: UserRequest, @Param('id') id: string, @Body() body: UpdateEnvironmentRecipeDto) {
+        return this.updateEnvironmentRecipeUseCase.execute({
+            user: req.user,
+            environmentId: id,
+            content: body.content,
+            files: body.files,
+            rebuild: body.rebuild,
+        });
     }
 
     @Get(':id')
@@ -162,7 +191,7 @@ export class RuntimeEnvironmentsController {
     updateEnvironmentSettings(@Req() req: UserRequest, @Param('id') id: string, @Body() body: UpdateEnvironmentSettingsDto) {
         // Only the fields sent: an absent field is left as it is, a null pool size is the plan's default.
         // The validated DTO carries every declared field, undefined when not sent: those are absent.
-        const fields = Object.fromEntries((['diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteSelection'] as const).filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+        const fields = Object.fromEntries((['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteSelection'] as const).filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
         return this.updateEnvironmentSettingsUseCase.execute({ user: req.user, environmentId: id, body: fields });
     }
 

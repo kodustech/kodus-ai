@@ -137,9 +137,11 @@ export const validId = (v: unknown): v is string => typeof v === 'string' && v.l
 
 interface EnvironmentSource {
     environmentId: string;
+    name?: string;
     organizationId: string;
     repositoryId: string;
     repositoryName?: string;
+    submittedRecipe?: ProductEnvironment['submittedRecipe'];
     /** It has a row in the product table; absent or false: only Runs know it. */
     managed?: boolean;
     state?: RuntimeEnvironmentState;
@@ -383,7 +385,7 @@ export class EnvironmentViewBuilder {
         const latest = mine[0];
         const ours = await this.setup(env.organizationId, env.environmentId);
         const repositories = await this.repositoriesOf(env, ours);
-        const storedRecipe = ours?.recipe?.content;
+        const storedRecipe = env.submittedRecipe?.content ?? ours?.recipe?.content;
         const parsedRecipe = storedRecipe ? parseRecipe(storedRecipe) : undefined;
         const setupBoots = setupBootMetrics(ours?.boots, since);
         const buildCache = await this.buildCacheOf(env, ours);
@@ -391,8 +393,20 @@ export class EnvironmentViewBuilder {
         const state = effectiveState(env, ours);
         return {
             environmentId: env.environmentId,
+            ...(env.name ? { name: env.name } : {}),
             repositoryId: env.repositoryId,
             ...(env.repositoryName ? { repositoryName: env.repositoryName } : {}),
+            ...(env.submittedRecipe
+                ? {
+                      recipe: {
+                          content: env.submittedRecipe.content,
+                          ...(env.submittedRecipe.files?.length
+                              ? { files: env.submittedRecipe.files.map((f) => ({ path: f.path, content: f.content })) }
+                              : {}),
+                          updatedAt: env.submittedRecipe.submittedAt,
+                      },
+                  }
+                : {}),
             managed: env.managed === true,
             ...(repositories ? { repositories } : {}),
             ...(state ? { state } : {}),
@@ -428,13 +442,12 @@ export class EnvironmentViewBuilder {
                                         state: ours.recipe.state,
                                         ...(parsedRecipe?.ok ? { variableNames: Object.keys(parsedRecipe.recipe.env).sort() } : {}),
                                         ...(ours.recipe.digest ? { digest: ours.recipe.digest } : {}),
+                                        ...(ours.recipe.content ? { content: ours.recipe.content } : {}),
+                                        ...(ours.recipe.files?.length ? { files: ours.recipe.files.map((f) => ({ path: f.path, content: f.content })) } : {}),
                                         ...(ours.recipe.origin && recipeOutsideRepository(ours.recipe.origin)
                                             ? {
                                                   origin: ours.recipe.origin,
                                                   cleanBoots: ours.recipe.cleanBoots ?? 0,
-                                                  ...(ours.recipe.content ? { content: ours.recipe.content } : {}),
-                                                  // The build files under .kodus/ that boot with it (Kody's, or the developer's agent's): what the screen shows beside the recipe.
-                                                  ...(ours.recipe.files?.length ? { files: ours.recipe.files.map((f) => ({ path: f.path, content: f.content })) } : {}),
                                                   ...(ours.recipe.origin === 'authored' && ours.recipe.notes ? { notes: ours.recipe.notes } : {}),
                                                   ...(ours.recipe.origin === 'authored' && ours.recipe.authorVersion ? { authorVersion: ours.recipe.authorVersion } : {}),
                                               }
@@ -513,9 +526,11 @@ const lastSetupShaOf = (r: Pick<RuntimeEnvironmentRepositoryView, 'repositoryId'
 
 const fromProduct = (e: ProductEnvironment): EnvironmentSource => ({
     environmentId: e.environmentId,
+    ...(e.name ? { name: e.name } : {}),
     organizationId: e.organizationId,
     repositoryId: e.repositoryId,
     repositoryName: e.repositoryName,
+    ...(e.submittedRecipe ? { submittedRecipe: e.submittedRecipe } : {}),
     managed: true,
     state: e.state,
     setupRequestedAt: e.setupRequestedAt,

@@ -19,3 +19,4 @@ export { ListEnvironmentBlockersUseCase } from './list-environment-blockers.use-
 export { CreateRuntimeEnvironmentUseCase } from './create-environment.use-case';
 export { RequestEnvironmentSetupUseCase } from './request-environment-setup.use-case';
 export { UpdateEnvironmentSettingsUseCase } from './update-environment-settings.use-case';
+export { UpdateEnvironmentRecipeUseCase } from './update-environment-recipe.use-case';

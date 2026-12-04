@@ -108,6 +108,8 @@ export const RUNTIME_PATHS = {
         pathToApiUrl(
             `/runtime/environments/${enc(environmentId)}/blockers/fixes`,
         ),
+    ENVIRONMENT_RECIPE: (environmentId: string) =>
+        pathToApiUrl(`/runtime/environments/${enc(environmentId)}/recipe`),
     ENVIRONMENT_RECIPE_PROPOSE: (environmentId: string) =>
         pathToApiUrl(
             `/runtime/environments/${enc(environmentId)}/recipe/propose`,
@@ -549,19 +551,66 @@ export const updateOrgEgressSettings = (body: {
         body: JSON.stringify(body),
     });
 
+export interface CreateRuntimeEnvironmentInput {
+    name?: string;
+    repositoryId?: string;
+    repositories?: Array<{
+        repositoryId: string;
+        alias?: string;
+        triggers?: boolean;
+        pairBranches?: boolean;
+    }>;
+    recipe?: {
+        content: string;
+        files?: Array<{ path: string; content: string }>;
+    };
+}
+
 /**
- * Creates the repo's environment (idempotent) and asks the Runtime to set it
- * up. The answer is the stored row, not the environment view: only its id is
- * read; the page reads the view itself.
+ * Creates a Runtime environment (standalone with name + repositories + optional
+ * recipe in Kodus DB, or legacy single repositoryId) and asks the Runtime to set it up.
  */
-export const createRuntimeEnvironment = (repositoryId: string) =>
+export const createRuntimeEnvironment = (
+    input: string | CreateRuntimeEnvironmentInput,
+) =>
     runtimeFetch<Pick<RuntimeEnvironment, "environmentId">>(
         RUNTIME_PATHS.ENVIRONMENTS(),
         {
             method: "POST",
-            body: JSON.stringify({ repositoryId }),
+            body: JSON.stringify(
+                typeof input === "string" ? { repositoryId: input } : input,
+            ),
         },
     );
+
+/** Saves the environment recipe YAML directly in Kodus DB and triggers a rebuild unless rebuild is false. */
+export const updateEnvironmentRecipe = ({
+    environmentId,
+    content,
+    files,
+    rebuild,
+}: {
+    environmentId: string;
+    content: string;
+    files?: Array<{ path: string; content: string }>;
+    rebuild?: boolean;
+}) =>
+    runtimeFetch<{
+        environmentId: string;
+        recipe: {
+            content: string;
+            files?: Array<{ path: string; content: string }>;
+            updatedAt: string;
+        };
+        setupRequested: boolean;
+    }>(RUNTIME_PATHS.ENVIRONMENT_RECIPE(environmentId), {
+        method: "PUT",
+        body: JSON.stringify({
+            content,
+            ...(files?.length ? { files } : {}),
+            ...(rebuild !== undefined ? { rebuild } : {}),
+        }),
+    });
 
 /** Opens the PR that adds the recipe Kodus inferred, once it booted on two clean machines. */
 export const proposeInferredRecipe = (environmentId: string) =>

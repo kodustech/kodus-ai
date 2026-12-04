@@ -98,6 +98,7 @@ import {
     RequestEnvironmentSetupUseCase,
     EnvironmentViewBuilder,
     UpdateEnvironmentSettingsUseCase,
+    UpdateEnvironmentRecipeUseCase,
 } from './application/use-cases/environments.use-cases';
 import {
     GetRuntimeSettingsUseCase,
@@ -187,6 +188,7 @@ import { TypeOrmPushSetupLedger } from './infrastructure/typeorm-push-setups.sto
 import { TypeOrmReconciledHeadStore } from './infrastructure/typeorm-reconciled-heads.store';
 import { TypeOrmSql } from './infrastructure/typeorm-sql';
 import { RuntimeReaderAuthGuard } from './infrastructure/runtime-reader.guard';
+import { RuntimeCliOrJwtGuard } from './infrastructure/runtime-cli-auth.guard';
 import { ByokRuntimeAgentRunnerFactory, ByokRuntimeLlmProvider, permissionSlotResolver } from './infrastructure/byok-runtime-llm.provider';
 import { CodeManagementRepoTokenIssuer } from './infrastructure/repo-token-issuer.adapter';
 import { DevStubRepoTokenIssuer, DevStubRuntimeGit, devGitStubFile } from './infrastructure/dev-stub-git.adapter';
@@ -272,6 +274,7 @@ const useCases = [
     CreateRuntimeEnvironmentUseCase,
     RequestEnvironmentSetupUseCase,
     UpdateEnvironmentSettingsUseCase,
+    UpdateEnvironmentRecipeUseCase,
     GetRuntimeSettingsUseCase,
     GetRuntimeMachineMinutesUseCase,
     UpdateRuntimeMachineMinutesUseCase,
@@ -614,6 +617,7 @@ const useCases = [
         RuntimeEnvironmentMembers,
         RuntimeSetupRequester,
         RuntimeReaderAuthGuard,
+        RuntimeCliOrJwtGuard,
         // The /mcp/env tools (Inc. 1): the worker's env-session listener, and the env_exec audit in the product Postgres.
         { provide: RUNTIME_ENV_SESSION_PORT, useFactory: () => new HttpEnvSessionClient(loadEnvSessionClientConfig()) },
         // Preview URLs: the same signed listener of the worker (PREVIEW_ROUTES).
@@ -645,6 +649,6 @@ const useCases = [
         RuntimeA2ABearerGuard,
         ...useCases,
     ],
-    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RUNTIME_RELEASE_GATE, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard],
+    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RUNTIME_RELEASE_GATE, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard],
 })
 export class RuntimeApiModule {}

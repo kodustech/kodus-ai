@@ -33,7 +33,7 @@ export const TASK_LABELS: Record<LlmTask, string> = {
     conversation: "Chat",
     customAgent: "Custom Agents",
     securityScan: "Deep scan",
-    runtime: "Kody Runtime",
+    runtime: "Proof",
 };
 
 /**
@@ -61,7 +61,7 @@ export const TASK_DESCRIPTIONS: Record<LlmTask, string> = {
     securityScan:
         "Audits a whole repository for vulnerabilities when someone runs a deep scan. Long runs with tools, on demand.",
     runtime:
-        "Plans and checks the Kody Runtime runs that test a pull request in a live environment.",
+        "Plans and checks Proof runs that verify a pull request in a live environment.",
 };
 
 /** Resolve a model id to its human label within a pool, falling back to the raw

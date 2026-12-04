@@ -293,62 +293,50 @@ describe('Runtime environments', () => {
         expect((await s.list.execute({ user: owner })).map((e) => e.environmentId)).toContain(env.environmentId);
     });
 
-    it('reads the Runtime-only recipe first, so a dev recipe (Runo, files.copy) can stay in workspace.yaml', async () => {
+    it('uses the recipe stored in Kodus DB and never reads .kodus/workspace.yaml from git', async () => {
         const s = await setup();
-        s.git.runtimeRecipe = 'version: 1\nservices: {compose: {public: app}}\n';
-        await s.create.execute({ user: owner, repositoryId: REPO });
-        expect(s.outbox.rows[0].payload.payload.recipe).toMatchObject({ path: '.kodus/workspace.runtime.yaml', content: s.git.runtimeRecipe });
-        expect(s.git.reads.map((r) => r.path)).toEqual(['.kodus/workspace.runtime.yaml']);
+        const dbRecipe = 'version: 1\nservices: {compose: {public: app}}\n';
+        await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: dbRecipe } });
+        expect(s.outbox.rows[0].payload.payload.recipe).toMatchObject({ path: '.kodus/workspace.yaml', content: dbRecipe, origin: 'submitted' });
+        expect(s.git.reads.map((r) => r.path)).not.toContain('.kodus/workspace.yaml');
+        expect(s.git.reads.map((r) => r.path)).not.toContain('.kodus/workspace.runtime.yaml');
     });
 
-    it('the setup command carries the default-branch head, the recipe at that commit and a download token', async () => {
+    it('the setup command carries the default-branch head, the DB recipe and a download token', async () => {
         const s = await setup();
-        await s.create.execute({ user: owner, repositoryId: REPO });
+        await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: RECIPE } });
         const cmd = s.outbox.rows[0].payload.payload;
         expect(cmd).toMatchObject({
             ref: { sha: HEAD, branch: 'main' },
             repositoryFullName: 'acme/shop',
-            recipe: { path: '.kodus/workspace.yaml', sha: HEAD, content: RECIPE },
+            recipe: { path: '.kodus/workspace.yaml', sha: HEAD, content: RECIPE, origin: 'submitted' },
         });
         // Sealed to the setup's key: the outbox never holds the plain token.
         expect(JSON.stringify(s.outbox.rows)).not.toContain('ghs_download_1');
         expect(openSealed(cmd.repoToken, cmd.key)).toBe('ghs_download_1');
         expect(cmd.blocker).toBeUndefined();
-        // The recipe is read at the head SHA, never at a branch name or a PR.
-        expect(s.git.reads).toEqual([
-            { path: '.kodus/workspace.runtime.yaml', sha: HEAD },
-            { path: '.kodus/workspace.yaml', sha: HEAD },
-        ]);
     });
 
-    it("a committed recipe's .kodus/ build files travel with the setup command, so a PR branch cut before them can still boot", async () => {
+    it('stored recipe auxiliary .kodus/ files travel with the setup command', async () => {
         const s = await setup();
-        s.git.recipe = 'version: 1\nservices:\n  compose:\n    files: [.kodus/compose.yaml]\n    public: app\n';
-        s.git.tree = ['.kodus/workspace.yaml', '.kodus/compose.yaml', '.kodus/Dockerfile.app', 'src/index.ts'];
-        s.git.files = { '.kodus/compose.yaml': 'services: {}\n', '.kodus/Dockerfile.app': 'FROM node:22\n' };
-        await s.create.execute({ user: owner, repositoryId: REPO });
-        const { recipe } = s.outbox.rows[0].payload.payload;
-        expect(recipe.buildFiles).toEqual([
+        const content = 'version: 1\nservices:\n  compose:\n    files: [.kodus/compose.yaml]\n    public: app\n';
+        const files = [
             { path: '.kodus/Dockerfile.app', content: 'FROM node:22\n' },
             { path: '.kodus/compose.yaml', content: 'services: {}\n' },
-        ]);
-        expect(recipe.files).toBeUndefined();
-        expect(s.git.reads.every((r) => r.sha === HEAD)).toBe(true);
+        ];
+        await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content, files } });
+        const { recipe } = s.outbox.rows[0].payload.payload;
+        expect(recipe.files).toEqual(files);
+        expect(recipe.origin).toBe('submitted');
     });
 
-    it('a recipe with no build files under .kodus/, or none committed, carries no buildFiles', async () => {
+    it('a recipe with no auxiliary files carries no files', async () => {
         const s = await setup();
-        await s.create.execute({ user: owner, repositoryId: REPO });
-        expect(s.outbox.rows[0].payload.payload.recipe.buildFiles).toBeUndefined();
-        const none = await setup();
-        none.git.recipe = null;
-        none.git.tree = ['.kodus/Dockerfile.app'];
-        none.git.files = { '.kodus/Dockerfile.app': 'FROM node:22\n' };
-        await none.create.execute({ user: owner, repositoryId: REPO });
-        expect(none.outbox.rows[0].payload.payload.recipe.buildFiles).toBeUndefined();
+        await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: RECIPE } });
+        expect(s.outbox.rows[0].payload.payload.recipe.files).toBeUndefined();
     });
 
-    it('a default branch without a recipe or anything to infer one from still sets up, with content null and why', async () => {
+    it('a default branch without a DB recipe or anything to infer one from still sets up, with content null and why', async () => {
         const s = await setup();
         s.git.recipe = null;
         await s.create.execute({ user: owner, repositoryId: REPO });
@@ -365,11 +353,11 @@ describe('Runtime environments', () => {
         expect(openSealed(cmd.repoToken, cmd.key)).toBe('ghs_download_1');
         // Fixed paths at the head, compose files in the cell's order, and no package.json without a Dockerfile.
         expect(s.git.reads.map((r) => `${r.path}@${r.sha.slice(0, 4)}`)).toEqual(
-            ['.kodus/workspace.runtime.yaml', '.kodus/workspace.yaml', 'compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml', 'Dockerfile'].map((p) => `${p}@dddd`),
+            ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml', 'Dockerfile'].map((p) => `${p}@dddd`),
         );
     });
 
-    it('without a recipe, the setup boots one Kodus inferred from the compose file, marked inferred', async () => {
+    it('without a DB recipe, the setup boots one Kodus inferred from the compose file, marked inferred', async () => {
         const s = await setup();
         s.git.recipe = null;
         s.git.files = { 'compose.yml': 'services:\n  web: { build: ., ports: ["8080:3000"] }\n  db: { image: postgres:16 }\n' };
@@ -379,7 +367,7 @@ describe('Runtime environments', () => {
         expect(cmd.recipe.content).toContain('    files: [compose.yml]\n    public: web\n');
         expect(cmd.recipe.inference).toBeUndefined();
         // The first compose file found stops the probing; the Dockerfile is read for a built service's ports.
-        expect(s.git.reads.map((r) => r.path)).toEqual(['.kodus/workspace.runtime.yaml', '.kodus/workspace.yaml', 'compose.yaml', 'compose.yml', 'Dockerfile']);
+        expect(s.git.reads.map((r) => r.path)).toEqual(['compose.yaml', 'compose.yml', 'Dockerfile']);
         expect(cmd.blocker).toBeUndefined();
     });
 
@@ -406,8 +394,6 @@ describe('Runtime environments', () => {
             ['unsupported platform', (s) => (s.git.head = { status: 'unsupported_platform', platform: 'GITLAB' }), 'unsupported_platform'],
             ['empty repo', (s) => (s.git.head = { status: 'not_found' }), 'no_ref'],
             ['Git API down', (s) => (s.git.head = new Error('socket hang up')), 'git_unavailable'],
-            ['recipe too big', (s) => (s.git.recipe = new Error('too big')), 'recipe_unreadable'],
-            ['recipe on a platform that cannot read it', (s) => (s.git.recipe = 'unsupported_platform'), 'unsupported_platform'],
         ];
         for (const [name, arrange, kind] of cases) {
             const s = await setup();
@@ -424,7 +410,7 @@ describe('Runtime environments', () => {
     it('a token the platform refuses is token_unavailable, with the head and recipe kept', async () => {
         const s = await setup();
         s.tokens.fail = new ServiceUnavailableException('A repository download token needs a GitHub App installation');
-        await s.create.execute({ user: owner, repositoryId: REPO });
+        await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: RECIPE } });
         const cmd = s.outbox.rows[0].payload.payload;
         expect(cmd.blocker).toEqual({ kind: 'token_unavailable', message: 'A repository download token needs a GitHub App installation' });
         expect(cmd.ref.sha).toBe(HEAD);
@@ -432,7 +418,7 @@ describe('Runtime environments', () => {
         expect(cmd.repoToken).toBeUndefined();
     });
 
-    it("the environment shows the worker's setup with which recipe it recorded, never the recipe text", async () => {
+    it("the environment shows the worker's setup with the recipe text stored in Kodus", async () => {
         const s = await setup();
         const env = await s.create.execute({ user: owner, repositoryId: REPO });
         const recipe = RECIPE.replace('services:\n', 'services:\n  compose:\n    env:\n      APP_REGION: example-region\n');
@@ -455,9 +441,7 @@ describe('Runtime environments', () => {
         const reader = new RuntimeEnvironmentsReader(s.environments, await storeWith(), egress, clock, { get: async () => record });
         const view = await new GetRuntimeEnvironmentUseCase(reader, realAuthorization([REPO])).execute({ user: owner, environmentId: env.environmentId });
         expect(view.setup).toMatchObject({ state: 'active', sha: HEAD, branch: 'main', refSource: 'default_branch', expose: record.expose });
-        expect(view.setup?.recipe).toEqual({ path: '.kodus/workspace.yaml', sha: HEAD, state: 'found', digest: 'sha256:abc', variableNames: ['APP_REGION'] });
-        expect(JSON.stringify(view)).not.toContain('services:');
-        expect(JSON.stringify(view)).not.toContain('example-region');
+        expect(view.setup?.recipe).toEqual({ path: '.kodus/workspace.yaml', sha: HEAD, state: 'found', digest: 'sha256:abc', content: recipe, variableNames: ['APP_REGION'] });
     });
 
     it('an inferred recipe is shown with its text and clean boots: Kodus wrote it, so it is not repository text', async () => {
@@ -608,40 +592,40 @@ describe('Machine size', () => {
     });
     });
 
-describe('an invalid base recipe', () => {
+describe('an invalid stored recipe', () => {
     const blockerOf = (s: Awaited<ReturnType<typeof setup>>) =>
         s.outbox.rows
             .filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested')
             .at(-1)!.payload.payload.blocker;
 
-    it("names the file and the rule it breaks, and the Runtime-only file that wins over a Runo recipe", async () => {
+    it('rejects an invalid recipe on create before creating the environment', async () => {
         const s = await setup();
-        s.git.recipe = RECIPE + 'files:\n  copy: [.env]\n';
-        await s.create.execute({ user: owner, repositoryId: REPO });
-        const blocker = blockerOf(s);
-        expect(blocker.kind).toBe('recipe_invalid');
-        expect(blocker.message).toContain('.kodus/workspace.yaml');
-        expect(blocker.message).toContain('files.copy is refused in a cell');
-        expect(blocker.message).toContain('.kodus/workspace.runtime.yaml');
+        await expect(
+            s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: RECIPE + 'files:\n  copy: [.env]\n' } }),
+        ).rejects.toBeInstanceOf(BadRequestException);
         expect(s.tokens.issued).toBe(0);
     });
 
-    it('does not point a broken .kodus/workspace.runtime.yaml at itself', async () => {
+    it('blocks a previously stored invalid recipe at setup time before issuing a token', async () => {
         const s = await setup();
-        s.git.runtimeRecipe = 'version: 2\n';
-        await s.create.execute({ user: owner, repositoryId: REPO });
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        await s.environments.setSubmittedRecipe(ORG, env.environmentId, {
+            content: 'version: 2\n',
+            keyId: 'legacy',
+            submittedAt: NOW.toISOString(),
+        });
+        s.tokens.issued = 0;
+        await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
         const blocker = blockerOf(s);
         expect(blocker.kind).toBe('recipe_invalid');
-        expect(blocker.message).toMatch(/^\.kodus\/workspace\.runtime\.yaml is invalid: /);
-        expect(blocker.message).not.toContain('reads first');
+        expect(s.tokens.issued).toBe(0);
     });
 });
 
 describe('recipe resources are resolved before the setup command', () => {
-    it('puts the base recipe size into the exact command that admission will reserve', async () => {
+    it('puts the stored recipe size into the exact command that admission will reserve', async () => {
         const s = await setup();
-        s.git.recipe = RECIPE + 'size: { cpu: 4, memory: 8gb }\n';
-        await s.create.execute({ user: owner, repositoryId: REPO });
+        await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: RECIPE + 'size: { cpu: 4, memory: 8gb }\n' } });
         const payload = s.outbox.rows
             .filter(
                 (r: any) =>
@@ -654,8 +638,7 @@ describe('recipe resources are resolved before the setup command', () => {
     });
     it('uses an explicit admin setting before recipe sizing', async () => {
         const s = await setup();
-        s.git.recipe = RECIPE + 'size: { cpu: 4, memory: 8gb }\n';
-        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const env = await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: RECIPE + 'size: { cpu: 4, memory: 8gb }\n' } });
         await s.environments.updateSettings(ORG, env.environmentId, { machineSize: 'small' });
         await s.setupEnv.execute({
             user: owner,
@@ -677,8 +660,7 @@ describe('recipe resources are resolved before the setup command', () => {
         'blocks %s before issuing a download token or reserving a machine',
         async (size) => {
             const s = await setup();
-            s.git.recipe = RECIPE + size + '\n';
-            await s.create.execute({ user: owner, repositoryId: REPO });
+            await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: RECIPE + size + '\n' } });
             const payload = s.outbox.rows
                 .filter(
                     (r: any) =>

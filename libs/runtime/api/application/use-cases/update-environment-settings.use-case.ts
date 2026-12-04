@@ -40,7 +40,7 @@ import { orgOf, validId } from './environment-view';
  * product column. The suite's gate and shard ceiling are the recipe's
  * (`suite.gate`, `suite.shards`): read-only in Settings, edited in the file.
  */
-const SETTINGS_KEYS: readonly string[] = ['diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteSelection'];
+const SETTINGS_KEYS: readonly string[] = ['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteSelection'];
 
 @Injectable()
 export class UpdateEnvironmentSettingsUseCase {
@@ -67,6 +67,7 @@ export class UpdateEnvironmentSettingsUseCase {
         const raw = input.body as Record<string, unknown> | null;
         // A field set to undefined was not sent (a validated DTO carries every declared field).
         const body = (raw && typeof raw === 'object' ? Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined)) : null) as {
+            name?: unknown;
             diagnosticHold?: unknown;
             machineSize?: unknown;
             forkPullRequests?: unknown;
@@ -80,6 +81,7 @@ export class UpdateEnvironmentSettingsUseCase {
         if (
             !keys.length ||
             keys.some((k) => !SETTINGS_KEYS.includes(k)) ||
+            ('name' in body! && (typeof body!.name !== 'string' || !body!.name.trim() || body!.name.trim().length > 128)) ||
             ('diagnosticHold' in body! && typeof body!.diagnosticHold !== 'boolean') ||
             ('machineSize' in body! && body!.machineSize !== null && !isMachineSizePreset(body!.machineSize)) ||
             ('forkPullRequests' in body! && !isForkPullRequestPolicy(body!.forkPullRequests)) ||
@@ -125,6 +127,7 @@ export class UpdateEnvironmentSettingsUseCase {
             throw new ForbiddenException("Only an owner can let this environment's previews use the organization's secrets.");
         }
         const settings: ProductEnvironmentSettings = {
+            ...(typeof body!.name === 'string' ? { name: body!.name.trim() } : {}),
             ...(typeof body!.diagnosticHold === 'boolean' ? { diagnosticHold: body!.diagnosticHold } : {}),
             ...(machineSize !== undefined ? { machineSize } : {}),
             ...(isForkPullRequestPolicy(body!.forkPullRequests) ? { forkPullRequests: body!.forkPullRequests } : {}),

@@ -40,30 +40,34 @@ const TokenBudget = ({
     const valid = parsed === null || (Number.isInteger(parsed) && parsed > 0);
     const dirty = (value ?? null) !== parsed;
 
+    const commit = () => {
+        if (!canEdit || !valid || !dirty || update.isPending) return;
+        update.mutate(
+            { tokenBudgetPerDay: parsed },
+            {
+                onSuccess: () =>
+                    toast({
+                        variant: "success",
+                        title: "Token budget saved",
+                    }),
+                onError: (error) =>
+                    toast({
+                        variant: "danger",
+                        title: "Couldn't save the token budget",
+                        description: runtimeErrorMessage(error, {
+                            fallback: "Try again in a moment.",
+                        }),
+                    }),
+            },
+        );
+    };
+
     return (
         <form
             className="flex flex-wrap items-center gap-3"
             onSubmit={(event) => {
                 event.preventDefault();
-                if (!valid || !dirty) return;
-                update.mutate(
-                    { tokenBudgetPerDay: parsed },
-                    {
-                        onSuccess: () =>
-                            toast({
-                                variant: "success",
-                                title: "Token budget saved",
-                            }),
-                        onError: (error) =>
-                            toast({
-                                variant: "danger",
-                                title: "Couldn't save the token budget",
-                                description: runtimeErrorMessage(error, {
-                                    fallback: "Try again in a moment.",
-                                }),
-                            }),
-                    },
-                );
+                commit();
             }}>
             {/* Input's wrapper grows (flex-1): a fixed-width box keeps the field short. */}
             <div className="w-56">
@@ -76,19 +80,12 @@ const TokenBudget = ({
                     aria-invalid={!valid}
                     placeholder="No limit"
                     value={draft}
-                    disabled={!canEdit}
+                    disabled={!canEdit || update.isPending}
                     onChange={(event) => setDraft(event.target.value)}
+                    onBlur={commit}
                 />
             </div>
             <span className="text-text-tertiary text-sm">tokens per day</span>
-            <Button
-                type="submit"
-                size="md"
-                variant="primary"
-                disabled={!canEdit || !valid || !dirty}
-                loading={update.isPending}>
-                Save
-            </Button>
         </form>
     );
 };

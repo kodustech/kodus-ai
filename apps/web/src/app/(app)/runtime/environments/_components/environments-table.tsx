@@ -111,12 +111,15 @@ export const EnvironmentsTable = ({
     const unsorted: Row[] = [
         ...environments.map((env) => ({
             repositoryId: env.repositoryId,
-            name: env.repositoryName ?? env.repositoryId,
+            name: env.name || env.repositoryName || env.repositoryId,
             env,
-            names: environmentRepositoriesOf(env).flatMap((r) => [
-                r.fullName,
-                r.repositoryName,
-            ]),
+            names: [
+                ...(env.name ? [env.name] : []),
+                ...environmentRepositoriesOf(env).flatMap((r) => [
+                    r.fullName,
+                    r.repositoryName,
+                ]),
+            ],
         })),
         ...repositories
             .filter(

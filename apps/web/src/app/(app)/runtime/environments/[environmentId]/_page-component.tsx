@@ -81,6 +81,7 @@ import { ForkPullRequestsSetting } from "./_components/fork-pull-requests";
 import { EnvironmentLessons } from "./_components/lessons";
 import { MachineSizeSetting } from "./_components/machine-size";
 import { EnvironmentNextStep } from "./_components/next-step";
+import { EnvironmentRecipeEditor } from "./_components/recipe-editor";
 import { EnvironmentRepositories } from "./_components/repositories";
 import { WarmPool } from "./_components/warm-pool";
 
@@ -354,7 +355,8 @@ export const EnvironmentDetailPage = ({
                         Environments
                     </NextLink>
                     <Heading variant="h1">
-                        {shortRepositoryName(env.repositoryName) ??
+                        {env.name ||
+                            shortRepositoryName(env.repositoryName) ||
                             env.repositoryId}
                     </Heading>
                     <p className="text-text-secondary flex flex-wrap items-center gap-2 text-sm">
@@ -438,27 +440,18 @@ export const EnvironmentDetailPage = ({
                                             canManage={canManageRuntime}
                                         />
                                     )}
+                                    <EnvironmentRecipeEditor
+                                        key={
+                                            env.recipe?.updatedAt ??
+                                            env.setup?.recipe?.digest ??
+                                            "empty"
+                                        }
+                                        env={env}
+                                        canEdit={canUpdateEnvironment}
+                                    />
                                     <RuntimeSection
                                         title="Environment variables"
-                                        description="Shared across this environment through the primary repository’s setup recipe."
-                                        aside={
-                                            repositoryRecipeHref && (
-                                                <NextLink
-                                                    href={repositoryRecipeHref}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    className={buttonVariants({
-                                                        size: "sm",
-                                                        variant: "secondary",
-                                                    })}>
-                                                    {canEdit &&
-                                                    env.setup?.branch
-                                                        ? "Edit variables in recipe"
-                                                        : "Open recipe"}
-                                                    <ExternalLinkIcon />
-                                                </NextLink>
-                                            )
-                                        }>
+                                        description="Shared variables declared in this environment's recipe.">
                                         {env.setup?.recipe?.variableNames
                                             ?.length ? (
                                             <TableContainer>
@@ -485,18 +478,10 @@ export const EnvironmentDetailPage = ({
                                             <p className="text-text-tertiary text-sm">
                                                 {env.setup?.recipe
                                                     ?.variableNames
-                                                    ? "No shared variables in the setup recipe."
+                                                    ? "No shared variables in the recipe."
                                                     : "The first setup reads the shared variables from the recipe."}
                                             </p>
                                         )}
-                                        {!repositoryRecipeHref &&
-                                            env.setup?.recipe?.content && (
-                                                <NextLink
-                                                    href="?tab=advanced#recipe"
-                                                    className="text-primary-light text-sm hover:underline">
-                                                    Open setup recipe
-                                                </NextLink>
-                                            )}
                                     </RuntimeSection>
                                     <RuntimeDisclosure
                                         id={ENVIRONMENT_SECTION.setup}
@@ -582,29 +567,6 @@ export const EnvironmentDetailPage = ({
                             <div
                                 id={ENVIRONMENT_SECTION.settings}
                                 className="flex flex-col gap-3">
-                                <RuntimeDisclosure
-                                    id="setup-recipe"
-                                    title="Setup recipe"
-                                    summary={
-                                        setupRecipe?.path ??
-                                        "From the primary repository"
-                                    }
-                                    openFor={["recipe"]}>
-                                    <InferredRecipe
-                                        env={env}
-                                        canPropose={canUpdateEnvironment}
-                                        setupAction={
-                                            <SetupEnvironmentButton env={env} />
-                                        }
-                                    />
-                                    <RepositoryRecipe env={env} />
-                                    {!setupRecipe && (
-                                        <p className="text-text-secondary text-sm">
-                                            Run setup to load the recipe from
-                                            the primary repository.
-                                        </p>
-                                    )}
-                                </RuntimeDisclosure>
                                 <RuntimeDisclosure
                                     title="Outbound access"
                                     summary={`${env.egressApprovals?.length ?? 0} approved hosts for this environment`}>

@@ -124,14 +124,64 @@ export class RevokeCellDto {
 }
 
 export class CreateRuntimeEnvironmentDto {
+    @IsOptional()
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(128)
+    @ApiPropertyOptional({ example: 'checkout-stack', description: 'Display name of the environment.' })
+    name?: string;
+
+    @IsOptional()
     @IsString()
     @IsNotEmpty()
     @MaxLength(ID_MAX)
-    @ApiProperty({ example: '1135722979' })
-    repositoryId: string;
+    @ApiPropertyOptional({ example: '1135722979', description: 'Single repository id (shorthand when repositories is not provided).' })
+    repositoryId?: string;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMinSize(1)
+    @ArrayMaxSize(10)
+    @ApiPropertyOptional({
+        description: 'Repositories that boot together in this environment.',
+        type: 'array',
+    })
+    repositories?: Array<{ repositoryId: string; alias?: string; triggers?: boolean; pairBranches?: boolean }>;
+
+    @IsOptional()
+    @IsObject()
+    @ApiPropertyOptional({
+        description: 'Optional recipe YAML (and .kodus/ build files) stored in Kodus DB.',
+    })
+    recipe?: { content: string; files?: Array<{ path: string; content: string }> };
+}
+
+export class UpdateEnvironmentRecipeDto {
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(65_536)
+    @ApiProperty({ description: 'Recipe YAML stored in Kodus DB.' })
+    content: string;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(20)
+    @ApiPropertyOptional({ description: 'Optional auxiliary .kodus/ build files.', type: 'array' })
+    files?: Array<{ path: string; content: string }>;
+
+    @IsOptional()
+    @IsBoolean()
+    @ApiPropertyOptional({ description: 'Trigger an environment rebuild immediately after saving (default true).' })
+    rebuild?: boolean;
 }
 
 export class UpdateEnvironmentSettingsDto {
+    @IsOptional()
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(128)
+    @ApiPropertyOptional({ description: 'Display name of the environment.' })
+    name?: string;
     @IsOptional()
     @IsBoolean()
     @ApiPropertyOptional({

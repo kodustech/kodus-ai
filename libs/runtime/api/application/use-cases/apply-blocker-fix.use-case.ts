@@ -122,16 +122,29 @@ export class ApplyBlockerFixUseCase {
         }
         const change = group.recipeChanges.get(fix.id);
         if (isRecipePrAction(fix.action) && change && fix.recipeDiff) {
+            const currentText = product.submittedRecipe?.content ?? setup?.recipe?.content ?? null;
+            if (!currentText) {
+                throw new ConflictException('This environment has no recipe saved yet.');
+            }
+            const path = setup?.recipe?.path ?? RECIPE_PATH;
+            const edit = applyRecipeChange(currentText, change, path);
+            if ('error' in edit) throw new ConflictException(`The recipe changed: ${edit.error}.`);
+            if (edit.text === currentText) throw new ConflictException('The recipe already has this change.');
+            const submittedRecipe = {
+                content: edit.text,
+                ...(product.submittedRecipe?.files?.length
+                    ? { files: product.submittedRecipe.files }
+                    : setup?.recipe?.files?.length
+                      ? { files: setup.recipe.files }
+                      : {}),
+                keyId: `blocker-fix:${fix.id}`,
+                submittedAt: new Date().toISOString(),
+            };
+            await this.products.setSubmittedRecipe(product.organizationId, product.environmentId, submittedRecipe);
+            await this.setups.request({ ...product, submittedRecipe }, input.user);
             return {
                 action: fix.action,
-                pullRequest: await this.openRecipePullRequest(
-                    product,
-                    setup?.recipe?.path ?? RECIPE_PATH,
-                    fix.id,
-                    fix.label,
-                    change,
-                    fix.id.startsWith(KODY_FIX_PREFIX) ? KODY_FIX_ORIGIN : undefined,
-                ),
+                setupRequested: true,
             };
         }
         throw new BadRequestException('This fix is made by hand in the repository; Kodus has nothing to apply.');

@@ -15,6 +15,7 @@ import {
     approveRun,
     createCellRegistrationToken,
     createRuntimeEnvironment,
+    updateEnvironmentRecipe,
     getEnvironmentPreview,
     getOrgEgress,
     getPreviewSettings,
@@ -1035,6 +1036,21 @@ export const useCreateRuntimeEnvironment = () => {
             queryClient.invalidateQueries({
                 queryKey: runtimeKeys.environments(),
             }),
+    });
+};
+
+export const useUpdateEnvironmentRecipe = () => {
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: updateEnvironmentRecipe,
+        onSuccess: (_data, vars) => {
+            queryClient.invalidateQueries({
+                queryKey: runtimeKeys.environments(),
+            });
+            queryClient.invalidateQueries({
+                queryKey: runtimeKeys.environment(vars.environmentId),
+            });
+        },
     });
 };
 

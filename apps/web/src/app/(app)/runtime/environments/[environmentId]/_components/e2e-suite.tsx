@@ -109,16 +109,13 @@ const Switches = ({
     const [selectionOn, setSelectionOn] = useState(selection);
     const [ciOn, setCiOn] = useState(ci.enabled);
     const update = useUpdateEnvironmentSettings();
-    const dirty = selectionOn !== selection || ciOn !== ci.enabled;
-    const save = () =>
+
+    const savePatch = (
+        patch: { suiteSelection?: boolean; suiteCi?: boolean },
+        rollback: () => void,
+    ) => {
         update.mutate(
-            {
-                environmentId,
-                ...(selectionOn !== selection
-                    ? { suiteSelection: selectionOn }
-                    : {}),
-                ...(ciOn !== ci.enabled ? { suiteCi: ciOn } : {}),
-            },
+            { environmentId, ...patch },
             {
                 onSuccess: () =>
                     toast({
@@ -127,7 +124,8 @@ const Switches = ({
                         description:
                             "They apply to the next pull request event.",
                     }),
-                onError: (error) =>
+                onError: (error) => {
+                    rollback();
                     toast({
                         variant: "danger",
                         title: "Couldn't save the e2e suite settings",
@@ -135,16 +133,28 @@ const Switches = ({
                             fallback: "Try again in a moment.",
                             403: "Only the owner of the organization can change it.",
                         }),
-                    }),
+                    });
+                },
             },
         );
+    };
+
+    const handleSelectionChange = (next: boolean) => {
+        if (!canManage || update.isPending || next === selectionOn) return;
+        const previous = selectionOn;
+        setSelectionOn(next);
+        savePatch({ suiteSelection: next }, () => setSelectionOn(previous));
+    };
+
+    const handleCiChange = (next: boolean) => {
+        if (!canManage || update.isPending || next === ciOn) return;
+        const previous = ciOn;
+        setCiOn(next);
+        savePatch({ suiteCi: next }, () => setCiOn(previous));
+    };
+
     return (
-        <form
-            className="flex flex-col gap-5"
-            onSubmit={(event) => {
-                event.preventDefault();
-                if (dirty) save();
-            }}>
+        <div className="flex flex-col gap-5">
             <div className="flex items-start justify-between gap-4">
                 <div className="flex flex-col gap-0.5">
                     <Label htmlFor="suite-selection" className="text-sm">
@@ -161,7 +171,7 @@ const Switches = ({
                     id="suite-selection"
                     size="sm"
                     checked={selectionOn}
-                    onCheckedChange={setSelectionOn}
+                    onCheckedChange={handleSelectionChange}
                     disabled={!canManage || update.isPending}
                 />
             </div>
@@ -181,38 +191,16 @@ const Switches = ({
                     id="suite-ci"
                     size="sm"
                     checked={ciOn}
-                    onCheckedChange={setCiOn}
+                    onCheckedChange={handleCiChange}
                     disabled={!canManage || update.isPending}
                 />
             </div>
-            {canManage ? (
-                <div className="flex gap-2">
-                    <Button
-                        type="button"
-                        size="md"
-                        variant="cancel"
-                        disabled={!dirty || update.isPending}
-                        onClick={() => {
-                            setSelectionOn(selection);
-                            setCiOn(ci.enabled);
-                        }}>
-                        Cancel
-                    </Button>
-                    <Button
-                        type="submit"
-                        size="md"
-                        variant="primary"
-                        disabled={!dirty}
-                        loading={update.isPending}>
-                        Save
-                    </Button>
-                </div>
-            ) : (
+            {!canManage && (
                 <p className="text-text-tertiary text-xs">
                     Only the owner of the organization can change it.
                 </p>
             )}
-        </form>
+        </div>
     );
 };
 
@@ -267,7 +255,7 @@ export const EnvironmentSuiteSection = ({
                             ENVIRONMENT_SECTION.recipe,
                         )}
                         className="text-primary-light text-sm underline-offset-2 hover:underline">
-                        Edit .kodus/workspace.yaml
+                        Edit recipe
                     </NextLink>
                 }>
                 <dl className="grid gap-4 sm:grid-cols-2">

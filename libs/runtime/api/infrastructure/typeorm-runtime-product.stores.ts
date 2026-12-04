@@ -50,8 +50,15 @@ const SAME_ORG = (alias: string) => `"${alias}"."organization_id" = EXCLUDED."or
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const defaultEnvironmentName = (repositoryName: string): string => {
+    const slash = repositoryName.lastIndexOf('/');
+    const short = slash >= 0 ? repositoryName.slice(slash + 1) : repositoryName;
+    return (short || repositoryName).slice(0, 128);
+};
+
 const toEnvironment = (m: RuntimeEnvironmentModel): ProductEnvironment => ({
     environmentId: m.uuid,
+    name: m.name?.trim() || defaultEnvironmentName(m.repositoryName),
     organizationId: m.organizationId,
     teamId: m.teamId,
     repositoryId: m.repositoryId,
@@ -114,14 +121,13 @@ export class TypeOrmProductEnvironmentStore implements ProductEnvironmentStore {
     }
 
     async create(input: Omit<ProductEnvironment, 'environmentId' | 'createdAt' | 'updatedAt' | 'state' | 'setupRequestedAt'>) {
-        await this.repo
-            .createQueryBuilder()
-            .insert()
-            // Not active until a setup says so: the requester marks it setup_requested next.
-            .values({ ...input, state: 'setup_requested' })
-            .orIgnore()
-            .execute();
-        return (await this.findByRepository(input.organizationId, input.repositoryId))!;
+        const entity = this.repo.create({
+            ...input,
+            name: input.name?.trim() || defaultEnvironmentName(input.repositoryName),
+            state: 'setup_requested',
+        });
+        const saved = await this.repo.save(entity);
+        return toEnvironment(saved);
     }
 
     async markSetupRequested(organizationId: string, environmentId: string, at: Date) {
