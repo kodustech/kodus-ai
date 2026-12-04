@@ -658,3 +658,27 @@ describe('the standing result of a PR (QA of #2763)', () => {
         expect(view?.previous).toEqual({ met: 1, total: 2 });
     });
 });
+
+describe('a preview posted from the settings page (review of #2900)', () => {
+    it('stands as the verdict on the PR over an earlier review, though its door is the CLI', () => {
+        const runs = [
+            run({
+                pullRequestNumber: 60,
+                door: 'cli',
+                previewId: 'preview-1',
+                passed: true,
+                createdAt: new Date('2026-12-04T20:20:00Z'),
+            }),
+            run({
+                pullRequestNumber: 60,
+                door: 'auto',
+                passed: false,
+                createdAt: new Date('2026-12-04T20:10:00Z'),
+                tasks: [task([requirement({ state: 'missing' })])],
+            }),
+        ];
+
+        expect(pullRequestsIn(runs, 'met').total).toBe(1);
+        expect(pullRequestsIn(runs, 'not_met').total).toBe(0);
+    });
+});

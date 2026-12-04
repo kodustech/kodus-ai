@@ -52,7 +52,7 @@ const NOT_CHECKED_BY_REASON: Record<string, string> = {
     tracker_unavailable:
         "The tracker didn't answer when Kody tried to read the task. This is usually temporary: check again in a moment.",
     task_required:
-        "This repository requires a task on every PR, and this one names none. Mention one in the title, branch or description (KOD-123, #45 or a link) to check it.",
+        "This repository requires a task Kody can read on every PR, and none was found. Mention one in the title, branch or description (KOD-123, #45 or a link), or connect the tracker it lives in, then check again.",
     too_many_references: `This PR names more than 3 tasks, which reads like a release, so nothing was checked. Comment "${RECHECK} KOD-123" with the one task id to check it against that task.`,
     too_large_for_model:
         "This PR is too large for the Business Rules model to read at once. Split it, or pick a model with a larger context window in Routing (or in the repository's code review settings, when it sets its own model), then check again.",

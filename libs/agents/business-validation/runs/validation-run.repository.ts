@@ -94,8 +94,16 @@ const TRACKING_FIELDS_LEFT_OUT = {
     unseenFiles: 0,
     comment: 0,
     checkRunId: 0,
-    previewId: 0,
+    // previewId stays: a posted preview is a verdict on the PR (standingRank).
 } as const;
+
+/** Runs that wrote to the PR: any door but the CLI, or a posted preview. */
+const ON_THE_PR = {
+    $or: [
+        { door: { $ne: 'cli' } },
+        { previewId: { $exists: true, $nin: [null, ''] } },
+    ],
+};
 
 /** How far before a range the standing grouping looks for a PR's verdict. */
 const STANDING_LOOKBACK_MS = 90 * 24 * 60 * 60 * 1000;
@@ -105,7 +113,18 @@ const STANDING_RANK = {
     $cond: [
         { $eq: ['$outcome', 'skipped'] },
         0,
-        { $cond: [{ $eq: ['$door', 'cli'] }, 1, 2] },
+        {
+            $cond: [
+                {
+                    $and: [
+                        { $eq: ['$door', 'cli'] },
+                        { $not: [{ $ifNull: ['$previewId', false] }] },
+                    ],
+                },
+                1,
+                2,
+            ],
+        },
     ],
 };
 
@@ -220,6 +239,7 @@ export class ValidationRunRepository {
             createdAt: 1,
             headSha: 1,
             door: 1,
+            previewId: 1,
             outcome: 1,
             skipReason: 1,
             passed: 1,
@@ -242,7 +262,7 @@ export class ValidationRunRepository {
                 ? newest
                 : await newestWhere({
                       outcome: { $ne: 'skipped' },
-                      door: { $ne: 'cli' },
+                      ...ON_THE_PR,
                   });
         const fromCli =
             onPr || rank === 1
@@ -258,7 +278,7 @@ export class ValidationRunRepository {
                         outcome: 'validated',
                         // Progress against the PR's own history: a CLI run
                         // never wrote there.
-                        ...(onPr ? { door: { $ne: 'cli' } } : {}),
+                        ...(onPr ? ON_THE_PR : {}),
                         createdAt: { $lt: standing.createdAt },
                     },
                     { createdAt: 1, tasks: 1 },

@@ -110,6 +110,10 @@ let connection: Connection | null = null;
                     createdAt: new Date('2026-11-20T10:00:00Z'),
                 },
                 skipped(56, 15, 'tracker_unavailable'),
+                // #57: gaps from the review, then a passing preview posted
+                // from the settings page (CLI door, with a previewId).
+                verdict(57, 10, 'missing', 'auto'),
+                { ...verdict(57, 20, 'met', 'cli'), previewId: 'preview-1' },
                 // #55: plain, newest is a verdict.
                 skipped(55, 10, 'tracker_unavailable'),
                 verdict(55, 20, 'met', 'auto'),
@@ -174,6 +178,27 @@ let connection: Connection | null = null;
             });
         });
 
+        it('reads a preview posted from the settings page as the verdict on the PR', async () => {
+            const runs = await view(57);
+
+            expect(runs.latest).toMatchObject({
+                door: 'cli',
+                previewId: 'preview-1',
+                passed: true,
+            });
+            expect(runs.previousValidated?.createdAt).toEqual(at(10));
+
+            const grouped = await repository.latestPerPullRequest(
+                ORG,
+                { from: at(0), to: at(59) },
+                {},
+                { verdictsOnly: true, standing: true },
+            );
+            expect(
+                grouped.find((r) => r.pullRequestNumber === 57),
+            ).toMatchObject({ previewId: 'preview-1', passed: true });
+        });
+
         it('returns nothing for a PR with no runs', async () => {
             expect(await view(99)).toEqual({ checks: 0 });
         });
@@ -195,6 +220,7 @@ let connection: Connection | null = null;
                 '53',
                 '54',
                 '55',
+                '57',
             ]);
             expect(byPr[51]).toMatchObject({
                 outcome: 'validated',
