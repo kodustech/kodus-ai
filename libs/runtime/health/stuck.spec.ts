@@ -130,8 +130,8 @@ describe('hang bounds', () => {
     });
 
     it.each([
-        ['ci', 'waiting_host', 2 * RUNTIME_LIMITS.suiteHostWaitMs],
-        ['baseline', 'waiting_host', 2 * RUNTIME_LIMITS.suiteHostWaitMs],
+        ['ci', 'waiting_host', RUNTIME_LIMITS.suiteQueueWaitMs + 2 * RUNTIME_LIMITS.suiteHostWaitMs],
+        ['baseline', 'waiting_host', RUNTIME_LIMITS.suiteQueueWaitMs + 2 * RUNTIME_LIMITS.suiteHostWaitMs],
         ['run', 'waiting_pr_image', RUNTIME_LIMITS.suiteHostWaitMs + RUNTIME_LIMITS.suiteStageHardMs],
     ])('a shard of a %s suite whose claim never turned ready is stuck once the engine\'s own waits have passed (%s)', (mode, state, bound) => {
         const shard = { organizationId: 'o1', environmentId: 'e1', suiteRunId: 'sr-1', shard: 2, mode, state: 'planned', updatedAt: iso(0) };
@@ -142,7 +142,7 @@ describe('hang bounds', () => {
 
     it('a shard that is running, finished, blocked (named), of a finished run, or a fresh or main host is not waiting', () => {
         const shard = { organizationId: 'o1', suiteRunId: 'sr-1', shard: 0, mode: 'ci', state: 'planned', updatedAt: iso(0) };
-        const [, late] = edge(RUNTIME_LIMITS.suiteHostWaitMs * 2);
+        const [, late] = edge(RUNTIME_LIMITS.suiteQueueWaitMs + RUNTIME_LIMITS.suiteHostWaitMs * 2);
         expect(stuckSuiteShards([shard], late)).toHaveLength(1);
         for (const other of [{ state: 'running' }, { state: 'finished' }, { blocked: true }, { runFinished: true }, { shard: RUNTIME_LIMITS.suiteFirstExtraShard }, { shard: 63 }]) {
             expect(stuckSuiteShards([{ ...shard, ...other }], late)).toEqual([]);

@@ -200,6 +200,16 @@ export interface SuiteEngineDeps {
 export const HOST_WAIT_MS = 10 * 60_000;
 
 /**
+ * How long a suite waits in the fleet's queue when it has no deadline of its own. A shard still `queued` waits for room in
+ * the provider account (a Run or a template build holds it): that is not a host that never came, so `HOST_WAIT_MS` only
+ * starts once the fleet makes the host. Bounded by the suite's deadline, or this.
+ */
+export const QUEUE_WAIT_MS = 60 * 60_000;
+
+/** Waiting for a host: queued in the fleet or on its way. */
+export const waitingHost = (state: SuiteShardHost['state']): boolean => state === 'queued' || state === 'starting';
+
+/**
  * A suite claim on its own perRun host. The fleet reports a host ready once its cell registered, which can be before
  * the cell told the hub its room: the reservation then answers "no capacity, host starting". A refusal for room is a
  * pause (ADR-070), so it is asked again with the same idempotency key until `until`, as every other claim does.
@@ -365,6 +375,8 @@ interface ShardRun {
 }
 
 interface RunCtx {
+    /** The last moment the run waits in the fleet's queue, set by its first host wait: one bound for the whole run, not one per wait. */
+    queueUntil?: number;
     req: RuntimeSuiteRequested;
     inputs: SuiteInputs;
     side: 'pr' | 'base';
@@ -708,12 +720,16 @@ export class SuiteEngine {
     /** The shards whose host is up; waits until each asked shard is up or failed, or the wait runs out. */
     private async waitForHosts(ctx: RunCtx, asked: readonly number[]): Promise<number[]> {
         const { clock } = this.d;
-        const deadline = Math.min(clock.now() + HOST_WAIT_MS, ctx.inputs.deadlineAt ?? Infinity);
+        const hard = ctx.inputs.deadlineAt ?? (ctx.queueUntil ??= clock.now() + QUEUE_WAIT_MS);
+        let deadline = Math.min(clock.now() + HOST_WAIT_MS, hard);
         for (;;) {
             const status = await this.d.demand.status();
             const state = (s: number) => status.find((h) => h.shard === s)?.state ?? 'starting';
             if (ctx.inputs.signal?.aborted) return [];
-            if (asked.every((s) => state(s) !== 'starting') || clock.now() >= deadline) return asked.filter((s) => state(s) === 'ready');
+            const waiting = asked.filter((s) => waitingHost(state(s)));
+            // Every shard still waiting is in the fleet's queue: the host wait has not begun, so it restarts from now.
+            if (waiting.length > 0 && waiting.every((s) => state(s) === 'queued')) deadline = Math.min(Math.max(deadline, clock.now() + HOST_WAIT_MS), hard);
+            if (waiting.length === 0 || clock.now() >= deadline) return asked.filter((s) => state(s) === 'ready');
             await clock.sleep(HOST_POLL_MS);
             await this.keepDemand(ctx);
         }

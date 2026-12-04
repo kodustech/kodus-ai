@@ -11,7 +11,11 @@ import { recordPoolDemand } from './cell-directory';
  * lives `POOL_DEMAND_TTL_SECONDS` (cell-directory.ts) unless the suite asks again, so the engine asks while the run lives, which keeps the
  * host through the gap between a shard's first pass and its re-run; `end` ends it at once.
  */
-export type SuiteShardHostState = 'starting' | 'ready' | 'failed';
+/**
+ * `queued`: the fleet has not made the shard's host yet (no host on the demand row), because the account is full of
+ * other Kodus work (a Run, a template build). `starting`: its host is on its way.
+ */
+export type SuiteShardHostState = 'queued' | 'starting' | 'ready' | 'failed';
 
 export interface SuiteShardHost {
     shard: number;
@@ -36,11 +40,11 @@ export class PgSuiteDemand {
         }
     }
 
-    /** Each shard of the run that has demand: its host's cell is connected (`ready`), the fleet failed it (`failed`), or it is on its way. */
+    /** Each shard of the run that has demand: its host's cell is connected (`ready`), the fleet failed it (`failed`), its host is on its way (`starting`), or the fleet has not made it yet (`queued`). */
     async status(organizationId: string, suiteRunId: string): Promise<SuiteShardHost[]> {
         const prefix = `suite:${organizationId}/${suiteRunId}/`;
         const r = await this.pool.query(
-            `SELECT d.bound_key, d.failed_at, d.failure,
+            `SELECT d.bound_key, d.failed_at, d.failure, d.host_id,
                     EXISTS (SELECT 1 FROM runtime.runtime_cell_sessions s WHERE s.bound_key = d.bound_key AND s.disconnected_at IS NULL) AS connected
                FROM runtime.runtime_pool_demand d
               WHERE d.organization_id = $1 AND left(d.bound_key, length($2::text)) = $2::text`,
@@ -50,7 +54,7 @@ export class PgSuiteDemand {
             .map((x): SuiteShardHost => {
                 const shard = Number((x.bound_key as string).slice(prefix.length));
                 if (x.failed_at) return { shard, state: 'failed', failure: String(x.failure ?? 'failed') };
-                return { shard, state: x.connected ? 'ready' : 'starting' };
+                return { shard, state: x.connected ? 'ready' : x.host_id ? 'starting' : 'queued' };
             })
             .sort((a, b) => a.shard - b.shard);
     }

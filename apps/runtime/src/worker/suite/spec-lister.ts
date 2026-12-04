@@ -4,7 +4,7 @@ import { isBlocked } from '@libs/runtime/environment';
 import type { SuiteSpecFile } from '@libs/runtime/suite';
 
 import type { SuiteEnvironment } from './suite-environment';
-import { acquireSuiteClaim, HOST_WAIT_MS, type SuiteHostDemand } from './suite-engine';
+import { acquireSuiteClaim, HOST_WAIT_MS, QUEUE_WAIT_MS, type SuiteHostDemand } from './suite-engine';
 
 /** The demand row and claim of the spec listing: beside the plan's shards 0..N-1 and the fresh (62) and main (63) hosts. */
 export const LIST_HOST_SHARD = 61;
@@ -72,11 +72,14 @@ export class TemplateSpecLister {
 
     private async hostCame(run: { organizationId: string; environmentId: string; suiteRunId: string }): Promise<boolean> {
         const { clock, demand } = this.d;
-        const deadline = clock.now() + HOST_WAIT_MS;
+        const hard = clock.now() + QUEUE_WAIT_MS;
+        let deadline = clock.now() + HOST_WAIT_MS;
         let askedAt = clock.now();
         for (;;) {
             const state = (await demand.status()).find((h) => h.shard === LIST_HOST_SHARD)?.state ?? 'starting';
             if (state === 'ready') return true;
+            // Still in the fleet's queue (the account is full of other Kodus work): the host wait has not begun.
+            if (state === 'queued') deadline = Math.min(Math.max(deadline, clock.now() + HOST_WAIT_MS), hard);
             if (state === 'failed' || clock.now() >= deadline) return false;
             await clock.sleep(POLL_MS);
             if (clock.now() - askedAt >= REFRESH_MS) {

@@ -97,6 +97,24 @@ describe('the first pass of a suite run', () => {
         expect(Object.values(statusOf(out))).toEqual(['passed', 'passed', 'passed']);
     });
 
+    it('waits while its shards are queued behind other work in a full account, and runs once the fleet makes the hosts', async () => {
+        // dev, 2026-12-04: a template build held the account's one host for 22 min; the baseline asked at its start, gave up
+        // after the 10 min host wait and every spec was infra, though the fleet had only queued the demand.
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: MIN } } }, { maxShards: 1 });
+        w.demand.queuedUntil = w.clock.now() + 22 * MIN;
+        const out = await w.engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts']));
+        expect(statusOf(out)).toEqual({ 'a.cy.ts': 'passed', 'b.cy.ts': 'passed' });
+    });
+
+    it('still gives up on a queue that never moves, at the queue bound', async () => {
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN } } }, { maxShards: 1 });
+        const start = w.clock.now();
+        w.demand.queuedUntil = start + 10 * 60 * MIN;
+        const out = await w.engine.run(request(), w.inputs(['a.cy.ts']));
+        expect(statusOf(out)).toEqual({ 'a.cy.ts': 'infra' });
+        expect(w.clock.now() - start).toBeLessThanOrEqual(75 * MIN);
+    });
+
     it('records when each shard got its host ready and when its specs ended, so the page can say where the time went', async () => {
         const w = world({ specs: { 'a.cy.ts': { ms: 2 * MIN }, 'b.cy.ts': { ms: MIN } } }, { maxShards: 2 });
         await w.engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts']));
