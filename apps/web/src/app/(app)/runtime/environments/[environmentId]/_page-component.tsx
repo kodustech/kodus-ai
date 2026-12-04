@@ -426,8 +426,11 @@ export const EnvironmentDetailPage = ({
                             </LinkTab>
                         </LinkTabs>
                         <div
-                            className="@container"
-                            hidden={tab !== "configuration"}>
+                            className={
+                                tab === "configuration"
+                                    ? "@container flex flex-col gap-4"
+                                    : "hidden"
+                            }>
                             <div className="grid items-start gap-4 @min-[62rem]:grid-cols-[minmax(0,1fr)_21rem]">
                                 <div className="flex min-w-0 flex-col gap-4">
                                     {env.repositories && (
