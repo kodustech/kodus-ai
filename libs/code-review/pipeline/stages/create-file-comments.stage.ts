@@ -135,8 +135,9 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             // Persist changed files (and any discarded suggestions) even when
             // there are no valid suggestions — otherwise PRs with nothing to
             // comment on land in Mongo with files: [].
+            let fileSuggestionsSaved = false;
             try {
-                await this.savePullRequestSuggestions(
+                fileSuggestionsSaved = await this.savePullRequestSuggestions(
                     context.organizationAndTeamData,
                     context.pullRequest,
                     context.repository,
@@ -178,6 +179,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             return this.updateContext(context, (draft) => {
                 draft.lineComments = [];
                 draft.lastAnalyzedCommit = lastAnalyzedCommit;
+                draft.fileSuggestionsSaved = fileSuggestionsSaved;
             });
         }
 
@@ -193,13 +195,17 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 },
             });
 
-            const { lineComments, lastAnalyzedCommit, promptReplyErrors } =
-                await this.finalizeReviewProcessing(
-                    context,
-                    changedFiles,
-                    validSuggestions,
-                    discardedSuggestions,
-                );
+            const {
+                lineComments,
+                lastAnalyzedCommit,
+                promptReplyErrors,
+                suggestionsSaved,
+            } = await this.finalizeReviewProcessing(
+                context,
+                changedFiles,
+                validSuggestions,
+                discardedSuggestions,
+            );
 
             this.logger.log({
                 message: `Successfully processed file comments for PR#${context.pullRequest.number}`,
@@ -223,6 +229,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 }
                 draft.lineComments = lineComments;
                 draft.lastAnalyzedCommit = lastAnalyzedCommit;
+                draft.fileSuggestionsSaved = suggestionsSaved;
             });
         } catch (error) {
             this.logger.error({
@@ -260,6 +267,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         lineComments: Array<CommentResult>;
         lastAnalyzedCommit: any;
         promptReplyErrors: Error[];
+        suggestionsSaved: boolean;
     }> {
         const {
             organizationAndTeamData,
@@ -331,8 +339,9 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             );
 
         // Save pull request suggestions — comments already posted at this point
+        let suggestionsSaved = false;
         try {
-            await this.savePullRequestSuggestions(
+            suggestionsSaved = await this.savePullRequestSuggestions(
                 organizationAndTeamData,
                 pullRequest,
                 repository,
@@ -363,6 +372,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             lineComments: commentResults,
             lastAnalyzedCommit,
             promptReplyErrors,
+            suggestionsSaved,
         };
     }
 
@@ -576,7 +586,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         prCommits?: Commit[],
         heavy?: boolean,
         executionId?: string,
-    ) {
+    ): Promise<boolean> {
         const enrichedFiles = changedFiles.map((file) => {
             const metadata = fileMetadata?.get(file.filename);
             if (metadata) {
@@ -625,19 +635,22 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         // `context.heavy` write fixed in agent-review.stage (#1522).
         const pullRequestWithHeavy = { ...pullRequest, heavy };
 
-        await this.pullRequestService.aggregateAndSaveDataStructure(
-            pullRequestWithHeavy,
-            repository,
-            enrichedFiles,
-            allPrioritizedSuggestions,
-            stampExecution(filteredDiscardedSuggestions, executionId),
-            platformType,
-            organizationAndTeamData,
-            pullRequestCommits as unknown as ICommit[],
-            undefined,
-            // `pullRequest` is the PR as the review found it: a close or merge
-            // processed while the review ran stays.
-            { keepStoredState: true },
-        );
+        // `null` when the save was skipped (too many files) or failed.
+        const saved =
+            await this.pullRequestService.aggregateAndSaveDataStructure(
+                pullRequestWithHeavy,
+                repository,
+                enrichedFiles,
+                allPrioritizedSuggestions,
+                stampExecution(filteredDiscardedSuggestions, executionId),
+                platformType,
+                organizationAndTeamData,
+                pullRequestCommits as unknown as ICommit[],
+                undefined,
+                // `pullRequest` is the PR as the review found it: a close or merge
+                // processed while the review ran stays.
+                { keepStoredState: true },
+            );
+        return !!saved;
     }
 }

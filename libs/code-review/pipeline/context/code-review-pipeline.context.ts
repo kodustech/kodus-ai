@@ -125,6 +125,11 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      *  running the rules again (#2412); the final comment says so. */
     kodyRulesReusedFrom?: string;
 
+    /** Whether each comment stage stored its findings; a Kody Rules retry
+     *  reuses only an execution that stored both (#2412). */
+    prLevelSuggestionsSaved?: boolean;
+    fileSuggestionsSaved?: boolean;
+
     codeReviewConfig?: CodeReviewConfig;
     automaticReviewStatus?: AutomaticReviewStatus;
 

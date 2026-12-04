@@ -94,7 +94,9 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                         prNumber: context.pullRequest.number,
                     },
                 });
-                return context;
+                return this.updateContext(context, (draft) => {
+                    draft.prLevelSuggestionsSaved = true;
+                });
             }
 
             try {
@@ -203,6 +205,7 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                     }));
                 }
 
+                let prLevelSuggestionsSaved = false;
                 // Transformar commentResults em ISuggestionByPR e salvar no banco
                 if (resultsToSave.length > 0) {
                     try {
@@ -215,13 +218,16 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
 
                         if (transformedPrLevelSuggestions?.length > 0) {
                             try {
-                                await this.pullRequestsService.addPrLevelSuggestions(
-                                    context.pullRequest.number,
-                                    String(context.repository.id),
-                                    context.repository.name,
-                                    transformedPrLevelSuggestions,
-                                    context.organizationAndTeamData,
-                                );
+                                // `null` when the PR is not stored yet or the write failed.
+                                const saved =
+                                    await this.pullRequestsService.addPrLevelSuggestions(
+                                        context.pullRequest.number,
+                                        String(context.repository.id),
+                                        context.repository.name,
+                                        transformedPrLevelSuggestions,
+                                        context.organizationAndTeamData,
+                                    );
+                                prLevelSuggestionsSaved = !!saved;
 
                                 this.logger.log({
                                     message: `Saved ${transformedPrLevelSuggestions.length} PR level suggestions to database`,
@@ -285,6 +291,7 @@ export class CreatePrLevelCommentsStage extends BasePipelineStage<CodeReviewPipe
                     if (commentResults && commentResults?.length > 0) {
                         draft.prLevelCommentResults.push(...commentResults);
                     }
+                    draft.prLevelSuggestionsSaved = prLevelSuggestionsSaved;
                 });
 
                 return finalContext;

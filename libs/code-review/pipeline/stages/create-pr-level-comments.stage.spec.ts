@@ -133,6 +133,33 @@ describe('CreatePrLevelCommentsStage — input contract', () => {
         );
     });
 
+    it('records that nothing was left to store when there are no PR-level suggestions', async () => {
+        const result = await run(buildContext());
+        expect(result.prLevelSuggestionsSaved).toBe(true);
+    });
+
+    it.each([
+        [null, false],
+        [{ uuid: 'pr-1' }, true],
+    ])(
+        'records whether the save stored the findings (save returned %j)',
+        async (saved, expected) => {
+            commentManagerService.createPrLevelReviewComments.mockResolvedValue(
+                { commentResults: [{ deliveryStatus: 'sent', id: 'c1' }] },
+            );
+            suggestionService.transformCommentResultsToPrLevelSuggestions.mockReturnValue(
+                [{ id: 'x' }],
+            );
+            pullRequestsService.addPrLevelSuggestions.mockResolvedValue(saved);
+
+            const result = await run(
+                buildContext({ validSuggestionsByPR: [{ id: 'a' }] } as any),
+            );
+
+            expect(result.prLevelSuggestionsSaved).toBe(expected);
+        },
+    );
+
     it('stamps each saved suggestion with the execution that produced it (#2412)', async () => {
         commentManagerService.createPrLevelReviewComments.mockResolvedValue({
             commentResults: [{ deliveryStatus: 'sent', id: 'c1' }],

@@ -108,6 +108,22 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         ]);
     });
 
+    it.each([
+        [null, false],
+        [{ uuid: 'pr-1' }, true],
+    ])(
+        'records whether the save stored the findings (save returned %j)',
+        async (saved, expected) => {
+            mockPullRequestService.aggregateAndSaveDataStructure.mockResolvedValue(
+                saved,
+            );
+            const result = await stage.execute(
+                baseContext({ validSuggestions: [] } as any),
+            );
+            expect(result.fileSuggestionsSaved).toBe(expected);
+        },
+    );
+
     it('persists changedFiles even when there are no valid AND no discarded suggestions', async () => {
         // The bug: this exact combination (both arrays empty) used to skip
         // the save call entirely and leave files: [] in the document.
