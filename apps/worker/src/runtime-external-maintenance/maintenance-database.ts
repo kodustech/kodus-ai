@@ -5,7 +5,9 @@ import {
     type OnModuleDestroy,
 } from '@nestjs/common';
 import { DataSource, type DataSourceOptions, type Logger } from 'typeorm';
-import type { PostgresConnectionOptions } from 'typeorm/driver/postgres/PostgresConnectionOptions';
+
+/** typeorm 1 keeps the Postgres options type off its public entry: the union member by its type. */
+type PostgresConnectionOptions = Extract<DataSourceOptions, { type: 'postgres' }>;
 
 export const EXTERNAL_MAINTENANCE_SOURCE_FACTORY = Symbol(
     'ExternalMaintenanceSourceFactory',

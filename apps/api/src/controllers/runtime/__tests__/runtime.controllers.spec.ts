@@ -111,6 +111,7 @@ import {
     RUNTIME_ORG_REPOSITORIES,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
     RUNTIME_RELEASE_GATE,
+    RUNTIME_REVIEW_SETTINGS,
     RUNTIME_SETTINGS_STORE,
 } from '@libs/runtime/api/domain/ports';
 import { signRunToken, signSetupToken } from '@libs/runtime/api/domain/run-token';
@@ -397,6 +398,8 @@ describe('Runtime controllers over HTTP', () => {
                     provide: RUNTIME_SETTINGS_STORE,
                     useValue: { getOrganization: async () => null, setTokenBudget: async () => undefined, setExercisedLinesThreshold: async () => undefined, setMachineUsdPerHostHour: async () => undefined, setPartlyTestedCheck: async () => undefined, listRepositories: async () => [], upsertRepository: async () => undefined },
                 },
+                // No team sets a review preference: the routes behave as before it existed.
+                { provide: RUNTIME_REVIEW_SETTINGS, useValue: { load: async () => () => undefined } },
                 { provide: RUNTIME_ORG_REPOSITORIES, useValue: { list: async () => ({ teamId: TEAM, repositories: [{ repositoryId: REPO, repositoryName: 'acme/shop' }] }) } },
                 { provide: RUNTIME_EGRESS_READER, useValue: { blockedForRuns: async () => [], approvals: async () => [] } },
                 GetRuntimeUsageReportUseCase,
