@@ -160,7 +160,7 @@ export const RULE_EXAMPLES: RuleExample[] = [
         rule: 'host_unavailable',
         behavior: "reads a Run host the fleet could not start as a capacity blocker to run again",
         card: { kind: 'capacity', signature: 'host_unavailable', fixes: ['retry_setup'] },
-        input: { kind: 'capacity', signature: 'host_unavailable', message: 'the host of pool boat-eu-perrun for this Run could not be started (registration_timeout); run it again' },
+        input: { kind: 'capacity', signature: 'host_unavailable', message: 'the host of pool agent37-us-perrun for this Run could not be started (registration_timeout); run it again' },
     },
     {
         rule: 'authored_files_unsupported',

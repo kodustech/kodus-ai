@@ -13,7 +13,7 @@ export const TEMPLATE_FAILURE_BACKOFF_MS = 30 * 60_000;
 export const PROVIDER_BLOCKED_FAILURE = 'provider_blocked' as const;
 export const PROVIDER_BLOCKED_BACKOFF_HOURS = 2;
 /**
- * A build whose bake was fine but whose snapshot the provider did not save (boat cancelled the archival, dev 2026-12-03) says
+ * A build whose bake was fine but whose snapshot the provider did not save (a provider cancelled the save, dev 2026-12-03) says
  * nothing about the environment: it backs off minutes, not the half hour a broken bake does. The daily setup limit still bounds it.
  */
 export const SAVE_FAILED_PREFIX = 'save_failed' as const;

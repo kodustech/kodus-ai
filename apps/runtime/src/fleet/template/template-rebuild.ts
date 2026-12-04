@@ -34,10 +34,10 @@ export interface TemplateRebuildDeps {
     freshness?: TemplateFreshnessPolicy;
     /** The setup host ids the provider lists as alive; null when it could not be asked. Absent: the watchdog never judges by the host. */
     liveSetupHosts?(): Promise<Set<string> | null>;
-    /** The boat perRun pools of the fleet, with the orgs each admits. */
-    boatPools(): Promise<Array<{ poolId: string; pool: HostPool }>>;
+    /** The image provider's perRun pools of the fleet, with the orgs each admits. */
+    imagePools(): Promise<Array<{ poolId: string; pool: HostPool }>>;
     trigger: Pick<TemplateBuildTrigger, 'onSetupFinished' | 'onMainKept'>;
-    /** The boat provider's saved snapshots. Absent: stranded snapshots are left where they are. */
+    /** The image provider's saved templates. Absent: stranded snapshots are left where they are. */
     images?: Pick<HostImagePort, 'remove'>;
     /** Absent: no metric. */
     metrics?: Pick<FleetMetrics, 'savedSnapshots'>;
@@ -68,7 +68,7 @@ export class TemplateRebuildPass {
     }
 
     async run(): Promise<number> {
-        const pools = await this.d.boatPools();
+        const pools = await this.d.imagePools();
         if (pools.length === 0) return 0;
         await this.reapStaleBuilds(pools);
         // Housekeeping: a store that cannot answer it (a migration mid-rollout) never stops the builds below.

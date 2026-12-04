@@ -3,19 +3,19 @@ import { parseHostPool } from '@libs/runtime/fleet/pool';
 import { ProviderError } from '@libs/runtime/fleet/provider-error';
 
 import { InMemoryTemplateStore } from '../testing';
-import type { SealCounts } from './boat-setup-host';
+import type { SealCounts } from './setup-host';
 import { buildEnvironmentTemplate, type SetupHostPort } from './build-template';
 import { templateNameOf } from './template-name';
 
 const FP = 'a'.repeat(64);
 const pool = parseHostPool({
     kind: 'HostPool',
-    name: 'boat-eu-perrun',
+    name: 'agent37-eu-perrun',
     scope: 'kodus',
-    provider: 'boat',
+    provider: 'agent37',
     lifecycle: 'perRun',
     admission: { allowOrgs: ['org-kodus'] },
-    hostClass: { kind: 'HostClass', name: 'boat-large-cell', provider: 'boat', boat: { type: 'large' } },
+    hostClass: { kind: 'HostClass', name: 'agent37-large-cell', provider: 'agent37', agent37: { size: '4x16' } },
 });
 
 /** A setup host that boots, bakes the default branch and seals as told. */
@@ -31,7 +31,7 @@ class FakeSetupHosts implements SetupHostPort {
     async boot(req: { hostId: string; base: string; from?: string }) {
         this.booted.push(req.hostId);
         this.from.push(req.from ?? req.base);
-        const h = await this.provider.create({ hostId: req.hostId, clientToken: req.hostId, cls: pool.hostClass, from: req.from ?? req.base, bootstrap: { hubUrl: 'h', hubCa: 'c', token: 't' }, tags: { installation: 'it', pool: 'boat-eu-perrun', host: req.hostId } });
+        const h = await this.provider.create({ hostId: req.hostId, clientToken: req.hostId, cls: pool.hostClass, from: req.from ?? req.base, bootstrap: { hubUrl: 'h', hubCa: 'c', token: 't' }, tags: { installation: 'it', pool: 'agent37-eu-perrun', host: req.hostId } });
         return { providerId: h.providerId, source: req.from ? ('template' as const) : ('base' as const) };
     }
     async waitForBake() {
@@ -56,18 +56,18 @@ function world() {
     const store = new InMemoryTemplateStore();
     const hosts = new FakeSetupHosts(provider);
     const deps = { store, provider, setupHosts: hosts, cellBase: BASE, poll: { sleep: async () => undefined, attempts: 5 } };
-    const req = { organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', pool, fingerprint: FP };
+    const req = { organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', pool, fingerprint: FP };
     return { provider, store, hosts, deps, req };
 }
 
-describe('the environment template step (boat profile, docs/runtime/host-providers.md §8.2)', () => {
+describe('the environment template step (agent37 profile, docs/runtime/host-providers.md §8.2)', () => {
     it("bakes the default branch on a setup host, seals it, saves it under the environment's name, records it, and destroys the setup host", async () => {
         const w = world();
         const r = await buildEnvironmentTemplate(w.req, w.deps);
         const name = templateNameOf('org-kodus', 'env-shop', FP, BASE);
         expect(r).toEqual({ ok: true, name, reused: false, source: 'base' });
         expect(w.provider.savedImages.get(name)?.state).toBe('ready');
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(name);
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBe(name);
         expect(w.hosts.sealed).toEqual(w.hosts.booted);
         expect(w.hosts.destroyed).toEqual(w.hosts.booted);
     });
@@ -78,7 +78,7 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         w.hosts.bake = { ok: true, fingerprint: FP, ref: 'default_branch', cacheSaved: false };
         const r = await buildEnvironmentTemplate(w.req, { ...w.deps, log: (m, f) => void logs.push([m, f]) });
         expect(r).toMatchObject({ ok: true, reused: false, cacheNotSaved: true });
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', FP, BASE));
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', FP, BASE));
         expect(logs).toEqual([['template.cache_not_saved', expect.objectContaining({ environmentId: 'env-shop', warning: 'the build cache was not saved' })]]);
 
         const saved = world();
@@ -95,7 +95,7 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         await buildEnvironmentTemplate({ ...w.req, fingerprint: old }, w.deps);
         w.hosts.bake = { ok: true, fingerprint: FP, ref: 'default_branch' };
         await buildEnvironmentTemplate(w.req, w.deps);
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', FP, BASE));
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', FP, BASE));
         expect(w.provider.savedImages.has(templateNameOf('org-kodus', 'env-shop', old, BASE))).toBe(false);
         expect(w.store.rows.find((t) => t.fingerprint === old)?.state).toBe('replaced');
         // Deleted and said so: the rebuild pass's sweep of stranded snapshots never asks for it again.
@@ -109,13 +109,13 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         await buildEnvironmentTemplate({ ...w.req, fingerprint: old }, w.deps);
         const oldName = templateNameOf('org-kodus', 'env-shop', old, BASE);
         // Another pool of the same cell base serves the same name.
-        const other = { organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-us-perrun', fingerprint: old, name: oldName, cellBase: BASE };
+        const other = { organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-us-perrun', fingerprint: old, name: oldName, cellBase: BASE };
         await w.store.begin(other);
         await w.store.promote(other);
         w.hosts.bake = { ok: true, fingerprint: FP, ref: 'default_branch' };
         await buildEnvironmentTemplate(w.req, w.deps);
         expect(w.provider.savedImages.has(oldName)).toBe(true);
-        expect(w.store.rows.find((t) => t.fingerprint === old && t.poolId === 'boat-eu-perrun')?.gone).toBeFalsy();
+        expect(w.store.rows.find((t) => t.fingerprint === old && t.poolId === 'agent37-eu-perrun')?.gone).toBeFalsy();
     });
 
     it('a pool moved to a new cell base builds the template again on it and deletes the old disk, which held the old cell', async () => {
@@ -125,8 +125,8 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         const r = await buildEnvironmentTemplate(w.req, next);
         expect(r).toEqual({ ok: true, name: templateNameOf('org-kodus', 'env-shop', FP, 'kodus-cell-r43-kit7'), reused: false, source: 'base' });
         expect(w.hosts.booted).toHaveLength(2);
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', 'kodus-cell-r43-kit7')).toBe(templateNameOf('org-kodus', 'env-shop', FP, 'kodus-cell-r43-kit7'));
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBeNull();
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', 'kodus-cell-r43-kit7')).toBe(templateNameOf('org-kodus', 'env-shop', FP, 'kodus-cell-r43-kit7'));
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBeNull();
         expect(w.provider.savedImages.has(templateNameOf('org-kodus', 'env-shop', FP, BASE))).toBe(false);
     });
 
@@ -137,7 +137,7 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         expect(w.hosts.booted).toHaveLength(1);
     });
 
-    it("refuses an org the pool does not admit before any host: customer data at rest in boat waits for legal", async () => {
+    it("refuses an org the pool does not admit before any host: customer data at rest in agent37 waits for legal", async () => {
         const w = world();
         expect(await buildEnvironmentTemplate({ ...w.req, organizationId: 'org-acme' }, w.deps)).toEqual({ ok: false, reason: 'org_not_admitted' });
         expect(w.hosts.booted).toEqual([]);
@@ -152,7 +152,7 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
             expect(w.provider.savedImages.size).toBe(0);
             expect(w.hosts.sealed).toEqual([]);
             expect(w.hosts.destroyed).toEqual(w.hosts.booted);
-            expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBeNull();
+            expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBeNull();
         }
     });
 
@@ -164,7 +164,7 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         w.hosts.bake = { ok: true, fingerprint: FP, ref: 'default_branch' };
         w.provider.images.save = async ({ name }) => ({ name, state: 'failed' });
         expect(await buildEnvironmentTemplate(w.req, w.deps)).toEqual({ ok: false, reason: 'save_failed', source: 'template' });
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', old, BASE));
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', old, BASE));
     });
 
     it('a save the provider cancelled is asked once more and the template is ready', async () => {
@@ -189,13 +189,13 @@ describe('the environment template step (boat profile, docs/runtime/host-provide
         expect(plain).toBe(1);
     });
 
-    it("the template's name fits boat's saved-snapshot names and keeps the org's id out of it", () => {
+    it("the template's name fits agent37's saved-snapshot names and keeps the org's id out of it", () => {
         const name = templateNameOf('org-with-a-very-long-identifier-0000000000000000', 'env-with-a-long-id-11111111', FP);
         expect(name).toMatch(/^[a-z0-9][a-z0-9-]{0,62}$/);
         expect(name.startsWith('kodus-env-')).toBe(true);
         expect(name).not.toContain('org-with');
         expect(templateNameOf('a', 'e', FP)).not.toBe(templateNameOf('b', 'e', FP));
-        // A new cell base is a new disk, under its own name, still a boat name.
+        // A new cell base is a new disk, under its own name, still a agent37 name.
         const based = templateNameOf('org-with-a-very-long-identifier-0000000000000000', 'env-with-a-long-id-11111111', FP, 'kodus-cell-dev-473818b5e-gvisor-v10');
         expect(based).toMatch(/^[a-z0-9][a-z0-9-]{0,62}$/);
         expect(based).not.toBe(templateNameOf('org-with-a-very-long-identifier-0000000000000000', 'env-with-a-long-id-11111111', FP, 'kodus-cell-dev-99e21eb85-gvisor-v9'));
@@ -295,7 +295,7 @@ describe('a template whose bake left no image is never promoted', () => {
         const r = await buildEnvironmentTemplate(w.req, { ...w.deps, log: (m, f) => void logs.push([m, f]) });
         expect(r).toEqual({ ok: false, reason: 'template_empty', cause: 'wanted_2', source: 'base' });
         expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', 'template_empty:wanted_2']]);
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBeNull();
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBeNull();
         expect(w.provider.savedImages.size).toBe(0);
         expect(w.hosts.destroyed).toEqual(w.hosts.booted);
         expect(logs).toEqual([['template.empty', expect.objectContaining({ environmentId: 'env-shop', wanted: 2 })]]);
@@ -310,7 +310,7 @@ describe('a template whose bake left no image is never promoted', () => {
         w.hosts.sealCounts = { bakeImagesKept: 0, bakeImagesWanted: 1 };
         const r = await buildEnvironmentTemplate({ ...w.req, fingerprint: NEXT }, w.deps);
         expect(r).toMatchObject({ ok: false, reason: 'template_empty' });
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', FP, BASE));
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBe(templateNameOf('org-kodus', 'env-shop', FP, BASE));
     });
 
     it.each([
@@ -408,7 +408,7 @@ describe('a template build starts from the environment\'s previous ready templat
         const r = await buildEnvironmentTemplate(w.req, w.deps);
         expect(r).toMatchObject({ ok: false, reason: 'bake_failed', source: 'template' });
         expect(w.provider.savedImages.has(oldName)).toBe(true);
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(oldName);
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBe(oldName);
     });
     it('after a failed build that started from the template, the next attempt starts from the cell base: a bad template never blocks rebuilds', async () => {
         const w = await withOldTemplate();
@@ -469,13 +469,13 @@ describe('the environment template step, rebuilding an unchanged key for freshne
         let servedDuring: string | null = null;
         const waitForBake = w.hosts.waitForBake.bind(w.hosts);
         w.hosts.waitForBake = async () => {
-            servedDuring = await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE);
+            servedDuring = await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE);
             return { ok: true, fingerprint: FP, ref: 'default_branch', sha: '2'.repeat(40) } as Awaited<ReturnType<typeof waitForBake>>;
         };
         const r = await buildEnvironmentTemplate({ ...w.req, fingerprint: refreshFp, inputKey: FP }, w.deps);
         expect(r).toMatchObject({ ok: true, name: second, reused: false });
         expect(servedDuring).toBe(first);
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe(second);
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBe(second);
         expect(w.provider.savedImages.get(first)).toBeUndefined();
         // The rebuild starts from the ready template, so its cache and images are on the disk.
         expect(w.hosts.from.at(-1)).toBe(first);
@@ -519,14 +519,14 @@ describe('the environment template step, rebuilding an unchanged key for freshne
             expect(w.hosts.sealed).toEqual([]);
             expect(w.provider.savedImages.size).toBe(0);
             expect(w.hosts.destroyed).toEqual(w.hosts.booted);
-            expect(await w.store.lastFailure('org-kodus', 'env-shop', 'boat-eu-perrun', BASE)).toBe('watchdog:cell_base_changed');
+            expect(await w.store.lastFailure('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBe('watchdog:cell_base_changed');
         });
 
         it("never fails a row another build took over: that row is the other build's", async () => {
             const w = world();
-            await w.store.begin({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: FP, name: 'n', cellBase: BASE, setupHostId: 'tpl-new' });
-            await w.store.fail({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: FP }, 'bake_failed', 'tpl-old');
-            expect(await w.store.stillBuilding({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: FP }, 'tpl-new')).toBe(true);
+            await w.store.begin({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: FP, name: 'n', cellBase: BASE, setupHostId: 'tpl-new' });
+            await w.store.fail({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: FP }, 'bake_failed', 'tpl-old');
+            expect(await w.store.stillBuilding({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: FP }, 'tpl-new')).toBe(true);
         });
     });
 });

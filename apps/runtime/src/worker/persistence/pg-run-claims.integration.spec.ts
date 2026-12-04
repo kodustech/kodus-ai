@@ -25,7 +25,7 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await database.drop();
     });
 
-    const ask = (organizationId: string, boundKey: string) => recordPoolDemand(pool, { poolId: 'boat-dev', boundKey, organizationId, runId: 'x' });
+    const ask = (organizationId: string, boundKey: string) => recordPoolDemand(pool, { poolId: 'agent37-dev', boundKey, organizationId, runId: 'x' });
     const live = async () => (await pool.query(`SELECT bound_key FROM runtime.runtime_pool_demand WHERE expires_at > now() ORDER BY bound_key`)).rows.map((r) => r.bound_key as string);
 
     it("ends the demand of the Run's whole-Run key and of each side, and no other Run's, organization's or kind's", async () => {

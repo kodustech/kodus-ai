@@ -9,11 +9,11 @@ import { ImageStoreConfigSchema } from './image-store';
 // reads. A stored pool carries its class resolved (runtime-fleet `apply`), so
 // one row says everything about the hosts it makes.
 
-export const PROVIDER_KINDS = ['static', 'fake', 'boat', 'aws', 'baremetal'] as const;
+export const PROVIDER_KINDS = ['static', 'fake', 'agent37', 'aws', 'baremetal'] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
 
 /**
- * perRun: one host per Run, created when the Run asks for room and deleted when it is done (the boat profile).
+ * perRun: one host per Run, created when the Run asks for room and deleted when it is done (the agent37 profile).
  * pooled: long-lived hosts shared by Runs (static pools today; warm and consolidation later, not built).
  */
 export const POOL_LIFECYCLES = ['perRun', 'pooled'] as const;
@@ -36,40 +36,38 @@ export const PoolLabelsSchema = z.strictObject({
     cost: z.enum(['low', 'medium', 'high']).optional(),
 });
 
-/** boat's create options for a Run host (docs.boat.dev create-sandbox). `from` is the environment's template, never the class's. */
-/** A boat allow entry: a domain or `*.domain` (lowercase), an IPv4 or IPv6 address, or a CIDR range of either. */
-export const BOAT_NETWORK_ENTRY = /^(?:(?:\*\.)?(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?|[0-9a-f:]{2,39}(?:\/\d{1,3})?)$/;
+/** A cell base (§8.2): a kodus-cell-<release>-<backend> image of at most 63 characters, never an environment template. */
+const CellBase = z
+    .string()
+    .regex(/^kodus-cell-[a-z0-9][a-z0-9-]{0,51}$/, 'a cell base is a kodus-cell-<release>-<backend> saved snapshot of at most 63 characters, never an environment template');
 
-export const BoatClassSchema = z.strictObject({
-    type: z.enum(['small', 'default', 'large', 'xlarge']).default('large'),
-    noEnv: z.literal(true).default(true),
-    snapshots: z.literal(false).default(false),
-    monitoring: z.boolean().default(false),
-    failFast: z.boolean().default(true),
+/** An agent37 allow entry: a domain or `*.domain` (lowercase), an IPv4 address or an IPv4 CIDR range (agent37 takes no IPv6). */
+export const AGENT37_NETWORK_ENTRY = /^(?:(?:\*\.)?(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?)$/;
+
+/** agent37 VM shapes (vCPU x GB of memory), www.agent37.com/docs/agents-api/vm-instances (read 2026-12-03). */
+export const AGENT37_SIZES = ['4x16', '4x32', '8x64'] as const;
+
+/**
+ * An agent37 VM per Run host (docs/runtime/host-providers.md): created from the environment's template, or the class's cell
+ * base, as `type: vm`. agent37 never deletes a running VM, so the dead-man is its auto-sleep: the fleet touches the host's URL
+ * while it keeps the host (extend), a host nobody touched for `ttlSeconds` sleeps, and one asleep for
+ * `deleteAfterSleepSeconds` is deleted by agent37 with no fleet alive.
+ */
+export const Agent37ClassSchema = z.strictObject({
+    size: z.enum(AGENT37_SIZES).default('4x16'),
+    /** The data disk (images, build state, the mirror): at least the base's own, at most agent37's 100. */
+    diskGb: z.number().int().min(20).max(100).default(100),
+    region: z.enum(['us', 'eu']).default('us'),
     ttlSeconds: z.number().int().min(600).max(86_400).default(7200),
-    /** The boat organization (wallet) the hosts are billed to. */
-    org: z.string().min(1).max(128).optional(),
+    deleteAfterSleepSeconds: z.number().int().min(3600).max(86_400).default(3600),
+    base: CellBase.optional(),
     /**
-     * The cell base (§8.2): the saved snapshot of a cell release on boat's image, never enrolled, that a Run host
-     * starts from when its environment has no template of its own. Org-neutral by construction, so never an
-     * environment template (kodus-env-…): one org's baked data would boot every org's hosts.
-     */
-    base: z
-        .string()
-        .regex(/^kodus-cell-[a-z0-9][a-z0-9-]{0,51}$/, 'a cell base is a kodus-cell-<release>-<backend> saved snapshot of at most 63 characters, never an environment template')
-        .optional(),
-    /**
-     * boat's own network policy on every host of the class, enforced outside the VM (docs/runtime/proposal-boat-boundaries.md
-     * item 1): outbound only to `allow` (the hub, the image store, git hosts: what every host needs), plus the Kodus recommended
-     * list while the org keeps it on and the environment's approved hosts, read when the host is made; inbound `boat-only` by
-     * default. A second fence behind the cell's egress proxy, never instead of it. At most 100 entries in all (boat's limit): a
-     * host whose list is longer is refused, never made open. Needs `network.write` on the fleet's key. Absent: open, as before.
+     * agent37's own network policy on every host of the class, enforced outside the VM: outbound only to `allow` plus the
+     * claim hosts read when the host is made, at most 100 entries in all (agent37's limit), private ranges always closed. A
+     * second fence behind the cell's egress proxy, never instead of it. Absent: open.
      */
     network: z
-        .strictObject({
-            allow: z.array(z.string().regex(BOAT_NETWORK_ENTRY, 'an allow entry is a domain, *.domain, an IP address or a CIDR range')).min(1).max(100),
-            inbound: z.enum(['open', 'boat-only']).default('boat-only'),
-        })
+        .strictObject({ allow: z.array(z.string().regex(AGENT37_NETWORK_ENTRY, 'an allow entry is a domain, *.domain, an IPv4 address or an IPv4 CIDR range')).min(1).max(100) })
         .optional(),
 });
 
@@ -77,7 +75,7 @@ const ClassBase = { kind: z.literal('HostClass'), name: Slug };
 export const HostClassSchema = z.discriminatedUnion('provider', [
     z.strictObject({ ...ClassBase, provider: z.literal('static') }),
     z.strictObject({ ...ClassBase, provider: z.literal('fake'), fake: z.strictObject({ memoryMb: z.number().int().positive().default(16_384) }).default({ memoryMb: 16_384 }) }),
-    z.strictObject({ ...ClassBase, provider: z.literal('boat'), boat: BoatClassSchema }),
+    z.strictObject({ ...ClassBase, provider: z.literal('agent37'), agent37: Agent37ClassSchema }),
     // Shapes kept for the adapters to come (§9.3, §9.4); the controller refuses a pool of them until they exist.
     z.strictObject({ ...ClassBase, provider: z.literal('aws'), aws: z.record(z.string(), z.unknown()) }),
     z.strictObject({ ...ClassBase, provider: z.literal('baremetal'), baremetal: z.record(z.string(), z.unknown()) }),
@@ -85,7 +83,16 @@ export const HostClassSchema = z.discriminatedUnion('provider', [
 export type HostClass = z.infer<typeof HostClassSchema>;
 
 /** What a Run host of this class starts from when its environment has no template: the class's cell base. */
-export const cellBaseOf = (cls: HostClass): string | undefined => (cls.provider === 'boat' ? cls.boat.base : undefined);
+export const cellBaseOf = (cls: HostClass): string | undefined => (cls.provider === 'agent37' ? cls.agent37.base : undefined);
+
+/** Providers whose Run hosts boot only from a saved image (an environment template or the class's cell base). */
+export const IMAGE_PROVIDERS: ReadonlySet<string> = new Set(['agent37']);
+
+/** The host's dead-man: how long it lives on once nobody extends it. */
+export const hostTtlSecondsOf = (cls: HostClass): number => (cls.provider === 'agent37' ? cls.agent37.ttlSeconds : 7200);
+
+/** The class has a provider network policy, so the environment's claim hosts are read when a host is made. */
+export const hasProviderNetwork = (cls: HostClass): boolean => (cls.provider === 'agent37' && !!cls.agent37.network);
 
 const Capacity = z
     .strictObject({ min: z.number().int().min(0), max: z.number().int().min(0).max(1000), warm: z.number().int().min(0).default(0), stopped: z.number().int().min(0).default(0) })
@@ -129,7 +136,7 @@ export const HostPoolSchema = z
                  * Kept build hosts (section 8.2.3): after a template build that ended well, the environment's setup host is
                  * stopped, not destroyed, and resumed for that environment's next template build, so its Docker images and build
                  * cache survive. At most one per organization and environment; `maxHosts` bounds the pool's kept hosts;
-                 * `idleDays` (under boat's 14 days of stop data) is how long an unused one is kept. Absent: off, a build host is
+                 * `idleDays` is how long an unused one is kept (a stopped agent37 VM bills only its disk). Absent: off, a build host is
                  * destroyed after its build as before. Run hosts are never kept.
                  */
                 keepBuildHost: z

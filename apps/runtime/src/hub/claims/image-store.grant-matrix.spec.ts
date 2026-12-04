@@ -60,7 +60,7 @@ const NEVER: Array<{ consumer: string; key: string; why: string }> = [
     { consumer: 'runtime', key: 'host:unbound', why: 'a key of no known kind names no grant' },
 ];
 
-const session = (boundKey: string): CellSession => ({ cellId: 'cell-s', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'docker-gvisor', features: ['imageStore'], poolId: 'boat', boundKey });
+const session = (boundKey: string): CellSession => ({ cellId: 'cell-s', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'docker-gvisor', features: ['imageStore'], poolId: 'agent37', boundKey });
 
 function service() {
     const provider = new FakeImageStoreProvider();

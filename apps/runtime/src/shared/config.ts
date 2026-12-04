@@ -195,8 +195,8 @@ export interface WorkerConfig extends RuntimeConfig {
     /**
      * RUNTIME_MICROVM_REPOS (comma-separated `owner/repo`, default none): the repositories whose Run and setup claims
      * ask `vm` isolation whatever RUNTIME_ISOLATION_MINIMUM says, so the hub places them only on a microVM cell (a pool
-     * labelled `isolation: microvm`). A way to send one environment to a test pool (dev-boat.md "Firecracker test
-     * pool"); lowercase, matched against the claim's repository full name.
+     * labelled `isolation: microvm`). A way to send one environment to a microVM test pool;
+     * lowercase, matched against the claim's repository full name.
      */
     microvmRepos: string[];
     /**
@@ -589,8 +589,8 @@ export interface FleetConfig extends RuntimeConfig {
     reconcileIntervalMs: number;
     /** Seals the fleet token inside the host workflow's step outputs (RUNTIME_SECRET_SEAL_KEY). */
     secretSealKey: Buffer;
-    /** boat (RUNTIME_BOAT_API_KEY, RUNTIME_BOAT_API_URL): absent, no boat pool is scalable. */
-    boat?: { apiUrl: string; apiKey: string };
+    /** agent37 (RUNTIME_AGENT37_API_KEY; RUNTIME_AGENT37_API_URL, RUNTIME_AGENT37_EXEC_URL, RUNTIME_AGENT37_INSTANCE_DOMAIN): absent, no agent37 pool is scalable. */
+    agent37?: { apiUrl: string; execUrl: string; instanceDomain: string; apiKey: string };
     /** Dev only (RUNTIME_FLEET_FAKE_PROVIDER=1): the in-process fake provider for `fake` pools. Refused in production. */
     fakeProvider: boolean;
 }
@@ -609,14 +609,14 @@ export function loadFleetConfig(env: Env = process.env): FleetConfig {
     }
     if (base.productionImage && secretSealKey.equals(devSealKey())) throw new Error('RUNTIME_SECRET_SEAL_KEY is the dev-only seal key; the production image needs its own');
     const hubPublicUrl = env.RUNTIME_FLEET_HUB_PUBLIC_URL || (base.productionImage ? '' : `https://localhost:${base.hubPort}`);
-    // The tag is the ownership boundary of the orphan pass: a bare `dev` shared by two stacks on one boat organization made each
+    // The tag is the ownership boundary of the orphan pass: a bare `dev` shared by two stacks on one provider account made each
     // destroy the other's fresh hosts. A dev stack's default carries a digest of its own hub address, which every stack has apart.
     const installation = env.RUNTIME_FLEET_INSTALLATION || (base.productionImage ? '' : `dev-${createHash('sha256').update(hubPublicUrl).digest('hex').slice(0, 10)}`);
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(installation)) throw new Error('RUNTIME_FLEET_INSTALLATION is required in production: a lowercase slug of at most 63 characters');
     if (!/^https:\/\/[^/\s]+$/.test(hubPublicUrl)) throw new Error('RUNTIME_FLEET_HUB_PUBLIC_URL must be the https://host:port cells register at');
     const fakeProvider = flag01(env, 'RUNTIME_FLEET_FAKE_PROVIDER');
     if (fakeProvider && base.productionImage) throw new Error('refused in the production image: RUNTIME_FLEET_FAKE_PROVIDER');
-    const boatKey = env.RUNTIME_BOAT_API_KEY || undefined;
+    const agent37Key = env.RUNTIME_AGENT37_API_KEY || undefined;
     const systemDatabaseUrl = env.RUNTIME_FLEET_SYSTEM_DATABASE_URL || fleetSystemDatabaseOf(base.databaseUrl);
     if (systemDatabaseUrl === base.databaseUrl) throw new Error('RUNTIME_FLEET_SYSTEM_DATABASE_URL must differ from RUNTIME_DATABASE_URL: the fleet has its own DBOS application');
     if (base.productionImage && !(base.tls?.ca && base.tls.workerCert && base.tls.workerKey)) {
@@ -637,7 +637,16 @@ export function loadFleetConfig(env: Env = process.env): FleetConfig {
             maxMainCommits: boundedInt(env, 'RUNTIME_FLEET_TEMPLATE_MAX_MAIN_COMMITS', DEFAULT_TEMPLATE_FRESHNESS.maxMainCommits, 0, 100_000),
         },
         secretSealKey,
-        ...(boatKey ? { boat: { apiKey: boatKey, apiUrl: env.RUNTIME_BOAT_API_URL || 'https://boat.dev/api/v1' } } : {}),
+        ...(agent37Key
+            ? {
+                  agent37: {
+                      apiKey: agent37Key,
+                      apiUrl: env.RUNTIME_AGENT37_API_URL || 'https://api.agent37.com',
+                      execUrl: env.RUNTIME_AGENT37_EXEC_URL || 'https://sandbox.agent37.app',
+                      instanceDomain: env.RUNTIME_AGENT37_INSTANCE_DOMAIN || 'agent37.app',
+                  },
+              }
+            : {}),
         fakeProvider,
     };
 }

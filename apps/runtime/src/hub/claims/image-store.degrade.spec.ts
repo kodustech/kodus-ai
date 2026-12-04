@@ -10,7 +10,7 @@ import { ImageStoreService } from './image-store.service';
 // imageStoreGrant('failed') metric and, since it must not stay invisible, as runtime.degraded{image_store_*}.
 
 const SHA = 'a'.repeat(40);
-const session: CellSession = { cellId: 'cell-s', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'docker-gvisor', features: ['imageStore'], poolId: 'boat', boundKey: 'run:org/r1' };
+const session: CellSession = { cellId: 'cell-s', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'docker-gvisor', features: ['imageStore'], poolId: 'agent37', boundKey: 'run:org/r1' };
 const ask = { organizationId: 'org', environmentId: 'env', consumer: 'runtime', ref: { side: 'pr' as const, sha: SHA } };
 
 class FailingProvider extends FakeImageStoreProvider {

@@ -13,7 +13,7 @@ const pool = (over: Partial<PoolView> & Pick<PoolView, 'poolId'>): PoolView => (
 
 const kodusStatic = pool({ poolId: 'kodus-static' });
 const acmeDefault = pool({ poolId: 'org:acme/default', scope: 'org:acme' });
-const boat = pool({ poolId: 'boat-eu-perrun', provider: 'boat', lifecycle: 'perRun', weight: 100, allowOrgs: ['kodus'], labels: { isolation: 'microvm' } });
+const agent37 = pool({ poolId: 'agent37-eu-perrun', provider: 'agent37', lifecycle: 'perRun', weight: 100, allowOrgs: ['kodus'], labels: { isolation: 'microvm' } });
 const run = { organizationId: 'kodus', consumer: 'runtime', runId: 'r-1' };
 
 describe('candidatePools', () => {
@@ -22,50 +22,50 @@ describe('candidatePools', () => {
     });
 
     it('a perRun pool an org is admitted to comes first by weight, the static ones follow as the fallback, and the Run gets its bound key', () => {
-        expect(candidatePools([kodusStatic, boat], run)).toEqual({ pools: ['boat-eu-perrun', 'kodus-static'], perRun: ['boat-eu-perrun'], boundKey: 'run:kodus/r-1' });
+        expect(candidatePools([kodusStatic, agent37], run)).toEqual({ pools: ['agent37-eu-perrun', 'kodus-static'], perRun: ['agent37-eu-perrun'], boundKey: 'run:kodus/r-1' });
     });
 
     it('an org the pool does not admit never sees it, so its placement stays unrestricted', () => {
-        expect(candidatePools([kodusStatic, acmeDefault, boat], { ...run, organizationId: 'acme' })).toBeNull();
+        expect(candidatePools([kodusStatic, acmeDefault, agent37], { ...run, organizationId: 'acme' })).toBeNull();
     });
 
     it("an org's own pools go before Kodus's, and another org's pools are never candidates", () => {
-        const acmeBoat = pool({ poolId: 'org:acme/boat', scope: 'org:acme', provider: 'boat', lifecycle: 'perRun', weight: 1 });
+        const acmePerRun = pool({ poolId: 'org:acme/agent37', scope: 'org:acme', provider: 'agent37', lifecycle: 'perRun', weight: 1 });
         const globex = pool({ poolId: 'org:globex/default', scope: 'org:globex' });
-        const kodusBoat = { ...boat, allowOrgs: undefined };
-        expect(candidatePools([kodusStatic, globex, kodusBoat, acmeDefault, acmeBoat], { ...run, organizationId: 'acme' })?.pools).toEqual([
-            'org:acme/boat',
+        const kodusPerRun = { ...agent37, allowOrgs: undefined };
+        expect(candidatePools([kodusStatic, globex, kodusPerRun, acmeDefault, acmePerRun], { ...run, organizationId: 'acme' })?.pools).toEqual([
+            'org:acme/agent37',
             'org:acme/default',
-            'boat-eu-perrun',
+            'agent37-eu-perrun',
             'kodus-static',
         ]);
     });
 
     it('a cordoned pool, or one whose controller says it cannot grow, is dropped', () => {
-        expect(candidatePools([kodusStatic, { ...boat, cordoned: true }], run)).toBeNull();
-        expect(candidatePools([kodusStatic, { ...boat, scalable: false }], run)).toBeNull();
+        expect(candidatePools([kodusStatic, { ...agent37, cordoned: true }], run)).toBeNull();
+        expect(candidatePools([kodusStatic, { ...agent37, scalable: false }], run)).toBeNull();
     });
 
     it('only a claim with something to bind a host to goes to a perRun pool: a sandbox, a Run with no id, a setup with no environment never do', () => {
-        expect(candidatePools([kodusStatic, boat], { ...run, consumer: 'setup', runId: undefined })).toBeNull();
-        expect(candidatePools([kodusStatic, boat], { ...run, consumer: 'sandbox' })).toBeNull();
-        expect(candidatePools([kodusStatic, boat], { ...run, runId: undefined })).toBeNull();
+        expect(candidatePools([kodusStatic, agent37], { ...run, consumer: 'setup', runId: undefined })).toBeNull();
+        expect(candidatePools([kodusStatic, agent37], { ...run, consumer: 'sandbox' })).toBeNull();
+        expect(candidatePools([kodusStatic, agent37], { ...run, runId: undefined })).toBeNull();
     });
 
     it("an environment's own setup goes to a perRun pool like a Run, bound to that setup", () => {
         const setup = { organizationId: 'kodus', consumer: 'setup', setupKey: 'env-1:2026-11-27T00:00:00.000Z' };
         const boundKey = boundKeyOfSetup('kodus', setup.setupKey);
-        expect(candidatePools([kodusStatic, boat], setup)).toEqual({ pools: ['boat-eu-perrun', 'kodus-static'], perRun: ['boat-eu-perrun'], boundKey });
-        // Only boat: the setup still has a machine (before, placement was unrestricted and found no cell).
-        expect(candidatePools([boat], setup)).toEqual({ pools: ['boat-eu-perrun'], perRun: ['boat-eu-perrun'], boundKey });
+        expect(candidatePools([kodusStatic, agent37], setup)).toEqual({ pools: ['agent37-eu-perrun', 'kodus-static'], perRun: ['agent37-eu-perrun'], boundKey });
+        // Only agent37: the setup still has a machine (before, placement was unrestricted and found no cell).
+        expect(candidatePools([agent37], setup)).toEqual({ pools: ['agent37-eu-perrun'], perRun: ['agent37-eu-perrun'], boundKey });
         // A setup key never makes a sandbox's claim perRun.
-        expect(candidatePools([kodusStatic, boat], { ...setup, consumer: 'sandbox' })).toBeNull();
+        expect(candidatePools([kodusStatic, agent37], { ...setup, consumer: 'sandbox' })).toBeNull();
     });
 
     it('a pool whose isolation label does not satisfy the claim minimum is dropped', () => {
-        const gvisorBoat = { ...boat, labels: { isolation: 'sandboxed-container' as const } };
-        expect(candidatePools([kodusStatic, gvisorBoat], { ...run, isolation: 'vm' })).toBeNull();
-        expect(candidatePools([kodusStatic, boat], { ...run, isolation: 'vm' })?.pools[0]).toBe('boat-eu-perrun');
+        const gvisorPerRun = { ...agent37, labels: { isolation: 'sandboxed-container' as const } };
+        expect(candidatePools([kodusStatic, gvisorPerRun], { ...run, isolation: 'vm' })).toBeNull();
+        expect(candidatePools([kodusStatic, agent37], { ...run, isolation: 'vm' })?.pools[0]).toBe('agent37-eu-perrun');
     });
 
     it('the bound key carries the org, so two orgs with the same Run id never share a host', () => {
@@ -102,7 +102,7 @@ describe('candidatePools', () => {
 
         it('gets its own perRun host: the key names the org, the suite run and the shard', () => {
             expect(boundKeyOfSuite('kodus', 'sr-1', 2)).toBe('suite:kodus/sr-1/2');
-            expect(candidatePools([kodusStatic, boat], shard)).toEqual({ pools: ['boat-eu-perrun', 'kodus-static'], perRun: ['boat-eu-perrun'], boundKey: 'suite:kodus/sr-1/2' });
+            expect(candidatePools([kodusStatic, agent37], shard)).toEqual({ pools: ['agent37-eu-perrun', 'kodus-static'], perRun: ['agent37-eu-perrun'], boundKey: 'suite:kodus/sr-1/2' });
         });
 
         it('two shards of one run, and two orgs with one run id, never share a host', () => {
@@ -112,10 +112,10 @@ describe('candidatePools', () => {
         });
 
         it('with no suite run or no shard there is no host to bind: placement stays unrestricted', () => {
-            expect(candidatePools([kodusStatic, boat], { ...shard, suiteRunId: undefined })).toBeNull();
-            expect(candidatePools([kodusStatic, boat], { ...shard, shard: undefined })).toBeNull();
+            expect(candidatePools([kodusStatic, agent37], { ...shard, suiteRunId: undefined })).toBeNull();
+            expect(candidatePools([kodusStatic, agent37], { ...shard, shard: undefined })).toBeNull();
             // A Run id alone does not make a suite shard.
-            expect(candidatePools([kodusStatic, boat], { organizationId: 'kodus', consumer: 'suite', runId: 'r-1' })).toBeNull();
+            expect(candidatePools([kodusStatic, agent37], { organizationId: 'kodus', consumer: 'suite', runId: 'r-1' })).toBeNull();
         });
 
         it("reads a suite key back only for the claim's own org and a numeric shard", () => {
@@ -131,7 +131,7 @@ describe('candidatePools', () => {
 
 describe('a Run whose two sides do not fit one host', () => {
     const large = { memoryMb: 15_991, cpus: 8 };
-    const sized = (hostClass?: { memoryMb: number; cpus: number }) => pool({ ...boat, hostClass });
+    const sized = (hostClass?: { memoryMb: number; cpus: number }) => pool({ ...agent37, hostClass });
     const ask = (side: 'base' | 'pr', memoryMb: number, cpus = 4) => ({ ...run, side, sideSize: { memoryMb, cpus } });
 
     // Behavior: two sides of 8192 MB (16384 MB together) cannot share a host that keeps 1024 MB for the cell and holds 15991 MB.
@@ -139,14 +139,33 @@ describe('a Run whose two sides do not fit one host', () => {
         expect(pairFitsHost({ memoryMb: 8192, cpus: 4 }, large)).toBe(false);
     });
 
-    // Behavior: two sides of 4096 MB and 2 CPUs fit the same host, so today's single host stays.
-    it('the pair fits when both sides together are within the host memory less the reserve and its CPUs', () => {
+    // Behavior: two sides of 4096 MB fit the same host, so today's single host stays.
+    it('the pair fits when both sides together are within the host memory less the reserve', () => {
         expect(pairFitsHost({ memoryMb: 4096, cpus: 2 }, large)).toBe(true);
     });
 
-    // Behavior: sides small in memory but together over the host CPUs do not fit one host.
-    it('the pair does not fit when both sides together ask more CPUs than the host has', () => {
-        expect(pairFitsHost({ memoryMb: 1024, cpus: 5 }, large)).toBe(false);
+    // Behavior: CPU is soft. Sides small in memory but together over the host CPUs still share one host (the cell clamps the CPUs).
+    it('the pair still fits when both sides together ask more CPUs than the host has', () => {
+        expect(pairFitsHost({ memoryMb: 1024, cpus: 5 }, large)).toBe(true);
+        expect(pairFitsHost({ memoryMb: 1024, cpus: 64 }, large)).toBe(true);
+    });
+
+    // Behavior (live case): agent37 4x32 (32768 MB, 4 vCPU), each side 14336 MB / 8 CPUs: memory 28672 <= 32768 - 1024, so one host.
+    it('14336 MB / 8 CPUs per side on a 32768 MB / 4 CPU host shares one host', () => {
+        const agent37x32 = { memoryMb: 32_768, cpus: 4 };
+        expect(pairFitsHost({ memoryMb: 14_336, cpus: 8 }, agent37x32)).toBe(true);
+        for (const side of ['base', 'pr'] as const) {
+            expect(candidatePools([sized(agent37x32)], ask(side, 14_336, 8))).toEqual({ pools: ['agent37-eu-perrun'], perRun: ['agent37-eu-perrun'], boundKey: 'run:kodus/r-1' });
+        }
+    });
+
+    // Behavior: memory is the hard limit; when the pair does not fit in memory it splits, however few CPUs it asks.
+    it('a pair whose memory does not fit still splits, whatever its CPUs', () => {
+        const agent37x32 = { memoryMb: 32_768, cpus: 4 };
+        expect(pairFitsHost({ memoryMb: 16_384, cpus: 1 }, agent37x32)).toBe(false);
+        expect(candidatePools([sized(agent37x32)], ask('pr', 16_384, 1))).toMatchObject({ boundKey: 'run:kodus/r-1/pr', splitSides: true });
+        // A side whose memory alone exceeds the host's cannot share it either.
+        expect(pairFitsHost({ memoryMb: 40_000, cpus: 1 }, agent37x32)).toBe(false);
     });
 
     // Behavior: with no host class known the pair is assumed to fit (never split on a guess).
@@ -157,7 +176,7 @@ describe('a Run whose two sides do not fit one host', () => {
     // Behavior: a pair that fits gets today's single run key whichever side asks.
     it('when the pair fits, base and PR share the one key run:<org>/<run>', () => {
         for (const side of ['base', 'pr'] as const) {
-            expect(candidatePools([sized(large)], ask(side, 4096, 2))).toEqual({ pools: ['boat-eu-perrun'], perRun: ['boat-eu-perrun'], boundKey: 'run:kodus/r-1' });
+            expect(candidatePools([sized(large)], ask(side, 4096, 2))).toEqual({ pools: ['agent37-eu-perrun'], perRun: ['agent37-eu-perrun'], boundKey: 'run:kodus/r-1' });
         }
     });
 
@@ -181,7 +200,7 @@ describe('a Run whose two sides do not fit one host', () => {
 
     // Behavior: a pool that asks for it splits every pair, even one that fits and one whose size is unknown.
     it('a pool with ownHostPerSide gives each side its own key whatever the size; a cold base too', () => {
-        const own = pool({ ...boat, hostClass: large, ownHostPerSide: true });
+        const own = pool({ ...agent37, hostClass: large, ownHostPerSide: true });
         expect(candidatePools([own], ask('base', 1024, 1))).toMatchObject({ boundKey: 'run:kodus/r-1/base', splitSides: true });
         expect(candidatePools([own], { ...run, side: 'pr' })).toMatchObject({ boundKey: 'run:kodus/r-1/pr', splitSides: true });
         expect(candidatePools([own], { ...run, side: 'cold' })?.boundKey).toBe('run:kodus/r-1/cold');

@@ -11,9 +11,9 @@ import { bakeFingerprintOf } from './bake-probe';
 import { ENVIRONMENT_KEY_MARGIN_MS, environmentKeyBoundMs, RequestingSetupHost, TemplateBuildTrigger, TriggeringTemplateResolver } from './template-trigger';
 
 const FP = 'c'.repeat(64);
-const pool = parseHostPool({ kind: 'HostPool', name: 'boat-perrun', scope: 'kodus', provider: 'boat', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'boat', boat: { type: 'large' } } });
+const pool = parseHostPool({ kind: 'HostPool', name: 'agent37-perrun', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'agent37', agent37: { size: '4x16' } } });
 const record = (over: Partial<EnvironmentSetupRecord> = {}) => ({ environmentId: 'env-1', organizationId: 'org-1', repositoryId: 'r', key: 'k', state: 'active', steps: [], blockers: [], refSource: 'default_branch', bakeRefsDigest: FP, ...over }) as EnvironmentSetupRecord;
-const demand = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', provider: 'boat' };
+const demand = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', provider: 'agent37' };
 
 function world(rec: EnvironmentSetupRecord | null = record()) {
     const store = new InMemoryTemplateStore();
@@ -24,7 +24,7 @@ function world(rec: EnvironmentSetupRecord | null = record()) {
         store,
         environmentSetups: { get: async () => rec },
         poolOf: async (poolId) => ({ poolId, pool }),
-        boatPoolsOf: async () => [{ poolId: 'p', pool }],
+        imagePoolsOf: async () => [{ poolId: 'p', pool }],
         build: async (req) => {
             builds.push(req);
             // The real build writes the `building` row, then tells the trigger (build-template.ts).
@@ -50,7 +50,7 @@ describe('when a template turns ready', () => {
             store: new InMemoryTemplateStore(),
             environmentSetups: { get: async () => rec },
             poolOf: async (poolId) => ({ poolId, pool }),
-            boatPoolsOf: async () => [{ poolId: 'p', pool }],
+            imagePoolsOf: async () => [{ poolId: 'p', pool }],
             build: async () => result as any,
             baselines: { request: async (r) => (fail ? Promise.reject(new Error('db down')) : void asked.push(r)) },
             log: (m) => void logs.push(m),
@@ -117,7 +117,7 @@ describe('when an environment template is built', () => {
             store: new InMemoryTemplateStore(),
             environmentSetups: { get: async () => record() },
             poolOf: async (poolId) => ({ poolId, pool }),
-            boatPoolsOf: async () => [],
+            imagePoolsOf: async () => [],
             build: async (req) => {
                 await new Promise((r) => setImmediate(r));
                 order.push('row');
@@ -136,7 +136,7 @@ describe('when an environment template is built', () => {
             store: new InMemoryTemplateStore(),
             environmentSetups: { get: async () => record() },
             poolOf: async (poolId) => ({ poolId, pool }),
-            boatPoolsOf: async () => [],
+            imagePoolsOf: async () => [],
             build: async () => ({ ok: false, reason: 'org_not_admitted' }),
         });
         await trigger.onDemand(demand);
@@ -191,7 +191,7 @@ describe('when an environment template is built', () => {
             store: new InMemoryTemplateStore(),
             environmentSetups: { get: async () => record() },
             poolOf: async (poolId) => ({ poolId, pool }),
-            boatPoolsOf: async () => [{ poolId: 'p', pool }],
+            imagePoolsOf: async () => [{ poolId: 'p', pool }],
             build: async () => ({ ok: true, name: 'n', reused: false, source: 'template' }),
             log: (m, f) => void logs.push([m, f]),
         });
@@ -249,7 +249,7 @@ describe('a main commit whose template is kept', () => {
             store,
             environmentSetups: { get: async () => null },
             poolOf: async (poolId) => ({ poolId, pool }),
-            boatPoolsOf: async () => [{ poolId: 'p', pool }],
+            imagePoolsOf: async () => [{ poolId: 'p', pool }],
             build: async () => ({ ok: true, name: 'n', reused: true }),
             baselines: { request: async (r) => void asked.push(r) },
         });
@@ -290,7 +290,7 @@ describe('the environment key of a build', () => {
             store,
             environmentSetups: { get: over.get ?? (async () => over.rec ?? record()) },
             poolOf: async (poolId) => ({ poolId, pool }),
-            boatPoolsOf: async () => [{ poolId: 'p', pool }],
+            imagePoolsOf: async () => [{ poolId: 'p', pool }],
             build: (req) => (builds.push(req), req.begun?.(), build(req)),
             log: (m) => void logs.push(m),
         });
@@ -308,7 +308,7 @@ describe('the environment key of a build', () => {
             store,
             environmentSetups: { get: (id) => slow(record({ environmentId: id })) },
             poolOf: async (poolId) => ({ poolId, pool }),
-            boatPoolsOf: async () => [{ poolId: 'p', pool }],
+            imagePoolsOf: async () => [{ poolId: 'p', pool }],
             build: (req) => (builds.push(req), req.begun?.(), new Promise(() => undefined)),
         });
         const all = Promise.all([trigger.onDemand(demand), trigger.onDemand(demand), trigger.onDemand({ ...demand, environmentId: 'env-2' })]);
@@ -427,7 +427,7 @@ describe('the environment key of a build', () => {
                 store,
                 environmentSetups: { get: async () => record() },
                 poolOf: async (poolId) => ({ poolId, pool }),
-                boatPoolsOf: async () => [{ poolId: 'p', pool }],
+                imagePoolsOf: async () => [{ poolId: 'p', pool }],
                 build: async (req) => {
                     const r = await rowBuild(store, `h${n++}`, gate, wrote)(req);
                     results.push(r);
@@ -456,7 +456,7 @@ describe('the environment key of a build', () => {
                 store,
                 environmentSetups: { get: async () => record() },
                 poolOf: async (poolId) => ({ poolId, pool }),
-                boatPoolsOf: async () => [{ poolId: 'p', pool }],
+                imagePoolsOf: async () => [{ poolId: 'p', pool }],
                 build: rowBuild(store, 'old', gate, wrote),
             });
             await trigger.onDemand(demand);
@@ -472,7 +472,7 @@ describe('the environment key of a build', () => {
                 store,
                 environmentSetups: { get: async () => record() },
                 poolOf: async (poolId) => ({ poolId, pool }),
-                boatPoolsOf: async () => [{ poolId: 'p', pool }],
+                imagePoolsOf: async () => [{ poolId: 'p', pool }],
                 build: rowBuild(store, 'new', Promise.resolve(), second),
             });
             await t2.onDemand(demand);
@@ -490,7 +490,7 @@ describe('the environment key of a build', () => {
                 store,
                 environmentSetups: { get: async () => record() },
                 poolOf: async (poolId) => ({ poolId, pool }),
-                boatPoolsOf: async () => [{ poolId: 'p', pool }],
+                imagePoolsOf: async () => [{ poolId: 'p', pool }],
                 build: (req) => rowBuild(store, n === 0 ? 'old' : 'new', gates[n++], wrote)(req),
             });
             await trigger.onDemand(demand);
@@ -534,7 +534,7 @@ describe("a Run's demand for an environment whose template build failed lately",
             store,
             environmentSetups: { get: async () => record() },
             poolOf: async (poolId) => ({ poolId, pool }),
-            boatPoolsOf: async () => [{ poolId: 'p', pool }],
+            imagePoolsOf: async () => [{ poolId: 'p', pool }],
             build: async (req) => (builds.push(req), { ok: false, reason: 'bake_failed' }),
             log: (m) => void logs.push(m),
         });
@@ -583,7 +583,7 @@ describe('the template build outcomes the trigger counts', () => {
                 store: new InMemoryTemplateStore(),
                 environmentSetups: { get: async () => record() },
                 poolOf: async (poolId) => ({ poolId, pool }),
-                boatPoolsOf: async () => [{ poolId: 'p', pool }],
+                imagePoolsOf: async () => [{ poolId: 'p', pool }],
                 build: async () => r,
                 metrics: { templateBuilt: (x) => void built.push({ ok: x.ok, ...(x.ok ? {} : { reason: (x as { reason: string }).reason }) }) },
             });

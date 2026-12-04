@@ -22,7 +22,7 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         await database.create();
         pool = new Pool({ connectionString: url, max: 4 });
         await ensureRuntimeSchema(pool);
-        await pool.query(`INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle) VALUES ('boat-eu-perrun', 'kodus', 'boat', 'perRun')`);
+        await pool.query(`INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle) VALUES ('agent37-eu-perrun', 'kodus', 'agent37', 'perRun')`);
         store = new PgHubStore(pool);
         fleet = new FleetEnrollment(store, new FleetTokenLedger(new PgFleetTokenStore(pool)), () => undefined);
     });
@@ -35,21 +35,21 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
     const register = (token: string, cellId: string) =>
         store.redeemFleetAndRegister(token, () => ({ cellId, organizationId: null, owner: 'kodus', topology: 'fleet', status: 'disconnected', certificateSerial: 'ab', certificateExpiresAt: new Date(Date.now() + 3_600_000).toISOString() }));
     const mint = async (hostId: string) => {
-        const r = await fleet.mint({ hostId, poolId: 'boat-eu-perrun', boundKey: 'run:org-a/r-1', ttlSeconds: 600, issuedBy: 'runtime-fleet' });
+        const r = await fleet.mint({ hostId, poolId: 'agent37-eu-perrun', boundKey: 'run:org-a/r-1', ttlSeconds: 600, issuedBy: 'runtime-fleet' });
         if (r.ok === false) throw new Error(r.reason);
         return r.token;
     };
 
     it("registers one Kodus cell of the token's pool and host, bound to its Run, and the session takes the binding at hello", async () => {
         const token = await mint('host-1');
-        expect(await register(token, 'cell-f1')).toEqual({ ok: true, poolId: 'boat-eu-perrun', hostId: 'host-1', boundKey: 'run:org-a/r-1' });
+        expect(await register(token, 'cell-f1')).toEqual({ ok: true, poolId: 'agent37-eu-perrun', hostId: 'host-1', boundKey: 'run:org-a/r-1' });
         expect(await register(token, 'cell-f1b')).toEqual({ ok: false, reason: 'unknown_or_used' });
         const cell = (await pool.query(`SELECT owner, organization_id, topology, pool_id, host_id, bound_key FROM runtime.runtime_cells WHERE cell_id = 'cell-f1'`)).rows[0];
-        expect(cell).toEqual({ owner: 'kodus', organization_id: null, topology: 'fleet', pool_id: 'boat-eu-perrun', host_id: 'host-1', bound_key: 'run:org-a/r-1' });
+        expect(cell).toEqual({ owner: 'kodus', organization_id: null, topology: 'fleet', pool_id: 'agent37-eu-perrun', host_id: 'host-1', bound_key: 'run:org-a/r-1' });
         await store.upsertSession({ cellId: 'cell-f1', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'microvm' });
-        expect((await pool.query(`SELECT pool_id, bound_key FROM runtime.runtime_cell_sessions WHERE cell_id = 'cell-f1'`)).rows[0]).toEqual({ pool_id: 'boat-eu-perrun', bound_key: 'run:org-a/r-1' });
+        expect((await pool.query(`SELECT pool_id, bound_key FROM runtime.runtime_cell_sessions WHERE cell_id = 'cell-f1'`)).rows[0]).toEqual({ pool_id: 'agent37-eu-perrun', bound_key: 'run:org-a/r-1' });
         // The host registered: it gets no second token.
-        expect(await fleet.mint({ hostId: 'host-1', poolId: 'boat-eu-perrun', boundKey: null, ttlSeconds: 600, issuedBy: 'runtime-fleet' })).toEqual({ ok: false, reason: 'already_registered' });
+        expect(await fleet.mint({ hostId: 'host-1', poolId: 'agent37-eu-perrun', boundKey: null, ttlSeconds: 600, issuedBy: 'runtime-fleet' })).toEqual({ ok: false, reason: 'already_registered' });
     });
 
     it('a mint retried before the host was made replaces the unused token: the first one registers nothing', async () => {
@@ -72,7 +72,7 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
     });
     it('rebinds a connected warm cell and its session to one Run of the same organization, once, and no other', async () => {
         const warm = 'warm:org-a/env-1/0123456789ab';
-        const minted = await fleet.mint({ hostId: 'host-w', poolId: 'boat-eu-perrun', boundKey: warm, ttlSeconds: 600, issuedBy: 'runtime-fleet' });
+        const minted = await fleet.mint({ hostId: 'host-w', poolId: 'agent37-eu-perrun', boundKey: warm, ttlSeconds: 600, issuedBy: 'runtime-fleet' });
         if (minted.ok === false) throw new Error(minted.reason);
         await register(minted.token, 'cell-w');
         await store.upsertSession({ cellId: 'cell-w', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'microvm' });

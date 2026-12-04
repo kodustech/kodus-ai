@@ -623,17 +623,17 @@ describe('acquire when no cell may take the claim', () => {
     });
 
     it("a host still starting for the Run is a capacity wait naming the pool; a host that could not start is host_unavailable, sent to no cell", async () => {
-        const starting = (await blockedBy({ refused: 'no_capacity', pool: 'boat-eu-perrun', hostStarting: true }).env.acquire(acquireReq)) as any;
+        const starting = (await blockedBy({ refused: 'no_capacity', pool: 'agent37-eu-perrun', hostStarting: true }).env.acquire(acquireReq)) as any;
         expect(starting).toMatchObject({ status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity' }] });
-        expect(starting.blockers[0].message).toContain('pool boat-eu-perrun is starting');
+        expect(starting.blockers[0].message).toContain('pool agent37-eu-perrun is starting');
         // The fleet holds the host back while the environment's template builds: the Run says what it waits for.
-        const preparing = (await blockedBy({ refused: 'no_capacity', pool: 'boat-eu-perrun', hostStarting: true, awaitingTemplate: true }).env.acquire(acquireReq)) as any;
+        const preparing = (await blockedBy({ refused: 'no_capacity', pool: 'agent37-eu-perrun', hostStarting: true, awaitingTemplate: true }).env.acquire(acquireReq)) as any;
         expect(preparing).toMatchObject({ status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity' }] });
         expect(preparing.blockers[0].message).toContain('waiting for the environment to be prepared');
-        const setupFailed = (await blockedBy({ refused: 'host_unavailable', pool: 'boat-eu-perrun', reason: 'template_failed' }).env.acquire(acquireReq)) as any;
+        const setupFailed = (await blockedBy({ refused: 'host_unavailable', pool: 'agent37-eu-perrun', reason: 'template_failed' }).env.acquire(acquireReq)) as any;
         expect(setupFailed).toMatchObject({ status: 'blocked', blockers: [{ kind: 'capacity', signature: 'host_unavailable' }] });
         expect(setupFailed.blockers[0].message).toContain("the environment's setup failed");
-        const failed = blockedBy({ refused: 'host_unavailable', pool: 'boat-eu-perrun', reason: 'registration_timeout' });
+        const failed = blockedBy({ refused: 'host_unavailable', pool: 'agent37-eu-perrun', reason: 'registration_timeout' });
         const r = (await failed.env.acquire(acquireReq)) as any;
         expect(r).toMatchObject({ status: 'blocked', blockers: [{ kind: 'capacity', signature: 'host_unavailable' }] });
         expect(r.blockers[0].message).toContain('registration_timeout');

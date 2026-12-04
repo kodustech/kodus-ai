@@ -6,8 +6,8 @@ import type { KeptBuildHostStore } from './kept-build-hosts';
 
 // The end of a kept build host's life (docs/runtime/host-providers.md §8.2.3): destroyed once it was unused for the pool's
 // `keepBuildHost.idleDays`, once its cell base is not the pool's any more, once its pool stopped keeping hosts, or once it is stuck
-// (a build that died holding it, a stop that never settled). A stopped host the provider no longer has (boat's stop data is kept at
-// least 14 days) loses its row, so no build tries to resume it.
+// (a build that died holding it, a stop that never settled). A stopped host the provider no longer has (a provider keeps a stopped host only for so long)
+// loses its row, so no build tries to resume it.
 
 export interface KeptSweepDeps {
     store: KeptBuildHostStore;

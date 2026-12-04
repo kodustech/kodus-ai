@@ -12,18 +12,17 @@
 2. Place a claim on the cell that already holds the repository's image, build cache or snapshot, instead of only keeping
    a warm pool.
 
-**Against the boat-first decision ([host-providers.md](host-providers.md) §13, 2026-11-17).** Runs execute on boat
-first, and on boat we do not build what boat gives:
+**Against the image-provider decision ([host-providers.md](host-providers.md) §13).** Runs execute on agent37 hosts
+(boat, the first provider, was removed 2026-12-04), and there we do not build what the provider gives:
 
-- **Idea 1 on boat** is boat's own: a Run host is created `--from` the environment's saved snapshot (the cell, the baked
-  images, the seeded data), one host per Run (`perRun`). That is host-providers steps 7 and 8, blocked on the boat spike
-  (needs a key on the $20 plan). Whether the microVM memory snapshot is in that template depends on spike item 5 (CPU
-  model across boat machines); if not, templates hold the disk only.
-- **Idea 2 on boat** does not apply: a `perRun` host is new for each Run and is placed by boat.
+- **Idea 1 on agent37** is the provider's own: a Run host is created from the environment's template (the cell, the baked
+  images, the seeded data), one VM per Run (`perRun`). That is host-providers steps 7 and 8. An agent37 template is a
+  snapshot of the VM's disk (the whole data disk), so templates hold the disk only, no memory snapshot.
+- **Idea 2 on agent37** does not apply: a `perRun` host is new for each Run and is placed by the fleet.
 - **This document's own design is the second path**: our checkpoint, fork and cache-aware placement for `pooled` hosts
   (AWS with nested virtualization or bare metal) and for `static` pools (self-hosted cells), which host-providers lists
   as "later". Step 3 below (a failed restore boots cold) holds on every path and is built.
-- Build order follows host-providers: the boat spike and live template first; this design's steps 1, 2 and 4 to 10
+- Build order follows host-providers: the live template first; this design's steps 1, 2 and 4 to 10
   after, when a `pooled` provider is built.
 
 **Answer.**
@@ -290,7 +289,7 @@ Reading the table:
 | R6 | Refresh trigger on default-branch pushes (step 9) | A webhook starting setups is a cost and abuse path | **Built** (`libs/runtime/api/application/default-branch-push-setup.service.ts`). Only the default branch of a repository in an environment (the Git API names the branch and the commit, not the payload; a fork is another repository; tags, deletions and other branches never pass); coalesced per environment (a push while a setup is queued or running starts nothing, the newest commit runs once after it, or the running setup is enough if it already is at that commit); at most `RUNTIME_PUSH_SETUP_DAILY_LIMIT` (default 12, 0 turns it off) setups per environment per UTC day, the next push is logged and skipped; the setup is the one "Set up again" requests, so it is budgeted and blocked like any setup. GitHub only, because setup reads the default branch from GitHub only |
 | R7 | Round writes on the boot path | A 10 GiB memory write through the VMM's cgroup page cache caused an OOM kill once (`isolation-p3-snapshots.md` "The exec that closed its stream") | Fixed (cgroup room grows during a create); re-run at kodus-ai's size in step 1 |
 | R8 | Disk | Two rounds per Run plus templates on one state disk | `Room` and `RoundTTL`; step 1 sizes it |
-| R9 | CPU feature fingerprint | A template restores only on the same CPU family, kernel and Firecracker build (H13). A mixed fleet strands templates | Same instance family per pool (`host-providers.md:243`); holdings list only restorable templates |
+| R9 | CPU feature fingerprint | A template restores only on the same CPU family, kernel and Firecracker build (H13). A mixed fleet strands templates | Same instance family per pool (`host-providers.md` §5.1); holdings list only restorable templates |
 | R10 | Cold side next to a forked side | The two sides differ in boot history | Recorded per side (step 2); closed for the common case by the sibling-cell term (§3) |
 
 ## 7. Build order

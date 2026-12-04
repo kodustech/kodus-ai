@@ -1,6 +1,6 @@
 ---
 name: kody-runtime
-description: Orientation for any work on Kody Runtime (apps/runtime, apps/runtime-cell, libs/runtime, libs/runtime-publish, runtime screens in apps/web, the dev stack on boat hosts). Use it before changing Runtime code, before diagnosing a Run, a setup, a template, a suite or a host that misbehaved, and whenever someone asks why a Run failed, was slow, gave a wrong verdict, or "where do I change X" in the Runtime. It says what the product must do, which part owns each step, which switch changes what, how to find where a Run stopped, and what is proven live versus only written.
+description: Orientation for any work on Kody Runtime (apps/runtime, apps/runtime-cell, libs/runtime, libs/runtime-publish, runtime screens in apps/web, the dev stack on agent37 hosts). Use it before changing Runtime code, before diagnosing a Run, a setup, a template, a suite or a host that misbehaved, and whenever someone asks why a Run failed, was slow, gave a wrong verdict, or "where do I change X" in the Runtime. It says what the product must do, which part owns each step, which switch changes what, how to find where a Run stopped, and what is proven live versus only written.
 ---
 
 # Kody Runtime: where to look and what to touch
@@ -28,7 +28,7 @@ CI direction). A verdict is only worth something if it is right: a wrong "regres
 4. `docs/runtime/architecture.md`: processes, boundaries, who writes each store, where new code goes.
 5. The module's own `AGENTS.md` (each directory with source has one): the rules for changing that module. Package
    rules: `apps/runtime/AGENTS.md`, `apps/runtime-cell/AGENTS.md`, `libs/runtime/AGENTS.md`.
-6. `docs/runtime/dev-boat.md`: the dev stack on a VM with boat hosts, and how to deploy to it.
+6. `docs/runtime/dev-agent37.md`: the dev stack on a VM with agent37 hosts, and how to deploy to it.
 
 ## Diagnosing a Run (do this before reading code)
 
@@ -68,7 +68,7 @@ which record showed it.
 - A new knob goes into the config file of its process with validation, and into `docs/runtime/knobs.md`. A default that
   disables a core path goes in its "Defaults that bite" list.
 - After moving or re-importing a module: `node scripts/runtime/module-docs.mjs --write` (the pre-push hook checks it).
-- Cell (Go) changes reach boat hosts only through a new cell base snapshot; a pool apply switches hosts to it, and
+- Cell (Go) changes reach agent37 hosts only through a new cell base template (`scripts/runtime/dev-agent37/build-cell-base.sh`); a pool apply switches hosts to it, and
   templates of the old base are rebuilt. Control plane changes reach the dev stack by deploy plus container restart;
   never restart in the middle of a Run or a template build.
 
@@ -80,7 +80,7 @@ with the date and what showed it. If a step is still unproven, say so; do not ro
 
 ## Guardrails that keep coming up
 
-- Customer code runs only on boat hosts; the control plane runs on AWS / the runo VM.
+- Customer code runs only on agent37 hosts; the control plane runs on AWS / the runo VM.
 - Only code leaves the machine: no customer names, org/run ids, IPs or logs in commits, fixtures or docs.
-- Never read `.env*`, boat keys or `.runtime-certs` secrets; read only the config keys you need.
+- Never read `.env*`, agent37 keys or `.runtime-certs` secrets; read only the config keys you need.
 - Don't touch `libs/llm` from Runtime work.

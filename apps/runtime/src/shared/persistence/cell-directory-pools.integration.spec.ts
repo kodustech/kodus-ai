@@ -19,7 +19,7 @@ const database = isolatedDatabase(process.env.RUNTIME_IT_DATABASE_URL ?? '', 'di
 const url = database.url;
 const skip = !url || process.env.SKIP_INTEGRATION === 'true';
 
-const BOAT = 'boat-eu-perrun';
+const PERRUN = 'agent37-eu-perrun';
 
 (skip ? describe.skip : describe)('placement by pool (real Postgres)', () => {
     let pool: Pool;
@@ -62,10 +62,10 @@ const BOAT = 'boat-eu-perrun';
         }
     };
 
-    const boatPool = (db: PoolClient, allowOrgs: string[]) =>
+    const perRunPool = (db: PoolClient, allowOrgs: string[]) =>
         db.query(
-            `INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle, weight, spec, status) VALUES ($1, 'kodus', 'boat', 'perRun', 100, $2, '{"scalable": true}')`,
-            [BOAT, JSON.stringify({ admission: { allowOrgs }, labels: { isolation: 'microvm' } })],
+            `INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle, weight, spec, status) VALUES ($1, 'kodus', 'agent37', 'perRun', 100, $2, '{"scalable": true}')`,
+            [PERRUN, JSON.stringify({ admission: { allowOrgs }, labels: { isolation: 'microvm' } })],
         );
 
     /** A connected cell; a row first when it has a pool, host or binding of its own (what registration writes). */
@@ -102,16 +102,16 @@ const BOAT = 'boat-eu-perrun';
     it("a Run of an admitted org waits for its own host on the perRun pool, records the demand once, and never takes the static cell or another Run's host", () =>
         isolated(async (db, s) => {
             const org = `org-${randomUUID()}`;
-            await boatPool(db, [org]);
+            await perRunPool(db, [org]);
             const fallback = await connect(db, s, { slots: 9 });
-            const otherRun = await connect(db, s, { poolId: BOAT, boundKey: `run:${org}/other` });
+            const otherRun = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/other` });
             const cells = directory(db);
             const want = { claimId: claimIdFor(org, 'r-1:base:1'), consumer: 'runtime', runId: 'r-1', environmentId: 'env-1' } as const;
 
-            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
-            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
             const demand = (await db.query(`SELECT pool_id, bound_key, organization_id, environment_id, run_id, expires_at > now() AS live FROM runtime.runtime_pool_demand`)).rows;
-            expect(demand).toEqual([{ pool_id: BOAT, bound_key: `run:${org}/r-1`, organization_id: org, environment_id: 'env-1', run_id: 'r-1', live: true }]);
+            expect(demand).toEqual([{ pool_id: PERRUN, bound_key: `run:${org}/r-1`, organization_id: org, environment_id: 'env-1', run_id: 'r-1', live: true }]);
             expect(await freeSlots(db, fallback)).toBe(9);
             expect(await freeSlots(db, otherRun)).toBe(4);
         }));
@@ -119,27 +119,27 @@ const BOAT = 'boat-eu-perrun';
     it("a Run waiting for its host says so when the environment's template is still being built", () =>
         isolated(async (db) => {
             const org = `org-${randomUUID()}`;
-            await boatPool(db, [org]);
+            await perRunPool(db, [org]);
             const cells = directory(db);
             const want = { claimId: claimIdFor(org, 'r-t:base:1'), consumer: 'runtime', runId: 'r-t', environmentId: 'env-t' } as const;
             await db.query(
                 `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, cell_base) VALUES ($1, 'env-t', $2, 'a1b2c3d4e5f60718', 'snap', 'building', '')`,
-                [org, BOAT],
+                [org, PERRUN],
             );
-            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true, awaitingTemplate: true });
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true, awaitingTemplate: true });
             // A build on another cell base than the pool's is not the one the Run's host waits for.
             await db.query(`UPDATE runtime.runtime_env_templates SET cell_base = 'kodus-cell-old' WHERE org_id = $1`, [org]);
-            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
             await db.query(`UPDATE runtime.runtime_env_templates SET state = 'ready', cell_base = '' WHERE org_id = $1`, [org]);
-            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
         }));
 
     it("once the Run's host registered, both sides land on it, in its pool", () =>
         isolated(async (db, s) => {
             const org = `org-${randomUUID()}`;
-            await boatPool(db, [org]);
+            await perRunPool(db, [org]);
             await connect(db, s, { slots: 9 });
-            const host = await connect(db, s, { poolId: BOAT, boundKey: `run:${org}/r-1` });
+            const host = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/r-1` });
             const cells = directory(db);
             const [base, pr] = [claimIdFor(org, 'r-1:base:1'), claimIdFor(org, 'r-1:pr:1')];
             expect(cellOf(await cells.reserveCell(org, { claimId: base, consumer: 'runtime', runId: 'r-1', sameBackendAs: [pr] }))).toBe(host);
@@ -149,16 +149,16 @@ const BOAT = 'boat-eu-perrun';
     it("a side whose own host is still starting waits for it, even once the other side runs on its host: the pair split across hosts never reads as a missing backend", () =>
         isolated(async (db, s) => {
             const org = `org-${randomUUID()}`;
-            await boatPool(db, [org]);
+            await perRunPool(db, [org]);
             // A host class the pair (8 GB a side) does not fit: one host per side.
-            await db.query(`UPDATE runtime.runtime_host_pools SET status = status || '{"hostClass": {"memoryMb": 15360, "cpus": 8}}' WHERE pool_id = $1`, [BOAT]);
-            const baseHost = await connect(db, s, { poolId: BOAT, boundKey: `run:${org}/r-3/base`, maxClaimSize: { memoryMb: 12288, cpus: 6 } });
+            await db.query(`UPDATE runtime.runtime_host_pools SET status = status || '{"hostClass": {"memoryMb": 15360, "cpus": 8}}' WHERE pool_id = $1`, [PERRUN]);
+            const baseHost = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/r-3/base`, maxClaimSize: { memoryMb: 12288, cpus: 6 } });
             const cells = directory(db);
             const [base, pr] = [claimIdFor(org, 'r-3:base:1'), claimIdFor(org, 'r-3:pr:1')];
             const size = { memoryMb: 8192, cpus: 4 };
             expect(cellOf(await cells.reserveCell(org, { claimId: base, consumer: 'runtime', runId: 'r-3', side: 'base', size, sameBackendAs: [pr] }))).toBe(baseHost);
-            expect(await cells.reserveCell(org, { claimId: pr, consumer: 'runtime', runId: 'r-3', side: 'pr', size, sameBackendAs: [base] })).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
-            const prHost = await connect(db, s, { poolId: BOAT, boundKey: `run:${org}/r-3/pr`, maxClaimSize: { memoryMb: 12288, cpus: 6 } });
+            expect(await cells.reserveCell(org, { claimId: pr, consumer: 'runtime', runId: 'r-3', side: 'pr', size, sameBackendAs: [base] })).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
+            const prHost = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/r-3/pr`, maxClaimSize: { memoryMb: 12288, cpus: 6 } });
             expect(cellOf(await cells.reserveCell(org, { claimId: pr, consumer: 'runtime', runId: 'r-3', side: 'pr', size, sameBackendAs: [base] }))).toBe(prHost);
         }));
 
@@ -170,35 +170,35 @@ const BOAT = 'boat-eu-perrun';
             const [base, pr] = [claimIdFor(org, 'r-2:base:1'), claimIdFor(org, 'r-2:pr:1')];
             // No fleet pool yet: the base goes to the static cell.
             expect(cellOf(await cells.reserveCell(org, { claimId: base, consumer: 'runtime', runId: 'r-2', sameBackendAs: [pr] }))).toBe(fallback);
-            // A boat pool appears between the two sides: the PR still goes where the base is.
-            await boatPool(db, [org]);
+            // A agent37 pool appears between the two sides: the PR still goes where the base is.
+            await perRunPool(db, [org]);
             expect(cellOf(await cells.reserveCell(org, { claimId: pr, consumer: 'runtime', runId: 'r-2', sameBackendAs: [base] }))).toBe(fallback);
         }));
 
     it("a suite shard waits for its own host on the perRun pool, records its demand under the suite key, and never takes another shard's host, a Run's host or the static cell", () =>
         isolated(async (db, s) => {
             const org = `org-${randomUUID()}`;
-            await boatPool(db, [org]);
+            await perRunPool(db, [org]);
             const fallback = await connect(db, s, { slots: 9 });
-            const otherShard = await connect(db, s, { poolId: BOAT, boundKey: `suite:${org}/sr-1/1` });
-            const runHost = await connect(db, s, { poolId: BOAT, boundKey: `run:${org}/sr-1` });
+            const otherShard = await connect(db, s, { poolId: PERRUN, boundKey: `suite:${org}/sr-1/1` });
+            const runHost = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/sr-1` });
             const cells = directory(db);
             const want = { claimId: claimIdFor(org, 'sr-1:0'), consumer: 'suite', suiteRunId: 'sr-1', shard: 0, environmentId: 'env-1' } as const;
 
-            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
             const demand = (await db.query(`SELECT pool_id, bound_key, environment_id FROM runtime.runtime_pool_demand`)).rows;
-            expect(demand).toEqual([{ pool_id: BOAT, bound_key: `suite:${org}/sr-1/0`, environment_id: 'env-1' }]);
+            expect(demand).toEqual([{ pool_id: PERRUN, bound_key: `suite:${org}/sr-1/0`, environment_id: 'env-1' }]);
             for (const id of [fallback, otherShard, runHost]) expect(await freeSlots(db, id)).toBe(id === fallback ? 9 : 4);
 
-            const host = await connect(db, s, { poolId: BOAT, boundKey: `suite:${org}/sr-1/0` });
+            const host = await connect(db, s, { poolId: PERRUN, boundKey: `suite:${org}/sr-1/0` });
             expect(cellOf(await cells.reserveCell(org, want))).toBe(host);
         }));
 
     it("a suite shard's host takes no Run and no other shard", () =>
         isolated(async (db, s) => {
             const org = `org-${randomUUID()}`;
-            await boatPool(db, [org]);
-            await connect(db, s, { poolId: BOAT, boundKey: `suite:${org}/sr-1/0` });
+            await perRunPool(db, [org]);
+            await connect(db, s, { poolId: PERRUN, boundKey: `suite:${org}/sr-1/0` });
             const cells = directory(db);
             expect(await cells.reserveCell(org, { claimId: claimIdFor(org, 'r-9:base:1'), consumer: 'runtime', runId: 'r-9' })).toMatchObject({ refused: 'no_capacity', hostStarting: true });
             expect(await cells.reserveCell(org, { claimId: claimIdFor(org, 'sr-1:1'), consumer: 'suite', suiteRunId: 'sr-1', shard: 1 })).toMatchObject({ refused: 'no_capacity', hostStarting: true });
@@ -207,48 +207,48 @@ const BOAT = 'boat-eu-perrun';
     it('a host the fleet could not make is host_unavailable, naming the pool and why, not a wait', () =>
         isolated(async (db, s) => {
             const org = `org-${randomUUID()}`;
-            await boatPool(db, [org]);
+            await perRunPool(db, [org]);
             await connect(db, s, { slots: 9 });
             const cells = directory(db);
             const want = { claimId: claimIdFor(org, 'r-3:base:1'), consumer: 'runtime', runId: 'r-3' } as const;
             await cells.reserveCell(org, want);
             await db.query(`UPDATE runtime.runtime_pool_demand SET failed_at = now(), failure = 'registration_timeout'`);
-            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'host_unavailable', pool: BOAT, reason: 'registration_timeout' });
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'host_unavailable', pool: PERRUN, reason: 'registration_timeout' });
         }));
 
     it("an environment's own setup waits for its own host on the perRun pool, under its setup's key, and never takes the static cell; the next setup gets a host of its own", () =>
         isolated(async (db, s) => {
             const org = `org-${randomUUID()}`;
-            await boatPool(db, [org]);
+            await perRunPool(db, [org]);
             const fallback = await connect(db, s, { slots: 9 });
-            const runHost = await connect(db, s, { poolId: BOAT, boundKey: `run:${org}/r-1` });
+            const runHost = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/r-1` });
             const cells = directory(db);
             const setup = (key: string) => ({ claimId: claimIdFor(org, `${key}:boot`), consumer: 'setup', environmentId: 'env-1', setupKey: key }) as const;
             const [first, next] = ['env-1:2026-11-27T00:00:00.000Z', 'env-1:2026-11-27T01:00:00.000Z'];
 
-            expect(await cells.reserveCell(org, setup(first))).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
+            expect(await cells.reserveCell(org, setup(first))).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
             expect((await db.query(`SELECT pool_id, bound_key, environment_id, run_id FROM runtime.runtime_pool_demand`)).rows).toEqual([
-                { pool_id: BOAT, bound_key: boundKeyOfSetup(org, first), environment_id: 'env-1', run_id: null },
+                { pool_id: PERRUN, bound_key: boundKeyOfSetup(org, first), environment_id: 'env-1', run_id: null },
             ]);
             expect(await freeSlots(db, fallback)).toBe(9);
             expect(await freeSlots(db, runHost)).toBe(4);
 
-            const host = await connect(db, s, { poolId: BOAT, boundKey: boundKeyOfSetup(org, first) });
+            const host = await connect(db, s, { poolId: PERRUN, boundKey: boundKeyOfSetup(org, first) });
             expect(cellOf(await cells.reserveCell(org, setup(first)))).toBe(host);
             // A repair boot of the same setup (another claim, the same setup key) reuses that host.
             expect(cellOf(await cells.reserveCell(org, { ...setup(first), claimId: claimIdFor(org, `${first}:repair-1`) }))).toBe(host);
 
             // The environment's next setup never lands on the previous setup's host: it asks for a host of its own.
-            expect(await cells.reserveCell(org, setup(next))).toEqual({ refused: 'no_capacity', pool: BOAT, hostStarting: true });
+            expect(await cells.reserveCell(org, setup(next))).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
             expect((await db.query(`SELECT bound_key FROM runtime.runtime_pool_demand ORDER BY bound_key`)).rows.map((r) => r.bound_key).sort()).toEqual(
                 [boundKeyOfSetup(org, first), boundKeyOfSetup(org, next)].sort(),
             );
         }));
 
-    it('an org the boat pool does not admit, and a setup of an admitted one that names no setup key, place as before', () =>
+    it('an org the agent37 pool does not admit, and a setup of an admitted one that names no setup key, place as before', () =>
         isolated(async (db, s) => {
             const [admitted, other] = [`org-${randomUUID()}`, `org-${randomUUID()}`];
-            await boatPool(db, [admitted]);
+            await perRunPool(db, [admitted]);
             const fallback = await connect(db, s, { slots: 9 });
             const cells = directory(db);
             expect(cellOf(await cells.reserveCell(other, { consumer: 'runtime', runId: 'r-4' }))).toBe(fallback);
@@ -259,7 +259,7 @@ const BOAT = 'boat-eu-perrun';
     it('a bound cell never serves an acquire that names no Run, through the hub fallback either', () =>
         isolated(async (db, s) => {
             const org = `org-${randomUUID()}`;
-            await connect(db, s, { poolId: BOAT, boundKey: `run:${org}/r-5` });
+            await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/r-5` });
             expect(await reserveCellRow(db, org)).toBeNull();
             expect(await new PgCellDirectory(db, { sharedClaimCap: 100, inTransaction: savepoint(db) }).reserveCell(org)).toBeNull();
         }));
@@ -280,18 +280,18 @@ const BOAT = 'boat-eu-perrun';
             };
             const cordoned = await connect(db, s, { slots: 9, epoch: true });
             await db.query('UPDATE runtime.runtime_cell_sessions SET cordoned_at = now() WHERE cell_id = $1', [cordoned]);
-            await connect(db, s, { poolId: BOAT, boundKey: `run:${org}/other`, epoch: true });
+            await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/other`, epoch: true });
             const physical = new PgPhysicalAdmissionDirectory(db, { inTransaction: savepoint(db), sharedClaimCap: 100, pools: new PgHostPoolReader(db, { cacheMs: 0 }) });
             expect(await physical.reserve(req)).toMatchObject({ status: 'refused', reason: 'no_cell' });
             const open = await connect(db, s, { slots: 9, epoch: true });
             expect(await physical.reserve(req)).toMatchObject({ status: 'located', cell: { cellId: open } });
 
             const key2 = randomUUID();
-            await boatPool(db, [org]);
+            await perRunPool(db, [org]);
             const run2 = { ...req, key: key2, ticketOwnerToken: randomUUID(), members: req.members.map((m) => ({ ...m, idempotencyKey: m.idempotencyKey.replace(key, key2) })) };
             expect(await physical.reserve(run2)).toMatchObject({ status: 'refused', reason: 'no_capacity', retryable: true });
             expect((await db.query(`SELECT bound_key FROM runtime.runtime_pool_demand`)).rows).toEqual([{ bound_key: `run:${org}/${key2}` }]);
-            const host = await connect(db, s, { poolId: BOAT, boundKey: `run:${org}/${key2}`, epoch: true });
+            const host = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/${key2}`, epoch: true });
             expect(await physical.reserve(run2)).toMatchObject({ status: 'located', cell: { cellId: host } });
         }));
 
@@ -311,14 +311,14 @@ const BOAT = 'boat-eu-perrun';
                 setupKey,
                 environmentId: 'env-1',
             };
-            await boatPool(db, [org]);
+            await perRunPool(db, [org]);
             await connect(db, s, { slots: 9, epoch: true });
             const physical = new PgPhysicalAdmissionDirectory(db, { inTransaction: savepoint(db), sharedClaimCap: 100, pools: new PgHostPoolReader(db, { cacheMs: 0 }) });
             expect(await physical.reserve(req)).toMatchObject({ status: 'refused', reason: 'no_capacity', retryable: true });
             expect((await db.query(`SELECT bound_key, environment_id, run_id FROM runtime.runtime_pool_demand`)).rows).toEqual([
                 { bound_key: boundKeyOfSetup(org, setupKey), environment_id: 'env-1', run_id: null },
             ]);
-            const host = await connect(db, s, { poolId: BOAT, boundKey: boundKeyOfSetup(org, setupKey), epoch: true });
+            const host = await connect(db, s, { poolId: PERRUN, boundKey: boundKeyOfSetup(org, setupKey), epoch: true });
             expect(await physical.reserve(req)).toMatchObject({ status: 'located', cell: { cellId: host } });
         }));
 
@@ -328,9 +328,9 @@ const BOAT = 'boat-eu-perrun';
         it('goes only to the cell bound to its key, whatever pool that cell is in, and records no pool demand', () =>
             isolated(async (db, s) => {
                 const org = `org-${randomUUID()}`;
-                await boatPool(db, [org]);
+                await perRunPool(db, [org]);
                 const shared = await connect(db, s, { slots: 9 });
-                const otherTemplate = await connect(db, s, { poolId: BOAT, boundKey: `template:${org}/env-2` });
+                const otherTemplate = await connect(db, s, { poolId: PERRUN, boundKey: `template:${org}/env-2` });
                 const host = await connect(db, s, { poolId: 'some-other-pool', boundKey: `template:${org}/env-1` });
                 const cells = directory(db);
 
@@ -386,7 +386,7 @@ const BOAT = 'boat-eu-perrun';
         it('a cell bound to a template takes no other claim: not a Run, not an ordinary setup, not a setup of another template', () =>
             isolated(async (db, s) => {
                 const org = `org-${randomUUID()}`;
-                const host = await connect(db, s, { poolId: BOAT, boundKey: `template:${org}/env-1` });
+                const host = await connect(db, s, { poolId: PERRUN, boundKey: `template:${org}/env-1` });
                 const cells = directory(db);
 
                 for (const want of [

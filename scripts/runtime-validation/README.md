@@ -33,7 +33,7 @@ node --test scripts/runtime-validation/run.test.mjs
 | `rabbitmq`        | Runtime retry fixture                                                                             | Catalogued; adapter unavailable      |
 | `s3`              | Evidence store fixture                                                                            | Catalogued; adapter unavailable      |
 | `go-cell`         | Specs gated on `RUNTIME_IT_GO_CELL` (Go↔hub real cell, preview edge tunnel)                        | Catalogued; adapter unavailable      |
-| `boat-live`       | The boat host provider against the real API (`RUNTIME_BOAT_LIVE_TEST=1`)                          | Catalogued; adapter unavailable      |
+| `agent37-live`    | The agent37 host provider against the real API (`RUNTIME_AGENT37_LIVE_TEST=1`)                    | Catalogued; needs a key, ~1 cent     |
 | `browser-smoke`   | Docker browser-image context packaging fixture                                                    | Catalogued; adapter unavailable      |
 | `cli`             | Runtime env/import Vitest tests                                                                   | Catalogued; adapter unavailable      |
 

@@ -18,7 +18,7 @@ export class FakeHostProvider implements HostProvider {
     private seq = 0;
     readonly savedImages = new Map<string, SavedImage>();
 
-    /** `stopLagGets`: how many reads still say `stopping` after a stop (boat takes about 46 s to reach `stopped`). */
+    /** `stopLagGets`: how many reads still say `stopping` after a stop (a real provider takes tens of seconds to reach `stopped`). */
     constructor(private readonly opts: { installation?: string; pageSize?: number; startState?: ProviderHostState; stopLagGets?: number } = {}) {}
 
     get installation() {

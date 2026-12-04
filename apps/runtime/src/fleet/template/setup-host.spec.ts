@@ -4,19 +4,19 @@ import { ProviderError } from '@libs/runtime/fleet/provider-error';
 import { boundKeyOfTemplate } from '@libs/runtime/placement/candidate-pools';
 
 import { InMemoryTemplateStore } from '../testing';
-import { BoatSetupHost, type BakeProbe, type HostSealer } from './boat-setup-host';
+import { SetupHost, type BakeProbe, type HostSealer } from './setup-host';
 import { buildEnvironmentTemplate } from './build-template';
 import { templateNameOf } from './template-name';
 
 const FP = 'b'.repeat(64);
 const pool = parseHostPool({
     kind: 'HostPool',
-    name: 'boat-eu-perrun',
+    name: 'agent37-eu-perrun',
     scope: 'kodus',
-    provider: 'boat',
+    provider: 'agent37',
     lifecycle: 'perRun',
     admission: { allowOrgs: ['org-kodus'] },
-    hostClass: { kind: 'HostClass', name: 'boat-large-cell', provider: 'boat', boat: { type: 'large' } },
+    hostClass: { kind: 'HostClass', name: 'agent37-large-cell', provider: 'agent37', agent37: { size: '4x16' } },
 });
 
 function world(probe: BakeProbe['read'] = async () => ({ state: 'done', fingerprint: FP, ref: 'default_branch', cellId: 'cell-tpl' })) {
@@ -31,24 +31,24 @@ function world(probe: BakeProbe['read'] = async () => ({ state: 'done', fingerpr
         connection: async () => ({ cellId: 'cell-tpl', connected: true }),
     };
     const sealer: HostSealer = { seal: async (r) => void sealed.push(r.providerId) };
-    const host = new BoatSetupHost({ provider, hub, probe: { read: probe }, sealer, poolOf: async (id) => (id === 'boat-eu-perrun' ? pool : undefined), installation: 'it', bootstrap: { hubUrl: 'h', hubCa: 'c' }, poll: { sleep: async () => undefined, attempts: 3 } });
+    const host = new SetupHost({ provider, hub, probe: { read: probe }, sealer, poolOf: async (id) => (id === 'agent37-eu-perrun' ? pool : undefined), installation: 'it', bootstrap: { hubUrl: 'h', hubCa: 'c' }, poll: { sleep: async () => undefined, attempts: 3 } });
     const store = new InMemoryTemplateStore();
-    const req = { organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', pool, fingerprint: FP };
+    const req = { organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', pool, fingerprint: FP };
     return { provider, minted, retired, sealed, host, store, req };
 }
 
-describe('the live setup host on boat (docs/runtime/host-providers.md §8.2)', () => {
+describe('the live setup host on agent37 (docs/runtime/host-providers.md §8.2)', () => {
     it("boots from the cell base with a token bound to the template's environment, not to a Run", async () => {
         const w = world();
-        const { providerId } = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'kodus-cell-r42-kit7' });
-        expect(w.minted).toEqual([{ hostId: 'tpl-1', poolId: 'boat-eu-perrun', boundKey: boundKeyOfTemplate('org-kodus', 'env-shop'), ttlSeconds: expect.any(Number) }]);
+        const { providerId } = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'kodus-cell-r42-kit7' });
+        expect(w.minted).toEqual([{ hostId: 'tpl-1', poolId: 'agent37-eu-perrun', boundKey: boundKeyOfTemplate('org-kodus', 'env-shop'), ttlSeconds: expect.any(Number) }]);
         expect(w.provider.hosts.get(providerId)?.from).toBe('kodus-cell-r42-kit7');
-        expect(w.provider.hosts.get(providerId)?.tags).toEqual({ installation: 'it', pool: 'boat-eu-perrun', host: 'tpl-1' });
+        expect(w.provider.hosts.get(providerId)?.tags).toEqual({ installation: 'it', pool: 'agent37-eu-perrun', host: 'tpl-1' });
     });
 
     it("boots from the environment's previous template when given one, with the same token bound to the template's environment", async () => {
         const w = world();
-        const r = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'kodus-cell-r42-kit7', from: 'kodus-env-previous' });
+        const r = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'kodus-cell-r42-kit7', from: 'kodus-env-previous' });
         expect(r.source).toBe('template');
         expect(w.provider.hosts.get(r.providerId)?.from).toBe('kodus-env-previous');
         expect(w.minted).toHaveLength(1);
@@ -64,7 +64,7 @@ describe('the live setup host on boat (docs/runtime/host-providers.md §8.2)', (
             if (req.from === 'kodus-env-previous') throw new ProviderError('transient', 'snapshot_gone');
             return create(req);
         };
-        const r = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'kodus-cell-r42-kit7', from: 'kodus-env-previous' });
+        const r = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'kodus-cell-r42-kit7', from: 'kodus-env-previous' });
         expect(r.source).toBe('base');
         expect(w.provider.hosts.get(r.providerId)?.from).toBe('kodus-cell-r42-kit7');
         expect(new Set(tokens).size).toBe(2);
@@ -76,16 +76,30 @@ describe('the live setup host on boat (docs/runtime/host-providers.md §8.2)', (
         w.provider.create = async () => {
             throw new ProviderError('capacity_unavailable', 'no_ready_machine');
         };
-        await expect(w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' })).rejects.toThrow('no_ready_machine');
+        await expect(w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' })).rejects.toThrow('no_ready_machine');
     });
 
-    it('waits for a machine instead of failing fast when none is ready: the template build runs in the background, no Run waits on it', async () => {
+    it("waits for room in the provider's account before it makes the host, and mints the token only then", async () => {
         const w = world();
-        const classes: unknown[] = [];
-        const create = w.provider.create.bind(w.provider);
-        w.provider.create = async (req) => (classes.push(req.cls), create(req));
-        await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
-        expect(classes).toEqual([expect.objectContaining({ provider: 'boat', boat: expect.objectContaining({ type: 'large', failFast: false }) })]);
+        const answers = [false, false, true];
+        const slept: number[] = [];
+        (w.host as any).deps.poll.sleep = async (ms: number) => void slept.push(ms);
+        (w.host as any).deps.roomWait = { attempts: 5, intervalMs: 7 };
+        w.provider.quotas = async () => ({ canStart: answers.shift() ?? true, activeHosts: 0, maxActiveHosts: null, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
+        expect(slept).toEqual([7, 7]);
+        expect(w.minted).toHaveLength(1);
+        expect(w.provider.hosts.size).toBe(1);
+    });
+
+    it('ends the build quota_exceeded when the account stays full past the wait, with no host and no token', async () => {
+        const w = world();
+        (w.host as any).deps.poll.sleep = async () => undefined;
+        (w.host as any).deps.roomWait = { attempts: 3, intervalMs: 1 };
+        w.provider.quotas = async () => ({ canStart: false, activeHosts: 2, maxActiveHosts: null, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        await expect(w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' })).rejects.toMatchObject({ kind: 'quota_exceeded', code: 'no_room' });
+        expect(w.minted).toHaveLength(0);
+        expect(w.provider.hosts.size).toBe(0);
     });
 
     it('asks for a host it can save: the template is a snapshot of it', async () => {
@@ -93,15 +107,14 @@ describe('the live setup host on boat (docs/runtime/host-providers.md §8.2)', (
         const saveable: unknown[] = [];
         const create = w.provider.create.bind(w.provider);
         w.provider.create = async (req) => (saveable.push(req.saveable), create(req));
-        await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
+        await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
         expect(saveable).toEqual([true]);
-        expect(pool.hostClass).toMatchObject({ boat: { failFast: true } });
     });
 
     it('refuses to boot when the hub refuses the token, and creates nothing', async () => {
         const w = world();
         (w.host as any).deps.hub.mint = async () => ({ ok: false, reason: 'unknown_pool' });
-        await expect(w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' })).rejects.toThrow('token_refused');
+        await expect(w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' })).rejects.toThrow('token_refused');
         expect(w.provider.hosts.size).toBe(0);
     });
 
@@ -126,7 +139,7 @@ describe('the live setup host on boat (docs/runtime/host-providers.md §8.2)', (
 
     it('seals through the sealer on that provider host, then retires the cell identity at the hub', async () => {
         const w = world();
-        const { providerId } = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
+        const { providerId } = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
         await w.host.seal('tpl-1');
         expect(w.sealed).toEqual([providerId]);
         expect(w.retired).toEqual(['tpl-1']);
@@ -134,7 +147,7 @@ describe('the live setup host on boat (docs/runtime/host-providers.md §8.2)', (
 
     it('hands back what the sealer reports about the baked images, after retiring the cell', async () => {
         const w = world();
-        await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
+        await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
         (w.host as any).deps.sealer = { seal: async () => ({ bakeImagesKept: 0, bakeImagesWanted: 1 }) };
         expect(await w.host.seal('tpl-1')).toEqual({ bakeImagesKept: 0, bakeImagesWanted: 1 });
         expect(w.retired).toEqual(['tpl-1']);
@@ -142,7 +155,7 @@ describe('the live setup host on boat (docs/runtime/host-providers.md §8.2)', (
 
     it('destroys the provider host and retires the cell, also after a restart (host found by its tag)', async () => {
         const w = world();
-        const { providerId } = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'boat-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
+        const { providerId } = await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b' });
         (w.host as any).providerIds.clear();
         await w.host.destroy('tpl-1');
         expect((await w.provider.get(providerId))?.state ?? 'gone').toBe('gone');
@@ -153,7 +166,7 @@ describe('the live setup host on boat (docs/runtime/host-providers.md §8.2)', (
         const w = world();
         const r = await buildEnvironmentTemplate(w.req, { store: w.store, provider: w.provider, setupHosts: w.host, cellBase: 'kodus-cell-r42-kit7', poll: { sleep: async () => undefined, attempts: 5 } });
         expect(r).toEqual({ ok: true, name: templateNameOf('org-kodus', 'env-shop', FP, 'kodus-cell-r42-kit7'), reused: false, source: 'base' });
-        expect(await w.store.readyName('org-kodus', 'env-shop', 'boat-eu-perrun', 'kodus-cell-r42-kit7')).toBe(r.ok ? r.name : '');
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', 'kodus-cell-r42-kit7')).toBe(r.ok ? r.name : '');
         expect([...w.provider.hosts.values()].every((h) => h.state === 'gone')).toBe(true);
     });
 });

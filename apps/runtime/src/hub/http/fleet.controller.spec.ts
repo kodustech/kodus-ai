@@ -23,12 +23,12 @@ describe('the hub fleet routes', () => {
     const setup = () => {
         const tokens = new InMemoryFleetTokenStore();
         const store = new InMemoryHubStore({ fleetLedger: new FleetTokenLedger(tokens) });
-        store.hostPools.set('boat-eu-perrun', { provider: 'boat', lifecycle: 'perRun' });
+        store.hostPools.set('agent37-eu-perrun', { provider: 'agent37', lifecycle: 'perRun' });
         store.hostPools.set('kodus-static', { provider: 'static', lifecycle: 'pooled' });
         const controller = new FleetInternalController(new FleetEnrollment(store, store.fleetLedger, () => undefined));
         return { tokens, store, controller };
     };
-    const body = { hostId: 'host-1', poolId: 'boat-eu-perrun', boundKey: 'run:org-a/r-1', ttlSeconds: 600 };
+    const body = { hostId: 'host-1', poolId: 'agent37-eu-perrun', boundKey: 'run:org-a/r-1', ttlSeconds: 600 };
 
     // Behavior: a Run whose pair does not fit one host gets a token per side (run:<org>/<run>/<base|pr>); any other third segment is refused.
     it('mints a token bound to one side of a Run (run:<org>/<run>/<base|pr>) and refuses another side name', async () => {
@@ -78,7 +78,7 @@ describe('the hub fleet routes', () => {
         const r = await controller.mint({ socket: undefined }, body);
         expect(r.token).toMatch(/^kcf_/);
         const stored = tokens.records.get(hashFleetToken(r.token));
-        expect(stored).toMatchObject({ poolId: 'boat-eu-perrun', hostId: 'host-1', boundKey: 'run:org-a/r-1' });
+        expect(stored).toMatchObject({ poolId: 'agent37-eu-perrun', hostId: 'host-1', boundKey: 'run:org-a/r-1' });
         expect(Date.parse(r.expiresAt)).toBeGreaterThan(Date.now());
     });
 
@@ -113,7 +113,7 @@ describe('the hub fleet routes', () => {
             const connections = { get: () => ({}) as never, request: async (cellId: string, type: string) => { sent.push({ cellId, type }); return reply as never; } };
             const tokens = new InMemoryFleetTokenStore();
             const store = new InMemoryHubStore({ fleetLedger: new FleetTokenLedger(tokens) });
-            store.hostPools.set('boat-eu-perrun', { provider: 'boat', lifecycle: 'perRun' });
+            store.hostPools.set('agent37-eu-perrun', { provider: 'agent37', lifecycle: 'perRun' });
             const controller = new FleetInternalController(new FleetEnrollment(store, store.fleetLedger, () => undefined, connections));
             return { store, controller, sent };
         };

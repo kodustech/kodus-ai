@@ -51,3 +51,6 @@ export function cacheNotReaching(report: BuildCacheReport | undefined): boolean 
 
 /** The words a setup step and a template log carry when the cache was not saved. */
 export const CACHE_NOT_SAVED_DETAIL = 'the build cache was not saved';
+
+/** Why, when the hub granted the claim no build cache (claim cacheGranted absent): the pool has no image store, or its grant failed. */
+export const CACHE_NOT_GRANTED_DETAIL = 'the claim was granted no build cache (no image store on its pool, or the grant failed)';

@@ -92,18 +92,18 @@ describe('fleet host registration', () => {
     it("a fleet token registers a Kodus cell of the token's pool and host, bound to its Run, never to an org", async () => {
         const store = new InMemoryHubStore({ fleetLedger: new FleetTokenLedger(new InMemoryFleetTokenStore()) });
         const { token, tokenHash } = generateFleetToken();
-        await store.fleetLedger.issue({ tokenHash, poolId: 'boat-eu-perrun', hostId: 'host-1', boundKey: 'run:org-a/r-1', ttlMs: 600_000, issuedBy: 'runtime-fleet' });
+        await store.fleetLedger.issue({ tokenHash, poolId: 'agent37-eu-perrun', hostId: 'host-1', boundKey: 'run:org-a/r-1', ttlMs: 600_000, issuedBy: 'runtime-fleet' });
         const r = await service(store).register(token, undefined, csr());
         expect(r).toMatchObject({ ok: true, boundKey: 'run:org-a/r-1' });
         const cell = await store.registeredCell((r as { cellId: string }).cellId);
-        expect(cell).toMatchObject({ owner: 'kodus', organizationId: null, topology: 'fleet', poolId: 'boat-eu-perrun', hostId: 'host-1', boundKey: 'run:org-a/r-1' });
+        expect(cell).toMatchObject({ owner: 'kodus', organizationId: null, topology: 'fleet', poolId: 'agent37-eu-perrun', hostId: 'host-1', boundKey: 'run:org-a/r-1' });
         expect(await service(store).register(token, undefined, csr())).toEqual({ ok: false, reason: 'unknown_or_used' });
     });
 
     it('a fleet token that names an org topology is refused, and so is a kcr_ token naming the fleet one', async () => {
         const store = new InMemoryHubStore({ fleetLedger: new FleetTokenLedger(new InMemoryFleetTokenStore()) });
         const { token, tokenHash } = generateFleetToken();
-        await store.fleetLedger.issue({ tokenHash, poolId: 'boat-eu-perrun', hostId: 'host-2', boundKey: null, ttlMs: 600_000, issuedBy: 'runtime-fleet' });
+        await store.fleetLedger.issue({ tokenHash, poolId: 'agent37-eu-perrun', hostId: 'host-2', boundKey: null, ttlMs: 600_000, issuedBy: 'runtime-fleet' });
         expect(await service(store).register(token, 'hybrid', csr())).toEqual({ ok: false, reason: 'topology_mismatch' });
         expect(await service(store).register('kcr_whatever', 'fleet', csr())).toEqual({ ok: false, reason: 'topology_mismatch' });
     });

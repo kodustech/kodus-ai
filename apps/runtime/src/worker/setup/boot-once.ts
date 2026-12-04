@@ -1,6 +1,6 @@
 import { recipeOutsideRepository } from '@libs/runtime/contracts/runtime-commands';
 import { notReadyWaited } from '@libs/runtime/blockers/catalog';
-import { type BakeOutcome, type BakeRequest, type Blocked, type Claim, buildCacheLogFields, cacheNotSaved, CACHE_NOT_SAVED_DETAIL, EnvironmentRuntime, isBlocked, isCapacityWait, isEnvError, POOL_SIZE_UNSUPPORTED } from '@libs/runtime/environment';
+import { type BakeOutcome, type BakeRequest, type Blocked, type Claim, buildCacheLogFields, cacheNotSaved, CACHE_NOT_GRANTED_DETAIL, CACHE_NOT_SAVED_DETAIL, EnvironmentRuntime, isBlocked, isCapacityWait, isEnvError, POOL_SIZE_UNSUPPORTED } from '@libs/runtime/environment';
 import { LATEST_IMAGE } from '@libs/runtime/gate';
 import { blockerAliasOf, type EnvironmentSetupBlocker, type EnvironmentSetupRecord, type EnvironmentSetupStep, type RecipeSummary, setupRefsDigest, withSetupBoot } from '@libs/runtime/run';
 import { isExpiredTokenDownload, setupRepoTokensRunOut } from '@libs/runtime/run/setup-repo-tokens';
@@ -253,8 +253,12 @@ async function recordBootedClaim(run: SetupRun, b: BootAttempt, claim: Claim): P
     // A boot that seeds the build cache (the default branch's, a template's) whose export did not land: the next PR build starts cold.
     // Said on the boot step and in a warning, never a failure of the setup (the environment boots without it).
     const unsaved = rec.refSource === 'default_branch' && cacheNotSaved(claim.timing?.buildSteps?.buildCache);
-    if (unsaved) setupLogger.warn({ msg: 'setup.build_cache_not_saved', environmentId: rec.environmentId, template: run.cmd.key.startsWith('template:'), ...buildCacheLogFields(claim.timing?.buildSteps?.buildCache) });
-    await run.journal.done(b.step, `cell ${claim.cellId}${unsaved ? `; ${CACHE_NOT_SAVED_DETAIL}` : ''}`);
+    // A claim the hub granted no build cache (no image store on the pool, or its grant failed) had nothing to export to: the
+    // step says so, apart from an export that ran and did not land.
+    const granted = claim.cacheGranted === true;
+    if (unsaved) setupLogger.warn({ msg: 'setup.build_cache_not_saved', environmentId: rec.environmentId, template: run.cmd.key.startsWith('template:'), cacheGranted: granted, ...buildCacheLogFields(claim.timing?.buildSteps?.buildCache) });
+    const why = granted ? '' : `: ${CACHE_NOT_GRANTED_DETAIL}`;
+    await run.journal.done(b.step, `cell ${claim.cellId}${unsaved ? `; ${CACHE_NOT_SAVED_DETAIL}${why}` : ''}`);
     rec.boots = withSetupBoot(rec.boots, b.step, 'ready');
 }
 

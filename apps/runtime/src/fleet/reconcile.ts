@@ -1,5 +1,5 @@
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
-import { cellBaseOf } from '@libs/runtime/fleet/pool';
+import { cellBaseOf, IMAGE_PROVIDERS } from '@libs/runtime/fleet/pool';
 import { isWarmKey, mayBindWarm, newWarmKey, parseWarmKey, warmHostId } from '@libs/runtime/fleet/warm-host';
 
 import type { FleetMetrics } from './fleet-metrics';
@@ -38,31 +38,61 @@ export interface ReconcileResult {
     destroyed: string[];
 }
 
+const invalidWarned = new WeakMap<object, Set<string>>();
+const warnedInvalid = (store: object): Set<string> => {
+    let s = invalidWarned.get(store);
+    if (!s) invalidWarned.set(store, (s = new Set()));
+    return s;
+};
+
 export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean } = {}): Promise<ReconcileResult> {
     const out: ReconcileResult = { started: [], destroyed: [] };
     const { pools, invalid } = await d.store.controlledPools();
-    for (const poolId of invalid) d.log('fleet.pool.invalid_spec', { poolId });
     const statuses: Array<{ scalable: boolean; reason?: string }> = [];
+    // A spec this fleet cannot read (a provider it no longer has, a field it does not know) takes no Run: its last status
+    // would otherwise keep placement sending Runs to a pool nothing scales.
+    // Logged once per pool, not on every tick: it is a standing condition an operator fixes by applying a valid spec, and a
+    // line per tick would bury the log. A pool whose spec reads again is forgotten, so a later break logs again.
+    const warned = warnedInvalid(d.store);
+    for (const poolId of [...warned]) if (!invalid.includes(poolId)) warned.delete(poolId);
+    for (const poolId of invalid) {
+        if (!warned.has(poolId)) {
+            warned.add(poolId);
+            d.log('fleet.pool.invalid_spec', { poolId });
+        }
+        const status = { scalable: false, reason: 'invalid_spec' };
+        statuses.push(status);
+        await d.store.setPoolStatus(poolId, status);
+    }
     for (const p of pools) {
-        const status = await statusOf(p, d);
+        const { room, ...status } = await statusOf(p, d);
         statuses.push(status);
         await d.store.setPoolStatus(p.poolId, status);
         if (!status.scalable) continue;
         let made = 0;
+        let waiting = 0;
+        let left = room;
         const warm = warmEnabled(p, d) ? await warmHosts(p, d) : [];
-        for (const demand of await d.store.openDemand(p.poolId)) {
+        for (const demand of byPriority(await d.store.openDemand(p.poolId))) {
             // A warm host of the Run's organization and environment, if one is ready, is the Run's host now.
             if (!demand.hostId && (await takeWarm(p, demand, warm, d))) continue;
+            // A host already on its way is its workflow's; one never started (a start lost with its replica) starts now.
+            if (demand.hostId && (await d.store.host(demand.hostId))) continue;
+            // The account holds no more hosts this pass: the demand waits, open, for a host to end.
+            if (left <= 0) {
+                waiting++;
+                continue;
+            }
             const hostId = demand.hostId ?? fleetHostId(p.poolId, demand.boundKey);
             if (!demand.hostId && !(await d.store.claimDemand(p.poolId, demand.boundKey, hostId))) continue;
-            // A host already on its way is its workflow's; one never started (a start lost with its replica) starts now.
-            if (demand.hostId && (await d.store.host(hostId))) continue;
             await d.start({ hostId, poolId: p.poolId, boundKey: demand.boundKey, organizationId: demand.organizationId, environmentId: demand.environmentId });
             out.started.push(hostId);
             made++;
+            left--;
         }
-        // Runs first: warm hosts are made only on a pass that made none for a Run.
-        if (warmEnabled(p, d)) await topUpWarm(p, warm, made === 0, out, d);
+        if (waiting > 0) d.log('fleet.pool.waiting_for_room', { poolId: p.poolId, waiting, started: made });
+        // Runs first: warm hosts are made only on a pass that made none for a Run and left none waiting.
+        if (warmEnabled(p, d)) await topUpWarm(p, warm, made === 0 && waiting === 0, out, d);
     }
     // Read only after every pool was judged: a pass cut short says nothing rather than half the fleet.
     d.metrics?.poolStatuses(statuses);
@@ -70,29 +100,40 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
     return out;
 }
 
-async function statusOf(p: StoredPool, d: ReconcileDeps): Promise<{ scalable: boolean; reason?: string; hostClass?: { memoryMb: number; cpus: number } }> {
-    if (p.pool.lifecycle !== 'perRun') return { scalable: false, reason: 'lifecycle_not_built' };
+/**
+ * Open demand in the order the account's room goes to it: a Run's side before a suite shard (a Run's verdict waits on its
+ * one host; a suite runs on with the shards it has), each kind oldest first.
+ */
+function byPriority<T extends { boundKey: string }>(demand: T[]): T[] {
+    const rank = (k: string) => (k.startsWith('suite:') ? 1 : 0);
+    return demand.map((x, i) => ({ x, i })).sort((a, b) => rank(a.x.boundKey) - rank(b.x.boundKey) || a.i - b.i).map(({ x }) => x);
+}
+
+async function statusOf(p: StoredPool, d: ReconcileDeps): Promise<{ scalable: boolean; reason?: string; hostClass?: { memoryMb: number; cpus: number }; room: number }> {
+    if (p.pool.lifecycle !== 'perRun') return { scalable: false, reason: 'lifecycle_not_built', room: 0 };
     const provider = d.providerFor(p.pool.provider);
-    if (!provider) return { scalable: false, reason: 'provider_not_configured' };
+    if (!provider) return { scalable: false, reason: 'provider_not_configured', room: 0 };
     const failures = p.status.consecutiveFailures ?? 0;
     const lastFailureAt = p.status.lastFailureAt ? Date.parse(p.status.lastFailureAt) : 0;
-    if (failures >= p.pool.health.maxConsecutiveFailures && d.now() - lastFailureAt < BREAKER_COOLDOWN_MS) return { scalable: false, reason: 'breaker_open' };
-    // A boat host boots only from a saved image: with no cell base to fall back on, a Run whose environment has no
+    if (failures >= p.pool.health.maxConsecutiveFailures && d.now() - lastFailureAt < BREAKER_COOLDOWN_MS) return { scalable: false, reason: 'breaker_open', room: 0 };
+    // An agent37 host boots only from a saved image: with no cell base to fall back on, a Run whose environment has no
     // template would fail at once, so the pool takes none and placement moves it on (§8.2).
-    if (p.pool.provider === 'boat') {
+    if (IMAGE_PROVIDERS.has(p.pool.provider)) {
         const base = cellBaseOf(p.pool.hostClass);
-        if (!base) return { scalable: false, reason: 'base_missing' };
+        if (!base) return { scalable: false, reason: 'base_missing', room: 0 };
         // An unanswered read changes nothing, as for quotas below.
         const image = provider.images ? await provider.images.get(base).catch(() => undefined) : undefined;
-        if (image === null || (image && image.state !== 'ready')) return { scalable: false, reason: 'base_missing' };
+        if (image === null || (image && image.state !== 'ready')) return { scalable: false, reason: 'base_missing', room: 0 };
     }
     // The provider's own word on starts and sizes, when it has one; an unanswered read changes nothing.
     const quotas = await provider.quotas(p.pool.hostClass).catch(() => null);
-    if (quotas && !quotas.classAvailable) return { scalable: false, reason: 'class_unavailable' };
-    if (quotas && !quotas.canStart) return { scalable: false, reason: 'cannot_start' };
-    if (quotas && quotas.startsRemaining.minute === 0) return { scalable: false, reason: 'rate_budget' };
+    if (quotas && !quotas.classAvailable) return { scalable: false, reason: 'class_unavailable', room: 0 };
+    if (quotas && quotas.startsRemaining.minute === 0) return { scalable: false, reason: 'rate_budget', room: 0 };
     const facts = provider.describe(p.pool.hostClass);
-    return { scalable: true, hostClass: { memoryMb: facts.memoryMb, cpus: facts.vcpu } };
+    // How many hosts the account holds now (agent37: memory awake under the account's limit). A full account is a queue, not
+    // a broken pool: the pool stays scalable, placement keeps sending it Runs, and their demand waits for a host to end.
+    const room = !quotas ? Infinity : !quotas.canStart ? 0 : quotas.maxActiveHosts === null ? Infinity : Math.max(1, quotas.maxActiveHosts - quotas.activeHosts);
+    return { scalable: true, hostClass: { memoryMb: facts.memoryMb, cpus: facts.vcpu }, room };
 }
 
 /**

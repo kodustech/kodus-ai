@@ -29,7 +29,7 @@ export interface CreateHostRequest {
     /** Idempotency: a retry with the same token returns the same host and never bills a second one. */
     clientToken: string;
     cls: HostClass;
-    /** The image or template the host boots from (a boat saved snapshot name); absent: the class's base. */
+    /** The image or template the host boots from (an agent37 template name); absent: the class's base. */
     from?: string;
     bootstrap: BootstrapPayload;
     tags: HostTags;
@@ -40,7 +40,7 @@ export interface CreateHostRequest {
     saveable?: true;
     /**
      * Hosts the host's claims may reach beyond its class's own list: the Kodus recommended list (while the org keeps it on) and
-     * the environment's approved hosts. Used only by a class with a network policy (boat `network`); lowercase.
+     * the environment's approved hosts. Used only by a class with a network policy (agent37 `network`); lowercase.
      */
     egressHosts?: readonly string[];
 }
@@ -52,7 +52,7 @@ export interface ProviderHost {
     providerId: string;
     state: ProviderHostState;
     tags: Partial<HostTags>;
-    /** The provider's reason when failed or degraded (boat `error`, `healthReason`): logs only. */
+    /** The provider's reason when failed or degraded (agent37 `status_reason`): logs only. */
     reason?: string;
 }
 
@@ -74,11 +74,11 @@ export interface ProviderQuotas {
     activeHosts: number;
     maxActiveHosts: number | null;
     startsRemaining: { minute: number | null; hour: number | null; day: number | null };
-    /** The class's size is not available on the account's plan (boat `machineTypes[].available`). */
+    /** The class's size is not available on the account's plan (the provider's plan). */
     classAvailable: boolean;
 }
 
-/** A frozen host disk saved under a name (boat saved snapshots): the environment template (§8.2). */
+/** A frozen host disk saved under a name (agent37 templates): the environment template (§8.2). */
 export interface SavedImage {
     name: string;
     state: 'saving' | 'ready' | 'failed';
@@ -113,10 +113,10 @@ export interface HostProvider {
     list(tags: Pick<HostTags, 'installation'>): Promise<ProviderHost[]>;
     /** Idempotent: a host already gone is success. Never takes a host without this installation's tag. */
     destroy(providerId: string): Promise<void>;
-    /** Optional: push the host's dead-man deadline to now + ttlSeconds (boat ttlSeconds). */
+    /** Optional: push the host's dead-man deadline to now + ttlSeconds (agent37: its idle timeout). */
     extend?(providerId: string, ttlSeconds: number): Promise<void>;
     /**
-     * Optional: asks the provider to stop the host and keep its disk (boat stop). Returns when the stop started: the host is
+     * Optional: asks the provider to stop the host and keep its disk (agent37 stop). Returns when the stop started: the host is
      * `stopping` and reaches `stopped` later, read with `get`. Idempotent. Only a host created `saveable` survives a stop.
      */
     stop?(providerId: string): Promise<void>;

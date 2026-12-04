@@ -6,12 +6,12 @@ import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import type { HostPool } from '@libs/runtime/fleet/pool';
 
 import type { KeptBuildHostKey, KeptBuildHostStore } from './kept-build-hosts';
-import { KeptResumeError, type SealCounts } from './boat-setup-host';
+import { KeptResumeError, type SealCounts } from './setup-host';
 import { templateNameOf } from './template-name';
 import { PROVIDER_BLOCKED_FAILURE, type TemplateStore } from './template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template-watchdog';
 
-// The environment template on boat (docs/runtime/host-providers.md §8.2): a
+// The environment template on the image provider (docs/runtime/host-providers.md §8.2): a
 // setup host started from the cell base boots the environment on its default
 // branch only (S-52: never PR code), bakes the images and seeds the data;
 // then it is sealed (cell stopped, identity, token file and /tmp removed),
@@ -21,7 +21,7 @@ import { WATCHDOG_FAILURE_PREFIX } from './template-watchdog';
 // instead of the base, so the build cache and the image layers are already on
 // its disk; the older snapshot is deleted last, after the setup host that was
 // created from it is destroyed. The setup host is destroyed whatever happens. The live SetupHostPort (enrolling
-// the setup host, driving its setup, sealing it) waits for the boat spike.
+// the setup host, driving its setup, sealing it) is done by the provider's own adapter.
 
 /** What a template build's host was created from: the environment's kept (stopped, resumed) host, its previous template, or the cell base. */
 export type TemplateSource = 'kept' | 'template' | 'base';
@@ -58,7 +58,7 @@ export interface BuildTemplateDeps {
     kept?: KeptBuildHostStore;
     /** Said, not silent: a previous snapshot that could not be deleted. */
     log?(msg: string, fields: Record<string, unknown>): void;
-    poll: { sleep(ms: number): Promise<void>; attempts: number; intervalMs?: number; /** How long a kept host's stop is awaited: attempts and interval (default 30 x 3 s; boat takes about 46 s). */ stop?: { attempts: number; intervalMs: number }; /** How often a build waiting for its bake checks that its row is still its own (default 30 s). */ reapCheckMs?: number };
+    poll: { sleep(ms: number): Promise<void>; attempts: number; intervalMs?: number; /** How long a kept host's stop is awaited: attempts and interval (default 30 x 3 s). */ stop?: { attempts: number; intervalMs: number }; /** How often a build waiting for its bake checks that its row is still its own (default 30 s). */ reapCheckMs?: number };
 }
 
 export interface BuildTemplateRequest {
@@ -87,7 +87,7 @@ function causeOf(e: unknown): string {
 }
 
 /**
- * The provider refused the account, not this build: its credit ran out (boat's 402) or its credentials were refused. A quota
+ * The provider refused the account, not this build: its credit ran out (a 402) or its credentials were refused. A quota
  * (quota_exceeded) can be a passing limit, such as active sandboxes, and backs off as any failure does.
  */
 const isAccountRefusal = (e: unknown): boolean => e instanceof ProviderError && e.kind === 'unauthorized';
@@ -262,12 +262,13 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
             return image;
         };
         let image = await saveImage();
-        // The provider cancelled the save and kept the machine (boat, dev 2026-12-03: "archival snapshot ... did not complete
+        // The provider cancelled the save and kept the machine (seen in dev 2026-12-03: "archival snapshot ... did not complete
         // (status=cancelled); machine kept alive"): the bake is fine, so the failed name is removed and the save is asked once more
         // instead of holding the environment for the failure backoff.
         if (image.state === 'failed' && image.reason === SAVE_CANCELLED) {
             d.log?.('template.save_retry', { environmentId: req.environmentId, poolId: req.poolId, reason: image.reason });
-            await images.remove(name).catch(() => undefined);
+            // A name that cannot be removed is said, not silent: the save below then fails on it and says why.
+            await images.remove(name).catch((e: unknown) => d.log?.('template.save_retry_remove_failed', { environmentId: req.environmentId, poolId: req.poolId, cause: causeOf(e) }));
             image = await saveImage();
         }
         if (image.state !== 'ready') return await fail('save_failed', image.state === 'saving' ? 'timeout' : image.reason);

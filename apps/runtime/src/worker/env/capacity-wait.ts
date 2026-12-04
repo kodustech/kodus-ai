@@ -31,8 +31,8 @@ export const isCellLost = (r: Claim | Blocked): r is Blocked =>
 /**
  * No host is connected for the organization on the claim's first ask: nothing
  * was sent and nothing will come by waiting the Run's budget, so the claim
- * ends now with the catalog's cell_unavailable card (boat.dev answers "no
- * machine ready" within seconds). While a claim waits for room it is a pause.
+ * ends now with the catalog's cell_unavailable card (the provider answers "no
+ * machine" within seconds). While a claim waits for room it is a pause.
  */
 export const NO_CELL_CONNECTED: Blocked = {
     status: 'blocked',

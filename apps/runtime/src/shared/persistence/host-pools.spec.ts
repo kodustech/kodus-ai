@@ -1,6 +1,6 @@
 import { poolViewOf } from './host-pools';
 
-const row = (lifecycle: string, perRun: unknown) => ({ pool_id: 'p', scope: 'kodus', provider: 'boat', lifecycle, weight: 0, cordoned_at: null, spec: { perRun }, status: { scalable: true } });
+const row = (lifecycle: string, perRun: unknown) => ({ pool_id: 'p', scope: 'kodus', provider: 'agent37', lifecycle, weight: 0, cordoned_at: null, spec: { perRun }, status: { scalable: true } });
 
 describe('poolViewOf', () => {
     // Behavior: placement reads perRun.ownHostPerSide from the pool row, only on a perRun pool and only when it is exactly true.

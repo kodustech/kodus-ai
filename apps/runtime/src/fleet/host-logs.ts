@@ -3,7 +3,7 @@ import { isProviderError } from '@libs/runtime/fleet/provider-error';
 import { redactPatterns } from '@libs/runtime/redaction/redaction';
 import { TELEMETRY_SECRET_SHAPES } from '@libs/runtime/telemetry/telemetry-guard';
 
-// What a boat host's cell logged, kept past the host (docs/runtime/host-providers.md §7.0): the cell logs to the `kodus-cell`
+// What a fleet host's cell logged, kept past the host (docs/runtime/host-providers.md §7.0): the cell logs to the `kodus-cell`
 // journal on the host, and a destroyed host takes it along. Before a host on which something went wrong is destroyed, the
 // fleet reads the journal tail and the kernel log (OOM kills) once, redacted and bounded, and writes them to its own stdout,
 // one log line per host line (hostLogLines), next to everything else the fleet logs. Nothing is stored.

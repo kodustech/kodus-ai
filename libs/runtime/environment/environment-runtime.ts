@@ -460,7 +460,7 @@ export type ClaimProgress = {
 // large build (Grafana's backend: ~35 min) outlives a shorter lease and is swept mid-build.
 // A sandbox's lease matches the review's sandbox lease (30 min); its ceiling the E2B sandbox's order of magnitude.
 // A preview's lease is its idle stop (15 min, renewed by the edge's traffic) and its ceiling one start (2 h): docs/runtime/preview-urls.md §5.2.
-// A suite shard's lease is a Run's; its ceiling is the PR build's 45 min plus the suite run's 60 min total (docs/runtime/e2e-suites.md 12.1), inside a boat host's 120.
+// A suite shard's lease is a Run's; its ceiling is the PR build's 45 min plus the suite run's 60 min total (docs/runtime/e2e-suites.md 12.1), inside a perRun host's 120 (maxRunMinutes).
 /**
  * A claim's first lease, by consumer. A setup's lease is its whole ceiling (the hub never caps it below the ceiling the
  * cell takes): nothing renews a setup while it builds, so a shorter lease let the cell sweep its machines mid-boot (dev,
@@ -472,7 +472,7 @@ export const LEASE_TTL_MINUTES: Record<Consumer, number> = { runtime: 45, setup:
  * A setup's ceiling holds a cold seed of a heavy repository: the first template of an environment (or the first on a
  * new cell base) builds from no cache, seeds the build state and exports images and cache. Dev, 2026-11-28: a
  * 7-service monorepo built in 39.5 min (12 of them exporting layers) and its compose and seeds came on top, so the 44
- * min wait ended every attempt. It stays inside a boat host's 120 min life.
+ * min wait ended every attempt. It stays inside a perRun host's 120 min life.
  */
 export const HARD_EXPIRY_MINUTES: Record<Consumer, number> = { runtime: 60, setup: 75, mcp: 240, custom_agent: 45, sandbox: 45, preview: 120, suite: 105 };
 /**

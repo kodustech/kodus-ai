@@ -1,9 +1,9 @@
 # Host providers: where Runs execute
 
-> Status (checked against code 2026-11-28): partial. The HostProvider port, pools schema, placement, kcf tokens, runtime-fleet with perRun hosts, `apply` and the boat adapter are built; the boat live template, the `pooled` loop, AWS and bare-metal adapters and the fleet screens are not.
+> Status (checked against code 2026-12-04): partial. The HostProvider port, pools schema, placement, kcf tokens, runtime-fleet with perRun hosts, `apply`, the agent37 adapter and the template pipeline are built; the `pooled` loop, the AWS and bare-metal adapters and the fleet screens are not. The first image provider, boat, was removed on 2026-12-04; agent37 is the only one.
 
-Design of 2026-11-17, revised the same day for the boat profile (section 13 says what is built). It answers one requirement: the owner chooses where Runs execute and mixes places freely (boat.dev
-now; AWS without boat, bare metal or another cloud later, each as an adapter), and a self-hosted customer keeps
+Design of 2026-11-17, revised the same day for the first image provider and again on 2026-12-04 for agent37 (section 13 says what is built). It answers one requirement: the owner chooses where Runs execute and mixes places freely (agent37
+now; AWS, bare metal or another cloud later, each as an adapter), and a self-hosted customer keeps
 running our cell on their own hosts, air-gapped, with no third party. Line references are to the code of
 2026-11-17. Terms are in [glossary.md](glossary.md); "warm pool" there means machines
 inside one cell, so this document says **host pool** and **warm host** for the layer below it.
@@ -18,9 +18,9 @@ flowchart LR
         F["runtime-fleet (new)<br/>reconcile loop + DBOS host workflows"] --> DIR
         F -- "mint kcf_ token, retire a host's cell<br/>(internal mTLS, fleet CN only)" --> H
     end
-    F -- "HostProvider port<br/>(provider credentials live only here)" --> P2["boat REST API (built)"]
+    F -- "HostProvider port<br/>(provider credentials live only here)" --> P2["agent37 API (built)"]
     F -. "later: an adapter + the pooled loop" .-> P3["AWS EC2 / bare metal"]
-    P2 -. "one VM per Run, --from the<br/>environment's saved snapshot" .-> B["boat VM<br/>cell + Firecracker"]
+    P2 -. "one VM per Run, from the<br/>environment's template" .-> B["agent37 VM<br/>cell + gVisor"]
     B -- "outbound mTLS" --> H
     S["customer host (static pool)<br/>registered by hand"] -- "outbound mTLS" --> H
 ```
@@ -29,27 +29,28 @@ flowchart LR
   removes the Linux hosts cells run on (new `runtime-fleet` process, TS), the **isolation driver** makes machines
   inside a cell (Go, unchanged).
 - A **host pool** names a provider, a provider-specific **host class**, labels, an admission list and a **lifecycle**:
-  - `perRun` (built, the boat profile): one host per Run. The controller creates it when a Run asks for room, the cell
-    on it serves only that Run, and the controller deletes it when the Run is done. The provider's own TTL is the
+  - `perRun` (built, the agent37 profile): one host per Run. The controller creates it when a Run asks for room, the cell
+    on it serves only that Run, and the controller deletes it when the Run is done. agent37's auto-sleep is the
     dead-man switch. Nothing is kept warm unless the pool sets `perRun.warm` (section 7.0.1), nothing is consolidated. An environment's own setup and a suite shard get a
     host the same way, bound to `setup:<org>/<hash of the setup key>` and `suite:<org>/<suiteRun>/<shard>`: with only
-    boat pools there is no other machine for them, and customer code never runs on a static cell it was not sent to.
+    agent37 pools there is no other machine for them, and customer code never runs on a static cell it was not sent to.
   - `pooled` (documented, not built): long-lived hosts shared by Runs, with `min`/`max`/`warm`, consolidation, drift
-    and drain for scale-in (sections 7.1 and 7.3). This is what AWS without boat and bare metal need later; adding
+    and drain for scale-in (sections 7.1 and 7.3). This is what AWS and bare metal need later; adding
     them is an adapter plus the `pooled` loop, nothing else.
   - A `static` pool has no controller: hosts registered by a person. Every existing cell is backfilled into one, so an
     air-gapped install runs exactly what it runs today.
-- **On boat, we do not build what boat gives.** The environment's template is a boat **saved snapshot** made from a
-  setup host that booted only the default branch (S-52): the cell, the baked images, the seeded data and, if the
-  spike shows the CPU is the same across boat machines, the microVM memory snapshot. It replaces the shared bake
-  registry and warm hosts in the cloud. Run hosts never keep a snapshot (`snapshots: false`) and are deleted after
-  the Run.
+- **On agent37, we do not build what agent37 gives.** The environment's template is an agent37 **template** (a saved
+  snapshot of a VM, with its whole data disk) made from a setup host that booted only the default branch (S-52): the
+  cell, the baked images and the seeded data. It replaces the shared bake registry and warm hosts in the cloud. Run hosts
+  are never snapshotted and are deleted after the Run.
 - Every cell belongs to exactly one pool, bound by the hub from the registration token, never stated by the cell. A
   Run's base and PR stay in one pool; on a `perRun` pool they share the Run's one host, unless the pair does not fit
   one (next paragraph).
 - **A pair that does not fit one host gets a host per side.** Placement (`candidatePools`) compares the two sides'
-  machine size (memory and CPUs, both running at once) with what the pool's host class holds less the cell's reserve
-  (1024 MB, `-memory-reserve-mb`); the controller writes the class's memory and CPUs from the provider adapter
+  memory (both running at once) with what the pool's host class holds less the cell's reserve
+  (1024 MB, `-memory-reserve-mb`). Memory is the hard limit; CPU is soft and never splits a pair: a side that asks more
+  CPUs than the host has runs on the host's CPUs, slower (the cell clamps it, `size.go` `grantedCPUs`), as Kubernetes
+  throttles CPU over its limit and OOM-kills on memory. The controller writes the class's memory and CPUs from the provider adapter
   (`describe`) into the pool status on each pass. When the pair fits, or the class is unknown, the key stays
   `run:<org>/<run>`. When it does not, each side is bound to `run:<org>/<run>/base` and `run:<org>/<run>/pr`, so each
   has its own demand row and its own `perRun` host, both started from the environment template as before. The hub's
@@ -59,9 +60,9 @@ flowchart LR
   serves one Run of one org and that a base is never built from the PR hold. Per-side keys need a cell base
   that carries the new bound-key pattern.
 - One enrollment everywhere: a single-use, short-lived `kcf_` token per host, bound to pool, host and the Run, delivered
-  by the provider's own channel (boat `files`). Provider credentials never reach a host.
-- The cell, the microVM fence, the reset in under a second inside the host, and the product are unchanged.
-- Customer data at rest in boat (the template) needs legal sign-off; until then a boat pool admits only Kodus's org.
+  by the provider's own channel (agent37's instance `env`). Provider credentials never reach a host.
+- The cell, its isolation driver, the reset in under a second inside the host, and the product are unchanged.
+- Customer data at rest in agent37 (the template) needs legal sign-off; until then an agent37 pool admits only Kodus's org.
 
 ## 2. What exists
 
@@ -85,8 +86,8 @@ The P5 phase of [isolation-architecture.md](isolation-architecture.md) planned "
 pool, templates in the object store". The nested-virtualization spike settled the host type for Runs: nested
 `m8i`/`c8i` hold Run-shaped load with no VM-entry failure, and a small warm pool beats a fresh instance per Run, which
 pays 1.5 to 2 minutes before its base side is ready (the Firecracker spike,
-round 3). The boat decision ([`runtime-cloud-boat.html`], 17/11) uses boat as a **host** for our cell, never as the
-sandbox, because a boat VM gives root and open egress with no network API.
+round 3). The first image provider (boat, 17/11; removed 2026-12-04, replaced by agent37) was used as a **host** for our cell, never as the
+sandbox, and agent37 is used the same way: its VM gives root, and its network policy is a second fence behind the cell's, never the only one.
 
 ## 3. Patterns, and what we take
 
@@ -116,7 +117,7 @@ sandbox, because a boat VM gives root and open egress with no network API.
 Why a separate process and not the worker or the hub. The architecture forbids the worker any cloud API
 (`architecture.md:51`), and the hub "runs no workflow logic" (`apps/runtime/src/hub/AGENTS.md`). A third process is
 also the only place a provider credential can live with nothing else beside it: its own IAM role on AWS, its own
-secret for boat, and its own client CN at the hub. It follows `apps/runtime`'s layering: `src/fleet/` imports
+API key for agent37, and its own client CN at the hub. It follows `apps/runtime`'s layering: `src/fleet/` imports
 `shared/` and `libs/*`, never `hub/` or `worker/` (a new rule in `apps/runtime/AGENTS.md` and a case in
 `shared/module-resolution.spec.ts`). It is a TypeScript control-plane component, like the hub and the worker (ADR-045
 to 048: TS for control, Go for data). Its durable steps are DBOS workflows in its own DBOS application and system
@@ -131,10 +132,10 @@ The port is the CAPI infrastructure contract cut to what a host needs. A provide
 ```ts
 // libs/runtime/fleet/host-provider.ts (design sketch, not code to copy)
 interface HostProvider {
-  readonly kind: 'static' | 'boat' | 'aws' | 'baremetal' | string;
+  readonly kind: 'static' | 'fake' | 'agent37' | 'aws' | 'baremetal' | string;
   /** What hosts of this class can do and cost, from the class alone (no API call when it can be avoided). */
   describe(cls: HostClass): Promise<HostClassFacts>;   // vcpu, memoryMb, diskGb, arch, kvm, usdPerHour (+ source, at), startsWarm
-  /** The account's limits now: concurrent hosts, starts per window, remaining; null when the provider has none. */
+  /** The account's limits now: hosts or memory awake, starts per window, remaining; null when the provider has none. */
   quotas(cls: HostClass): Promise<ProviderQuotas | null>;
   /** Idempotent by clientToken: a retry returns the same host and never bills a second one. */
   create(req: { hostId: string; clientToken: string; cls: HostClass; bootstrap: BootstrapPayload; tags: HostTags }): Promise<ProviderHost>;
@@ -158,7 +159,7 @@ Rules every adapter keeps, checked by one conformance suite (`libs/runtime/fleet
 a fake and against each adapter's recorded responses):
 
 - `create` with the same `clientToken` twice yields one host. A lost answer is retried with the same token, never a
-  new one (boat `Idempotency-Key`, EC2 `ClientToken`, as the frozen `awsec2` driver did).
+  new one (EC2 `ClientToken`, as the frozen `awsec2` driver did; agent37 has no idempotency key, so its adapter finds the instance tagged with the host id before it creates).
 - Every host is tagged with the installation, the pool and the host id, and `list` finds it by the installation tag
   across every page and region the class names.
 - `destroy` of a gone host succeeds; `destroy` never takes a host without this installation's tag.
@@ -167,9 +168,9 @@ a fake and against each adapter's recorded responses):
 - Fork, snapshot and stop/resume are optional parts named in `describe`, never methods a provider stubs (the cell's
   own rule for drivers: `driver.go:415-416`).
 
-`fork` is deliberately not in the port's core. A boat fork copies a running host's disk, and our hosts hold a cell
-identity and claim data: a fork is only for the template pipeline (section 8), which works from a host that never
-enrolled.
+`fork` is deliberately not in the port's core. Our hosts hold a cell identity and claim data, so a copy of a running
+host is never a way to make another: the template pipeline (section 8) saves the disk of a host that never enrolled
+(`images.save`) and hosts start from that.
 
 ### 4.3 The isolation driver port (unchanged)
 
@@ -179,7 +180,7 @@ host; a host's class says which backend its cell runs:
 
 | Host | Backend | Why |
 | --- | --- | --- |
-| boat VM (`/dev/kvm`, nested) | `microvm` only | Root inside the boat VM is boat's tenant boundary, not ours: the PR must sit inside our microVM with our nftables fence ([`runtime-cloud-boat.html`] §6). Needs `RunsEnvironments = true` and the P3 security review first |
+| agent37 VM (no systemd; `hostinit` runs the units) | `docker-gvisor` (pool labels `backend: docker-gvisor`, `isolation: sandboxed-container`) | Root inside the agent37 VM is agent37's tenant boundary, not ours: the PR must sit inside the cell's isolation, with our nftables and egress on the host. No microVM pool exists on agent37 now (the Firecracker test pool went with boat) |
 | EC2 `m8i`/`c8i` with `NestedVirtualization=enabled` | `microvm`, `docker-gvisor` as fallback | The spike's recommendation; gVisor stays while microVMs do not run environments |
 | Bare metal | `microvm` or `docker-gvisor` | KVM without nesting; round 2 found no VM-entry failures at density on `.metal` |
 | Customer host (static) | `-isolation-backend auto` (`internal/isolation/choose.go:31`) | Today gVisor on every host |
@@ -212,45 +213,44 @@ Changes:
 ### 5.1 The objects
 
 The schemas are zod in `libs/runtime/fleet/pool.ts` (`HostPoolSchema`, `HostClassSchema`, `PoolLifecycle`). The
-boat profile:
+agent37 profile:
 
 ```yaml
 # A HostPool: what placement and the controller read. Provider-neutral.
 kind: HostPool
-name: boat-eu-perrun
+name: agent37-us-perrun
 scope: kodus                 # kodus (shared, every org it admits) | org:<organizationId> (that org's own hosts)
-provider: boat
-hostClass: boat-large-cell
+provider: agent37
+hostClass: agent37-4x32-cell
 lifecycle: perRun            # perRun: one host per Run, deleted after it | pooled: long-lived shared hosts (not built)
 labels:
-  region: eu-central
-  residency: eu
-  kvm: "true"
-  backend: microvm
+  backend: docker-gvisor
+  isolation: sandboxed-container
   arch: x86_64
   tenancy: run               # perRun hosts serve one Run of one org
 weight: 100                  # higher first, when several pools may take a Run
-admission: { allowOrgs: [<kodus org id>] }   # until legal accepts customer data at rest in boat
+admission: { allowOrgs: [<kodus org id>] }   # until legal accepts customer data at rest in agent37
 perRun:
-  registrationTimeout: 10m   # create to the cell's first hello; past it the host is destroyed
+  registrationTimeoutSeconds: 600   # create to the cell's first hello; past it the host is destroyed
   maxRunMinutes: 120         # a host older than this is destroyed even if the Run still asks for it
 health: { maxConsecutiveFailures: 3 }        # creates that failed in a row before placement skips the pool
-price: { usdPerHostHour: 0.072, source: list }
+price: { usdPerHostHour: 0.10, source: list }   # 4 vCPU / 32 GB at $0.0877/h plus 100 GB of disk at $0.09 per GB per month
 ```
 
 ```yaml
 # HostClasses: what only the provider reads. One per provider kind.
 kind: HostClass
-name: boat-large-cell
-provider: boat
-boat:
-  type: large                # 8 vCPU, 16 GB, 111 GB disk, $0.072/h; on the $20 plan. xlarge stays an option
-  noEnv: true                # none of the boat account's secrets, no in-sandbox API key
-  snapshots: false           # a Run host is never snapshotted; a stop erases it
-  monitoring: false          # boat keeps no command output or process list
-  ttlSeconds: 7200           # dead-man switch, extended by the host workflow while the Run lives
-  failFast: true             # 503 no_ready_machine in about 1.5 s instead of waiting for a build
-  org: <boat organization id>
+name: agent37-4x32-cell
+provider: agent37
+agent37:
+  size: 4x32                 # 4x16 | 4x32 | 8x64 (vCPU x GB); the adapter's list price per hour: 0.0493 | 0.0877 | 0.1753, disk apart
+  diskGb: 100                # 20 to 100 (agent37's most); the data disk the images, build state and cell work dir live on
+  region: us                 # us | eu
+  ttlSeconds: 7200           # dead-man: the auto-sleep idle timeout (600 to 86400), extended by the host workflow while the Run lives
+  deleteAfterSleepSeconds: 3600   # agent37 deletes a host this long after it sleeps (3600 to 86400), with no fleet alive
+  base: kodus-cell-<release>      # the cell base template a host starts from when its environment has no template
+  network:                   # optional; absent: open egress
+    allow: [registry.example.com, "*.example.org", 203.0.113.0/24]   # domain, *.domain, IPv4, IPv4 CIDR; 1 to 100 entries, no IPv6
   # `from` is not here: each Run host starts from its environment's template (section 8.2)
 ```
 
@@ -301,7 +301,7 @@ The runtime state is three tables in the Runtime database, created by new `RUNTI
 | `runtime_cell_sessions` + `pool_id`, `bound_key`, `cordoned_at` | hub (at hello, from the cell row) | worker | as above, for the directory |
 | `runtime_pool_demand` | worker (directory, when no bound cell exists); runtime-fleet (host and failure) | runtime-fleet, worker | pool, bound key, org, environment, size MB, since, `expires_at` (2 min, refreshed while the Run waits), host id, failure |
 | `runtime_fleet_tokens` | hub (minted for the fleet, burned at registration) | hub | token hash, pool, host, bound key, expiry, use |
-| `runtime_env_templates` | runtime-fleet (template step) | runtime-fleet (create `from`), API (read-only: the environment page) | org, environment, fingerprint, input key, provider snapshot name, state, main sha, main commits behind, replaced at |
+| `runtime_env_templates` | runtime-fleet (template step) | runtime-fleet (create `from`), API (read-only: the environment page) | org, environment, fingerprint, input key, provider template name, state, main sha, main commits behind, replaced at |
 
 Who edits:
 
@@ -357,24 +357,31 @@ every candidate is full, what comes back decides between waiting and moving:
 
 Placement never calls a provider; the controller owns every provider budget:
 
-- A token bucket per provider account and window, seeded from the provider's own numbers: boat's `GET /limits`
-  (`starts.minute.remaining`, `canStart`) and its `RateLimit` headers on every create, resume and fork, with
-  `starts-minute`, `starts-hour` and `starts-day` policies. EC2's request-rate limits are handled with its retry
-  headers.
-- boat never queues a start ("boat never queues a start. A failed start does not run later", [Limits]): a refused
-  start does not count, so the controller retries after `nextStartAt`, and stops spending when the plan's
-  included starts are used unless the pool allows paid starts (`allowPaidStarts`, off by default).
-- With hosts as the unit, starts are rare: a host serves Runs for hours. The $100 plan's 30 starts per minute and 300
-  sandboxes at once is far above a host fleet's need; the limit that matters is `max`.
-- When a pool's budget is spent, its status says `scalable: false, reason: rate_budget`, and placement moves new
-  Runs to the next pool (6.2).
+- agent37 has no start quota and no fee per start. The account's limit is the **memory awake at once**
+  (`memory_limit_gb` of `GET /v1/billing`, raised by top-ups); a stopped or sleeping VM holds none. `quotas()` reads it
+  against the memory of the instances that are awake (provisioning through stopping) and answers `canStart: false` when
+  the class's memory would not fit or the wallet is past due; `maxActiveHosts` is the limit over the class's memory and
+  `startsRemaining` is null in every window.
+- A full account is a queue, not a broken pool: the pool stays scalable and placement keeps sending it Runs. Each
+  reconcile pass starts only as many hosts as the account holds now (`maxActiveHosts - activeHosts`, none when
+  `canStart` is false), a Run's host before a suite shard's (`byPriority`), and the rest of the demand stays open until a
+  host ends (log `fleet.pool.waiting_for_room`). A create that still finds the account full (another replica took the
+  room) is refused `instance_limit_reached` and waits 15 s and tries again, outside `createAttempts`, until the host's
+  registration deadline (`per-run-host.ts`, `ROOM_CODES`).
+- agent37's `rate_limited` and `instance_saturated` map to `throttled`, with its `Retry-After` when it sends one: the
+  controller retries after the wait, never earlier. A create with no room (`no_capacity`) waits 60 s when agent37 names none.
+- A token bucket per provider account and window is kept for a provider that publishes starts, seeded from its own
+  numbers (`startsRemaining`); EC2's request-rate limits are handled with its retry headers.
+- With hosts as the unit, starts are rare: a host serves Runs for hours. The limit that matters is `max`, and on agent37
+  the memory the account may have awake.
+- When a pool's start budget is spent, its status says `scalable: false` with the reason (`rate_budget`), and
+  placement moves new Runs to the next pool (6.2).
 
 ### 6.4 Circuit breaker per pool
 
 Closed → open after 3 consecutive failed creates, or 2 hosts that miss `registrationTimeout` within 15 minutes, or
 any `Unauthorized`. Open: no creates, `scalable: false`, placement skips the pool for new Runs; Runs already on it
-keep it. Half-open after 5 minutes: one create; a host that registers closes the breaker. An `out_of_capacity` (boat,
-`retryAfterSeconds` 120) or an EC2 insufficient-capacity error marks that offering unavailable for 3 minutes
+keep it. Half-open after 5 minutes: one create; a host that registers closes the breaker. A `no_capacity` (agent37; 60 s when it names no wait) or an EC2 insufficient-capacity error marks that offering unavailable for 3 minutes
 (Karpenter's cache) without opening the breaker: the next instance type in the class is tried first.
 
 ### 6.5 A Run placed across two pools' failover
@@ -384,19 +391,19 @@ sequenceDiagram
     participant W as runtime-worker (acquire step)
     participant D as directory (Postgres)
     participant F as runtime-fleet
-    participant P as boat
+    participant P as agent37
     participant H as hub
-    W->>D: reserve base: pools [boat-eu, aws-use2]
-    D-->>W: boat-eu full, scalable, hostReadyAt t+90s → wait (demand row)
-    F->>D: reconcile: demand on boat-eu
-    F->>P: create (Idempotency-Key = host id)
-    P-->>F: 202 provisioning
-    Note over P,H: host boots from the saved snapshot, enrolls with its fleet token
-    H->>D: cell registered, pool boat-eu, session connected
+    W->>D: reserve base: pools [agent37-us, aws-use2]
+    D-->>W: agent37-us full, scalable, hostReadyAt t+90s → wait (demand row)
+    F->>D: reconcile: demand on agent37-us
+    F->>P: create (instance tagged with the host id)
+    P-->>F: 201 once the VM runs
+    Note over P,H: host boots from the template, enrolls with its fleet token
+    H->>D: cell registered, pool agent37-us, session connected
     W->>D: reserve base again
-    D-->>W: cell c1 (boat-eu)
-    W->>D: reserve pr: sameClass(base) → only boat-eu, microvm
-    D-->>W: cell c1 or c2 (boat-eu)
+    D-->>W: cell c1 (agent37-us)
+    W->>D: reserve pr: sameClass(base) → only agent37-us, same backend
+    D-->>W: cell c1 or c2 (agent37-us)
     Note over F,P: had create failed 3 times, the breaker opens and the next reserve goes to aws-use2 for a new Run
 ```
 
@@ -410,36 +417,36 @@ sequenceDiagram
     participant D as Runtime Postgres
     participant F as runtime-fleet
     participant H as hub (internal, fleet CN)
-    participant P as boat
-    participant C as cell on the boat VM
-    W->>D: reserve base: pools [boat-eu-perrun, ...], bound key run:<org>/<run>
+    participant P as agent37
+    participant C as cell on the agent37 VM
+    W->>D: reserve base: pools [agent37-us-perrun, ...], bound key run:<org>/<run>
     D-->>W: no cell bound to the Run: demand row (2 min, refreshed) → no_capacity {pool, hostStarting}
     F->>D: reconcile (15 s, under the fleet lock): demand with no host
     F->>F: start DBOS workflow fleet.perRun:<hostId> (hostId derived from pool + demand key)
     F->>D: host row requested (before any call)
     F->>H: POST /internal/fleet/registration-tokens {hostId, poolId, boundKey}
     H-->>F: kcf_… (single use, TTL = registrationTimeout)
-    F->>P: POST /sandboxes {from: environment template, type, noEnv, snapshots:false, ttlSeconds, labels, files:[kodus-enroll.json], failFast} Idempotency-Key = hostId
-    P-->>F: 202 provisioning
+    F->>P: POST /v1/instances {template: environment template, type: vm, resources, metadata (installation, pool, host), env: KODUS_ENROLL, network, auto_sleep, idle_timeout_seconds, auto_delete_seconds}
+    P-->>F: 201 once the VM runs (the create waits)
     C->>H: cell register (reads and deletes the bootstrap file): pool, host, bound key from the token
     F->>D: wait for the cell's session (registrationTimeout)
     W->>D: reserve base again → the bound cell; reserve PR → same pool, same cell
     loop while the Run asks (demand row) or holds a live claim, at most maxRunMinutes
-        F->>P: PATCH /sandboxes/{id} {ttlSeconds} (extend)
+        F->>P: PATCH /v1/instances/{id} {idle_timeout_seconds}, then a request to the host's URL (extend)
     end
     opt something went wrong on the host
-        F->>P: POST /sandboxes/{id}/commands (journalctl, dmesg), redacted lines to the fleet's stdout
+        F->>P: POST /v1/instances/{id}/exec (journalctl, dmesg), redacted lines to the fleet's stdout
     end
     F->>H: POST /internal/fleet/hosts/{hostId}/retire (cordon + revoke the cell)
-    F->>P: DELETE /sandboxes/{id} (confirm header), then GET until gone
+    F->>P: DELETE /v1/instances/{id}, then GET until gone
     F->>D: host terminated
 ```
 
 - **The worker never calls a provider.** It writes one demand row per waiting Run (`runtime_pool_demand`, keyed by
   pool and bound key) inside the reservation, and keeps today's capacity wait. The fleet acts on the rows.
 - **One DBOS workflow per host** (`fleet.perRun:<hostId>`, in the fleet's own DBOS application): create, wait for
-  registration, serve, destroy. Each outside call is a step; a restart resumes the workflow; the provider create is
-  idempotent by `Idempotency-Key = hostId`.
+  registration, serve, destroy. Each outside call is a step; a restart resumes the workflow; the provider create
+  finds the host's instance by its tag first, so a retry never makes a second one.
 - **Serve until nothing needs the host.** The host stays while its demand is live, while a claim is held on it, and
   while a released PR-side builder still pushes the PR image from it (a pending `runtime_pr_images` row whose builder
   claim on the host was released after its boot, within the hub's `PR_IMAGE_PUSH_HOLD_MS`). The cell pushes after the
@@ -449,7 +456,7 @@ sequenceDiagram
   directory turns a failed demand into `host_unavailable` naming the pool, so the Run gets a blocker card instead of
   waiting to its 45 minutes.
 - **Repair once, replace once (built).** A cell whose first start failed because a unit it requires (enroll, injector, egress, docker)
-  failed stays down: systemd's `Restart=on-failure` does not cover a start failed by a dependency (dev, 2026-12-03: about 3 to 5% of hosts;
+  failed stays down: systemd's `Restart=on-failure` does not cover a start failed by a dependency (measured on dev, 2026-12-03, on the previous provider (boat, removed 2026-12-04): about 3 to 5% of hosts;
   healthy hosts register at p50 163 s, p99 439 s). A host that is `running` but not registered after `perRun.repairAfterSeconds` (360 s by
   default, below `registrationTimeoutSeconds`) gets one repair through the provider's `exec` (step `repair`): `systemctl --failed`, then
   `systemctl reset-failed` and `systemctl start --no-block kodus-cell.service`; it logs `fleet.host.repair` (host, provider id, bound key, the
@@ -458,13 +465,13 @@ sequenceDiagram
   replacement is made for the same bound key with its own host row `<hostId>-r1`, a new token and a fresh deadline (steps carry the suffix `@r1`);
   `fleet.host.replaced` (warn) names both provider ids. The replacement is repaired the same way; if it does not register either, the demand
   fails `registration_timeout` as before. At most one replacement per slot; a warm host is repaired but never replaced. The demand row keeps the
-  first host id; the Run and suite shards find the cell by bound key, so a replacement is invisible to them except for the longer wait.
+  first host id; the Run and suite shards find the cell by bound key, so a replacement is invisible to them except for the longer wait. On agent37 `systemctl` and `journalctl` are `hostinit`'s (`apps/runtime-cell/internal/hostinit`: the VM has no systemd), which keeps a unit whose dependency failed under its own `Restart=`, so the repair is a backstop there.
 - **Cell logs of a host that had trouble (built).** The cell logs to the `kodus-cell` journal on the host, and a destroyed host
   takes it along. In the teardown, before the retire and the destroy, the workflow reads `runtime_claims`, `runtime_claim_blockers`
   and `runtime_pr_images` (DBOS step `hostlogs.read`). When a claim on the host's cell ended `blocked` or `failed`, a
   `workload_state` blocker row exists, a PR image whose builder claim ran there ended `failed`, or the host itself failed
   (`host_lost`, `registration_timeout`, ...), step `hostlogs.capture` runs `systemctl --failed` then `journalctl -u kodus-cell -u kodus-cell-enroll -u kodus-cell-injector -u kodus-cell-egress -u docker -u kodus-cell-start-retry -u kodus-cell-reaper -o short-iso -n 2000` (the failed units, the cell, every unit it requires, the boot retry of the cell and its reaper, with timestamps) and `dmesg -T | tail -200` on
-  the machine through the provider's `exec` (boat `POST /sandboxes/{id}/commands`; it works while the cell is down) and writes them to
+  the machine through the provider's `exec` (agent37 `POST /v1/instances/{id}/exec`, which does not go through the cell, so it works while the cell is down; `journalctl` is `hostinit`'s) and writes them to
   the fleet's stdout: `fleet.host_logs.begin` (host, provider id, org, bound key, the newest 20 claim ids, reasons, line count, `unread`
   naming a section that could not be read), then one `fleet.host_log` per host line (`section`, `n`, `part` for a line longer than 480
   characters, `line`), then `fleet.host_logs.end`. Nothing is stored: the lines live where the fleet's other logs live. A clean host
@@ -472,8 +479,12 @@ sequenceDiagram
   are redacted the way logs and evidence are (`scrubLogs`), a failure is only logged (`fleet.host_logs.failed`) and never keeps a host
   alive, and the step is recorded once, so a resumed teardown does not read the machine again. A provider with no `exec` writes nothing.
   `scripts/runtime/run-trace.sh` prints them for a Run's hosts.
-- **Dead-man switch.** boat's `ttlSeconds` (2 h by default) is extended by the workflow while the Run lives. A
-  controller gone longer than the TTL lets boat stop the host, and `snapshots: false` erases its disk.
+- **Dead-man switch.** agent37 never deletes a running VM, so the dead-man is its auto-sleep: the class's `ttlSeconds` (2 h by
+  default) is the idle timeout, and the workflow's `extend` sets it and touches the host's URL (only a request through the URL
+  resets the idle clock; outbound traffic does not). A controller gone longer than the TTL lets the host sleep, and a host
+  asleep for `deleteAfterSleepSeconds` (auto_delete, 1 h by default) is deleted by agent37 with no fleet alive. A sleeping host
+  is `failed` (`dead_man`, or `past_due` when the wallet is) and the fleet destroys it; only an explicit stop makes a
+  resumable `stopped` host.
 - **Breaker.** After `health.maxConsecutiveFailures` failed hosts in a row the pool's status says `scalable: false`;
   placement drops it and the next pool takes new Runs.
 - **Orphans.** The reconcile loop lists the provider by the installation label and destroys a host no row names after
@@ -481,7 +492,7 @@ sequenceDiagram
 
 ### 7.0.1 Warm hosts for a `perRun` pool (built, off by default)
 
-A Run on a boat `perRun` pool waits for its own host (about five minutes from the template snapshot). `perRun.warm`
+A Run on an agent37 `perRun` pool waits for its own host to boot from the template and register. `perRun.warm`
 removes that wait for an environment whose Runs came lately: the fleet keeps `perEnvironment` hosts made ahead from the
 environment's **ready template**, registered and bound to no Run, and a Run binds one at once.
 
@@ -512,8 +523,8 @@ perRun:
 - **Top-up and cost.** On a reconcile pass that made no host for a Run, the pool is topped up to `perEnvironment` per
   environment and `maxHosts` for the pool. The pool's breaker and quota gates apply first (a pool that is not scalable gets
   none), a warm host's failure counts in the breaker, and the top-up leaves the provider's start budget for Runs
-  (`WARM_START_RESERVE`: at least 4 starts left in the minute, 15 in the hour, 50 in the day). A warm host that waits costs
-  the host price for its wait, at most `idleMinutes` ($0.072 a host-hour on boat large: about $0.036 for 30 minutes), and it
+  (`WARM_START_RESERVE`: at least 4 starts left in the minute, 15 in the hour, 50 in the day, when the provider reports a start budget; agent37 reports none). A warm host that waits costs
+  the host price for its wait, at most `idleMinutes` (about $0.05 for 30 minutes at $0.10 a host-hour, and it holds its memory against the account's awake limit), and it
   is reported as fleet overhead (section 11).
 - **Idle expiry.** The host's workflow checks every 15 s and takes the host back (retire, destroy) when `idleMinutes` pass,
   when the environment's template is no longer the one the host was made from (a rebuild), when the template is gone, or
@@ -548,7 +559,8 @@ Then, in RunsOn's order (it frees quota before spending it):
    hosts after the oldest launching host's start).
 
 `stopped` hosts (RunsOn's stopped pool, an EBS-warmed AWS instance) are an option for classes whose provider has
-`stop`/`resume`. boat's stop keeps nothing on a `snapshots: false` host, so a boat pool uses `warm` only. The one stopped host a boat pool keeps is a template build host created with snapshots on (§8.2.3).
+`stop`/`resume`. agent37's stop keeps the disk and releases compute (a stopped VM bills only its disk), so an agent37 pool could use
+them; the only stopped hosts the agent37 profile keeps today are template build hosts (§8.2.3).
 
 ### 7.2 One host's life in a `pooled` pool
 
@@ -599,11 +611,12 @@ of a pool, it stops replacing and raises an alarm: a bad image or a provider out
   `fleet.orphan.destroyed`. A row whose provider host is gone becomes `terminated`. A cell connected with no host
   row (a hand-registered host in a fleet pool) is cordoned and alarmed, never destroyed.
 - **Ceilings.** Each pool's `max`; an installation-wide `maxHosts` and `maxUsdPerHour` (sum of `usd_per_hour` of
-  non-terminated hosts) that refuse creates above them; boat's own plan limit and wallet are a third ceiling the
+  non-terminated hosts) that refuse creates above them; agent37's memory-awake limit and wallet are a third ceiling the
   provider enforces.
 - **Dead-man switch on every host** (Buildkite's self-termination, turned into a lease):
-  - boat: `ttlSeconds` on create, extended by the controller (`PATCH /sandboxes/{id}`) on each loop; a controller gone
-    for longer than the TTL lets boat stop the host, and `snapshots: false` erases it.
+  - agent37: auto-sleep with `idle_timeout_seconds` = the class's `ttlSeconds` on create, extended by the controller (`PATCH`
+    and a touch of the host's URL) on each loop; a controller gone for longer than the TTL lets the host sleep, and
+    `auto_delete_seconds` removes it after `deleteAfterSleepSeconds`.
   - AWS: `InstanceInitiatedShutdownBehavior=terminate`, and a host systemd timer that powers off when its cell has had
     no accepted hello for 6 hours (`hub-protocol.state`, already written after each hello). It keeps serving through a
     controller outage, since the hub, not the controller, is what it checks.
@@ -614,7 +627,7 @@ of a pool, it stops replacing and raises an alarm: a bad image or a provider out
 
 | Operation | Key |
 | --- | --- |
-| Provider create | `clientToken = hostId` (boat `Idempotency-Key`, kept 24 h; EC2 `ClientToken`) |
+| Provider create | `clientToken = hostId` (EC2 `ClientToken`; agent37: the host's instance is found by its tag before a create) |
 | Host workflow | DBOS workflow id `fleet.create:<hostId>`; steps with stable ids |
 | Fleet token | One per host id; minting again for the same host returns `already_issued` unless the old one expired unused |
 | Cell registration | The token is burned in the same transaction that inserts the cell row (today's `redeemAndRegister`) |
@@ -624,11 +637,11 @@ of a pool, it stops replacing and raises an alarm: a bad image or a provider out
 
 | Down | Effect | Recovery |
 | --- | --- | --- |
-| runtime-fleet | No new hosts, no scale-in. Ready hosts keep serving; placement keeps working on them; waiting Runs wait to their 45 min limit or move to another pool whose hosts are up. boat hosts stop after `ttlSeconds` (3 h by default) without extension | A new replica takes the lock; DBOS resumes every host workflow; the orphan pass reconciles |
+| runtime-fleet | No new hosts, no scale-in. Ready hosts keep serving; placement keeps working on them; waiting Runs wait to their 45 min limit or move to another pool whose hosts are up. agent37 hosts sleep after `ttlSeconds` (2 h by default) without extension, and are deleted `deleteAfterSleepSeconds` later | A new replica takes the lock; DBOS resumes every host workflow; the orphan pass reconciles |
 | A provider's API | Breaker opens for its pools; new Runs fail over by the policy; running hosts unaffected | Half-open probe |
-| A provider's machines (boat outage) | Cells go silent; claims fail through the hub's silence rule; new Runs go to the next pool; in-flight Runs end `backend_unavailable` ("run it again") | Unhealthy-host replacement, short-circuited above 20% |
+| A provider's machines (agent37 outage) | Cells go silent; claims fail through the hub's silence rule; new Runs go to the next pool; in-flight Runs end `backend_unavailable` ("run it again") | Unhealthy-host replacement, short-circuited above 20% |
 | The hub | Cells reconnect with backoff (today); controller sees no registrations and holds creates (breaker by registration timeout) | Hub back first, then cells |
-| Runtime Postgres | Everything stops deciding; hosts keep running | No action; the dead-man switch bounds boat's cost |
+| Runtime Postgres | Everything stops deciding; hosts keep running | No action; the dead-man switch bounds agent37's cost |
 
 ## 8. Host bootstrap and identity
 
@@ -643,7 +656,7 @@ sequenceDiagram
     F->>H: POST /internal/fleet/registration-tokens {hostId, poolId}
     H-->>F: kcf_… (single use, TTL = registrationTimeout, bound to pool, host, owner kodus)
     F->>P: create(class, bootstrap: hub URL, hub CA, token)
-    P->>C: boot from the host image; token in /run (boat files, user data, cloud-init)
+    P->>C: boot from the host image; token by the provider's channel (instance env, user data, cloud-init)
     C->>C: cell register: key made on the host, CSR
     C->>H: POST /cells/register {token, csr}
     H->>H: burn token, insert runtime_cells {pool, host, owner kodus}, sign 24 h cert
@@ -665,13 +678,13 @@ sequenceDiagram
 
 | Provider | Channel | Note |
 | --- | --- | --- |
-| boat | `files` on create (`/tmp/kodus-enroll.json`, written before `ready`, at most 256 KB) | The template's boot unit runs `cell register -bootstrap /tmp/kodus-enroll.json`, which deletes the file once the hub answered; `/tmp` is never in a snapshot and a Run host has `snapshots: false` |
+| agent37 | the instance `env` on create: `KODUS_ENROLL`, base64 JSON of `hubUrl`, `hubCa` and `token` | agent37 stores env write-only and never returns it; it is never in `metadata` or the name. The base's entrypoint writes `/tmp/kodus-enroll.json` only while the host has no identity and unsets the variable before dockerd and hostinit start; the cell's boot unit runs `cell register -bootstrap /tmp/kodus-enroll.json`, which deletes the file once the hub answered. agent37's exec still inherits the instance env, which is why only a single-use token goes there |
 | AWS | user data (IMDSv2 only, hop limit 1) | Readable by root on the host until burned; never by a machine (S-01). Later option: the instance identity document as an attestation in place of the token (open decision 9) |
 | bare metal | cloud-init NoCloud seed on the PXE boot, or the provider API's user data | The same file |
 | static | a person pastes it (Settings → Cells → Connect a cell, `connect-cell.tsx`) | Today's `kcr_`, unchanged |
 
 - **No long-lived secret on a host.** The key is made on the host and never leaves it; the certificate lives 24 h and
-  renews over mTLS; the hub CA arrives in the bootstrap payload or the host image. Provider credentials (boat API key,
+  renews over mTLS; the hub CA arrives in the bootstrap payload or the host image. Provider credentials (agent37 API key,
   AWS role) exist only in runtime-fleet: the host's own AWS role holds ECR pull and its logs, nothing that creates or
   lists hosts.
 - **The host image never holds an identity.** The template pipeline builds it from a host that never registers
@@ -681,29 +694,30 @@ sequenceDiagram
 
 A Run asked while its environment's template is `building` does not boot a host from the cell base (two cold cells ended `environment_not_prepared`): the Run's perRun host waits for the build (`apps/runtime/src/fleet/per-run-host.ts` `waitForTemplate`), the Run's acquire keeps answering `no_capacity` with the text "waiting for the environment to be prepared", and the host starts from the template once it is `ready`. A build that ends `failed` with the environment's own failure (`bake_failed`: its recipe or setup did not bake) fails the demand `template_failed`, which does not count against the pool's breaker (one organization's setup never stops hosts for the others); any other failure (provider, save, watchdog) keeps the cold boot. The check after the wait reads the template without triggering a build (`TemplateResolver.peek`). A Run that finds no template and no build starts the build itself (`TriggeringTemplateResolver.resolve` awaits `TemplateBuildTrigger.onDemand`, bounded by `BEGIN_WAIT_MS`, until `buildEnvironmentTemplate` has written the `building` row and called `begun`; it never waits for the build), so the host step's `template.build` check right after sees `building` and the first Run of an environment waits too. A suite shard's host never waits, and a Run whose build is refused or held (no bake, failure back-off, org not admitted) keeps the cold boot.
 
-On boat, the host image and the environment's warm state are one artifact: a **saved snapshot per environment**.
+On agent37, the host image and the environment's warm state are one artifact: an **agent37 template per environment** (a snapshot of a VM, `POST /v1/instances/{id}/snapshot`, `saving` then `ready`).
 
 | Artifact | What it is | Built by |
 | --- | --- | --- |
-| Host recipe | `cell-host.sh install` (kodus-installer): the microVM kit, the cell release, units, sysctls, state disk, nftables base | Release pipeline; the same script on every provider |
-| boat cell base | The recipe on a boat base sandbox, `cell preflight` passing, saved as `kodus-cell-<release>-<kit>`. Never enrolled | Template step, once per release |
-| **boat environment template** | A setup host created `from` the cell base, enrolled with a `kcf_` token bound to `template:<org>/<env>`, that ran the environment's setup on the **default branch only** (S-52: never PR code): the baked images, the seeded data and, if the spike allows it, the microVM memory snapshot. Then sealed, once its bake has recorded its images (the cell refuses `cell.seal` while it bakes, and with `bake_failed_<reason>` when a bake it accepted ended with no image; the seal's ack says how many baked images the disk keeps, and a template with none of the images its bake named is refused as `template_empty`, never promoted), with the cell stopped, identity, token file and `/tmp` removed, and saved as `kodus-env-<org-hash>-<env-hash>-<fingerprint>-<base-hash>` | Template step (`apps/runtime/src/fleet/template/`), per environment, template key (§8.2.2) and cell base |
+| Host recipe | `cell-host.sh install` (kodus-installer): the cell release, units, sysctls, state disk, nftables base | Release pipeline; the same script on every provider |
+| agent37 cell base | The recipe on an agent37 VM (`scripts/runtime/dev-agent37/build-cell-base.sh`, `base-setup.sh`, and `entrypoint.sh` on the VM), `cell preflight` passing, saved as `kodus-cell-<...>`. agent37 VMs have no systemd, so the units run under `hostinit`. Docker's data root and the cell work dir are on the data disk; the work dir is an XFS (reflink) file system in a sparse file `/root/kodus-cell.xfs`, mounted at `/root/kodus-cell` at every boot. The snapshot keeps the whole data disk. Never enrolled | Template step, once per release |
+| **agent37 environment template** | A setup host created `from` the cell base, enrolled with a `kcf_` token bound to `template:<org>/<env>`, that ran the environment's setup on the **default branch only** (S-52: never PR code): the baked images and the seeded data. Then sealed, once its bake has recorded its images (the cell refuses `cell.seal` while it bakes, and with `bake_failed_<reason>` when a bake it accepted ended with no image; the seal's ack says how many baked images the disk keeps, and a template with none of the images its bake named is refused as `template_empty`, never promoted), with the cell stopped, identity, token file and `/tmp` removed, and saved as `kodus-env-<org-hash>-<env-hash>-<fingerprint>-<base-hash>` | Template step (`apps/runtime/src/fleet/template/`), per environment, template key (§8.2.2) and cell base |
 | AWS AMI, bare-metal image | The recipe by Packer, Image Builder or PXE | Later, with the `pooled` loop |
-| Shared bake registry ([shared-baked-environments.md](shared-baked-environments.md)) | An environment's OCI images by digest | Stays for static and `pooled` pools; boat pools do not use it |
+| Shared bake registry ([shared-baked-environments.md](shared-baked-environments.md)) | An environment's OCI images by digest | Stays for static and `pooled` pools; agent37 pools use no registry for now (a pool has no `imageStore`, each host builds its own images; the image-store code works with any registry endpoint) |
 
 Rules:
 
-- **The template reverses `snapshots: false` for the template only.** The setup host is created with snapshots on (a
-  host with `snapshots: false` cannot be saved). Run hosts keep `snapshots: false` and are deleted after the Run.
+- **Only a setup host is saved.** The template step saves the disk of the setup host after its seal (`images.save`). Run
+  hosts are never snapshotted and are deleted after the Run.
 - **Replacement.** A new template is recorded in `runtime_env_templates` (org, environment, fingerprint, snapshot name,
-  state). Once it is `ready`, the older one of that environment is marked replaced and its saved snapshot deleted. A
+  state). Once it is `ready`, the older one of that environment is marked replaced and its template deleted (`DELETE /v1/templates/{name}`). A
   name is at most 63 characters (`^[a-z0-9][a-z0-9-]{0,62}$`), so org and environment go in as short hashes.
-- **A save boat cancelled is asked once more.** A save whose archival boat reports `status=cancelled` (the machine kept)
+- **A save the provider cancelled is asked once more.** A save the provider reports as `cancelled` (the machine kept)
   is removed and asked again once (`template.save_retry`); a second failure, or any other, fails the build `save_failed:<status>`
   (`timeout` when it is still saving after the polls); a save failure backs the environment off 2 minutes
-  (`SAVE_FAILED_BACKOFF_MINUTES`), not the 30 a broken bake waits, since the bake was fine.
+  (`SAVE_FAILED_BACKOFF_MINUTES`), not the 30 a broken bake waits, since the bake was fine. The cancel was seen on the
+  previous provider (boat, 2026-12-03); an agent37 snapshot reports `saving`, then `ready` or `failed`.
 - **A build starts from the environment's previous template.** When the environment has a ready template on the same
-  pool and the same cell base as the pool's now, the setup host is created `from` that template's snapshot, not from the
+  pool and the same cell base as the pool's now, the setup host is created `from` that template, not from the
   cell base. Its disk already holds the images, the build cache (`cache/env/<key>`), the build state and the registry
   seed of the last setup, so the build is incremental instead of cold (a compose build of four services, two of them
   large, took 22 minutes cold). The template cell adopts the previous catalog as a Run host does (section 8.2.1; the
@@ -711,7 +725,7 @@ Rules:
   over. The new setup is a clean setup claim: it never restores the previous bake's volumes (`restoreData` returns for a
   setup), so every service's data is seeded from scratch, and once its own bake is acknowledged the previous generation
   and its seeded volumes are removed before the disk is saved. If there is no ready template, it is of another cell base,
-  its snapshot is gone, or creating a host from it fails, the build falls back to the cell base and is cold, as before.
+  its template is gone, or creating a host from it fails, the build falls back to the cell base and is cold, as before.
   `template.built` says which one was used (`source: template|base`). The previous snapshot is deleted last: after the new
   one is ready, promoted, and the setup host created from it is destroyed. A failed build keeps it. A build that started
   from the template and failed marks its stored failure (`@template` at the end); the next attempt for that environment,
@@ -722,24 +736,26 @@ Rules:
   the old template is no ready template: Run hosts boot the new base (cold) and the rebuild pass builds the template
   again on it, under a name of its own; promoted, the old snapshot is deleted. Without this, a new cell reached Run
   hosts only when the repository's setup changed.
-- **Customer data at rest in boat.** A template holds the environment's seeded data and images. boat's snapshots "can
-  be stored outside the EU" ([Security]), so until legal signs off a boat pool admits only Kodus's org
-  (`admission.allowOrgs`), and the template step refuses any other org.
-- **CPU.** boat runs sandboxes on AMD machines and promises no CPU model. A Firecracker memory snapshot restores only
-  on the CPU it was taken on (`vmsnap.HostFingerprint`), so the template holds a memory snapshot only if it restores on
-  every model boat gives; otherwise the template holds the disk only and the cell boots the microVM cold, then resets
-  in under a second as today. Measured 2026-12-02 (13.1): three models in one afternoon (family 26 models 68 and 2,
-  family 25 model 160); the family 25 machine lacks `avx512_vp2intersect`, `avx_vnni`, `movdir64b` and `movdiri`, so a
-  snapshot needs a CPU template masked to the set all three share.
-- **The plan.** A saved snapshot needs a paid plan: the $20 plan includes 10, then $0.056 a day each from the wallet.
-  The free trial has none. With one template per environment, ten environments fit the $20 plan.
-- **runsc after a restore.** On a docker-gvisor host restored from a snapshot, `docker info` did not list `runsc` until
-  Docker restarted. The cell never restarts a Docker it shares with the host's owner: it refuses to start with
-  `ErrNoRuntime` (`internal/isolation/gvisor/gvisor.go`) and `cell preflight` names the fix. The bootstrap that owns the
-  daemon does the restart: `apps/runtime-cell/scripts/dev-gvisor-cell.sh` restarts Docker once when `runsc` is
-  missing, waits up to 30 s, and exits with a clear message if it is still missing. A template's own first-boot script
-  (outside this repository) needs the same step before it starts the cell.
-- A template keeps its bakes' images as `docker save` tarballs next to the bake catalog (boat's saved snapshot keeps the cell's state directory, not Docker's image store); the cell refuses the seal as busy while it writes them, and a host made from the template loads them in the background after the cell connects (`apps/runtime-cell/internal/drivers/dockergvisor/bake_keep.go`; knobs.md row 2). Unit-tested, not proven on a Run.
+- **Customer data at rest in agent37.** A template holds the environment's seeded data and images (a snapshot of the
+  VM's whole data disk). The class's `region` (`us` or `eu`) is a field of the host; where agent37 keeps a template's bytes beyond
+  it is not stated here, so until legal signs off an agent37 pool admits only Kodus's org (`admission.allowOrgs`), and the
+  template step refuses any other org.
+- **CPU.** The agent37 profile runs the cell on `docker-gvisor` and takes no microVM memory snapshot: the template holds
+  the disk only, so the host's CPU model does not matter to a restore. (On the previous provider, boat, a Firecracker memory
+  snapshot restored only on the CPU it was taken on and no model was promised; measured 2026-12-02, section 13.1.) The cell
+  grants a claim more CPUs than the host has only when `-gvisor-cpus-max` is set above them: the workload runs on the host's
+  CPUs (dockergvisor `grantedCPUs`, log `claim.cpus_granted`); memory is never stretched.
+- **The account.** agent37 bills per minute while a VM is awake and charges nothing per start; a stopped or sleeping VM bills
+  only its disk ($0.09 per GB per month). The limit is the memory awake at once (section 6.3), so the setup host of a template
+  build waits for room in the account before it makes its VM (`SetupHost.waitForRoom`: `provider.quotas().canStart`, 60 x 30 s
+  by default; past it the build ends `quota_exceeded`).
+- **runsc after a restore.** On the previous provider (boat), a docker-gvisor host restored from a snapshot did not list `runsc`
+  in `docker info` until Docker restarted. The cell never restarts a Docker it shares with the host's owner: it refuses to start
+  with `ErrNoRuntime` (`internal/isolation/gvisor/gvisor.go`) and `cell preflight` names the fix. The bootstrap that owns the
+  daemon does the restart: `apps/runtime-cell/scripts/dev-gvisor-cell.sh` restarts Docker once when `runsc` is missing, waits
+  up to 30 s, and exits with a clear message if it is still missing. On agent37 the base's entrypoint
+  (`scripts/runtime/dev-agent37/entrypoint.sh`) owns dockerd at every boot.
+- A template keeps its bakes' images as `docker save` tarballs next to the bake catalog; the cell refuses the seal as busy while it writes them, and a host made from the template loads them in the background after the cell connects (`apps/runtime-cell/internal/drivers/dockergvisor/bake_keep.go`; knobs.md row 2). The tarballs were added because boat's saved snapshot kept the cell's state directory, not Docker's image store; an agent37 snapshot keeps the whole data disk with Docker's data root, and whether the tarballs are still needed there is not measured. Unit-tested, not proven on a Run.
 - A template never holds an identity: the seal step removes the key, the certificate and the token file before the
   save, and a host made from it registers with its own token.
 
@@ -775,7 +791,7 @@ stale files, and falls back to a plain clone when the restore fails
   template keeps serving until the new one is promoted and then is replaced like any other; it starts from the older
   template, as every build does (§8.2), so it is incremental. A failed rebuild backs off 30 minutes like any build.
 - **Baselines.** A template kept across a main commit still gets the baseline suite run of that commit
-  (`TemplateBuildTrigger.onMainKept`), while a ready template exists on a boat pool.
+  (`TemplateBuildTrigger.onMainKept`), while a ready template exists on a pool.
 - **On the environment page.** The environment view carries `template: { mainSha, builtAt, commitsBehind }` and the setup
   card says which main commit the template holds, its age and how many main commits came after.
 - **Rolling out.** A template built before this has no `input_key` (its fingerprint is its key) and a key made from the
@@ -793,14 +809,11 @@ Decided items this touches (read; none of them is reopened, two are narrowed):
 
 #### 8.2.3 Kept build hosts (built, off by default)
 
-A template build created from a saved snapshot starts with a **cold Docker data root**: the snapshot carries the cell's
-state directory, not Docker's images or the BuildKit cache (§8.2, "A build starts from the environment's previous
-template" keeps the catalog and the build state, not the layers), and the remote registry cache does not land yet, so the
-build step (about 15 of 20 minutes) rebuilds every layer. boat keeps the disk of a **stopped** sandbox (at least 14 days,
-free of compute) with Docker's images, runsc registration and BuildKit cache intact (measured on `large`: resume 1.2-1.6 s
-to ready, a rebuild showed `CACHED` layers; stop returns in 0.5 s and the host reaches `stopped` after about 46 s). So a pool
-may keep an environment's build host stopped between builds:
-
+A template build starts from the environment's previous template or the cell base (§8.2), and its Docker build step (about 15
+of 20 minutes when the layers are cold) is the cost. agent37's **stop** keeps the VM's disk and releases compute (a stopped
+VM bills only its disk), so a pool may keep an environment's build host stopped between builds, with Docker's images, runsc
+registration and BuildKit cache on it. Measured on the previous provider (boat, `large`, removed 2026-12-04): resume 1.2-1.6 s
+to ready and a rebuild showed `CACHED` layers; the saving on agent37 is not measured:
 ```yaml
 perRun:
   keepBuildHost: { maxHosts: 4, idleDays: 7 }   # absent: off, a setup host is destroyed after its build as before
@@ -811,43 +824,44 @@ perRun:
   records the cell base; a host of another base is not taken (its disk holds the old cell) and is ended by the sweep.
 - **Keep.** Only a build that ended `ok` and promoted its template. After the seal, the save and the promotion, the cell is
   retired at the hub, the row is written `stopping` (refused when the pool already keeps `maxHosts` others or the environment
-  has another host: then the host is destroyed), `provider.stop` is called and the build **awaits `stopped`** (`get`, 30 x 3 s;
-  boat's `archiving` is the port's `stopping`) before the row turns `stopped`. A stop that fails or does not settle destroys the
-  host and drops the row. Only a host created `saveable` (snapshots on) survives a stop; a `--no-snapshots` host is erased, and
-  Run hosts keep `snapshots: false` and are never kept.
+  has another host: then the host is destroyed), `provider.stop` is called (`POST /v1/instances/{id}/stop`, which answers at once
+  with `stopping`) and the build **awaits `stopped`** (`get`, 30 x 3 s) before the row turns `stopped`. A stop that fails or
+  does not settle destroys the host and drops the row. agent37 has no per-host snapshot switch: any VM keeps its disk on a
+  stop. Run hosts are never kept.
 - **Resume.** A build takes the row once (`stopped`, same cell base, kept less than `idleDays`): `in_use` is busy, so a build that
   finds the host busy or missing creates a host exactly as before. The hub enrolls a host id once (`already_registered`), so the
   resumed host is enrolled under the build's new `tpl-` id with a fresh `kcf_` token bound to `template:<org>/<env>`; the provider
-  keeps its old `host` label (`hostTag`), which the orphan pass spares through the row and the watchdog maps to the build's id. A
-  resume takes no `files`, so the boat adapter writes the bootstrap file again with `PUT /sandboxes/{id}/files` after
-  `POST /sandboxes/{id}/resume`, and the build waits for the cell to connect (18 x 10 s). The resume starts from `stopped` only.
+  keeps its old `kodus.host` tag (`hostTag`), which the orphan pass spares through the row and the watchdog maps to the build's id. The
+  agent37 adapter's `resume` stores the fresh bootstrap in the instance env (`PATCH /v1/instances/{id}`) and starts the VM
+  (`POST /v1/instances/{id}/start`, which rebuilds the instance's environment); it takes only a host that is `stopped`. The
+  base's entrypoint writes `/tmp/kodus-enroll.json` from it while the host has no identity, and the build waits for the
+  cell to connect (18 x 10 s).
 - **Why the resumed cell enrolls (checked against the boot units).** The host is kept only after the seal, so its disk is the
   same as a template snapshot's: no certificate, key, token file or `/tmp`, and the enroll unit (`ConditionPathExists=!
   .../identity/cert.pem`, `fleet-wait` for `/tmp/kodus-enroll.json` for up to 300 s, then `cell register -bootstrap`) runs at
-  the resume's boot like at a create. The only difference from a create is that the file arrives by `PUT /files` after `ready`
-  (boat wipes `/tmp` on the boot, and the write waits for the sandbox to be ready) instead of in the create body; that fits
-  inside the wait. Options considered: (a) re-admitting the old identity is refused, because the seal and `retire` revoke it on
+  the resume's boot like at a create, with the bootstrap arriving in the instance env at the start as it does in the create body.
+  Options considered: (a) re-admitting the old identity is refused, because the seal and `retire` revoke it on
   purpose (§8.1: one enrollment per host id, never reused) and the old cell's key would outlive a template; (b) a boot-time
   identity check in `cell-host.sh` is a base change in another repository and is not needed while the seal precedes the keep.
   `buildEnvironmentTemplate` keeps a host only if `seal` ran in that build. A host that still held an identity (an unsealed one) would
   start its old, revoked cell, never connect, and end `not_registered`: the safe cold fallback.
-- **A resumed host may be cold.** If boat restores the host from its snapshot (another node, or past its stop data), Docker's cache
-  is gone and the build simply builds cold; nothing depends on the cache being there.
-- **Failure.** A resume that fails (not stopped, gone, `snapshot_data_expired`, no capacity, a cell that does not connect) destroys
+- **A resumed host may be cold.** Nothing depends on Docker's cache being there: if it is missing, the build simply builds cold.
+- **Failure.** A resume that fails (not stopped, gone, no capacity, a cell that does not connect) destroys
   the host, drops the row and ends the build with `watchdog:kept_resume_failed:<why>`, which `holds` does not back off from: the
   next rebuild pass creates a host as today. A build on a kept host that fails destroys it and drops the row, and stores `@template`,
   so the next attempt starts from the cell base.
-- **Expiry and cost.** A stopped host costs no compute; the cost is the saved-disk side. `KeptBuildHostSweep` (every 10 minutes)
-  destroys a host unused for `idleDays` (default 7, under boat's 14 days of stop data; the schema caps it at 13), one of a pool
+- **Expiry and cost.** A stopped VM bills only its disk. `KeptBuildHostSweep` (every 10 minutes)
+  destroys a host unused for `idleDays` (default 7; the schema caps it at 13, a bound kept from the 14 days the previous provider (boat, removed 2026-12-04)
+  kept a stopped host's data; agent37's own retention of a stopped VM's disk is not read here), one of a pool
   that stopped keeping hosts or moved to another cell base, and a row stuck `in_use` or `stopping` for 6 hours; it drops the row of
-  a stopped host boat no longer has. A destroy that fails keeps the row.
-- **What it narrows, not reverses.** "A setup host serves one setup of one org" (the consequences under §12.1, "a boat host never holds two orgs' claims") holds: the build host is still enrolled once,
+  a stopped host the provider no longer has. A destroy that fails keeps the row.
+- **What it narrows, not reverses.** "A setup host serves one setup of one org" (the consequences under §12.1, "an agent37 host never holds two orgs' claims") holds: the build host is still enrolled once,
   as its own `tpl-` host with a token bound to `template:<org>/<env>`, and never serves any other key. What is reused is the
   provider's disk of that organization and environment, as a Run host reuses a template's disk. The new setup is still a clean
   setup claim (§8.2: it never restores the previous bake's volumes), and the previous snapshot is still deleted only after the new
   template is promoted.
-- **Not proven live.** The cell's boot unit must pick up the bootstrap file written after boot; if it does not, a resume ends
-  `not_registered` and the build creates a host next time. See `dev-boat.md`.
+- **Not proven live.** The base's entrypoint must write the bootstrap from the env of a start; if it does not, a resume ends
+  `not_registered` and the build creates a host next time. See `scripts/runtime/dev-agent37/entrypoint.sh`.
 
 #### 8.2.1 A Run host uses the template's bake
 
@@ -888,8 +902,8 @@ retired=M`, then recovers the bakes of its org as any restarted cell does, and i
 Before it checks them it waits, up to 3 minutes, for docker to list every image the catalog names and the cell's own
 images every boot runs that only the disk can hold (holder, observer, builder, and the registry with that transfer,
 when named by content id `sha256:<hex>`; one named by repository and digest is docker's to pull; `disk.images.waiting
-missingCell=N missingBake=M`, then `disk.images.loaded` or `disk.images.missing`): boat reports the host usable and
-starts the cell while it still loads the disk's docker images one by one, and a 2 GB bake image came 51 s after the
+missingCell=N missingBake=M`, then `disk.images.loaded` or `disk.images.missing`): a provider may report the host usable (boat did, removed 2026-12-04) and
+the cell may start while it still loads the disk's docker images one by one, and a 2 GB bake image came 51 s after the
 cell started. Without the wait the bake was retired and removed and the Run built its environment again. Every cell
 waits for its own images, adopted catalog or not: a suite host took its first claim while the builder's image was
 still loading, and its first build failed `builder_failed` (`No such image`). The sandbox, browser and helper images
@@ -914,41 +928,51 @@ Hosts registered by a person with `kcr_` (or by the installer). No create, no de
 `min`/`max` empty and the loop only writes status. Cordon works through the hub. This is what every self-hosted
 install and every hybrid org runs today, renamed; an air-gapped install needs nothing new.
 
-### 9.2 `boat` (built, `apps/runtime/src/fleet/providers/boat/`)
+### 9.2 `agent37` (built, `apps/runtime/src/fleet/providers/agent37/`)
 
-- Plain `fetch` against `https://boat.dev/api/v1`, no SDK. Calls: `POST /sandboxes` (`from`, `type`, `noEnv`,
-  `snapshots`, `monitoring`, `ttlSeconds`, `labels`, `files`, `failFast`, header `Idempotency-Key`), `GET
-  /sandboxes/{id}`, `GET /sandboxes?label=kodus.installation=<id>` (cursor pages of 200), `PATCH /sandboxes/{id}
-  {ttlSeconds}` (extend), `DELETE /sandboxes/{id}` with `X-Ascii-Confirm-Delete: <id>` (202 and a deletion operation,
-  read with `GET /deletion-operations/{id}`), `GET /limits`, and for the template `POST /saved-snapshots`, `GET` and
-  `DELETE /saved-snapshots/{name}`.
-- States: `init`, `provisioning`, `provisioned`, `cloning` → `pending`; `ready`, `idle`, `running` → `running`;
-  `archiving`, `archived` → `stopped`; `error` → `failed`; `cancelled` and 404 → `gone`.
-- Errors to `ProviderError`:
+- Plain `fetch`, no SDK and no CLI: the Sandbox API (`https://api.agent37.com`), the exec plane (`https://sandbox.agent37.app`)
+  and each instance's URL (`https://{id}.{instanceDomain}`). The key (`RUNTIME_AGENT37_API_KEY`) is the fleet's alone; it is never
+  logged or returned, nor is agent37's message or detail. Every VM is `type: vm`, created from a template.
+- Calls:
+  - `create`: `POST /v1/instances` with `template` (the environment's template, else the class's `base`), `type`, `region`,
+    `resources {cpu, memory, disk}`, `name`, `metadata` (`kodus.installation`, `kodus.pool`, `kodus.host`), `env`
+    (`KODUS_ENROLL`), `network`, `auto_sleep`, `idle_timeout_seconds`, `auto_delete_seconds`. It answers once the VM runs (the call
+    waits up to 10 minutes). agent37 has no idempotency key, so `create` first lists the installation's instances and returns the
+    one already tagged with this host id. A network policy over agent37's 100 entries is refused (`network_policy_too_long`),
+    never sent open or cut.
+  - `get`: `GET /v1/instances/{id}` (deleting and deleted read as gone). `list`: `GET /v1/instances`, one page newest first,
+    filtered by the installation tag in `metadata`. `destroy`: reads the host first, leaves one without this installation's tag,
+    then `DELETE /v1/instances/{id}`.
+  - `extend`: `PATCH /v1/instances/{id} {idle_timeout_seconds}` (300 s to a day), then one request to the host's URL, which
+    resets agent37's idle clock whatever its edge answers.
+  - `stop`: `POST /v1/instances/{id}/stop` (the disk stays, compute is released). `resume`: `PATCH {env}` with a fresh
+    bootstrap, then `POST /v1/instances/{id}/start`; only from `stopped`.
+  - `exec`: `POST /v1/instances/{id}/exec` on the exec plane: `sh -c` as the image's default user, answered with the exit code and
+    both streams (512 KB each). agent37 takes no timeout, so the command runs under coreutils `timeout` (124 is a timed-out
+    command), at most 600 s, and is never retried: a lost answer may have started it.
+  - `quotas`: `GET /v1/billing` (`memory_limit_gb`, `past_due`) against the memory of the awake instances (section 6.3).
+  - `images`: `save` is `POST /v1/instances/{id}/snapshot {name}` (a template, `saving` then `ready` or `failed`), `get` and
+    `remove` are `GET` and `DELETE /v1/templates/{name}`.
+- States: `provisioning`, `starting`, `restarting`, `updating`, `waking` → `pending`; `running` → `running`; `stopping` →
+  `stopping`; `stopped` → `stopped`; `failed` → `failed`; `sleeping` → `failed` with reason `dead_man` (or `past_due`), because only
+  an explicit stop makes a resumable `stopped` host; `deleting`, `deleted` and 404 → gone.
+- Errors to `ProviderError` (`agent37-errors.ts`; only the code, the status and the wait leave it):
 
-| boat | `ProviderError` | Controller |
+| agent37 | `ProviderError` | Controller |
 | --- | --- | --- |
-| `429 rate_limited` (`window`, `limit`, `cause`, `nextStartAt`, `retryAfterSeconds`) | `throttled` with the window and the wait | Retry after the wait, never earlier; a start that was refused did not run and does not queue |
-| `429 limit_reached`, `member_limit_reached`, `trial_compute_limit_reached` | `quota_exceeded` | No create; pool not scalable until a host goes |
-| `503 no_ready_machine` (5 s), `out_of_capacity` (120 s) | `capacity_unavailable` with the wait | Retry the same host after the wait |
-| `402 billing_required`, `team_member_cap_reached`; `401` | `unauthorized` | Breaker open, alarm |
-| `403 trial_machine_class_not_allowed`, `machine_class_plan_required`; `400` | `invalid_class` | The pool's class is wrong for the plan: breaker open |
-| `409 idempotency_in_progress`, 5xx, network | `transient` | Retry with the same `Idempotency-Key` |
-| `409 idempotency_key_reused` | `invalid_class` | A bug: the same host asked twice with different bodies |
+| `invalid_api_key`, `ip_not_allowed`; any 401 or 403 not named below | `unauthorized` | Breaker open, alarm |
+| `insufficient_balance`, `instance_suspended`, `instance_limit_reached`, `tier_limit`; any 402 | `quota_exceeded` | No create. `instance_limit_reached` waits for room (6.3); the others fail the host `provider_refused` |
+| `no_capacity`, `capacity_unavailable` | `capacity_unavailable`, 60 s wait when none is named | Retry the same host after the wait |
+| `rate_limited` (`Retry-After`), `instance_saturated` (5 s); any 429 | `throttled` with the wait | Retry after the wait, never earlier |
+| `invalid_request`, `forbidden`, `template_conflict`, `image_too_large`; any 400 or 422 | `invalid_class` | The pool's class is wrong for the account: breaker open |
+| `try_again` (10 s), `provisioning_failed`, `image_ingest_failed`, `upstream_unreachable`, `host_mesh_not_ready`, `container_unreachable`, `container_unavailable`, `wake_timeout`, `wake_failed`, `internal_error`, any other status, network | `transient` | Retry |
 
-- **Plans** (docs.boat.dev/pricing, read 17/11). The free trial allows no `large` or `xlarge`, no saved snapshots, 2
-  sandboxes at once and a 2-hour auto-stop: it cannot run this profile. The $20 plan allows 100 at once, 12 / 60 / 200
-  starts per minute / hour / day, `large`, and 10 saved snapshots. One Run is one start, so the $20 plan starts 200
-  Runs a day; past that a start is refused with `rate_limited` (paid starts from the wallet are off by default).
-  `xlarge` needs the $100 plan. The adapter reads `GET /limits` (`canStart`, `starts.{minute,hour,day}.remaining`,
-  `machineTypes[].available`) for the pool's status; it never spends a start to find out.
-- Never used: `exec`, `prompt`, `host` (public URLs), `desktop`, `fork`, boat environments. `fork` and
-  `stop`/`resume` do not carry a running machine reliably (measured 2026-12-02, 13.1): a kept host is worth its disk,
-  not its memory. The key is scoped to
-  create, read, update and delete of sandboxes and saved snapshots, if boat's scopes allow that cut (spike item).
-- The conformance suite runs on responses **recorded from the documented shapes, not from the live API**
-  (`providers/boat/recorded/`). A live test runs only with `RUNTIME_BOAT_LIVE_TEST=1` and a key; it is skipped by
-  default.
+- **The account** (the limits read 2026-12-03): memory awake at once, set by total top-ups (40 GB, 200 GB at $50, 800 GB at
+  $250, 3,200 GB at $1,000); 100 network allow entries, no IPv6, private ranges always closed; a disk of 100 GB at most. The
+  adapter reads `GET /v1/billing` for the pool's status and never spends a start to find out.
+- The conformance suite runs on responses **recorded from the documented shapes** (`providers/agent37/testing.ts`
+  `RecordedAgent37`, the shapes seen live named there). A live test runs only with `RUNTIME_AGENT37_LIVE_TEST=1`, a key and a base
+  (`RUNTIME_AGENT37_LIVE_BASE`: one VM, about a cent); it is skipped by default.
 
 ### 9.3 `aws`
 
@@ -1000,14 +1024,14 @@ install and every hybrid org runs today, renamed; an air-gapped install needs no
 | Placement default | `own_only` (data stays in the customer's network); overflow to Kodus pools only when the org turns it on | Every pool is the install's |
 
 So the same three layers ship in both modes; only which providers are configured changes. A self-hosted customer
-never needs boat, AWS or any third party (ADR-048).
+never needs agent37, AWS or any third party (ADR-048).
 
 ## 11. Cost and observability
 
 ### 11.1 Price
 
 - Each host carries a price: its pool's `price.usdPerHostHour`, or the provider's figure at create when the adapter
-  has one (boat type rate, EC2 list price for the type and region). `runtime_hosts.usd_per_hour` is what a Run is
+  has one (agent37 size rate plus its disk, EC2 list price for the type and region). `runtime_hosts.usd_per_hour` is what a Run is
   priced with.
 - `run-cost.ts` prices a claim on a shared-memory cell as today (share of the host's committed MB × host $/h); the
   host's $/h now comes from cell → host → pool instead of `RUNTIME_CELL_PRICES` (kept as the fallback for a cell with no
@@ -1044,25 +1068,26 @@ utilization under 20% for a day.
 
 ### 12.1 Per provider
 
-| | boat | AWS (ours) | Bare metal | Customer host |
+| | agent37 | AWS (ours) | Bare metal | Customer host |
 | --- | --- | --- | --- | --- |
-| Who is root on the host | Our cell, and boat (its agent runs commands as a sudo user, port 8911) and any holder of our boat API key | Our cell; AWS as hypervisor | Our cell; whoever has the room | The customer |
-| PR code boundary | Our microVM + nftables + egress on the host; boat's VM is only the floor | microVM, or gVisor; security group to the egress | microVM or gVisor | As today |
-| Egress | Open at boat unless the class sets `boat.network`: then boat enforces an allow list from outside the VM (the class's entries, the recommended list, the environment's approvals; 13.1), a second fence behind the cell's. Needs `network.write` on the key | Ours + security groups + DNS firewall (`aws-cell`) | Ours + the site's firewall | Ours + theirs |
-| Data that leaves to the provider | Checkout, build, service data and injected secrets in the Run host's memory and disk while the Run lives, nothing kept after (`snapshots: false`, `monitoring: false`, delete on destroy); the environment template (default branch build, images, seeded data, no secrets, no identity) at rest in boat's saved snapshots, which needs legal sign-off | Same, in our account | Same, on owned hardware | Never leaves the customer |
-| Provider credential | boat key in runtime-fleet only; it can exec on every host, so it is as sensitive as a root key to the fleet: its own boat organization, rotated on a schedule (boat keys live 90 days by default), never logged | runtime-fleet's IAM role, scoped by tag; hosts hold ECR pull only | Provider API key or PXE server, in runtime-fleet only | None |
-| Co-tenancy | boat's L0 shares physical hosts with other boat customers ("A sandbox's vCPUs are not dedicated physical cores") | Our instances; one thread per core on shared cells | Ours | Theirs |
+| Who is root on the host | Our cell, and agent37 (its exec runs commands as the image's default user) and any holder of our agent37 API key | Our cell; AWS as hypervisor | Our cell; whoever has the room | The customer |
+| PR code boundary | The cell's isolation driver (gVisor on the agent37 profile) + nftables + egress on the host; agent37's VM is only the floor | microVM, or gVisor; security group to the egress | microVM or gVisor | As today |
+| Egress | Open at agent37 unless the class sets `agent37.network`: then agent37 enforces an allow list from outside the VM (the class's entries plus the environment's claim hosts, at most 100 in all; domains, `*.domain`, IPv4 and IPv4 CIDR, no IPv6; private ranges always closed), a second fence behind the cell's. Over the limit the create is refused, never sent open or cut | Ours + security groups + DNS firewall (`aws-cell`) | Ours + the site's firewall | Ours + theirs |
+| Data that leaves to the provider | Checkout, build, service data and injected secrets in the Run host's memory and disk while the Run lives, nothing kept after the destroy; the environment template (default branch build, images, seeded data, no secrets, no identity) at rest in agent37's templates, which needs legal sign-off | Same, in our account | Same, on owned hardware | Never leaves the customer |
+| Provider credential | agent37 key in runtime-fleet only; it can exec on every host, so it is as sensitive as a root key to the fleet: its own agent37 workspace, rotated on a schedule, never logged | runtime-fleet's IAM role, scoped by tag; hosts hold ECR pull only | Provider API key or PXE server, in runtime-fleet only | None |
+| Co-tenancy | Not verified for agent37: the design treats the VM as shared hardware, so the cell's isolation is the boundary | Our instances; one thread per core on shared cells | Ours | Theirs |
 | Blast radius of one host | Every claim on it; with `tenancy: org`, one org | Every claim on it (many orgs on a shared cell) | Same | One org |
 
 Consequences written into the defaults:
 
-- boat pools run `microvm` only, and a `perRun` host serves one Run, one setup or one suite shard of one org
-  (`bound_key`), so a boat host never holds two orgs' claims. A setup's key is per setup, never per environment: the
+- agent37 pools run the cell's `docker-gvisor` driver (no microVM pool exists on agent37 now), and a `perRun` host serves one Run, one setup or one suite shard of one org
+  (`bound_key`), so an agent37 host never holds two orgs' claims. A setup's key is per setup, never per environment: the
   host id and its workflow derive from the key, so the next setup of the environment gets a host of its own, while
-  Kody's repair boots, which share the setup's key, reuse the setup's host and its build cache. At $0.072/h for a `large`, a host per Run is cheap.
-- A boat host is created with `noEnv: true`, which removes boat's in-sandbox API key; `ASCII_TOKEN` stays (it can only
-  publish ports of that host), and the cell's egress never routes a machine to boat's agent or tunnel.
-- A pool admits orgs by `admission.allowOrgs` until legal accepts the provider (boat: DPA and the subprocessor list);
+  Kody's repair boots, which share the setup's key, reuse the setup's host and its build cache. At about $0.10/h for a 4x32 with a 100 GB disk, a host per Run is cheap.
+- An agent37 host's instance env carries `KODUS_ENROLL` and nothing else of ours: a single-use token, never an account secret. The
+  base's entrypoint unsets it before dockerd and hostinit start, and agent37 never returns env; its exec still inherits it, which is
+  why only a single-use token goes there.
+- A pool admits orgs by `admission.allowOrgs` until legal accepts the provider (agent37: DPA and the subprocessor list);
   Kodus's own org first.
 
 ### 12.2 The S-cases this touches, and new ones
@@ -1078,17 +1103,17 @@ New cases, in the same suite:
 
 | Case | Behaviour |
 | --- | --- |
-| F-01 | A host holds no provider credential: no boat key, no AWS key, no role able to create, list or destroy hosts |
+| F-01 | A host holds no provider credential: no agent37 key, no AWS key, no role able to create, list or destroy hosts |
 | F-02 | A fleet token registers one cell, in its pool and as its host; reused, expired, or with another pool, it is refused and burned |
 | F-03 | An org's `kcr_` token cannot create a `kodus` cell or join a Kodus pool; a fleet token cannot create an org's cell |
 | F-04 | Only the fleet's CN may mint a fleet token or cordon through the internal routes |
 | F-05 | A provider host the fleet has no row for is destroyed within the orphan grace; a hand-registered cell is cordoned, never destroyed |
 | F-06 | Base and PR of one Run never land in two pools, through both placement paths |
-| F-07 | A boat host's disk is not in boat's snapshot list after a destroy, and no snapshot was ever taken of it |
+| F-07 | An agent37 Run host is not in the instance list after a destroy, and no template was ever made from it (only a sealed setup host is saved) |
 
 ## 13. Build plan
 
-Boat first. Each step is a commit with its tests written first.
+agent37 first. Each step is a commit with its tests written first.
 
 | # | Step | State | Tests |
 | --- | --- | --- | --- |
@@ -1097,33 +1122,29 @@ Boat first. Each step is a commit with its tests written first.
 | 3 | Placement by pool: `libs/runtime/placement` (pure), the directory and the physical-admission path filter by pool list, cordon and bound key; base and PR in one pool; refusals name the pool; the demand row | Built | `candidatePools` tables; directory integration specs; the existing specs unchanged |
 | 4 | Fleet tokens: `kcf_`, single use, bound to pool, host and Run, minted at `POST /internal/fleet/registration-tokens` by the fleet CN only (`RUNTIME_FLEET_ALLOWED_CNS`); `cell register -bootstrap` reads the file and deletes it | Built | Ledger and guard specs (F-02, F-03, F-04); Go `register_test.go` |
 | 5 | `runtime-fleet` process: entrypoint, its own DBOS app, the reconcile loop under `DistributedLocks`, the `perRun` host workflow with the `fake` provider; layering rule | Built | Workflow specs (registration timeout, destroy on failure, TTL extension, restart idempotency); module-resolution case |
-| 6 | boat adapter, recorded-response conformance, opt-in live test | Built | Conformance on recorded responses; error mapping table |
-| 7 | Template step: setup host, wait for the bake, seal, save `kodus-env-…`, record, replace the older one | Interface and fake-tested flow; live part after the spike. Until then a Run host starts from its class's cell base (`boat.base`, `kodus-cell-…`) and builds cold; a pool without a ready base is not scalable (`base_missing`) | Flow spec on fakes; `per-run-host.spec.ts`, `reconcile.spec.ts` |
+| 6 | agent37 adapter, recorded-response conformance, opt-in live test | Built | Conformance on recorded responses; error mapping table |
+| 7 | Template step: setup host, wait for the bake, seal, save `kodus-env-…`, record, replace the older one | Interface and fake-tested flow; live part after the spike. Until then a Run host starts from its class's cell base (`agent37.base`, `kodus-cell-…`) and builds cold; a pool without a ready base is not scalable (`base_missing`) | Flow spec on fakes; `per-run-host.spec.ts`, `reconcile.spec.ts` |
 | 7a | `runtime-fleet apply -f <dir>` (5.2): validates the file set, writes spec, hash and weight in one transaction | Built (20/11); prune of pools no file names is not | `pool-apply.spec.ts`, `fleet-command.spec.ts`, `pool-apply.integration.spec.ts` |
 | 7b | Deployable: nest project, image stage and bake target, dev compose profile `runtime-fleet` with its own client certificate | Built (20/11), except `package.json` `build:runtime`/`build:apps`, which the owner changes | `deployable.spec.ts` |
-| 8 | boat spike (below) and the live template | Needs the key | — |
+| 8 | agent37 live check (below, validation layer `agent37-live`) and the live template | Needs the key | — |
 | 9 | microVM runs environments (`RunsEnvironments = true`) after the P3 review | Not started | fcregress, KVM suite |
 | 10 | Screens (11.3), cost per pool | Not started; the owner sees each screen first | — |
 | later | `pooled` loop (warm, consolidation, drift, drain for scale-in), AWS and bare-metal adapters, AMI/PXE pipelines | Documented in sections 7.1 to 7.3 and 9.3 to 9.5 | — |
 
-**The boat spike** (needs a boat account on the $20 plan or higher and a key for the fleet's boat organization; the
-trial cannot run it):
+**The agent37 live check** (needs an agent37 workspace key with memory room and a cell base from
+`scripts/runtime/dev-agent37/build-cell-base.sh`; results go in a table like 13.1 once measured):
 
-1. A no-env `large` from a hand-made cell base; `/dev/kvm` and Firecracker under boat's nesting; the KVM security
-   suite (`scripts/runtime/kvm-security-suite.sh`) on the host.
-2. The cell's nftables next to boat's agent (inbound TCP 8911, WireGuard in `wg show wg0`) without the host turning
-   `degraded`.
-3. Whether `from` and `snapshots: false` combine (a Run host created from a saved snapshot, with snapshots off).
-4. That `files` lands `/tmp/kodus-enroll.json` before `ready`, and that `/tmp` is not in a saved snapshot.
-5. **CPU models.** boat runs on AMD Ryzen 9 9950X and Ryzen 7 9700X and promises no model: whether a Firecracker
-   memory snapshot taken on one restores on the other. If not, templates hold the disk only (8.2).
-6. Time from create to the cell's first hello, from a template; reset and ready times; cost per Run.
-7. Whether a scoped key can be cut to sandboxes and saved snapshots only.
-8. Two Runs from a PR on demo-shop through `@kody runtime`; a PR that tries to leave the allow-list is blocked.
+1. A VM from the cell base: `cell preflight` passing, the `hostinit` units up, the work dir on its XFS mount at every boot.
+2. That `KODUS_ENROLL` reaches `/tmp/kodus-enroll.json` while the host has no identity, is gone before dockerd starts, and is not in a saved template.
+3. The dead-man: an idle host sleeps after `ttlSeconds` without `extend`, a touched one does not, and one asleep is deleted after `deleteAfterSleepSeconds`.
+4. A class with `network.allow`: a host reaches only the list and the claim hosts, and a PR that tries to leave it is blocked.
+5. Time from create to the cell's first hello, from a template; reset and ready times; cost per Run.
+6. A template build that waits for room (`waitForRoom`) when the account's memory is full, and ends `quota_exceeded` past its attempts.
+7. Two Runs from a PR on demo-shop through `@kody runtime`.
 
 ### 13.1 Spike results, 2026-12-02
 
-Throwaway hosts, public images only. Each line is what was measured, not what boat documents.
+Measured on the previous provider (boat, removed 2026-12-04), on throwaway hosts with public images only. Each line is what was measured, not what boat documented; none of it describes agent37.
 
 | Question | Result |
 | --- | --- |
@@ -1142,23 +1163,23 @@ workflow is new): deploy them with a new `RUNTIME_RELEASE_VERSION`.
 ## 14. Decisions
 
 Settled with the owner (17/11): the three layers, the port with adapters, host pools, placement by pool, one
-enrollment with single-use fleet tokens, the static pool for self-hosted, and the boat profile (`perRun`, the
-environment template as a boat saved snapshot).
+enrollment with single-use fleet tokens, the static pool for self-hosted, and the first image-provider profile (`perRun`, the
+environment template as a provider snapshot), now agent37's (boat was removed 2026-12-04).
 
 Open, each built with the safe default:
 
-1. **boat host size.** `large` (8 vCPU, 16 GB, $0.072/h, $20 plan). `xlarge` later, if a Run needs it.
-2. **Legal for customer data at rest in boat.** Until signed off, boat pools admit only Kodus's org and the template
+1. **agent37 host size.** `4x32` (4 vCPU, 32 GB, $0.0877/h plus the disk). `4x16` and `8x64` are the other shapes, if a Run needs them.
+2. **Legal for customer data at rest in agent37.** Until signed off, agent37 pools admit only Kodus's org and the template
    step refuses other orgs.
-3. **Memory snapshot in the template.** Off until the spike shows it restores across both boat CPU models.
-4. **Which Runs go to boat.** Only `runtime` Runs (consumer `runtime` with a Run id). Setups, sandboxes and the
+3. **Memory snapshot in the template.** None: the agent37 profile runs `docker-gvisor` and the template holds the disk.
+4. **Which Runs go to agent37.** Only `runtime` Runs (consumer `runtime` with a Run id). Setups, sandboxes and the
    template's own setup run where they run today, or on the template host.
 5. **Order across pools.** Own pools first, then weight, then name. With no admitted fleet pool, placement is today's.
 6. **Failed host.** The demand is marked failed and the Run gets `host_unavailable` (a blocker card) at once, not a
    45-minute wait.
-7. **boat dead-man TTL.** `ttlSeconds: 7200`, extended every 5 minutes while the Run lives; `maxRunMinutes: 120`.
+7. **agent37 dead-man.** `ttlSeconds: 7200` (the idle timeout), extended every 5 minutes while the Run lives; `deleteAfterSleepSeconds: 3600`; `maxRunMinutes: 120`.
 8. **Breaker.** 3 failed hosts in a row make the pool not scalable for 5 minutes.
-9. **Paid starts above the plan.** Off; a full start window makes the pool not scalable and placement moves on.
+9. **Memory above the account's limit.** A host that would pass `memory_limit_gb` is not made: its demand waits, open, until a host ends (6.3), a Run's before a suite shard's; a template build's setup host waits for room (`SetupHost.waitForRoom`, 60 x 30 s), then ends `quota_exceeded`.
 10. **Physical admission with `perRun` pools.** The durable admission path filters by pool, cordon and bound key and
     records demand the same way, and splits a pair that does not fit one host into one ticket and one host per side
     like the legacy path; it stays opt-in (`RUNTIME_DURABLE_ADMISSION`).
@@ -1172,15 +1193,12 @@ Open, each built with the safe default:
 
 Read in the open browser on 2026-11-17:
 
-- boat: [Quickstart](https://docs.boat.dev/quickstart), [llms.txt key facts](https://docs.boat.dev/llms.txt),
-  [API overview](https://docs.boat.dev/api/v1.md) (errors, limits, pagination, idempotency, lifecycle),
-  [Limits and errors][Limits], [Create sandbox](https://docs.boat.dev/api/reference/sandboxes/create-sandbox.md),
-  [Firewall](https://docs.boat.dev/hosting/firewall.md), [Virtualization](https://docs.boat.dev/machines/virtualization.md),
-  [Security and isolation][Security], [What a snapshot saves](https://docs.boat.dev/snapshots/whats-saved.md).
+- agent37, as read for the adapter on 2026-12-03: [VM instances](https://www.agent37.com/docs/agents-api/vm-instances),
+  [instance network](https://www.agent37.com/docs/agents-api/instance-network),
+  [errors](https://www.agent37.com/docs/agents-api/errors), and the Sandbox API pages for instances, exec, snapshots and
+  templates, and billing (`https://www.agent37.com/docs/...`).
 - The patterns in section 3, each linked in its row.
-- boat, read 17/11 for the boat profile: [Pricing](https://docs.boat.dev/pricing.md) (as quoted by the owner) and the
-  key facts of llms.txt; API reference pages for create, list, update, delete and its deletion operation, limits, and
-  save and delete of saved snapshots (`https://docs.boat.dev/api/reference/...`).
+- boat, the previous provider (removed 2026-12-04): the measurements of section 13.1 were taken on it; its documentation is no longer a source.
 - AWS: [ASG warm pool lifecycle](https://docs.aws.amazon.com/autoscaling/ec2/userguide/warm-pool-instance-lifecycle.html),
   [lifecycle hooks](https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html); nested virtualization
   as read in the Firecracker spike's round 3.
@@ -1188,8 +1206,3 @@ Read in the open browser on 2026-11-17:
   [cell-distribution.md](cell-distribution.md), [self-hosted.md](self-hosted.md),
   [shared-baked-environments.md](shared-baked-environments.md), [gvisor-warm-fork-reset.md](gvisor-warm-fork-reset.md),
   [isolation-p3-snapshots.md](isolation-p3-snapshots.md), and the code cited in section 2.
-- [`runtime-cloud-boat.html`]: the boat decision of 2026-11-17 (shared outside the repository).
-
-[Limits]: https://docs.boat.dev/limits.md
-[Security]: https://docs.boat.dev/security.md
-[`runtime-cloud-boat.html`]: #15-sources

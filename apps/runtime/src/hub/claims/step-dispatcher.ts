@@ -56,7 +56,7 @@ export class StepDispatcher {
     ) {}
 
     /** The cell's session; a read that fails is logged and answers as no session, so each caller refuses the feature or sends no evidence. */
-    private async sessionFor(cellId: string, purpose: 'evidence' | 'browser_explore' | 'workspace' | 'workload_exec' | 'exercised_lines' | 'exec_service') {
+    private async sessionFor(cellId: string, purpose: 'evidence' | 'browser_explore' | 'workspace' | 'workload_exec' | 'exercised_lines' | 'exec_service' | 'snapshots') {
         if (!this.sessionOf) return null;
         try {
             return await this.sessionOf(cellId);
@@ -410,6 +410,13 @@ export class StepDispatcher {
      * with no snapshot.
      */
     async snapshot(ref: ClaimRef, stepId: string, purpose: SnapshotPurpose): Promise<{ id: string; purpose: SnapshotPurpose; ms: number; cellId: string } | EnvError> {
+        // Only a cell whose hello names snapshots is asked (the cell nacks snapshot_unsupported otherwise,
+        // which logged a warning on every Run of a gVisor cell). No readable session: the cell decides.
+        const claim = await this.claims.findActiveClaim(ref, { allowHeld: true });
+        if (claim && this.sessionOf) {
+            const session = await this.sessionFor(claim.cellId, 'snapshots');
+            if (session && !session.features?.includes('snapshots')) return { code: 'transport_lost', stepId };
+        }
         const r = await this.sendStep(ref, 'claim.snapshot', { stepId, purpose }, `snapshot:${purpose}`, 10 * 60_000);
         if ('code' in r) return r;
         const s = r.body.snapshot;

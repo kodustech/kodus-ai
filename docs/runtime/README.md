@@ -16,7 +16,7 @@ When a doc and the code disagree, the code wins. Each module's `AGENTS.md` is th
 3. `knobs.md`: every flag, env var, pool field and hard-coded limit, with its default; start from "Defaults that bite".
 
 To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-id-prefix|latest> [--logs] < scripts/runtime/run-trace.sh`.
-4. [dev-boat.md](dev-boat.md): run the dev stack on a VM with boat hosts.
+4. [dev-agent37.md](dev-agent37.md): run the dev stack on a VM with agent37 hosts.
 5. [glossary.md](glossary.md): the terms.
 
 ## All docs
@@ -58,7 +58,7 @@ To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-i
 | [egress-allowlist.md](egress-allowlist.md) | Egress tiers, mirror, approvals | partial | any egress or injector change |
 | [self-hosted.md](self-hosted.md) | Cell registration and trust roots | implemented | enrolling or hardening a cell host |
 | [cell-distribution.md](cell-distribution.md) | How a cell release reaches a cell | partial | cutting a cell release |
-| [host-providers.md](host-providers.md) | Where Runs execute: pools, boat, fleet | partial | fleet, pools, host lifecycle |
+| [host-providers.md](host-providers.md) | Where Runs execute: pools, agent37, fleet | partial | fleet, pools, host lifecycle |
 | [preview-urls.md](preview-urls.md) | Open a Run's system in a browser | partial | preview edge, tunnel, settings |
 | [persistent-state.md](persistent-state.md) | Tool layer (built), data-only reset (built), hibernating preview (not) | partial | tool layers, reset modes |
 
@@ -70,7 +70,7 @@ To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-i
 | [alerts.md](alerts.md) | Alert rules and runbook | implemented | an alert fired |
 | [usage-report.md](usage-report.md) | Monthly usage per org | implemented | pricing, usage questions |
 | [cost-metering.md](cost-metering.md) | Exact cost ledger and price book | partial (only Phase 1) | touching cost numbers |
-| [dev-boat.md](dev-boat.md) | Dev stack on a VM with boat hosts | implemented | testing the Runtime on boat |
+| [dev-agent37.md](dev-agent37.md) | Dev stack on a VM with agent37 hosts | implemented | testing the Runtime on agent37 |
 | [pilot-runbook.md](pilot-runbook.md) | Enable an org, stop switches, limits, investigation, known limits | implemented | running a closed customer pilot |
 | [module-docs.md](module-docs.md) | The per-module `AGENTS.md` convention | implemented | adding a module |
 

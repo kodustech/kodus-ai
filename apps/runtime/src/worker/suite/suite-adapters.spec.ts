@@ -3,7 +3,7 @@ import type { PoolView } from '@libs/runtime/placement/candidate-pools';
 import type { SuiteShardHost } from '../../shared/persistence/suite-demand';
 import { mainHistoryOf, PlacementSuiteDemand } from './suite-adapters';
 
-const pool = (over: Partial<PoolView>): PoolView => ({ poolId: 'boat-1', scope: 'kodus', provider: 'boat', lifecycle: 'perRun', weight: 1, labels: {}, cordoned: false, scalable: true, ...over });
+const pool = (over: Partial<PoolView>): PoolView => ({ poolId: 'agent37-1', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', weight: 1, labels: {}, cordoned: false, scalable: true, ...over });
 
 function world(pools: PoolView[], status: SuiteShardHost[] = []) {
     const requests: Array<Record<string, unknown>> = [];
@@ -20,9 +20,9 @@ const ask = { organizationId: 'org-a', environmentId: 'env-1', suiteRunId: 'run-
 
 describe('the host demand of a suite run', () => {
     it('writes one demand per shard on the perRun pool placement would choose, the pool a claim of its shard goes to', async () => {
-        const w = world([pool({ poolId: 'static-1', provider: 'static', lifecycle: 'pooled' }), pool({ poolId: 'boat-1' })]);
+        const w = world([pool({ poolId: 'static-1', provider: 'static', lifecycle: 'pooled' }), pool({ poolId: 'agent37-1' })]);
         await w.adapter.request(ask);
-        expect(w.requests).toEqual([{ poolId: 'boat-1', organizationId: 'org-a', environmentId: 'env-1', suiteRunId: 'run-1', shards: [0, 1] }]);
+        expect(w.requests).toEqual([{ poolId: 'agent37-1', organizationId: 'org-a', environmentId: 'env-1', suiteRunId: 'run-1', shards: [0, 1] }]);
     });
 
     it('reads the shard states the fleet and the cells report, and ends the run demand', async () => {

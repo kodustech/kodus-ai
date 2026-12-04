@@ -8,19 +8,19 @@ import { runPerRunHost, type PerRunHostDeps } from './per-run-host';
 import { FakeClock, FakeHubFleet, FixedTemplates, InMemoryFleetStore, InMemoryTemplateStore, RecordingSteps } from './testing';
 import { StoreTemplateResolver } from './template/template-store';
 
-const pool = (provider: 'fake' | 'boat' = 'fake', base?: string, network?: { allow: string[] }) =>
+const pool = (provider: 'fake' | 'agent37' = 'fake', base?: string, network?: { allow: string[] }) =>
     parseHostPool({
         kind: 'HostPool',
-        name: 'boat-eu-perrun',
+        name: 'agent37-eu-perrun',
         scope: 'kodus',
         provider,
         lifecycle: 'perRun',
-        hostClass: provider === 'boat' ? { kind: 'HostClass', name: 'boat-large-cell', provider: 'boat', boat: { type: 'large', ...(base ? { base } : {}), ...(network ? { network } : {}) } } : { kind: 'HostClass', name: 'fake', provider: 'fake' },
+        hostClass: provider === 'agent37' ? { kind: 'HostClass', name: 'agent37-large-cell', provider: 'agent37', agent37: { size: '4x16', ...(base ? { base } : {}), ...(network ? { network } : {}) } } : { kind: 'HostClass', name: 'fake', provider: 'fake' },
         perRun: { registrationTimeoutSeconds: 600, maxRunMinutes: 120 },
     });
 
 /** A perRun pool with one Run waiting for its host, and everything the workflow talks to. */
-function world(opts: { provider?: 'fake' | 'boat'; base?: string; template?: string | null; registersAfterMs?: number | null; /** Per created host (0 = the first), overriding registersAfterMs. */ registersByHost?: Array<number | null>; boundKey?: string; network?: { allow: string[] } } = {}) {
+function world(opts: { provider?: 'fake' | 'agent37'; base?: string; template?: string | null; registersAfterMs?: number | null; /** Per created host (0 = the first), overriding registersAfterMs. */ registersByHost?: Array<number | null>; boundKey?: string; network?: { allow: string[] } } = {}) {
     const clock = new FakeClock();
     const store = new InMemoryFleetStore(clock);
     const poolId = store.addPool(pool(opts.provider ?? 'fake', opts.base, opts.network));
@@ -44,7 +44,7 @@ function world(opts: { provider?: 'fake' | 'boat'; base?: string; template?: str
         now: clock.now,
         store,
         hub,
-        providerFor: (kind) => (kind === 'fake' || kind === 'boat' ? provider : undefined),
+        providerFor: (kind) => (kind === 'fake' || kind === 'agent37' ? provider : undefined),
         templates: new FixedTemplates(opts.template === undefined ? 'kodus-env-a1-b2-c3' : opts.template),
         installation: 'it',
         bootstrap: { hubUrl: 'https://hub.example:3410', hubCa: 'CA' },
@@ -60,10 +60,10 @@ function world(opts: { provider?: 'fake' | 'boat'; base?: string; template?: str
 }
 
 describe('the perRun host workflow', () => {
-    // Behavior: a boat class with a network policy gets the environment's claim hosts, read once in a step, on its create.
+    // Behavior: a agent37 class with a network policy gets the environment's claim hosts, read once in a step, on its create.
     it("reads the environment's claim hosts once and sends them with the create of a class with a network policy; none without one", async () => {
         for (const network of [{ allow: ['hub.example'] }, undefined]) {
-            const w = world({ provider: 'boat', network });
+            const w = world({ provider: 'agent37', network });
             const asked: Array<[string, string | null]> = [];
             w.deps.egressHosts = { hostsFor: async (org, env) => (asked.push([org, env]), ['registry.npmjs.org']) };
             const creates: Array<{ egressHosts?: readonly string[] }> = [];
@@ -83,7 +83,7 @@ describe('the perRun host workflow', () => {
 
     // docs/runtime/e2e-suites.md section 5: one host per shard of a suite run, kept for the re-run, gone with the suite.
     it("a suite shard's host boots from the environment's template and stays up between its first pass and its re-run, while no claim holds it, until the suite run ends its demand", async () => {
-        const w = world({ provider: 'boat', boundKey: 'suite:org-a/sr-1/0' });
+        const w = world({ provider: 'agent37', boundKey: 'suite:org-a/sr-1/0' });
         const suiteEndsAt = w.clock.t + 40 * 60_000;
         w.runEndsAt(suiteEndsAt);
         const hostState: Array<{ at: number; provider: string }> = [];
@@ -143,22 +143,22 @@ describe('the perRun host workflow', () => {
         expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures).toBe(1);
     });
 
-    it('a boat pool with no template for the environment fails before any create', async () => {
-        const w = world({ provider: 'boat', template: null });
+    it('a agent37 pool with no template for the environment fails before any create', async () => {
+        const w = world({ provider: 'agent37', template: null });
         expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_missing' });
         expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
         expect(w.hub.minted).toEqual([]);
     });
 
-    it("a boat Run host of an environment with no template of its own starts from the pool's cell base: the Run builds cold instead of failing", async () => {
-        const w = world({ provider: 'boat', base: 'kodus-cell-r42-gvisor', template: null });
+    it("a agent37 Run host of an environment with no template of its own starts from the pool's cell base: the Run builds cold instead of failing", async () => {
+        const w = world({ provider: 'agent37', base: 'kodus-cell-r42-gvisor', template: null });
         w.runEndsAt(w.clock.t + 60_000);
         expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
         expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-cell-r42-gvisor']);
     });
 
     it("the environment's own template wins over the cell base", async () => {
-        const w = world({ provider: 'boat', base: 'kodus-cell-r42-gvisor' });
+        const w = world({ provider: 'agent37', base: 'kodus-cell-r42-gvisor' });
         w.runEndsAt(w.clock.t + 60_000);
         await runPerRunHost(w.input, w.deps);
         expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-env-a1-b2-c3']);
@@ -168,7 +168,7 @@ describe('the perRun host workflow', () => {
     // and fail `environment_not_prepared` (two cells, neither with a prepared image): now its host waits for the template.
     describe('a Run asked while the environment template is being built', () => {
         const BASE = 'kodus-cell-r42-gvisor';
-        const key = { organizationId: 'org-a', environmentId: 'env-1', poolId: 'boat-eu-perrun', fingerprint: 'f'.repeat(64), cellBase: BASE };
+        const key = { organizationId: 'org-a', environmentId: 'env-1', poolId: 'agent37-eu-perrun', fingerprint: 'f'.repeat(64), cellBase: BASE };
         const building = async (w: ReturnType<typeof world>) => {
             const templates = new InMemoryTemplateStore();
             await templates.begin({ ...key, name: 'kodus-env-built-1', setupHostId: 'setup-1' });
@@ -177,7 +177,7 @@ describe('the perRun host workflow', () => {
         };
 
         it('waits for it without creating a host, then starts the host from the ready template', async () => {
-            const w = world({ provider: 'boat', base: BASE, template: null });
+            const w = world({ provider: 'agent37', base: BASE, template: null });
             const templates = await building(w);
             w.runEndsAt(w.clock.t + 60 * 60_000);
             const sleep = w.deps.sleep;
@@ -199,7 +199,7 @@ describe('the perRun host workflow', () => {
         });
 
         const failsWhileWaiting = async (reason: string) => {
-            const w = world({ provider: 'boat', base: BASE, template: null });
+            const w = world({ provider: 'agent37', base: BASE, template: null });
             const templates = await building(w);
             w.runEndsAt(w.clock.t + 60 * 60_000);
             const sleep = w.deps.sleep;
@@ -237,7 +237,7 @@ describe('the perRun host workflow', () => {
         });
 
         it('stops waiting when the Run stops asking, and makes no host', async () => {
-            const w = world({ provider: 'boat', base: BASE, template: null });
+            const w = world({ provider: 'agent37', base: BASE, template: null });
             await building(w);
             w.runEndsAt(w.clock.t + 3 * 60_000);
             expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
@@ -246,14 +246,14 @@ describe('the perRun host workflow', () => {
         });
 
         it('a ready template is used at once, and a failure from before this Run (nothing building) keeps the cold boot', async () => {
-            const ready = world({ provider: 'boat', base: BASE });
+            const ready = world({ provider: 'agent37', base: BASE });
             ready.runEndsAt(ready.clock.t + 60_000);
             const before = ready.clock.t;
             await runPerRunHost(ready.input, ready.deps);
             expect([...ready.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-env-a1-b2-c3']);
             expect(ready.clock.t - before).toBeLessThan(5 * 60_000);
 
-            const w = world({ provider: 'boat', base: BASE, template: null });
+            const w = world({ provider: 'agent37', base: BASE, template: null });
             const templates = await building(w);
             await templates.fail(key, 'build_error', 'setup-1');
             w.runEndsAt(w.clock.t + 60_000);
@@ -262,7 +262,7 @@ describe('the perRun host workflow', () => {
         });
 
         it("a suite shard's host does not wait for the template", async () => {
-            const w = world({ provider: 'boat', base: BASE, template: null, boundKey: 'suite:org-a/sr-1/0' });
+            const w = world({ provider: 'agent37', base: BASE, template: null, boundKey: 'suite:org-a/sr-1/0' });
             await building(w);
             w.runEndsAt(w.clock.t + 60_000);
             await runPerRunHost(w.input, w.deps);
@@ -287,6 +287,26 @@ describe('the perRun host workflow', () => {
         expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'provider_refused' });
         expect(w.provider.calls.filter((c) => c.op === 'create').length).toBe(1);
         expect(w.hub.retired).toEqual([w.hostId]);
+    });
+
+    // Another replica's host took the room the reconcile pass counted: the account is full for now, not refused for good.
+    it('a create refused because the account is full waits for room past the create attempts, and is served once a host ends', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 300_000);
+        // More refusals than createAttempts (6): a refused create for room is not counted against them.
+        for (let i = 0; i < 8; i++) w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
+        const before = w.clock.t;
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.provider.calls.filter((c) => c.op === 'create').length).toBe(9);
+        expect(w.provider.hosts.size).toBe(1);
+        expect(w.clock.t - before).toBeGreaterThanOrEqual(8 * 15_000);
+    });
+
+    it('a create the account stays too full for fails provider_unavailable at the registration deadline, never provider_refused', async () => {
+        const w = world();
+        for (let i = 0; i < 200; i++) w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'provider_unavailable' });
+        expect(w.provider.hosts.size).toBe(0);
     });
 
     it("counts a host the provider refused for the account, so an alert pages instead of a log line nobody reads", async () => {

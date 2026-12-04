@@ -1,4 +1,4 @@
-import type { HostSealer, SealCounts } from './boat-setup-host';
+import type { HostSealer, SealCounts } from './setup-host';
 
 // The live HostSealer of a template's setup host (docs/runtime/host-providers.md §8.2): no exec on the host. The hub
 // asks the host's own cell to seal itself (cell.seal; the cell starts its seal unit, which stops the cell and removes

@@ -74,7 +74,7 @@ const POOLS_VERSION = 39;
         await store.upsertManagedCell({ cellId: 'cell-dev', certificateSerial: 'dd', certificateExpiresAt: new Date(Date.now() + 3_600_000).toISOString() });
         expect(await poolOf('runtime_cells', 'cell-dev')).toBe('kodus-static');
         await pool.query(`UPDATE runtime.runtime_cells SET cordoned_at = now() WHERE cell_id = 'cell-dev'`);
-        await store.upsertSession({ cellId: 'cell-dev', replicaId: 'r1', replicaUrl: 'http://r1', owner: 'kodus', driver: 'docker-gvisor', ...({ poolId: 'boat-eu-perrun' } as object) });
+        await store.upsertSession({ cellId: 'cell-dev', replicaId: 'r1', replicaUrl: 'http://r1', owner: 'kodus', driver: 'docker-gvisor', ...({ poolId: 'agent37-eu-perrun' } as object) });
         const s = (await pool.query(`SELECT pool_id, bound_key, cordoned_at FROM runtime.runtime_cell_sessions WHERE cell_id = 'cell-dev'`)).rows[0];
         expect(s.pool_id).toBe('kodus-static');
         expect(s.bound_key).toBeNull();

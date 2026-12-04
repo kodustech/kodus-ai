@@ -5,7 +5,7 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 import { boundKeyOfTemplate } from '@libs/runtime/placement/candidate-pools';
 import { templateKeyOf } from '@libs/runtime/run/build-inputs';
 
-import type { BakeProbe, BakeState } from './boat-setup-host';
+import type { BakeProbe, BakeState } from './setup-host';
 
 // How the environment's setup on its template host ended (docs/runtime/host-providers.md §8.2), read from the
 // template setup's own record through the setup store, never from the host. Only the setup requested for this setup

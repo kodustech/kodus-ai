@@ -281,7 +281,7 @@ export async function recordPoolDemand(
 }
 
 /** A build of the environment's template is under way on the pool (the same cell base and bound as TemplateStore.isBuilding). */
-const TEMPLATE_BUILDING_SQL = `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND cell_base = COALESCE((SELECT spec->'hostClass'->'boat'->>'base' FROM runtime.runtime_host_pools WHERE pool_id = $3), '') AND state = 'building' AND updated_at > now() - interval '3 hours' LIMIT 1`;
+const TEMPLATE_BUILDING_SQL = `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND cell_base = COALESCE((SELECT spec->'hostClass'->'agent37'->>'base' FROM runtime.runtime_host_pools WHERE pool_id = $3), '') AND state = 'building' AND updated_at > now() - interval '3 hours' LIMIT 1`;
 
 const PRUNE_RESERVATIONS_SQL = `DELETE FROM runtime.runtime_cell_reservations WHERE org_id = $1 AND expires_at <= now()`;
 /** A new round of the same claim moves its reservation to the cell it reserved now. */

@@ -253,8 +253,10 @@ All config is read in one place, `shared/config.ts`:
 | `RUNTIME_FLEET_TEMPLATE_MAX_AGE_DAYS` | 14 | runtime-fleet: a ready environment template older than this is rebuilt although its build inputs did not change (0 turns the bound off). |
 | `RUNTIME_FLEET_TEMPLATE_MAX_MAIN_COMMITS` | 100 | runtime-fleet: a ready environment template this many main commits behind is rebuilt anyway (0 turns the bound off). |
 | `RUNTIME_FLEET_FAKE_PROVIDER` | 0 | Dev only: the in-process fake provider for `fake` pools; refused in the production image. |
-| `RUNTIME_BOAT_API_KEY` | unset | runtime-fleet: the boat API key; unset, boat pools are not scalable. From the secret store, never logged. |
-| `RUNTIME_BOAT_API_URL` | `https://boat.dev/api/v1` | runtime-fleet: the boat API base. |
+| `RUNTIME_AGENT37_API_KEY` | unset | runtime-fleet: the agent37 API key; unset, agent37 pools are not scalable. Set, agent37 builds the environment templates. From the secret store, never logged. |
+| `RUNTIME_AGENT37_API_URL` | `https://api.agent37.com` | runtime-fleet: the agent37 Sandbox API base. |
+| `RUNTIME_AGENT37_EXEC_URL` | `https://sandbox.agent37.app` | runtime-fleet: the agent37 exec plane. |
+| `RUNTIME_AGENT37_INSTANCE_DOMAIN` | `agent37.app` | runtime-fleet: instance URLs are `https://{id}.<domain>` (the dead-man touch). |
 | `RUNTIME_SECRET_SEAL_KEY` | none | Worker only; 32 bytes as hex or base64. |
 | `RUNTIME_MANAGED_CELLS` | `{}` | cellId → certificate serial. |
 | `RUNTIME_ORG_CONCURRENCY`, `RUNTIME_GLOBAL_CONCURRENCY` | 2, 20 | Fair-queue limits. |
@@ -337,7 +339,7 @@ Setup capacity waits read the current DBOS cancellation signal inside their exis
    - The worker's dev seal key equals the product's dev default in the same file.
    - The hub's public port is published on 127.0.0.1:3410. The internal port is not published.
 
-To run the whole dev stack on a VM with boat hosts, one command: [docs/runtime/dev-boat.md](../../docs/runtime/dev-boat.md).
+To run the whole dev stack on a VM with agent37 hosts, one command: `scripts/runtime/dev-up.sh`: [docs/runtime/dev-agent37.md](../../docs/runtime/dev-agent37.md).
 
 For the isolated stack with the TS fake cell (`src/fake-cell`), use `docker-compose.runtime.yml` with `pnpm run runtime:up` and `pnpm run runtime:e2e`. There the worker reaches the hub's internal listener on `:3411` (`RUNTIME_HUB_URL`, `RUNTIME_REPLICA_URL`) and opens tokens with `RUNTIME_SECRET_SEAL_KEY`, which the compose file requires: export one (`openssl rand -hex 32`) before `runtime:up` and keep it for `runtime:e2e`, which seals with the same variable. Its container names match the dev stack's runtime services, so run one stack at a time.
 

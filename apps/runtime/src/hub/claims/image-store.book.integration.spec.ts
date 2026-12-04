@@ -14,7 +14,7 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
 
 const FUTURE = '2099-01-01T00:00:00.000Z';
 const grant = (over: Partial<GrantRecord> = {}): GrantRecord => ({
-    claimId: 'c1', orgId: 'org', environmentId: 'env', poolId: 'boat', provider: 'oci-registry', sha: 'a'.repeat(40),
+    claimId: 'c1', orgId: 'org', environmentId: 'env', poolId: 'agent37', provider: 'oci-registry', sha: 'a'.repeat(40),
     repos: [{ scope: 'pr', name: 'p/o-a/e-b/pr-c', pull: true, push: true }], issuedAt: '2026-11-27T12:00:00.000Z', expiresAt: '2026-11-27T12:10:00.000Z', renewals: 0, ...over,
 });
 const image = { fingerprint: 'f'.repeat(64), digest: `sha256:${'d'.repeat(64)}`, bytes: 5, pushMs: 7 };
@@ -118,9 +118,9 @@ describe('the image store book, in memory', () => cases(() => new InMemoryImageS
 
     it("reads a pool's imageStore block from its spec, and a pool with none or a block it cannot parse reads as no store", async () => {
         await pool.query(`INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle, spec) VALUES
-            ('with', 'kodus', 'boat', 'perRun', '{"imageStore":{"provider":"oci-registry","endpoint":"https://store.example"}}'),
-            ('without', 'kodus', 'boat', 'perRun', '{}'),
-            ('broken', 'kodus', 'boat', 'perRun', '{"imageStore":{"provider":"oci-registry","endpoint":"http://plain.example"}}')`);
+            ('with', 'kodus', 'agent37', 'perRun', '{"imageStore":{"provider":"oci-registry","endpoint":"https://store.example"}}'),
+            ('without', 'kodus', 'agent37', 'perRun', '{}'),
+            ('broken', 'kodus', 'agent37', 'perRun', '{"imageStore":{"provider":"oci-registry","endpoint":"http://plain.example"}}')`);
         const pools = new PgPoolImageStores(pool, { cacheMs: 0 });
         expect(await pools.imageStoreOf('with')).toMatchObject({ provider: 'oci-registry', prefix: 'kodus-ci', tokenTtlSeconds: 600 });
         expect(await pools.imageStoreOf('without')).toBeNull();

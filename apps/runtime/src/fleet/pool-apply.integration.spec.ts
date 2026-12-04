@@ -11,21 +11,21 @@ import { PgPoolSpecWriter, PoolApplyRefused, resolvePoolDocuments } from './pool
 const database = isolatedDatabase(process.env.RUNTIME_IT_DATABASE_URL ?? '', 'pool_apply');
 const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
 
-const boat = (over: { weight?: number; provider?: 'boat' | 'fake' } = {}) => {
-    const provider = over.provider ?? 'boat';
+const agent37 = (over: { weight?: number; provider?: 'agent37' | 'fake' } = {}) => {
+    const provider = over.provider ?? 'agent37';
     const r = resolvePoolDocuments(
         [
             {
                 source: 'pools.yaml#1',
                 doc: {
                     kind: 'HostPool',
-                    name: 'boat-eu-perrun',
+                    name: 'agent37-eu-perrun',
                     scope: 'kodus',
                     provider,
                     lifecycle: 'perRun',
                     weight: over.weight ?? 100,
                     admission: { allowOrgs: ['org-kodus'] },
-                    hostClass: provider === 'boat' ? { kind: 'HostClass', name: 'boat-large-cell', provider: 'boat', boat: { type: 'large', base: 'kodus-cell-r42-gvisor' } } : { kind: 'HostClass', name: 'fake', provider: 'fake' },
+                    hostClass: provider === 'agent37' ? { kind: 'HostClass', name: 'agent37-large-cell', provider: 'agent37', agent37: { size: '4x16', base: 'kodus-cell-r42-gvisor' } } : { kind: 'HostClass', name: 'fake', provider: 'fake' },
                 },
             },
         ],
@@ -49,20 +49,20 @@ const boat = (over: { weight?: number; provider?: 'boat' | 'fake' } = {}) => {
         await database.drop();
     });
 
-    it('an applied boat pool is one the fleet drives and placement offers to the orgs it admits; applied again it changes the spec and keeps what the fleet wrote', async () => {
+    it('an applied agent37 pool is one the fleet drives and placement offers to the orgs it admits; applied again it changes the spec and keeps what the fleet wrote', async () => {
         const writer = new PgPoolSpecWriter(pool);
-        expect(await writer.apply(boat())).toEqual([{ poolId: 'boat-eu-perrun', action: 'created', specHash: boat()[0].specHash }]);
+        expect(await writer.apply(agent37())).toEqual([{ poolId: 'agent37-eu-perrun', action: 'created', specHash: agent37()[0].specHash }]);
         const fleet = new PgFleetStore(pool);
         const driven = await fleet.controlledPools();
         expect(driven.invalid).toEqual([]);
-        expect(driven.pools.map((p) => [p.poolId, p.pool.hostClass.provider === 'boat' && p.pool.hostClass.boat.base])).toEqual([['boat-eu-perrun', 'kodus-cell-r42-gvisor']]);
-        const offered = (await new PgHostPoolReader(pool, { cacheMs: 0 }).list()).find((p) => p.poolId === 'boat-eu-perrun');
-        expect(offered).toMatchObject({ provider: 'boat', lifecycle: 'perRun', weight: 100, allowOrgs: ['org-kodus'], scalable: false });
+        expect(driven.pools.map((p) => [p.poolId, p.pool.hostClass.provider === 'agent37' && p.pool.hostClass.agent37.base])).toEqual([['agent37-eu-perrun', 'kodus-cell-r42-gvisor']]);
+        const offered = (await new PgHostPoolReader(pool, { cacheMs: 0 }).list()).find((p) => p.poolId === 'agent37-eu-perrun');
+        expect(offered).toMatchObject({ provider: 'agent37', lifecycle: 'perRun', weight: 100, allowOrgs: ['org-kodus'], scalable: false });
 
-        await fleet.setPoolStatus('boat-eu-perrun', { scalable: true });
-        expect(await writer.apply(boat({ weight: 50 }))).toEqual([expect.objectContaining({ action: 'updated' })]);
-        expect(await writer.apply(boat({ weight: 50 }))).toEqual([expect.objectContaining({ action: 'unchanged' })]);
-        const after = (await new PgHostPoolReader(pool, { cacheMs: 0 }).list()).find((p) => p.poolId === 'boat-eu-perrun');
+        await fleet.setPoolStatus('agent37-eu-perrun', { scalable: true });
+        expect(await writer.apply(agent37({ weight: 50 }))).toEqual([expect.objectContaining({ action: 'updated' })]);
+        expect(await writer.apply(agent37({ weight: 50 }))).toEqual([expect.objectContaining({ action: 'unchanged' })]);
+        const after = (await new PgHostPoolReader(pool, { cacheMs: 0 }).list()).find((p) => p.poolId === 'agent37-eu-perrun');
         expect(after).toMatchObject({ weight: 50, scalable: true });
     });
 
@@ -70,8 +70,8 @@ const boat = (over: { weight?: number; provider?: 'boat' | 'fake' } = {}) => {
         const writer = new PgPoolSpecWriter(pool);
         const other = resolvePoolDocuments([{ source: 'b', doc: { kind: 'HostPool', name: 'second-pool', scope: 'kodus', provider: 'fake', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'fake', provider: 'fake' } } }], { allowFake: true });
         if (!other.ok) throw new Error('second pool');
-        await expect(writer.apply([...other.pools, ...boat({ provider: 'fake' })])).rejects.toThrow(PoolApplyRefused);
-        const rows = (await pool.query(`SELECT pool_id, provider FROM runtime.runtime_host_pools WHERE pool_id IN ('boat-eu-perrun', 'second-pool') ORDER BY pool_id`)).rows;
-        expect(rows).toEqual([{ pool_id: 'boat-eu-perrun', provider: 'boat' }]);
+        await expect(writer.apply([...other.pools, ...agent37({ provider: 'fake' })])).rejects.toThrow(PoolApplyRefused);
+        const rows = (await pool.query(`SELECT pool_id, provider FROM runtime.runtime_host_pools WHERE pool_id IN ('agent37-eu-perrun', 'second-pool') ORDER BY pool_id`)).rows;
+        expect(rows).toEqual([{ pool_id: 'agent37-eu-perrun', provider: 'agent37' }]);
     });
 });

@@ -19,7 +19,7 @@ monorepo (Firebase functions, Vue/Quasar dashboard, Cypress e2e in 3 shards) run
 | Prep (install + build) | 7.1 min, per shard |
 | Cypress | about 10 min, 3 shards in parallel, 8 vCPU each |
 | Machine time | about 50 machine-min per PR run (3 x 17.1) |
-| Cost target here | about 40 host-min per PR run on boat `large` at $0.072/h list (`host-providers.md:223`), about $0.048, plus a few minutes of re-runs |
+| Cost target here | about 40 host-min per PR run on an agent37 host, billed per minute awake (the rate is agent37's price list; the figure here is host-minutes), plus a few minutes of re-runs |
 
 Two things make the suite different from a Kody Run: it is **long** (10 to 20 min of one command, not seconds of
 probes), and it is **noisy** (a red suite on a PR is often not the PR's fault). The feature is therefore a runner plus
@@ -28,7 +28,7 @@ a classifier that says whose fault each red spec is, so that the PR author sees 
 ## 2. The decided shape (the owner's decisions, not reopened)
 
 1. **Main baseline once per main commit**, results stored per (environment, main sha); every PR on that base reuses it.
-2. **On a PR only the PR side runs the suite**, sharded across boat hosts started from the environment template.
+2. **On a PR only the PR side runs the suite**, sharded across agent37 hosts started from the environment template.
 3. **Only specs that failed on the PR are re-run**, on main and on the PR again, to classify each failure.
 4. **One engine, two entry points**: Run mode (a Kody verdict) and CI mode (a GitHub check, no Kody verdict).
 
@@ -137,8 +137,7 @@ Rules:
 
 ## 4. Where it runs
 
-**perRun boat hosts from the environment template**, one host per shard, `boat-large-cell` (8 vCPU, 16 GB, 111 GB
-disk). A host boots in 10 to 20 s with main's build ready (`host-providers.md` 8.2).
+**perRun agent37 hosts from the environment template**, one host per shard, of the pool's class (agent37 sizes are 4x16, 4x32 and 8x64 vCPU x GB; disk 20 to 100 GB; the earlier design assumed 8 vCPU, 16 GB, 111 GB, on the previous provider, boat, removed 2026-12-04). A host boots in 10 to 20 s with main's build ready (`host-providers.md` 8.2).
 
 - **Browser.** The cell's `BrowserRunner` is a separate gVisor container for Kody's probes: 1 GB, 1 CPU, no mounts, job
   in on stdin, artifacts out as a tar (`dockergvisor/browser.go:20-39`). It cannot run Cypress: the suite needs the repo,
@@ -179,7 +178,7 @@ disk). A host boots in 10 to 20 s with main's build ready (`host-providers.md` 8
 - **Java and emulators** (Firebase emulators, the customer's functions) are already services of the environment; the
   suite shard boots the same compose project the Run's PR side boots.
 - **Memory.** Chrome plus the app plus emulators on 16 GB: the same load as one CI shard on 8 vCPU. Unverified on
-  boat; the first fixture run measures it (section 16).
+  agent37; the first fixture run measures it (section 16).
 - **Process control.** `exec` caps `timeoutMs` at 600,000 (`protocol/messages.ts:27`, `protocol/sandbox.ts:54`) and
   returns 192 KiB of stdout per call (`sandbox.md:174`). A 10 to 25 min suite does not fit one exec. The engine starts
   the command **detached** in the service (`exec` of a wrapper that backgrounds it, writing results to a file), then
@@ -203,14 +202,14 @@ disk). A host boots in 10 to 20 s with main's build ready (`host-providers.md` 8
 - **Template.** `TemplateResolver.resolve` returns the environment's ready template; without one the host boots from
   the cell base and the shard builds cold (section 12). The demand also triggers a template build
   (`TemplateBuildTrigger.onDemand`, `template-trigger.ts:34`), so the next suite run is warm.
-- **Rate and capacity.** boat never queues a start (`host-providers.md:337`); the $100 plan allows 30 starts a minute
-  and 300 sandboxes at once, far above 3 to 6 hosts. The limit that matters is the pool `max`: a suite run asks for N
+- **Rate and capacity.** agent37 has no fee per start and no starts quota; its account limit is the total memory awake at once
+  (`memory_limit_gb`, raised by top-ups), which 3 to 6 hosts of one class can reach. The limits that matter are the pool `max` and that memory: a suite run asks for N
   hosts at once, so the engine asks for `min(shards, pool headroom)` and spreads the specs over what it got (more
   specs per shard), never waits for a missing shard.
 - **Caps.** `perRun.maxRunMinutes` is 120 and the dead-man `ttlSeconds` 7200, extended every 5 min while demand lives
-  (`host-providers.md:403`); the suite's own caps are below 120 (section 12).
-- **Admission.** A boat pool admits only Kodus's org until legal accepts customer data at rest in boat
-  (`host-providers.md` `admission.allowOrgs`, 8.2). A customer suite cannot run on boat until that changes; see
+  (`host-providers.md` §7.0); the suite's own caps are below 120 (section 12).
+- **Admission.** An agent37 pool admits only Kodus's org until legal accepts customer data at rest at the provider
+  (`host-providers.md` `admission.allowOrgs`, 8.2). A customer suite cannot run on agent37 until that changes; see
   section 15.1, contradiction 1.
 
 ## 6. Spec distribution
@@ -703,13 +702,13 @@ suite shards hold their own claims, never the Run's: each shard's claim is renew
 hostMin(PR) = sum over shards s of ( boot_s + build_s + suite_s )          first pass
             + sum over rerun-pr hosts ( rerun_pr )                          0 new hosts: same shard host stays
             + boot_main + sum over failed specs ( main_run )                one extra host, only if failures
-cost(PR)    = hostMin(PR) / 60 x usdPerHostHour                             0.072 for boat large
+cost(PR)    = hostMin(PR) / 60 x usdPerHostHour                             the provider's rate for the class
 ```
 
-Customer's CI shape on boat: boot 0.3 + build 7.1 (CI figure; on the cell it is higher, section 15.1) + suite 10 = 17.4
-per shard, 3 shards = 52 host-min = $0.062. The target of about 40 host-min needs the build below 3 min per shard (the
+Customer's CI shape on the host: boot 0.3 + build 7.1 (CI figure; on the cell it is higher, section 15.1) + suite 10 = 17.4
+per shard, 3 shards = 52 host-min (priced at the provider's per-minute rate). The target of about 40 host-min needs the build below 3 min per shard (the
 incremental PR side) or fewer shards. Re-runs: PR re-run 0.2 x suite for 5 failed specs of 30 s each = 3 host-min; main
-re-run host 0.3 + 3 = about 4 host-min. A red PR costs about 7 host-min more (about $0.008). A green PR costs nothing
+re-run host 0.3 + 3 = about 4 host-min. A red PR costs about 7 host-min more. A green PR costs nothing
 extra. Baseline: 3 shards x (0.3 + 10) = 31 host-min per main commit, no build. At 20 main commits a day: 620 host-min,
 $0.74 a day.
 
@@ -763,7 +762,7 @@ reason, like `MachineMinutesChanged`.
 | Failure | What happens |
 |---|---|
 | Template missing | The shard host boots from the cell base and builds the **PR side** cold (the same as a Run today); the suite run takes longer (build 20+ min on the cell, section 15.1); a template build is requested; the check says "started without the template" |
-| boat host unavailable (`host_unavailable`) | The shard is retried on a new host once; two failures: its specs are `not_run`, re-queued onto the other shards' hosts when they finish, else `unclassified/not_run` |
+| agent37 host unavailable (`host_unavailable`) | The shard is retried on a new host once; two failures: its specs are `not_run`, re-queued onto the other shards' hosts when they finish, else `unclassified/not_run` |
 | Shard crash (runner dies, host lost mid-shard) | Specs with a result stay; the rest re-run **once** on a new host (same plan slice); a second crash: `infra`, not a regression |
 | Services unhealthy in the PR side | The Run's existing boot verdict (`could_not_boot`) applies in Run mode; in CI mode the suite is `infra`, check `failure` (`infra`, never `neutral`) with the boot error |
 | Re-run main host cannot start | 9.5 |
@@ -799,14 +798,13 @@ reason, like `MachineMinutesChanged`.
 
 ### 15.1 Contradictions with the decided shape (found in the code)
 
-1. **boat admits only Kodus's org** (`host-providers.md` 8.2, `admission.allowOrgs`; the template step refuses other
-   orgs). A customer's suite cannot run on boat hosts until legal accepts customer data at rest there. Until then
+1. **agent37 admits only Kodus's org** (`host-providers.md` 8.2, `admission.allowOrgs`; the template step refuses other
+   orgs). A customer's suite cannot run on agent37 hosts until legal accepts customer data at rest there. Until then
    the decided shape runs only for Kodus's own org; the cost model does not change when an AWS `perRun` pool
    exists (documented, not built: `host-providers.md` 9.3).
 2. **The PR side must be built on every shard host.** The template is main's build; a PR needs its own. The cell's
    PR build measures 17 to 31 min on this repository family (`incremental-pr-side.md` table) against 7.1 min on CI,
-   and with 3 shards the build is paid 3 times (no cross-host image sharing on boat: "boat pools do not use" the bake
-   registry). The target of about 40 host-min is **not reachable without the incremental PR side** (on hold) or a
+   and with 3 shards the build is paid 3 times (no cross-host image sharing while pools have no registry: the dev stack runs with none for now, `shared-image-store.md`). The target of about 40 host-min is **not reachable without the incremental PR side** (on hold) or a
    build-once-share step. Without it a PR run is about 3 x (20 + 10) = 90 host-min. See D5.
 3. **`exec` cannot carry a 10 to 25 min command**: `timeoutMs` max 600 s and 192 KiB output per call
    (`messages.ts:27`). Worked around with a detached command and polling (section 4).
@@ -910,7 +908,7 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
     selection skipped and the full run fails stores a `selection_miss` with the changed files and switches the
     environment to full for `M` PRs; two misses in ten shadows turn selection off; the shadow run never publishes or
     blocks the PR check.
-20. **Live validation** (through the product, `verify-runtime`): the seeded fixture on the dev stack with a boat pool
+20. **Live validation** (through the product, `verify-runtime`): the seeded fixture on the dev stack with an agent37 pool
     for Kodus's org; the seeded PR set selected vs full (recall 100%, saving reported); measure section 16; then the
     customer-shaped repository, reading its data only.
 
@@ -935,7 +933,7 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
 | D4 | Check conclusion for `unclassified` without regression, and `strict` gate | `neutral` by default; `suite.gate: strict` per repo |
 | D5 | PR build cost on N hosts | do the incremental PR side first, or cap shards to 2 on large-build repositories until it ships; do not build a registry just for this |
 | D6 | Baseline lag after a main push | have the baseline wait for the template; show "baseline pending" and use the nearest ancestor baseline; a push-driven setup request if the 24 h pass is too slow |
-| D7 | Customer orgs on boat | wait for legal; meanwhile run for Kodus's org and build the AWS `perRun` adapter if a customer is first |
+| D7 | Customer orgs on agent37 | wait for legal; meanwhile run for Kodus's org and build the AWS `perRun` adapter if a customer is first |
 | D8 | Videos | off by default, failed specs only when enabled |
 | D9 | Suite in Run mode in parallel with probes, or after | in parallel, from the start of the Run: the suite runs on its own hosts, not the PR claim (decided with the parallel start) |
 | D10 | Server coverage method per spec | `v8.takeCoverage()` flushed through a small hook the baseline injects (`NODE_OPTIONS` preload) at spec boundaries; fall back to timestamps against periodic dumps; no APM agent |
@@ -958,4 +956,4 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
   https://nx.dev/docs/kb/flaky-tests-in-ci, https://blog.gradle.org/how-we-handle-flaky-tests-in-gradle,
   https://www.harness.io/blog/flaky-test-tooling-landscape-2026 (found by search; Datadog, Nx and Tuist points are the
   search summary, not read in full; Buildkite Test Engine was not found).
-- boat limits: https://docs.boat.dev/limits.md (cited by `host-providers.md`).
+- agent37 VM instances: https://www.agent37.com/docs/agents-api/vm-instances (cited by `host-providers.md`).

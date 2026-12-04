@@ -16,7 +16,7 @@ import { PgPhysicalAdmissionDirectory } from './physical-admission-directory';
 const database = isolatedDatabase(process.env.RUNTIME_IT_DATABASE_URL ?? '', 'admission_sides');
 const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
 
-const BOAT = 'boat-perrun';
+const PERRUN = 'agent37-perrun';
 const MEDIUM = { memoryMb: 8192, cpus: 4 };
 const HOST = { memoryMb: 15_360, cpus: 8 };
 
@@ -52,8 +52,8 @@ const HOST = { memoryMb: 15_360, cpus: 8 };
             await db.query(`UPDATE runtime.runtime_cell_sessions SET disconnected_at = now() WHERE disconnected_at IS NULL`);
             const org = `org-${randomUUID()}`;
             await db.query(
-                `INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle, weight, spec, status) VALUES ($1, 'kodus', 'boat', 'perRun', 100, $2, $3)`,
-                [BOAT, JSON.stringify({ admission: { allowOrgs: [org] }, labels: { isolation: 'microvm' } }), JSON.stringify({ scalable: true, ...(hostClass ? { hostClass } : {}) })],
+                `INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle, weight, spec, status) VALUES ($1, 'kodus', 'agent37', 'perRun', 100, $2, $3)`,
+                [PERRUN, JSON.stringify({ admission: { allowOrgs: [org] }, labels: { isolation: 'microvm' } }), JSON.stringify({ scalable: true, ...(hostClass ? { hostClass } : {}) })],
             );
             await fn(db, new PgHubStore(db), org);
         } finally {
@@ -65,7 +65,7 @@ const HOST = { memoryMb: 15_360, cpus: 8 };
         const cellId = `it-cell-${randomUUID()}`;
         await db.query(
             `INSERT INTO runtime.runtime_cells (cell_id, organization_id, owner, topology, certificate_serial, pool_id, bound_key, host_id) VALUES ($1, NULL, 'kodus', 'fleet', 'ff', $2, $3, $4)`,
-            [cellId, BOAT, boundKey, `host-${randomUUID()}`],
+            [cellId, PERRUN, boundKey, `host-${randomUUID()}`],
         );
         await s.upsertSession({ cellId, replicaId: 'r', replicaUrl: `u-${cellId}`, owner: 'kodus', driver: 'fake', sessionEpoch: randomUUID(), maxClaimSize: { memoryMb: 12_288, cpus: 6 } });
         await s.heartbeat(cellId, 'r', 4);
@@ -130,7 +130,7 @@ const HOST = { memoryMb: 15_360, cpus: 8 };
             expect(await freeSlots(db, baseHost)).toBe(3);
             expect(await freeSlots(db, prHost)).toBe(3);
             const pools = (await db.query(`SELECT DISTINCT pool_id FROM runtime.runtime_cells WHERE cell_id = ANY($1)`, [[baseHost, prHost]])).rows;
-            expect(pools).toEqual([{ pool_id: BOAT }]);
+            expect(pools).toEqual([{ pool_id: PERRUN }]);
             // A retry finds the same reservation, never a second debit.
             expect(await d.reserve(sideOf(req, 'base'))).toMatchObject({ status: 'located', cell: { cellId: baseHost } });
             expect(await freeSlots(db, baseHost)).toBe(3);

@@ -39,7 +39,7 @@ What this is not: a replacement for deploy pipelines, release automation or a ma
 | `SuiteMode` `run \| ci \| baseline \| shadow` | `libs/runtime/contracts/runtime-commands.ts:446` | CI mode is the entry this design widens; `shadow` already means "run, never publish, never block" |
 | Detached exec and polling | `worker/suite/detached-exec.ts` | Every job's command (a 10 s lint and a 40 min build use the same path); `exec` caps at 600 s and 192 KiB per call |
 | Claim consumer `suite`, bound key `suite:<org>/<run>/<shard>`, extra hosts 62 and 63 | `libs/runtime/contracts/enums.ts:170`, `per-run-host.ts` | Model for a `ci` consumer and bound key (section 4) |
-| Environment template (boat saved snapshot of main's build), PR image once for all shards, build cache | host-providers 8.2, shared-image-store 14 and 15, build-cache 3 | The image and the cache of every job (sections 4 and 8) |
+| Environment template (agent37 template of main's build), PR image once for all shards, build cache | host-providers 8.2, shared-image-store 14 and 15, build-cache 3 | The image and the cache of every job (sections 4 and 8) |
 | Machine sizes `small` 2 CPU / 4 GB, `medium` 4 / 8, `large` 8 / 16 | `libs/runtime/contracts/machine-size.ts:27` | `machine:` of a job |
 | Workflow reader: job names, run commands (cut at 140 chars), env names, matrix size, `--record` stripping, never values | `libs/runtime/api/application/recipe-author/ci-evidence.ts`, `suite-candidate.ts` | Starting point of the importer (section 3.2); it keeps no values by design, so the importer is a second reader with its own rules |
 | Check publisher with its own key per slot, 50 annotations per request | `libs/runtime-publish`, e2e-suites 10.1 | One slot per job plus a roll-up (section 7) |
@@ -241,7 +241,7 @@ A job gets a **claim** (consumer `ci`, side `pr` or `base`), not a host. A `perR
 - **Lifecycle.** The same `fleet.perRun` workflow, `snapshots: false`, destroyed when the run's last claim ends; the dead-man TTL and
   `maxRunMinutes` 120 stand. A `tests` job keeps its shard hosts as today, and its extra hosts 62 and 63 (fresh and main) are the
   generalization point: main-side jobs of the classifier (7.3) use the template host.
-- **Boat admission.** Only Kodus's own org is admitted on boat until legal accepts customer data at rest (decided; host-providers 14.2).
+- **agent37 admission.** Only Kodus's own org is admitted on agent37 until legal accepts customer data at rest (decided; host-providers 14.2).
   CI writes more at rest than a suite (logs, artifacts, caches, per-push) so the same gate covers it (section 16, D1).
 
 ### 4.3 Run mode and CI mode with several jobs
@@ -365,7 +365,7 @@ writes only a scope no main job reads.**
 mount, not a download**: the template snapshot already holds the cache the default branch built. That is the same lever the fast-runner
 vendors pitch (Blacksmith's sticky disks: NVMe next to the runner, a cache of a few GB restored in seconds in the vendor's own benchmark against about
 a minute for GitHub's cache; Namespace's cache volumes shared across runs; Depot's cache "scoped by repository, not by branch"), obtained
-because the template is a boat snapshot. These are vendor figures, not ours; step 7 measures ours.
+because the template is an agent37 snapshot. These are vendor figures, not ours; step 7 measures ours.
 
 - **PR scope** is content-addressed tars in the image store under `o-<org>/pci-<env>-<pr>` (the shared-image-store 7 precedent: a PR claim
   writes a repository of its own that setup, template and main never read). It lets the second push of a PR start warm. A fork PR's scope is
@@ -404,16 +404,16 @@ calls a provider (demand rows only), the pure rules live in `libs`, queries live
 
 ```
 hostMin(job)   = share(job) x ( boot_share + pull_share + restore + run )          share = job cpus / host cpus, from `machine:`
-hostMin(run)   = sum over hosts of the minutes the host is held                     what boat bills; packing lowers it
-cost(run)      = hostMin(run) / 60 x usdPerHostHour                                 0.072 for boat `large` (host-providers.md:223)
+hostMin(run)   = sum over hosts of the minutes the host is held                     what the provider bills (agent37, per minute awake); packing lowers it
+cost(run)      = hostMin(run) / 60 x usdPerHostHour                                 the provider's rate for the class (host-providers.md)
 reruns, main   = the e2e-suites 12.2 formula, per job
 ```
 
 - **Attribution vs billing.** The bill is host-minutes (a host is held while any claim lives); the report attributes by `share`. A
   1-CPU lint packed beside seven others is billed one eighth of the host while it runs and carries its share of the boot. The usage
   report shows both so the sum is exact.
-- **Order of magnitude, for sizing and not as a price.** boat `large` at list price is about $0.0012 per host-minute, so about $0.00015
-  per vCPU-minute. Depot's public Developer plan lists $0.006 per minute beyond the included 2,000 (the runner size behind that figure is
+- **Order of magnitude, for sizing and not as a price.** The previous provider's (boat, removed 2026-12-04) `large` at list price was about $0.0012 per host-minute, so about $0.00015
+  per vCPU-minute; agent37 bills per minute awake, and its rate is read from its price list, not from here. Depot's public Developer plan lists $0.006 per minute beyond the included 2,000 (the runner size behind that figure is
   not on the page read: unverified). The ratio is capacity cost against a retail price: it leaves out the control plane, the registry,
   logs at rest and margin. It says the unit economics are not what blocks this; it says nothing about what to charge (D12).
 - **What each lever moves:** selection (6.1) for `tests` jobs; lazy main (7.3); packing; main-scope caches (no download); one PR image
@@ -511,7 +511,7 @@ The Earthly post is the design brief: prospects could not verify a claim without
    Minimum 50 PRs and 7 days; a PR with no pair (they skipped a path filter) is not counted either way.
 3. **Cut over.** The customer adds `Kody CI` as a required check beside theirs for two weeks, then removes theirs. Rollback is
    removing ours from required: no data to move.
-4. **First customer is us.** Admission limits boat to Kodus's org (D1), so the first parity run is the Kodus repository's own
+4. **First customer is us.** Admission limits agent37 to Kodus's org (D1), so the first parity run is the Kodus repository's own
    workflows. That is both the only allowed run and the best dogfood, and its report is the proof a prospect is shown.
 
 ## 14. What we deliberately do not do
@@ -569,7 +569,7 @@ The Earthly post is the design brief: prospects could not verify a claim without
 14. **Parity harness** (the shadow of section 13): pair recorder reading GitHub check runs; the report. Test first: a pair table from a
     seeded set of 20 PRs with known disagreements gives the exact matrix; a PR with no theirs is excluded.
 15. **Live validation** through the product (the `verify-runtime` flow): the Kodus repository's own workflows imported, shadow for 7 days on the
-    dev stack and a boat pool for Kodus's org, section 13's gate read. Customer-shaped repositories: read their data only, no changes.
+    dev stack and an agent37 pool for Kodus's org (the live provider test is `agent37-live`, `RUNTIME_AGENT37_LIVE_TEST=1`), section 13's gate read. Customer-shaped repositories: read their data only, no changes.
 
 ## 16. Contradictions with decided items (flagged, not overridden)
 
@@ -581,7 +581,7 @@ egress-allowlist (decided 13/11, not re-read). A conflict with a table not read 
 |---|---|---|---|
 | C1 | e2e-suites 2: "one engine, two entry points (Run mode, CI mode)"; CI mode = PR side only, a GitHub check, no Kody verdict | CI mode becomes the general path and the suite one job of it; the suite's `suite_ci` column and `RUNTIME_SUITE_CI` become the "ci on" switch | Extends, does not reverse: Run mode is untouched, the suite engine is the same, `suiteRunId` idempotency stops a double run (4.3). Needs the owner to confirm that "CI mode" is the name of the general thing |
 | C2 | e2e-suites 3 and S-52: the recipe (and the suite block) is read from the default branch; a PR's edit never applies to that PR | Jobs' commands come from the PR head (6.2, 11.2) | Narrowing: policy fields stay from main (clamp); only commands come from the PR. The suite block stays decided. **Owner decision D2** |
-| C3 | host-providers 14.2, 8.2: boat admits only Kodus's org; the template step refuses other orgs | CI writes more customer data at rest (logs, artifacts, PR caches) per push | Not reversed. The same `allowOrgs` gate; legal's list grows by logs, artifacts and caches. First parity run is Kodus's own repository |
+| C3 | host-providers 14.2, 8.2: agent37 admits only Kodus's org; the template step refuses other orgs | CI writes more customer data at rest (logs, artifacts, PR caches) per push | Not reversed. The same `allowOrgs` gate; legal's list grows by logs, artifacts and caches. First parity run is Kodus's own repository |
 | C4 | host-providers "a perRun host serves one bound key"; the `suite:` key | New `ci:<org>/<run>/<n>` key and several claims per host | Held: one key, one org, one CI run per host; the packing never crosses them (4.2) |
 | C5 | build-cache 3 and 4: "Nothing else pushes" (only the default branch's setup) | PR-scope tool caches are written by PR claims | Same precedent as shared-image-store 7 (a PR writes its own repository that main never reads); S-52 holds because nothing main reads is writable by a PR. Needs `scope` values in the store's grants (`pr-deps`) |
 | C6 | e2e-suites 5 and 12: suite timers 60 min total, host `maxRunMinutes` 120, 3 to 6 hosts per suite | A CI run is wider and may be longer | Per-job 60, per-run 120 stand; the width is bounded by `RUNTIME_CI_MAX_HOSTS` (new, default 8). A job over 60 min is not supported (section 5) |
@@ -616,7 +616,7 @@ Events and metrics, closed labels: `runtime.ci.run{mode,outcome}`, `runtime.ci.j
 
 | # | Decision | Recommendation |
 |---|---|---|
-| D1 | Customer orgs on boat for CI (legal, data at rest) | Wait for legal; build and prove on Kodus's own org; the AWS `perRun` adapter if a customer is first (the e2e D7 answer, unchanged) |
+| D1 | Customer orgs on agent37 for CI (legal, data at rest) | Wait for legal; build and prove on Kodus's own org; the AWS `perRun` adapter if a customer is first (the e2e D7 answer, unchanged) |
 | D2 | Which definition runs: PR head with clamped policy (6.2) or the default branch only | PR head for commands, clamp for policy. A repository that wants the strict form sets `ci.trust: main` and then the default branch's file runs |
 | D3 | Claim consumer: add `ci`, or reuse `suite` for everything | Add `ci`; keep `suite` for the Run stage and tests-engine claims until a later rename. Two consumers cost one migration of labels; one consumer hides a meaning |
 | D4 | File name and place: `.kodus/ci.yaml` worker-only (3.1 C) | Yes |

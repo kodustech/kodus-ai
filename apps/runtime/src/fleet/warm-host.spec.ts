@@ -16,7 +16,7 @@ type Warm = { perEnvironment: number; idleMinutes?: number; maxHosts?: number };
 const spec = (warm?: Warm) =>
     parseHostPool({
         kind: 'HostPool',
-        name: 'boat-eu-perrun',
+        name: 'agent37-eu-perrun',
         scope: 'kodus',
         provider: 'fake',
         lifecycle: 'perRun',

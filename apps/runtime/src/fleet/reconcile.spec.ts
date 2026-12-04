@@ -8,7 +8,7 @@ import { FakeClock, InMemoryFleetStore } from './testing';
 
 const perRun = parseHostPool({
     kind: 'HostPool',
-    name: 'boat-eu-perrun',
+    name: 'agent37-eu-perrun',
     scope: 'kodus',
     provider: 'fake',
     lifecycle: 'perRun',
@@ -129,12 +129,35 @@ describe('the fleet reconcile pass', () => {
         expect([...w.provider.hosts.values()].filter((h) => h.tags.host === 'host-new' && h.state !== 'gone')).toHaveLength(1);
     });
 
-    it("a boat pool takes no Run until its cell base is a ready saved image, so placement moves Runs on instead of failing them", async () => {
+    it('a pool whose spec this fleet cannot read (its provider removed) is written unscalable, so placement stops sending it Runs', async () => {
         const w = world();
-        const boatPool = (base?: string) => parseHostPool({ ...perRun, name: base ? 'boat-based' : 'boat-baseless', provider: 'boat', hostClass: { kind: 'HostClass', name: 'boat-large-cell', provider: 'boat', boat: { type: 'large', ...(base ? { base } : {}) } } });
-        const based = w.store.addPool(boatPool('kodus-cell-r42-gvisor'));
-        const baseless = w.store.addPool(boatPool());
-        const deps = { ...w.deps, providerFor: (k: string) => (k === 'fake' || k === 'boat' ? w.provider : undefined) };
+        w.store.invalidPools.set('retired-provider-dev', { scalable: true, hostClass: { memoryMb: 16384, cpus: 8 } });
+        await reconcileOnce(w.deps);
+        expect(w.store.invalidPools.get('retired-provider-dev')).toMatchObject({ scalable: false, reason: 'invalid_spec' });
+        expect(w.started).toEqual([]);
+    });
+
+    it('logs an unreadable pool spec once, not on every pass, and again if it breaks after reading fine', async () => {
+        const w = world();
+        const logs: string[] = [];
+        const deps = { ...w.deps, log: (m: string, f: Record<string, unknown>) => void logs.push(`${m}:${f.poolId}`) };
+        w.store.invalidPools.set('retired-provider-dev', { scalable: false, reason: 'invalid_spec' });
+        await reconcileOnce(deps);
+        await reconcileOnce(deps);
+        expect(logs.filter((l) => l === 'fleet.pool.invalid_spec:retired-provider-dev')).toHaveLength(1);
+        w.store.invalidPools.delete('retired-provider-dev');
+        await reconcileOnce(deps);
+        w.store.invalidPools.set('retired-provider-dev', { scalable: false, reason: 'invalid_spec' });
+        await reconcileOnce(deps);
+        expect(logs.filter((l) => l === 'fleet.pool.invalid_spec:retired-provider-dev')).toHaveLength(2);
+    });
+
+    it("an agent37 pool takes no Run until its cell base is a ready saved image, so placement moves Runs on instead of failing them", async () => {
+        const w = world();
+        const perRunPool = (base?: string) => parseHostPool({ ...perRun, name: base ? 'agent37-based' : 'agent37-baseless', provider: 'agent37', hostClass: { kind: 'HostClass', name: 'agent37-large-cell', provider: 'agent37', agent37: { size: '4x16', ...(base ? { base } : {}) } } });
+        const based = w.store.addPool(perRunPool('kodus-cell-r42-gvisor'));
+        const baseless = w.store.addPool(perRunPool());
+        const deps = { ...w.deps, providerFor: (k: string) => (k === 'fake' || k === 'agent37' ? w.provider : undefined) };
         for (const poolId of [based, baseless]) w.store.addDemand({ poolId, boundKey: `run:org-a/${poolId}`, organizationId: 'org-a', environmentId: 'env-1', runId: poolId });
         await reconcileOnce(deps);
         expect(w.store.pools.get(based)!.status).toMatchObject({ scalable: false, reason: 'base_missing' });
@@ -144,6 +167,42 @@ describe('the fleet reconcile pass', () => {
         await reconcileOnce(deps);
         expect(w.store.pools.get(based)!.status.scalable).toBe(true);
         expect(w.started.map((s) => s.poolId)).toEqual([based]);
+    });
+
+    // The account holds so many hosts awake at once (agent37: memory under its limit). The pass starts only what fits, a Run's
+    // host before a suite shard's, and a full account is a queue: the pool stays scalable and the rest waits, open.
+    it("starts only the hosts the account has room for, a Run's before a suite's shards, and a full account leaves the rest waiting", async () => {
+        const w = world();
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        const deps = { ...w.deps, log: (m: string, f: Record<string, unknown>) => void logs.push([m, f]) };
+        let account = { canStart: true, activeHosts: 0, maxActiveHosts: 1 as number | null };
+        w.provider.quotas = async () => ({ ...account, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        for (const shard of [0, 1, 2]) w.store.addDemand({ poolId: w.poolId, boundKey: `suite:org-a/sr-1/${shard}`, organizationId: 'org-a', environmentId: 'env-1', runId: 'sr-1' });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-1', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+
+        await reconcileOnce(deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1']);
+        expect(w.store.pools.get(w.poolId)!.status).toMatchObject({ scalable: true });
+        expect(logs).toContainEqual(['fleet.pool.waiting_for_room', { poolId: w.poolId, waiting: 3, started: 1 }]);
+
+        // The Run's host is awake: the account is full, nothing more starts, and placement still sends the pool Runs.
+        account = { canStart: false, activeHosts: 1, maxActiveHosts: 1 };
+        await reconcileOnce(deps);
+        expect(w.started).toHaveLength(1);
+        expect(w.store.pools.get(w.poolId)!.status).toMatchObject({ scalable: true });
+
+        // The Run's host ended: the oldest shard takes the room.
+        account = { canStart: true, activeHosts: 0, maxActiveHosts: 1 };
+        await reconcileOnce(deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1', 'suite:org-a/sr-1/0']);
+    });
+
+    it('with room for several, starts that many in one pass and no more', async () => {
+        const w = world();
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 1, maxActiveHosts: 3, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        for (const r of [1, 2, 3, 4]) w.store.addDemand({ poolId: w.poolId, boundKey: `run:org-a/r-${r}`, organizationId: 'org-a', environmentId: 'env-1', runId: `r-${r}` });
+        await reconcileOnce(w.deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1', 'run:org-a/r-2']);
     });
 
     it('leaves a pooled pool alone: its loop is not built', async () => {

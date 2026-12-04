@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 
 // The saved-snapshot name of an environment's template (docs/runtime/host-providers.md §8.2):
-// kodus-env-<org-hash>-<env-hash>-<fingerprint>. boat names are at most 63 lowercase characters
+// kodus-env-<org-hash>-<env-hash>-<fingerprint>. provider image names are at most 63 lowercase characters
 // (^[a-z0-9][a-z0-9-]{0,62}$), and a provider's snapshot list should not carry an org's id, so org and
 // environment go in as short hashes; the build fingerprint's first 16 hex characters name the build, and a short
 // hash of the cell base it was built from ends it (55 characters in all).

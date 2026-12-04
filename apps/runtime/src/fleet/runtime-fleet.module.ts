@@ -15,11 +15,11 @@ import { PgEgressHostsReader } from './egress-hosts';
 import { PgFleetStore } from './fleet-store';
 import { fleetPost, HubFleetClient } from './hub-fleet-client';
 import type { TemplateResolver } from './per-run-host';
-import { BoatHostProvider } from './providers/boat/boat-provider';
+import { Agent37HostProvider } from './providers/agent37/agent37-provider';
 import { ProviderRegistry } from './providers/registry';
 import { PgTemplateSetupStore } from '@libs/runtime/run/adapters/pg-template-setup.store';
 import { SetupRecordBakeProbe } from './template/bake-probe';
-import { BoatSetupHost, type HostSealer } from './template/boat-setup-host';
+import { SetupHost, type HostSealer } from './template/setup-host';
 import { HubHostSealer } from './template/hub-host-sealer';
 import { buildEnvironmentTemplate } from './template/build-template';
 import { PgKeptBuildHostStore } from './template/kept-build-hosts';
@@ -48,10 +48,10 @@ export const FLEET_HOST_SEALER = Symbol('FLEET_HOST_SEALER');
 /** The `TemplateSetupRequester` that asks the setup request path for an environment's setup on its template host. Absent: no template is built. */
 export const FLEET_TEMPLATE_SETUP_REQUESTER = Symbol('FLEET_TEMPLATE_SETUP_REQUESTER');
 
-/** The providers this config holds: boat when its key is configured, the fake one only in dev. */
+/** The providers this config holds: agent37 when its key is configured, the fake one only in dev. */
 export function providersOf(config: FleetConfig, extra: HostProvider[] = []): ProviderRegistry {
     return new ProviderRegistry([
-        ...(config.boat ? [new BoatHostProvider({ apiUrl: config.boat.apiUrl, apiKey: config.boat.apiKey, installation: config.installation })] : []),
+        ...(config.agent37 ? [new Agent37HostProvider({ ...config.agent37, installation: config.installation })] : []),
         ...(config.fakeProvider ? [new FakeHostProvider({ installation: config.installation, startState: 'running' })] : []),
         ...extra,
     ]);
@@ -90,22 +90,23 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         const log = (msg: string, fields: Record<string, unknown>) => this.logger.write('info', msg, fields);
         const templateStore = new PgTemplateStore(this.pool);
         const keptHosts = new PgKeptBuildHostStore(this.pool);
-        // What a class with boat's network policy adds to its own list: the recommended list and the environment's approvals.
+        // What a class with a provider network policy adds to its own list: the recommended list and the environment's approvals.
         const egressHosts = new PgEgressHostsReader(this.pool);
         let templates: TemplateResolver = this.templates ?? new StoreTemplateResolver(templateStore);
         // What warm hosts read: the same rows, never the resolver that starts a build for an environment with no template.
         const warmTemplates: TemplateResolver = this.templates ?? new StoreTemplateResolver(templateStore);
         // The environment template builder runs only where it can seal a host and ask for the setup on it.
-        const boat = this.providers.get('boat');
-        if (boat && this.requester && !this.templates) {
+        // The image provider (agent37) builds the environment templates.
+        const imageProvider = this.providers.get('agent37');
+        if (imageProvider && this.requester && !this.templates) {
             // A template build's own setup record (runtime_template_setups, by setup key): only the bake probe reads it.
             const templateSetups = new PgTemplateSetupStore(this.pool);
-            const allBoatPools = async () => (await store.controlledPools()).pools.filter((p) => p.pool.provider === 'boat' && p.pool.lifecycle === 'perRun').map((p) => ({ poolId: p.poolId, pool: p.pool }));
-            const boatPoolsOf = async (organizationId: string) => (await allBoatPools()).filter((p) => !p.pool.admission || p.pool.admission.allowOrgs.includes(organizationId));
+            const allImagePools = async () => (await store.controlledPools()).pools.filter((p) => p.pool.provider === imageProvider.kind && p.pool.lifecycle === 'perRun').map((p) => ({ poolId: p.poolId, pool: p.pool }));
+            const imagePoolsOf = async (organizationId: string) => (await allImagePools()).filter((p) => !p.pool.admission || p.pool.admission.allowOrgs.includes(organizationId));
             const poll = { sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), attempts: 360, intervalMs: 10_000 };
             const setupHosts = new RequestingSetupHost(
-                new BoatSetupHost({
-                    provider: boat,
+                new SetupHost({
+                    provider: imageProvider,
                     hub,
                     probe: new SetupRecordBakeProbe(templateSetups),
                     sealer: this.sealer ?? new HubHostSealer({ hub, poll: { sleep: poll.sleep, attempts: 40, intervalMs: 3_000 } }),
@@ -120,23 +121,24 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             );
             const trigger = fleetTemplateTrigger(this.pool, {
                 store: templateStore,
+                // Only the image provider's pools: a pool of another provider builds no template here.
                 poolOf: async (poolId) => {
                     const p = await store.pool(poolId);
-                    return p ? { poolId, pool: p.pool } : null;
+                    return p && p.pool.provider === imageProvider.kind ? { poolId, pool: p.pool } : null;
                 },
-                boatPoolsOf,
-                build: (req) => buildEnvironmentTemplate(req, { store: templateStore, kept: keptHosts, provider: boat, setupHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
+                imagePoolsOf,
+                build: (req) => buildEnvironmentTemplate(req, { store: templateStore, kept: keptHosts, provider: imageProvider, setupHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
                 log,
                 metrics: this.metrics,
             });
             templates = new TriggeringTemplateResolver(templates, trigger);
             this.templateTrigger = trigger;
             const pass = new TemplateRebuildPass(new PgDistributedLocks(this.pool), { setups: new PgSetupCandidates(this.pool), templates: templateStore, freshness: c.templateFreshness,
-                boatPools: allBoatPools,
+                imagePools: allImagePools,
                 // A setup host the provider lists as gone or failed (or does not list) belongs to no live build.
                 liveSetupHosts: async () => {
                     try {
-                        const live = (await boat.list({ installation: c.installation })).filter((h) => h.state !== 'gone' && h.state !== 'failed');
+                        const live = (await imageProvider.list({ installation: c.installation })).filter((h) => h.state !== 'gone' && h.state !== 'failed');
                         // A resumed kept host keeps the tag it was created with; the build running on it is enrolled under its own id.
                         const resumed = new Map<string, string>();
                         for (const k of await keptHosts.all()) if (k.buildHostId) resumed.set(k.hostTag, k.buildHostId);
@@ -145,10 +147,10 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                         return null;
                     }
                 },
-                trigger, images: boat.images, metrics: this.metrics, now: () => Date.now(), log });
+                trigger, images: imageProvider.images, metrics: this.metrics, now: () => Date.now(), log });
             this.rebuildTimer = setInterval(() => void pass.tick(), TEMPLATE_REBUILD_INTERVAL_MS);
             this.rebuildTimer.unref?.();
-            const keptSweep = new KeptBuildHostSweep({ store: keptHosts, provider: boat, pools: allBoatPools, log });
+            const keptSweep = new KeptBuildHostSweep({ store: keptHosts, provider: imageProvider, pools: allImagePools, log });
             this.keptTimer = setInterval(() => void keptSweep.tick().catch((e) => log('template.kept_sweep_failed', { error: (e as Error).name })), KEPT_SWEEP_INTERVAL_MS);
             this.keptTimer.unref?.();
         }

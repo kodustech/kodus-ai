@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto';
 
-import { cellBaseOf, type HostPool } from '@libs/runtime/fleet/pool';
+import { cellBaseOf, IMAGE_PROVIDERS, type HostPool } from '@libs/runtime/fleet/pool';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
@@ -12,7 +12,7 @@ import { refreshFingerprintOf } from './template-freshness';
 import type { FleetMetrics } from '../fleet-metrics';
 import { TEMPLATE_FAILURE_BACKOFF_MS, type TemplateStore } from './template-store';
 
-// When an environment's template gets built (docs/runtime/host-providers.md §8.2): (a) a perRun boat pool has
+// When an environment's template gets built (docs/runtime/host-providers.md §8.2): (a) a perRun image pool has
 // demand for a Run whose environment has no ready template, without blocking that Run (it boots from the cell
 // base meanwhile); (b) an environment's setup finishes on the default branch with a new fingerprint. At most one
 // build per environment at a time (this process; the template row's `building` state is the durable mark).
@@ -37,8 +37,8 @@ export interface TemplateTriggerDeps {
     environmentSetups: { get(environmentId: string): Promise<EnvironmentSetupRecord | null> };
     /** The pool a Run's demand is on. */
     poolOf(poolId: string): Promise<{ poolId: string; pool: HostPool } | null>;
-    /** The boat perRun pools that may build templates for the org. */
-    boatPoolsOf(organizationId: string): Promise<Array<{ poolId: string; pool: HostPool }>>;
+    /** The perRun pools of the installation's image provider (IMAGE_PROVIDERS) that may build templates for the org. */
+    imagePoolsOf(organizationId: string): Promise<Array<{ poolId: string; pool: HostPool }>>;
     build(req: BuildTemplateRequest): Promise<BuildTemplateResult>;
     /** Absent: no baseline is asked for when a template turns ready. */
     baselines?: SuiteBaselineRequester;
@@ -122,7 +122,7 @@ export class TemplateBuildTrigger {
      * look at the build (`TemplateResolver.build`) sees it and waits; it never waits for the build itself.
      */
     async onDemand(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string }): Promise<void> {
-        if (!req.environmentId || req.provider !== 'boat') return;
+        if (!req.environmentId || !IMAGE_PROVIDERS.has(req.provider)) return;
         try {
             const stored = await this.d.poolOf(req.poolId);
             if (!stored || (await this.d.store.readyName(req.organizationId, req.environmentId, req.poolId, cellBaseOf(stored.pool.hostClass) ?? ''))) return;
@@ -137,12 +137,12 @@ export class TemplateBuildTrigger {
 
     /**
      * An environment's setup finished: when it is active on the default branch with a key no template holds yet, build it on every
-     * boat pool. `refresh` (a freshness bound's reason): build the key again beside its ready template, which serves until then.
+     * image pool. `refresh` (a freshness bound's reason): build the key again beside its ready template, which serves until then.
      */
     async onSetupFinished(rec: EnvironmentSetupRecord, opts?: { refresh?: string }): Promise<void> {
         try {
             if (rec.state !== 'active' || rec.refSource !== 'default_branch') return;
-            for (const p of await this.d.boatPoolsOf(rec.organizationId)) await this.start(rec.organizationId, rec.environmentId, p.poolId, p.pool, opts?.refresh);
+            for (const p of await this.d.imagePoolsOf(rec.organizationId)) await this.start(rec.organizationId, rec.environmentId, p.poolId, p.pool, opts?.refresh);
         } catch (e) {
             this.d.log?.('template.trigger_failed', { environmentId: rec.environmentId, error: (e as Error).message });
         }
@@ -150,14 +150,14 @@ export class TemplateBuildTrigger {
 
     /**
      * An environment's setup finished on a main commit and its template is kept (the build inputs did not change): the commit still
-     * gets its baseline suite run, "once per main commit" (e2e-suites.md section 2.1), when a ready template exists on a boat pool for
+     * gets its baseline suite run, "once per main commit" (e2e-suites.md section 2.1), when a ready template exists on an image pool for
      * the shards to start from. The request is idempotent per commit. Never throws.
      */
     async onMainKept(rec: EnvironmentSetupRecord): Promise<void> {
         try {
             const inputKey = bakeFingerprintOf(rec);
             if (!inputKey || !rec.sha || !this.d.baselines || !wantsBaseline(rec)) return;
-            for (const p of await this.d.boatPoolsOf(rec.organizationId)) {
+            for (const p of await this.d.imagePoolsOf(rec.organizationId)) {
                 if (!(await this.d.store.readyName(rec.organizationId, rec.environmentId, p.poolId, cellBaseOf(p.pool.hostClass) ?? ''))) continue;
                 await this.requestBaseline({ organizationId: rec.organizationId, environmentId: rec.environmentId, repositoryId: rec.repositoryId, mainSha: rec.sha, fingerprint: inputKey });
                 return;

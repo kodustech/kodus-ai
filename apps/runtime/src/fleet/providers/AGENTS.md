@@ -4,7 +4,7 @@ The host provider adapters runtime-fleet holds (docs/runtime/host-providers.md Â
 
 ## Owns
 - `registry.ts` `ProviderRegistry`.
-- One folder per adapter (`boat/`), implementing `HostProvider` from `libs/runtime/fleet/host-provider.ts`.
+- One folder per adapter (`agent37/`), implementing `HostProvider` from `libs/runtime/fleet/host-provider.ts`.
 
 ## Does not own
 - The port, the errors and the conformance suite: `libs/runtime/fleet`.

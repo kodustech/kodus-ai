@@ -7,7 +7,7 @@ import { TemplateRebuildPass } from './template-rebuild';
 import { templateKeyOf } from '@libs/runtime/run/build-inputs';
 
 const FP = 'c'.repeat(64);
-const pool = parseHostPool({ kind: 'HostPool', name: 'boat-perrun', scope: 'kodus', provider: 'boat', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'boat', boat: { type: 'large' } } });
+const pool = parseHostPool({ kind: 'HostPool', name: 'agent37-perrun', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'agent37', agent37: { size: '4x16' } } });
 const record = (over: Partial<EnvironmentSetupRecord> = {}) => ({ environmentId: 'env-1', organizationId: 'org-1', repositoryId: 'r', key: 'k', state: 'active', steps: [], blockers: [], refSource: 'default_branch', bakeRefsDigest: FP, ...over }) as EnvironmentSetupRecord;
 const tpl = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint: FP, name: 'n', cellBase: '' };
 
@@ -20,7 +20,7 @@ function world(recs: EnvironmentSetupRecord[], onPool = pool, liveSetupHosts?: (
     const pass = new TemplateRebuildPass(locks, {
         setups: { activeSince: async () => recs },
         templates,
-        boatPools: async () => [{ poolId: 'p', pool: onPool }],
+        imagePools: async () => [{ poolId: 'p', pool: onPool }],
         liveSetupHosts,
         freshness,
         trigger: { onSetupFinished: async (r, o) => void (finished.push(r), opts.push(o)), onMainKept: async (r) => void kept.push(r) },
@@ -58,7 +58,7 @@ describe('the template rebuild pass', () => {
         expect(building.finished).toEqual([]);
     });
     it('builds the template again when the pool moved to a new cell base: the ready one holds the old cell', async () => {
-        const v10 = parseHostPool({ ...pool, hostClass: { ...pool.hostClass, boat: { type: 'large', base: 'kodus-cell-v10' } } } as any);
+        const v10 = parseHostPool({ ...pool, hostClass: { ...pool.hostClass, agent37: { size: '4x16', base: 'kodus-cell-v10' } } } as any);
         const w = world([record()], v10);
         await w.templates.begin({ ...tpl, cellBase: 'kodus-cell-v9' });
         await w.templates.promote(tpl);
@@ -96,13 +96,13 @@ describe('the template rebuild pass', () => {
         await bake.pass.tick();
         expect(bake.finished).toEqual([]);
     });
-    it('builds nothing for an org no boat pool admits', async () => {
+    it('builds nothing for an org no agent37 pool admits', async () => {
         const admitted = parseHostPool({ ...pool, admission: { allowOrgs: ['org-other'] } } as any);
         const finished: EnvironmentSetupRecord[] = [];
         const pass = new TemplateRebuildPass({ withLock: async (_k, fn) => fn(), tryWithLock: async (_k, fn) => fn() }, {
             setups: { activeSince: async () => [record()] },
             templates: new InMemoryTemplateStore(),
-            boatPools: async () => [{ poolId: 'p', pool: admitted }],
+            imagePools: async () => [{ poolId: 'p', pool: admitted }],
             trigger: { onSetupFinished: async (r) => void finished.push(r), onMainKept: async () => undefined },
             now: () => Date.now(),
         });
@@ -143,7 +143,7 @@ describe('the template rebuild pass', () => {
             expect(w.templates.rows[0]).toMatchObject({ state: 'failed', failure: 'watchdog:build_timeout' });
         });
         it('retires a building row on the pool\'s former cell base and builds it again on the new one', async () => {
-            const v30 = parseHostPool({ ...pool, hostClass: { ...pool.hostClass, boat: { type: 'large', base: 'kodus-cell-v30' } } } as any);
+            const v30 = parseHostPool({ ...pool, hostClass: { ...pool.hostClass, agent37: { size: '4x16', base: 'kodus-cell-v30' } } } as any);
             const w = world([record()], v30, async () => new Set(['tpl-old']));
             await w.templates.begin({ ...tpl, cellBase: 'kodus-cell-v29', setupHostId: 'tpl-old' });
             await w.pass.tick();
@@ -267,8 +267,8 @@ describe('the template rebuild pass, keyed by build inputs', () => {
     });
 });
 
-// A replaced template whose delete failed, and the snapshot a failed build may have saved, stayed at boat with nothing left to
-// delete them: each held one of the account's saved snapshots and a daily charge (boat bills a saved snapshot per day).
+// A replaced template whose delete failed, and the snapshot a failed build may have saved, stayed at agent37 with nothing left to
+// delete them: each held one of the account's saved snapshots and a daily charge (agent37 bills a saved snapshot per day).
 describe('the template rebuild pass, deleting the snapshots no template serves', () => {
     beforeEach(() => jest.useFakeTimers({ now: new Date('2026-11-30T12:00:00Z'), doNotFake: ['setImmediate', 'nextTick'] }));
     afterEach(() => jest.useRealTimers());
@@ -282,7 +282,7 @@ describe('the template rebuild pass, deleting the snapshots no template serves',
         const pass = new TemplateRebuildPass(locks, {
             setups: { activeSince: async () => [] },
             templates,
-            boatPools: async () => [{ poolId: 'p', pool }],
+            imagePools: async () => [{ poolId: 'p', pool }],
             trigger: { onSetupFinished: async () => undefined, onMainKept: async () => undefined },
             images: { remove: async (name) => (removed.push(name), remove(name)) },
             metrics: { savedSnapshots: (n) => void saved.push(n) },

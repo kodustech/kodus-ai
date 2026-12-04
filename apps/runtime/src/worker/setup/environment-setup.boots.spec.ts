@@ -31,7 +31,7 @@ function env(acquire: EnvironmentRuntime['acquire']): EnvironmentRuntime {
         release: async () => undefined,
     };
 }
-const ready = (timing?: Claim['timing']): EnvironmentRuntime['acquire'] => async () =>
+const ready = (timing?: Claim['timing'], extra: Partial<Claim> = {}): EnvironmentRuntime['acquire'] => async () =>
     ({
         claimId: 'claim-1',
         cellId: 'cell-1',
@@ -41,6 +41,7 @@ const ready = (timing?: Claim['timing']): EnvironmentRuntime['acquire'] => async
         observer: { id: 'obs', state: 'ready' },
         manifest: { expose: [{ service: 'app', port: 3000, kind: 'http' }], services: [], imageId: 'setup', seedSha: 's' },
         ...(timing ? { timing } : {}),
+        ...extra,
     }) as Claim;
 
 describe('setup boots', () => {
@@ -119,6 +120,19 @@ describe('setup boots', () => {
                 const rec = await testSetupService({ envForSetup: () => env(ready(timing)) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
                 expect(bootDetail(rec)).not.toContain('not saved');
             }
+        });
+
+        // The hub granted no build cache (the pool has no image store, or the grant failed): there was nothing to export to,
+        // and the step says so, apart from an export that ran with a grant and did not land.
+        it('names a missing grant as the reason when the claim was granted no build cache, and only then', async () => {
+            const off = withCache([{ service: 'a', input: 'state_seed', imported: 'off', exported: 'off' }]);
+            const ungranted = await testSetupService({ envForSetup: () => env(ready(off)) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
+            expect(ungranted.state).toBe('active');
+            expect(bootDetail(ungranted)).toBe('cell cell-1; the build cache was not saved: the claim was granted no build cache (no image store on its pool, or the grant failed)');
+
+            const failed = withCache([{ service: 'a', input: 'state_seed', imported: 'hit', exported: 'failed' }]);
+            const granted = await testSetupService({ envForSetup: () => env(ready(failed, { cacheGranted: true })) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
+            expect(bootDetail(granted)).toBe('cell cell-1; the build cache was not saved');
         });
 
         it('a service that failed to export among services that landed is still not saved', async () => {

@@ -10,7 +10,7 @@ import { bootGrantTtlSeconds, ImageStoreService, MAX_BOOT_GRANT_TTL_SECONDS, typ
 // The shard's wait for the PR image its builder pushes (docs/runtime/shared-image-store.md sections 5 and 6).
 
 const SHA = 'a'.repeat(40);
-const session: CellSession = { cellId: 'cell-s', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'docker-gvisor', features: ['imageStore'], poolId: 'boat', boundKey: 'suite:org/s1/0' };
+const session: CellSession = { cellId: 'cell-s', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'docker-gvisor', features: ['imageStore'], poolId: 'agent37', boundKey: 'suite:org/s1/0' };
 const ask = { organizationId: 'org', environmentId: 'env', consumer: 'suite', ref: { side: 'pr' as const, sha: SHA } };
 const image = { fingerprint: 'f'.repeat(64), digest: `sha256:${'d'.repeat(64)}`, bytes: 1, pushMs: 1 };
 

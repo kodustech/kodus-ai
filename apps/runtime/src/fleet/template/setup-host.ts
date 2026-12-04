@@ -1,13 +1,13 @@
 import type { BootstrapPayload, HostProvider } from '@libs/runtime/fleet/host-provider';
 import { ProviderError } from '@libs/runtime/fleet/provider-error';
-import type { HostPool } from '@libs/runtime/fleet/pool';
+import { hasProviderNetwork, type HostPool } from '@libs/runtime/fleet/pool';
 import { boundKeyOfTemplate } from '@libs/runtime/placement/candidate-pools';
 
 import type { EgressHostsReader } from '../egress-hosts';
 import type { HubFleetPort } from '../per-run-host';
 import type { KeptHostRef, SetupHostPort } from './build-template';
 
-// The live SetupHostPort on boat (docs/runtime/host-providers.md §8.2). The setup host is an ordinary cell
+// The live SetupHostPort (docs/runtime/host-providers.md §8.2), on any image provider (IMAGE_PROVIDERS). The setup host is an ordinary cell
 // base host whose fleet token is bound to `template:<org>/<env>`, so the hub places only that environment's
 // setup on it (default branch only). Boot, wait and destroy use the provider and the hub's fleet routes; the two
 // things runtime-fleet cannot do from here are ports: reading how the environment's setup ended (BakeProbe) and
@@ -36,7 +36,7 @@ export interface SealCounts {
     bakeImagesWanted?: number;
 }
 
-export interface BoatSetupHostDeps {
+export interface SetupHostDeps {
     provider: HostProvider;
     /** `connection`: the cell the hub registered for a fleet host (its cell id, connected or not). */
     hub: Pick<HubFleetPort, 'mint' | 'retire'> & { connection(hostId: string): Promise<{ cellId: string | null; connected: boolean }> };
@@ -50,6 +50,12 @@ export interface BoatSetupHostDeps {
     tokenTtlSeconds?: number;
     /** How long a resumed host has to connect its cell again before it is given up (default 18 x 10 s). */
     registerWait?: { attempts: number; intervalMs: number };
+    /**
+     * How long a build waits for room in the provider's account before it makes its host (default 60 x 30 s): the build runs
+     * in the background and no Run waits on it, so an account at its limit (agent37's awake memory) delays it instead of
+     * failing it. Past the wait the build ends `quota_exceeded`, backed off as any failure.
+     */
+    roomWait?: { attempts: number; intervalMs: number };
     log?(msg: string, fields: Record<string, unknown>): void;
     /** The claim hosts a class with a network policy adds to its own list (egress-hosts.ts). Absent: the class's list alone. */
     egressHosts?: EgressHostsReader;
@@ -62,35 +68,54 @@ export class KeptResumeError extends Error {
     }
 }
 
-export class BoatSetupHost implements SetupHostPort {
+export class SetupHost implements SetupHostPort {
     private readonly providerIds = new Map<string, string>();
     /** The `host` tag the provider labels each host with: its own id, except a resumed one, which keeps the id it was created with. */
     private readonly tags = new Map<string, string>();
 
-    constructor(private readonly deps: BoatSetupHostDeps) {}
+    constructor(private readonly deps: SetupHostDeps) {}
+
+    /** Waits while the provider says the account cannot start this class; an unanswered read does not block the build. */
+    private async waitForRoom(pool: HostPool, req: { hostId: string; poolId: string; environmentId: string }): Promise<void> {
+        const d = this.deps;
+        const wait = d.roomWait ?? { attempts: 60, intervalMs: 30_000 };
+        for (let i = 1; ; i++) {
+            let q: Awaited<ReturnType<HostProvider['quotas']>> = null;
+            try {
+                q = await d.provider.quotas(pool.hostClass);
+            } catch (e) {
+                d.log?.('template.room_unread', { hostId: req.hostId, poolId: req.poolId, error: (e as Error).name });
+            }
+            if (!q || q.canStart) return;
+            if (!q.classAvailable) throw new ProviderError('invalid_class', 'class_unavailable');
+            if (i >= wait.attempts) throw new ProviderError('quota_exceeded', 'no_room');
+            d.log?.('template.waiting_for_room', { hostId: req.hostId, poolId: req.poolId, 'kodus.runtime.environment.id': req.environmentId, attempt: i });
+            await d.poll.sleep(wait.intervalMs);
+        }
+    }
 
     async boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef }) {
         const d = this.deps;
         const pool = await d.poolOf(req.poolId);
         if (!pool) throw new Error('pool_gone');
+        // Before the token: a token minted and then held through the wait could expire before the host registers.
+        if (!req.kept) await this.waitForRoom(pool, req);
         const minted = await d.hub.mint({ hostId: req.hostId, poolId: req.poolId, boundKey: boundKeyOfTemplate(req.organizationId, req.environmentId), ttlSeconds: d.tokenTtlSeconds ?? 600 });
         if (minted.ok === false) throw new Error('token_refused');
         // The environment's own stopped host: resumed with a fresh bootstrap and its cell enrolled again. It holds that environment's code
         // and build state only (the key names organization and environment). A host that cannot come back is destroyed and the build ends.
         if (req.kept) {
-            const cls = pool.hostClass.provider === 'boat' ? { ...pool.hostClass, boat: { ...pool.hostClass.boat, failFast: false } } : pool.hostClass;
-            await this.resumeKept(req.kept, req.hostId, cls, { ...d.bootstrap, token: minted.token });
+            await this.resumeKept(req.kept, req.hostId, pool.hostClass, { ...d.bootstrap, token: minted.token });
             this.providerIds.set(req.hostId, req.kept.providerId);
             this.tags.set(req.hostId, req.kept.hostTag);
             return { providerId: req.kept.providerId, source: 'kept' as const };
         }
-        const egressHosts = pool.hostClass.provider === 'boat' && pool.hostClass.boat.network && d.egressHosts ? await d.egressHosts.hostsFor(req.organizationId, req.environmentId) : undefined;
+        const egressHosts = hasProviderNetwork(pool.hostClass) && d.egressHosts ? await d.egressHosts.hostsFor(req.organizationId, req.environmentId) : undefined;
         const create = (from: string, clientToken: string) =>
             d.provider.create({
                 hostId: req.hostId,
                 clientToken,
-                // The build runs in the background and no Run waits on it: wait for a machine rather than fail fast.
-                cls: pool.hostClass.provider === 'boat' ? { ...pool.hostClass, boat: { ...pool.hostClass.boat, failFast: false } } : pool.hostClass,
+                cls: pool.hostClass,
                 from,
                 bootstrap: { ...d.bootstrap, token: minted.token },
                 tags: { installation: d.installation, pool: req.poolId, host: req.hostId },

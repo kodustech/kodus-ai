@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import type { z } from 'zod';
 
-import { cellBaseOf, HostClassSchema, HostPoolSchema, poolIdOf, poolSpecHash, type HostClass, type HostPool } from '@libs/runtime/fleet/pool';
+import { cellBaseOf, HostClassSchema, IMAGE_PROVIDERS, HostPoolSchema, poolIdOf, poolSpecHash, type HostClass, type HostPool } from '@libs/runtime/fleet/pool';
 
 // `runtime-fleet apply` (docs/runtime/host-providers.md §5.2): the pool files of the infra repository become
 // runtime_host_pools rows, each with its class resolved inline and its spec hash. A file set is applied whole or
@@ -29,7 +29,7 @@ export interface PoolSpecWriter {
 }
 
 /** Providers runtime-fleet has an adapter for (§9); a pool of any other kind waits for its adapter. */
-const ADAPTED = new Set(['static', 'fake', 'boat']);
+const ADAPTED = new Set(['static', 'fake', 'agent37']);
 
 /** zod issues as `path: message`, never the value: a key pasted into a pool file by mistake stays out of the log. */
 const issuesOf = (e: z.ZodError) => e.issues.map((i) => `${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`);
@@ -75,8 +75,8 @@ export function resolvePoolDocuments(docs: PoolDocument[], opts: { allowFake: bo
         const refuse = (why: string) => errors.push(`${source}: ${poolId}: ${why}`);
         if (!ADAPTED.has(pool.provider)) refuse(`no adapter for ${pool.provider} yet`);
         else if (pool.provider === 'fake' && !opts.allowFake) refuse('a fake pool is for dev only (RUNTIME_FLEET_FAKE_PROVIDER=1 outside the production image)');
-        else if (pool.provider === 'boat' && !pool.admission) refuse('a boat pool needs admission.allowOrgs: customer data at rest in boat waits for legal sign-off');
-        else if (pool.provider === 'boat' && !cellBaseOf(pool.hostClass)) refuse('a boat class needs boat.base, the cell base its Run hosts start from');
+        else if (IMAGE_PROVIDERS.has(pool.provider) && !pool.admission) refuse(`a ${pool.provider} pool needs admission.allowOrgs: customer data at rest in ${pool.provider} waits for legal sign-off`);
+        else if (IMAGE_PROVIDERS.has(pool.provider) && !cellBaseOf(pool.hostClass)) refuse(`a ${pool.provider} class needs ${pool.provider}.base, the cell base its Run hosts start from`);
         else if (pools.some((p) => p.poolId === poolId)) refuse('the pool is defined more than once');
         else pools.push({ poolId, pool, specHash: poolSpecHash(pool) });
     }

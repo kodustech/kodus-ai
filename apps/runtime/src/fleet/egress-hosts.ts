@@ -4,11 +4,11 @@ import { ORG_EGRESS_SCOPE } from '@libs/runtime/contracts/egress';
 import { KODUS_EGRESS_DENY_PATTERNS, matchesEgressPattern, RECOMMENDED_EGRESS } from '@libs/runtime/protocol/egress-catalog';
 
 /**
- * The hosts a fleet host's claims may reach beyond its class's own list, for boat's network policy
- * (docs/runtime/proposal-boat-boundaries.md item 1): the Kodus recommended list while the org keeps it on, and the
+ * The hosts a fleet host's claims may reach beyond its class's own list, for the provider's network policy (agent37 `network`)
+ * (docs/runtime/host-providers.md): the Kodus recommended list while the org keeps it on, and the
  * environment's approved hosts (its own and the org list). The same rows the hub sends a claim
  * (`HubStore.approvedEgress`, `egressRecommendedEnabled`), read when the host is made: an approval given later reaches the
- * cell's proxy at once but this host's boat policy only on its next host. A host the Kodus deny list names is left out.
+ * cell's proxy at once but the provider's policy only on its next host. A host the Kodus deny list names is left out.
  */
 export interface EgressHostsReader {
     hostsFor(organizationId: string, environmentId: string | null): Promise<string[]>;

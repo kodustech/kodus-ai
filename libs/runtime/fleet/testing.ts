@@ -28,7 +28,7 @@ export function describeHostProviderConformance(name: string, make: () => Confor
             cls: h.cls,
             from: 'kodus-env-template',
             bootstrap: { hubUrl: 'https://hub.example:3410', hubCa: '-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n', token: `kcf_${'a'.repeat(43)}` },
-            tags: { installation: h.installation ?? 'it-installation', pool: 'boat-eu-perrun', host: hostId },
+            tags: { installation: h.installation ?? 'it-installation', pool: 'agent37-us-perrun', host: hostId },
         });
 
         it('creating twice with the same client token yields one host', async () => {

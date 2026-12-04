@@ -24,7 +24,7 @@ export interface PoolView {
     scalable: boolean;
     /** What one perRun host of the pool's class holds (the controller's word, from the provider adapter); absent: unknown, so the pair is assumed to fit. */
     hostClass?: HostCapacity;
-    /** perRun.ownHostPerSide: a Run's base and PR always get a host each, whatever their size (docs/runtime/proposal-boat-boundaries.md item 2). */
+    /** perRun.ownHostPerSide: a Run's base and PR always get a host each, whatever their size (the PR's code never shares a machine with the base). */
     ownHostPerSide?: boolean;
 }
 
@@ -44,13 +44,15 @@ export interface PairSize {
 export const CELL_MEMORY_RESERVE_MB = 1024;
 
 /**
- * Whether a Run's base and PR claims together fit one host of the class: their memory and CPUs (both sides run at
- * once) against the host's memory less the cell's reserve, and its CPUs. Unknown capacity: it fits (today's single
- * host), because placement must not split on a guess.
+ * Whether a Run's base and PR claims together fit one host of the class: their memory (both sides run at once)
+ * against the host's memory less the cell's reserve. Memory is the hard limit (a workload over it is OOM-killed); CPU
+ * is a share and never splits a pair: a side that asks more CPUs than the host has runs on the host's CPUs, slower
+ * (the cell clamps it, dockergvisor/size.go grantedCPUs), as Kubernetes throttles CPU and kills on memory. Unknown
+ * capacity: it fits (today's single host), because placement must not split on a guess.
  */
 export function pairFitsHost(pair: PairSize, host: HostCapacity | undefined, reserveMb: number = CELL_MEMORY_RESERVE_MB): boolean {
     if (!host) return true;
-    return pair.memoryMb * 2 <= host.memoryMb - reserveMb && pair.cpus * 2 <= host.cpus;
+    return pair.memoryMb * 2 <= host.memoryMb - reserveMb;
 }
 
 export interface PlacementAsk {
@@ -130,7 +132,7 @@ export function suiteKeyOf(organizationId: string, key: string | undefined): { s
 export function candidatePools(pools: readonly PoolView[], ask: PlacementAsk): Placement | null {
     const own = `org:${ask.organizationId}`;
     const suiteBound = ask.consumer === 'suite' && !!ask.suiteRunId && ask.shard !== undefined;
-    // An environment's own setup gets its own host too: with only boat pools there is no other machine to run it on.
+    // An environment's own setup gets its own host too: with only perRun pools there is no other machine to run it on.
     const setupBound = ask.consumer === 'setup' && !!ask.setupKey;
     const runBound = (ask.consumer === 'runtime' && !!ask.runId) || suiteBound || setupBound;
     const usable = pools.filter(

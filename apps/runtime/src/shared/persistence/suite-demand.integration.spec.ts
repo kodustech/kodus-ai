@@ -11,7 +11,7 @@ const database = isolatedDatabase(process.env.RUNTIME_IT_DATABASE_URL ?? '', 'su
 const url = database.url;
 const skip = !url || process.env.SKIP_INTEGRATION === 'true';
 
-const POOL = 'boat-eu-perrun';
+const POOL = 'agent37-eu-perrun';
 
 (skip ? describe.skip : describe)('the demand a suite run makes on a perRun pool (real Postgres)', () => {
     let pool: Pool;

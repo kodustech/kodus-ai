@@ -93,14 +93,14 @@ const at = (day: number, hour = 10) => new Date(Date.UTC(2026, 10, day, hour));
         it('reads each shard\'s start and end, and the times of the run\'s own hosts only (never another run\'s or org\'s)', async () => {
             await run('sr-h');
             await owner.query(`INSERT INTO runtime.runtime_suite_shards (suite_run_id, shard, organization_id, specs, started_at, finished_at) VALUES ('sr-h', 0, 'org-a', '["a.cy.ts"]', $1, $2)`, [at(10, 10), at(10, 11)]);
-            await owner.query(`INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle) VALUES ('p1', 'kodus', 'boat', 'perRun') ON CONFLICT DO NOTHING`);
+            await owner.query(`INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle) VALUES ('p1', 'kodus', 'agent37', 'perRun') ON CONFLICT DO NOTHING`);
             await owner.query(`DELETE FROM runtime.runtime_hosts`);
             await owner.query(
                 `INSERT INTO runtime.runtime_hosts (host_id, pool_id, provider, state, bound_key, organization_id, created_at, ready_at, terminated_at, usd_per_hour, last_error) VALUES
-                 ('h-list', 'p1', 'boat', 'terminated', 'suite:org-a/sr-h/61', 'org-a', $1, $2, $3, 1.5, 'secret detail'),
-                 ('h-0', 'p1', 'boat', 'terminated', 'suite:org-a/sr-h/0', 'org-a', $2, $3, NULL, 1.5, NULL),
-                 ('h-other', 'p1', 'boat', 'terminated', 'suite:org-a/sr-hx/0', 'org-a', $1, $2, $3, 1.5, NULL),
-                 ('h-org', 'p1', 'boat', 'terminated', 'suite:org-b/sr-h/0', 'org-b', $1, $2, $3, 1.5, NULL)`,
+                 ('h-list', 'p1', 'agent37', 'terminated', 'suite:org-a/sr-h/61', 'org-a', $1, $2, $3, 1.5, 'secret detail'),
+                 ('h-0', 'p1', 'agent37', 'terminated', 'suite:org-a/sr-h/0', 'org-a', $2, $3, NULL, 1.5, NULL),
+                 ('h-other', 'p1', 'agent37', 'terminated', 'suite:org-a/sr-hx/0', 'org-a', $1, $2, $3, 1.5, NULL),
+                 ('h-org', 'p1', 'agent37', 'terminated', 'suite:org-b/sr-h/0', 'org-b', $1, $2, $3, 1.5, NULL)`,
                 [at(10, 8), at(10, 9), at(10, 12)],
             );
             const got = await reader.get('org-a', 'sr-h');

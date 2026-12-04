@@ -1,6 +1,6 @@
 # Shared image store: build once, share (2026-11-27)
 
-> Status (checked against code 2026-11-28): partial. First pass is built (hub grants, `oci-registry` provider, cell PR push/pull, cache grant); left: template reuse, GC and quota, fork policy, CI-mode build claim, org purge of the registry.
+> Status (checked against code 2026-11-28; provider note 2026-12-04): partial. **The dev stack runs with no registry for now**: pools have no `imageStore` and each host builds its own images. The store works with any `oci-registry` endpoint (a distribution or zot registry that trusts the hub's key); sections 3, 11 and 13 say what such an endpoint needs. Sections 13 and 14 record deploys and incidents on the previous provider (boat, removed 2026-12-04). First pass is built (hub grants, `oci-registry` provider, cell PR push/pull, cache grant); left: template reuse, GC and quota, fork policy, CI-mode build claim, org purge of the registry.
 
 Design, first pass built on `kr/image-store` (section 12 says what, and what is left). Written from the code of the Runtime branch at `31d0ba55a`. A line marked "unverified" was not
 measured or not read to the end. Terms: [glossary.md](glossary.md). Related: [e2e-suites.md](e2e-suites.md),
@@ -14,7 +14,7 @@ measured or not read to the end. Terms: [glossary.md](glossary.md). Related: [e2
 | A suite PR builds the PR side on every shard host: about 3 x (20 + 10) = 90 host-min, against about 40 as the target | `e2e-suites.md:634`, `:58-72` |
 | The cell's PR build measures 17 to 31 min on this monorepo family; CI preps in 7.1 min | `e2e-suites.md:632-634` |
 | The template rebuilds the environment although the setup just built it (1h17 measured by the owner; not recorded in the docs) | `build-template.ts:101-117` (a second setup on a second host) |
-| boat pools do not use the bake registry, so no host can reuse another host's image | `host-providers.md:594` |
+| pools without a registry (the dev stack today) do not share images, so no host can reuse another host's image | `host-providers.md` §8.2 |
 | The pieces exist but are single-purpose: build cache pushed by the default branch's setup only (`cache_remote.go:15-30`), baked images shared by digest, never a PR's (`shared-baked-environments.md` s7), one static credential from a file (`driver.go:114`) | |
 
 Goal: a PR's image is built once and read by the Run and every shard; a setup's layers and images are read by other
@@ -52,7 +52,7 @@ The hub never holds bytes. It holds digests, state and grants.
 
 | Provider | Endpoint | Credential | Fits when |
 |---|---|---|---|
-| **`oci-registry` (now)**: distribution or zot on a long-lived boat machine, local disk, TLS with a certificate the hub CA signs | `https://<store>/` on boat | The hub is the token service (Docker token auth): a short-lived JWT naming repositories and `pull`/`push`; the registry trusts the hub's public key (JWKS) | Hosts run on boat (today) |
+| **`oci-registry` (now)**: distribution or zot on a long-lived machine, local disk, TLS with a certificate the hub CA signs (or a public root) | `https://<store>/`, any `oci-registry` endpoint | The hub is the token service (Docker token auth): a short-lived JWT naming repositories and `pull`/`push`; the registry trusts the hub's public key (JWKS) | Hosts reach the endpoint; none runs for now |
 | `ecr` (later) | the AWS account's ECR in the hosts' region | `GetAuthorizationToken` under an STS session policy scoped to `o-<h>/*`; 12 h token cannot be shortened, so the session policy and a short role session carry the expiry | Hosts run on AWS (`host-providers.md` 9.3) |
 | another host provider's registry (later) | its own | Whatever mints a scoped, expiring token | Hosts run there |
 
@@ -61,9 +61,9 @@ Rule: **the store lives with the hosts.** A pool names its store; a PR's Run and
 plane (AWS) stores no customer image. Self-hosted cells keep their own registry (`build-cache.md:161`), unchanged.
 Customer screens and the PR comment say "prepared once and reused" at most, never a provider, host or region.
 
-The boat store is one machine: no replication. Its loss costs one cold build per environment, never data (images are
+A one-machine store has no replication. Its loss costs one cold build per environment, never data (images are
 rebuildable; data volumes never go in, `shared-baked-environments.md` s7). Disk size, encryption and private networking
-on boat are unverified (Open questions).
+of such a machine are unverified (Open questions).
 
 ## 4. Isolation and credentials
 
@@ -107,8 +107,8 @@ kind comes from the bound key, `candidate-pools.ts:50-66`):
   gVisor, and it never receives the org's secrets (`claim.service.ts` `secretsFor`).
 
 **Data at rest and transit:** TLS from the cell to the store, verified against the hub CA (as `cell register`).
-Encryption at rest is the store disk's: needs boat's answer (unverified); until then it is the same legal gate as the
-template, `admission.allowOrgs` (`host-providers.md:623-625`, `pool.ts:87`). **Audit:** table `runtime_image_store_grants`
+Encryption at rest is the store disk's: it depends on where the registry runs (unverified); until then it is the same legal gate as the
+template, `admission.allowOrgs` (`host-providers.md` §8.2, `pool.ts:87`). **Audit:** table `runtime_image_store_grants`
 (claim, org, env, scope, mode, expiry) and cell events `store.push` / `store.pull` with bytes and ms, no names of files.
 **No secrets in images:** the existing rules hold: build secrets are BuildKit mounts, the pre-push scan refuses a layer
 holding a claim secret value (`shared-baked-environments.md` s7, `CheckImageSecrets`), placeholders replaced at boot never in a
@@ -179,14 +179,14 @@ Rule: the store only makes things faster. **No store failure fails a Run** (pers
 
 | Decided item | What it says | Reason to reopen |
 |---|---|---|
-| `host-providers.md:594` (8.2) "boat pools do not use [the bake registry]" | boat has no shared image path | The PR build is paid per shard (`e2e-suites.md:634`) and the template rebuilds (1h17). A registry on boat reaches the same goal; the registry itself is the same code |
+| `host-providers.md` §8.2 "image-provider pools do not use [the bake registry]" | no shared image path on the image provider | The PR build is paid per shard (`e2e-suites.md:634`) and the template rebuilds (1h17). A registry reachable from the hosts reaches the same goal; the registry itself is the same code |
 | `shared-baked-environments.md` s7 "Anything a PR claim built never goes" | PR images never leave the host | New class, never mixed: its own repository per sha, read only by that PR's claims, never by setup, template or main |
 | `claim.service.ts:765` / shared-baked s10 "a setup never" gets sharedImages | Only Run builds pull | The `template:` claim must pull to stop rebuilding. Still not a PR claim |
 | `build-cache.md:147` "Nothing else pushes" (only the default branch's setup) | Only main writes the store | A PR claim now writes, to its own `pr-<sha>`, never to main or cache. S-52 holds because the PR never writes what main reads |
 | `build-cache.md:141` optional basic auth from a file; `driver.go:114` | One static credential per cell | Static credential with write on every org is the wrong shape for hosts that run PR code. Replaced by per-claim grants |
-| `host-providers.md:623-625`, s14 item 2 (legal on customer data at rest in boat) | Only Kodus's org on boat until legal signs | Not reversed: the store extends the same gate (`allowOrgs`) to images and layers. Listed so legal sees the larger surface |
+| `host-providers.md` §8.2, §14 item 2 (legal on customer data at rest at the image provider) | Only Kodus's org on agent37 until legal signs | Not reversed: the store extends the same gate (`allowOrgs`) to images and layers. Listed so legal sees the larger surface |
 | `e2e-suites.md:58-72` step 3 and `:632-634` (15.1 item 2) | Each shard builds the PR side | This design is the "build-once-share step" that item names |
-| `host-providers.md:603` previous template as the build source | Setup host created from the previous template | Stays; the image arrives by pull, the template disk still seeds the cache |
+| `host-providers.md` §8.2 previous template as the build source | Setup host created from the previous template | Stays; the image arrives by pull, the template disk still seeds the cache |
 
 Not contradicted, on purpose: persistent-state D4/D9 (data and tool layers stay per cell and per org; data volumes never go
 in the store), S-52 (a PR's code never enters a template or main), `build-cache.md` "builder never sees the store".
@@ -195,7 +195,7 @@ in the store), S-52 (a PR's code never enters a template or main), `build-cache.
 
 | # | Step | Size |
 |---|---|---|
-| 1 | Store on a boat machine: registry + hub token service (JWKS), TLS from the hub CA, per-org quota; IaC in the infra repo | M |
+| 1 | Store on a long-lived machine (not running for now): registry + hub token service (JWKS), TLS from the hub CA, per-org quota; IaC in the infra repo | M |
 | 2 | Hub: `ImageStoreProvider` port, `oci-registry` adapter, grant minting from the bound key, `runtime_image_store_grants`, a fake provider and conformance suite | M |
 | 3 | Cell: take the grant from `claim.acquire`, renew via heartbeat, drop the auth file; hello feature; old-hub path unchanged | M |
 | 4 | PR image: push to `pr-<sha>`, scan, `image.pushed`, `runtime_pr_images`, digest in `claim.acquire` | M |
@@ -231,8 +231,7 @@ rebuild time down from 1h17 to the pull plus seed (target under 15 min, unverifi
 
 ## 10. Open questions for the owner
 
-1. Boat store machine: disk size and encryption at rest, private network between sandboxes, can a long-lived sandbox be
-   kept (TTL, plan)? Without encryption at rest, is the legal gate enough?
+1. The store machine (none runs for now): disk size and encryption at rest, a private network to the hosts, where it can live long-term? Without encryption at rest, is the legal gate enough?
 2. Seed time: how long does the template take to seed data once images are pulled? It decides whether 1h17 falls to 15 min.
 3. Is the Run's PR-side image the same as the suite's (`service: e2e`, same compose build)? If not, the suite needs its
    own build claim in Run mode too.
@@ -245,7 +244,7 @@ rebuild time down from 1h17 to the pull plus seed (target under 15 min, unverifi
 ## 11. Deploy notes for the registry machine (not created by this pass)
 
 The `oci-registry` provider talks to a CNCF distribution registry (`registry:2`) that trusts the hub's public key. Nothing here
-creates a machine; it is what the infra repository applies on the long-lived boat machine.
+creates a machine; it is what the infra repository applies on a long-lived machine.
 
 1. **Signing key (hub).** `openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out image-store-signing.key`.
    It must be EC P-256 (the hub refuses another type at boot). The hub reads it from the file `RUNTIME_IMAGE_STORE_SIGNING_KEY`
@@ -271,11 +270,11 @@ creates a machine; it is what the infra repository applies on the long-lived boa
    The registry looks the token's `kid` up among the keys of `rootcertbundle`. The hub computes it as distribution does (libtrust:
    SHA-256 of the SPKI DER, 30 bytes, base32, 12 groups of 4). **Unverified against a real registry**: the first deploy must
    push one image with a hub-minted token before anything else.
-4. **Pool file** (applied with `runtime-fleet apply`, next to the boat pool; no host drifts because the block is not in the spec hash):
+4. **Pool file** (applied with `runtime-fleet apply`, next to the agent37 pool; no host drifts because the block is not in the spec hash):
    ```yaml
    imageStore:
      provider: oci-registry
-     endpoint: https://<store host on boat>
+     endpoint: https://<store host>
      prefix: kodus-ci
      service: kodus-image-store
      tokenTtlSeconds: 600
@@ -321,7 +320,7 @@ failure at grant, push or pull leaves today's cold build; the token is in memory
   `runtime_image_store_shard_time` (kind pull against build), `runtime_claim_boot_phase{phase=build, consumer=suite}`, and the machine minutes per claim.
 
 
-## 13. First deploy on the dev boat pool (27/11)
+## 13. First deploy on the dev pool (27/11, on the previous provider, boat, removed 2026-12-04; the machine is gone)
 
 - Machine: boat sandbox `kodus-image-store-dev`, `default` type, no auto-stop, `registry:2` (2.8.3) on its disk, port 5000 hosted by boat
   as a public HTTPS URL. The TLS certificate is boat's edge (a public root), so section 11 step 5 holds with no CA in the cell; the registry
@@ -331,7 +330,7 @@ failure at grant, push or pull leaves today's cold build; the token is in memory
 - Refused with 401: a shard pushing, a PR claim writing `main`, another org's token reading or writing this org's repository, no token,
   and a token signed by another key.
 - Not usable yet: the remote build cache. The cell's `-gvisor-build-cache-remote` sends basic auth from an auth file, which a token-auth
-  registry refuses (section 12 step 3 is the fix). The flag also lives in the cell's own config, which a boat host takes from its cell base
+  registry refuses (section 12 step 3 is the fix). The flag also lives in the cell's own config, which a host takes from its cell base
   snapshot, not from the pool file, so turning it on means a new base.
 
 
@@ -387,8 +386,8 @@ From the code (`image-store.service.ts`, `prstore.go`); unit-tested, not proven 
 - A `failed` PR image row from an earlier attempt of the same commit refused every later Run of it. A waiting shard now believes such a row (or a `builder_ended`) only after `PR_IMAGE_STALE_GRACE_MS` (90 s); a push failure the shard watched happen (it saw the row `pending`) is believed at once. While it waits, the new Run's builder restarts the push; the hub grants at most `PR_IMAGE_MAX_ATTEMPTS_PER_DAY` (3) pushes per commit per day (counted from `runtime_image_store_grants` rows with a `pr` push scope). Past that it logs `image_store.pr_image_retry_exhausted` and stops restarting. When the last builder ended without a result (`builder_ended`: its claim ended, a host lost, a Run timed out), the failure is the platform's and the ceiling is `PR_IMAGE_MAX_ATTEMPTS_ABSOLUTE` (8) instead (2026-11-30: a commit whose earlier Runs had died spent its 3 attempts and the next Run's shards ran nothing).
 - The refusal (`image_store.pr_image_unavailable`) and the failure (`image_store.pr_image_failed`) log the reason the cell sent, the row state and the builder claim.
 - The cell pushes each image up to 3 times (`prPushAttempts`), each with a fresh registry grant and its own deadline (`remotePushTimeout`, 30 min). An expired token is reported (`token_expired`), not skipped silently. The reason sent to the hub is `push_failed: <class>: <message>` with URLs, paths and secrets scrubbed, at most 240 characters; each retry logs `build.pr_image.push_retry`.
-- Two causes of a PR image that never reached the store, found on boat 2026-11-29 (unit-tested, not yet proven live on base v44):
-  - The boat ingress in front of the store refuses a request body past 500 MiB with 413 (the registry itself logs nothing; the largest blob it ever took is 499.8 MiB). A built app's image had a larger layer, so the push failed on every try (`push_failed: registry_413`). A blob past `remotecache.DefaultChunkBytes` (64 MiB) now goes up as `PATCH` requests with `Content-Range` and a closing `PUT` with no body; the build cache and the bake share take the same path.
+- Two causes of a PR image that never reached the store, found on the previous provider (boat) 2026-11-29 (unit-tested, not yet proven live on base v44):
+  - The ingress in front of that store refused a request body past 500 MiB with 413 (the registry itself logs nothing; the largest blob it ever took is 499.8 MiB). A built app's image had a larger layer, so the push failed on every try (`push_failed: registry_413`). A blob past `remotecache.DefaultChunkBytes` (64 MiB) now goes up as `PATCH` requests with `Content-Range` and a closing `PUT` with no body; the build cache and the bake share take the same path.
   - A reset of the PR side (the first round's) brought the machine up again, bound the store anew, built nothing (the machine's own image) and told the hub `nothing_built` while the first up's push still ran; the hub recorded that as the row's failure. The first binding now stands and a machine tells `image.pushed` once.
 
 ## 16. A Run's PR claim reuses a ready image, and a fingerprint miss is visible (30/11)

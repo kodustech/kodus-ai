@@ -466,15 +466,15 @@ describe('tokens per Run', () => {
 describe('loadFleetConfig', () => {
     const { loadFleetConfig, fleetSystemDatabaseOf } = jest.requireActual('./config') as typeof import('./config');
 
-    it('runs its own DBOS system database next to the Runtime one, and holds no boat key unless one is given', () => {
+    it('runs its own DBOS system database next to the Runtime one, and holds no agent37 key unless one is given', () => {
         const c = loadFleetConfig({ RUNTIME_DATABASE_URL: 'postgres://u:p@db:5432/kodus_runtime', RUNTIME_SECRET_SEAL_KEY: Buffer.alloc(32, 7).toString('base64') });
         expect(c.systemDatabaseUrl).toBe('postgres://u:p@db:5432/kodus_runtime_fleet');
-        expect(c.boat).toBeUndefined();
+        expect(c.agent37).toBeUndefined();
         expect(c.installation).toMatch(/^dev-[0-9a-f]{10}$/);
         expect(fleetSystemDatabaseOf('postgres://u:p@db/x')).toBe('postgres://u:p@db/x_fleet');
     });
 
-    // Two dev stacks sharing one boat organization each run an orphan pass over the machines tagged with their installation; a shared tag made each destroy the other's fresh hosts.
+    // Two dev stacks sharing one agent37 organization each run an orphan pass over the machines tagged with their installation; a shared tag made each destroy the other's fresh hosts.
     it('gives two dev stacks with different hub addresses different installation tags, and keeps an explicit one', () => {
         const env = { RUNTIME_DATABASE_URL: 'postgres://u:p@db:5432/kodus_runtime', RUNTIME_SECRET_SEAL_KEY: Buffer.alloc(32, 7).toString('base64') };
         const a = loadFleetConfig({ ...env, RUNTIME_FLEET_HUB_PUBLIC_URL: 'https://vm-a.example:3410' }).installation;

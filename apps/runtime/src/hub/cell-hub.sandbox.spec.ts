@@ -213,6 +213,15 @@ describe('code sandbox on the hub', () => {
             void p.catch(() => undefined);
         });
 
+        it('claim.snapshot is not sent to a cell that does not name snapshots: no step, no refusal, the caller reads no snapshot', async () => {
+            const ctx = setup();
+            const c = await ctx.connect(['sandbox'], { capabilities: gvisorCapabilities });
+            const { claim } = await ctx.sandbox(c, 'sandbox:nosnap');
+            const stepId = randomUUID();
+            expect(await ctx.hub.snapshot({ claimId: claim.claimId, organizationId: 'org-a', runId: null }, stepId, 'round')).toEqual({ code: 'transport_lost', stepId });
+            expect(c.sock.last('claim.snapshot')).toBeUndefined();
+        });
+
         it('to a cell that keeps them, the fields go with sandbox.acquire, claim.snapshot answers with the snapshot and a reset names its round', async () => {
             const ctx = setup();
             const c = await ctx.connect(['sandbox', 'snapshots'], { capabilities: fcCapabilities });

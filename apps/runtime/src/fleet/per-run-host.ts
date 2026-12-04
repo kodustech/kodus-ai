@@ -1,6 +1,6 @@
 import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
 import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
-import { cellBaseOf, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
+import { cellBaseOf, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
 import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
@@ -40,7 +40,7 @@ export interface HubFleetPort {
     retire(hostId: string): Promise<void>;
 }
 
-/** The environment's template (a boat saved snapshot name): §8.2. */
+/** The environment's template (a provider's saved image name: an agent37 template): §8.2. */
 export interface TemplateResolver {
     /** `cellBase`: the pool's base now; a template built from another base is not returned (its disk holds the old cell). */
     resolve(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string; cellBase?: string }): Promise<string | null>;
@@ -73,6 +73,10 @@ export interface PerRunTiming {
     createAttempts: number;
 }
 
+/** A provider's refusal for a full account (agent37: memory awake at its limit), which ends when another host ends. */
+const ROOM_CODES = new Set(['instance_limit_reached']);
+const ROOM_WAIT_MS = 15_000;
+
 export const DEFAULT_PER_RUN_TIMING: PerRunTiming = { pollMs: 5_000, serveCheckMs: 15_000, extendEveryMs: 5 * 60_000, endedGraceMs: 5 * 60_000, createAttempts: 6 };
 
 /** A step that may run again when it throws (DBOS `retriesAllowed`): attempts, first wait, and its growth. */
@@ -91,7 +95,7 @@ export const FLEET_STEP_RETRY: StepRetry = { maxAttempts: 5, intervalSeconds: 2,
 
 /**
  * How long a teardown that does not finish keeps trying, between rounds of retried steps. A day: past the
- * longest dead-man TTL a boat host can have (86400 s) and the cell certificate's lifetime, so by then the
+ * longest dead-man TTL a host class allows (86400 s) and the cell certificate's lifetime, so by then the
  * provider has removed the machine and the certificate no longer opens a session.
  */
 export const TEARDOWN_BOUND_MS = 24 * 3_600_000;
@@ -132,7 +136,7 @@ class HostFailed extends Error {
 }
 
 /** Which providers need a template or a cell base to make a Run host (the fake one boots anything). */
-const NEEDS_TEMPLATE = new Set(['boat']);
+const NEEDS_TEMPLATE = IMAGE_PROVIDERS;
 
 export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): Promise<PerRunOutcome> {
     const t = { ...DEFAULT_PER_RUN_TIMING, ...d.timing };
@@ -290,7 +294,7 @@ async function keepWarm(
 ): Promise<PerRunOutcome> {
     const idleMs = (pool.perRun.warm?.idleMinutes ?? 0) * 60_000;
     const readyAt = await d.step('clock.warm', async () => d.now(), FLEET_STEP_RETRY);
-    const ttl = pool.hostClass.provider === 'boat' ? pool.hostClass.boat.ttlSeconds : 7200;
+    const ttl = hostTtlSecondsOf(pool.hostClass);
     let lastExtend = readyAt;
     for (let i = 0; ; i++) {
         const s = await d.step(
@@ -344,9 +348,9 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
         return r.ok === false ? { ok: false as const, reason: r.reason } : { ok: true as const, sealed: sealSecret(r.token, d.sealKey, hostId) };
     });
     if (!sealed.ok) throw new HostFailed('token_refused');
-    // A class with boat's network policy: the environment's hosts are read once, in a step, so a retried create sends the same list.
+    // A class with a provider network policy: the environment's hosts are read once, in a step, so a retried create sends the same list.
     const egressHosts =
-        pool.hostClass.provider === 'boat' && pool.hostClass.boat.network && d.egressHosts
+        hasProviderNetwork(pool.hostClass) && d.egressHosts
             ? await d.step('egress', () => d.egressHosts!.hostsFor(input.organizationId, input.environmentId), FLEET_STEP_RETRY)
             : undefined;
     for (let attempt = 0; ; attempt++) {
@@ -366,6 +370,9 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
                 return { ok: true as const, host };
             } catch (e) {
                 if (isProviderError(e) && e.retryable) return { ok: false as const, retryAfterMs: e.detail.retryAfterMs ?? t.pollMs, code: e.code };
+                // The account is full (another replica's host took the room the reconcile pass counted): the host waits for
+                // room until its registration window ends, as a Run waits for capacity, instead of failing the Run.
+                if (isProviderError(e) && e.kind === 'quota_exceeded' && ROOM_CODES.has(e.code)) return { ok: false as const, retryAfterMs: Math.max(t.pollMs, ROOM_WAIT_MS), code: e.code, room: true };
                 if (isProviderError(e)) return { ok: false as const, fatal: e.kind === 'unauthorized' || e.kind === 'invalid_class' || e.kind === 'quota_exceeded' ? ('provider_refused' as const) : ('provider_unavailable' as const), code: e.code };
                 throw e;
             }
@@ -373,7 +380,7 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
         if (r.ok) return r.host;
         if ('fatal' in r && r.fatal) throw new HostFailed(r.fatal);
         const now = await d.step(`clock.create:${attempt}`, async () => d.now());
-        if (attempt + 1 >= t.createAttempts || now + (r.retryAfterMs ?? 0) > startedAt + pool.perRun.registrationTimeoutSeconds * 1000) throw new HostFailed('provider_unavailable');
+        if ((!('room' in r && r.room) && attempt + 1 >= t.createAttempts) || now + (r.retryAfterMs ?? 0) > startedAt + pool.perRun.registrationTimeoutSeconds * 1000) throw new HostFailed('provider_unavailable');
         await d.sleep(r.retryAfterMs ?? t.pollMs);
     }
 }
@@ -455,7 +462,7 @@ async function waitRegistered(cur: PerRunHostInput, providerId: string, provider
 
 async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvider, providerId: string, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<PerRunOutcome> {
     const until = startedAt + pool.perRun.maxRunMinutes * 60_000;
-    const ttl = pool.hostClass.provider === 'boat' ? pool.hostClass.boat.ttlSeconds : 7200;
+    const ttl = hostTtlSecondsOf(pool.hostClass);
     let lastExtend = startedAt;
     for (let i = 0; ; i++) {
         const s = await d.step(

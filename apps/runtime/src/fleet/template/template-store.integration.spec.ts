@@ -30,18 +30,18 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
     it("a Run host starts from the environment's one ready template on its pool; a newer build replaces it and names the old snapshot", async () => {
         const store = new PgTemplateStore(pool);
         const resolver = new StoreTemplateResolver(store);
-        const key = (fingerprint: string) => ({ organizationId: 'org-k', environmentId: 'env-1', poolId: 'boat-eu-perrun', fingerprint, cellBase: '' });
+        const key = (fingerprint: string) => ({ organizationId: 'org-k', environmentId: 'env-1', poolId: 'agent37-eu-perrun', fingerprint, cellBase: '' });
         const [a, b] = ['a'.repeat(64), 'b'.repeat(64)];
         await store.begin({ ...key(a), name: templateNameOf('org-k', 'env-1', a) });
-        expect(await resolver.resolve({ organizationId: 'org-k', environmentId: 'env-1', poolId: 'boat-eu-perrun' })).toBeNull();
+        expect(await resolver.resolve({ organizationId: 'org-k', environmentId: 'env-1', poolId: 'agent37-eu-perrun' })).toBeNull();
         expect(await store.promote(key(a))).toEqual([]);
-        expect(await resolver.resolve({ organizationId: 'org-k', environmentId: 'env-1', poolId: 'boat-eu-perrun' })).toBe(templateNameOf('org-k', 'env-1', a));
+        expect(await resolver.resolve({ organizationId: 'org-k', environmentId: 'env-1', poolId: 'agent37-eu-perrun' })).toBe(templateNameOf('org-k', 'env-1', a));
         await store.begin({ ...key(b), name: templateNameOf('org-k', 'env-1', b) });
         expect(await store.promote(key(b))).toEqual([templateNameOf('org-k', 'env-1', a)]);
-        expect(await resolver.resolve({ organizationId: 'org-k', environmentId: 'env-1', poolId: 'boat-eu-perrun' })).toBe(templateNameOf('org-k', 'env-1', b));
-        expect(await resolver.resolve({ organizationId: 'org-other', environmentId: 'env-1', poolId: 'boat-eu-perrun' })).toBeNull();
+        expect(await resolver.resolve({ organizationId: 'org-k', environmentId: 'env-1', poolId: 'agent37-eu-perrun' })).toBe(templateNameOf('org-k', 'env-1', b));
+        expect(await resolver.resolve({ organizationId: 'org-other', environmentId: 'env-1', poolId: 'agent37-eu-perrun' })).toBeNull();
         await store.fail(key(b), 'x');
-        expect((await store.find('org-k', 'env-1', 'boat-eu-perrun', b))?.state).toBe('ready');
+        expect((await store.find('org-k', 'env-1', 'agent37-eu-perrun', b))?.state).toBe('ready');
     });
 
     it('a pool moved to a new cell base serves no template of the old one; the build on the new base replaces it and names the old snapshot', async () => {
@@ -50,7 +50,7 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         const fp = 'c'.repeat(64);
         const at = { organizationId: 'org-n', environmentId: 'env-n', poolId: 'p', fingerprint: fp };
         const [v9, v10] = ['kodus-cell-v9', 'kodus-cell-v10'];
-        const on = (cellBase: string) => ({ organizationId: 'org-n', environmentId: 'env-n', poolId: 'p', provider: 'boat', cellBase });
+        const on = (cellBase: string) => ({ organizationId: 'org-n', environmentId: 'env-n', poolId: 'p', provider: 'agent37', cellBase });
         expect(await store.begin({ ...at, name: templateNameOf('org-n', 'env-n', fp, v9), cellBase: v9 })).toBe(true);
         await store.promote(at);
         expect(await resolver.resolve(on(v9))).toBe(templateNameOf('org-n', 'env-n', fp, v9));

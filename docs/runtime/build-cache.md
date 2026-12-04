@@ -11,9 +11,10 @@ environments still read "active".
 - **The state** (`buildstate`, `-gvisor-build-state`): BuildKit's whole root per environment, `EnvKey(cell, org, env)`,
   layers and `RUN --mount=type=cache` directories. The default branch's setup writes it (seed); every other build reads
   a copy-on-write view. It is the fast path: demo-twenty's PR boot on it took 0 ms of view time.
-  On a boat host the work directory is a FUSE disk restored lazily from the snapshot: no reflink, no overlay upper
-  layer there. `-gvisor-build-state-views-dir` puts each build's view on the host's local disk (kernel overlay, the
-  state as its lower directory) and leaves the state where the template's snapshot carries it. Without the state
+  On an agent37 host the work directory is an XFS (reflink) file system in a sparse file on the data disk, mounted at
+  every boot, so views are reflink clones and the snapshot keeps the state. (The previous provider, boat, removed
+  2026-12-04, restored the work directory lazily on a FUSE disk with no reflink; `-gvisor-build-state-views-dir`, which
+  puts each build's view on a local disk, exists for a host like that and no current provider needs it.) Without the state
   (`build.cache.input mode=exported`) each PR build imported the 4.5 GB exported cache inside gVisor: 140 to 420 s per
   service on a 4-service monorepo, with its build steps taking 3 to 19 s.
 - **The exported cache** (`buildcache`, `cache/env/<key>/<service>`): a `type=local` BuildKit cache. Until P2 of the

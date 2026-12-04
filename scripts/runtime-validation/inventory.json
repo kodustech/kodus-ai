@@ -28,20 +28,20 @@
             "apps/runtime/src/fleet/egress-hosts.spec.ts",
             "apps/runtime/src/fleet/fleet-command.spec.ts",
             "apps/runtime/src/fleet/fleet-history.spec.ts",
-            "apps/runtime/src/fleet/host-logs.spec.ts",
             "apps/runtime/src/fleet/fleet-metrics.spec.ts",
+            "apps/runtime/src/fleet/host-logs.spec.ts",
             "apps/runtime/src/fleet/hub-fleet-client.spec.ts",
             "apps/runtime/src/fleet/per-run-host.spec.ts",
             "apps/runtime/src/fleet/pool-apply.spec.ts",
-            "apps/runtime/src/fleet/providers/boat/boat-provider.spec.ts",
+            "apps/runtime/src/fleet/providers/agent37/agent37-provider.spec.ts",
             "apps/runtime/src/fleet/reconcile.spec.ts",
             "apps/runtime/src/fleet/template/bake-probe.spec.ts",
-            "apps/runtime/src/fleet/template/boat-setup-host.spec.ts",
             "apps/runtime/src/fleet/template/build-template.spec.ts",
             "apps/runtime/src/fleet/template/fleet-template-trigger.spec.ts",
             "apps/runtime/src/fleet/template/hub-host-sealer.spec.ts",
             "apps/runtime/src/fleet/template/kept-build-hosts.spec.ts",
             "apps/runtime/src/fleet/template/pg-template-setup-requester.spec.ts",
+            "apps/runtime/src/fleet/template/setup-host.spec.ts",
             "apps/runtime/src/fleet/template/template-freshness.spec.ts",
             "apps/runtime/src/fleet/template/template-rebuild.spec.ts",
             "apps/runtime/src/fleet/template/template-trigger.spec.ts",
@@ -776,8 +776,8 @@
             "apps/runtime/src/edge/preview-edge.go-tunnel.integration.spec.ts",
             "apps/runtime/src/hub/go-cell-hub.integration.spec.ts"
         ],
-        "boat-live": [
-            "apps/runtime/src/fleet/providers/boat/boat-provider.live.spec.ts"
+        "agent37-live": [
+            "apps/runtime/src/fleet/providers/agent37/agent37-provider.live.spec.ts"
         ],
         "browser": [
             "apps/runtime-cell/browser-runner/agent-browser-client.test.mjs",
@@ -797,7 +797,11 @@
             "apps/cli/src/commands/__tests__/env.test.ts",
             "apps/cli/src/types/__tests__/runtime-imports.test.ts"
         ],
-        "planner-options": ["evals/runtime-test-planner/options.test.js"],
-        "planner-host": ["evals/runtime-test-planner/planner-host.spec.ts"]
+        "planner-options": [
+            "evals/runtime-test-planner/options.test.js"
+        ],
+        "planner-host": [
+            "evals/runtime-test-planner/planner-host.spec.ts"
+        ]
     }
 }

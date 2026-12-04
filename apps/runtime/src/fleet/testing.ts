@@ -39,13 +39,18 @@ export class InMemoryFleetStore implements FleetStore {
         this.demand.set(`${d.poolId}\n${d.boundKey}`, { ...d, hostId: null, since: this.clock.now(), expiresAt: this.clock.now() + (d.ttlMs ?? 120_000) });
     }
 
+    /** Pool rows whose spec does not parse (a test names them), with the status the controller last wrote. */
+    readonly invalidPools = new Map<string, PoolStatus>();
+
     async controlledPools() {
-        return { pools: [...this.pools.values()].filter((p) => p.pool.provider !== 'static'), invalid: [] };
+        return { pools: [...this.pools.values()].filter((p) => p.pool.provider !== 'static'), invalid: [...this.invalidPools.keys()] };
     }
     async pool(poolId: string) {
         return this.pools.get(poolId) ?? null;
     }
     async setPoolStatus(poolId: string, status: PoolStatus) {
+        const bad = this.invalidPools.get(poolId);
+        if (bad) this.invalidPools.set(poolId, { ...bad, ...status });
         const p = this.pools.get(poolId);
         if (p) p.status = { ...p.status, ...status };
     }

@@ -10,14 +10,14 @@ describe('fleet registration tokens (kcf_)', () => {
     };
     const issue = async (ledger: FleetTokenLedger, over: { hostId?: string; ttlMs?: number } = {}) => {
         const { token, tokenHash } = generateFleetToken();
-        const r = await ledger.issue({ tokenHash, poolId: 'boat-eu-perrun', hostId: over.hostId ?? 'host-1', boundKey: 'run:org-a/r-1', ttlMs: over.ttlMs ?? 600_000, issuedBy: 'runtime-fleet' });
+        const r = await ledger.issue({ tokenHash, poolId: 'agent37-eu-perrun', hostId: over.hostId ?? 'host-1', boundKey: 'run:org-a/r-1', ttlMs: over.ttlMs ?? 600_000, issuedBy: 'runtime-fleet' });
         return { token, tokenHash, r };
     };
 
     it('registers one cell, bound to the pool, host and Run the fleet minted it for; a second use is refused', async () => {
         const { ledger } = setup();
         const { token } = await issue(ledger);
-        expect(await ledger.redeem(token)).toEqual({ ok: true, poolId: 'boat-eu-perrun', hostId: 'host-1', boundKey: 'run:org-a/r-1' });
+        expect(await ledger.redeem(token)).toEqual({ ok: true, poolId: 'agent37-eu-perrun', hostId: 'host-1', boundKey: 'run:org-a/r-1' });
         expect(await ledger.redeem(token)).toEqual({ ok: false, reason: 'unknown_or_used' });
     });
 

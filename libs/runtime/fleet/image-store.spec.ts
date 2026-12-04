@@ -84,7 +84,7 @@ describe('who may read and write what', () => {
 });
 
 describe('the pool config', () => {
-    const pool = (imageStore?: unknown) => ({ kind: 'HostPool', name: 'boat-eu', scope: 'kodus', provider: 'boat', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'b', provider: 'boat', boat: { type: 'large' } }, ...(imageStore ? { imageStore } : {}) });
+    const pool = (imageStore?: unknown) => ({ kind: 'HostPool', name: 'agent37-eu', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'b', provider: 'agent37', agent37: { size: '4x16' } }, ...(imageStore ? { imageStore } : {}) });
 
     it('a pool names its store by provider and endpoint, with the safe defaults', () => {
         expect(parseHostPool(pool({ provider: 'oci-registry', endpoint: 'https://store.example' })).imageStore).toEqual({ provider: 'oci-registry', endpoint: 'https://store.example', prefix: 'kodus-ci', service: 'kodus-image-store', tokenTtlSeconds: 600 });

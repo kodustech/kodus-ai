@@ -13,7 +13,7 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
     let pool: Pool;
     let templates: PgEnvTemplates;
     const add = (org: string, env: string, state: string, fp: string) =>
-        pool.query(`INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state) VALUES ($1, $2, 'boat-1', $3, 'tpl-x', $4)`, [org, env, fp.repeat(16), state]);
+        pool.query(`INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state) VALUES ($1, $2, 'agent37-1', $3, 'tpl-x', $4)`, [org, env, fp.repeat(16), state]);
 
     beforeAll(async () => {
         await database.create();

@@ -1,71 +1,95 @@
-# Run the Runtime dev stack on a VM with boat hosts
+# Run the Runtime dev stack on a VM with agent37 hosts
 
-> Status (checked against code 2026-12-01): implemented. `scripts/runtime/dev-boat-up.sh` and its templates exist with the flags described (`--public-host`, `--org`, `--boat-key-op`, `--image-store`, `--cell-base`, `--dry-run`, `--skip-llm-check`).
+> Status (checked against code 2026-12-04): implemented. `scripts/runtime/dev-up.sh` and its templates in `scripts/runtime/dev-agent37/` exist with the flags described (`--public-host`, `--org`, `--agent37-key-file`, `--image-store`, `--cell-base`, `--dry-run`, `--skip-llm-check`, `--fleet-dir`, `--no-billing`).
 
-One command starts the whole dev stack on your own VM (Docker, Linux) and points its Runs at boat hosts. It replaces the hand-made `~/fleet` files.
+One command starts the whole dev stack on your own VM (Docker, Linux) and points its Runs at agent37 hosts. It replaces the hand-made `~/fleet` files. The previous provider (boat) was removed 2026-12-04; agent37 is the only image provider.
 
-## Quickstart for a teammate (checked 2026-12-01)
+## Quickstart for a teammate
 
 Each item is yours to get with your own accounts; nothing below is shared in the repo.
 
-1. **Boat access.** Membership in the Kodus boat org (the cell bases are its saved snapshots) and the boat API key from the 1Password item "Kody Runtime dev - boat.env". Pass it with `--boat-key-op op://<vault>/<item>/<field>` (uses `op read`), never `op document get`.
-2. **A VM.** Linux with Docker and this branch checked out (a runo VM works: `runo up --here`). Open TCP 3410 to the boat hosts with a dedicated security group (see "Manual steps"); the UI, API and webhooks use 3000, 3001 and 3332.
+1. **agent37 access.** An agent37 account that holds the cell base template (`kodus-cell-dev` by default) and an API key. Pass it with `--agent37-key-file <path>` (a mode-600 file) or `AGENT37_API_KEY`. The key never reaches the command line, the log or the terminal.
+2. **A VM.** Linux with Docker and this branch checked out (a runo VM works: `runo up --here`). Open TCP 3410 to the agent37 hosts (see "Manual steps"); the UI, API and webhooks use 3000, 3001 and 3332.
 3. **An LLM with quota.** The dev OpenAI and OpenRouter keys are out of credit. Use the team's LiteLLM gateway (see "The LLM"); it is the only provider verified on 2026-12-01.
 4. **A GitHub token for the test repository** (see "Connect a repository"). Dev cells run with `-dev` and download the code with it.
-5. Run `scripts/runtime/dev-boat-up.sh --public-host <ip-or-dns> --org <org-uuid>` (start with `--dry-run`), then follow "Connect a repository" and "Check it".
+5. Run `scripts/runtime/dev-up.sh --public-host <ip-or-dns> --org <org-uuid>` (start with `--dry-run`), then follow "Connect a repository" and "Check it".
 
 ## You need
 
-- A VM with Docker and this repo checked out, reachable on a public IP or DNS name (ports 3000, 3001, 3332 for the UI, API and webhooks).
-- The boat API key, in 1Password (pass `--boat-key-op op://<vault>/<item>/<field>`, which uses `op read`) or in `BOAT_API_KEY`. Never read it with `op document get` (it writes the content to stderr, so it lands in your terminal and logs) and never `cat` `~/fleet/boat.env`. The script writes the key only to that mode-600 file.
+- A VM with Docker and this repo checked out, reachable on a public IP or DNS name (ports 3000, 3001, 3332 for the UI, API and webhooks) and, from the agent37 hosts, on TCP 3410 (the runtime hub).
+- The agent37 API key, in `AGENT37_API_KEY` or in a mode-600 file passed with `--agent37-key-file`. Never `cat` `~/fleet/provider.env`: the script writes the key only to that mode-600 file (`RUNTIME_AGENT37_API_KEY`).
+- A cell base: an agent37 template named `kodus-cell-...` (see "The cell base" and "Build a new cell base").
 - A working LLM for the Runtime planner (see "The LLM").
 - The org uuid your Runs belong to (optional: with one org in the dev DB the script picks it).
 
 ## Run it
 
 ```
-scripts/runtime/dev-boat-up.sh --public-host <ip-or-dns> [--org <uuid>[,<uuid>]] \
-  [--boat-key-op op://<vault>/<item>/<field>] [--image-store https://<registry>] [--dry-run]
+scripts/runtime/dev-up.sh --public-host <ip-or-dns> [--org <uuid>[,<uuid>]] \
+  [--agent37-key-file <path>] [--cell-base kodus-cell-<name>] [--image-store https://<registry> | --no-image-store] [--dry-run]
 ```
 
 `--dry-run` shows the plan: it renders the files to a temp dir and prints every step, touching nothing and reading no key.
 
 It does, in order:
 
-1. Writes `~/fleet/boat.env` (mode 600, `RUNTIME_BOAT_API_KEY`). The key is never printed.
-2. Runs `scripts/runtime/dev-ca.sh` when `.runtime-certs/` is missing or was made for another host (the hub certificate carries the public host).
-3. Renders `~/fleet/compose.fleet.yml` and `~/fleet/compose.web-origin.yml` (public URLs, `API_CLOUD_MODE=false`, `RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=true`, the GitHub webhook URL) and `.runtime-certs/pools/boat-dev.yaml` from `scripts/runtime/dev-boat/*.tmpl`.
+1. Writes `~/fleet/provider.env` (mode 600, `RUNTIME_AGENT37_API_KEY`). The key is never printed.
+2. Runs `scripts/runtime/dev-ca.sh` when `.runtime-certs/` is missing or was made for another host (the hub certificate carries the public host), and `scripts/runtime/dev-openbao.sh` when the OpenBao material is missing.
+3. Renders `~/fleet/compose.fleet.yml` and `~/fleet/compose.web-origin.yml` (public URLs, `API_CLOUD_MODE=false`, `RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=true`, the GitHub webhook URL) and `.runtime-certs/pools/agent37-dev.yaml` from `scripts/runtime/dev-agent37/*.tmpl`.
 4. Checks the LLM settings (variable names only, no values are read or printed) and stops with a message when they are missing.
-5. Starts the stack with the `runtime` and `runtime-fleet` profiles, then restarts `kodus_runtime_hub`, `kodus_runtime_worker` and `kodus_runtime_fleet`. They run ts-node from the mounted code and their compose definition does not change, so `up -d` alone leaves an old process running (an old worker once dead-lettered a setup as `invalid_command`). It waits for `runtime-hub listening` after the restart and sets the orgs' release track to `alpha`.
-6. Runs `runtime-fleet apply` and checks the pool row (database `kodus_runtime`, schema `runtime`) has the cell base. Editing the pool file alone applies nothing.
+5. Starts the stack with the `runtime`, `runtime-fleet` and `runtime-secrets` profiles, then restarts `kodus_runtime_hub`, `kodus_runtime_worker` and `kodus_runtime_fleet`. They run ts-node from the mounted code and their compose definition does not change, so `up -d` alone leaves an old process running (an old worker once dead-lettered a setup as `invalid_command`). It waits for `runtime-hub listening` after the restart and sets the orgs' release track to `alpha`.
+6. Runs `runtime-fleet apply` and checks the pool row (database `kodus_runtime`, schema `runtime`) is an agent37 pool with the cell base. Editing the pool file alone applies nothing.
 
 Re-running is safe: it rewrites the files and applies the pool again.
 
-### Warm hosts (off)
+### The pool
 
-Every Run on the dev pool waits about five minutes for a host made from the environment's template. To keep a ready host per environment, edit `scripts/runtime/dev-boat/boat-dev.yaml.tmpl`: replace its `perRun:` line with the commented one below it (`warm: { perEnvironment: 1, idleMinutes: 30, maxHosts: 2 }`), re-run the script (it applies the pool), and run the environment once so its template is built and its Run is seen. The next Run of that environment binds a warm host. Each waiting host bills $0.072 an hour for at most `idleMinutes`; boat's 12 starts a minute, 60 an hour and 200 a day are shared with Runs (the top-up leaves a reserve). Remove the line and re-apply to turn it off: waiting hosts are taken back within a minute. See `host-providers.md` 7.0.1. A Run whose sides get a host each (an environment too big for one host, or `ownHostPerSide: true` in `perRun`) takes one warm host per side: use `perEnvironment: 2`.
+`agent37-dev` (`scripts/runtime/dev-agent37/agent37-dev.yaml.tmpl`) is a `perRun` pool: one agent37 VM per Run side, made from the cell base, class `agent37-4x32-cell` (`size: 4x32`, `diskGb: 100`, `region: us`, `ttlSeconds: 7200`, `deleteAfterSleepSeconds: 3600`). It admits the orgs you passed. Its `imageStore` comes from `--image-store`; a re-run with neither `--image-store` nor `--no-image-store` keeps the one the applied pool already has (read from `runtime.runtime_host_pools`), and the script warns after the apply when the pool has none. A pool without an image store grants no claim a build cache: builds neither import nor export it, every template and default-branch setup says "the build cache was not saved: the claim was granted no build cache" on its boot step, and PR builds start cold. The dev stack runs without one for now: the registry it used lived on the previous provider (boat, removed 2026-12-04), so its builds start cold until a registry is chosen. A second template, `agent37-pilot.yaml.tmpl` (pool `agent37-pilot`), is for a base built without `--dev` (`docs/runtime/pilot-runbook.md`).
 
-### Kept build hosts (off)
+agent37 bills per minute while a VM is awake, with no fee per start and no starts quota; the account limit is the total memory awake at once. A stopped or sleeping VM bills only its disk. agent37 never deletes a running VM by itself, so the dead-man is auto-sleep (idle timeout `ttlSeconds`; the fleet's `extend` touches the host's URL) followed by auto-delete `deleteAfterSleepSeconds` later.
 
-A template build starts with a cold Docker cache. With `keepBuildHost: { maxHosts: 2, idleDays: 7 }` inside the pool's `perRun` (see the comment in `boat-dev.yaml.tmpl`), the build host of a good template build is stopped, not destroyed, and resumed for the same environment's next build, so its images and BuildKit cache survive. A stopped host bills no compute. Remove the setting and re-apply to turn it off: the sweep destroys the kept hosts within ten minutes. To prove it live: build an environment's template twice (change its recipe between them), and read `template.built` (`source: kept` on the second) and the build time. Open until it is run: the cell's boot unit must pick up the bootstrap file written after a resume; if it does not, the second build logs `template.kept_resume_failed why=not_registered` and the next one creates a host. See `host-providers.md` 8.2.3.
+The class carries agent37's outbound fence, `network.allow` (29 entries, plus the image store's host with `--image-store`): the hub (`--public-host`, lowercased), the egress resolver's upstream `1.1.1.1`, Docker Hub and its blob hosts, the repository download, the mirror's upstreams and every claim's base list. The template says why each entry is there; `agent37-pilot.yaml.tmpl` carries the same list. The fleet adds the recommended list and the environment's approvals when it makes a host, at most 100 in all. Not measured on agent37 yet: whether the fence matches names, SNI or addresses, which ports an entry opens, and which host Docker Hub's blob redirect lands on. `scripts/runtime/dev-agent37/network-check.sh` measures them on a host the pool made (its header shows how to run it through agent37 exec).
+
+A template build's setup host waits for room in the account before it makes its VM (60 checks 30 s apart by default); past that the build ends `quota_exceeded`.
+
+To change what the pool does (a bigger class, `network.allow`, a warm host), edit the template and re-run the script. Warm hosts are off in this pool.
 
 ## The cell base
 
-`BOAT_CELL_BASE` is one variable at the top of the script (default `kodus-cell-dev-1c9857d97-gvisor-v54`). Pass `--cell-base <snapshot>` to use another one, or bump the default when a new cell image is published, then re-run. The name must be a saved snapshot boat still holds (`boat snapshots`): a default boat no longer holds leaves the pool with hosts that never boot.
+`CELL_BASE` is one variable at the top of `dev-up.sh` (default `kodus-cell-dev`). Pass `--cell-base kodus-cell-<name>` to use another one, then re-run. It must be an agent37 template your account holds: a name it does not hold leaves the pool with hosts that never boot.
 
 These dev bases start the cell with `-dev` (personal-token downloads), so the hub must accept dev cells: `RUNTIME_DEV_ALLOW_INSECURE_CELLS` defaults to `1` in `docker-compose.dev.yml`. Customer code runs only on the pilot base without `-dev` (`docs/runtime/pilot-runbook.md` sections 9 and 10).
 
-## Check the cell flags (build state)
+## Build a new cell base
 
-The dev base is built by the host installer (`cell-host.sh`, outside this tree), and this repo has no source for its `CELL_ARGS`, so what a base runs with is read on a host made from it, not assumed. `run-path.md` row 11 recorded the PR side's build cache used 0 of 18 times with the state off; whether `kodus-cell-dev-1c9857d97-gvisor-v54` runs `-gvisor-build-state` and `-gvisor-build-state-views-dir` is not proven by anything in the tree.
+A cell (Go) fix reaches the pool only through a new template. `scripts/runtime/dev-agent37/build-cell-base.sh` builds one from this tree:
 
-1. Create one throwaway host from the base (`boat new --from <base> --type large --no-env --json`), then, from a machine with ssh to it, run the read-only check:
-   `scripts/runtime/dev-boat/cell-flags-check.sh <ssh-target>`
-   It prints the flags of the running cell (value shown only for an allowlist of non-secret flags, every other flag as `<hidden>`), the `cell.yaml` key names, and the journal's `build.state.store` and `build.cache.input mode=` lines.
-2. Needed on the dev base: `-gvisor-build-state` and `-gvisor-build-state-views-dir /var/tmp/kodus-cell-views` (a local ext4/xfs/btrfs path, never the FUSE work dir; `build-cache.md` section 1, `knobs.md` rows 1-2). Also worth reading: `-gvisor-mem-limit`, `-gvisor-max-builds`, `-gvisor-claim-limits`, `-gvisor-mem-ready`, `-gvisor-warm-fork-reset` (`knobs.md` rows 9-10).
-3. If either build-state flag is missing, on that throwaway host run `sudo bash pilot-base.sh --build-state-only` (`scripts/runtime/dev-boat/pilot-base.sh`: checks the views dir is not FUSE and takes an overlay upper layer, adds the two flags to every `cell.env`, leaves `-dev` alone), re-run the checker after `sudo systemctl restart kodus-cell`, then `boat stop`, `boat snapshot <id> <new base name>` and pass `--cell-base <new base name>`. The base stays unfixed until someone does this on boat.
-4. Optional: `sudo /opt/kodus-cell/current/bin/cell preflight -config /etc/kodus/cell/cell.yaml $(sed -n 's/^CELL_ARGS="\(.*\)"$/\1/p' /etc/kodus/cell/cell.env) -network`. With the state on it reports a `disk-build-state` check; no such check means the flag is off.
-5. Proof on a Run: the first `@kody runtime` after a setup of the default branch logs `build.cache.input mode=state_seed` on the cell; a PR build then logs `mode=state` (not `exported`, `cold`, `state_seed_exported`), `build.state.store` shows `view=overlay views=/var/tmp/kodus-cell-views`, and `build.state.fallback` does not appear. The PR side's `claim.ready` time falls from the recorded 12-36 min cold build toward the minutes a state view costs (`build-cache.md` section 1: 0 ms of view time in the demo-twenty PR boot).
+```bash
+scripts/runtime/dev-agent37/build-cell-base.sh --name kodus-cell-dev --dev --dry-run
+```
+
+Drop `--dry-run` to run it. Flags: `--name` (a name used before gets its next revision), `--dev` (the cell runs with `-dev`; never for production), `--installer DIR` and `--installer-ref REF` (a `kodus-installer` checkout, default `../kodus-installer` at HEAD; a clean git archive of the ref is packed, never the working tree), `--disk-gb N` (the data disk, 20 to 100, default 100), `--keep` (keep the build VM), `--dry-run` (build and pack, create nothing). The agent37 key is read from `AGENT37_KEY_FILE` (default `~/.agent37/key`) through a file descriptor. It needs go, git, curl, python3, tar and shasum.
+
+Steps it takes:
+
+1. Builds `cell`, `egress`, `injector`, `observer`, `reaper` and `hostinit` for linux/amd64 from HEAD (release flags, version `dev-a37-<sha>`; `-dirty` when `apps/runtime-cell` or `scripts/runtime/dev-agent37` has changes).
+2. Packs them with the installer's `scripts/runtime` and `runtime` directories, the builder image context (`apps/runtime-cell/builder-image`), `entrypoint.sh` and `base-setup.sh`.
+3. Creates a build VM from `agent37-ubuntu` (type `vm`, 4 vCPU, 16 GB, the data disk size). It sleeps after an hour idle and is deleted an hour after that, so a build that died does not keep billing.
+4. Pushes the package through a one-shot receiver on port 8090 and checks its sha256.
+5. Runs `base-setup.sh` on the VM, in the background, and follows its log (several minutes: the builder image compiles BuildKit).
+6. Snapshots the VM as the template and waits for it to be `ready`.
+7. Deletes the build VM (unless `--keep`).
+
+What `base-setup.sh` makes of the VM:
+
+- The work dir `/root/kodus-cell` is an XFS (reflink) file system in a sparse file `/root/kodus-cell.xfs` on the data disk (70% of it, `WORKDISK_PCT`), because an overlay upper layer cannot sit on the root overlayfs or on the data disk's ext4. Docker's data root is on the data disk too.
+- agent37 VMs have no systemd: `hostinit` (`apps/runtime-cell/cmd/hostinit`) runs the cell's units, and `systemctl` and `journalctl` are links to it.
+- The cell is installed by the installer's `cell-host.sh` as a fleet host that enrolls at first boot, with the build state on the work dir (`-gvisor-build-state`, `-gvisor-build-state-views-dir`), the claims' containers and the template builds in runc (`-gvisor-workload-runtime runc`, `-gvisor-template-build-runtime runc`; the VM per Run is the wall, `proposal-host-boundaries.md`), `-docker-data-root`, and `-gvisor-cpus-max 8` (a claim that asks for more CPUs than the host has runs on the host's CPUs; memory is never stretched).
+- It runs the cell's preflight with its own arguments (only the checks enrollment brings may fail: `cell-cert`, `machine-trust`, `observer-tls`, `policy-key`, `trust-roots`), then seals the base: no identity, token or local key stays on it. The snapshot keeps the whole data disk.
+
+`entrypoint.sh` replaces the image's entrypoint (no desktop, `hostinit boot` started again if it dies, `dockerd` in the foreground). At every boot it mounts the XFS work dir (a host that cannot mount it starts no cell and the fleet replaces it), and writes the instance env `KODUS_ENROLL` (base64 JSON: hub URL, hub CA, token) to `/tmp/kodus-enroll.json` only while the host has no identity.
+
+Then run `scripts/runtime/dev-up.sh --cell-base <new name>`.
 
 ## The LLM
 
@@ -86,9 +110,9 @@ The worker and fleet restart with the stack (step 5 above), and the dev stack's 
 
 ## Manual steps
 
-- Port 3410 (the runtime hub) must be reachable from the boat hosts. The script never edits cloud firewalls. On runo VMs the shared security group cannot be edited: create a dedicated security group that opens only inbound TCP 3410 (to the boat hosts' addresses, or the range your team uses) and attach it to the VM as an extra group.
-- Set the environment's machine size in the UI. `medium` now places the base and PR sides on separate hosts automatically; there is no need to shrink the recipe to 7 GB per side.
-- Comment `@kody runtime` on a PR of a connected repo.
+- Port 3410 (the runtime hub) must be reachable from the agent37 hosts. The script never edits cloud firewalls. agent37 hosts are IPv4 only; open inbound TCP 3410 to the sources your team accepts. On runo VMs the shared security group cannot be edited: create a dedicated security group that opens only inbound TCP 3410 and attach it to the VM as an extra group.
+- Set the environment's machine size in the UI. `medium` places the base and PR sides on separate hosts automatically; there is no need to shrink the recipe to 7 GB per side.
+- Trigger a Run by commenting `@kody runtime` on a PR of a connected repo.
 - With `--image-store`, the registry itself (certificate, `docs/runtime/shared-image-store.md`) is yours; the script only writes the hub's signing key and the pool block.
 
 ## Check it
@@ -98,90 +122,3 @@ docker logs kodus_runtime_hub 2>&1 | grep 'runtime-hub listening'
 # Runtime tables are in the kodus_runtime database, not $POSTGRES_DB.
 docker exec db_postgres sh -c 'psql -U "$POSTGRES_USER" -d kodus_runtime -c "select pool_id, provider, spec::text like '"'"'%<base>%'"'"' as has_base from runtime.runtime_host_pools"'
 ```
-
-## Build a new cell base
-
-A cell (Go) fix reaches the boat pool only through a new base snapshot. `scripts/runtime/dev-boat/build-cell-base.sh` makes one from an existing base:
-
-```bash
-BOAT_HOME=/tmp/kb scripts/runtime/dev-boat/build-cell-base.sh \
-  --from kodus-cell-dev-1c9857d97-gvisor-v54 --to kodus-cell-dev-1c9857d97-gvisor-v55 --dry-run
-```
-
-Drop `--dry-run` to run it. It builds `cmd/cell` for linux/amd64 (the release flags), creates a host from `--from`, removes `/home/user/stage` (a base keeps the stage of its own build and can silently install old binaries), pushes and installs the binary atomically (the previous one stays as `cell.prev`), checks the sha256 and `cell -version` on the host, fails if `CELL_ARGS` lost `-gvisor-build-state` (or `-dev` on a dev base; `--allow-no-build-state` skips the first), runs `cell preflight`, removes the stage again, stops the host and snapshots it. Use `--cell-binary <path>` for a binary you built yourself.
-
-- `BOAT_HOME` is the `HOME` the boat CLI runs with: on macOS a long ssh socket path fails, so point it at a short symlink to `~/Library/Application Support/ascii`.
-- It never deletes a snapshot (saved quota is 20) and prints no boat key. On failure it leaves the host and prints the `boat stop` command. After success the host is only stopped: `boat delete --yes <id>` it once the snapshot is listed.
-- `--template-build-runtime runc` adds `-gvisor-template-build-runtime runc` to `CELL_ARGS`: a host of the base bound to an environment template builds outside gVisor, every other host keeps it (`knobs.md`). The preflight of step 9 runs with the flag.
-- `--claim-limits required` (off by default) turns on `-gvisor-claim-limits required` with the cgroupfs backend, so a claim's services share one aggregate ceiling (the claim's size) instead of memplan's fixed per-service split (a 15 GB claim gave an app 9.5 GB while postgres, mongo and memcached sat on 512 MB each). It adds the three flags to every `cell.env`, refuses a base whose `CELL_ARGS` has `-gvisor-warm-fork-reset` or `-memory-admission=false`, runs `claim-limits-ensure.sh` on the host (Docker `native.cgroupdriver=cgroupfs` and a restart, runsc `--oci-seccomp`, `/sys/fs/cgroup/kodus-claims` delegated again at every boot by `kodus-claim-limits.service`), and fails the build unless the cell's own preflight passes `claim-limits-socket`, `claim-limits-cgroup` and `claim-limits-root`. The check passes with `--workload-runtime runc`: the preflight reads runsc's args, not the workload runtime. A suite shard keeps its full ceiling; a Run claim settles to what it holds plus room and never rises (`knobs.md` `-gvisor-mem-ready`).
-- Then run `scripts/runtime/dev-boat-up.sh --cell-base <new name>` or bump `BOAT_CELL_BASE`.
-
-### Smoke a base before using it
-
-The preflight cannot test the cell's real work, so a broken base used to show on a 40-minute Run. `scripts/runtime/dev-boat/smoke-cell-base.sh <snapshot> [--expect-version dev-base/<sha9>]` (or `build-cell-base.sh ... --smoke`, which runs it on the new snapshot and exits 1 if a stage fails) makes one throwaway large host from the snapshot, runs six numbered stages, prints PASS/FAIL with the seconds and one evidence line each, and stops the host (never deletes it):
-
-1. `docker info` lists `runsc` (it reloads docker if not; needing the reload is a FAIL, the base is not self-sufficient). boat restores the snapshot's files after dockerd started, so dockerd never reads the snapshot's `daemon.json`; a gvisor base built by `build-cell-base.sh` carries `kodus-docker-runtimes.service` (`docker-runtimes-ensure.sh`), which reloads Docker before enrollment and the cell, and the build fails unless `docker info` lists runsc. It also carries `kodus-cell-start-retry.timer` (`cell-start-retry.sh`): a unit the cell requires that fails its first start at boot fails the cell's start job with result `dependency`, which the cell's `Restart=` does not cover; the timer starts the cell again every 20 s until it has been active once since boot, at most 12 times, logging `cell.start_retry` with the failed units. `cell preflight` names the case (daemon.json declares runsc, the running dockerd lacks it) and says to reload Docker.
-2. A runsc container reaches another runsc container by IP on a user network.
-3. The cell's pinned registry image (read from `cmd/cell/config.go`), with the flags of `dockercli.RunRegistry` (`--memory 4g --read-only --tmpfs /tmp:size=64m`, no capability), takes a 1.5 GB blob from a runsc client and is not OOMKilled.
-4. BuildKit under runsc builds twice with the cell's exact `--export-cache`/`--import-cache` strings (read from `dockercli.go`) to a registry container: the registry must hold the cache manifest and the second build shows CACHED steps. The cell's builder image is private on ghcr, so the smoke falls back to upstream rootless BuildKit at the version `builder-image/Dockerfile` patches.
-5. `cell -version` on the base starts with `--expect-version`.
-6. `boat stop` then `boat resume`: Docker images survive and `kodus-cell-enroll.service` is `activating` (waiting for `/tmp/kodus-enroll.json`) with no identity cert. On 2026-12-02 one resume kept the running VM (uptime did not reset) and a later spike kept it 1 time in 4: a resume on another physical machine boots cold. Both are fine here, the smoke reports which happened, and `--require-reboot` makes a kept machine a failure. See `host-providers.md` 13.1.
-
-It takes about 3 minutes on a ready host plus the host start. The script reads the cell's flags from the source and exits 2 if they moved (update its registry and build flags). `--host <id>` reuses a host you made (left running) and `--only 3,4` runs some stages.
-
-## Firecracker test pool (M0)
-
-Goal of M0: the dev cell on boat runs one environment on Firecracker microVMs instead of docker-gvisor, in a separate pool (`boat-dev-fc`, next to `boat-dev`, which is not touched), and a small demo app Run passes with a memory reset of about 0.2 s. Proven so far only on an AWS KVM host (`isolation-p3-snapshots.md`, "A whole Run through the hub protocol"); boat `large` hosts have `/dev/kvm` (nested, AMD EPYC `svm`) but nothing here has run a cell on them yet. `-isolation-backend firecracker` forces the microvm driver even though `microvm.RunsEnvironments` is false (that constant only stops `auto` from choosing it).
-
-### What a host made from `kodus-cell-dev-6a2c242c6-gvisor-v55` lacks
-
-| Need | On v55 | What gives it | Done by |
-| --- | --- | --- | --- |
-| microVM kit (`bin/firecracker`, `bin/jailer`, guest kernel, `sandbox.ext4`, `environment.ext4`, `kody-guest` as init, `manifest.json`) | absent (a gVisor base has runsc and Docker only) | the signed OCI kit `ghcr.io/kodustech/kodus-runtime-microvm-kit@<image digest>`, installed in `/var/tmp/kodus-fc/kit`; the sha256 of its `manifest.json` is the cell's `-firecracker-kit-digest` (from the kit job's run summary in `runtime-cell-release.yml`, never from the artifact) | `fc-host.sh kit` |
-| Cell flags | `-isolation-backend` is `gvisor` or unset; `-gvisor-*` flags set | `-isolation-backend firecracker -firecracker-kit -firecracker-kit-digest -firecracker-state-dir -firecracker-data-gb -host-policy dedicated`; kept as they are: `-dev`, `-egress-control`, `-observer http`, `-observer-*`, `-local-ca`, `-memory-*` | `fc-host.sh args` |
-| Flags to remove | the cell refuses at start every flag only docker-gvisor reads when it runs microvm (`cmd/cell/drivers.go` `flagOwners`), on the command line and in `cell.yaml`: every `-gvisor-*` (build state, memory limits, claim limits, `-gvisor-egress-container`, images), `-browser-explore`, `-docker-data-root`, `-disk-min-free-gb`, `-disk-per-run-free-gb`, `-disk-outer-path`, `-disk-ready-grace`, `-sandbox-memory-mb`, `-sandbox-cpus`, `-sandbox-guest-trace` | the rewrite drops them (names printed, never values); `build-cell-base.sh` fails if its list drifts from `flagOwners` | `fc-host.sh args` |
-| State disk | none: `-firecracker-state-dir` must be on XFS `reflink=1` or btrfs, with a short path, and on a direct-I/O loop device when it is a loop file (a boat root disk is not XFS) | a sparse image `/var/tmp/kodus-fc/state.img`, `mkfs.xfs -m reflink=1`, mounted on `/mnt/kfc` through `losetup --direct-io=on` by `kodus-fc-state.service`, ordered before `kodus-cell.service` | `fc-host.sh state` |
-| `/dev/kvm` access | `/dev/kvm` exists on `large`; owner and mode not read | the jailer needs root, so the cell unit must run as root and no `kvm` group is needed; `fc-host.sh facts` opens `/dev/kvm` read-write, asks `KVM_GET_API_VERSION` (12) and fails if the unit's `User=` is not root | `fc-host.sh facts` |
-| Host tools and devices | `ip`, `sysctl` likely; `nft`, `mkfs.xfs` unknown; `/dev/net/tun` unknown | `apt install nftables iproute2 procps xfsprogs python3`, `modprobe tun` | `fc-host.sh packages` |
-| nftables and taps | nothing to set up | the cell makes them at start (`placement/hostnet`: a bridge per claim, a tap per machine, one nft ruleset, the `kodus-egress` dummy interface `10.212.255.1`, the `DOCKER-USER` accept for `kfb+`); it needs `nft`, `ip`, `sysctl` and tun | the cell |
-| cgroup v2 with `memory cpu pids` at the root | not read | checked; a missing controller fails the build and needs a manual fix | `fc-host.sh facts` |
-| Host policy | `-host-policy` unset: a microvm cell defaults to `shared`, which refuses a host with SMT, KSM, swap or an unmitigated CPU bug | `-host-policy dedicated` (warn only): fine for a dev pool where every sandbox is one org's, not for customer code | `fc-host.sh args` |
-| Egress data plane on `10.212.255.1` (53, 80, 443) | UNKNOWN. On gVisor the egress is a container that joins every claim network (`-gvisor-egress-container`); the installer that sets it up (`cell-host.sh`) is outside this tree | a microVM claim reaches only that host address. Step 6 checks that something listens there; without it, anything a boot pulls from the network fails | not done by these scripts |
-| Reaper unit | `kodus-cell-reaper.service` runs `-driver docker-gvisor` | left as it is: its pass finds no gVisor machines; the cell itself reaps microVM leftovers at start (`reapAtStart`) | not changed |
-
-### Steps
-
-All from the dev VM, in the repository on this branch. `BOAT_HOME` is a short symlink as in "Build a new cell base".
-
-1. **The kit's two digests.** In the `runtime-cell-release` run that built the kit (job `microVM kit to GHCR, signature, manifest digest`) read the image digest and the manifest digest (`-firecracker-kit-digest`). If the package is private or no release exists, build the kit on any Docker host (`docker buildx bake runtime-microvm-kit`, see `apps/runtime-cell/microvm-kit/README.md`), extract it (`docker create` and `docker cp <container>:/kit ./kit`) and use `--kit-dir ./kit --kit-digest sha256:<shasum -a 256 kit/manifest.json>`.
-2. **Build the base** (the dry run first, then the same command without `--dry-run`):
-   ```
-   SHA=$(git rev-parse --short=9 HEAD)
-   BOAT_HOME=/tmp/kb scripts/runtime/dev-boat/build-cell-base.sh --backend firecracker \
-     --from kodus-cell-dev-6a2c242c6-gvisor-v55 --to kodus-cell-dev-$SHA-fc-v1 \
-     --kit-image ghcr.io/kodustech/kodus-runtime-microvm-kit@sha256:<image digest> --kit-digest sha256:<manifest digest> --dry-run
-   ```
-   It builds the cell, makes a host from v55, installs the cell, installs the kit (cosign-verified here first, then its manifest digest checked on the host; the cell checks every file again at start), makes the state disk, rewrites `CELL_ARGS`, runs `cell preflight` (the `microvm` row must be `ok`; `hub`, `cell-cert` and `egress-container` rows fail on a sealed host by design), runs the read-only checks of `kvm-security-suite.sh` (tools, XFS reflink, loop direct I/O, no machine traces left), unmounts the state disk and snapshots `kodus-cell-dev-$SHA-fc-v1`. The full suite itself (`fcregress`, needs Go and about an hour) is not run.
-3. **Prove the snapshot is bootable and kept its disk** (another throwaway host, no snapshot): `BOAT_HOME=/tmp/kb scripts/runtime/dev-boat/build-cell-base.sh --backend firecracker --verify --from kodus-cell-dev-$SHA-fc-v1`. It mounts the state disk from the image and repeats the checks. If `/var/tmp/kodus-fc` is gone or the state image is empty, boat does not keep that part of the disk: stop and read "Roll back".
-4. **Add the pool, `boat-dev` untouched**: `scripts/runtime/dev-boat-fc-pool.sh --cell-base kodus-cell-dev-$SHA-fc-v1 --org <the uuid boat-dev admits> --dry-run`, then without `--dry-run`. It applies one file (`runtime-fleet apply -f /certs/pools/boat-dev-fc.yaml`) and fails if `boat-dev`'s `spec_hash` changed. The pool has weight 50 (boat-dev: 100), labels `backend: microvm`, `isolation: microvm`, host class `boat-large-cell-fc`.
-5. **Route one repository to it.** Placement has no per-environment choice. The worker asks `vm` isolation for the repositories named in `RUNTIME_MICROVM_REPOS` (`owner/repo`, comma-separated), and only a microVM cell satisfies `vm` (boat-dev's label is `sandboxed-container`). Every other claim asks nothing and stays on boat-dev (higher weight). Put `RUNTIME_MICROVM_REPOS=<owner>/<demo-app>` in `.env`, then recreate and restart the worker (it runs mounted code):
-   ```
-   docker compose -f docker-compose.dev.yml -f ~/fleet/compose.fleet.yml -f ~/fleet/compose.web-origin.yml --profile runtime --profile runtime-fleet up -d runtime-worker
-   docker restart kodus_runtime_worker
-   ```
-   The setup of that repository asks `vm` too, so click **Set up** again in the UI (the old setup was baked on gVisor), wait for `active`, then comment `@kody runtime` on a PR of that repository.
-6. **Look at the host and the cell.**
-   ```
-   docker exec db_postgres sh -c 'psql -U "$POSTGRES_USER" -d kodus_runtime -c "select host_id, state, provider_id, last_error from runtime.runtime_hosts where pool_id = '"'"'boat-dev-fc'"'"' order by created_at desc limit 5"'
-   HOME=/tmp/kb boat exec --json <provider_id> -- sudo journalctl -u kodus-cell --no-pager -o cat | grep -E 'cell.start|microvm\.|claim.ready|claim.snapshot|machine.reset|egress'
-   HOME=/tmp/kb boat exec --json <provider_id> -- sudo ss -lntu
-   ```
-   Look for: `cell.start` with `driver=microvm` and a `why` that ends `isolation backend firecracker: asked for` (the backend chosen); `claim.ready` with `bootMs` and `readyMs`; `claim.snapshot purpose=round durationMs=` (the round's memory snapshot, taken once at first ready; about 50 s for 4 GiB on gp3); `machine.reset snapshot=memory restoreMs=... durationMs=` (the reset). `microvm.template.unavailable` is normal here (the template lives on the setup's host; the Run's sides boot cold and take their own round). `microvm.template.restore_failed` is not. In `ss -lntu` there must be listeners on `10.212.255.1` (53, 80, 443): with none, the egress data plane does not serve microVMs, a boot that pulls from the network fails, and M0 is blocked on the installer, not on this change.
-7. **Pass criteria.** The Run reaches a verdict that is correct for the PR (the demo app's known regression is found; a clean PR passes); both sides were placed in pool `boat-dev-fc` and no `boat-dev` host was made for it; `machine.reset snapshot=memory` shows `durationMs` near 0.2 s (AWS: 198, 220 and 235 ms), not a `compose_volumes` reset; `restoreMs` in the tens to low hundreds of ms.
-
-### Roll back
-
-- Stop sending work: remove `RUNTIME_MICROVM_REPOS` from `.env` and recreate the worker (step 5's commands). Claims go back to `boat-dev`.
-- Stop the pool making hosts: `scripts/runtime/dev-boat-fc-pool.sh --cordon` (`--uncordon` resumes). A perRun pool with no Run costs nothing; the pool row and the snapshot can stay.
-- Delete a stuck host: `HOME=/tmp/kb boat delete --yes <id>`.
-- `boat-dev` and the v55 base were never changed. The base build never deletes a snapshot (saved quota is 20): delete the `-fc-` snapshots you no longer need by hand.

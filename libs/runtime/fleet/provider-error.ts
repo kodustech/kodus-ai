@@ -6,7 +6,7 @@
 export const PROVIDER_ERROR_KINDS = ['throttled', 'quota_exceeded', 'capacity_unavailable', 'invalid_class', 'unauthorized', 'transient'] as const;
 export type ProviderErrorKind = (typeof PROVIDER_ERROR_KINDS)[number];
 
-/** The start window a throttled create counts against (boat's starts-minute/hour/day). */
+/** The start window a throttled create counts against (a provider's starts per minute, hour or day). */
 export type ThrottleWindow = 'minute' | 'hour' | 'day';
 
 const RETRYABLE: ReadonlySet<ProviderErrorKind> = new Set(['throttled', 'capacity_unavailable', 'transient']);

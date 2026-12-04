@@ -53,12 +53,12 @@ function setup(opts: { provider?: FakeImageStoreProvider; poolHasStore?: boolean
             ? { machineMinutes: { limitMinutes: 1_000, store: { reserve: async (r: unknown) => (opts.reserve!(r), { allowed: true }), cancel: async () => undefined } as any } }
             : {}),
     });
-    /** A cell bound to `boundKey` in pool `boat`, which names (or not) the imageStore feature. */
+    /** A cell bound to `boundKey` in pool `agent37`, which names (or not) the imageStore feature. */
     const connect = async (features: string[], boundKey: string) => {
         const sock = new FakeSocket();
         const h = hub.attach(sock, CRED);
         await h.onMessage(frame('cell-a', 'hello', { versions: [1], driver: 'docker-gvisor', isolation: 'vm', regions: ['local'], owner: 'kodus', features, maxClaimSize: { memoryMb: 65_536, cpus: 16 } }));
-        Object.assign(store.sessions.get('cell-a')!, { poolId: 'boat', boundKey });
+        Object.assign(store.sessions.get('cell-a')!, { poolId: 'agent37', boundKey });
         return { sock, ...h };
     };
     type Conn = Awaited<ReturnType<typeof connect>>;
