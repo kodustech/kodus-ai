@@ -26,6 +26,7 @@ import {
 } from "@services/runtime/model/finding-headline";
 import type { Finding, FindingSide } from "@services/runtime/model/findings";
 import { hasLaneEvents } from "@services/runtime/model/replay-lanes";
+import { plainText } from "@services/runtime/model/rich-text";
 import { whatHappened } from "@services/runtime/model/what-happened";
 import {
     AlertTriangleIcon,
@@ -335,11 +336,7 @@ const ComparisonAnswer = ({
 
 function richTextToPlain(sentences: ReturnType<typeof whatHappened>): string {
     return sentences
-        .map((sentence) =>
-            sentence
-                .map((part) => (typeof part === "string" ? part : part.text))
-                .join(""),
-        )
+        .map(plainText)
         .join(" ")
         .trim();
 }
