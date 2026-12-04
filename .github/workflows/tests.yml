@@ -33,7 +33,7 @@ jobs:
     # these jobs, each with its own databases and its own heap; add a shard
     # when one nears the heap limit, never raise the limit instead.
     test-shard:
-        name: Backend tests (shard ${{ matrix.shard }}/4)
+        name: Backend tests (shard ${{ matrix.shard }}/8)
         runs-on: ubuntu-latest
         environment: ci
         permissions:
@@ -41,7 +41,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4]
+                shard: [1, 2, 3, 4, 5, 6, 7, 8]
 
         steps:
             - name: Checkout code
@@ -196,7 +196,7 @@ jobs:
                   API_NODE_ENV=test \
                   TEST_PGBOUNCER_PORT=6432 \
                   TEST_MONGODB_URI="mongodb://$(enc "$MG_USER"):$(enc "$MG_PASS")@localhost:27017/kodus_test_integration?authSource=admin" \
-                  pnpm run test --shard=${{ matrix.shard }}/4 --json --outputFile=/tmp/jest-results.json
+                  pnpm run test --shard=${{ matrix.shard }}/8 --json --outputFile=/tmp/jest-results.json
 
             - name: Upload jest results
               if: always()
@@ -243,7 +243,7 @@ jobs:
                     const fs = require(\"fs\"); const path = require(\"path\"); const dir = \"/tmp/jest-results\";
                     const out = (k, v) => fs.appendFileSync(process.env.GITHUB_OUTPUT, k + \"=\" + v + \"\\n\");
                     const files = fs.existsSync(dir) ? fs.readdirSync(dir).map((d) => path.join(dir, d, \"jest-results.json\")).filter((p) => fs.existsSync(p)) : [];
-                    if (files.length !== 4) { out(\"failed\", \"\"); out(\"meta\", JSON.stringify({ note: \"jest wrote \" + files.length + \" of 4 shard results\" })); process.exit(0); }
+                    if (files.length !== 8) { out(\"failed\", \"\"); out(\"meta\", JSON.stringify({ note: \"jest wrote \" + files.length + \" of 8 shard results\" })); process.exit(0); }
                     const rs = files.map((p) => JSON.parse(fs.readFileSync(p, \"utf8\")));
                     const sum = (k) => rs.reduce((n, r) => n + (r[k] || 0), 0);
                     const r = { numFailedTests: sum(\"numFailedTests\"), numTotalTests: sum(\"numTotalTests\"), numFailedTestSuites: sum(\"numFailedTestSuites\"), numTotalTestSuites: sum(\"numTotalTestSuites\"), testResults: rs.flatMap((x) => x.testResults || []) };
