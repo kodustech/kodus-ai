@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/composecmd"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
@@ -73,7 +74,8 @@ func (d *Driver) ServiceStates(ctx context.Context, ref driver.MachineRef) ([]dr
 			continue
 		}
 		s := c.State
-		out = append(out, driver.ServiceState{Name: name, Status: s.Status, ExitCode: s.ExitCode, OOMKilled: s.OOMKilled, RestartCount: s.RestartCount, MemoryLimitBytes: s.MemoryLimit})
+		out = append(out, driver.ServiceState{Name: name, Status: s.Status, ExitCode: s.ExitCode, OOMKilled: s.OOMKilled, RestartCount: s.RestartCount, MemoryLimitBytes: s.MemoryLimit,
+			MemoryDeclared: c.Labels[sandbox.MemoryLabel] == sandbox.MemoryDeclared})
 	}
 	return out, nil
 }

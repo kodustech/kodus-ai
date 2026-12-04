@@ -184,6 +184,14 @@ const (
 // minServiceMemMB is the least memory a service gets of a shared MemLimit.
 const minServiceMemMB = 64
 
+// MemoryLabel marks a service container whose memory limit is the compose
+// file's own mem_limit (value MemoryDeclared): a larger machine size does not
+// raise it, so an OOM there is the file's limit, not the claim's.
+const (
+	MemoryLabel    = "kodus.runtime.memory"
+	MemoryDeclared = "declared"
+)
+
 // startedNames are the services compose starts on the cell, sorted: the
 // ones compose config lists, so the ones VerifyCanonical gives addresses to.
 // A service behind a profile gets no address and no name in extra_hosts.
@@ -972,6 +980,9 @@ func (c *checker) rewriteService(name string, svc map[string]any) {
 	}
 	for k, val := range o.Labels {
 		labels[k] = val
+	}
+	if c.mem.own[name] {
+		labels[MemoryLabel] = MemoryDeclared
 	}
 	svc["labels"] = labels
 	if o.Network != "" {

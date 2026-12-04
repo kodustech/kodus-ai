@@ -280,6 +280,9 @@ func serviceChange(s driver.ServiceState, baseRestarts int, cgroupKill bool) (wo
 	msg := fmt.Sprintf("service %s %s (status %s, exit code %d, %d restarts", name, strings.ReplaceAll(what, "_", " "), s.Status, s.ExitCode, s.RestartCount)
 	if s.MemoryLimitBytes > 0 {
 		msg += fmt.Sprintf(", memory limit %d MB", s.MemoryLimitBytes>>20)
+		if s.MemoryDeclared {
+			msg += " set by the compose file's own mem_limit, which a larger machine size does not raise"
+		}
 	}
 	switch {
 	case what == "oom_killed" && s.OOMKilled:

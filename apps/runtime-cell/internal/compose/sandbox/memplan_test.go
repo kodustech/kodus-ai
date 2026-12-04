@@ -204,3 +204,30 @@ func TestDeclaredMemorySumsTheStartedServices(t *testing.T) {
 		})
 	}
 }
+
+// Only a service whose limit the file declares carries MemoryLabel (a file
+// cannot set a kodus.runtime label: canonical): the workload watcher reads it
+// to say an OOM there is the file's own limit.
+func TestADeclaredLimitIsLabelled(t *testing.T) {
+	const stack = `services:
+  app:
+    build: .
+    mem_limit: 2g
+  worker:
+    build: .
+  db:
+    image: postgres:16
+`
+	o := opts(checkout(t))
+	o.MemLimit, o.MemShared, o.Built = "8g", true, map[string]string{"app": "kodus-build/app", "worker": "kodus-build/worker"}
+	_, all, err := memOf(t, stack, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"app": true, "worker": false, "db": false} {
+		labels, _ := all[name].(map[string]any)["labels"].(map[string]any)
+		if got := labels[MemoryLabel] == MemoryDeclared; got != want {
+			t.Fatalf("%s labelled %v, want %v (labels %v)", name, got, want, labels)
+		}
+	}
+}

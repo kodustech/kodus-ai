@@ -14,7 +14,10 @@ environments still read "active".
   On an agent37 host the work directory is an XFS (reflink) file system in a sparse file on the data disk, mounted at
   every boot, so views are reflink clones and the snapshot keeps the state. (The previous provider, boat, removed
   2026-12-04, restored the work directory lazily on a FUSE disk with no reflink; `-gvisor-build-state-views-dir`, which
-  puts each build's view on a local disk, exists for a host like that and no current provider needs it.) Without the state
+  puts each build's view on a local disk, exists for a host like that and no current provider needs it. A reflink clone
+  always wins over it (`views_dir.go`): an overlay view made BuildKit fall back to its native snapshotter, which misses
+  every layer the seed wrote under `runc-overlayfs`, and the customer's PR build ran cold past the 30-minute boot limit.
+  `build.state.store view=clone` at start says the host takes the fast path.) Without the state
   (`build.cache.input mode=exported`) each PR build imported the 4.5 GB exported cache inside gVisor: 140 to 420 s per
   service on a 4-service monorepo, with its build steps taking 3 to 19 s.
 - **The exported cache** (`buildcache`, `cache/env/<key>/<service>`): a `type=local` BuildKit cache. Until P2 of the
@@ -191,7 +194,10 @@ Causes of `cold` or `exported` on such a host, most likely first, and the line t
    views dir on a FUSE work dir); then `mode=exported`, 140 to 420 s of import.
 4. **The state is held by a seed.** `build.state.busy`: the template or a setup is writing it.
 5. **The overlay refused a layer.** `build.state.fallback reason=...`: the build ran again with no state.
-6. **No cell flag.** No `build.state.store` line at start, or `build.cache.input mode=cold` with no `build.state*` line:
+6. **The view is an overlay on a host that reflinks.** `build.state.store view=overlay` (or `overlay-volatile`) where the
+   work dir is XFS: every step reruns, and the builder's root grows a `runc-native` directory beside the seed's
+   `runc-overlayfs`. A cell older than `views_dir.go` let `-gvisor-build-state-views-dir` override the clone.
+7. **No cell flag.** No `build.state.store` line at start, or `build.cache.input mode=cold` with no `build.state*` line:
    `-gvisor-build-state` is off in the base's `CELL_ARGS`.
 
 Recipe shape (the recipe's, not the product's): order the Dockerfile so the source `COPY` comes after the dependency layers

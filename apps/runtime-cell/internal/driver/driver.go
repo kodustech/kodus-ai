@@ -849,6 +849,9 @@ type ServiceState struct {
 	RestartCount int
 	// MemoryLimitBytes is the container's own memory limit (0: it has none of its own).
 	MemoryLimitBytes int64
+	// MemoryDeclared: that limit is the compose file's own mem_limit, which a
+	// larger machine size does not raise.
+	MemoryDeclared bool
 }
 
 // BuildCachePruner drops the host's build cache that no live build holds

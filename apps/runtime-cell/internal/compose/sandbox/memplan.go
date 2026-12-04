@@ -181,6 +181,9 @@ type memPlan struct {
 	// declared is the sum of the limits the file declares, of the services
 	// compose starts: what a ready claim may never be settled below.
 	declared int64
+	// own names the services whose limit is the file's own mem_limit, not a
+	// share of the claim (MemoryLabel).
+	own map[string]bool
 }
 
 func mib(b int64) string {
@@ -197,7 +200,7 @@ func (o Options) memoryRefusal(reason string) error {
 // planMemory gives each service its memory. total is the claim's MemLimit
 // (0: the cell sets none, and only the file's own values stand).
 func (o Options) planMemory(services map[string]any) (memPlan, error) {
-	p := memPlan{limit: map[string]int64{}, reserve: map[string]int64{}}
+	p := memPlan{limit: map[string]int64{}, reserve: map[string]int64{}, own: map[string]bool{}}
 	var bad []Violation
 	declared := map[string]int64{}
 	for _, name := range sortedKeys(services) {
@@ -233,6 +236,7 @@ func (o Options) planMemory(services map[string]any) (memPlan, error) {
 	p.declared = sum
 	for _, name := range sortedKeys(declared) {
 		p.limit[name] = declared[name]
+		p.own[name] = true
 		if total > 0 && declared[name] > total {
 			return p, o.memoryRefusal(fmt.Sprintf("%s declares %s, over the environment's machine size of %s: declare less or choose a larger machine size", name, mib(declared[name]), o.MemLimit))
 		}

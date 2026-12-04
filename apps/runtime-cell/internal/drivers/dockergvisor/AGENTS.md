@@ -44,7 +44,7 @@ The cell's driver for self-hosted Linux hosts (`-driver docker-gvisor`, the defa
 
 ## Module map
 
-Files (55, tests apart): `bake.go`, `bake_keep.go`, `browser.go`, `browser_explore.go`, `build.go`, `build_lanes.go`, `build_states.go`, `cache.go`, `cache_grant.go`, `cache_remote.go`, `cache_report.go`, `claim_limits.go`, `coverage.go`, `data.go`, `datareset.go`, `datareset_inplace.go`, `decoy.go`, `diagnose.go`, `diskfloor.go`, `docker.go`, `driver.go`, `exec.go`, `export_evidence.go`, `generation.go`, `golden.go`, `helper_image.go`, `hostdirs.go`, `lifecycle.go`, `lifetime.go`, `lowprio.go`, `lowprio_linux.go`, `lowprio_other.go`, `machines.go`, `network.go`, `observer.go`, `observer_sql.go`, `orphans.go`, `owner_other.go`, `owner_unix.go`, `pool.go`, … and 15 more
+Files (56, tests apart): `bake.go`, `bake_keep.go`, `browser.go`, `browser_explore.go`, `build.go`, `build_lanes.go`, `build_states.go`, `cache.go`, `cache_grant.go`, `cache_remote.go`, `cache_report.go`, `claim_limits.go`, `coverage.go`, `data.go`, `datareset.go`, `datareset_inplace.go`, `decoy.go`, `diagnose.go`, `diskfloor.go`, `docker.go`, `driver.go`, `exec.go`, `export_evidence.go`, `generation.go`, `golden.go`, `helper_image.go`, `hostdirs.go`, `lifecycle.go`, `lifetime.go`, `lowprio.go`, `lowprio_linux.go`, `lowprio_other.go`, `machines.go`, `network.go`, `observer.go`, `observer_sql.go`, `orphans.go`, `owner_other.go`, `owner_unix.go`, `pool.go`, … and 16 more
 
 Imports these Runtime modules:
 

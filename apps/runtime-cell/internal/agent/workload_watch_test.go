@@ -333,3 +333,20 @@ func TestAChangeSeenOnceAsksForTheQuickLook(t *testing.T) {
 	}
 	h.a.wg.Wait()
 }
+
+// An app killed at the compose file's own mem_limit is said to be: on a suite
+// shard's own host the customer's 11100m held the app while the host had 20 GB
+// free, and "memory limit 11100 MB" alone read as the claim's size.
+func TestAnOOMAtTheFilesOwnLimitSaysSo(t *testing.T) {
+	for _, declared := range []bool{true, false} {
+		h, r := watchHarness(t, true)
+		look(h)
+		r.set([]driver.ServiceState{{Name: "app", Status: "exited", ExitCode: 137, OOMKilled: true, MemoryLimitBytes: 11100 << 20, MemoryDeclared: declared}}, 0)
+		looks(h, 2)
+		got := workloadLines(h)
+		says := strings.Contains(got, "memory limit 11100 MB set by the compose file's own mem_limit")
+		if !strings.Contains(got, "app:oom_killed:137:0") || says != declared {
+			t.Fatalf("declared=%v: lines %q", declared, got)
+		}
+	}
+}
