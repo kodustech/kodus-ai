@@ -4,7 +4,8 @@ import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/pe
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 import { AuthoredFilesSchema, type AuthoredFile } from '@libs/runtime/contracts/authored-files';
-import { MACHINE_SIZES, machineSizeOf, resolveRecipeResources } from '@libs/runtime/contracts/machine-size';
+import { MACHINE_SIZES, machineSizeOf } from '@libs/runtime/contracts/machine-size';
+import { resolveRecipeResources } from '@libs/runtime/run/recipe-resources';
 import { MAX_RECIPE_BYTES, parseRecipe, RECIPE_PATH } from '@libs/runtime/protocol/recipe';
 
 import {

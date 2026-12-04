@@ -197,7 +197,7 @@ export class UpdateEnvironmentSettingsDto {
         enum: MACHINE_SIZE_PRESETS,
         example: 'medium',
         description:
-            "The memory and CPUs of the environment's builds and services: small 4 GB / 2 CPUs, medium 8 GB / 4 CPUs, large 16 GB / 8 CPUs; null for the cell's default. Applies from the next setup.",
+            "The memory and CPUs of the environment's builds and services: small (S) 8 GB / 4 CPUs, medium (M) 16 GB / 4 CPUs, large (L) 32 GB / 4 CPUs, xlarge (XL) 64 GB / 8 CPUs; null for the cell's default. Applies from the next setup.",
     })
     machineSize?: MachineSizePreset | null;
 

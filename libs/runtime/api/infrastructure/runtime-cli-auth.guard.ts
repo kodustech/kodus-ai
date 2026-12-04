@@ -11,6 +11,8 @@ import type { RuntimePrincipal } from '../application/run-access.service';
 import { RUNTIME_PRINCIPAL } from './runtime-reader.guard';
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SYNTHETIC_TEAM_KEY_USER_UUID = '00000000-0000-0000-0000-000000000000';
 
 /**
  * Authenticates Runtime environment routes with either the dashboard JWT or a
@@ -64,7 +66,9 @@ export class RuntimeCliOrJwtGuard extends AuthGuard('jwt') {
             };
             request[RUNTIME_PRINCIPAL] = principal;
             request.user = {
-                uuid: `team-key:${data.keyId}`,
+                // PermissionsAbilityFactory queries permissions by user.uuid (a Postgres UUID column),
+                // so a non-UUID synthetic prefix like `team-key:...` throws invalid input syntax for type uuid.
+                uuid: UUID_RE.test(data.keyId) ? data.keyId : SYNTHETIC_TEAM_KEY_USER_UUID,
                 role: Role.OWNER,
                 organization: { uuid: data.organization.uuid },
                 teams: [{ uuid: data.team.uuid }],
