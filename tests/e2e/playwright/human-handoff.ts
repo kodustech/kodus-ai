@@ -45,6 +45,22 @@ async function read<T>(path: string) {
     assert.ok(response.ok, `GitHub ${path} HTTP ${response.status}`);
     return response.json() as Promise<T>;
 }
+async function graphql<T>(
+    query: string,
+    variables: Record<string, unknown>,
+): Promise<T> {
+    const response = await fetch('https://api.github.com/graphql', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ query, variables }),
+    });
+    const result = (await response.json()) as { data: T; errors?: unknown[] };
+    assert.ok(
+        response.ok && !result.errors?.length,
+        'QA fixture review thread operation failed',
+    );
+    return result.data;
+}
 function record(name: string, value: object) {
     observations.push({ name, time: new Date().toISOString(), ...value });
     writeFileSync(
@@ -380,6 +396,12 @@ try {
         await delay(2000);
         inFlight = execution(pr);
     }
+    assert.notEqual(inFlight?.id, initialExecution.id);
+    assert.equal(
+        inFlight?.status,
+        'in_progress',
+        'Observe an actual review in flight before superseding it',
+    );
     record('superseding-review', {
         sha: intermediate.sha,
         execution: inFlight,
@@ -396,10 +418,25 @@ try {
         pr,
         'new-head-label-removed',
         (s) =>
-            s.sha !== initial.sha && !s.labels.includes(label) && !s.approvals,
+            s.sha !== intermediate.sha &&
+            s.sha !== initial.sha &&
+            !s.labels.includes(label) &&
+            !s.approvals,
         120000,
     );
-    await wait(pr, 'current-head-finding', (s) => {
+    // A synchronize event that arrives during an active review can be skipped.
+    // Once that older review finishes, ask for the real review of the defect.
+    await wait(pr, 'superseded-run-settled', (state) => {
+        assert.ok(!state.labels.includes(label) && !state.approvals);
+        const latest = execution(pr);
+        return (
+            !!latest &&
+            (latest.id !== inFlight.id || latest.status !== 'in_progress')
+        );
+    });
+    if (!(await observe(pr)).findings)
+        await provider.triggerReviewOnExistingPR(pr.number);
+    const defect = await wait(pr, 'current-head-finding', (s) => {
         assert.ok(
             !s.labels.includes(label),
             'A superseded clean review restored the label on a head with a defect',
@@ -410,6 +447,53 @@ try {
         pr,
         { [file]: clean + 'export const hoursPerDay = 24;\n' },
         'Remove the arithmetic defect',
+    );
+    // A fixed line can still have an unresolved GitHub review thread.
+    // Resolve only the outdated finding from this run's intentionally faulty commit.
+    const threads = await graphql<{
+        repository: {
+            pullRequest: {
+                reviewThreads: {
+                    nodes: {
+                        id: string;
+                        isResolved: boolean;
+                        isOutdated: boolean;
+                        comments: {
+                            nodes: {
+                                path: string;
+                                originalCommit: { oid: string };
+                            }[];
+                        };
+                    }[];
+                };
+            };
+        };
+    }>(
+        'query($number:Int!){repository(owner:"kodus-e2e",name:"tiny-url-cloud"){pullRequest(number:$number){reviewThreads(first:50){nodes{id isResolved isOutdated comments(first:1){nodes{path originalCommit{oid}}}}}}}}',
+        { number: pr.number },
+    );
+    for (const thread of threads.repository.pullRequest.reviewThreads.nodes) {
+        const root = thread.comments.nodes[0];
+        if (
+            !thread.isResolved &&
+            thread.isOutdated &&
+            root?.path === file &&
+            root.originalCommit.oid === defect.sha
+        ) {
+            await graphql(
+                'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}',
+                { id: thread.id },
+            );
+        }
+    }
+    const reviewed = await fetch(api + '/issues/' + pr.number + '/comments', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ body: '@kody review --force' }),
+    });
+    assert.ok(
+        reviewed.ok,
+        'Request current-head re-review HTTP ' + reviewed.status,
     );
     await wait(pr, 'clean-rereview-restored', ready);
     await setLabelEnabled(false);
