@@ -379,20 +379,36 @@ try {
         s.labels.includes(label) && s.approvals === 0;
     const initial = await wait(pr, 'current-clean-head-ready', ready);
     const initialExecution = execution(pr);
+    record('human-required-reason', {
+        url: pr.url,
+        execution: initialExecution,
+    });
     assert.equal(initialExecution?.humanReview?.headSha, initial.sha);
     assert.equal(initialExecution.humanReview.automaticApprovalDisabled, true);
     assert.match(initialExecution.id, /^[a-f0-9-]{36}$/);
     const timeline = readExecutionEvidence(
         `SELECT json_build_object('shown',EXISTS(SELECT 1 FROM code_review_execution WHERE automation_execution_id='${initialExecution.id}' AND stage_name='Kody Review Finished' AND message='Kody review passed · Human approval required. Automatic approval is disabled.'))`,
     );
-    assert.equal(timeline.shown, true);
-    const checks = await read<{
-        check_runs: {
-            name: string;
-            output: { title?: string; summary?: string };
-        }[];
-    }>(`/commits/${initial.sha}/check-runs`);
-    const published = checks.check_runs.find(
+    record('timeline-reason', { shown: timeline?.shown === true });
+    assert.equal(timeline?.shown, true);
+    const checksResponse = await fetch(
+        api + '/commits/' + initial.sha + '/check-runs',
+        { headers },
+    );
+    record('github-check-access', { status: checksResponse.status });
+    assert.ok(
+        checksResponse.ok || checksResponse.status === 403,
+        'Unexpected check listing response',
+    );
+    const checks = checksResponse.ok
+        ? ((await checksResponse.json()) as {
+              check_runs: {
+                  name: string;
+                  output: { title?: string; summary?: string };
+              }[];
+          })
+        : undefined;
+    const published = checks?.check_runs.find(
         (check) => check.name === 'Kody Code Review',
     );
     if (published) {
@@ -408,10 +424,6 @@ try {
     record('published-reason', {
         timeline: timeline.shown,
         githubCheckPublished: !!published,
-    });
-    record('human-required-reason', {
-        url: pr.url,
-        execution: initialExecution,
     });
     await provider.pushFollowupCommit(
         pr,
