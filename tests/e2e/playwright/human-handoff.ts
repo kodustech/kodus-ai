@@ -573,6 +573,26 @@ try {
     const preserved = execution(pr);
     record('disabled-state', { url: pr.url, execution: preserved });
     assert.equal(preserved?.humanReview?.headSha, (await observe(pr)).sha);
+    // Exercise manual dismissal after verifying the disabled-setting cleanup.
+    await setLabelEnabled(true);
+    await save();
+    await wait(pr, 'reenabled-label', ready);
+    const manualRemoval = await fetch(
+        api + '/issues/' + pr.number + '/labels/' + encodeURIComponent(label),
+        { method: 'DELETE', headers },
+    );
+    assert.ok(manualRemoval.ok, 'QA author could not remove the managed label');
+    assert.match(cleanExecutionId, /^[a-f0-9-]{36}$/);
+    await wait(pr, 'manual-dismissal-reconciled', (state) => {
+        if (state.labels.includes(label) || state.approvals) return false;
+        const row = readExecutionEvidence(
+            `SELECT json_build_object('dismissed',dismissed->>'execution'='${cleanExecutionId}' AND managed IS NULL) FROM kodus_workflow.human_review_labels WHERE target#>>'{organizationAndTeamData,organizationId}'='${session.organizationId}' AND target#>>'{repository,id}'='${repo.id}' AND target->>'prNumber'='${pr.number}'`,
+        );
+        return row?.dismissed === true;
+    });
+    assert.equal(execution(pr)?.humanReview?.headSha, (await observe(pr)).sha);
+    await setLabelEnabled(false);
+    await save();
     await auto.click();
     await save();
     const autoPr = await open('automatic');
