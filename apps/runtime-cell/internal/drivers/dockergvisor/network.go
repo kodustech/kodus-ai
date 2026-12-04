@@ -17,9 +17,20 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/placement"
 )
 
+// ErrWrongOrgHost is a claim of an org other than the one this host is bound to.
+var ErrWrongOrgHost = errors.New("dockergvisor: this host is bound to another org")
+
 func (d *Driver) PrepareClaim(ctx context.Context, spec driver.ClaimNetworkSpec) (driver.ClaimNetwork, error) {
 	if err := driver.ValidateClaimID(spec.ClaimID); err != nil {
 		return driver.ClaimNetwork{}, err
+	}
+	// A host the hub bound to one org (BakeAdoptOrg) may run that org's code
+	// outside gVisor (-gvisor-workload-runtime runc, -gvisor-template-build-runtime
+	// runc): the VM is the wall, and only because it serves that org alone. The
+	// hub places by the bound key; this is the cell's own check, so a placement
+	// bug cannot put another org's code on the host (ErrWrongOrgHost).
+	if org := d.cfg.BakeAdoptOrg; org != "" && spec.OrgID != org {
+		return driver.ClaimNetwork{}, ErrWrongOrgHost
 	}
 	name := networkName(spec.ClaimID)
 	labels := toLabels(map[string]string{driver.TagCell: d.cfg.CellID, driver.TagOrg: spec.OrgID, driver.TagClaim: spec.ClaimID})

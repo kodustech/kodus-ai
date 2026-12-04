@@ -2,6 +2,7 @@ package dockergvisor
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"strings"
@@ -169,5 +170,28 @@ func TestAClaimPoolWithoutARoomFor24IsRefusedAtStart(t *testing.T) {
 		if err == nil {
 			t.Fatalf("pool %s accepted", pool)
 		}
+	}
+}
+
+// A host bound to one org (BakeAdoptOrg: it may run that org's code under
+// runc) refuses another org's claim before it makes a network. The hub
+// places by the bound key; this is the cell's own check. Before, the cell
+// took any org's claim the hub sent.
+func TestBoundHostRefusesAnotherOrgsClaim(t *testing.T) {
+	docker := newMemDocker()
+	d, err := New(context.Background(), docker, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir(), BakeAdoptOrg: "org-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordChowns(d)
+	ctx := context.Background()
+	if _, err := d.PrepareClaim(ctx, driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-b", ClaimID: "claim-1"}); !errors.Is(err, ErrWrongOrgHost) {
+		t.Fatalf("another org's claim: err = %v, want ErrWrongOrgHost", err)
+	}
+	if _, err := d.PrepareClaim(ctx, driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "", ClaimID: "claim-2"}); !errors.Is(err, ErrWrongOrgHost) {
+		t.Fatalf("a claim with no org: err = %v, want ErrWrongOrgHost", err)
+	}
+	if _, err := d.PrepareClaim(ctx, driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-3"}); err != nil {
+		t.Fatalf("the bound org's claim: %v", err)
 	}
 }
