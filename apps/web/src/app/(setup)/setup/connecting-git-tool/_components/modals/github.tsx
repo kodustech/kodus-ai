@@ -14,7 +14,6 @@ import { KodyReviewPreview } from "@components/ui/kody-review-preview";
 import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { createCodeManagementIntegration } from "@services/codeManagement/fetch";
-import { AxiosError } from "axios";
 import { SaveIcon } from "lucide-react";
 import { GitTokenDocs } from "src/core/components/system/git-token-docs";
 import {
@@ -26,10 +25,10 @@ import {
     DialogTitle,
 } from "src/core/components/ui/dialog";
 import { AuthMode, PlatformType } from "src/core/types";
+import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
 
 import {
     getGithubTokenConfig,
-    getGithubTokenErrorMessage,
     isValidGithubEnterpriseUrl,
     resolveGithubTokenHost,
 } from "./github-token-config";
@@ -93,13 +92,7 @@ export const GithubTokenModal = (props: {
         } catch (error) {
             magicModal.unlock();
 
-            if (error instanceof AxiosError && error.status === 400) {
-                setError({
-                    message: getGithubTokenErrorMessage({
-                        selfHosted: selfhosted,
-                    }),
-                });
-            }
+            setError({ message: integrationLinkErrorMessage(error) });
         }
     };
 

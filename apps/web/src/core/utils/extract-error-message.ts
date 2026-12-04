@@ -23,13 +23,16 @@ export const extractRejectionMessage = (error: unknown): string | undefined => {
     return extractErrorMessage(error);
 };
 
+// What a token form shows when linking an integration fails: the API's words
+// when it refused the token or the host (they name the fix), a retry when the
+// fault was ours or the request never got an answer.
+export const integrationLinkErrorMessage = (error: unknown): string =>
+    extractRejectionMessage(error) ??
+    "We couldn't connect the integration. Try again in a moment.";
+
 export const setIntegrationError = (
     error: unknown,
     setError: (value: { message: string }) => void,
 ) => {
-    setError({
-        message:
-            extractErrorMessage(error) ??
-            "We couldn't save your integration. Check your token and permissions and try again.",
-    });
+    setError({ message: integrationLinkErrorMessage(error) });
 };

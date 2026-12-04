@@ -1216,61 +1216,57 @@ export class ForgejoService implements Omit<
         }
     }
 
+    /**
+     * Whether the token sees a repository. A host error is thrown, not read
+     * as "no repositories": the Forgejo client returns a failed call instead
+     * of throwing unless told to, and the link words what the host said.
+     */
     private async checkRepositoryPermissions(params: {
         authDetails: ForgejoAuthDetail;
     }): Promise<CreateAuthIntegrationResult> {
-        try {
-            const client = this.createForgejoClient(params.authDetails);
+        const client = this.createForgejoClient(params.authDetails);
 
-            const userReposResult = await userCurrentListRepos({
+        const userReposResult = await userCurrentListRepos({
+            client,
+            query: { limit: 50 },
+            throwOnError: true,
+        });
+
+        const userRepos = userReposResult.data ?? [];
+        if (userRepos.length > 0) {
+            return {
+                success: true,
+                status: CreateAuthIntegrationStatus.SUCCESS,
+            };
+        }
+
+        const orgsResult = await orgListCurrentUserOrgs({
+            client,
+            query: { limit: 50 },
+            throwOnError: true,
+        });
+
+        const orgs = orgsResult.data ?? [];
+        for (const org of orgs) {
+            const orgReposResult = await orgListRepos({
                 client,
-                query: { limit: 50 },
+                path: { org: org.name! },
+                query: { limit: 10 },
+                throwOnError: true,
             });
-
-            const userRepos = userReposResult.data ?? [];
-            if (userRepos.length > 0) {
+            const orgRepos = orgReposResult.data ?? [];
+            if (orgRepos.length > 0) {
                 return {
                     success: true,
                     status: CreateAuthIntegrationStatus.SUCCESS,
                 };
             }
-
-            const orgsResult = await orgListCurrentUserOrgs({
-                client,
-                query: { limit: 50 },
-            });
-
-            const orgs = orgsResult.data ?? [];
-            for (const org of orgs) {
-                const orgReposResult = await orgListRepos({
-                    client,
-                    path: { org: org.name! },
-                    query: { limit: 10 },
-                });
-                const orgRepos = orgReposResult.data ?? [];
-                if (orgRepos.length > 0) {
-                    return {
-                        success: true,
-                        status: CreateAuthIntegrationStatus.SUCCESS,
-                    };
-                }
-            }
-
-            return {
-                success: false,
-                status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
-            };
-        } catch (error) {
-            this.logger.error({
-                message: 'Failed to check repository permissions',
-                context: ForgejoService.name,
-                error,
-            });
-            return {
-                success: false,
-                status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
-            };
         }
+
+        return {
+            success: false,
+            status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
+        };
     }
 
     private async addAccessToken(

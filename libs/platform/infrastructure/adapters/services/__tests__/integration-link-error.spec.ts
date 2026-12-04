@@ -392,4 +392,71 @@ describe('logIntegrationLinkFailure', () => {
             metadata,
         });
     });
+
+    // A token link's own catch maps the host error before the outer catch
+    // logs it, so `err` can already be the answer. The log must still carry
+    // what the host said: the logger keeps an error's own fields, not its cause.
+    it('logs the original host error under the 503 it was mapped to', () => {
+        const log = logger();
+        const original = Object.assign(new Error('read ECONNRESET'), {
+            code: 'ECONNRESET',
+            request: {},
+        });
+        const answer = new ServiceUnavailableException(
+            'Kodus could not reach the GitLab host (ECONNRESET).',
+            { cause: original },
+        );
+
+        logIntegrationLinkFailure(log, {
+            provider: 'GitLab',
+            context: 'GitlabService',
+            err: answer,
+            linkError: answer,
+            metadata,
+        });
+
+        expect(log.warn).not.toHaveBeenCalled();
+        expect(log.error.mock.calls).toEqual([
+            [
+                {
+                    message: 'Failed to create GitLab integration',
+                    context: 'GitlabService',
+                    error: original,
+                    metadata,
+                },
+            ],
+        ]);
+    });
+
+    it('logs the original host error with the refusal it was mapped to', () => {
+        const log = logger();
+        const original = Object.assign(new Error('Bad credentials'), {
+            status: 401,
+            request: {},
+        });
+        const answer = new BadRequestException(
+            'GitHub did not accept the credentials (401). Check the token and try again.',
+            { cause: original },
+        );
+
+        logIntegrationLinkFailure(log, {
+            provider: 'GitHub',
+            context: 'GithubService',
+            err: original,
+            linkError: answer,
+            metadata,
+        });
+
+        expect(log.error).not.toHaveBeenCalled();
+        expect(log.warn.mock.calls).toEqual([
+            [
+                {
+                    message: 'GitHub integration refused',
+                    context: 'GithubService',
+                    error: original,
+                    metadata: { ...metadata, reason: answer.message },
+                },
+            ],
+        ]);
+    });
 });

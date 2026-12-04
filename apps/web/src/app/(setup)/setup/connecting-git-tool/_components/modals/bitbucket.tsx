@@ -17,7 +17,6 @@ import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { createCodeManagementIntegration } from "@services/codeManagement/fetch";
-import { AxiosError } from "axios";
 import { SaveIcon } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { GitTokenDocs } from "src/core/components/system/git-token-docs";
@@ -31,6 +30,7 @@ import {
 } from "src/core/components/ui/dialog";
 import { AuthMode, PlatformType } from "src/core/types";
 import { bitbucketDataCenterErrorMessage } from "src/core/utils/bitbucket-data-center-error";
+import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
 import { z } from "zod";
 
 const tokenFormSchema = z.object({
@@ -119,10 +119,10 @@ export const BitbucketTokenModal = (props: {
 
             if (selfhosted) {
                 setDataCenterError(bitbucketDataCenterErrorMessage(error));
-            } else if (error instanceof AxiosError && error.status === 400) {
+            } else {
                 form.setError("token", {
                     type: "custom",
-                    message: "Invalid Token or Username",
+                    message: integrationLinkErrorMessage(error),
                 });
             }
         }

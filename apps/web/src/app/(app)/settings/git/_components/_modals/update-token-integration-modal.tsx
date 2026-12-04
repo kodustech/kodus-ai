@@ -25,9 +25,9 @@ import { useAsyncAction } from "@hooks/use-async-action";
 import { createCodeManagementIntegration } from "@services/codeManagement/fetch";
 import { INTEGRATION_CONFIG } from "@services/integrations/integrationConfig";
 import { useReactQueryInvalidateQueries } from "@hooks/use-invalidate-queries";
-import { AxiosError } from "axios";
 import { Save } from "lucide-react";
 import { AuthMode, IntegrationCategory, PlatformType } from "src/core/types";
+import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
 import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
 
 // Token-based providers shown on the connected card. GitHub is excluded: its
@@ -160,16 +160,7 @@ export const UpdateTokenIntegrationModal = ({
         } catch (caught) {
             magicModal.unlock();
 
-            if (caught instanceof AxiosError && caught.status === 400) {
-                setError({ message: "Invalid Token" });
-                return;
-            }
-
-            toast({
-                variant: "warning",
-                title: "Failed to update token",
-                description: "Please try again later",
-            });
+            setError({ message: integrationLinkErrorMessage(caught) });
         }
     });
 

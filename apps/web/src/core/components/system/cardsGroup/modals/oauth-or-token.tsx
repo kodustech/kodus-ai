@@ -21,8 +21,8 @@ import { Switch } from "@components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
 import type { INTEGRATIONS_KEY } from "@enums";
 import { useAsyncAction } from "@hooks/use-async-action";
-import { AxiosError } from "axios";
 import { Info } from "lucide-react";
+import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
 
 type Props = {
     integration: INTEGRATIONS_KEY;
@@ -54,9 +54,7 @@ export const OauthOrTokenModal = (props: Props) => {
             } catch (error) {
                 magicModal.unlock();
 
-                if (error instanceof AxiosError && error.status === 400) {
-                    setError({ message: "Invalid Token" });
-                }
+                setError({ message: integrationLinkErrorMessage(error) });
             }
         },
     );
