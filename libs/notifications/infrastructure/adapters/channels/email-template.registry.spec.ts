@@ -287,6 +287,9 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
             expect(html).toContain('unused rule 49');
             expect(html).not.toContain('unused rule 50');
             expect(html).toContain('and 3 more');
+            expect(html).toContain(
+                'https://app.example.com/settings/code-review/global/kody-rules?autoPauseHistory=1',
+            );
         });
     });
 });

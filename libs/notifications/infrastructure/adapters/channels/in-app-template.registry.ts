@@ -1,4 +1,8 @@
-import { APP_LINKS, rulesPageLink } from '../../../domain/catalog/app-links';
+import {
+    APP_LINKS,
+    autoPauseHistoryLink,
+    rulesPageLink,
+} from '../../../domain/catalog/app-links';
 import { NotificationEvent } from '../../../domain/catalog/events';
 import {
     autoPausedRuleLink,
@@ -250,7 +254,7 @@ export const IN_APP_TEMPLATE_REGISTRY: Partial<
             body: `These rules were paused because they are ignored, downvoted or unused: ${listed}${
                 more > 0 ? ` and ${more} more` : ''
             }. They are skipped on new reviews until you resume them.`,
-            ctaUrl: rulesPageLink(),
+            ctaUrl: autoPauseHistoryLink(),
         };
     },
 

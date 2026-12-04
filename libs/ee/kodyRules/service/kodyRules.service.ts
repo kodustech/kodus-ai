@@ -59,6 +59,10 @@ import {
     KODY_RULES_REPOSITORY_TOKEN,
 } from '@libs/kodyRules/domain/contracts/kodyRules.repository.contract';
 import {
+    IKodyRuleAutoPausesRepository,
+    KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN,
+} from '@libs/kodyRules/domain/contracts/kodyRuleAutoPauses.repository.contract';
+import {
     CreateOrUpdateMemoryResult,
     IKodyRulesService,
 } from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
@@ -216,7 +220,44 @@ export class KodyRulesService implements IKodyRulesService {
         // review path covers it).
         @Optional()
         private readonly kodyRuleSummaryService?: KodyRuleSummaryService,
+
+        // Optional for the same reason; absent = resumes close no history record.
+        @Optional()
+        @Inject(KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN)
+        private readonly autoPauses?: IKodyRuleAutoPausesRepository,
     ) {}
+
+    /** Marks the history record of the auto-pause this resume ended. */
+    private async closeAutoPauseRecord(
+        organizationId: string,
+        rule: Partial<IKodyRule>,
+        resumedAt: Date,
+        userInfo: UserInfo | undefined,
+    ): Promise<void> {
+        if (!this.autoPauses || !rule.uuid || !rule.autoPause?.pausedAt) return;
+        try {
+            await this.autoPauses.recordResume({
+                organizationId,
+                ruleId: rule.uuid,
+                pausedAt: rule.autoPause.pausedAt,
+                resumedAt,
+                resumedBy: userInfo
+                    ? { userId: userInfo.userId, userEmail: userInfo.userEmail }
+                    : null,
+            });
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to record the resume of an auto-paused Kody Rule',
+                context: KodyRulesService.name,
+                error,
+                metadata: {
+                    organizationId,
+                    ruleId: rule.uuid,
+                    pausedAt: rule.autoPause.pausedAt,
+                },
+            });
+        }
+    }
 
     /**
      * Fire-and-forget summary generation for a just-written LONG rule.
@@ -1031,6 +1072,15 @@ export class KodyRulesService implements IKodyRulesService {
         const savedRule = updatedKodyRules.rules.find(
             (rule) => rule.uuid === kodyRule.uuid,
         );
+
+        if (statusOverride.resumedAt) {
+            await this.closeAutoPauseRecord(
+                organizationAndTeamData.organizationId,
+                existingRule,
+                statusOverride.resumedAt,
+                userInfo,
+            );
+        }
 
         if (ruleTextChanged || examplesChanged) {
             this.scheduleSummaryGeneration(

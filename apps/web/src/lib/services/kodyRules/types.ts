@@ -20,6 +20,29 @@ export type KodyRuleAutoPause = {
     thumbsDown: number;
 };
 
+/** One automatic pause, from GET /kody-rules/auto-pause-history. */
+export type KodyRuleAutoPauseHistoryItem = KodyRuleAutoPause & {
+    id: string;
+    ruleId: string;
+    ruleTitle: string;
+    /** `global` for a global rule. */
+    repositoryId: string;
+    directoryId: string | null;
+    resumedAt: string | null;
+    /** Email of who resumed it. */
+    resumedBy: string | null;
+    /** False once the rule is deleted. */
+    ruleExists: boolean;
+    currentStatus: KodyRulesStatus | null;
+};
+
+export type KodyRuleAutoPauseHistoryPage = {
+    items: KodyRuleAutoPauseHistoryItem[];
+    nextCursor: string | null;
+    total: number;
+    firstPausedAt: string | null;
+};
+
 export type KodyRule = {
     uuid?: string;
     status: KodyRulesStatus;

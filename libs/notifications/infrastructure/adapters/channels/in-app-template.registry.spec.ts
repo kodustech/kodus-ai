@@ -265,7 +265,7 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             expect(result.body).not.toContain('Rule 5');
         });
 
-        it('several rules: counts and lists them, and lands on the global rules page', () => {
+        it('several rules: counts and lists them, and opens the auto-pause history', () => {
             const result = build([
                 entry(),
                 entry({ ruleId: 'r-2', title: 'Use logger', repositoryId: 'repo-2' }),
@@ -273,7 +273,9 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             expect(result.title).toBe('2 Kody rules paused');
             expect(result.body).toContain('No console.log');
             expect(result.body).toContain('Use logger');
-            expect(result.ctaUrl).toBe('/settings/code-review/global/kody-rules');
+            expect(result.ctaUrl).toBe(
+                '/settings/code-review/global/kody-rules?autoPauseHistory=1',
+            );
         });
     });
 });

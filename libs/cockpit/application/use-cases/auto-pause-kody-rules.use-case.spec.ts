@@ -73,6 +73,7 @@ describe('AutoPauseKodyRulesUseCase', () => {
     let licenseService: { validateOrganizationLicense: jest.Mock };
     let health: { ping: jest.Mock; runsSummary: jest.Mock };
     let notificationService: { emit: jest.Mock };
+    let autoPauses: { recordPause: jest.Mock };
     let useCase: AutoPauseKodyRulesUseCase;
 
     let codeReviewConfig: Record<string, unknown>;
@@ -136,6 +137,7 @@ describe('AutoPauseKodyRulesUseCase', () => {
         notificationService = {
             emit: jest.fn().mockResolvedValue(undefined),
         };
+        autoPauses = { recordPause: jest.fn().mockResolvedValue(undefined) };
 
         useCase = new AutoPauseKodyRulesUseCase(
             reviewAnalytics as any,
@@ -145,6 +147,7 @@ describe('AutoPauseKodyRulesUseCase', () => {
             licenseService as any,
             health as any,
             notificationService as any,
+            autoPauses as any,
         );
     });
 
@@ -490,6 +493,80 @@ describe('AutoPauseKodyRulesUseCase', () => {
             );
             // Too few triggers since the resume to judge it again.
             expect(result.paused).toBe(0);
+        });
+
+        it('keeps a history record of every pause, with the rule as it was', async () => {
+            givenRules([
+                rule('ignored-1', {
+                    origin: KodyRulesOrigin.MANUAL,
+                    directoryId: 'dir-1',
+                }),
+                unusedRule('unused-1'),
+            ]);
+            reviewAnalytics.getKodyRulesUsage.mockResolvedValue([
+                usageRow('ignored-1', IGNORED),
+            ]);
+
+            await useCase.executeForOrganization(ORG, NOW);
+
+            expect(autoPauses.recordPause).toHaveBeenCalledTimes(2);
+            expect(autoPauses.recordPause).toHaveBeenCalledWith({
+                organizationId: ORG,
+                ruleId: 'ignored-1',
+                ruleTitle: 'Rule ignored-1',
+                repositoryId: 'repo-1',
+                directoryId: 'dir-1',
+                origin: KodyRulesOrigin.MANUAL,
+                state: 'ignored',
+                pausedAt: NOW,
+                windowStart: new Date(THIRTY_DAYS_AGO),
+                windowEnd: NOW,
+                triggers: 14,
+                implemented: 2,
+                rate: 0.14,
+                thumbsUp: 0,
+                thumbsDown: 0,
+                resumedAt: null,
+                resumedBy: null,
+            });
+            expect(autoPauses.recordPause).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    ruleId: 'unused-1',
+                    state: 'unused',
+                    directoryId: null,
+                    origin: KodyRulesOrigin.PAST_REVIEWS,
+                    lastEvaluatedAt: daysAgo(1),
+                    lastFiredAt: null,
+                }),
+            );
+        });
+
+        it('a failed history write keeps the pause and its notice', async () => {
+            givenRules([rule('ignored-1')]);
+            reviewAnalytics.getKodyRulesUsage.mockResolvedValue([
+                usageRow('ignored-1', IGNORED),
+            ]);
+            autoPauses.recordPause.mockRejectedValue(new Error('mongo down'));
+
+            const result = await useCase.executeForOrganization(ORG, NOW);
+
+            expect(result.paused).toBe(1);
+            expect(result.failed).toBe(0);
+            expect(notificationService.emit).toHaveBeenCalledTimes(1);
+        });
+
+        it('a failed pause leaves no history record', async () => {
+            givenRules([rule('ignored-1')]);
+            reviewAnalytics.getKodyRulesUsage.mockResolvedValue([
+                usageRow('ignored-1', IGNORED),
+            ]);
+            kodyRulesService.createOrUpdate.mockRejectedValue(
+                new Error('write failed'),
+            );
+
+            await useCase.executeForOrganization(ORG, NOW);
+
+            expect(autoPauses.recordPause).not.toHaveBeenCalled();
         });
 
         it('a failed pause does not stop the others and is not announced', async () => {

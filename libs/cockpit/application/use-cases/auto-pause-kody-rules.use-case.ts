@@ -12,6 +12,10 @@ import {
     LICENSE_SERVICE_TOKEN,
 } from '@libs/ee/license/interfaces/license.interface';
 import {
+    IKodyRuleAutoPausesRepository,
+    KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN,
+} from '@libs/kodyRules/domain/contracts/kodyRuleAutoPauses.repository.contract';
+import {
     IKodyRulesService,
     KODY_RULES_SERVICE_TOKEN,
 } from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
@@ -106,6 +110,8 @@ export class AutoPauseKodyRulesUseCase {
         private readonly licenseService: ILicenseService,
         private readonly cockpitHealth: CockpitHealthService,
         private readonly notificationService: NotificationService,
+        @Inject(KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN)
+        private readonly autoPauses: IKodyRuleAutoPausesRepository,
     ) {}
 
     async execute(now: Date = new Date()): Promise<AutoPauseRunResult> {
@@ -276,6 +282,7 @@ export class AutoPauseKodyRulesUseCase {
                 );
                 result.paused++;
                 paused.push(toEntry(rule, autoPause));
+                await this.recordPause(organizationId, rule, autoPause);
                 this.logger.log({
                     message: 'Kody Rule paused automatically',
                     context: AutoPauseKodyRulesUseCase.name,
@@ -321,6 +328,39 @@ export class AutoPauseKodyRulesUseCase {
         });
 
         return result;
+    }
+
+    /** The history outlives the rule; a failed write keeps the pause. */
+    private async recordPause(
+        organizationId: string,
+        rule: ActiveRule,
+        autoPause: IKodyRuleAutoPause,
+    ): Promise<void> {
+        const { digestedAt: _digestedAt, ...numbers } = autoPause;
+        try {
+            await this.autoPauses.recordPause({
+                ...numbers,
+                organizationId,
+                ruleId: rule.uuid,
+                ruleTitle: rule.title,
+                repositoryId: rule.repositoryId,
+                directoryId: rule.directoryId || null,
+                origin: rule.origin ?? null,
+                resumedAt: null,
+                resumedBy: null,
+            });
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to record a Kody Rule auto-pause in its history',
+                context: AutoPauseKodyRulesUseCase.name,
+                error,
+                metadata: {
+                    organizationId,
+                    ruleId: rule.uuid,
+                    pausedAt: autoPause.pausedAt,
+                },
+            });
+        }
     }
 
     private async checkWarehouse(): Promise<

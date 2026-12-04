@@ -25,11 +25,13 @@ export const KodyRulesConfigurationSheet = ({
     onOpenChange,
     isRepoView,
     isGlobalView,
+    onOpenAutoPauseHistory,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     isRepoView: boolean;
     isGlobalView: boolean;
+    onOpenAutoPauseHistory: () => void;
 }) => (
     <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent className="w-full gap-0 py-0 sm:max-w-xl">
@@ -45,7 +47,9 @@ export const KodyRulesConfigurationSheet = ({
                 <div className="flex flex-col gap-3 px-6 py-5">
                     <KodyKnowledgeApprovalSetting />
 
-                    <KodyRulesAutoPauseSetting />
+                    <KodyRulesAutoPauseSetting
+                        onOpenHistory={onOpenAutoPauseHistory}
+                    />
 
                     {/* Repository-scoped behaviors: set org-wide at global,
                         overridable per repository, absent per directory. */}

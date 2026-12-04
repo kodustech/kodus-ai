@@ -90,6 +90,25 @@ export interface IKodyRuleAutoPause {
     digestedAt: Date | null;
 }
 
+/**
+ * One automatic pause, in the `kodyRuleAutoPauses` history. Kept after the
+ * rule is resumed or deleted; `resumedAt`/`resumedBy` stay `null` while the
+ * pause lasts.
+ */
+export interface IKodyRuleAutoPauseRecord
+    extends Omit<IKodyRuleAutoPause, 'digestedAt'> {
+    organizationId: string;
+    ruleId: string;
+    /** The rule as it was when paused. */
+    ruleTitle: string;
+    /** `global` for a global rule. */
+    repositoryId: string;
+    directoryId: string | null;
+    origin: KodyRulesOrigin | null;
+    resumedAt: Date | null;
+    resumedBy: { userId: string; userEmail: string } | null;
+}
+
 export interface IKodyRule {
     uuid?: string;
     title: string;

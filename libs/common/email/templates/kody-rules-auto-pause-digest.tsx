@@ -15,6 +15,8 @@ export type KodyRulesAutoPauseDigestEmailProps = {
         state: 'ignored' | 'noisy' | 'unused';
     }>;
     settingsUrl: string;
+    /** Every automatic pause, resumed and deleted rules included. */
+    historyUrl: string;
 };
 
 export const kodyRulesAutoPauseDigestEmailMeta = (params: {
@@ -54,6 +56,7 @@ const MAX_RULES_PER_REASON = 50;
 function KodyRulesAutoPauseDigestEmail({
     rules,
     settingsUrl,
+    historyUrl,
 }: KodyRulesAutoPauseDigestEmailProps) {
     const count = rules.length;
     return (
@@ -99,7 +102,7 @@ function KodyRulesAutoPauseDigestEmail({
                         {hidden > 0 && (
                             <Text style={ruleDetail}>
                                 {`and ${hidden} more. `}
-                                <Link href={settingsUrl}>
+                                <Link href={historyUrl}>
                                     See every automatic pause
                                 </Link>
                             </Text>
@@ -144,6 +147,8 @@ KodyRulesAutoPauseDigestEmail.PreviewProps = {
         },
     ],
     settingsUrl: 'https://app.kodus.io/settings/code-review/global/kody-rules',
+    historyUrl:
+        'https://app.kodus.io/settings/code-review/global/kody-rules?autoPauseHistory=1',
 } satisfies KodyRulesAutoPauseDigestEmailProps;
 
 export default KodyRulesAutoPauseDigestEmail;

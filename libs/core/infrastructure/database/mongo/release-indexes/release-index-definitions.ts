@@ -114,6 +114,19 @@ export const RELEASE_INDEX = {
         },
         options: { name: 'one_schedule_per_repository', unique: true },
     },
+    // One history record per automatic pause of a rule: the pause write and
+    // the backfill both upsert on it.
+    oneAutoPauseRecordPerPause: {
+        collection: 'kodyRuleAutoPauses',
+        key: { organizationId: 1, ruleId: 1, pausedAt: 1 },
+        options: { name: 'organization_rule_paused_at_unique', unique: true },
+    },
+    // The auto-pause history, newest first.
+    autoPauseHistoryByOrganization: {
+        collection: 'kodyRuleAutoPauses',
+        key: { organizationId: 1, pausedAt: -1 },
+        options: { name: 'organization_paused_at' },
+    },
 } satisfies Record<string, ReleaseIndex>;
 
 export const RELEASE_INDEXES: ReleaseIndex[] = Object.values(RELEASE_INDEX);
