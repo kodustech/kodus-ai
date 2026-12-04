@@ -46,5 +46,12 @@ describe('buildSkillSyncTargets', () => {
             activationPath: '/users/demo/.kiro',
             baseDir: '/users/demo/.kiro/skills',
         });
+
+        expect(targets).toContainEqual({
+            label: 'Muse user skills',
+            type: 'skill',
+            activationPath: '/users/demo/.config/muse',
+            baseDir: '/users/demo/.config/muse/skills',
+        });
     });
 });
