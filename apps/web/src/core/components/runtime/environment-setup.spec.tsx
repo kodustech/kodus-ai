@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom";
 
 import type { RuntimeEnvironment } from "@services/runtime/contracts";
+import { TooltipProvider } from "@components/ui/tooltip";
 import { render, screen, within } from "@testing-library/react";
 
 import {
@@ -165,12 +166,18 @@ describe("EnvironmentSetupCard, the step that runs now", () => {
 describe("SetupEnvironmentButton in a list row", () => {
     it("is an icon named after its environment, its label in the tooltip", () => {
         render(
-            <SetupEnvironmentButton env={env({})} iconOnly name="acme/shop" />,
+            <TooltipProvider>
+                <SetupEnvironmentButton
+                    env={env({})}
+                    iconOnly
+                    name="acme/shop"
+                />
+            </TooltipProvider>,
         );
         const button = screen.getByRole("button", {
             name: "Set up again acme/shop",
         });
         expect(button.textContent?.trim()).toBe("");
-        expect(button).toHaveAttribute("title", "Set up again acme/shop");
+        expect(button).not.toHaveAttribute("title");
     });
 });

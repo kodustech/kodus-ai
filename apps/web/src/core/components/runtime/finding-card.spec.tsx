@@ -66,11 +66,14 @@ describe("FindingCard", () => {
                 name: /POST \/orders now returns 400 instead of 201/,
             }),
         ).toBeInTheDocument();
-        const proof = screen.getByRole("region", { name: "Proof" });
-        expect(proof).toHaveTextContent("POST /orders");
-        expect(proof).toHaveTextContent("main 201 Created");
+        expect(screen.getByText("POST /orders")).toBeInTheDocument();
+        const proof = screen.getByRole("region", {
+            name: "Base and pull request comparison",
+        });
+        expect(proof).toHaveTextContent(/Base · main.*201\s*Created/);
+        expect(proof).toHaveTextContent(/This PR.*400\s*Bad Request/);
         expect(proof).toHaveTextContent(
-            'PR 400 Bad Request "quantity must be at most 100"',
+            "Same request passed on main and failed on this PR.",
         );
         expect(screen.getByText("Regression")).toBeInTheDocument();
     });
@@ -109,24 +112,12 @@ describe("FindingCard", () => {
 
     it("offers the actions in one row", () => {
         const onVote = jest.fn();
-        const onMark = jest.fn();
-        render(
-            <FindingCard
-                runId="r"
-                finding={finding}
-                onVote={onVote}
-                onMarkIntended={onMark}
-            />,
-        );
+        render(<FindingCard runId="r" finding={finding} onVote={onVote} />);
         expect(
             screen.getByRole("button", {
                 name: "Reproduction data: POST /orders",
             }),
         ).toBeInTheDocument();
-        fireEvent.click(
-            screen.getByRole("button", { name: "Mark as intended" }),
-        );
-        expect(onMark).toHaveBeenCalledWith(true);
         fireEvent.click(
             screen.getByRole("button", { name: "Useful: POST /orders" }),
         );
