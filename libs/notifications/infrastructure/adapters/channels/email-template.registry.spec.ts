@@ -236,6 +236,58 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
             expect(html).toContain('2 of 14 suggestions implemented');
             expect(html).toContain('Already resumed');
         });
+
+        const entry = (i: number, state: string) => ({
+            ruleId: `r-${state}-${i}`,
+            title: `${state} rule ${i}`,
+            repositoryId: 'repo-1',
+            repositoryName: 'acme/api',
+            state,
+            triggers: state === 'unused' ? 0 : 14,
+            implemented: state === 'unused' ? 0 : 2,
+            rate: 0,
+            thumbsUp: 0,
+            thumbsDown: 0,
+            windowDays: 30,
+            pausedAt: '2026-10-15T06:00:00Z',
+            resumed: false,
+        });
+        const render = (rules: unknown[]) =>
+            renderToStaticMarkup(
+                EMAIL_TEMPLATE_REGISTRY[
+                    NotificationEvent.KODY_RULES_AUTO_PAUSE_DIGEST
+                ]!({ ...payload(), rules }, CTX).react,
+            );
+
+        it('groups the rules by reason, with a count each', () => {
+            const html = render([
+                entry(1, 'unused'),
+                entry(1, 'ignored'),
+                entry(2, 'unused'),
+            ]);
+
+            expect(html).toContain('Ignored (1)');
+            expect(html).toContain('Unused (2)');
+            expect(html).not.toContain('Noisy (');
+            expect(html.indexOf('Ignored (1)')).toBeLessThan(
+                html.indexOf('Unused (2)'),
+            );
+            expect(html).toContain(
+                'Unused: sent to reviews but flagged nothing in the last 30 days.',
+            );
+            expect(html).toContain('Pause ignored, noisy and unused rules');
+        });
+
+        it('lists at most 50 rules per reason and counts the rest', () => {
+            const html = render(
+                Array.from({ length: 53 }, (_, i) => entry(i, 'unused')),
+            );
+
+            expect(html).toContain('Unused (53)');
+            expect(html).toContain('unused rule 49');
+            expect(html).not.toContain('unused rule 50');
+            expect(html).toContain('and 3 more');
+        });
     });
 });
 

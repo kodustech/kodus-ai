@@ -8,7 +8,7 @@ export enum KodyRuleInheritanceOrigin {
 }
 
 export type KodyRuleAutoPause = {
-    state: 'ignored' | 'noisy';
+    state: 'ignored' | 'noisy' | 'unused';
     /** ISO timestamps from the API. */
     pausedAt: string;
     windowStart: string;

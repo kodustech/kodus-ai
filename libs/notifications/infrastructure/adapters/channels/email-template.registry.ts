@@ -537,6 +537,7 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
                     reason: describeAutoPauseReason(rule),
                     url: `${webUrl}${autoPausedRuleLink(rule)}`,
                     resumed: rule.resumed === true,
+                    state: rule.state,
                 })),
                 settingsUrl: `${webUrl}${rulesPageLink()}`,
             }),

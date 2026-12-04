@@ -8,7 +8,10 @@ jest.mock('@libs/core/log/logger', () => ({
 
 import { ParametersKey } from '@libs/core/domain/enums';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
-import { KodyRulesStatus } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+import {
+    KodyRulesOrigin,
+    KodyRulesStatus,
+} from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 
 import { AutoPauseKodyRulesUseCase } from './auto-pause-kody-rules.use-case';
@@ -37,6 +40,20 @@ const usageRow = (ruleId: string, over: Record<string, unknown> = {}) => ({
     lastTriggeredAt: null,
     ...over,
 });
+
+const daysAgo = (days: number) =>
+    new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000);
+
+// Learned by Kody, tracked for 40 days, sent yesterday, never flagged.
+const unusedRule = (uuid: string, over: Record<string, unknown> = {}) =>
+    rule(uuid, {
+        origin: KodyRulesOrigin.PAST_REVIEWS,
+        createdAt: daysAgo(60),
+        activityTrackedSince: daysAgo(40),
+        lastEvaluatedAt: daysAgo(1),
+        lastFiredAt: null,
+        ...over,
+    });
 
 const IGNORED = { triggers: 14, implemented: 2, rate: 0.14 };
 const NOISY = { triggers: 20, implemented: 10, rate: 0.5, thumbsDown: 5 };
@@ -312,6 +329,88 @@ describe('AutoPauseKodyRulesUseCase', () => {
                 }),
                 expect.anything(),
             );
+        });
+
+        it('pauses a learned rule that flagged nothing for 30 days as unused, from its stamps', async () => {
+            givenRules([unusedRule('unused-1')]);
+
+            const result = await useCase.executeForOrganization(ORG, NOW);
+
+            expect(result.paused).toBe(1);
+            expect(kodyRulesService.createOrUpdate).toHaveBeenCalledWith(
+                { organizationId: ORG, teamId: 'team-1' },
+                {
+                    uuid: 'unused-1',
+                    status: KodyRulesStatus.PAUSED,
+                    autoPause: {
+                        state: 'unused',
+                        pausedAt: NOW,
+                        windowStart: daysAgo(40),
+                        windowEnd: NOW,
+                        triggers: 0,
+                        implemented: 0,
+                        rate: 0,
+                        thumbsUp: 0,
+                        thumbsDown: 0,
+                        lastEvaluatedAt: daysAgo(1),
+                        lastFiredAt: null,
+                        digestedAt: null,
+                    },
+                },
+                { userId: 'kody-system', userEmail: 'kody@kodus.io' },
+            );
+            expect(notificationService.emit).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    payload: {
+                        rules: [
+                            expect.objectContaining({
+                                ruleId: 'unused-1',
+                                state: 'unused',
+                                triggers: 0,
+                                windowDays: 40,
+                                sinceResume: false,
+                            }),
+                        ],
+                    },
+                }),
+            );
+        });
+
+        it('counts why each rule was left alone', async () => {
+            givenRules([
+                rule('hand-written-1', { origin: KodyRulesOrigin.MANUAL }),
+                unusedRule('new-1', {
+                    createdAt: daysAgo(5),
+                    activityTrackedSince: daysAgo(5),
+                }),
+                unusedRule('fired-1', { lastFiredAt: daysAgo(3) }),
+                unusedRule('never-sent-1', {
+                    activityTrackedSince: null,
+                    lastEvaluatedAt: null,
+                }),
+            ]);
+
+            const result = await useCase.executeForOrganization(ORG, NOW);
+
+            expect(result.paused).toBe(0);
+            expect(result.skippedRules).toEqual({
+                origin_excluded: 1,
+                too_new: 1,
+                fired_recently: 1,
+                not_evaluated: 1,
+            });
+        });
+
+        it('pauses no unused rule where the setting is off', async () => {
+            codeReviewConfig = {
+                configs: { kodyRulesAutoPauseEnabled: false },
+            };
+            givenRules([unusedRule('unused-1')]);
+
+            const result = await useCase.executeForOrganization(ORG, NOW);
+
+            expect(result.skipped).toBe('setting_off');
+            expect(kodyRulesService.createOrUpdate).not.toHaveBeenCalled();
         });
 
         it('tells admins once per run, listing every paused rule', async () => {

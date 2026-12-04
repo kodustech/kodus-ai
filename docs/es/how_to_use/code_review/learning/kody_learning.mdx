@@ -3,7 +3,7 @@ title: "Comentarios sobre sugerencias"
 description: "Qué registra hoy el feedback y qué mecanismos influyen en futuras revisiones."
 ---
 
-Las reacciones a los comentarios de Kody no entrenan un modelo ni filtran la siguiente revisión. Kody registra las reacciones 👍 y 👎, y si cada sugerencia fue aplicada, y las muestra en Cockpit. El único lugar donde actúan es **Pause ignored and noisy rules** (más abajo): una Kody Rule cuyas sugerencias acumulan 👎 o rara vez se aplican puede pausarse.
+Las reacciones a los comentarios de Kody no entrenan un modelo ni filtran la siguiente revisión. Kody registra las reacciones 👍 y 👎, y si cada sugerencia fue aplicada, y las muestra en Cockpit. El único lugar donde actúan es **Pause ignored, noisy and unused rules** (más abajo): una Kody Rule cuyas sugerencias acumulan 👎 o rara vez se aplican puede pausarse.
 
 Puedes seguir reaccionando a una sugerencia como feedback para tu equipo. Para evitar que vuelva un tipo de sugerencia, usa uno de los mecanismos de abajo.
 
@@ -13,4 +13,4 @@ Puedes seguir reaccionando a una sugerencia como feedback para tu equipo. Para e
 - [Memorias](/es/knowledge_base/how-to-teach-ai-your-team-conventions): guardan convenciones explícitas del equipo mediante `@kody remember` y conversaciones.
 - [Kody Rules](/es/how_to_use/code_review/configs/kody_rules): definen estándares que se aplican durante la revisión de código.
 - [Generación automática de reglas](/es/how_to_use/code_review/learning/kody_rules_generation): genera reglas a partir del historial de revisiones. Las reglas están activas por defecto, o retenidas en **Pending review** para aprobación cuando **Kody knowledge approval** está activado.
-- [Pausar reglas ignoradas y ruidosas](/es/how_to_use/code_review/configs/kody_rules#pause-ignored-and-noisy-rules): en los planes Teams y Enterprise, desactivado por defecto. Cuando está activado, Kody pausa una vez al día las reglas activas etiquetadas como **Ignored** (pocas sugerencias aplicadas) o **Noisy** (mayormente 👎) en los últimos 30 días.
+- [Pausar reglas ignoradas, ruidosas y sin uso](/es/how_to_use/code_review/configs/kody_rules#pause-ignored-noisy-and-unused-rules): en los planes Teams y Enterprise, desactivado por defecto. Cuando está activado, Kody pausa una vez al día las reglas activas etiquetadas como **Ignored** (pocas sugerencias aplicadas) o **Noisy** (mayormente 👎) en los últimos 30 días, y las reglas escritas por Kody que no señalaron nada en 30 días aunque las revisiones siguieran enviándolas.

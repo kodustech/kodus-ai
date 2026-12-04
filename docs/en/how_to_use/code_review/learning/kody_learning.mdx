@@ -3,7 +3,7 @@ title: "Feedback on suggestions"
 description: "What feedback records today, and which mechanisms shape future reviews."
 ---
 
-Reactions on Kody's comments do not train a model or filter the next review. Kody records 👍 and 👎 reactions, and whether each suggestion was applied, and reports them in Cockpit. The one place they act is **Pause ignored and noisy rules** (below): a Kody Rule whose suggestions collect 👎 or are rarely applied can be paused.
+Reactions on Kody's comments do not train a model or filter the next review. Kody records 👍 and 👎 reactions, and whether each suggestion was applied, and reports them in Cockpit. The one place they act is **Pause ignored, noisy and unused rules** (below): a Kody Rule whose suggestions collect 👎 or are rarely applied can be paused.
 
 You can still react to a suggestion as feedback for your team. To stop a kind of suggestion from coming back, use one of the mechanisms below.
 
@@ -13,4 +13,4 @@ You can still react to a suggestion as feedback for your team. To stop a kind of
 - [Memories](/en/knowledge_base/how-to-teach-ai-your-team-conventions): persist explicit team conventions through `@kody remember` and conversations.
 - [Kody Rules](/en/how_to_use/code_review/configs/kody_rules): define standards that are applied during code review.
 - [Automatic Rules Generation](/en/how_to_use/code_review/learning/kody_rules_generation): generate rules from review history. Rules are active by default, or held in **Pending review** for approval when **Kody knowledge approval** is on.
-- [Pause ignored and noisy rules](/en/how_to_use/code_review/configs/kody_rules#pause-ignored-and-noisy-rules): on Teams and Enterprise plans, off by default. When on, Kody pauses once a day the active rules labeled **Ignored** (few suggestions applied) or **Noisy** (mostly 👎) over the last 30 days.
+- [Pause ignored, noisy and unused rules](/en/how_to_use/code_review/configs/kody_rules#pause-ignored-noisy-and-unused-rules): on Teams and Enterprise plans, off by default. When on, Kody pauses once a day the active rules labeled **Ignored** (few suggestions applied) or **Noisy** (mostly 👎) over the last 30 days, and the rules Kody wrote that flagged nothing for 30 days while reviews kept sending them.

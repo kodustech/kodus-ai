@@ -69,7 +69,7 @@ export interface IKodyRuleIndexEntry {
     > | null;
 }
 
-export type KodyRuleAutoPauseState = 'ignored' | 'noisy';
+export type KodyRuleAutoPauseState = 'ignored' | 'noisy' | 'unused';
 
 export interface IKodyRuleAutoPause {
     state: KodyRuleAutoPauseState;
@@ -83,6 +83,9 @@ export interface IKodyRuleAutoPause {
     rate: number;
     thumbsUp: number;
     thumbsDown: number;
+    /** `unused` only: the rule's activity stamps when it was paused. */
+    lastEvaluatedAt?: Date | null;
+    lastFiredAt?: Date | null;
     /** When the weekly digest listed this pause; `null` until then. */
     digestedAt: Date | null;
 }
@@ -248,10 +251,12 @@ export interface IKodyRule {
      */
     sourceFileIssue?: KodyRuleSourceFileIssue | null;
     /**
-     * Set when the rule-health cron paused this rule because Cockpit labelled
-     * it ignored or noisy (`kodyRulesAutoPauseEnabled`). Carries the numbers
-     * shown to admins as the reason. Cleared (`null`) on resume, when it moves
-     * to `lastAutoPause` so the weekly digest can still list it.
+     * Set when the rule-health cron paused this rule
+     * (`kodyRulesAutoPauseEnabled`): Cockpit labelled it ignored or noisy, or
+     * it flagged nothing for 30 days while reviews kept sending it (`unused`).
+     * Carries the numbers shown to admins as the reason. Cleared (`null`) on
+     * resume, when it moves to `lastAutoPause` so the weekly digest can still
+     * list it.
      */
     autoPause?: IKodyRuleAutoPause | null;
     lastAutoPause?: IKodyRuleAutoPause | null;
