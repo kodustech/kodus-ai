@@ -217,6 +217,28 @@ describe('CreateOrUpdateKodyRulesUseCase (centralized pending states)', () => {
         );
     });
 
+    it('detects references on the ruleGeneration task, not codeReview', async () => {
+        const detection = (useCase as any).contextReferenceDetectionService;
+        detection.detectAndSaveReferences.mockResolvedValue(undefined);
+        const permission = (useCase as any).permissionValidationService;
+
+        await (useCase as any).detectAndSaveReferencesAsync(
+            'rule-1',
+            'Follow the conventions in docs/style.md',
+            'repo-1',
+            { organizationId: 'org-1', teamId: 'team-1' },
+        );
+
+        expect(permission.resolveTaskSlot).toHaveBeenCalledWith(
+            expect.anything(),
+            'ruleGeneration',
+        );
+        expect(permission.resolveTaskSlot).not.toHaveBeenCalledWith(
+            expect.anything(),
+            'codeReview',
+        );
+    });
+
     it('persists the context reference id when detection returns one', async () => {
         const detection = (useCase as any).contextReferenceDetectionService;
         detection.detectAndSaveReferences.mockResolvedValue('revision-9');

@@ -107,13 +107,12 @@ export class KodyRuleDetectorCompilerService implements IKodyRuleDetectorCompile
         // only forwards the detector decision.
         let rawOutput: CompilerOutput | null = null;
         try {
-            // native: resolve the kody-rules (codeReview) task to a `{main}`
-            // carrier for runStructuredReviewCall. A non-v2/managed/BLOCKED
-            // config yields `null` → the managed/env default, exactly as before.
+            // Rule upkeep: resolve the ruleGeneration task. A non-v2/managed/
+            // BLOCKED config yields `null` → the managed/env default.
             const taskByok =
                 await this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
-                    LLM_TASK.codeReview,
+                    LLM_TASK.ruleGeneration,
                 );
 
             // Local (Vercel) stack via runStructuredReviewCall — the org's

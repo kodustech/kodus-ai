@@ -650,7 +650,7 @@ describe('KodyRulesService — LLM.run contract: getRecommendedRulesBySuggestion
 
         expect(permission.resolveTaskSlot).toHaveBeenCalledWith(
             ORG,
-            LLM_TASK.codeReview,
+            LLM_TASK.ruleGeneration,
         );
         expect(llmRun).toHaveBeenCalledTimes(1);
         const req = llmRun.mock.calls[0][0];
@@ -1044,7 +1044,7 @@ describe('KodyRulesService — LLM.run contract: memory resolution (B2)', () => 
 
         expect(permission.resolveTaskSlot).toHaveBeenCalledWith(
             ORG,
-            LLM_TASK.codeReview,
+            LLM_TASK.ruleGeneration,
         );
         const req = llmRun.mock.calls[0][0];
         expect(req.schema).toBe(kodyMemoryResolutionSchema);

@@ -799,11 +799,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                         },
                     ];
 
-                    // native carrier for the reference-detection chain.
+                    // Reference detection is rule upkeep: the ruleGeneration task.
                     const [byokConfig, subscriptionStatus] = await Promise.all([
                         this.permissionValidationService.resolveTaskSlot(
                             detectionOrgData,
-                            LLM_TASK.codeReview,
+                            LLM_TASK.ruleGeneration,
                         ),
                         this.permissionValidationService.getSubscriptionStatus(
                             detectionOrgData,

@@ -32,8 +32,11 @@ export const LLM_TASK = {
      *  can run on a different (often cheaper) model. Inherits `codeReview` when
      *  unset (see TASK_ROUTING_FALLBACK). */
     kodyRulesReview: 'kodyRulesReview',
-    /** Generating/learning Kody Rules (from PR history, feedback, initial scan).
-     *  Generative work, unlike per-PR detection. Inherits `codeReview` when unset. */
+    /** Kody Rules work outside a review: learning rules from PR history and
+     *  feedback, and the upkeep of a rule when it is created, synced or
+     *  remembered (reference detection, detector compilation, atoms, memory
+     *  resolution, library recommendations). Inherits the org default when
+     *  unset, like every other task. */
     ruleGeneration: 'ruleGeneration',
     /** The business-rules validation agent. Inherits `codeReview` when unset. */
     businessValidation: 'businessValidation',
