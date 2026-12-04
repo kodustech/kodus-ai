@@ -28,14 +28,19 @@ export const KODY_RULES_REUSE_STAGE_NAME = 'AgentReview::kody-rules-reuse';
 const KODY_RULES_AGENT_NAME = 'kodus-rules-review-agent';
 const KODY_RULES_TASK_NAME = 'kody-rules';
 const KODY_RULES_LABEL = 'kody_rules';
-/** Saves every file-level finding; it runs after the PR-level save. */
-const FILE_COMMENTS_STAGE_NAME = 'CreateFileCommentsStage';
+/** The stages that store the findings, each recording whether it did. */
+const COMMENT_STAGE_NAMES = [
+    'CreatePrLevelCommentsStage',
+    'CreateFileCommentsStage',
+] as const;
 
 export const KODY_RULES_REUSED_LINE =
     '> Kody Rules reused from the previous attempt on this commit.';
 
 export type KodyRulesReuseMark = {
     headSha: string;
+    /** The target branch: a retarget changes the diff, not the head. */
+    baseRef: string;
     /** Rule findings the agent returned. */
     ruleFindings: number;
     /** The execution whose rule findings this one stands on. */
@@ -50,6 +55,7 @@ export type KodyRulesReuseReason =
     | 'previous_not_error'
     | 'no_mark'
     | 'head_changed'
+    | 'base_changed'
     | 'undelivered_findings'
     | 'findings_not_saved'
     | 'save_unconfirmed'
@@ -69,6 +75,13 @@ export function stampExecution<T extends object>(
 ): T[] {
     if (!executionId) return suggestions;
     return (suggestions ?? []).map((s) => ({ ...s, executionId }));
+}
+
+/** The branch the PR targets as this run read it. */
+export function reviewedBaseRef(
+    context: Pick<CodeReviewPipelineContext, 'pullRequest'>,
+): string | undefined {
+    return context.pullRequest?.base?.ref || undefined;
 }
 
 /** The commit the run reviews, as later stored in `lastAnalyzedCommit`. */
@@ -131,12 +144,15 @@ function parseMark(metadata: unknown): KodyRulesReuseMark | undefined {
         !m ||
         typeof m.headSha !== 'string' ||
         !m.headSha ||
+        typeof m.baseRef !== 'string' ||
+        !m.baseRef ||
         typeof m.ruleFindings !== 'number'
     ) {
         return undefined;
     }
     return {
         headSha: m.headSha,
+        baseRef: m.baseRef,
         ruleFindings: m.ruleFindings,
         ...(typeof m.reusedFrom === 'string' &&
             m.reusedFrom && { reusedFrom: m.reusedFrom }),
@@ -277,6 +293,7 @@ export class KodyRulesReuseService {
         if (!current?.uuid) return ran('no_execution');
         const headSha = reviewedHeadSha(context);
         if (!headSha) return ran('no_head');
+        const baseRef = reviewedBaseRef(context);
 
         try {
             const previous =
@@ -304,16 +321,19 @@ export class KodyRulesReuseService {
             const mark = parseMark(rows?.[0]?.metadata);
             if (!mark) return ran('no_mark');
             if (mark.headSha !== headSha) return ran('head_changed');
+            if (!baseRef || mark.baseRef !== baseRef) {
+                return ran('base_changed');
+            }
 
             const source = mark.reusedFrom ?? previous.uuid;
-            // PR-level findings are saved first; a run stopped before the
-            // file-level save left only some of them.
-            const fileSave =
-                await this.automationExecutionService.findSuccessfulStageLogs(
-                    source,
-                    FILE_COMMENTS_STAGE_NAME,
-                );
-            if (!fileSave?.length) return ran('save_unconfirmed');
+            // Both comment stages must have stored their findings: a stage
+            // reads success even when its save was skipped or failed, and a
+            // run stopped between them left only the PR-level ones.
+            for (const stageName of COMMENT_STAGE_NAMES) {
+                if (!(await this.savedFindings(source, stageName))) {
+                    return ran('save_unconfirmed');
+                }
+            }
 
             const findings = await this.ruleFindingsOf(context, source);
             if (findings.some(needsAnotherRun)) {
@@ -329,6 +349,7 @@ export class KodyRulesReuseService {
                 reused: true,
                 mark: {
                     headSha,
+                    baseRef,
                     ruleFindings: mark.ruleFindings,
                     reusedFrom: source,
                 },
@@ -342,6 +363,18 @@ export class KodyRulesReuseService {
             });
             return ran('lookup_failed');
         }
+    }
+
+    private async savedFindings(
+        executionId: string,
+        stageName: string,
+    ): Promise<boolean> {
+        const rows =
+            await this.automationExecutionService.findSuccessfulStageLogs(
+                executionId,
+                stageName,
+            );
+        return rows?.[0]?.metadata?.suggestionsSaved === true;
     }
 
     /** The saved Kody Rules findings of one execution, statuses only. */

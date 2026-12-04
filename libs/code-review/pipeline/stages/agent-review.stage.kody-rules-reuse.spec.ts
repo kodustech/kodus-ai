@@ -167,7 +167,7 @@ const makeContext = (
         teamAutomationId: 'ta-1',
         organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' },
         repository: { id: 'repo-1', name: 'repo-1' },
-        pullRequest: { number: 7, head: { sha: HEAD } },
+        pullRequest: { number: 7, head: { sha: HEAD }, base: { ref: 'main' } },
         prAllCommits: [{ sha: HEAD }],
         platformType: 'GITHUB',
         changedFiles: [{ filename: 'src/user.ts' }],
@@ -231,7 +231,7 @@ const marksOf = (store: ReturnType<typeof makeStore>, uuid: string) =>
             r.stageName === KODY_RULES_REUSE_STAGE_NAME,
     );
 
-/** What the file comments stage saves for an attempt's inline rule finding. */
+/** What the comment stages store for an attempt's inline rule finding. */
 const deliverRuleFinding = (
     store: ReturnType<typeof makeStore>,
     executionId: string,
@@ -242,14 +242,19 @@ const deliverRuleFinding = (
         executionId,
         deliveryStatus,
     });
-    store.rows.push({
-        uuid: `save-${executionId}`,
-        executionUuid: executionId,
-        stageName: 'CreateFileCommentsStage',
-        status: AutomationStatus.SUCCESS,
-        metadata: {},
-        createdAt: new Date(),
-    });
+    for (const stageName of [
+        'CreatePrLevelCommentsStage',
+        'CreateFileCommentsStage',
+    ]) {
+        store.rows.push({
+            uuid: `${stageName}-${executionId}`,
+            executionUuid: executionId,
+            stageName,
+            status: AutomationStatus.SUCCESS,
+            metadata: { suggestionsSaved: true },
+            createdAt: new Date(),
+        });
+    }
 };
 
 describe('AgentReviewStage — Kody Rules reuse on a retry (#2412)', () => {
@@ -385,7 +390,11 @@ describe('AgentReviewStage — Kody Rules reuse on a retry (#2412)', () => {
         const second = store.startExecution('exec-2');
         await (stage as any).executeStage(
             makeContext(second, {
-                pullRequest: { number: 7, head: { sha: newHead } },
+                pullRequest: {
+                    number: 7,
+                    head: { sha: newHead },
+                    base: { ref: 'main' },
+                },
                 prAllCommits: [{ sha: HEAD }, { sha: newHead }],
             }),
         );

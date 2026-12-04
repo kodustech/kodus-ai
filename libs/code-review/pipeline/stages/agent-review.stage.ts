@@ -156,6 +156,7 @@ import {
     KodyRulesReuseDecision,
     KodyRulesReuseService,
     kodyRulesCheckedCount,
+    reviewedBaseRef,
     reviewedHeadSha,
 } from '../services/kody-rules-reuse.service';
 import {
@@ -1445,9 +1446,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             if (kodyRulesReuse && !kodyRulesReuse.reused) {
                 const ruleFindings = kodyRulesCheckedCount(result);
                 const headSha = reviewedHeadSha(context);
-                if (ruleFindings !== undefined && headSha) {
+                const baseRef = reviewedBaseRef(context);
+                if (ruleFindings !== undefined && headSha && baseRef) {
                     await this.kodyRulesReuse!.writeMark(context, {
                         headSha,
+                        baseRef,
                         ruleFindings,
                     });
                 }

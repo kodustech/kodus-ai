@@ -11,6 +11,7 @@ import {
 } from './kody-rules-reuse.service';
 
 const HEAD = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+const BASE = 'main';
 const CURRENT = 'exec-current';
 const PREVIOUS = 'exec-previous';
 
@@ -20,7 +21,7 @@ const makeContext = (over: Record<string, any> = {}) =>
         teamAutomationId: 'ta-1',
         organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' },
         repository: { id: 'repo-1', name: 'repo' },
-        pullRequest: { number: 7, head: { sha: HEAD } },
+        pullRequest: { number: 7, head: { sha: HEAD }, base: { ref: BASE } },
         prAllCommits: [{ sha: HEAD }],
         pipelineMetadata: {
             lastExecution: {
@@ -48,7 +49,7 @@ const setup = (
         marks?: any[];
         fileSuggestions?: any[];
         prLevelSuggestions?: any[];
-        fileSaveRows?: any[];
+        saveRows?: Record<string, any[]>;
     } = {},
 ) => {
     const automationExecutionService = {
@@ -63,10 +64,14 @@ const setup = (
             .fn()
             .mockImplementation(async (_uuid: string, stageName: string) =>
                 stageName === KODY_RULES_REUSE_STAGE_NAME
-                    ? (opts.marks ?? [{ headSha: HEAD, ruleFindings: 1 }]).map(
-                          (metadata) => ({ metadata }),
-                      )
-                    : (opts.fileSaveRows ?? [{ metadata: {} }]),
+                    ? (
+                          opts.marks ?? [
+                              { headSha: HEAD, baseRef: BASE, ruleFindings: 1 },
+                          ]
+                      ).map((metadata) => ({ metadata }))
+                    : (opts.saveRows?.[stageName] ?? [
+                          { metadata: { suggestionsSaved: true } },
+                      ]),
             ),
         updateCodeReview: jest
             .fn()
@@ -98,7 +103,12 @@ describe('KodyRulesReuseService.decide', () => {
 
         expect(decision).toEqual({
             reused: true,
-            mark: { headSha: HEAD, ruleFindings: 1, reusedFrom: PREVIOUS },
+            mark: {
+                headSha: HEAD,
+                baseRef: BASE,
+                ruleFindings: 1,
+                reusedFrom: PREVIOUS,
+            },
         });
         expect(
             automationExecutionService.findPreviousPullRequestExecution,
@@ -120,7 +130,12 @@ describe('KodyRulesReuseService.decide', () => {
     it('reads the rule findings of the execution a reused mark points to', async () => {
         const { service } = setup({
             marks: [
-                { headSha: HEAD, ruleFindings: 1, reusedFrom: 'exec-first' },
+                {
+                    headSha: HEAD,
+                    baseRef: BASE,
+                    ruleFindings: 1,
+                    reusedFrom: 'exec-first',
+                },
             ],
             fileSuggestions: [ruleFinding({ executionId: 'exec-first' })],
         });
@@ -192,7 +207,9 @@ describe('KodyRulesReuseService.decide', () => {
 
     it('runs when a new commit was pushed', async () => {
         const { service } = setup({
-            marks: [{ headSha: 'f'.repeat(40), ruleFindings: 1 }],
+            marks: [
+                { headSha: 'f'.repeat(40), baseRef: BASE, ruleFindings: 1 },
+            ],
         });
         const decision = await service.decide(makeContext());
         expect(decision).toEqual({ reused: false, reason: 'head_changed' });
@@ -257,10 +274,10 @@ describe('KodyRulesReuseService.decide', () => {
 
     it('runs when the file-level save never finished, even with PR-level findings sent', async () => {
         const { service, pullRequestsService } = setup({
-            marks: [{ headSha: HEAD, ruleFindings: 3 }],
+            marks: [{ headSha: HEAD, baseRef: BASE, ruleFindings: 3 }],
             fileSuggestions: [],
             prLevelSuggestions: [prLevelRuleFinding()],
-            fileSaveRows: [],
+            saveRows: { CreateFileCommentsStage: [] },
         });
         const decision = await service.decide(makeContext());
         expect(decision).toEqual({
@@ -272,10 +289,57 @@ describe('KodyRulesReuseService.decide', () => {
         ).not.toHaveBeenCalled();
     });
 
-    it('checks the file-level save of the execution a reused mark points to', async () => {
+    it.each([
+        ['CreateFileCommentsStage', false],
+        ['CreateFileCommentsStage', undefined],
+        ['CreatePrLevelCommentsStage', false],
+    ])(
+        'runs when %s finished without storing its findings (%s)',
+        async (stageName, suggestionsSaved) => {
+            const { service } = setup({
+                prLevelSuggestions: [prLevelRuleFinding()],
+                saveRows: {
+                    [stageName]: [{ metadata: { suggestionsSaved } }],
+                },
+            });
+            const decision = await service.decide(makeContext());
+            expect(decision).toEqual({
+                reused: false,
+                reason: 'save_unconfirmed',
+            });
+        },
+    );
+
+    it.each([
+        ['the PR was retargeted', { ref: 'release' }],
+        ['the target branch is unknown', undefined],
+    ])('runs when %s', async (_label, base) => {
+        const { service } = setup();
+        const decision = await service.decide(
+            makeContext({
+                pullRequest: { number: 7, head: { sha: HEAD }, base },
+            }),
+        );
+        expect(decision).toEqual({ reused: false, reason: 'base_changed' });
+    });
+
+    it('runs on a mark without the target branch', async () => {
+        const { service } = setup({
+            marks: [{ headSha: HEAD, ruleFindings: 1 }],
+        });
+        const decision = await service.decide(makeContext());
+        expect(decision).toEqual({ reused: false, reason: 'no_mark' });
+    });
+
+    it('checks the saves of the execution a reused mark points to', async () => {
         const { service, automationExecutionService } = setup({
             marks: [
-                { headSha: HEAD, ruleFindings: 1, reusedFrom: 'exec-first' },
+                {
+                    headSha: HEAD,
+                    baseRef: BASE,
+                    ruleFindings: 1,
+                    reusedFrom: 'exec-first',
+                },
             ],
             fileSuggestions: [ruleFinding({ executionId: 'exec-first' })],
         });
@@ -339,7 +403,7 @@ describe('KodyRulesReuseService.decide', () => {
 
     it('reuses a clean run with no rule findings', async () => {
         const { service } = setup({
-            marks: [{ headSha: HEAD, ruleFindings: 0 }],
+            marks: [{ headSha: HEAD, baseRef: BASE, ruleFindings: 0 }],
             fileSuggestions: [],
         });
         const decision = await service.decide(makeContext());
@@ -362,6 +426,7 @@ describe('KodyRulesReuseService.writeMark', () => {
 
         await service.writeMark(makeContext(), {
             headSha: HEAD,
+            baseRef: BASE,
             ruleFindings: 2,
         });
 
@@ -372,7 +437,11 @@ describe('KodyRulesReuseService.writeMark', () => {
             { status: AutomationStatus.IN_PROGRESS },
             expect.any(String),
             KODY_RULES_REUSE_STAGE_NAME,
-            expect.objectContaining({ headSha: HEAD, ruleFindings: 2 }),
+            expect.objectContaining({
+                headSha: HEAD,
+                baseRef: BASE,
+                ruleFindings: 2,
+            }),
         );
         expect(automationExecutionService.updateStageLog).toHaveBeenCalledWith(
             'row-1',
@@ -390,6 +459,7 @@ describe('KodyRulesReuseService.writeMark', () => {
         const { service, automationExecutionService } = setup();
         await service.writeMark(makeContext({ pipelineMetadata: {} }), {
             headSha: HEAD,
+            baseRef: BASE,
             ruleFindings: 0,
         });
         expect(
@@ -405,6 +475,7 @@ describe('KodyRulesReuseService.writeMark', () => {
         await expect(
             service.writeMark(makeContext(), {
                 headSha: HEAD,
+                baseRef: BASE,
                 ruleFindings: 0,
             }),
         ).resolves.toBeUndefined();
