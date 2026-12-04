@@ -99,6 +99,30 @@ describe('AzureReposService.getPullRequestFilesAtCommit', () => {
         ]);
     });
 
+    // #2872: an iteration keeps the merge base it was read with, so a base
+    // the review saw adds nothing; it must not replace the iteration's.
+    it('keeps the merge base of the iteration when a reviewed base is given', async () => {
+        const { service, generate } = makeService(iterations, [
+            { item: { path: '/src/a.ts' }, changeType: 'edit' },
+        ]);
+
+        await service.getPullRequestFilesAtCommit({
+            organizationAndTeamData: org,
+            repository,
+            prNumber: 7,
+            baseBranch: 'refs/heads/main',
+            baseSha: 'old-main-tip',
+            headSha: 'old-head',
+        });
+
+        expect(generate).toHaveBeenCalledWith(
+            expect.objectContaining({
+                baseCommitId: 'old-base',
+                targetCommitId: 'old-head',
+            }),
+        );
+    });
+
     it('lets a rate limit through, so the review is not rerun in full', async () => {
         const { service, helper } = makeService(iterations, []);
         helper.getIterations.mockRejectedValue(

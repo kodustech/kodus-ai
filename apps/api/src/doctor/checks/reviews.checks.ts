@@ -283,6 +283,11 @@ export const SKIP_REASONS: Array<{ prefix: string } & SkipReason> = [
         kind: 'settings',
         label: 'rebase without changes',
     },
+    {
+        prefix: 'Rebase Only Removed Changes',
+        kind: 'settings',
+        label: 'rebase only removed changes',
+    },
     { prefix: 'PR is Closed', kind: 'settings', label: 'closed' },
     { prefix: 'PR is Locked', kind: 'settings', label: 'locked' },
     {

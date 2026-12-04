@@ -52,6 +52,11 @@ export const PipelineReasons = {
             description:
                 'The rebase changed nothing in the code already reviewed',
         } as PipelineReason,
+        REBASE_ONLY_REMOVALS: {
+            message: 'Rebase Only Removed Changes',
+            description:
+                'The rebase took reviewed changes out of the PR and added nothing to review',
+        } as PipelineReason,
         PROVIDER_RATE_LIMITED: {
             message: 'Provider Rate Limited',
             description:
