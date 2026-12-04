@@ -1,3 +1,4 @@
+import { HumanReviewLabelsService } from '@libs/platform/application/services/human-review-labels.service';
 /**
  * INTEGRATION TEST - Simulates the FULL webhook flow:
  *
@@ -182,6 +183,10 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test', false);
                 providers: [
                     // REAL handler + use case + repository
                     GitHubPullRequestHandler,
+                    {
+                        provide: HumanReviewLabelsService,
+                        useValue: { refresh: jest.fn() },
+                    },
                     SavePullRequestUseCase,
                     {
                         provide: PULL_REQUESTS_REPOSITORY_TOKEN,

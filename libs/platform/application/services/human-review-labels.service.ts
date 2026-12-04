@@ -155,9 +155,6 @@ export class HumanReviewLabelsService {
                 const ready =
                     latest?.status === AutomationStatus.SUCCESS &&
                     latest.dataExecution?.humanReview;
-                const desired = ready
-                    ? await this.labelName(t, ready.headSha, ready.baseSha)
-                    : undefined;
                 const live = await this.git.getPullRequest(
                     { ...t, includeLabels: true },
                     PlatformType.GITHUB,
@@ -169,7 +166,9 @@ export class HumanReviewLabelsService {
                     live.state === 'open' &&
                     ready.headSha === live.head.sha &&
                     ready.baseSha === live.base?.sha;
-                const name = current ? desired : undefined;
+                const name = current
+                    ? await this.labelName(t, ready.headSha, ready.baseSha)
+                    : undefined;
                 const labels = new Set(
                     live.labels.map((label) => label.toLowerCase()),
                 );

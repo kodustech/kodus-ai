@@ -1,3 +1,4 @@
+import { HumanReviewLabelsService } from '@libs/platform/application/services/human-review-labels.service';
 import { EnqueueImplementationCheckUseCase } from '@libs/code-review/application/use-cases/enqueue-implementation-check.use-case';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
@@ -64,7 +65,9 @@ describe('GitHubPullRequestHandler', () => {
         };
     }
 
+    const refreshHumanReviewLabel = jest.fn();
     beforeEach(async () => {
+        refreshHumanReviewLabel.mockClear();
         webhookContextService = {
             getContext: jest.fn().mockResolvedValue({
                 organizationAndTeamData,
@@ -108,6 +111,10 @@ describe('GitHubPullRequestHandler', () => {
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 GitHubPullRequestHandler,
+                {
+                    provide: HumanReviewLabelsService,
+                    useValue: { refresh: refreshHumanReviewLabel },
+                },
                 {
                     provide: SavePullRequestUseCase,
                     useValue: savePullRequestUseCase,
@@ -171,6 +178,15 @@ describe('GitHubPullRequestHandler', () => {
             payload: makeGitHubPullRequestWebhookPayload('synchronize'),
         } as any);
 
+        expect(refreshHumanReviewLabel).toHaveBeenCalledWith(
+            expect.objectContaining({ prNumber: 42, teamAutomationId: 'ta-1' }),
+            false,
+        );
+        expect(
+            refreshHumanReviewLabel.mock.invocationCallOrder[0],
+        ).toBeLessThan(
+            enqueueCodeReviewJobUseCase.execute.mock.invocationCallOrder[0],
+        );
         // GitHub addresses a repository by its own owner; without the full
         // name a token integration falls back to its recorded account.
         const withOwner = expect.objectContaining({

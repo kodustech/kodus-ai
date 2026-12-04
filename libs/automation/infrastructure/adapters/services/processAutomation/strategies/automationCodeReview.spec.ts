@@ -29,7 +29,9 @@ describe('AutomationCodeReviewService', () => {
     let enqueueImplementationCheckUseCase: { execute: jest.Mock };
     let lock: { release: jest.Mock; isReleased: jest.Mock };
 
+    const refreshHumanReviewLabel = jest.fn();
     beforeEach(() => {
+        refreshHumanReviewLabel.mockClear();
         lock = {
             release: jest.fn().mockResolvedValue(undefined),
             isReleased: jest.fn().mockReturnValue(false),
@@ -70,8 +72,41 @@ describe('AutomationCodeReviewService', () => {
             codeReviewHandlerService as any,
             distributedLockService as any,
             enqueueImplementationCheckUseCase as any,
+            { refresh: refreshHumanReviewLabel } as any,
         );
     });
+
+    it.each([false, true])(
+        'stores the human disposition independently of the GitHub label setting (%s)',
+        async (enabled) => {
+            const humanReview = {
+                headSha: 'head',
+                baseSha: 'base',
+                reason: 'Automatic approval is disabled.',
+            };
+            codeReviewHandlerService.handlePullRequest.mockResolvedValue({
+                humanReview,
+                humanReviewLabelEnabled: enabled,
+                statusInfo: { status: 'success' },
+                lastAnalyzedCommit: { sha: 'head' },
+            });
+            await service.run!(makePayload({ platformType: 'GITHUB' }));
+            expect(
+                automationExecutionService.updateCodeReview,
+            ).toHaveBeenCalledWith(
+                { uuid: 'execution-1' },
+                expect.objectContaining({
+                    status: 'success',
+                    dataExecution: expect.objectContaining({ humanReview }),
+                }),
+                'Kody review passed · Human approval required. Automatic approval is disabled.',
+                'Kody Review Finished',
+            );
+            expect(
+                refreshHumanReviewLabel.mock.calls.map((call) => call[1]),
+            ).toEqual([false, enabled]);
+        },
+    );
 
     // A refused `@kody review` used to return a string that the caller chain
     // ignores, so the job was marked COMPLETED and the request vanished with
