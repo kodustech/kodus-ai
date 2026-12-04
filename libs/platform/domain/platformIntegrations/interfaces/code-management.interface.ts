@@ -503,7 +503,8 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         prNumber: number;
         name: string;
         add: boolean;
-    }): Promise<void>;
+        evaluatedAt?: Date;
+    }): Promise<void | 'dismissed'>;
 
     getReviewStatusByPullRequest(params: {
         organizationAndTeamData: OrganizationAndTeamData;

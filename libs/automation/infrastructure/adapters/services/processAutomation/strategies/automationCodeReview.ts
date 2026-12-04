@@ -675,7 +675,7 @@ export class AutomationCodeReviewService implements Omit<
             if (labelTarget)
                 await this.humanReviewLabels?.refresh(
                     labelTarget,
-                    !!result.humanReview,
+                    !!(result.humanReview || result.pendingHumanReview),
                 );
             await this.enqueueImplementationCheck(payload, finalStatus, result);
         }
@@ -942,6 +942,12 @@ export class AutomationCodeReviewService implements Omit<
                 approvalPolicyEligibility: result.approvalPolicyEligibility,
             });
         }
+        if (result.unchangedReviewedHead === true)
+            Object.assign(baseData, { unchangedReviewedHead: true });
+        if (result.pendingHumanReview)
+            Object.assign(baseData, {
+                pendingHumanReview: result.pendingHumanReview,
+            });
         if (result.humanReview)
             Object.assign(baseData, { humanReview: result.humanReview });
         if (result.approvalReviewSummary) {

@@ -309,6 +309,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     /** Approval policy result for this reviewed head; reused by the finish stage. */
     mainReviewCompleted?: boolean;
     noPendingReviewFindings?: boolean;
+    unchangedReviewedHead?: boolean;
+    unresolvedHumanReview?: { commentIds: string[]; metadataKey: string };
     approvalDecision?: ApprovalDecision;
     approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
     approvalReviewSummary?: {

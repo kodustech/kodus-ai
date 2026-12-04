@@ -5,6 +5,7 @@ import { CodeManagementService } from '../../infrastructure/adapters/services/co
 import { RequestChangesOrApproveStage } from '@libs/code-review/pipeline/stages/finish-process-review.stage';
 import { GithubService } from '../../infrastructure/adapters/services/github/github.service';
 import { HumanReviewLabelsService } from './human-review-labels.service';
+import { HumanReviewLabelRetries2026120400000200 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120400000200-HumanReviewLabelRetries';
 import { HumanReviewLabels2026120400000100 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120400000100-HumanReviewLabels';
 import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for-human-review';
 
@@ -50,6 +51,9 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                 const migration = new HumanReviewLabels2026120400000100();
                 await migration.up(tx.queryRunner!);
                 await migration.up(tx.queryRunner!);
+                await new HumanReviewLabelRetries2026120400000200().up(
+                    tx.queryRunner!,
+                );
             });
         });
         afterAll(async () => {
@@ -67,6 +71,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             let state = 'open';
             let changedFilesCount: number | undefined;
             let userAddsDuringWrite = false;
+            let humanRemoval: string | undefined;
             let pushDuringWrite = false;
             let fail = false;
             const labels = new Set(['maintenance']);
@@ -138,7 +143,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     options.method === 'GET' &&
                     path.endsWith('/issues/9/timeline')
                 ) {
-                    body = [...attributed].map(([name, login]) => ({
+                    const events = [...attributed].map(([name, login]) => ({
                         event: 'labeled',
                         label: { name },
                         actor: {
@@ -147,6 +152,20 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                                 login === viewer.login ? viewer.id : 'other-id',
                         },
                     }));
+                    body = humanRemoval
+                        ? [
+                              ...events,
+                              {
+                                  event: 'unlabeled',
+                                  label: { name: humanRemoval },
+                                  actor: {
+                                      login: 'fixture-author',
+                                      node_id: 'other-id',
+                                  },
+                                  created_at: '2026-01-02T00:00:00Z',
+                              },
+                          ]
+                        : events;
                 } else if (
                     options.method === 'DELETE' &&
                     path.startsWith('/repos/test/sample/issues/9/labels/')
@@ -236,6 +255,8 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     } as any),
                 );
             let latest = {
+                uuid: randomUUID(),
+                createdAt: new Date('2026-01-01'),
                 status: 'success',
                 dataExecution: {
                     platformType: 'GITHUB',
@@ -284,6 +305,8 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             await refresh(); // Late completion of the older run.
             expect([...labels]).toEqual(['maintenance']);
             latest = {
+                uuid: randomUUID(),
+                createdAt: new Date('2026-01-01'),
                 status: 'success',
                 dataExecution: {
                     platformType: 'GITHUB',
@@ -348,6 +371,16 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             ).toBe('handoff');
             for (const key of siblingKeys)
                 expect(records).toContainEqual({ key, managed: 'sibling' });
+            humanRemoval = 'handoff';
+            labels.delete('handoff');
+            await refresh(false);
+            await refresh(false);
+            expect([...labels]).toEqual(['maintenance']);
+            latest.uuid = randomUUID();
+            latest.createdAt = new Date('2026-01-03');
+            await refresh();
+            expect(labels.has('handoff')).toBe(true);
+            humanRemoval = undefined;
             head = 'third';
             await refresh(false);
             expect([...labels]).toEqual(['maintenance']);

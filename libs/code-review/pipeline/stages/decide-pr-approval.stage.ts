@@ -187,7 +187,7 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
             organizationAndTeamData,
             repository,
             prNumber: pullRequest.number,
-            includeLabels: !!policy.labels?.length,
+            includeLabels: true,
         });
         const liveHold =
             reviewedSnapshotHoldReason(livePr, {

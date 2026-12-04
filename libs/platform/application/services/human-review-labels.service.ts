@@ -1,6 +1,13 @@
 import { isHumanReviewLabelName } from '@libs/code-review/domain/approval/human-review-label-name';
 import { Inject, Injectable } from '@nestjs/common';
 import { hasCompletePrFileList } from '@libs/code-review/domain/review-files';
+import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
+import { hasOpenFinding } from '@libs/code-review/domain/approval/own-change-request';
+import { GithubChecksService } from '../../infrastructure/adapters/services/github/github-checks.service';
+import {
+    CheckConclusion,
+    CheckStatus,
+} from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 import { DataSource } from 'typeorm';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import {
@@ -54,6 +61,7 @@ export class HumanReviewLabelsService {
         private readonly executions: IAutomationExecutionService,
         @Inject(CODE_BASE_CONFIG_SERVICE_TOKEN)
         private readonly configs: ICodeBaseConfigService,
+        private readonly checks?: GithubChecksService,
     ) {}
 
     async refresh(target: HumanReviewTarget, track: boolean) {
@@ -62,12 +70,12 @@ export class HumanReviewLabelsService {
             const rows = track
                 ? await this.db.query(
                       `INSERT INTO ${table}(key,target) VALUES ($1,$2)
-                        ON CONFLICT (key) DO UPDATE SET target=excluded.target, revision=gen_random_uuid(), next_check=now()
+                        ON CONFLICT (key) DO UPDATE SET target=excluded.target, revision=gen_random_uuid(), failures=0, next_check=now()
                         RETURNING key`,
                       [key, target],
                   )
                 : await this.db.query(
-                      `UPDATE ${table} SET revision=gen_random_uuid(), next_check=now() WHERE key=$1 RETURNING key`,
+                      `UPDATE ${table} SET revision=gen_random_uuid(), failures=0, next_check=now() WHERE key=$1 RETURNING key`,
                       [key],
                   );
             if (rows.length) await this.reconcile(key);
@@ -90,13 +98,11 @@ export class HumanReviewLabelsService {
         target: HumanReviewTarget,
         headSha: string,
         baseSha: string,
+        config: Awaited<
+            ReturnType<ICodeBaseConfigService['getApprovalLabelConfig']>
+        >,
         changedFilesCount?: number,
     ) {
-        let config = await this.configs.getApprovalLabelConfig(
-            target.organizationAndTeamData,
-            target.repository,
-            [],
-        );
         if (config.reviewSettingsError)
             throw new Error('Approval settings unavailable');
         if (config.approvalSettingsMayVaryByDirectory) {
@@ -140,17 +146,20 @@ export class HumanReviewLabelsService {
     }
 
     private async reconcile(key: string) {
+        let revision: string | undefined;
         try {
             for (let pass = 0; pass < 6; pass++) {
                 const [row]: {
                     target: HumanReviewTarget;
                     managed: string | null;
                     revision: string;
+                    dismissed: { execution: string; name: string } | null;
                 }[] = await this.db.query(
-                    `SELECT target,managed,revision FROM ${table} WHERE key=$1`,
+                    `SELECT target,managed,revision,dismissed FROM ${table} WHERE key=$1`,
                     [key],
                 );
                 if (!row) return;
+                revision = row.revision;
                 const t = row.target;
                 const latest =
                     await this.executions.findLatestExecutionByFilters(
@@ -161,18 +170,43 @@ export class HumanReviewLabelsService {
                         },
                         {
                             rethrow: true,
+                            ignoreVerifiedNoChange: true,
                             repositoryInstance: {
                                 platform: PlatformType.GITHUB,
                                 host: t.providerHost,
                             },
                         },
                     );
-                const ready =
+                const trusted =
                     latest?.status === AutomationStatus.SUCCESS &&
                     latest.dataExecution?.platformType ===
                         PlatformType.GITHUB &&
-                    latest.dataExecution?.providerHost === t.providerHost &&
-                    latest.dataExecution?.humanReview;
+                    latest.dataExecution?.providerHost === t.providerHost;
+                const ready = trusted && latest.dataExecution.humanReview;
+                const pending =
+                    trusted && latest.dataExecution.pendingHumanReview;
+                const config = ready
+                    ? await this.configs.getApprovalLabelConfig(
+                          t.organizationAndTeamData,
+                          t.repository,
+                          [],
+                      )
+                    : undefined;
+                if (config?.reviewSettingsError)
+                    throw new Error('Approval settings unavailable');
+                if (
+                    ready &&
+                    !row.managed &&
+                    !pending &&
+                    config.humanReviewLabelEnabled !== true &&
+                    !config.approvalSettingsMayVaryByDirectory
+                ) {
+                    await this.db.query(
+                        `UPDATE ${table} SET failures=0,next_check=now()+interval '5 minutes' WHERE key=$1 AND revision=$2`,
+                        [key, row.revision],
+                    );
+                    return;
+                }
                 const live = await this.git.getPullRequest(
                     { ...t, includeLabels: true },
                     PlatformType.GITHUB,
@@ -183,6 +217,96 @@ export class HumanReviewLabelsService {
                     new URL(live.prURL).host !== t.providerHost
                 )
                     throw new Error('GitHub PR snapshot unavailable');
+                if (
+                    pending &&
+                    !row.managed &&
+                    !ready &&
+                    live.state === 'open' &&
+                    pending.headSha === live.head.sha &&
+                    pending.baseSha === live.base?.sha &&
+                    approvalPrMetadataKey(live) === pending.metadataKey
+                ) {
+                    const comments = await this.git.getPullRequestReviewThreads(
+                        t,
+                        PlatformType.GITHUB,
+                    );
+                    if (!Array.isArray(comments))
+                        throw new Error('Review threads unavailable');
+                    if (
+                        hasOpenFinding(
+                            pending.commentIds,
+                            comments,
+                            PlatformType.GITHUB,
+                        )
+                    ) {
+                        await this.db.query(
+                            `UPDATE ${table} SET failures=0,next_check=now()+interval '1 minute' WHERE key=$1 AND revision=$2`,
+                            [key, row.revision],
+                        );
+                        return;
+                    }
+                    const disposition = {
+                        headSha: pending.headSha,
+                        baseSha: pending.baseSha,
+                        reason: pending.reason,
+                    };
+                    const promoted = await this.db.transaction(async (tx) => {
+                        const locked = await tx.query(
+                            `SELECT key FROM ${table} WHERE key=$1 AND revision=$2 FOR UPDATE`,
+                            [key, row.revision],
+                        );
+                        if (!locked.length) return false;
+                        const [updated] = await tx.query(
+                            `UPDATE automation_execution SET "dataExecution"=("dataExecution" - 'pendingHumanReview') || jsonb_build_object('humanReview',$2::jsonb) WHERE uuid=$1 AND status='success' AND "dataExecution"->'pendingHumanReview'=$3::jsonb RETURNING uuid`,
+                            [
+                                latest.uuid,
+                                JSON.stringify(disposition),
+                                JSON.stringify(pending),
+                            ],
+                        );
+                        if (!updated.length) return false;
+                        await tx.query(
+                            `UPDATE code_review_execution SET message=$2 WHERE automation_execution_id=$1 AND stage_name='Kody Review Finished'`,
+                            [
+                                latest.uuid,
+                                'Kody review passed · Human approval required. ' +
+                                    pending.reason,
+                            ],
+                        );
+                        await tx.query(
+                            `UPDATE ${table} SET revision=gen_random_uuid(),next_check=now() WHERE key=$1`,
+                            [key],
+                        );
+                        return true;
+                    });
+                    if (promoted && this.checks) {
+                        const owner = t.repository.fullName?.split('/')[0];
+                        if (owner) {
+                            const checkTarget = {
+                                organizationAndTeamData:
+                                    t.organizationAndTeamData,
+                                repository: { owner, name: t.repository.name },
+                            };
+                            const id = await this.checks.findCheckRun({
+                                ...checkTarget,
+                                headSha: pending.headSha,
+                                name: 'Kody Code Review',
+                            });
+                            if (id)
+                                await this.checks.updateCheckRun({
+                                    ...checkTarget,
+                                    checkRunId: id,
+                                    status: CheckStatus.COMPLETED,
+                                    conclusion: CheckConclusion.SUCCESS,
+                                    output: {
+                                        title: 'Kody review passed · Human approval required',
+                                        summary: pending.reason,
+                                    },
+                                });
+                        }
+                    }
+                    continue;
+                }
                 const current =
                     ready &&
                     live.state === 'open' &&
@@ -193,6 +317,7 @@ export class HumanReviewLabelsService {
                           t,
                           ready.headSha,
                           ready.baseSha,
+                          config,
                           live.changedFilesCount,
                       )
                     : undefined;
@@ -221,7 +346,14 @@ export class HumanReviewLabelsService {
                         );
                         return true;
                     }
-                    if (name && !labels.has(name.toLowerCase())) {
+                    if (
+                        name &&
+                        !labels.has(name.toLowerCase()) &&
+                        !(
+                            row.dismissed?.execution === latest.uuid &&
+                            row.dismissed?.name === name.toLowerCase()
+                        )
+                    ) {
                         // Commit ownership before writing to GitHub, so an ambiguous
                         // response or a crash still leaves a name to clean up.
                         if (!row.managed) {
@@ -230,10 +362,29 @@ export class HumanReviewLabelsService {
                                 [key, name],
                             );
                         } else {
-                            await this.git.updateHumanReviewLabel(
-                                { ...t, name, add: true },
-                                PlatformType.GITHUB,
-                            );
+                            const outcome =
+                                await this.git.updateHumanReviewLabel(
+                                    {
+                                        ...t,
+                                        name,
+                                        add: true,
+                                        evaluatedAt: latest.createdAt,
+                                    },
+                                    PlatformType.GITHUB,
+                                );
+                            if (outcome === 'dismissed') {
+                                await tx.query(
+                                    `UPDATE ${table} SET managed=NULL,dismissed=$2,revision=gen_random_uuid() WHERE key=$1`,
+                                    [
+                                        key,
+                                        {
+                                            execution: latest.uuid,
+                                            name: name.toLowerCase(),
+                                        },
+                                    ],
+                                );
+                                return true;
+                            }
                             await tx.query(
                                 `UPDATE ${table} SET revision=gen_random_uuid() WHERE key=$1`,
                                 [key],
@@ -251,21 +402,41 @@ export class HumanReviewLabelsService {
                         ]);
                     else
                         await tx.query(
-                            `UPDATE ${table} SET next_check=now()+interval '5 minutes' WHERE key=$1`,
+                            `UPDATE ${table} SET failures=0,next_check=now()+interval '5 minutes' WHERE key=$1`,
                             [key],
                         );
                     return false;
                 });
                 if (!again) return;
             }
-        } catch {
-            await this.db.query(
-                `UPDATE ${table} SET next_check=now()+interval '1 minute' WHERE key=$1`,
-                [key],
+        } catch (error) {
+            const [rows] = await this.db.query(
+                `UPDATE ${table} SET failures=failures+1, next_check=CASE WHEN failures >= 9 THEN 'infinity'::timestamptz ELSE now()+make_interval(mins=>least(360, (1 << least(failures,9)))) END WHERE key=$1 AND revision=$2 RETURNING failures,target`,
+                [key, revision],
             );
+            const failed = rows?.[0];
+            if (!failed) return;
+            const status = Number(error?.status);
             this.logger.warn({
-                message: 'GitHub human review label reconciliation will retry',
+                message:
+                    failed.failures >= 10
+                        ? 'Human review reconciliation suspended until the next event'
+                        : 'Human review reconciliation scheduled for retry',
                 context: HumanReviewLabelsService.name,
+                metadata: {
+                    organizationId:
+                        failed.target.organizationAndTeamData.organizationId,
+                    teamId: failed.target.organizationAndTeamData.teamId,
+                    repositoryId: failed.target.repository.id,
+                    prNumber: failed.target.prNumber,
+                    failures: failed.failures,
+                    httpStatus:
+                        Number.isInteger(status) &&
+                        status >= 400 &&
+                        status < 600
+                            ? status
+                            : undefined,
+                },
             });
         }
     }

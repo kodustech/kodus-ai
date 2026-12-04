@@ -342,6 +342,14 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
             });
 
             return this.updateContext(context, (draft) => {
+                draft.unchangedReviewedHead =
+                    details?.reasonCode ===
+                        AutomationMessage.NO_NEW_COMMITS_SINCE_LAST &&
+                    !!context.pullRequest.head?.sha &&
+                    details.metadata?.headSha ===
+                        context.pullRequest.head.sha &&
+                    details.metadata?.lastAnalyzedCommit ===
+                        context.pullRequest.head.sha;
                 draft.statusInfo = {
                     status: AutomationStatus.SKIPPED,
                     message: reasonCode,

@@ -45,7 +45,7 @@ const labelNamePattern = /^\S(?:[^\r\n]*\S)?$/;
 
 function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
     const github = useHasGithubConnection();
-    const { control } = useFormContext<CodeReviewFormType>();
+    const { control, resetField, getValues } = useFormContext<CodeReviewFormType>();
     const enabled = useWatch({
         control,
         name: "humanReviewLabelEnabled.value",
@@ -70,9 +70,13 @@ function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
                             id="human-review-label-enabled"
                             checked={field.value ?? false}
                             disabled={!github || !canEdit || field.disabled}
-                            onCheckedChange={(value) =>
-                                field.onChange(value === true)
-                            }
+                            onCheckedChange={(value) => {
+                                if (value !== true) {
+                                    const name = getValues("humanReviewLabelName.value");
+                                    if (typeof name === "string" && (!labelNamePattern.test(name) || name.length > 50)) resetField("humanReviewLabelName.value");
+                                }
+                                field.onChange(value === true);
+                            }}
                         />
                         Add a GitHub label
                     </label>
@@ -171,7 +175,7 @@ export default function Approval() {
     );
     const submit = form.handleSubmit(async (data) => {
         const revision = scopeRevision.current;
-        const snapshot = hashKey([data]);
+        const snapshot = hashKey([form.getValues()]);
         const stillCurrent = () =>
             revision === scopeRevision.current &&
             snapshot === hashKey([form.getValues()]);
@@ -181,9 +185,7 @@ export default function Approval() {
                 canApplySavedValues: () => (applied = stillCurrent()),
             });
             if (
-                !applied ||
-                revision !== scopeRevision.current ||
-                !stillCurrent()
+                !applied || revision !== scopeRevision.current
             )
                 return;
             toast(

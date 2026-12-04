@@ -1863,9 +1863,10 @@ export class CodeManagementService implements ICodeManagementService {
             prNumber: number;
             name: string;
             add: boolean;
+            evaluatedAt?: Date;
         },
         platform?: PlatformType,
-    ): Promise<void> {
+    ): Promise<void | 'dismissed'> {
         const routed = await this.route(params, platform);
         const provider =
             this.platformIntegrationFactory.getCodeManagementService(
@@ -1875,7 +1876,7 @@ export class CodeManagementService implements ICodeManagementService {
             throw new Error(
                 'Human review labels are unavailable for this provider.',
             );
-        await provider.updateHumanReviewLabel(routed.params);
+        return provider.updateHumanReviewLabel(routed.params);
     }
 
     async getReviewStatusByPullRequest(

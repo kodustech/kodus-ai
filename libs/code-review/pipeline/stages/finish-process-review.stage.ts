@@ -365,11 +365,13 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                               context.platformType,
                           ),
             );
-            if (hold) return context;
+            if (hold && hold !== 'Review findings remain unresolved.')
+                return context;
             const live = await this.codeManagementService.getPullRequest(
                 {
                     ...request,
                     includeLabels:
+                        !!hold ||
                         !!context.approvalDecision?.reviewedMetadataKey,
                 },
                 context.platformType,
@@ -387,7 +389,14 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
             )
                 return context;
             return this.updateContext(context, (draft) => {
-                draft.noPendingReviewFindings = true;
+                if (hold) {
+                    draft.unresolvedHumanReview = {
+                        commentIds: pending.map((item) =>
+                            String(item.comment.id),
+                        ),
+                        metadataKey: approvalPrMetadataKey(live),
+                    };
+                } else draft.noPendingReviewFindings = true;
             });
         } catch {
             this.logger.warn({

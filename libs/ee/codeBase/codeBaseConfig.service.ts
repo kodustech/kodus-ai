@@ -122,19 +122,17 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         repository: { name: string; id: string },
         files: Pick<FileChange, 'filename'>[],
     ) {
-        const [parameter, branch] = await Promise.all([
-            this.parametersService.findOne({
-                configKey: ParametersKey.CODE_REVIEW_CONFIG,
-                team: { uuid: organizationAndTeamData.teamId },
-                active: true,
-            }),
-            this.getDefaultBranch(organizationAndTeamData, repository),
-        ]);
+        const parameter = await this.parametersService.findOne({
+            configKey: ParametersKey.CODE_REVIEW_CONFIG,
+            team: { uuid: organizationAndTeamData.teamId },
+            active: true,
+        });
+        // Resolve the branch lazily inside getKodusConfigFile only for file-backed settings.
         return this.getMergedCodeReviewConfigs(
             organizationAndTeamData,
             repository,
             parameter?.configValue,
-            branch,
+            undefined,
             files,
         );
     }

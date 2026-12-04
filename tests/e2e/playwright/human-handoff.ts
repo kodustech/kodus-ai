@@ -512,6 +512,8 @@ try {
             latest?.status === 'success' && latest.id !== findingExecution?.id
         );
     });
+    const cleanExecutionId = execution(pr)?.id;
+    assert.ok(cleanExecutionId);
     // A fixed line can still have an unresolved GitHub review thread.
     // Resolve only the outdated finding from this run's intentionally faulty commit.
     const threads = await graphql<{
@@ -550,16 +552,12 @@ try {
             );
         }
     }
-    const reviewed = await fetch(api + '/issues/' + pr.number + '/comments', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ body: '@kody review --force' }),
-    });
-    assert.ok(
-        reviewed.ok,
-        'Request current-head re-review HTTP ' + reviewed.status,
-    );
     await wait(pr, 'clean-rereview-restored', ready);
+    assert.equal(
+        execution(pr)?.id,
+        cleanExecutionId,
+        'Resolving the finding must restore readiness on the existing clean review',
+    );
     await setLabelEnabled(false);
     await save();
     assert.equal(await checkbox.isChecked(), false);

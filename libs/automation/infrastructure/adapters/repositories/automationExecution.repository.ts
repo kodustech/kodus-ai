@@ -865,6 +865,10 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
 
             let result: AutomationExecutionModel | null = null;
 
+            if (options?.ignoreVerifiedNoChange)
+                queryBuilder.andWhere(
+                    `NOT (automation_execution.status='skipped' AND COALESCE(automation_execution."dataExecution"->>'unchangedReviewedHead','false')='true')`,
+                );
             if (options?.repositoryInstance) {
                 // Unknown historical identities still supersede an older clean
                 // run, but never establish readiness on their own.

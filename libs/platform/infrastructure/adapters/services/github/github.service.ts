@@ -7846,7 +7846,8 @@ This is an experimental feature that generates committable changes. Review the d
         prNumber: number;
         name: string;
         add: boolean;
-    }): Promise<void> {
+        evaluatedAt?: Date;
+    }): Promise<void | 'dismissed'> {
         const auth = await this.getGithubAuthDetails(
             params.organizationAndTeamData,
         );
@@ -7859,6 +7860,56 @@ This is an experimental feature that generates committable changes. Review the d
             repo: params.repository.name,
             issue_number: params.prNumber,
         };
+        if (!params.add || params.evaluatedAt) {
+            const events = await client.paginate(
+                client.rest.issues.listEventsForTimeline,
+                { ...issue, per_page: 100 },
+            );
+            const last = events
+                .reverse()
+                .find(
+                    (event) =>
+                        (event.event === 'labeled' ||
+                            event.event === 'unlabeled') &&
+                        'label' in event &&
+                        event.label?.name?.toLowerCase() ===
+                            params.name.toLowerCase(),
+                );
+            if (
+                params.add &&
+                last?.event === 'unlabeled' &&
+                'created_at' in last &&
+                new Date(last.created_at).getTime() >=
+                    Math.floor(params.evaluatedAt.getTime() / 1000) * 1000
+            ) {
+                if (!('actor' in last) || !last.actor)
+                    throw new Error('Label attribution unavailable');
+                if (
+                    !this.isViewer(
+                        await this.getViewer(
+                            params.organizationAndTeamData,
+                            auth,
+                        ),
+                        last.actor,
+                    )
+                )
+                    return 'dismissed';
+            }
+            if (!params.add) {
+                if (
+                    !last ||
+                    last.event !== 'labeled' ||
+                    !('actor' in last) ||
+                    !last.actor
+                )
+                    throw new Error('Label attribution unavailable');
+                const viewer = await this.getViewer(
+                    params.organizationAndTeamData,
+                    auth,
+                );
+                if (!this.isViewer(viewer, last.actor)) return;
+            }
+        }
         if (params.add) {
             const definition = {
                 owner: issue.owner,
@@ -7887,32 +7938,6 @@ This is an experimental feature that generates committable changes. Review the d
         } else {
             // A reservation predates the GitHub write. The timeline distinguishes
             // our addition from a person who added the same label in that gap.
-            const events = await client.paginate(
-                client.rest.issues.listEventsForTimeline,
-                { ...issue, per_page: 100 },
-            );
-            const last = events
-                .reverse()
-                .find(
-                    (event) =>
-                        (event.event === 'labeled' ||
-                            event.event === 'unlabeled') &&
-                        'label' in event &&
-                        event.label?.name?.toLowerCase() ===
-                            params.name.toLowerCase(),
-                );
-            if (
-                !last ||
-                last.event !== 'labeled' ||
-                !('actor' in last) ||
-                !last.actor
-            )
-                throw new Error('Label attribution unavailable');
-            const viewer = await this.getViewer(
-                params.organizationAndTeamData,
-                auth,
-            );
-            if (!this.isViewer(viewer, last.actor)) return;
             await client.rest.issues.removeLabel({
                 ...issue,
                 name: params.name,

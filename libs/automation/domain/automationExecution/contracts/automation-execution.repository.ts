@@ -10,6 +10,7 @@ export const AUTOMATION_EXECUTION_REPOSITORY_TOKEN = Symbol(
 
 export type LatestExecutionOptions = {
     rethrow?: boolean;
+    ignoreVerifiedNoChange?: boolean;
     repositoryInstance?: { platform: string; host: string };
 };
 
