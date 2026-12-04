@@ -41,10 +41,10 @@ import {
     openInstallationState,
     sealInstallationState,
 } from './installation-authorization';
-import { throttling } from '@octokit/plugin-throttling';
+import { throttling, type ThrottlingOptions } from '@octokit/plugin-throttling';
 import { Octokit, RestEndpointMethodTypes } from '@octokit/rest';
 
-import * as moment from 'moment-timezone';
+import moment from 'moment-timezone';
 
 import pLimit from 'p-limit';
 import { v4 as uuidv4 } from 'uuid';
@@ -404,39 +404,15 @@ export class GithubService
         retry?: {
             doNotRetry: number[];
         };
-        throttle?: {
-            /** Clients with the same id share the plugin's write queues. */
-            id?: string;
-            onRateLimit: (
-                retryAfter: number,
-                options: { method: string; url: string },
-                octokit: Octokit,
-            ) => boolean;
-            onSecondaryRateLimit: (
-                retryAfter: number,
-                options: { method: string; url: string },
-                octokit: Octokit,
-            ) => boolean;
-        };
+        /** The throttling plugin's options. Clients with the same `id`
+         *  share the plugin's write queues. */
+        throttle?: ThrottlingOptions;
     }): Octokit {
         const baseUrl = this.getGithubApiBaseUrl(params.host);
-        const throttleConfig =
-            params.throttle ??
-            ({
-                onRateLimit: () => false,
-                onSecondaryRateLimit: () => false,
-            } as {
-                onRateLimit: (
-                    retryAfter: number,
-                    options: { method: string; url: string },
-                    octokit: Octokit,
-                ) => boolean;
-                onSecondaryRateLimit: (
-                    retryAfter: number,
-                    options: { method: string; url: string },
-                    octokit: Octokit,
-                ) => boolean;
-            });
+        const throttleConfig: ThrottlingOptions = params.throttle ?? {
+            onRateLimit: () => false,
+            onSecondaryRateLimit: () => false,
+        };
 
         // Use the enterprise plugin only for GHES hosts to avoid changing
         // endpoint behavior for github.com PAT integrations.
@@ -5197,6 +5173,7 @@ export class GithubService
             repository,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         } = params;
         const metadata = {
@@ -5204,6 +5181,7 @@ export class GithubService
             repository: repository?.name,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         };
 
@@ -5214,10 +5192,12 @@ export class GithubService
             const octokit = await this.instanceOctokit(organizationAndTeamData);
 
             // Three dots: from the merge base, so only the PR's own changes.
+            // The base the review saw, when known: a rewritten base branch
+            // (a stacked PR's lower branch) no longer leads there (#2872).
             const { data } = await octokit.repos.compareCommitsWithBasehead({
                 owner: this.ownerOf(repository, githubAuthDetail),
                 repo: repository?.name,
-                basehead: `${baseBranch}...${headSha}`,
+                basehead: `${baseSha || baseBranch}...${headSha}`,
             });
 
             const files = data?.files ?? [];

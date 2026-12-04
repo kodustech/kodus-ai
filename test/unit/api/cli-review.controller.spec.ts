@@ -1506,7 +1506,10 @@ describe('CliReviewController', () => {
 
             expect(result.isLimited).toBe(true);
             expect(result.reviewsUsed).toBe(2);
-            expect(result.remaining).toBeUndefined();
+            // No `remaining` in the answer (absent or undefined).
+            expect(result).toEqual(
+                expect.not.objectContaining({ remaining: expect.anything() }),
+            );
         });
 
         it('throws 400 when fingerprint is missing', async () => {

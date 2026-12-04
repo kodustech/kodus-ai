@@ -125,7 +125,10 @@ export class TeamAutomationRepository implements ITeamAutomationRepository {
                 where: {
                     uuid,
                 },
-                relations: ['team', 'automation'],
+                relations: {
+                    team: true,
+                    automation: true,
+                },
             };
 
             const automationExecutionSelected =
@@ -165,7 +168,12 @@ export class TeamAutomationRepository implements ITeamAutomationRepository {
                         status: STATUS.ACTIVE,
                     },
                 },
-                relations: ['team', 'team.organization', 'automation'],
+                relations: {
+                    team: {
+                        organization: true,
+                    },
+                    automation: true,
+                },
             };
 
             const automationModel =

@@ -92,7 +92,12 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                     ...integrationCondition,
                     ...teamCondition,
                 },
-                relations: ['integration', 'integration.organization', 'team'],
+                relations: {
+                    integration: {
+                        organization: true,
+                    },
+                    team: true,
+                },
             };
 
             const integrationConfigModel =
@@ -123,7 +128,12 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
 
             const findOptions: FindManyOptions<IntegrationConfigModel> = {
                 where,
-                relations: ['integration', 'integration.organization', 'team'],
+                relations: {
+                    integration: {
+                        organization: true,
+                    },
+                    team: true,
+                },
             };
 
             if (configValue && Object.keys(configValue)?.length > 0) {
@@ -239,12 +249,14 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                         status: true,
                     },
                 },
-                relations: [
-                    'integration',
-                    'integration.authIntegration',
-                    'team',
-                    'team.organization',
-                ],
+                relations: {
+                    integration: {
+                        authIntegration: true,
+                    },
+                    team: {
+                        organization: true,
+                    },
+                },
                 order: {
                     updatedAt: 'DESC',
                 },
@@ -376,11 +388,12 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                             status: true,
                         } as any,
                     },
-                    relations: [
-                        'integration',
-                        'integration.organization',
-                        'team',
-                    ],
+                    relations: {
+                        integration: {
+                            organization: true,
+                        },
+                        team: true,
+                    },
                 });
 
             return mapSimpleModelsToEntities(
@@ -424,11 +437,12 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                         } as any,
                         team: { uuid: organizationAndTeamData.teamId } as any,
                     },
-                    relations: [
-                        'integration',
-                        'integration.authIntegration',
-                        'integration.organization',
-                    ],
+                    relations: {
+                        integration: {
+                            authIntegration: true,
+                            organization: true,
+                        },
+                    },
                     order: {
                         updatedAt: 'DESC',
                     },
@@ -469,7 +483,9 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                 } as any,
                 team: { uuid: organizationAndTeamData.teamId } as any,
             },
-            relations: ['integration'],
+            relations: {
+                integration: true,
+            },
             order: { createdAt: 'ASC' },
         });
 

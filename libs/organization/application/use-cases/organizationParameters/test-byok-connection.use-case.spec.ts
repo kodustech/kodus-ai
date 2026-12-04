@@ -1194,8 +1194,11 @@ describe('slotFromInput — the persisted slot shape', () => {
 describe('logs the degraded-success warning, not just the failures', () => {
     function useCaseWithLogSpy() {
         const uc = useCase();
+        const { logger } = uc as unknown as {
+            logger: { log: (entry: { message: string }) => void };
+        };
         const log = jest
-            .spyOn((uc as any).logger, 'log')
+            .spyOn(logger, 'log')
             .mockImplementation(() => undefined);
         return { uc, log };
     }

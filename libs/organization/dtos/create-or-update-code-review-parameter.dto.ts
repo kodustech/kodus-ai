@@ -167,21 +167,30 @@ class SeverityLimitsDto {
 }
 
 class SuggestionControlConfigDto {
+    // groupingMode, limitationType, maxSuggestions and severityLimits are
+    // retired: still accepted so old CLI versions keep saving
+    // (forbidNonWhitelisted would answer 400), then dropped before storing.
     @IsOptional()
     @IsEnum(GroupingModeSuggestions)
     @ApiPropertyOptional({
         enum: GroupingModeSuggestions,
         enumName: 'GroupingModeSuggestions',
+        deprecated: true,
     })
     groupingMode?: GroupingModeSuggestions;
 
     @IsOptional()
     @IsEnum(LimitationType)
-    @ApiPropertyOptional({ enum: LimitationType, enumName: 'LimitationType' })
+    @ApiPropertyOptional({
+        enum: LimitationType,
+        enumName: 'LimitationType',
+        deprecated: true,
+    })
     limitationType?: LimitationType;
 
     @IsOptional()
     @IsNumber()
+    @ApiPropertyOptional({ deprecated: true })
     maxSuggestions?: number;
 
     @IsOptional()
@@ -196,6 +205,7 @@ class SuggestionControlConfigDto {
     @IsOptional()
     @ValidateNested()
     @Type(() => SeverityLimitsDto)
+    @ApiPropertyOptional({ deprecated: true })
     severityLimits?: SeverityLimitsDto;
 }
 
@@ -417,6 +427,10 @@ class LinkedRepositoryDto {
  * a rejected request, not a silently ignored one.
  */
 class DeterministicEvidenceToolsDto {
+    // The stored setting is a map of tool name to switch; these are the
+    // tools the API accepts today.
+    [tool: string]: boolean | undefined;
+
     @IsOptional()
     @IsBoolean()
     @ApiPropertyOptional()

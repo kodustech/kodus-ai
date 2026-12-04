@@ -1636,7 +1636,8 @@ export class AzureReposService implements Omit<
             }
 
             // Every push is an iteration that keeps its own source commit and
-            // merge base, so the earlier head is still readable after a rebase.
+            // merge base, so the earlier head is still readable after a rebase,
+            // and neither `baseBranch` nor `baseSha` is needed (#2872).
             const iterations = await this.azureReposRequestHelper.getIterations(
                 {
                     orgName,

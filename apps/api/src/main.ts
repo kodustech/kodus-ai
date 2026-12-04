@@ -36,7 +36,11 @@ import { environment } from '@libs/ee/configs/environment';
 import { initPyroscope } from '@libs/core/infrastructure/config/profiling/pyroscope';
 import { reportExceptionToSentry } from '@libs/core/infrastructure/config/log/sentry';
 import { configureLongFetchTimeouts } from '@libs/core/infrastructure/http/fetch-timeouts';
-import { NEST_APP_OPTIONS } from '@libs/core/infrastructure/nest/nest-app-options';
+import { applyServerKeepAlive } from '@libs/core/infrastructure/http/server-keep-alive';
+import {
+    NEST_APP_OPTIONS,
+    NEST_HTTP_ROUTING_OPTIONS,
+} from '@libs/core/infrastructure/nest/nest-app-options';
 
 // Bump undici HTTP timeouts before any fetch() happens so long-running
 // LLM calls don't get aborted by the HTTP layer's default 5-minute
@@ -90,6 +94,7 @@ async function bootstrap() {
     console.log('[BOOTSTRAP] calling NestFactory.create...');
     const app = await NestFactory.create<NestExpressApplication>(ApiModule, {
         ...NEST_APP_OPTIONS,
+        ...NEST_HTTP_ROUTING_OPTIONS,
     });
 
     console.log('[BOOTSTRAP] NestFactory.create returned, wiring app...');
@@ -295,6 +300,8 @@ async function bootstrap() {
         console.log(
             `[API] - Running in ${environment.API_CLOUD_MODE ? 'CLOUD' : 'SELF-HOSTED'} mode`,
         );
+        // Idle connections must outlive the load balancer's (server-keep-alive.ts).
+        applyServerKeepAlive(app.getHttpServer());
         await app.listen(apiPort, host, () => {
             console.log(`[API] - Ready on http://${host}:${apiPort}`);
         });

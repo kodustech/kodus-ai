@@ -490,6 +490,9 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         }
 
         if (stageName === 'CreatePrLevelCommentsStage') {
+            additionalMetadata = additionalMetadata || {};
+            additionalMetadata.suggestionsSaved =
+                context.prLevelSuggestionsSaved === true;
             const count = context.validSuggestionsByPR?.length || 0;
             label =
                 count > 0
@@ -498,6 +501,9 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         }
 
         if (stageName === 'CreateFileCommentsStage') {
+            additionalMetadata = additionalMetadata || {};
+            additionalMetadata.suggestionsSaved =
+                context.fileSuggestionsSaved === true;
             const count = context.validSuggestions?.length || 0;
             label =
                 count > 0

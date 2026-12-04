@@ -548,6 +548,7 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
             expect(peak).toBe(4);
             expect(judge).toHaveBeenCalledTimes(5);
             expect(out.suggestions).toHaveLength(0);
+            expect(out.evidenceSkipped).toBe(11);
             expect(
                 out.warnings?.filter((w) => w.kind === 'KODY_RULES_PARTIAL'),
             ).toEqual([
@@ -1192,6 +1193,8 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
 
         // Survived: the second shard's finding shipped, no throw.
         expect(out.suggestions.length).toBeGreaterThanOrEqual(1);
+        // A retry of this commit must not reuse these rules (#2412).
+        expect(out).toMatchObject({ shardsRun: 2, shardsErrored: 1 });
 
         // Observable: exactly one PARTIAL-degrade warn carrying the shard
         // accounting so it's alertable per-execution (not buried in the info
@@ -1327,6 +1330,11 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         expect(
             (out.warnings ?? []).some((w) => w.kind === 'KODY_RULES_PARTIAL'),
         ).toBe(false);
+        expect(out).toMatchObject({
+            shardsRun: 1,
+            shardsErrored: 0,
+            evidenceSkipped: 0,
+        });
     });
 });
 

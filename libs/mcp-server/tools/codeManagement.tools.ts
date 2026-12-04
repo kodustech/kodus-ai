@@ -209,9 +209,6 @@ export class CodeManagementTools {
 
         return {
             name: 'KODUS_LIST_REPOSITORIES',
-            annotations: {
-                readOnlyHint: true,
-            },
             description:
                 'List all repositories accessible to the team. Use this to discover available repositories, check repository metadata (private/public, archived status, languages), or when you need to see what repositories exist before performing other operations.',
             inputSchema,

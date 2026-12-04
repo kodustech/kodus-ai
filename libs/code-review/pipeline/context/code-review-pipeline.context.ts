@@ -13,7 +13,7 @@ import type {
 } from '@libs/ai-engine/infrastructure/adapters/services/context/context-pack';
 import { IExternalPromptContext } from '@libs/ai-engine/domain/prompt/interfaces/promptExternalReference.interface';
 import { ContextAugmentationsMap } from '@libs/ai-engine/infrastructure/adapters/services/context/interfaces/code-review-context-pack.interface';
-import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
+import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
 import {
     CreateSandboxParams,
     SandboxInstance,
@@ -121,6 +121,15 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      */
     ultra?: UltraReviewState;
 
+    /** The execution whose Kody Rules findings this retry reused instead of
+     *  running the rules again (#2412); the final comment says so. */
+    kodyRulesReusedFrom?: string;
+
+    /** Whether each comment stage stored its findings; a Kody Rules retry
+     *  reuses only an execution that stored both (#2412). */
+    prLevelSuggestionsSaved?: boolean;
+    fileSuggestionsSaved?: boolean;
+
     codeReviewConfig?: CodeReviewConfig;
     automaticReviewStatus?: AutomaticReviewStatus;
 
@@ -159,6 +168,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
         lastAnalyzedCommit?: any;
         /** Base branch the last review read the PR against. */
         reviewedBaseBranch?: string;
+        /** Base commit the last review read the PR against (#2872). */
+        reviewedBaseSha?: string;
         riskAssessment?: RiskAssessmentResult;
         approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
     };
@@ -179,7 +190,10 @@ export interface CodeReviewPipelineContext extends PipelineContext {
         pipelineName?: string;
         parentPipelineId?: string;
         rootPipelineId?: string;
-        lastExecution?: AutomationExecutionEntity;
+        /** The execution this run writes to: its uuid, plus the data the
+         *  trigger carried over from the previous successful run (a plain
+         *  object, not an AutomationExecutionEntity). */
+        lastExecution?: Partial<IAutomationExecution> & { uuid: string };
         notificationHandled?: boolean;
         showStatusFeedback?: boolean;
         forceFullRerun?: boolean;
@@ -233,8 +247,13 @@ export interface CodeReviewPipelineContext extends PipelineContext {
                   unchangedFiles: number;
                   partialFiles: number;
                   uncomparedFiles: number;
+                  /** Files that lost a reviewed change: reviewed whole when
+                   *  still in the PR (#2872). */
+                  revertedFiles: number;
                   hunksKept: number;
                   hunksDropped: number;
+                  /** What the earlier diff was read against (#2872). */
+                  previousDiffBase: 'reviewed_sha' | 'base_branch';
               }
             | { fallback: string };
     };

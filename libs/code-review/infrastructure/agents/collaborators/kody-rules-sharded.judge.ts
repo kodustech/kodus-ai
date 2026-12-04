@@ -24,6 +24,7 @@ import { jsonSchema, type Schema } from 'ai';
 import { TITLE_PROMPT_SPEC } from '@libs/common/utils/codeManagement/suggestion-title';
 import { z } from 'zod';
 import { normalizeEnvelope } from '@libs/llm/structured-output-repair';
+import { zodToWireJsonSchema } from '@libs/llm/strict-wire-schema';
 import {
     classifyLLMError,
     type ClassifiedErrorInfo,
@@ -269,35 +270,29 @@ export function buildShardViolationsWireSchema(
     const replySchema = verifyRepositoryFacts
         ? shardViolationsSchema
         : detectorShardViolationsSchema;
-    return jsonSchema(
-        z.toJSONSchema(replySchema, {
-            target: 'draft-7',
-            io: 'output',
-        }) as any,
-        {
-            validate: (value) => {
-                const shaped = reshapeShardReply(value, onReshape);
-                if (shaped === undefined) {
-                    return {
-                        success: false,
-                        error: new Error(
-                            'shard reply has no violations key (off-schema)',
-                        ),
-                    };
-                }
-                const r = replySchema.safeParse(shaped);
-                return r.success
-                    ? {
-                          success: true,
-                          value: {
-                              violations: r.data
-                                  .violations as RawShardViolation[],
-                          },
-                      }
-                    : { success: false, error: r.error };
-            },
+    const wire = zodToWireJsonSchema(replySchema);
+    return jsonSchema(wire, {
+        validate: (value) => {
+            const shaped = reshapeShardReply(value, onReshape);
+            if (shaped === undefined) {
+                return {
+                    success: false,
+                    error: new Error(
+                        'shard reply has no violations key (off-schema)',
+                    ),
+                };
+            }
+            const r = replySchema.safeParse(shaped);
+            return r.success
+                ? {
+                      success: true,
+                      value: {
+                          violations: r.data.violations as RawShardViolation[],
+                      },
+                  }
+                : { success: false, error: r.error };
         },
-    );
+    });
 }
 
 export const shardViolationsWireSchema = buildShardViolationsWireSchema();
@@ -448,8 +443,7 @@ function flaggedByModeration(err: unknown): boolean {
             const metadata = (
                 body as { error?: { metadata?: unknown } } | undefined
             )?.error?.metadata as
-                | { reasons?: unknown; flagged_input?: unknown }
-                | undefined;
+                { reasons?: unknown; flagged_input?: unknown } | undefined;
             if (
                 Array.isArray(metadata?.reasons) ||
                 typeof metadata?.flagged_input === 'string'

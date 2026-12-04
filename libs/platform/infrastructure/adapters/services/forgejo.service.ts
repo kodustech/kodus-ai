@@ -188,6 +188,14 @@ import {
     toIntegrationLinkError,
 } from './integration-link-error';
 
+/** What a Forgejo client call resolves to, failed or not. */
+type ForgejoResult = {
+    error?: unknown;
+    response?: { status?: number; headers?: unknown };
+    code?: unknown;
+    message?: unknown;
+};
+
 /**
  * The Forgejo client returns failures instead of throwing. Turns one into an
  * error carrying the HTTP status and headers, so it can be classified.
@@ -197,12 +205,7 @@ import {
  * `code` and message are what tell a transport failure, so they are kept;
  * its `config` holds the token, so it is not passed on.
  */
-function throwIfForgejoFailed(result: {
-    error?: unknown;
-    response?: { status?: number; headers?: unknown };
-    code?: unknown;
-    message?: unknown;
-}): void {
+function throwIfForgejoFailed(result: ForgejoResult): void {
     // `error` is the response body, and a proxy's 429 or 502 often has none
     // (`error === ""`): the status, or the result being the axios error
     // itself, is what says the request failed.
@@ -213,20 +216,23 @@ function throwIfForgejoFailed(result: {
     if (!failed) {
         return;
     }
+    // Read as the client's result shape: `failed` above narrowed `result` to
+    // `Error | ForgejoResult`, and an axios error carries these fields too.
+    const failure: ForgejoResult = result;
 
-    if (!result.response) {
+    if (!failure.response) {
         throw Object.assign(
             new Error(
-                typeof result.message === 'string'
-                    ? result.message
+                typeof failure.message === 'string'
+                    ? failure.message
                     : 'Forgejo request got no response',
             ),
-            typeof result.code === 'string' ? { code: result.code } : {},
+            typeof failure.code === 'string' ? { code: failure.code } : {},
         );
     }
 
-    const status = result.response?.status;
-    const rawHeaders = result.response?.headers as
+    const status = failure.response?.status;
+    const rawHeaders = failure.response?.headers as
         | { forEach?: (cb: (value: string, key: string) => void) => void }
         | Record<string, unknown>
         | undefined;
@@ -241,8 +247,8 @@ function throwIfForgejoFailed(result: {
         }
     }
     const detail =
-        (result.error as { message?: string })?.message ??
-        (typeof result.error === 'string' ? result.error : undefined);
+        (failure.error as { message?: string })?.message ??
+        (typeof failure.error === 'string' ? failure.error : undefined);
 
     throw Object.assign(
         // An empty body gives an empty detail: the status says more.

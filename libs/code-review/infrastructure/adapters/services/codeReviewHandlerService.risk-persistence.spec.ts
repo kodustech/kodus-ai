@@ -83,3 +83,44 @@ it.each(['success', 'partial', 'error'] as const)(
         );
     },
 );
+
+// #2872: the base the review read the PR against, as ResolveConfigStage left
+// it on the context; the webhook payload may not carry it (GitLab).
+it('returns the base commit of the reviewed PR snapshot to the automation', async () => {
+    const execute = jest.fn(async (context) => ({
+        ...context,
+        pullRequest: {
+            ...context.pullRequest,
+            base: { ref: 'main', sha: 'base-filled-in' },
+        },
+        lastAnalyzedCommit: { sha: 'head' },
+        errors: [],
+    }));
+    const handler = new CodeReviewHandlerService(
+        { getPipeline: () => ({ execute }) } as any,
+        { addReactionToPR: jest.fn(), removeReactionsFromPR: jest.fn() } as any,
+        {
+            findByKey: jest
+                .fn()
+                .mockResolvedValue({ configValue: 'already-captured' }),
+        } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { consumeTrialReviewCreditOnSuccess: jest.fn() } as any,
+    );
+
+    const result = await handler.handlePullRequest(
+        { organizationId: 'org', teamId: 'team' },
+        { id: 'repo', name: 'repo' },
+        'main',
+        { number: 1 },
+        PlatformType.GITHUB,
+        'automation',
+        'automation',
+        'opened',
+        'execution',
+    );
+
+    expect(result.reviewedBaseSha).toBe('base-filled-in');
+});

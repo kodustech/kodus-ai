@@ -91,6 +91,7 @@ import { ANALYZER_TOOLS_TOKEN } from '@libs/code-review/infrastructure/analyzers
 import { SecretScanTool } from '@libs/code-review/infrastructure/analyzers/tools/secret-scan.tool';
 import { DependencyScanTool } from '@libs/code-review/infrastructure/analyzers/tools/dependency-scan.tool';
 import { AgentReviewStage } from './stages/agent-review.stage';
+import { KodyRulesReuseService } from './services/kody-rules-reuse.service';
 import { BugAgentProvider } from '../infrastructure/agents/providers/bug-agent.provider';
 import { SecurityAgentProvider } from '../infrastructure/agents/providers/security-agent.provider';
 import { PerformanceAgentProvider } from '../infrastructure/agents/providers/performance-agent.provider';
@@ -149,6 +150,7 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         },
         // Strategy
         CodeReviewPipelineStrategy,
+        KodyRulesReuseService,
 
         // Job Processor
         CodeReviewJobProcessorService,

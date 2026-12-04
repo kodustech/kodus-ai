@@ -63,6 +63,18 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         );
     }
 
+    findPreviousPullRequestExecution(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        excludeUuid: string;
+        before?: Date;
+    }): Promise<AutomationExecutionEntity | null> {
+        return this.automationExecutionRepository.findPreviousPullRequestExecution(
+            params,
+        );
+    }
+
     hasPullRequestExecutionWithDataKey(params: {
         teamAutomationId: string;
         repositoryId: string;
@@ -461,6 +473,23 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 metadata: { uuid, data },
             });
         }
+    }
+
+    /** The execution's finished stage rows of one name, newest first. */
+    async findSuccessfulStageLogs(
+        executionId: string,
+        stageName: string,
+    ): Promise<CodeReviewExecutionEntity<IAutomationExecution>[]> {
+        const found = await this.codeReviewExecutionService.find({
+            automationExecution: { uuid: executionId } as any,
+            stageName,
+            status: AutomationStatus.SUCCESS,
+        });
+        return [...(found ?? [])].sort(
+            (a, b) =>
+                new Date(b.createdAt).getTime() -
+                new Date(a.createdAt).getTime(),
+        );
     }
 
     async findLatestStageLog(

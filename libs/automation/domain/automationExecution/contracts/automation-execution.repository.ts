@@ -85,6 +85,17 @@ export interface IAutomationExecutionRepository {
         /** A failed read throws instead of reading as "none found". */
         options?: { rethrow?: boolean },
     ): Promise<AutomationExecutionEntity | null>;
+    /**
+     * The PR's latest execution created before `before`, whatever its status,
+     * leaving out `excludeUuid`. A failed read throws.
+     */
+    findPreviousPullRequestExecution(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        excludeUuid: string;
+        before?: Date;
+    }): Promise<AutomationExecutionEntity | null>;
     hasPullRequestExecutionWithDataKey(params: {
         teamAutomationId: string;
         repositoryId: string;

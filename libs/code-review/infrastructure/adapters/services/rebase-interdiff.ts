@@ -17,10 +17,12 @@ import { FileChange } from '@libs/core/infrastructure/config/types/general/codeR
  * nothing new is dropped.
  *
  * #2319: a change line of the previous diff that the current diff no longer
- * carries cannot be represented here. It is either a revert (the push took an
- * added line away) or a change the base branch absorbed, and the two diffs
- * look the same. The result names those files in `revertedFiles` so the caller
- * can review the whole current PR instead of skipping the push.
+ * carries cannot be represented here. It is either a revert or an edit (the
+ * push took an added line away or rewrote it) or a change the base branch
+ * absorbed, and the two diffs look the same. Such a file is reviewed whole,
+ * with its current PR patch, and named in `revertedFiles`; the other files
+ * keep their interdiff (#2872). A file the current diff no longer lists has
+ * nothing in the PR left to review, as on a normal push.
  */
 export interface RebaseInterdiffResult {
     /** What is left to review: changed files, each with only its new lines. */
@@ -32,7 +34,8 @@ export interface RebaseInterdiffResult {
     /** Files too rewritten to compare within the bound; reviewed whole. */
     uncomparedFiles: string[];
     /** Files carrying a reviewed change the current diff no longer has. Their
-     *  removals cannot be read from an interdiff, so the PR is reviewed whole. */
+     *  removals cannot be read from an interdiff, so each one still in the PR
+     *  is reviewed whole. */
     revertedFiles: string[];
     hunksKept: number;
     hunksDropped: number;
@@ -266,13 +269,16 @@ export function rebaseInterdiff(
         const hunks = file.patch ? splitHunks(file.patch) : [];
         const previousHunks = before?.patch ? splitHunks(before.patch) : [];
         // #2319: a reviewed change line the current diff no longer carries is
-        // either reverted by the push or absorbed by the base branch, and the
-        // two diffs look alike. An interdiff cannot show the removal, so the
-        // caller has to review the whole current PR instead. This runs before
-        // the early return and before the bounded comparison, so a file whose
-        // patch is empty now, or too big to compare, still reports.
+        // either reverted or edited by the push, or absorbed by the base
+        // branch, and the two diffs look alike. An interdiff cannot show the
+        // removal, so the file is reviewed whole (#2872). This runs before the
+        // bounded comparison, so a file whose patch is empty now, or too big
+        // to compare, still reports.
         if (missingChangeLines(previousHunks, hunks) > 0) {
             result.revertedFiles.push(file.filename);
+            result.hunksKept += hunks.length;
+            result.files.push(file);
+            continue;
         }
         if (!previousHunks.length || !hunks.length) {
             result.files.push(file);
@@ -312,8 +318,8 @@ export function rebaseInterdiff(
     }
 
     // A file the current diff does not list at all: every change it carried is
-    // gone from the PR. Same signal as above, and the same reason it cannot be
-    // read as an interdiff (#2319).
+    // gone from the PR (#2319). Named, but there is nothing of it in the PR to
+    // review, as on a normal push.
     for (const before of previous) {
         if (compared.has(before.filename) || !before.patch) continue;
         if (!changesOf(splitHunks(before.patch)).length) continue;

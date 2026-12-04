@@ -399,7 +399,7 @@ export class ValidationRunRepository {
                     ],
                 },
                 { $set: { pendingRecheck: false } },
-                { sort: { createdAt: 1 }, new: true },
+                { sort: { createdAt: 1 }, returnDocument: 'after' },
             )
             .lean()
             .exec();

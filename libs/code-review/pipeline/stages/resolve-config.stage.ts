@@ -35,6 +35,7 @@ import { StageVisibility } from '@libs/core/infrastructure/pipeline/enums/stage-
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import type { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { approvalPathsOf } from '@libs/code-review/domain/approval/approval-decision';
+import { reviewedBaseOf } from '@libs/code-review/utils/reviewed-commit';
 
 @Injectable()
 export class ResolveConfigStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -120,7 +121,7 @@ export class ResolveConfigStage extends BasePipelineStage<CodeReviewPipelineCont
                     context.repository,
                     pullRequest,
                     baseCommit,
-                    context.lastExecution?.reviewedBaseBranch,
+                    reviewedBaseOf(context.lastExecution),
                 ));
 
             if (!preliminaryFiles || preliminaryFiles.length === 0) {

@@ -48,7 +48,9 @@ export class OrganizationParametersRepository implements IOrganizationParameters
                     ...otherFilterAttributes,
                     ...teamCondition,
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                },
             };
 
             const organizationParametersModel =
@@ -79,7 +81,9 @@ export class OrganizationParametersRepository implements IOrganizationParameters
                     ...otherFilterAttributes,
                     ...organizationCondition,
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                },
             };
 
             const organizationParametersModel =
@@ -216,7 +220,9 @@ export class OrganizationParametersRepository implements IOrganizationParameters
                             ...otherFilterAttributes,
                             ...organizationCondition,
                         },
-                        relations: ['organization'],
+                        relations: {
+                            organization: true,
+                        },
                     };
 
                 const integrationConfig =

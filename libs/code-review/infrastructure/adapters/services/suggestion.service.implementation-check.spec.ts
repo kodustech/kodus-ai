@@ -58,7 +58,6 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
             pullRequestService as any,
             {} as any,
             {} as any,
-            {} as any,
             permissionValidationService as any,
         );
     });
