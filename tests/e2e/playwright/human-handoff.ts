@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
@@ -57,27 +58,14 @@ async function observe(pr: OpenedPR) {
         labels: { name: string }[];
     }>('/pulls/' + pr.number);
     const sha = pull.head.sha;
-    const [reviews, comments, checks, statuses] = await Promise.all([
+    const [reviews, comments] = await Promise.all([
         read<{ state: string; commit_id: string }[]>(
             `/pulls/${pr.number}/reviews`,
         ),
         read<{ commit_id: string; path: string }[]>(
             `/pulls/${pr.number}/comments`,
         ),
-        read<{
-            check_runs: {
-                name: string;
-                output?: { title: string };
-                conclusion: string | null;
-            }[];
-        }>(`/commits/${sha}/check-runs`),
-        read<{
-            statuses: { context: string; state: string; description: string }[];
-        }>(`/commits/${sha}/status`),
     ]);
-    const current = checks.check_runs.filter(
-        (c) => c.name === 'Kody Code Review',
-    );
     return {
         url: pr.url,
         sha,
@@ -87,15 +75,6 @@ async function observe(pr: OpenedPR) {
         ).length,
         findings: comments.filter((c) => c.commit_id === sha && c.path === file)
             .length,
-        checks: current.map((c) => ({
-            title: c.output?.title,
-            conclusion: c.conclusion,
-        })),
-        statuses: statuses.statuses.map((s) => ({
-            context: s.context,
-            state: s.state,
-            description: s.description,
-        })),
     };
 }
 async function wait(
@@ -112,7 +91,7 @@ async function wait(
             return state;
         }
         if (Date.now() >= until) {
-            record(name + '-timeout', state);
+            record(name + '-timeout', { ...state, execution: execution(pr) });
             throw Error(name + ' not observed');
         }
         await delay(5000);
@@ -129,6 +108,33 @@ assert.ok(
 );
 const labelPreflight = await fetch(api + '/labels/' + label, { headers });
 assert.equal(labelPreflight.status, 404, 'QA label must be unique');
+function execution(pr: OpenedPR) {
+    const [bin, entry] = (process.env.RUNO ?? '').split(' ');
+    assert.equal(bin, 'bun');
+    assert.ok(entry && process.env.HEAD_REF);
+    assert.match(session.organizationId, /^[0-9a-f-]{36}$/);
+    assert.match(String(repo.id), /^\d+$/);
+    assert.ok(Number.isSafeInteger(pr.number));
+    const query = `SELECT json_build_object('status',status,'humanReview',"dataExecution"->'humanReview','error',"errorMessage") FROM automation_execution WHERE "dataExecution"#>>'{organizationAndTeamData,organizationId}'='${session.organizationId}' AND "repositoryId"='${repo.id}' AND "pullRequestNumber"=${pr.number} ORDER BY "createdAt" DESC LIMIT 1`;
+    const encoded = Buffer.from(query).toString('base64');
+    const cmd = `echo ${encoded} | base64 -d | docker exec -i db_postgres sh -c 'PGPASSWORD=$POSTGRES_PASSWORD psql -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`;
+    const output = execFileSync(
+        bin,
+        [
+            entry,
+            'exec',
+            '--branch',
+            process.env.HEAD_REF,
+            '--profile',
+            'cloud',
+            '--',
+            cmd,
+        ],
+        { encoding: 'utf8', timeout: 45000 },
+    );
+    const line = output.split('\n').find((line) => line.startsWith('{'));
+    return line ? JSON.parse(line) : null;
+}
 const open = async (suffix: string) => {
     const pr = await provider.openPR({
         branch: `e2e/handoff-${run}-${suffix}`,
@@ -297,6 +303,9 @@ try {
         'disabled-label-removed',
         (s) => !s.labels.includes(label) && !s.approvals,
     );
+    const preserved = execution(pr);
+    record('disabled-state', { url: pr.url, execution: preserved });
+    assert.equal(preserved?.humanReview?.headSha, (await observe(pr)).sha);
     await auto.click();
     await save();
     const autoPr = await open('automatic');
