@@ -163,8 +163,9 @@ function oldestUnavailableStreak(
 function agreement(runs: ValidationRunRecord[]): { agreedRate?: number } {
     let flagged = 0;
     let disagreed = 0;
-    // What reviewers agreed with: each PR's standing verdict.
-    for (const run of standingPerPr(runs)) {
+    // The settings card reads each PR's newest run (its other runs here are
+    // only status signals), so agreement counts the same runs.
+    for (const run of latestPerPr(runs)) {
         for (const task of run.tasks ?? []) {
             for (const r of task.requirements ?? []) {
                 const raised =

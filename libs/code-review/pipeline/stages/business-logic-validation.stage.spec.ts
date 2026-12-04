@@ -550,8 +550,10 @@ describe('BusinessLogicValidationStage', () => {
             await jest.advanceTimersByTimeAsync(600_000 + 5 * 60_000);
             const result = await settled;
 
-            expect(result.businessLogicOutcome).toMatchObject({
+            expect(result.businessLogicOutcome).toEqual({
                 kind: 'error',
+                message:
+                    'Business logic validation failed: The business logic validation did not end within 15 min of the review reaching it',
             });
             expect(result.errors[0].severity).toBe('partial');
         } finally {

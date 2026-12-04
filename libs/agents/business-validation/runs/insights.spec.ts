@@ -588,24 +588,21 @@ describe('the standing result of a PR (QA of #2763)', () => {
             checks: 2,
         });
 
-        expect(view).toMatchObject({
-            status: 'met',
-            checkedAt: at(20).toISOString(),
-            skippedSince: {
-                checkedAt: at(21).toISOString(),
-                notChecked: 'couldnt_judge',
-                notCheckedReason: 'too_large_for_model',
-            },
+        expect(view?.status).toBe('met');
+        expect(view?.checkedAt).toBe(at(20).toISOString());
+        expect(view?.skippedSince).toEqual({
+            checkedAt: at(21).toISOString(),
+            notChecked: 'couldnt_judge',
+            notCheckedReason: 'too_large_for_model',
         });
     });
 
     it('counts the PR as met in the Cockpit and its list after a skipped re-check', () => {
         const runs = [skip('tracker_unavailable'), pass()];
 
-        expect(summarizeIntent(runs)).toMatchObject({
-            met: 1,
-            notChecked: expect.objectContaining({ couldnt_read: 0 }),
-        });
+        const cockpit = summarizeIntent(runs);
+        expect(cockpit.met).toBe(1);
+        expect(cockpit.notChecked.couldnt_read).toBe(0);
         expect(pullRequestsIn(runs, 'met').total).toBe(1);
         expect(pullRequestsIn(runs, 'couldnt_read').total).toBe(0);
     });

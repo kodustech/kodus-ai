@@ -29,19 +29,34 @@ export class PendingBusinessLogicValidations {
             done: Promise<SettledValidation>;
             startedAt: number;
             endedAt?: number;
+            gaveUp: AbortController;
         }
     >();
 
-    /** Holds a started validation; the id is what the review keeps to collect it. */
-    add(work: Promise<SettledValidation>): string {
+    /**
+     * Holds a started validation; the id is what the review keeps to collect
+     * it. Given a function, the work gets a signal that fires when the review
+     * stops waiting for it, so a late result is never published.
+     */
+    add(
+        work:
+            | Promise<SettledValidation>
+            | ((gaveUp: AbortSignal) => Promise<SettledValidation>),
+    ): string {
         this.forgetAbandoned();
         const id = randomUUID();
+        const gaveUp = new AbortController();
+        if (typeof work === 'function') {
+            work = work(gaveUp.signal);
+        }
         const entry: {
             done: Promise<SettledValidation>;
             startedAt: number;
             endedAt?: number;
+            gaveUp: AbortController;
         } = {
             startedAt: Date.now(),
+            gaveUp,
             done: work.finally(() => {
                 entry.endedAt = Date.now();
             }),
@@ -70,15 +85,14 @@ export class PendingBusinessLogicValidations {
                 return await entry.done;
             }
             const gaveUp = new Promise<SettledValidation>((resolve) => {
-                timer = setTimeout(
-                    () =>
-                        resolve({
-                            failed: new Error(
-                                `The business logic validation did not end within ${Math.round(waitAtMostMs / 60_000)} min of the review reaching it`,
-                            ),
-                        }),
-                    waitAtMostMs,
-                );
+                timer = setTimeout(() => {
+                    entry.gaveUp.abort();
+                    resolve({
+                        failed: new Error(
+                            `The business logic validation did not end within ${Math.round(waitAtMostMs / 60_000)} min of the review reaching it`,
+                        ),
+                    });
+                }, waitAtMostMs);
                 timer.unref?.();
             });
             return await Promise.race([entry.done, gaveUp]);
@@ -95,6 +109,7 @@ export class PendingBusinessLogicValidations {
             // review could be waiting for it.
             const since = entry.endedAt ?? entry.startedAt;
             if (now - since > PendingBusinessLogicValidations.FORGET_AFTER_MS) {
+                entry.gaveUp.abort();
                 this.pending.delete(id);
             }
         }

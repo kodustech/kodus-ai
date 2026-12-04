@@ -269,6 +269,17 @@ export class ValidationRunRepository {
                 ? undefined
                 : await newestWhere({ outcome: { $ne: 'skipped' } });
         const standing = onPr ?? (rank === 1 ? newest : fromCli) ?? newest;
+        // A re-check skipped since the standing run, even when a CLI run
+        // came after it: the card says the result above still stands.
+        const skippedSince =
+            standing === newest
+                ? undefined
+                : rank === 0
+                  ? newest
+                  : await newestWhere({
+                        outcome: 'skipped',
+                        createdAt: { $gt: standing.createdAt },
+                    });
         const [checks, previousValidated] = await Promise.all([
             this.model.countDocuments(params).exec(),
             this.model
@@ -289,9 +300,7 @@ export class ValidationRunRepository {
         ]);
         return {
             latest: toRecord(standing),
-            ...(standing !== newest && rank === 0
-                ? { skippedSince: newestRun }
-                : {}),
+            ...(skippedSince ? { skippedSince: toRecord(skippedSince) } : {}),
             ...(previousValidated
                 ? { previousValidated: toRecord(previousValidated) }
                 : {}),

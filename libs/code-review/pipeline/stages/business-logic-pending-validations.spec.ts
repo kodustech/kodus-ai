@@ -52,12 +52,47 @@ describe('PendingBusinessLogicValidations (#2747)', () => {
         const settled = pending.take(hung, { waitAtMostMs: 15 * 60_000 });
         jest.advanceTimersByTime(15 * 60_000);
 
-        await expect(settled).resolves.toMatchObject({
-            failed: expect.objectContaining({
-                message: expect.stringContaining('did not end within 15 min'),
-            }),
-        });
+        const result = await settled;
+        expect('failed' in result! && result.failed.message).toBe(
+            'The business logic validation did not end within 15 min of the review reaching it',
+        );
         await expect(pending.take(hung)).resolves.toBeUndefined();
+    });
+
+    it('tells the work the review gave up, so a late result is not published', async () => {
+        jest.useFakeTimers();
+        const pending = new PendingBusinessLogicValidations();
+        let signal: AbortSignal | undefined;
+        const hung = pending.add((gaveUp) => {
+            signal = gaveUp;
+            return new Promise<SettledValidation>(() => {});
+        });
+
+        const settled = pending.take(hung, { waitAtMostMs: 60_000 });
+        expect(signal?.aborted).toBe(false);
+        jest.advanceTimersByTime(60_000);
+        await settled;
+
+        expect(signal?.aborted).toBe(true);
+    });
+
+    it('does not tell work that ended in time that the review gave up', async () => {
+        const pending = new PendingBusinessLogicValidations();
+        let signal: AbortSignal | undefined;
+        const id = pending.add((gaveUp) => {
+            signal = gaveUp;
+            return Promise.resolve({
+                published: {
+                    kind: 'skipped',
+                    reason: 'no_reference',
+                    message: 'x',
+                },
+            } as SettledValidation);
+        });
+
+        await pending.take(id, { waitAtMostMs: 60_000 });
+
+        expect(signal?.aborted).toBe(false);
     });
 
     it('returns what a validation published when it ends within the wait', async () => {

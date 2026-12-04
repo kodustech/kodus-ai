@@ -46,19 +46,26 @@ const NOT_CHECKED: Record<string, { text: string; tone: string }> = {
 /** Advice for a reason the group's text would get wrong; checked first. */
 const NOT_CHECKED_BY_REASON: Record<string, string> = {
     task_not_found:
-        "The task this PR names doesn't exist in the tracker. Fix the task id in the title, branch or description, then check again.",
+        "No connected tracker found the task this PR names. Check the task id in the title, branch or description, and that the tracker it lives in is connected and Kody can see it, then check again.",
     task_missing:
         "The task id this PR names looks like a typo: the project exists but not that task. Fix the id, then check again.",
     tracker_unavailable:
         "The tracker didn't answer when Kody tried to read the task. This is usually temporary: check again in a moment.",
     task_required:
-        "This repository requires a task Kody can read on every PR, and none was found. Mention one in the title, branch or description (KOD-123, #45 or a link), or connect the tracker it lives in, then check again.",
+        "This repository requires a task Kody can read on every PR, and Kody couldn't read one here. If the PR names none, mention it in the title, branch or description (KOD-123, #45 or a link). If it does, check the id and that the tracker it lives in is connected, then check again.",
     too_many_references: `This PR names more than 3 tasks, which reads like a release, so nothing was checked. Comment "${RECHECK} KOD-123" with the one task id to check it against that task.`,
     too_large_for_model:
         "This PR is too large for the Business Rules model to read at once. Split it, or pick a model with a larger context window in Routing (or in the repository's code review settings, when it sets its own model), then check again.",
     diff_unavailable:
         "Kody couldn't read this PR's changes from the Git provider. Check again in a moment.",
 };
+
+/** A label for a code, from the record's own keys only (never `toString`). */
+const labelOf = (
+    labels: Record<string, string>,
+    code: string | undefined,
+): string | undefined =>
+    code && Object.hasOwn(labels, code) ? labels[code] : undefined;
 
 const Requirements = ({
     tasks,
@@ -124,6 +131,10 @@ export function BusinessLogicCard({
     if (!result) {
         return null;
     }
+    const skipLabel = labelOf(
+        NOT_CHECKED_REASON_LABEL,
+        result.skippedSince?.notCheckedReason,
+    );
 
     const requirements = result.tasks.flatMap((t) => t.requirements);
     const met = requirements.filter(
@@ -137,9 +148,10 @@ export function BusinessLogicCard({
     ).length;
     const outOfScope = result.tasks.flatMap((t) => t.outOfScope);
     const open = expanded ?? result.status === "gaps";
-    const notChecked = result.notChecked
-        ? NOT_CHECKED[result.notChecked]
-        : undefined;
+    const notChecked =
+        result.notChecked && Object.hasOwn(NOT_CHECKED, result.notChecked)
+            ? NOT_CHECKED[result.notChecked]
+            : undefined;
     const status =
         result.status === "met"
             ? {
@@ -210,8 +222,7 @@ export function BusinessLogicCard({
 
             {result.status === "not_checked" ? (
                 <p className="text-sm text-[var(--text)]">
-                    {(result.notCheckedReason &&
-                        NOT_CHECKED_BY_REASON[result.notCheckedReason]) ??
+                    {labelOf(NOT_CHECKED_BY_REASON, result.notCheckedReason) ??
                         notChecked?.text ??
                         "This PR wasn't checked against its task."}
                 </p>
@@ -273,13 +284,8 @@ export function BusinessLogicCard({
                         { addSuffix: true },
                     )}{" "}
                     didn&apos;t run
-                    {result.skippedSince.notCheckedReason &&
-                    NOT_CHECKED_REASON_LABEL[
-                        result.skippedSince.notCheckedReason
-                    ]
-                        ? ` (${NOT_CHECKED_REASON_LABEL[result.skippedSince.notCheckedReason]})`
-                        : ""}
-                    , so the result above still stands.
+                    {skipLabel ? ` (${skipLabel})` : ""}, so the result above
+                    still stands.
                 </p>
             )}
 

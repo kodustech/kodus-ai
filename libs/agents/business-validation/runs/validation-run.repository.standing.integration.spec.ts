@@ -68,6 +68,8 @@ const skipped = (
     createdAt: at(minute),
 });
 
+const person = (login: string) => ({ login, kind: 'person' });
+
 let connection: Connection | null = null;
 
 (gate.shouldSkip ? describe.skip : describe)(
@@ -94,10 +96,14 @@ let connection: Connection | null = null;
                 // #51: passed, then a re-check skipped as too large.
                 verdict(51, 20, 'met'),
                 skipped(51, 21, 'too_large_for_model'),
-                // #52: gaps, then passed on the PR, then a CLI run with gaps.
-                verdict(52, 10, 'missing'),
-                verdict(52, 20, 'met', 'auto'),
-                verdict(52, 30, 'missing', 'cli'),
+                // #52: gaps, then passed on the PR, then a CLI run with gaps,
+                // each naming a different author.
+                { ...verdict(52, 10, 'missing'), author: person('ana') },
+                { ...verdict(52, 20, 'met', 'auto'), author: person('bia') },
+                {
+                    ...verdict(52, 30, 'missing', 'cli'),
+                    author: person('caio'),
+                },
                 // #53: only skips.
                 skipped(53, 10, 'no_reference'),
                 skipped(53, 20, 'tracker_unavailable'),
@@ -114,6 +120,10 @@ let connection: Connection | null = null;
                 // from the settings page (CLI door, with a previewId).
                 verdict(57, 10, 'missing', 'auto'),
                 { ...verdict(57, 20, 'met', 'cli'), previewId: 'preview-1' },
+                // #58: passed on the PR, a skipped re-check, then a CLI run.
+                verdict(58, 15, 'met', 'auto'),
+                skipped(58, 25, 'tracker_unavailable'),
+                verdict(58, 35, 'missing', 'cli'),
                 // #55: plain, newest is a verdict.
                 skipped(55, 10, 'tracker_unavailable'),
                 verdict(55, 20, 'met', 'auto'),
@@ -178,6 +188,17 @@ let connection: Connection | null = null;
             });
         });
 
+        it('still returns the skipped re-check when a CLI run came after it', async () => {
+            const runs = await view(58);
+
+            expect(runs.latest?.door).toBe('auto');
+            expect(runs.latest?.passed).toBe(true);
+            expect(runs.latest?.createdAt).toEqual(at(15));
+            expect(runs.skippedSince?.skipReason).toBe('tracker_unavailable');
+            expect(runs.skippedSince?.createdAt).toEqual(at(25));
+            expect(runs.checks).toBe(3);
+        });
+
         it('reads a preview posted from the settings page as the verdict on the PR', async () => {
             const runs = await view(57);
 
@@ -221,12 +242,19 @@ let connection: Connection | null = null;
                 '54',
                 '55',
                 '57',
+                '58',
             ]);
             expect(byPr[51]).toMatchObject({
                 outcome: 'validated',
                 passed: true,
             });
             expect(byPr[52]).toMatchObject({ door: 'auto', passed: true });
+            // The author of the PR's earliest run, not of the run it stands on.
+            expect(byPr[52].firstAuthor).toEqual({
+                login: 'ana',
+                kind: 'person',
+            });
+            expect(byPr[58]).toMatchObject({ door: 'auto', passed: true });
             expect(byPr[53]).toMatchObject({
                 skipReason: 'tracker_unavailable',
             });
