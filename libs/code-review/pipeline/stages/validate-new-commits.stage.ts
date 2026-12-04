@@ -81,6 +81,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                     lastExecution?.dataExecution?.approvalPolicyEligibility,
                 reviewedBaseBranch:
                     lastExecution?.dataExecution?.reviewedBaseBranch,
+                reviewedBaseSha: lastExecution?.dataExecution?.reviewedBaseSha,
             };
 
             this.logger.log({
@@ -189,12 +190,17 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                     },
                 });
 
-                // `--force` and `-v <agent>` ask for the whole PR. A PR retargeted
-                // since the last review cannot be compared: its earlier diff
-                // would be read against the new base branch.
+                // `--force` and `-v <agent>` ask for the whole PR. The earlier
+                // diff is read against the base commit the last review saw
+                // (#2872); without one, a PR retargeted since then cannot be
+                // compared, its earlier diff being read against the new base
+                // branch.
                 const reviewedBaseBranch =
                     lastExecution?.dataExecution?.reviewedBaseBranch;
+                const reviewedBaseSha: string | undefined =
+                    lastExecution?.dataExecution?.reviewedBaseSha || undefined;
                 const retargeted =
+                    !reviewedBaseSha &&
                     !!reviewedBaseBranch &&
                     reviewedBaseBranch !== context.pullRequest?.base?.ref;
                 let interdiff: Awaited<
@@ -209,6 +215,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                                   context.repository,
                                   context.pullRequest,
                                   lastCommitSha,
+                                  reviewedBaseSha,
                               );
                 } catch (error) {
                     // A full review would hit the throttled host harder; skip
@@ -251,24 +258,19 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                     orphanedBaseCommit.interdiff = {
                         fallback: 'previous_diff_unavailable',
                     };
-                } else if (interdiff.revertedFiles.length) {
-                    // #2319: the push removed a change the last review had
-                    // seen. An interdiff only lists what the new diff adds, so
-                    // the removal cannot be read from it: review the whole
-                    // current PR instead of skipping with "no changes".
-                    forceFullRerun = true;
-                    orphanedBaseCommit.interdiff = {
-                        fallback: 'interdiff_cannot_represent_removals',
-                    };
                 } else {
+                    // A file that lost a reviewed change (#2319) comes back
+                    // whole; the other files keep only what is new (#2872).
                     rebaseInterdiffFiles = interdiff.files;
                     orphanedBaseCommit.interdiff = {
                         filesToReview: interdiff.files.length,
                         unchangedFiles: interdiff.unchangedFiles.length,
                         partialFiles: interdiff.partialFiles.length,
                         uncomparedFiles: interdiff.uncomparedFiles.length,
+                        revertedFiles: interdiff.revertedFiles.length,
                         hunksKept: interdiff.hunksKept,
                         hunksDropped: interdiff.hunksDropped,
+                        previousDiffBase: interdiff.previousDiffBase,
                     };
                 }
 
@@ -285,9 +287,11 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                         orphanedSha: lastCommitSha,
                         currentHeadSha: context.pullRequest.head?.sha,
                         interdiff: orphanedBaseCommit.interdiff,
+                        reviewedBaseSha,
                         unchangedFiles: interdiff?.unchangedFiles,
                         partialFiles: interdiff?.partialFiles,
                         uncomparedFiles: interdiff?.uncomparedFiles,
+                        revertedFiles: interdiff?.revertedFiles,
                         reason: 'rebase_interdiff',
                     },
                 });

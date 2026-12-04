@@ -5192,6 +5192,7 @@ export class GithubService
             repository,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         } = params;
         const metadata = {
@@ -5199,6 +5200,7 @@ export class GithubService
             repository: repository?.name,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         };
 
@@ -5209,10 +5211,12 @@ export class GithubService
             const octokit = await this.instanceOctokit(organizationAndTeamData);
 
             // Three dots: from the merge base, so only the PR's own changes.
+            // The base the review saw, when known: a rewritten base branch
+            // (a stacked PR's lower branch) no longer leads there (#2872).
             const { data } = await octokit.repos.compareCommitsWithBasehead({
                 owner: this.ownerOf(repository, githubAuthDetail),
                 repo: repository?.name,
-                basehead: `${baseBranch}...${headSha}`,
+                basehead: `${baseSha || baseBranch}...${headSha}`,
             });
 
             const files = data?.files ?? [];

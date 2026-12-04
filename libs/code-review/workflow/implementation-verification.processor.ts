@@ -38,6 +38,7 @@ import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/del
 import { countByReason } from '@libs/platformData/domain/pullRequests/implementation-status';
 import { PR_EXECUTION_UPDATED_EVENT } from '@libs/automation/infrastructure/adapters/services/automationExecution.service';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
+import { reviewedBaseOf } from '@libs/code-review/utils/reviewed-commit';
 
 @Injectable()
 export class ImplementationVerificationProcessor implements IJobProcessorService {
@@ -214,7 +215,7 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
                     platformPr,
                     [],
                     lastAnalyzedCommit,
-                    lastExecution?.dataExecution?.reviewedBaseBranch,
+                    reviewedBaseOf(lastExecution?.dataExecution),
                     {
                         onDiffSource: (source) => (diffSource = source),
                         onRemovedFiles: (filenames) => (removedFiles = filenames),

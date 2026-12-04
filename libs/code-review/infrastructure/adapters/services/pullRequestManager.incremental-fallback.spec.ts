@@ -122,7 +122,7 @@ describe('PullRequestHandlerService — unreadable incremental diff', () => {
         );
     });
 
-    it('reads the whole PR when the push removed a change the last review saw', async () => {
+    describe('when the push removed a change the last review saw', () => {
         const reviewed = {
             filename: 'src/pay.ts',
             patch: '@@ -1,3 +1,5 @@\n function pay(order) {\n+    if (!order) return;\n+    log(order.id);\n     charge(order);\n }',
@@ -131,31 +131,53 @@ describe('PullRequestHandlerService — unreadable incremental diff', () => {
             filename: 'src/pay.ts',
             patch: '@@ -1,3 +1,4 @@\n function pay(order) {\n+    log(order.id);\n     charge(order);\n }',
         };
-        const { service, codeManagementService, logger } = makeService({
-            sinceLastCommit: null,
-            atCommit: [reviewed],
-            prFiles: [guardRemoved],
+        const setup = () =>
+            makeService({
+                sinceLastCommit: null,
+                atCommit: [reviewed, own],
+                prFiles: [guardRemoved, own],
+            });
+
+        it('reads that file whole and leaves the unchanged ones out (#2872)', async () => {
+            const { service, codeManagementService, logger } = setup();
+
+            await expect(metadata(service, lastCommit)).resolves.toEqual([
+                guardRemoved,
+            ]);
+            // The interdiff already read the whole PR; it is not read twice.
+            expect(
+                codeManagementService.getFilesByPullRequestId,
+            ).toHaveBeenCalledTimes(1);
+            expect(logger.warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        reason: 'incremental_diff_unavailable',
+                        fallback: 'interdiff',
+                        revertedFiles: 1,
+                    }),
+                }),
+            );
         });
 
-        await expect(metadata(service, lastCommit)).resolves.toEqual([
-            guardRemoved,
-        ]);
-        // The interdiff already read the whole PR; it is not read twice.
-        expect(
-            codeManagementService.getFilesByPullRequestId,
-        ).toHaveBeenCalledTimes(1);
-        expect(logger.warn).toHaveBeenCalledWith(
-            expect.objectContaining({
-                metadata: expect.objectContaining({
-                    reason: 'incremental_diff_unavailable',
-                    fallback: 'full',
-                    revertedFiles: 1,
-                }),
-            }),
-        );
+        it('reports the read as full, so the implementation check does not take a whole file for what changed', async () => {
+            const { service } = setup();
+            let source: string | undefined;
+
+            await service.getChangedFiles(
+                orgData,
+                repository,
+                pullRequest,
+                [],
+                lastCommit,
+                undefined,
+                { onDiffSource: (s) => (source = s) },
+            );
+
+            expect(source).toBe('full');
+        });
     });
 
-    it('reads the whole PR when the PR was retargeted since the last review', async () => {
+    it('reads the whole PR when the PR was retargeted and the last review stored no base commit', async () => {
         const { service, codeManagementService, logger } = makeService({
             sinceLastCommit: null,
             atCommit: [own],
@@ -168,7 +190,7 @@ describe('PullRequestHandlerService — unreadable incremental diff', () => {
             repository,
             pullRequest,
             lastCommit,
-            'develop',
+            { branch: 'develop' },
         );
 
         expect(files).toEqual([ownNow]);
@@ -185,6 +207,32 @@ describe('PullRequestHandlerService — unreadable incremental diff', () => {
         );
     });
 
+    it('keeps the interdiff of a retargeted PR, read against the base commit the last review saw (#2872)', async () => {
+        const { service, codeManagementService } = makeService({
+            sinceLastCommit: null,
+            atCommit: [own],
+            prFiles: [ownNow],
+        });
+
+        const files = await service.getChangedFilesMetadata(
+            orgData,
+            repository,
+            pullRequest,
+            lastCommit,
+            { branch: 'develop', sha: 'base-at-review' },
+        );
+
+        expect(
+            codeManagementService.getPullRequestFilesAtCommit,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({
+                baseSha: 'base-at-review',
+                headSha: 'reviewed-sha',
+            }),
+        );
+        expect(files[0].patch).not.toContain('+b');
+    });
+
     it('keeps the interdiff when the last review saw the same base branch', async () => {
         const { service, codeManagementService } = makeService({
             sinceLastCommit: null,
@@ -197,7 +245,7 @@ describe('PullRequestHandlerService — unreadable incremental diff', () => {
             repository,
             pullRequest,
             lastCommit,
-            'main',
+            { branch: 'main' },
         );
 
         expect(

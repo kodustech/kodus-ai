@@ -321,6 +321,30 @@ describe('BitbucketDataCenterService — PR diffs', () => {
             ]);
         });
 
+        // #2872: the PR's live target moves when a stacked lower branch is
+        // rewritten; the one the review saw still leads to the diff it read.
+        it('compares against the target the review saw when it is given, without reading the PR', async () => {
+            const get = jest.fn().mockResolvedValue({ data: { diffs: [] } });
+            const { service } = makeService(get);
+
+            await service.getPullRequestFilesAtCommit({
+                organizationAndTeamData: org,
+                repository,
+                prNumber: 7,
+                baseBranch: 'lower',
+                baseSha: 'reviewed-base',
+                headSha: 'old-head',
+            });
+
+            expect(get).toHaveBeenCalledWith(
+                '/projects/PRJ/repos/api/compare/diff',
+                { params: { from: 'old-head', to: 'reviewed-base' } },
+            );
+            expect(get).not.toHaveBeenCalledWith(
+                '/projects/PRJ/repos/api/pull-requests/7',
+            );
+        });
+
         it('returns null when the host cut the diff short', async () => {
             const get = jest.fn((url: string) =>
                 url.endsWith('/pull-requests/7')

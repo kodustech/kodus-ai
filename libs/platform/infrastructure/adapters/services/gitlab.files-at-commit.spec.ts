@@ -70,6 +70,29 @@ describe('GitlabService.getPullRequestFilesAtCommit', () => {
         ]);
     });
 
+    // #2872: a stacked MR whose target branch was rewritten keeps the base it
+    // was reviewed against; the branch tip no longer leads to that diff.
+    it('compares from the base the review saw when it is given', async () => {
+        const compare = jest.fn().mockResolvedValue({ diffs: [] });
+        const { service } = makeService(compare);
+
+        await service.getPullRequestFilesAtCommit({
+            organizationAndTeamData: { organizationId: 'org-1', teamId: 't' },
+            repository: { id: '42', name: 'widget-api' },
+            prNumber: 7,
+            baseBranch: 'lower',
+            baseSha: 'reviewed-base',
+            headSha: 'old-head',
+        });
+
+        expect(compare).toHaveBeenCalledWith(
+            '42',
+            'reviewed-base',
+            'old-head',
+            { straight: false },
+        );
+    });
+
     it('lets a rate limit through, so the review is not rerun in full', async () => {
         const { service } = makeService(
             jest
