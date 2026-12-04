@@ -394,6 +394,21 @@ export class GithubService
         );
     }
 
+    /**
+     * The server an App installation record was linked on, when it is not the
+     * one the App lives on now. A record without a host was linked on
+     * github.com: before the App could live on GHES, none stored one.
+     * Installation ids are only unique on one server, so such a record's id
+     * names an unrelated installation here.
+     */
+    private appInstallationLinkedElsewhere(authDetail?: {
+        host?: string;
+    }): { linkedOn: string; appHost: string } | undefined {
+        const linkedOn = this.getGithubWebBaseUrl(authDetail?.host);
+        const appHost = this.getGithubWebBaseUrl(this.getGithubAppHost());
+        return linkedOn === appHost ? undefined : { linkedOn, appHost };
+    }
+
     private getGithubWebBaseUrl(host?: string): string {
         const normalizedHost = this.normalizeGithubHost(host);
 
@@ -2291,25 +2306,32 @@ export class GithubService
 
         // An App installation lives where the App does: its installation
         // tokens are issued and validated against API_GITHUB_APP_HOST (unset =
-        // github.com). The host is one per deployment, so the App host wins
-        // over whatever an older record stored; otherwise REST would go to the
-        // stored host with a token minted on another one.
-        const appHost = this.getGithubAppHost();
-        const storedHost = this.normalizeGithubHost(githubAuthDetail?.host);
+        // github.com). One linked on another server is refused rather than
+        // served from this one: its id could mint a token for an unrelated
+        // installation here. Reconnecting links it on the App's server.
+        const linkedElsewhere =
+            githubAuthDetail?.installationId &&
+            this.appInstallationLinkedElsewhere(githubAuthDetail);
 
-        if (storedHost && storedHost !== appHost) {
+        if (linkedElsewhere) {
             this.logger.warn({
                 message:
-                    'GitHub App installation has a stored host that differs from API_GITHUB_APP_HOST; using the App host',
+                    'GitHub App installation was linked on another server than API_GITHUB_APP_HOST; refusing it until it is reconnected',
                 context: GithubService.name,
                 metadata: {
                     organizationId: organizationAndTeamData?.organizationId,
-                    storedHost,
-                    appHost: appHost ?? 'https://github.com',
+                    installationId: githubAuthDetail.installationId,
+                    ...linkedElsewhere,
                 },
             });
+            throw new InstallationUnavailableError(
+                `This GitHub connection was made on ${linkedElsewhere.linkedOn}, but this Kodus deployment's GitHub App is on ${linkedElsewhere.appHost}. Reconnect GitHub.`,
+            );
         }
 
+        // The App host, not the stored one: github.com must stay unset so its
+        // API is api.github.com, not github.com/api/v3.
+        const appHost = this.getGithubAppHost();
         const { host: _storedHost, ...rest } = githubAuthDetail ?? {};
 
         return {
@@ -4183,7 +4205,9 @@ export class GithubService
 
                 const octokit = new MyOctokit({
                     auth: installationAuthentication.token,
-                    ...(installationBaseUrl && { baseUrl: installationBaseUrl }),
+                    ...(installationBaseUrl && {
+                        baseUrl: installationBaseUrl,
+                    }),
                     request: { retries: 2 },
                     retry: {
                         doNotRetry: [400, 401, 403, 404, 422, 451],
@@ -9430,6 +9454,11 @@ This is an experimental feature that generates committable changes. Review the d
                       integration.authIntegration.uuid,
                   )
                 : [];
+            const linkedElsewhere =
+                installationId &&
+                this.appInstallationLinkedElsewhere(
+                    integration.authIntegration.authDetails,
+                );
             if (sharedWithAuthIntegrationIds.length) {
                 // Another connection reviews through the same installation:
                 // uninstalling the App would cut it off too.
@@ -9441,6 +9470,19 @@ This is an experimental feature that generates committable changes. Review the d
                         organizationAndTeamData: params.organizationAndTeamData,
                         installationId,
                         sharedWithAuthIntegrationIds,
+                    },
+                });
+            } else if (linkedElsewhere) {
+                // Its id names an unrelated installation on the App's server:
+                // uninstalling would remove someone else's.
+                this.logger.warn({
+                    message:
+                        'GitHub App kept installed: the connection was made on another server than API_GITHUB_APP_HOST',
+                    context: GithubService.name,
+                    metadata: {
+                        organizationAndTeamData: params.organizationAndTeamData,
+                        installationId,
+                        ...linkedElsewhere,
                     },
                 });
             } else if (installationId) {

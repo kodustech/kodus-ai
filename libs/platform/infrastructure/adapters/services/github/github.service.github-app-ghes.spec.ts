@@ -1,6 +1,9 @@
+import { generateKeyPairSync } from 'crypto';
+
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 
-import { GithubService } from './github.service';
+import { GithubService, InstallationUnavailableError } from './github.service';
+import { sealInstallationState } from './installation-authorization';
 
 /**
  * GitHub App on GitHub Enterprise Server: with `API_GITHUB_APP_HOST` set, the
@@ -22,6 +25,16 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
         API_GITHUB_PRIVATE_KEY: 'test-private-key',
         GLOBAL_GITHUB_CLIENT_ID: 'client-id',
         API_GITHUB_CLIENT_SECRET: 'client-secret',
+    };
+
+    /** A JSON answer; `url` is the request's, as a real `fetch` sets it. */
+    const json = (body: unknown, status = 200, url = '') => {
+        const response = new Response(JSON.stringify(body), {
+            status,
+            headers: { 'content-type': 'application/json' },
+        });
+        Object.defineProperty(response, 'url', { value: url });
+        return response;
     };
 
     describe('App client', () => {
@@ -84,92 +97,289 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
 
             expect(new URL(url).origin).toBe('https://github.com');
         });
+    });
 
-        it('lists the user installations on the App host', () => {
-            const svc = createService(ghesEnv);
+    /**
+     * The whole link over HTTP, with the real App and user clients: only
+     * `fetch` and the stores are fakes. Every request GitHub would get must
+     * reach the GHES host, and the connection read back afterwards must carry
+     * that host.
+     */
+    describe('linking an installation on GHES', () => {
+        const { privateKey } = generateKeyPairSync('rsa', {
+            modulusLength: 2048,
+            privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+            publicKeyEncoding: { type: 'spki', format: 'pem' },
+        });
+        const INSTALLATION = '4242';
+        let fetchSpy: jest.SpyInstance;
 
-            const octokit = svc.createUserOctokit('ghu_user_token');
+        beforeEach(() => {
+            fetchSpy = jest
+                .spyOn(globalThis, 'fetch')
+                .mockImplementation(async (input, init) => {
+                    const url = String(input);
+                    const method = init?.method ?? 'GET';
+                    const { pathname } = new URL(url);
+                    if (pathname === '/login/oauth/access_token') {
+                        return json({
+                            access_token: 'ghu_user_token',
+                            token_type: 'bearer',
+                            scope: '',
+                        });
+                    }
+                    if (pathname === '/api/v3/user/installations') {
+                        return json(
+                            {
+                                total_count: 1,
+                                installations: [{ id: Number(INSTALLATION) }],
+                            },
+                            200,
+                            url,
+                        );
+                    }
+                    if (
+                        method === 'POST' &&
+                        pathname ===
+                            `/api/v3/app/installations/${INSTALLATION}/access_tokens`
+                    ) {
+                        return json(
+                            {
+                                token: 'ghs_installation_token',
+                                expires_at: new Date(
+                                    Date.now() + 3600_000,
+                                ).toISOString(),
+                                permissions: {},
+                                repository_selection: 'all',
+                            },
+                            201,
+                        );
+                    }
+                    if (
+                        pathname === `/api/v3/app/installations/${INSTALLATION}`
+                    ) {
+                        return json({
+                            id: Number(INSTALLATION),
+                            account: { login: 'acme' },
+                            target_type: 'Organization',
+                        });
+                    }
+                    return json({ message: 'Not Found' }, 404);
+                });
+        });
 
-            expect(octokit.request.endpoint.DEFAULTS.baseUrl).toBe(
-                'https://ghe.example.com/api/v3',
+        afterEach(() => {
+            fetchSpy.mockRestore();
+        });
+
+        function linkableService() {
+            const svc = createService({
+                ...appEnv,
+                API_GITHUB_PRIVATE_KEY: privateKey,
+                API_GITHUB_APP_HOST: 'https://ghe.example.com',
+                API_FRONTEND_URL: 'https://app.example.test',
+            });
+            const authIntegrations: any[] = [];
+            const integrations: any[] = [];
+            svc.authIntegrationService = {
+                find: jest.fn().mockResolvedValue([]),
+                create: jest.fn(async (record: any) => {
+                    authIntegrations.push(record);
+                    return record;
+                }),
+            };
+            svc.integrationService = {
+                find: jest.fn().mockResolvedValue([]),
+                create: jest.fn(async (record: any) => {
+                    integrations.push(record);
+                    return record;
+                }),
+                getPlatformAuthDetails: jest.fn(async () => {
+                    const integration = integrations[0];
+                    return authIntegrations.find(
+                        (auth) =>
+                            auth.uuid === integration?.authIntegration?.uuid,
+                    )?.authDetails;
+                }),
+            };
+            // Lists the installation's repositories: its host is covered by
+            // the API client tests.
+            svc.checkRepositoryPermissions = jest
+                .fn()
+                .mockResolvedValue({ success: true });
+            svc.findOneByOrganizationId = jest
+                .fn()
+                .mockResolvedValue({ installationStatus: 'SUCCESS' });
+            return { svc, authIntegrations };
+        }
+
+        const link = (svc: any) =>
+            svc.authenticateWithCodeOauth({
+                code: INSTALLATION,
+                authMode: AuthMode.OAUTH,
+                userId: 'u1',
+                githubCode: 'gh-code',
+                githubState: sealInstallationState({
+                    installationId: INSTALLATION,
+                    userId: 'u1',
+                    organizationId: organizationAndTeamData.organizationId,
+                }),
+                organizationAndTeamData,
+            });
+
+        const requests = () =>
+            fetchSpy.mock.calls.map(
+                ([input, init]) => `${init?.method ?? 'GET'} ${String(input)}`,
+            );
+
+        it('sends every request of the link to the App host', async () => {
+            const { svc } = linkableService();
+
+            const result = await link(svc);
+
+            expect(result.success).toBe(true);
+            expect(requests()).toEqual(
+                expect.arrayContaining([
+                    'POST https://ghe.example.com/login/oauth/access_token',
+                    'GET https://ghe.example.com/api/v3/user/installations?per_page=100',
+                    `POST https://ghe.example.com/api/v3/app/installations/${INSTALLATION}/access_tokens`,
+                    `GET https://ghe.example.com/api/v3/app/installations/${INSTALLATION}`,
+                ]),
+            );
+            const origins = fetchSpy.mock.calls.map(
+                ([input]) => new URL(String(input)).origin,
+            );
+            expect(new Set(origins)).toEqual(
+                new Set(['https://ghe.example.com']),
+            );
+        });
+
+        it('keeps the App host on the connection it saves', async () => {
+            const { svc, authIntegrations } = linkableService();
+
+            await link(svc);
+
+            expect(authIntegrations).toHaveLength(1);
+            const details = await svc.getGithubAuthDetails(
+                organizationAndTeamData,
+            );
+            expect(details).toEqual(
+                expect.objectContaining({
+                    installationId: Number(INSTALLATION),
+                    host: 'https://ghe.example.com',
+                }),
             );
         });
     });
 
-    describe('installation', () => {
-        it('stores the App host with a new installation', async () => {
-            const svc = createService({
-                ...appEnv,
-                API_GITHUB_APP_HOST: 'https://ghe.example.com',
-            });
-            svc.assertGithubOAuthEnv = jest.fn();
-            // The user authorization of the link has its own suite
-            // (github.service.installation-link.spec.ts).
-            svc.assertCanLinkInstallation = jest.fn();
-            svc.createOctokitInstance = jest.fn().mockReturnValue({
-                auth: jest.fn().mockResolvedValue({ token: 'ghs_token' }),
-                rest: {
-                    apps: {
-                        getInstallation: jest.fn().mockResolvedValue({
-                            data: {
-                                account: { login: 'acme' },
-                                target_type: 'Organization',
-                            },
-                        }),
-                    },
-                },
-            });
-            svc.checkRepositoryPermissions = jest
-                .fn()
-                .mockResolvedValue({ success: true });
+    describe('auth details of an App install', () => {
+        const withStored = (
+            env: Record<string, string | undefined>,
+            stored: Record<string, unknown>,
+        ) => {
+            const svc = createService(env);
             svc.integrationService = {
-                findOne: jest.fn().mockResolvedValue(null),
+                getPlatformAuthDetails: jest.fn().mockResolvedValue(stored),
             };
-            const handleIntegration = jest.fn().mockResolvedValue(undefined);
-            svc.handleIntegration = handleIntegration;
-            svc.findOneByOrganizationId = jest
-                .fn()
-                .mockResolvedValue({ installationStatus: 'SUCCESS' });
+            return svc;
+        };
 
-            await svc.authenticateWithCodeOauth({
-                code: '123',
-                authMode: AuthMode.OAUTH,
-                organizationAndTeamData,
-            });
-
-            expect(handleIntegration.mock.calls[0][1].host).toBe(
-                'https://ghe.example.com',
-            );
-        });
-
-        it('gives an App install saved without a host the App host', async () => {
-            const svc = createService({
-                API_GITHUB_APP_HOST: 'https://ghe.example.com',
-            });
-            svc.integrationService = {
-                getPlatformAuthDetails: jest.fn().mockResolvedValue({
+        it('serves an install linked on the App host from it', async () => {
+            const svc = withStored(
+                { API_GITHUB_APP_HOST: 'https://ghe.example.com' },
+                {
                     authMode: AuthMode.OAUTH,
                     installationId: '42',
-                }),
-            };
+                    host: 'ghe.example.com/',
+                },
+            );
 
             const details = await svc.getGithubAuthDetails(
                 organizationAndTeamData,
             );
 
             expect(details.host).toBe('https://ghe.example.com');
+            expect(details.installationId).toBe('42');
         });
 
+        it('refuses an install linked on another server, and says so', async () => {
+            const svc = withStored(
+                { API_GITHUB_APP_HOST: 'https://ghe.example.com' },
+                {
+                    authMode: AuthMode.OAUTH,
+                    installationId: '42',
+                    host: 'https://other.example.com',
+                },
+            );
+
+            await expect(
+                svc.getGithubAuthDetails(organizationAndTeamData),
+            ).rejects.toThrow(InstallationUnavailableError);
+            expect(svc.logger.warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        linkedOn: 'https://other.example.com',
+                        appHost: 'https://ghe.example.com',
+                    }),
+                }),
+            );
+        });
+
+        it('refuses an install saved without a host once the App is on GHES: it was linked on github.com', async () => {
+            const svc = withStored(
+                { API_GITHUB_APP_HOST: 'https://ghe.example.com' },
+                { authMode: AuthMode.OAUTH, installationId: '42' },
+            );
+
+            await expect(
+                svc.getGithubAuthDetails(organizationAndTeamData),
+            ).rejects.toThrow(/made on https:\/\/github\.com.*Reconnect/);
+        });
+
+        it('refuses an install linked on GHES when the App is on github.com', async () => {
+            const svc = withStored(
+                {},
+                {
+                    authMode: AuthMode.OAUTH,
+                    installationId: '42',
+                    host: 'https://ghe.example.com',
+                },
+            );
+
+            await expect(
+                svc.getGithubAuthDetails(organizationAndTeamData),
+            ).rejects.toThrow(InstallationUnavailableError);
+        });
+
+        it.each([undefined, 'https://github.com/'])(
+            'keeps a github.com install (stored host %s) on api.github.com',
+            async (host) => {
+                const svc = withStored(
+                    {},
+                    {
+                        authMode: AuthMode.OAUTH,
+                        installationId: '42',
+                        ...(host && { host }),
+                    },
+                );
+
+                const details = await svc.getGithubAuthDetails(
+                    organizationAndTeamData,
+                );
+
+                expect(details.host).toBeUndefined();
+                expect(details.installationId).toBe('42');
+            },
+        );
+
         it('leaves the host of a PAT integration alone', async () => {
-            const svc = createService({
-                API_GITHUB_APP_HOST: 'https://ghe.example.com',
-            });
-            svc.integrationService = {
-                getPlatformAuthDetails: jest.fn().mockResolvedValue({
+            const svc = withStored(
+                { API_GITHUB_APP_HOST: 'https://ghe.example.com' },
+                {
                     authMode: AuthMode.TOKEN,
                     host: 'https://other.example.com',
-                }),
-            };
+                },
+            );
 
             const details = await svc.getGithubAuthDetails(
                 organizationAndTeamData,
@@ -177,50 +387,62 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
 
             expect(details.host).toBe('https://other.example.com');
         });
+    });
 
-        it('serves an App install from the App host when its stored host differs, and says so', async () => {
+    describe('disconnecting an App install', () => {
+        function disconnectable(storedHost?: string) {
             const svc = createService({
                 API_GITHUB_APP_HOST: 'https://ghe.example.com',
             });
+            const deleteInstallation = jest.fn().mockResolvedValue({});
+            svc.createOctokitInstance = jest
+                .fn()
+                .mockReturnValue({ apps: { deleteInstallation } });
+            svc.authIntegrationService = {
+                find: jest.fn().mockResolvedValue([]),
+            };
             svc.integrationService = {
-                getPlatformAuthDetails: jest.fn().mockResolvedValue({
-                    authMode: AuthMode.OAUTH,
-                    installationId: '42',
-                    host: 'https://other.example.com',
+                findOne: jest.fn().mockResolvedValue({
+                    uuid: 'i1',
+                    authIntegration: {
+                        uuid: 'a1',
+                        authDetails: {
+                            authMode: AuthMode.OAUTH,
+                            installationId: '42',
+                            ...(storedHost && { host: storedHost }),
+                        },
+                    },
                 }),
             };
+            return { svc, deleteInstallation };
+        }
 
-            const details = await svc.getGithubAuthDetails(
-                organizationAndTeamData,
+        it('uninstalls an install linked on the App host', async () => {
+            const { svc, deleteInstallation } = disconnectable(
+                'https://ghe.example.com',
             );
 
-            expect(details.host).toBe('https://ghe.example.com');
+            await svc.deleteWebhook({ organizationAndTeamData });
+
+            expect(deleteInstallation).toHaveBeenCalledWith({
+                installation_id: '42',
+            });
+        });
+
+        it('does not uninstall what its id names on the App host when it was linked elsewhere', async () => {
+            const { svc, deleteInstallation } = disconnectable();
+
+            await svc.deleteWebhook({ organizationAndTeamData });
+
+            expect(deleteInstallation).not.toHaveBeenCalled();
             expect(svc.logger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({
                     metadata: expect.objectContaining({
-                        storedHost: 'https://other.example.com',
+                        linkedOn: 'https://github.com',
                         appHost: 'https://ghe.example.com',
                     }),
                 }),
             );
-        });
-
-        it('drops a stored host when the App lives on github.com', async () => {
-            const svc = createService({});
-            svc.integrationService = {
-                getPlatformAuthDetails: jest.fn().mockResolvedValue({
-                    authMode: AuthMode.OAUTH,
-                    installationId: '42',
-                    host: 'https://other.example.com',
-                }),
-            };
-
-            const details = await svc.getGithubAuthDetails(
-                organizationAndTeamData,
-            );
-
-            expect(details.host).toBeUndefined();
-            expect(details.installationId).toBe('42');
         });
     });
 
@@ -228,12 +450,9 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
         let fetchSpy: jest.SpyInstance;
 
         beforeEach(() => {
-            fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-                new Response(JSON.stringify({ data: { viewer: {} } }), {
-                    status: 200,
-                    headers: { 'content-type': 'application/json' },
-                }),
-            );
+            fetchSpy = jest
+                .spyOn(globalThis, 'fetch')
+                .mockResolvedValue(json({ data: { viewer: {} } }));
         });
 
         afterEach(() => {
