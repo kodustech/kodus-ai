@@ -10,6 +10,7 @@ import { IKodyRulesRepository } from '@libs/kodyRules/domain/contracts/kodyRules
 import { KodyRulesEntity } from '@libs/kodyRules/domain/entities/kodyRules.entity';
 import {
     IKodyRule,
+    KodyRuleActivity,
     KodyRuleCompileInput,
     IKodyRules,
     KodyRulesStatus,
@@ -72,6 +73,9 @@ function compilerWriteFilter(
         match['fileScope.source'] = { $ne: 'author' };
     return { rules: { $elemMatch: match } };
 }
+
+// Rule activity stamps only need day precision; this caps the writes.
+const RULE_ACTIVITY_STAMP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class KodyRulesRepository implements IKodyRulesRepository {
@@ -665,6 +669,40 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             )
             .exec();
         return result.modifiedCount > 0;
+    }
+
+    async recordRuleActivity(
+        organizationId: string,
+        activity: KodyRuleActivity,
+        at: Date,
+    ): Promise<void> {
+        if (!activity.evaluated.length) return;
+        const since = new Date(at.getTime() - RULE_ACTIVITY_STAMP_INTERVAL_MS);
+        const $set: Record<string, Date> = {
+            'rules.$[evaluated].lastEvaluatedAt': at,
+            'rules.$[tracked].activityTrackedSince': at,
+        };
+        const arrayFilters: Record<string, unknown>[] = [
+            {
+                'evaluated.uuid': { $in: activity.evaluated },
+                'evaluated.lastEvaluatedAt': { $not: { $gte: since } },
+            },
+            {
+                'tracked.uuid': { $in: activity.evaluated },
+                'tracked.activityTrackedSince': null,
+            },
+        ];
+        // Mongo rejects an array filter the update does not use.
+        if (activity.fired.length) {
+            $set['rules.$[fired].lastFiredAt'] = at;
+            arrayFilters.push({
+                'fired.uuid': { $in: activity.fired },
+                'fired.lastFiredAt': { $not: { $gte: since } },
+            });
+        }
+        await this.kodyRulesModel
+            .updateOne({ organizationId }, { $set }, { arrayFilters })
+            .exec();
     }
 
     async updateRulesStatusByFilter(

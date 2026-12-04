@@ -79,6 +79,7 @@ import {
     IKodyRuleDetector,
     IKodyRuleMemory,
     IKodyRules,
+    KodyRuleActivity,
     KodyRuleCentralizedStatus,
     KodyRuleRequestType,
     KodyRulesScope,
@@ -651,6 +652,18 @@ export class KodyRulesService implements IKodyRulesService {
             ruleId,
             pausedAts,
             digestedAt,
+        );
+    }
+
+    async recordRuleActivity(
+        organizationId: string,
+        activity: KodyRuleActivity,
+        at: Date,
+    ): Promise<void> {
+        return this.kodyRulesRepository.recordRuleActivity(
+            organizationId,
+            activity,
+            at,
         );
     }
 

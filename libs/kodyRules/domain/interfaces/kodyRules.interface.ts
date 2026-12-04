@@ -261,6 +261,22 @@ export interface IKodyRule {
      * same history that paused it.
      */
     resumedAt?: Date | null;
+    /**
+     * Stamped by the Kody Rules agent, at most once a day. `lastEvaluatedAt`:
+     * the rule was sent to the model in a review that answered.
+     * `lastFiredAt`: the model reported a violation of it.
+     * `activityTrackedSince`: the first stamp; the unused auto-pause never
+     * counts silence from before it.
+     */
+    lastEvaluatedAt?: Date | null;
+    lastFiredAt?: Date | null;
+    activityTrackedSince?: Date | null;
+}
+
+/** Rule uuids one review sent to the model, and those it found violated. */
+export interface KodyRuleActivity {
+    evaluated: string[];
+    fired: string[];
 }
 
 export type KodyRuleSourceFileIssue = 'not_a_rule_template';
