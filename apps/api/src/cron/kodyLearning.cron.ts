@@ -324,10 +324,10 @@ export class KodyLearningCronProvider {
                 return;
             }
 
-            // A repo that has never produced past-review rules (e.g. its owner
-            // skipped onboarding) still needs the one-time 3-month backfill the
-            // onboarding flow used to do; every other repo just needs the last
-            // week's delta. Partition the repos with a single lookup and run
+            // A repo that has never produced past-review rules (learning turned
+            // on after onboarding, or onboarding's own run failed) still needs
+            // the one-time 3-month backfill; every other repo just needs the
+            // last week's delta. Partition the repos with a single lookup and run
             // each window once (issue #1506).
             const repoIds = enabledRepos.map((repo) => repo.id);
 

@@ -61,7 +61,8 @@ export default function SelectReviewersPage() {
 
     const goNext = () => router.push(NEXT_STEP);
 
-    const handleContinue = async () => {
+    // Skipping saves the same choice as leaving the toggle off.
+    const saveAndContinue = async (learn: boolean) => {
         if (!teamId) {
             goNext();
             return;
@@ -72,8 +73,8 @@ export default function SelectReviewersPage() {
             // it sets its own value later in Settings.
             const result = await createOrUpdateCodeReviewParameter(
                 {
-                    kodyRulesGeneratorEnabled: learnFromPastReviews,
-                    ...(learnFromPastReviews && {
+                    kodyRulesGeneratorEnabled: learn,
+                    ...(learn && {
                         kodyLearningExcludedReviewers: excluded,
                     }),
                 },
@@ -226,7 +227,7 @@ export default function SelectReviewersPage() {
                             size="lg"
                             variant="cancel"
                             className="flex-1"
-                            onClick={goNext}
+                            onClick={() => saveAndContinue(false)}
                             disabled={isSaving}>
                             Skip for now
                         </Button>
@@ -234,7 +235,9 @@ export default function SelectReviewersPage() {
                             size="lg"
                             variant="primary"
                             className="flex-1"
-                            onClick={handleContinue}
+                            onClick={() =>
+                                saveAndContinue(learnFromPastReviews)
+                            }
                             loading={isSaving}
                             disabled={isSaving}>
                             Continue
