@@ -17,6 +17,11 @@ import {
 } from "@components/ui/select";
 import { Switch } from "@components/ui/switch";
 import { toast } from "@components/ui/toaster/use-toast";
+import {
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
+} from "@components/ui/tooltip";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { approveEgressHost } from "@services/runtime/api";
@@ -42,6 +47,7 @@ import {
     ArrowLeftIcon,
     ArrowRightIcon,
     CheckIcon,
+    CircleHelpIcon,
     CopyIcon,
     ExternalLinkIcon,
     GlobeIcon,
@@ -641,26 +647,68 @@ export const NewEnvironmentPage = () => {
                                                         <div className="flex flex-wrap items-center gap-3">
                                                             {selected.length >
                                                                 1 && (
-                                                                <label className="text-text-secondary flex cursor-pointer items-center gap-2 text-xs">
-                                                                    <Switch
-                                                                        size="sm"
-                                                                        checked={
-                                                                            repo.pairBranches
-                                                                        }
-                                                                        onCheckedChange={(
-                                                                            pairBranches,
-                                                                        ) =>
-                                                                            updateRepo(
-                                                                                repo.repositoryId,
-                                                                                {
-                                                                                    pairBranches,
-                                                                                },
-                                                                            )
-                                                                        }
-                                                                    />
-                                                                    Match PR
-                                                                    branch
-                                                                </label>
+                                                                <div className="flex items-center gap-1.5">
+                                                                    <label className="text-text-secondary flex cursor-pointer items-center gap-2 text-xs">
+                                                                        <Switch
+                                                                            size="sm"
+                                                                            checked={
+                                                                                repo.pairBranches
+                                                                            }
+                                                                            onCheckedChange={(
+                                                                                pairBranches,
+                                                                            ) =>
+                                                                                updateRepo(
+                                                                                    repo.repositoryId,
+                                                                                    {
+                                                                                        pairBranches,
+                                                                                    },
+                                                                                )
+                                                                            }
+                                                                        />
+                                                                        Match PR
+                                                                        branch
+                                                                    </label>
+                                                                    <Tooltip>
+                                                                        <TooltipTrigger
+                                                                            asChild>
+                                                                            <button
+                                                                                type="button"
+                                                                                aria-label="What Match PR branch means"
+                                                                                className="text-text-tertiary hover:text-text-primary inline-flex items-center rounded-full p-0.5 transition-colors">
+                                                                                <CircleHelpIcon className="size-3.5" />
+                                                                            </button>
+                                                                        </TooltipTrigger>
+                                                                        <TooltipContent className="max-w-xs text-xs leading-relaxed">
+                                                                            When
+                                                                            a PR
+                                                                            opens
+                                                                            in
+                                                                            another
+                                                                            repo
+                                                                            and
+                                                                            this
+                                                                            repo
+                                                                            has
+                                                                            an
+                                                                            open
+                                                                            PR
+                                                                            with
+                                                                            the
+                                                                            same
+                                                                            branch
+                                                                            name,
+                                                                            Kody
+                                                                            boots
+                                                                            both
+                                                                            PR
+                                                                            branches
+                                                                            together
+                                                                            instead
+                                                                            of
+                                                                            main.
+                                                                        </TooltipContent>
+                                                                    </Tooltip>
+                                                                </div>
                                                             )}
                                                             <Button
                                                                 type="button"
