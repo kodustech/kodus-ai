@@ -29,6 +29,7 @@ const reviewTasks: {
 ];
 const otherTasks: LlmTask[] = [
     "kodyRulesReview",
+    "ruleGeneration",
     "prSummary",
     "conversation",
     "businessValidation",
