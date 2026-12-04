@@ -1,6 +1,7 @@
 import { ExecutionContext, ForbiddenException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import {
     ITeamCliKeyService,
@@ -70,6 +71,7 @@ export class RuntimeCliOrJwtGuard extends AuthGuard('jwt') {
                 // so a non-UUID synthetic prefix like `team-key:...` throws invalid input syntax for type uuid.
                 uuid: UUID_RE.test(data.keyId) ? data.keyId : SYNTHETIC_TEAM_KEY_USER_UUID,
                 role: Role.OWNER,
+                status: STATUS.ACTIVE,
                 organization: { uuid: data.organization.uuid },
                 teams: [{ uuid: data.team.uuid }],
             };

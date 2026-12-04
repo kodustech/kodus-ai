@@ -1,5 +1,8 @@
 import { ExecutionContext } from '@nestjs/common';
 
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
+import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { UpdateEnvironmentRecipeUseCase } from '../application/use-cases/update-environment-recipe.use-case';
 import { RuntimeCliOrJwtGuard } from '../infrastructure/runtime-cli-auth.guard';
 
@@ -65,5 +68,12 @@ describe('UpdateEnvironmentRecipeUseCase + RuntimeCliOrJwtGuard regressions', ()
         await expect(guard.canActivate(ctx)).resolves.toBe(true);
         expect(req.user.uuid).toBe(KEY_ID);
         expect(UUID_RE.test(req.user.uuid)).toBe(true);
+        expect(req.user.status).toBe(STATUS.ACTIVE);
+
+        const policy = checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+        });
+        expect(policy({ can: () => true } as any, req)).toBe(true);
     });
 });
