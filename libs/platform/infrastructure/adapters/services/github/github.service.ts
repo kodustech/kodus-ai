@@ -23,6 +23,7 @@ import {
 } from '../integration-link-error';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
 import { extractDiffHunks } from './extract-diff-hunks';
+import { hunkNewRanges, keepHunksWithin } from './pr-owned-hunks';
 import { ConfigService } from '@nestjs/config';
 import { createAppAuth } from '@octokit/auth-app';
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
@@ -5137,25 +5138,59 @@ export class GithubService
         });
 
         const prFileNames = new Set(prFiles.map((f) => f.filename));
+        const prFilesByName = new Map(prFiles.map((f) => [f.filename, f]));
 
         // 5. Keep only files that exist in both compare AND PR file list.
         // A file the PR added and a later push deleted is in neither the base
         // nor the head, so the PR list no longer names it; a caller that asks
         // for removed files gets it too.
-        return compareFiles
-            .filter(
-                (file) =>
-                    prFileNames.has(file.filename) ||
-                    (keepRemovedFiles && file.status === 'removed'),
-            )
-            .map((file) => ({
+        //
+        // 6. A file in both lists keeps only its own hunks. The compare from
+        // the last reviewed commit also carries what a merge of the base
+        // branch brought in, and a line comment there is rejected with 422;
+        // `pulls.listFiles` holds the PR's diff against the current base, so
+        // its hunks are the lines a comment can sit on (#2838).
+        const files: Array<{
+            filename: string;
+            status: string;
+            additions: number;
+            deletions: number;
+            changes: number;
+            patch: string | undefined;
+        }> = [];
+
+        for (const file of compareFiles) {
+            const inPr = prFileNames.has(file.filename);
+            if (!inPr && !(keepRemovedFiles && file.status === 'removed')) {
+                continue;
+            }
+
+            let patch = patchOf(file);
+            if (inPr && patch) {
+                const prPatch = patchOf(prFilesByName.get(file.filename) ?? {});
+                const ranges = hunkNewRanges(prPatch);
+                if (ranges.length) {
+                    const restricted = keepHunksWithin(patch, ranges);
+                    if (restricted === null) {
+                        // Every hunk this compare reported came from the
+                        // merge, so the file has no line the PR changed.
+                        continue;
+                    }
+                    patch = restricted;
+                }
+            }
+
+            files.push({
                 filename: file.filename,
                 status: file.status,
                 additions: file.additions,
                 deletions: file.deletions,
                 changes: file.changes,
-                patch: patchOf(file),
-            }));
+                patch,
+            });
+        }
+
+        return files;
     }
 
     async getPullRequestFilesAtCommit(
