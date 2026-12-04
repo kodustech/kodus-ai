@@ -1265,3 +1265,91 @@ describe('testVertex — only a service account key reaches google-auth', () => 
         built.mockRestore();
     });
 });
+
+// 2026-11-30: a Test against an attacker-chosen baseURL came back 200 with a
+// non-JSON body, and the logs could not say where the probe had gone — they
+// carried provider and model, not the target. Each outcome line now names the
+// host (never the path, query or userinfo, which can hold a key) and the org.
+describe('logs where the probe went and for which org', () => {
+    type LogCall = [{ message?: string; metadata?: unknown }];
+    function useCaseWithLogSpies() {
+        const uc = useCase();
+        const log = jest
+            .spyOn((uc as any).logger, 'log')
+            .mockImplementation(() => undefined);
+        const warn = jest
+            .spyOn((uc as any).logger, 'warn')
+            .mockImplementation(() => undefined);
+        return { uc, log, warn };
+    }
+
+    it('a failed probe logs the host it called, without the path, query or credentials', async () => {
+        probeSlotCall.mockRejectedValue(
+            Object.assign(new Error('Invalid JSON response'), {
+                statusCode: 200,
+            }),
+        );
+        const { uc, warn } = useCaseWithLogSpies();
+
+        const res = await uc.execute(
+            {
+                provider: 'openai_compatible',
+                apiKey: 'sk-test',
+                model: 'm',
+                baseURL:
+                    'https://user:hunter2@gateway.example.com:8443/v1/secret-path?api-key=sk-leak',
+            },
+            'org-123',
+        );
+
+        expect(res.ok).toBe(false);
+        const call = (warn.mock.calls as LogCall[]).find((c) =>
+            String(c[0]?.message).includes('[LLM-ERROR]'),
+        )?.[0];
+        expect(call?.message).toContain('host=gateway.example.com:8443');
+        expect(call?.message).not.toMatch(/hunter2|sk-leak|secret-path/);
+        expect(call?.metadata).toEqual({ organizationId: 'org-123' });
+    });
+
+    it('a rejected baseURL logs the host it named and the org', async () => {
+        const { uc, warn } = useCaseWithLogSpies();
+
+        await expect(
+            uc.execute(
+                {
+                    provider: 'openai_compatible',
+                    apiKey: 'sk-test',
+                    model: 'm',
+                    baseURL: 'http://169.254.169.254.nip.io/latest',
+                },
+                'org-123',
+            ),
+        ).rejects.toThrow(BadRequestException);
+
+        const call = (warn.mock.calls as LogCall[]).find((c) =>
+            String(c[0]?.message).includes('rejected'),
+        )?.[0];
+        expect(call?.message).toContain('host=169.254.169.254.nip.io');
+        expect(call?.metadata).toEqual({ organizationId: 'org-123' });
+    });
+
+    it('a provider probed at its own endpoint logs no host', async () => {
+        probeSlotCall.mockResolvedValue({ latencyMs: 12 });
+        const { uc, log } = useCaseWithLogSpies();
+
+        await uc.execute(
+            {
+                provider: 'anthropic',
+                apiKey: 'sk-test',
+                model: 'claude-sonnet-5',
+            } as any,
+            'org-123',
+        );
+
+        const call = (log.mock.calls as LogCall[]).find((c) =>
+            String(c[0]?.message).includes('[LLM-SUCCESS]'),
+        )?.[0];
+        expect(call?.message).not.toContain('host=');
+        expect(call?.metadata).toEqual({ organizationId: 'org-123' });
+    });
+});

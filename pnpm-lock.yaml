@@ -267,6 +267,9 @@ importers:
       diff:
         specifier: '>=8.0.3'
         version: 9.0.0
+      disposable-email-domains-js:
+        specifier: 2.0.0
+        version: 2.0.0
       dotenv:
         specifier: ^17.4.2
         version: 17.4.2
@@ -5563,6 +5566,9 @@ packages:
   dir-glob@3.0.1:
     resolution: {integrity: sha512-WkrWp9GR4KXfKGYzOLmTuGVi1UWFfws377n9cc55/tb6DuqyF6pcQ5AbiHEshaDpY9v6oaSr2XCDidGmMwdzIA==}
     engines: {node: '>=8'}
+
+  disposable-email-domains-js@2.0.0:
+    resolution: {integrity: sha512-wAFA5AbDXoTwhkDO99fKBHT0EH00lb8FHr5BighwU+9sCSCJYuwUGVZKZexs1lmzDuqcvd7gmBybrKSIaopahg==}
 
   dockerfile-ast@0.7.1:
     resolution: {integrity: sha512-oX/A4I0EhSkGqrFv0YuvPkBUSYp1XiY8O8zAKc8Djglx8ocz+JfOr8gP0ryRMC2myqvDLagmnZaU9ot1vG2ijw==}
@@ -15261,6 +15267,8 @@ snapshots:
   dir-glob@3.0.1:
     dependencies:
       path-type: 4.0.0
+
+  disposable-email-domains-js@2.0.0: {}
 
   dockerfile-ast@0.7.1:
     dependencies:
