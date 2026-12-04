@@ -21,6 +21,7 @@ VIEWS=$WORKDIR/views
 BOOTSTRAP=/tmp/kodus-enroll.json
 SOCK=/run/kodus-hostinit/control.sock
 BUILDER=kodus/runtime-builder:dev-amd64
+BROWSER=kodus/runtime-browser:dev-amd64
 CELL_ENV=/etc/kodus/cell/cell.env
 # What the cell's preflight cannot pass before the host enrolled: the identity and what fleet-finish makes with it.
 PRE_ENROLL_FAILS="cell-cert machine-trust observer-tls policy-key trust-roots"
@@ -71,11 +72,13 @@ install -m 0755 -o root -g root "$PKG/entrypoint.sh" /usr/local/bin/agent37-entr
 
 log "4/8 the builder image (rootless BuildKit with the two patches of apps/runtime-cell/builder-image)"
 docker build -q -t "$BUILDER" "$PKG/builder-image" >/dev/null || die "the builder image did not build"
+log "   the browser runner image (apps/runtime-cell/browser-runner: Playwright and agent-browser on Chromium)"
+docker build -q -t "$BROWSER" "$PKG/browser-runner" >/dev/null || die "the browser runner image did not build"
 
 log "5/8 the cell, by the installer: a fleet host, nothing enrolled, nothing started"
 args=(install --profile docker-gvisor --fleet-bootstrap "$BOOTSTRAP" --cell-bin-dir "$PKG/bin" --builder-trust --reinstall-runsc --workdir "$WORKDIR")
 [ "$DEV" = 0 ] || args+=(--dev-cell)
-(cd "$PKG/installer" && KODUS_CELL_SYSTEMD_RUN=/run/kodus-hostinit KODUS_RUNTIME_BUILDER_IMAGE="$BUILDER" bash scripts/runtime/cell-host.sh "${args[@]}")
+(cd "$PKG/installer" && KODUS_CELL_SYSTEMD_RUN=/run/kodus-hostinit KODUS_RUNTIME_BUILDER_IMAGE="$BUILDER" KODUS_RUNTIME_BROWSER_IMAGE="$BROWSER" bash scripts/runtime/cell-host.sh "${args[@]}")
 
 log "6/8 the cell's arguments for this host"
 # The build state on the data disk (the root is an overlayfs: an overlay's upper layer cannot sit on it), the claims'

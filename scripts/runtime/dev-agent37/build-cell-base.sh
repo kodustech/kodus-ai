@@ -107,10 +107,12 @@ for b in cell egress injector observer reaper hostinit; do
     -o "$STAGE/pkg/bin/$b" "./cmd/$b")
 done
 
-log "2/7 the package: installer $INSTALLER_SHA (git archive), builder image context, entrypoint, base-setup"
+log "2/7 the package: installer $INSTALLER_SHA (git archive), builder and browser image contexts, entrypoint, base-setup"
 mkdir -p "$STAGE/pkg/installer"
 git -C "$INSTALLER" archive --format=tar "$INSTALLER_REF" scripts/runtime runtime | tar -x -C "$STAGE/pkg/installer"
 cp -R "$ROOT/apps/runtime-cell/builder-image" "$STAGE/pkg/builder-image"
+# The browser runner (ADR-071): without it the cell runs no browser probe, so a Run records no screen and no video.
+rsync -a --exclude node_modules "$ROOT/apps/runtime-cell/browser-runner/" "$STAGE/pkg/browser-runner/"
 cp "$HERE/entrypoint.sh" "$HERE/base-setup.sh" "$STAGE/pkg/"
 # No macOS metadata in the package (bsdtar would add xattr headers GNU tar warns about).
 COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$STAGE" -czf "$STAGE/pkg.tgz" pkg
