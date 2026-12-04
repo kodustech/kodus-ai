@@ -152,6 +152,24 @@ export class HumanReviewLabelsService {
         return name;
     }
 
+    private latestExecution(t: HumanReviewTarget) {
+        return this.executions.findLatestExecutionByFilters(
+            {
+                teamAutomation: { uuid: t.teamAutomationId },
+                repositoryId: t.repository.id,
+                pullRequestNumber: t.prNumber,
+            },
+            {
+                rethrow: true,
+                ignoreVerifiedNoChange: true,
+                repositoryInstance: {
+                    platform: PlatformType.GITHUB,
+                    host: t.providerHost,
+                },
+            },
+        );
+    }
+
     private async reconcile(key: string) {
         let revision: string | undefined;
         try {
@@ -168,22 +186,7 @@ export class HumanReviewLabelsService {
                 if (!row) return;
                 revision = row.revision;
                 const t = row.target;
-                const latest =
-                    await this.executions.findLatestExecutionByFilters(
-                        {
-                            teamAutomation: { uuid: t.teamAutomationId },
-                            repositoryId: t.repository.id,
-                            pullRequestNumber: t.prNumber,
-                        },
-                        {
-                            rethrow: true,
-                            ignoreVerifiedNoChange: true,
-                            repositoryInstance: {
-                                platform: PlatformType.GITHUB,
-                                host: t.providerHost,
-                            },
-                        },
-                    );
+                const latest = await this.latestExecution(t);
                 const trusted =
                     latest?.status === AutomationStatus.SUCCESS &&
                     latest.dataExecution?.platformType ===
@@ -284,6 +287,21 @@ export class HumanReviewLabelsService {
                         baseSha: pending.baseSha,
                         reason: pending.reason,
                     };
+                    const current = await this.git.getPullRequest(
+                        { ...t, includeLabels: true },
+                        PlatformType.GITHUB,
+                    );
+                    if (
+                        current?.state !== 'open' ||
+                        current.head?.sha !== pending.headSha ||
+                        current.base?.sha !== pending.baseSha ||
+                        githubReviewHost(current.prURL) !== t.providerHost ||
+                        !Array.isArray(current.labels) ||
+                        approvalPrMetadataKey(current) !== pending.metadataKey
+                    )
+                        continue;
+                    if ((await this.latestExecution(t))?.uuid !== latest.uuid)
+                        continue;
                     const promoted = await this.db.transaction(async (tx) => {
                         const locked = await tx.query(
                             `SELECT key FROM ${table} WHERE key=$1 AND revision=$2 FOR UPDATE`,
