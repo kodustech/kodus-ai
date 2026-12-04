@@ -9,9 +9,6 @@ import { RuntimeBillingCard } from "./runtime-billing-card";
 jest.mock("@services/runtime/queries", () => ({
     useRuntimeBillingSummary: jest.fn(),
 }));
-jest.mock("src/features/ee/byok/_hooks/use-kodus-credit-balance", () => ({
-    KODUS_CREDITS_PATH: "/byok#kodus",
-}));
 const result = (data: unknown) =>
     (useRuntimeBillingSummary as jest.Mock).mockReturnValue({ data });
 
@@ -20,7 +17,7 @@ it("hides compute when Runtime is unreleased", () => {
     expect(render(<RuntimeBillingCard />).container).toBeEmptyDOMElement();
 });
 
-it("shows the org allowance, wallet, and collapsible machine rates", () => {
+it("shows the org allowance, reset date, and collapsible machine rates", () => {
     result({
         period: {
             start: "2026-12-01T00:00:00.000Z",
@@ -48,13 +45,13 @@ it("shows the org allowance, wallet, and collapsible machine rates", () => {
     expect(screen.getByText("/ 2,000 min")).toBeVisible();
     expect(screen.getByText("Teams · 1,000 min/seat/mo")).toBeVisible();
     expect(screen.getByText("Resets Jan 1")).toBeVisible();
-    expect(screen.getByText("$7.50")).toBeVisible();
-    expect(screen.getByRole("link", { name: /Manage balance/ })).toHaveAttribute(
-        "href",
-        "/byok#kodus",
-    );
+    expect(
+        screen.getByRole("link", { name: /Usage breakdown/ }),
+    ).toHaveAttribute("href", "/runtime/settings/usage");
 
-    expect(screen.queryByRole("table", { name: "Runtime machine rates" })).toBeNull();
+    expect(
+        screen.queryByRole("table", { name: "Runtime machine rates" }),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Machine rates/ }));
     expect(screen.getByText("$0.001")).toBeVisible();
 });
