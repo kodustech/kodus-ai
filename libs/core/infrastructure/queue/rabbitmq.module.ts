@@ -33,6 +33,19 @@ export interface RabbitMQWrapperOptions {
 }
 
 /**
+ * How long a worker or webhook waits at boot for the AMQP connection and its
+ * channels before it fails.
+ *
+ * The channels are set up while Nest is still building the rest of the app,
+ * so on a busy host their setup waits on the event loop: on a worker under
+ * load (Dec 2026) the connection opened at once and the channels four to
+ * eight seconds later, past the old 5 s, and the worker died at boot on every
+ * try although the broker was healthy. 30 s still fails a missing broker well
+ * inside the task's health check grace period.
+ */
+export const RABBITMQ_CONNECTION_INIT_TIMEOUT_MS = 30_000;
+
+/**
  * Which @RabbitSubscribe handlers golevelup registers. `enableConsumers`
  * only gates handlers declared on controllers: handlers on providers
  * register whenever `registerHandlers` is on (golevelup's default), which
@@ -133,7 +146,7 @@ export class RabbitMQWrapperModule {
                     ),
                     connectionInitOptions: {
                         wait: waitForConnection,
-                        timeout: 5000,
+                        timeout: RABBITMQ_CONNECTION_INIT_TIMEOUT_MS,
                     },
 
                     connectionManagerOptions: {

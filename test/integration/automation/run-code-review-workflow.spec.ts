@@ -1,3 +1,4 @@
+import { ICodeManagementService } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { RunCodeReviewAutomationUseCase } from '@libs/ee/automation/runCodeReview.use-case';
@@ -161,9 +162,11 @@ describe('Code Review Workflow Logic Integrity (No AST)', () => {
         _llmAnalysisService = module.get(LLM_ANALYSIS_SERVICE_TOKEN);
 
         const factory = module.get(PlatformIntegrationFactory);
+        // GithubService leaves four ICodeManagementService methods out; the
+        // platform module registers it through the same assertion.
         factory.registerCodeManagementService(
             PlatformType.GITHUB,
-            githubService,
+            githubService as unknown as ICodeManagementService,
         );
     });
 

@@ -2,6 +2,7 @@ import { STATUS } from '@libs/core/infrastructure/config/types/database/status.t
 import { MetricsCollectorService } from '@libs/core/infrastructure/metrics/metrics-collector.service';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { IUsersService } from '@libs/identity/domain/user/contracts/user.service.contract';
+import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 
 import { NotificationEvent } from '../domain/catalog/events';
 import {
@@ -87,6 +88,14 @@ const makeDispatcher = () => {
         usersService as unknown as IUsersService,
         sseService,
         metricsCollector as unknown as MetricsCollectorService,
+        // A lookup that fails: readersOf falls back to owners, which is what
+        // these specs exercised when the service was left out. Specs about
+        // read scopes build their own (restrictionsBy below).
+        {
+            restrictionsFor: jest
+                .fn()
+                .mockRejectedValue(new Error('no read scope in this spec')),
+        } as unknown as ConnectionAccessService,
     );
 
     return {

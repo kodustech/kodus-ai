@@ -1,5 +1,5 @@
 import { createLogger } from '@libs/core/log/logger';
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PostHog } from 'posthog-node';
 
@@ -57,17 +57,52 @@ export interface FeatureEvaluationContext {
     groups?: Record<string, string | undefined>;
 }
 
+/** What a graceful shutdown waits for queued events before giving up. */
+const SHUTDOWN_TIMEOUT_MS = 5_000;
+
 @Injectable()
-export class PostHogProvider implements IPostHogProvider {
+export class PostHogProvider
+    implements IPostHogProvider, OnApplicationShutdown
+{
     private readonly logger = createLogger(PostHogProvider.name);
     private readonly client: PostHog | null = null;
+    private shutdownStarted = false;
 
     constructor(configService: ConfigService) {
         const apiKey = configService.get<string>('API_POSTHOG_KEY');
         if (apiKey) {
+            // posthog-node 6 disables itself, with one generic console line,
+            // when handed a personal API key; 5.x sent it and PostHog
+            // rejected the events. Name the variable (never the key) so the
+            // dead analytics and the flags that now all evaluate false are
+            // traced to config.
+            if (apiKey.trim().startsWith('phx_')) {
+                this.logger.error({
+                    message:
+                        'API_POSTHOG_KEY holds a personal API key (phx_); posthog-node 6 disables the client, so no events are sent and every feature flag evaluates false. Use the project API key (phc_).',
+                    context: PostHogProvider.name,
+                });
+            }
             this.client = new PostHog(apiKey, {
                 host: 'https://us.i.posthog.com',
             });
+        }
+    }
+
+    /**
+     * The SDK batches events in memory (flushed every 5 s or 20 events), so
+     * without this everything captured in the last seconds before a deploy's
+     * SIGTERM is dropped. Runs through `enableShutdownHooks()` in each app.
+     */
+    async onApplicationShutdown(): Promise<void> {
+        if (!this.client || this.shutdownStarted) {
+            return;
+        }
+        this.shutdownStarted = true;
+        try {
+            await this.client.shutdown(SHUTDOWN_TIMEOUT_MS);
+        } catch (error) {
+            this.swallow('shutdown', 'flush on shutdown', error);
         }
     }
 

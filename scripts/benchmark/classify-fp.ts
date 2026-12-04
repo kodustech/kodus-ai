@@ -205,7 +205,8 @@ class FPClassifier {
           {
             model: this.model,
             max_tokens: 256,
-            temperature: 0,
+            // No temperature: @anthropic-ai/sdk 1.x sends anthropic-version 2026-10-21,
+            // which rejects temperature/top_p/top_k with a 400 (any value).
             system: "You are a precise code review error-attribution analyst. Always respond with valid JSON.",
             messages: [{ role: "user", content: prompt }],
           },

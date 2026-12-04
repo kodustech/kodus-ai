@@ -27,7 +27,8 @@ import {
     effectiveRiskCriteria,
 } from './default-risk-criteria';
 
-const ids = (rules: Array<{ id: string }>) => rules.map((rule) => rule.id);
+const ids = (rules: ReadonlyArray<{ id: string }>) =>
+    rules.map((rule) => rule.id);
 const file = (filename: string) =>
     ({ filename, status: 'modified', additions: 1, deletions: 1 }) as any;
 

@@ -162,6 +162,16 @@ import {
 const AWARD_EMOJI_CONCURRENCY = 5;
 
 /**
+ * gitbeaker 44 types `Repositories.allRepositoryTrees` as keyset-only. GitLab
+ * also pages the tree by offset, which is what these calls have always sent
+ * (no `pagination` param, followed through the `Link` header) and what every
+ * self-managed version answers; the request is the same one 43.x built.
+ */
+type OffsetTreeOptions = Parameters<
+    InstanceType<typeof Gitlab>['Repositories']['allRepositoryTrees']
+>[1] & { showExpanded?: false };
+
+/**
  * gitbeaker's `.all()` follows the `link` header until the collection is
  * exhausted, and without `perPage` that walks GitLab's default of 20 per page
  * — a merge request with 200 discussions costs 10 sequential round trips
@@ -1563,7 +1573,7 @@ export class GitlabService implements Omit<
 
             const gitlabAPI = this.instanceGitlabApi(authDetails);
 
-            const projects = await gitlabAPI.Projects.all({
+            const projects = await gitlabAPI.Projects.all<false, 'offset'>({
                 perPage: 50,
                 membership: true,
                 statistics: true,
@@ -1677,7 +1687,7 @@ export class GitlabService implements Omit<
 
             const gitlabAPI = this.instanceGitlabApi(gitlabAuthDetail);
 
-            const projects = await gitlabAPI.Projects.all({
+            const projects = await gitlabAPI.Projects.all<false, 'offset'>({
                 perPage: 100,
                 membership: true,
                 statistics: true,
@@ -6318,7 +6328,7 @@ export class GitlabService implements Omit<
                                 recursive: scan.recursive,
                                 perPage: 100,
                                 ...(scan.path ? { path: scan.path } : {}),
-                            },
+                            } as OffsetTreeOptions,
                         );
 
                     for (const file of trees ?? []) {
@@ -6719,7 +6729,7 @@ export class GitlabService implements Omit<
                 params.repositoryId,
                 {
                     recursive: true,
-                },
+                } as OffsetTreeOptions,
             );
 
             return tree.map((item: any) => ({

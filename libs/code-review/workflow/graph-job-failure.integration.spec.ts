@@ -30,6 +30,9 @@ function sleep(ms: number): Promise<void> {
 }
 
 function asQueryFailed(driver: unknown, query: string): QueryFailedError {
+    if (!(driver instanceof Error)) {
+        throw new Error(`expected a driver error, got ${String(driver)}`);
+    }
     return new QueryFailedError(query, [], driver);
 }
 

@@ -8,6 +8,14 @@ import {
 } from './bounded-memory-store';
 
 /**
+ * A cache over `store` built like GlobalCacheModule builds it: a Keyv 6
+ * instance (the root `keyv`) handed to cache-manager, whose own typings name
+ * the Keyv 5 it depends on, hence the cast.
+ */
+const cacheOver = (store: BoundedMemoryStore) =>
+    createCache({ stores: [new Keyv({ store }) as never] });
+
+/**
  * The global cache must stay bounded whatever keys it gets: the GitHub client
  * caches file contents under blob-sha keys that are almost never read again.
  */
@@ -16,7 +24,7 @@ describe('BoundedMemoryStore', () => {
 
     it('keeps the cache bounded under keys that are never read again', async () => {
         const store = new BoundedMemoryStore(bounds);
-        const cache = createCache({ stores: [new Keyv({ store })] });
+        const cache = cacheOver(store);
         const file = 'x'.repeat(4_000);
 
         // A day of reviews: every commit brings new blob shas.
@@ -30,6 +38,9 @@ describe('BoundedMemoryStore', () => {
 
         expect(store.size).toBeLessThanOrEqual(bounds.maxEntries);
         expect(store.heldBytes).toBeLessThanOrEqual(bounds.maxBytes);
+        // The bytes are really counted: Keyv 6 hands `{ value, expires }`
+        // records, which a flat size per record would leave near zero.
+        expect(store.heldBytes).toBeGreaterThan(bounds.maxBytes - 8_000);
         // The newest entry is still served.
         expect(await cache.get('gh:contents:org/repo:1999:src/a.ts')).toBe(
             file,
@@ -93,7 +104,7 @@ describe('BoundedMemoryStore', () => {
     // file contents, the author got it again every few hours.
     it('keeps a small flag while large values pour through', async () => {
         const store = new BoundedMemoryStore(bounds);
-        const cache = createCache({ stores: [new Keyv({ store })] });
+        const cache = cacheOver(store);
         await cache.set(
             'notif-rate:review_skipped_no_license:org:author',
             true,
@@ -127,7 +138,7 @@ describe('BoundedMemoryStore', () => {
         // push the live flag out.
         it('drops expired entries before a live one', async () => {
             const store = new BoundedMemoryStore(bounds);
-            const cache = createCache({ stores: [new Keyv({ store })] });
+            const cache = cacheOver(store);
             await cache.set(FLAG, true, DAY);
 
             // One short-lived key every 50 ms: about 20 are live at a time,
@@ -152,7 +163,7 @@ describe('BoundedMemoryStore', () => {
                 ...bounds,
                 maxBytes: 10_000_000,
             });
-            const cache = createCache({ stores: [new Keyv({ store })] });
+            const cache = cacheOver(store);
             await cache.set(FLAG, true, DAY);
 
             for (let i = 0; i < 3 * bounds.maxEntries; i++) {
@@ -216,7 +227,7 @@ describe('BoundedMemoryStore', () => {
 
         it('still serves a live entry whose TTL has not passed', async () => {
             const store = new BoundedMemoryStore({ ...bounds, maxEntries: 2 });
-            const cache = createCache({ stores: [new Keyv({ store })] });
+            const cache = cacheOver(store);
             await cache.set('a', 'v', 10_000);
             await cache.set('b', 'v', 1_000);
             jest.advanceTimersByTime(5_000);
@@ -316,5 +327,21 @@ describe('sizeOf', () => {
 
     it('counts a character outside the Basic Multilingual Plane at two', () => {
         expect(sizeOf('ok 🙂')).toBe(10);
+    });
+
+    // Keyv 6's memory adapter stores `{ value: <serialized>, expires }`.
+    it('counts the serialized value of a Keyv 6 memory record', () => {
+        const serialized = JSON.stringify({ value: 'x'.repeat(1_000) });
+        expect(sizeOf({ value: serialized, expires: Date.now() })).toBe(
+            serialized.length,
+        );
+        expect(sizeOf({ value: serialized, expires: undefined })).toBe(
+            serialized.length,
+        );
+    });
+
+    it('counts any other object small but never free', () => {
+        expect(sizeOf({ value: 1 })).toBe(64);
+        expect(sizeOf(42)).toBe(64);
     });
 });

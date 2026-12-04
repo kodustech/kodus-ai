@@ -152,7 +152,7 @@ describe('Kody Rule evidence deadline', () => {
     it('withholds a candidate once the deadline expires without asking for a verdict', async () => {
         const judge = jest
             .spyOn(LLM, 'run')
-            .mockResolvedValue({ verdict: 'satisfied' });
+            .mockResolvedValue({ verdict: 'satisfied' } as never);
         const deadline = Date.now() + 50;
         jest.spyOn(Date, 'now').mockReturnValue(deadline);
         await expect(verify()(candidate, shard, deadline)).rejects.toThrow(
@@ -364,7 +364,7 @@ describe('Kody Rule evidence deadline', () => {
     ) => {
         const judge = jest
             .spyOn(LLM, 'run')
-            .mockResolvedValue({ verdict: 'satisfied' });
+            .mockResolvedValue({ verdict: 'satisfied' } as never);
         await expect(
             verifier(prBody)(candidate, shard, Date.now() + 60_000),
         ).resolves.toBe('satisfied');
@@ -466,7 +466,7 @@ describe('Kody Rule evidence deadline', () => {
                 rationale: 'The title is "update".',
                 path: 'PR title',
                 line: 0,
-            });
+            } as never);
 
             await expect(
                 kodyRuleEvidenceVerifier(
@@ -542,7 +542,7 @@ describe('Kody Rule evidence deadline', () => {
         async (remaining, expected) => {
             const judge = jest
                 .spyOn(LLM, 'run')
-                .mockResolvedValue({ verdict: 'satisfied' });
+                .mockResolvedValue({ verdict: 'satisfied' } as never);
             const now = Date.now();
             jest.spyOn(Date, 'now').mockReturnValue(now);
             await expect(

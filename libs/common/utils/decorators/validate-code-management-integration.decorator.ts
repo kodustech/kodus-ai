@@ -27,7 +27,13 @@ export function ValidateCodeManagementIntegration(
     ) {
         const originalMethod = descriptor.value;
 
-        descriptor.value = async function (...args: any[]) {
+        descriptor.value = async function (
+            this: {
+                codeManagementService?: ICodeManagementService;
+                logger?: SimpleLogger;
+            },
+            ...args: any[]
+        ) {
             const organizationAndTeamData =
                 extractOrganizationAndTeamData(args);
 

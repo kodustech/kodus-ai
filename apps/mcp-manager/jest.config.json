@@ -1,24 +1,36 @@
 {
-  "preset": "ts-jest",
-  "testEnvironment": "node",
-  "moduleFileExtensions": ["js", "json", "ts"],
-  "rootDir": ".",
-  "testRegex": ".spec.ts$",
-  "moduleNameMapper": {
-    "^@libs/(.*)$": "<rootDir>/../../libs/$1"
-  },
-  "transform": {
-    "^.+\\.(t|j)s$": ["ts-jest", {
-      "useESM": false,
-      "tsconfig": {
-        "module": "commonjs"
-      }
-    }]
-  },
-  "collectCoverageFrom": ["**/*.(t|j)s"],
-  "coverageDirectory": "../coverage",
-  "coveragePathIgnorePatterns": ["dist", "node_modules", "test", "src/main.ts", ".eslintrc.js"],
-  "transformIgnorePatterns": [
-    "node_modules/(?!(chalk|ansi-styles)/)"
-  ]
+    "testEnvironment": "node",
+    "moduleFileExtensions": ["js", "json", "ts"],
+    "rootDir": ".",
+    "testRegex": ".spec.ts$",
+    "moduleNameMapper": {
+        "^@libs/(.*)$": "<rootDir>/../../libs/$1"
+    },
+    "transform": {
+        "^.+\\.(t|j)s$": [
+            "@swc/jest",
+            {
+                "jsc": {
+                    "parser": {
+                        "syntax": "typescript",
+                        "decorators": true
+                    },
+                    "transform": {
+                        "legacyDecorator": true,
+                        "decoratorMetadata": true
+                    }
+                }
+            }
+        ]
+    },
+    "collectCoverageFrom": ["**/*.(t|j)s"],
+    "coverageDirectory": "../coverage",
+    "coveragePathIgnorePatterns": [
+        "dist",
+        "node_modules",
+        "test",
+        "src/main.ts",
+        ".eslintrc.js"
+    ],
+    "transformIgnorePatterns": ["node_modules/(?!(chalk|ansi-styles)/)"]
 }

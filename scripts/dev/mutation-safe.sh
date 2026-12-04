@@ -44,6 +44,11 @@ node -e '
   const cfg = JSON.parse(fs.readFileSync("stryker.config.json", "utf8"));
   cfg.inPlace = false;               // NEVER edit the real working tree
   cfg.cleanTempDir = true;
+  // A sandbox run rewrites tsconfig "extends"/"references" through the
+  // TypeScript compiler API, which TypeScript 7 does not ship (the import
+  // crashes). The copy keeps the tree layout, so the paths stay right and
+  // jest (swc) never reads tsconfig: point Stryker at no tsconfig at all.
+  cfg.tsconfigFile = ".stryker-no-tsconfig.json";
   // Keep the sandbox copy tiny: skip heavy non-source trees so the copy is fast
   // and never fills the disk (docs dossiers, worktrees, build output, caches).
   cfg.ignorePatterns = [
