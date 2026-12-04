@@ -161,11 +161,11 @@ describe("Environment page", () => {
         expect(section("Environment variables")).toBeInTheDocument();
     });
 
-    it("shows only Advanced controls on the Advanced tab without duplicating Last setup", () => {
+    it("shows only Advanced controls on the Advanced tab without duplicating Last setup or showing Machines kept ready on cloud", () => {
         mockEnvironment.data = env();
         render(<EnvironmentDetailPage environmentId="env-1" />);
         fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
-        expect(fold("Machines kept ready")).toBeInTheDocument();
+        expect(fold("Machines kept ready")).not.toBeInTheDocument();
         expect(screen.queryByText("warm pool form")).not.toBeInTheDocument();
         expect(fold("Last setup")).not.toBeInTheDocument();
     });

@@ -63,6 +63,7 @@ import {
     useRuntimeEnvironments,
     useRuntimeSettings,
 } from "@services/runtime/queries";
+import { isSelfHosted } from "src/core/utils/self-hosted";
 import { decodeRouteParam } from "@services/runtime/route-params";
 import {
     ActivityIcon,
@@ -618,7 +619,7 @@ export const EnvironmentDetailPage = ({
                                         />
                                     )}
                                 </RuntimeDisclosure>
-                                {env.pool && (
+                                {isSelfHosted && env.pool && (
                                     <RuntimeDisclosure
                                         title="Machines kept ready"
                                         summary="Count, schedule and monthly budget">
