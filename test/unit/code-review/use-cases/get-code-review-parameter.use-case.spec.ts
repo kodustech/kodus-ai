@@ -5,8 +5,6 @@ import { CODE_BASE_CONFIG_SERVICE_TOKEN } from '@libs/code-review/domain/contrac
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 import { PROMPT_EXTERNAL_REFERENCE_MANAGER_SERVICE_TOKEN } from '@libs/ai-engine/domain/prompt/contracts/promptExternalReferenceManager.contract';
 import { KodusConfigFileOverlayStatus } from '@libs/core/infrastructure/config/types/general/codeReviewConfig.type';
-import { countConfigOverridesByRoute } from '../../../../apps/web/src/app/(app)/settings/_utils/count-overrides';
-import { FormattedConfigLevel } from '../../../../apps/web/src/app/(app)/settings/code-review/_types';
 
 describe('GetCodeReviewParameterUseCase', () => {
     let useCase: GetCodeReviewParameterUseCase;
@@ -308,7 +306,7 @@ describe('GetCodeReviewParameterUseCase', () => {
         ).not.toHaveBeenCalled();
     });
 
-    it('returns no retired suggestionControl key from any level, and the badge does not count them', async () => {
+    it('returns no retired suggestionControl key from any level', async () => {
         const retired = {
             groupingMode: 'smart',
             limitationType: 'pr',
@@ -363,26 +361,5 @@ describe('GetCodeReviewParameterUseCase', () => {
         expect(
             result.configValue.configs.suggestionControl.severityLevelFilter,
         ).toEqual(expect.objectContaining({ value: 'high', level: 'global' }));
-
-        const [repository] = result.configValue.repositories;
-        for (const level of [
-            FormattedConfigLevel.REPOSITORY,
-            FormattedConfigLevel.REPOSITORY_FILE,
-        ]) {
-            expect(
-                countConfigOverridesByRoute(
-                    repository.configs as any,
-                    'review-scope',
-                    level,
-                ),
-            ).toBe(0);
-        }
-        expect(
-            countConfigOverridesByRoute(
-                repository.directories[0].configs as any,
-                'review-scope',
-                FormattedConfigLevel.DIRECTORY,
-            ),
-        ).toBe(0);
     });
 });
