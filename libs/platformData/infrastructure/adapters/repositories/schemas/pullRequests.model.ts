@@ -124,6 +124,7 @@ export class PullRequestsModel extends CoreDocument {
             };
             priorityStatus: PriorityStatus;
             deliveryStatus: DeliveryStatus;
+            executionId?: string;
             brokenKodyRulesIds?: string[];
             implementationStatus: {
                 type: string;
@@ -206,6 +207,7 @@ export class PullRequestsModel extends CoreDocument {
         brokenKodyRulesIds?: string[];
         priorityStatus?: PriorityStatus;
         deliveryStatus: DeliveryStatus;
+        executionId?: string;
         comment?: {
             id: number;
             pullRequestReviewId: number;
