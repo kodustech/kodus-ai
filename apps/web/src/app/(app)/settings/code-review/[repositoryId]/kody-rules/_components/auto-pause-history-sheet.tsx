@@ -59,11 +59,11 @@ const HistoryRow = ({
             {item.ruleExists ? (
                 <NextLink
                     href={ruleLink(item)}
-                    className="text-text-primary text-sm font-semibold hover:underline">
+                    className="text-text-primary min-w-0 text-sm font-semibold wrap-anywhere hover:underline">
                     {item.ruleTitle}
                 </NextLink>
             ) : (
-                <span className="text-text-primary text-sm font-semibold">
+                <span className="text-text-primary min-w-0 text-sm font-semibold wrap-anywhere">
                     {item.ruleTitle}
                 </span>
             )}
