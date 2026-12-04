@@ -4,6 +4,13 @@ import { useState } from "react";
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@components/ui/button";
+import {
+    Dialog,
+    DialogContent,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from "@components/ui/dialog";
 import { Heading } from "@components/ui/heading";
 import { Input } from "@components/ui/input";
 import { Label } from "@components/ui/label";
@@ -911,10 +918,37 @@ export const NewEnvironmentPage = () => {
                                             </div>
                                         )}
 
-                                        {showVarForm ? (
-                                            <div className="border-card-lv3/60 bg-background/60 flex flex-col gap-3 rounded-lg border p-4">
-                                                <div className="grid gap-3 sm:grid-cols-2">
-                                                    <div className="flex flex-col gap-1">
+                                        <div>
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="secondary"
+                                                leftIcon={<PlusIcon />}
+                                                onClick={() =>
+                                                    setShowVarForm(true)
+                                                }>
+                                                Add variable
+                                            </Button>
+                                        </div>
+
+                                        <Dialog
+                                            open={showVarForm}
+                                            onOpenChange={(open) => {
+                                                setShowVarForm(open);
+                                                if (!open) {
+                                                    setVarName("");
+                                                    setVarValue("");
+                                                    setSecretHosts("");
+                                                }
+                                            }}>
+                                            <DialogContent className="max-w-md">
+                                                <DialogHeader>
+                                                    <DialogTitle>
+                                                        Add environment variable
+                                                    </DialogTitle>
+                                                </DialogHeader>
+                                                <div className="flex flex-col gap-4">
+                                                    <div className="flex flex-col gap-1.5">
                                                         <Label htmlFor="wizard-var-name">
                                                             Name
                                                         </Label>
@@ -935,7 +969,8 @@ export const NewEnvironmentPage = () => {
                                                             </span>
                                                         )}
                                                     </div>
-                                                    <div className="flex flex-col gap-1">
+
+                                                    <div className="flex flex-col gap-1.5">
                                                         <Label htmlFor="wizard-var-value">
                                                             Value
                                                         </Label>
@@ -967,10 +1002,8 @@ export const NewEnvironmentPage = () => {
                                                             </span>
                                                         )}
                                                     </div>
-                                                </div>
 
-                                                <div className="grid gap-3 sm:grid-cols-2">
-                                                    <div className="flex flex-col gap-1">
+                                                    <div className="flex flex-col gap-1.5">
                                                         <Label htmlFor="wizard-var-type">
                                                             Type
                                                         </Label>
@@ -991,16 +1024,15 @@ export const NewEnvironmentPage = () => {
                                                             </SelectTrigger>
                                                             <SelectContent>
                                                                 <SelectItem value="plain">
-                                                                    Non-secret
-                                                                    (always
-                                                                    visible)
+                                                                    Non-secret —
+                                                                    always
+                                                                    visible
                                                                 </SelectItem>
                                                                 {canManageSecrets && (
                                                                     <SelectItem value="secret">
-                                                                        Secret
-                                                                        (encrypted
-                                                                        in
-                                                                        Kodus)
+                                                                        Secret —
+                                                                        encrypted
+                                                                        in Kodus
                                                                     </SelectItem>
                                                                 )}
                                                             </SelectContent>
@@ -1008,7 +1040,7 @@ export const NewEnvironmentPage = () => {
                                                     </div>
 
                                                     {varType === "secret" && (
-                                                        <div className="flex flex-col gap-1">
+                                                        <div className="flex flex-col gap-1.5">
                                                             <Label htmlFor="wizard-secret-hosts">
                                                                 Allowed hosts
                                                             </Label>
@@ -1025,6 +1057,13 @@ export const NewEnvironmentPage = () => {
                                                                     )
                                                                 }
                                                             />
+                                                            <span className="text-text-tertiary text-xs">
+                                                                The secret is
+                                                                injected only on
+                                                                outbound
+                                                                requests to
+                                                                these hosts.
+                                                            </span>
                                                             {secretHostsErr && (
                                                                 <span className="text-danger text-xs">
                                                                     {
@@ -1035,11 +1074,10 @@ export const NewEnvironmentPage = () => {
                                                         </div>
                                                     )}
                                                 </div>
-
-                                                <div className="flex justify-end gap-2">
+                                                <DialogFooter>
                                                     <Button
                                                         type="button"
-                                                        size="sm"
+                                                        size="md"
                                                         variant="cancel"
                                                         onClick={() =>
                                                             setShowVarForm(
@@ -1050,7 +1088,7 @@ export const NewEnvironmentPage = () => {
                                                     </Button>
                                                     <Button
                                                         type="button"
-                                                        size="sm"
+                                                        size="md"
                                                         variant="primary"
                                                         disabled={!canSaveVar}
                                                         loading={
@@ -1059,22 +1097,9 @@ export const NewEnvironmentPage = () => {
                                                         onClick={saveVariable}>
                                                         Add variable
                                                     </Button>
-                                                </div>
-                                            </div>
-                                        ) : (
-                                            <div>
-                                                <Button
-                                                    type="button"
-                                                    size="sm"
-                                                    variant="secondary"
-                                                    leftIcon={<PlusIcon />}
-                                                    onClick={() =>
-                                                        setShowVarForm(true)
-                                                    }>
-                                                    Add variable
-                                                </Button>
-                                            </div>
-                                        )}
+                                                </DialogFooter>
+                                            </DialogContent>
+                                        </Dialog>
 
                                         <div className="flex justify-end gap-2">
                                             <Button
