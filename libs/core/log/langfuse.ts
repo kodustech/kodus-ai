@@ -95,12 +95,11 @@ export function createLangfuseSpanProcessor(): LangfuseSpanProcessor | null {
 
 /**
  * Register the Langfuse span processor on a dedicated `NodeTracerProvider`
- * and install it as the global provider. Use only when Sentry's OTel setup
- * did NOT run (no DSN configured) — otherwise the second
- * `trace.setGlobalTracerProvider` call is silently rejected by the OTel
- * ProxyTracerProvider and spans never reach Langfuse. When Sentry runs,
- * pass the processor to `Sentry.init({ openTelemetrySpanProcessors })`
- * instead so Sentry's own provider fans spans out to both.
+ * and install it as the global provider. Must be the first provider to
+ * register: a second `trace.setGlobalTracerProvider` is silently rejected by
+ * the OTel ProxyTracerProvider and spans never reach Langfuse. Sentry's init
+ * (`setupSentry`) leaves the global provider alone, so calling this after it
+ * is safe; `langfuse-export.wiring.spec.ts` pins that.
  *
  * Idempotent.
  */
@@ -121,7 +120,7 @@ export function registerLangfuseStandalone(): void {
  * without this, `telemetry` / `experimental_telemetry` on generateText never
  * emit OTEL spans — only manual `@langfuse/tracing` observations show up.
  *
- * Call after `registerLangfuseStandalone()` (or Sentry OTel wiring) so the
+ * Call after `registerLangfuseStandalone()` so the
  * global TracerProvider already has the Langfuse span processor.
  * Idempotent; no-op when tracing is disabled.
  */

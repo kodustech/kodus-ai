@@ -266,6 +266,49 @@ describe('zodToStrictWireSchema', () => {
         ).validate({ mechanical: 'yes' });
         expect(result.success).toBe(false);
     });
+
+    // zod >= 4.5 compacts bare-type unions into a `type` array. The wire the
+    // review pipeline was measured with spelled them as `anyOf`; a dependency
+    // bump alone must not change what strict decoders compile.
+    const hasTypeArray = (node: unknown): boolean =>
+        !!node &&
+        typeof node === 'object' &&
+        (Array.isArray((node as any).type) ||
+            Object.values(node as object).some(hasTypeArray));
+
+    it.each(realSchemas)(
+        '%s → wire schema spells unions as anyOf, never a type array',
+        (_name, schema) => {
+            const wire = (zodToStrictWireSchema(schema) as any).jsonSchema;
+            expect(hasTypeArray(wire)).toBe(false);
+        },
+    );
+
+    it('nullable and bare-type unions come out exactly as zod 4.4 emitted them', () => {
+        const wire = (
+            zodToStrictWireSchema(
+                z.object({
+                    a: z.string().nullable().describe('d'),
+                    b: z.union([z.string(), z.number()]),
+                    c: z.union([z.string(), z.number(), z.null()]),
+                    d: z.number().int().nullable(),
+                }),
+            ) as any
+        ).jsonSchema;
+
+        // Serialized, so key order is pinned too (it is what goes on the wire).
+        expect(JSON.stringify(wire.properties.a)).toBe(
+            '{"anyOf":[{"type":"string"},{"type":"null"}],"description":"d"}',
+        );
+        expect(wire.properties.b).toEqual({
+            anyOf: [{ type: 'string' }, { type: 'number' }],
+        });
+        expect(wire.properties.c).toEqual({
+            anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'null' }],
+        });
+        expect(wire.properties.d.anyOf[1]).toEqual({ type: 'null' });
+        expect(wire.required).toEqual(['a', 'b', 'c', 'd']);
+    });
 });
 
 /**

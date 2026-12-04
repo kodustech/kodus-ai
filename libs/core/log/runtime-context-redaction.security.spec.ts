@@ -38,11 +38,9 @@ describe('Runtime model-turn context redaction', () => {
     });
 
     it('is filtered by the installed Sentry request-header collector too', () => {
+        // The @sentry/core the installed @sentry/nestjs loads (11.x exports the collector as _INTERNAL_filterKeyValueData).
         const sentry = createRequire(require.resolve('@sentry/nestjs'));
-        const core = dirname(sentry.resolve('@sentry/core'));
-        const { filterKeyValueData } = sentry(
-            join(core, 'utils/data-collection/filterKeyValueData.js'),
-        );
+        const { _INTERNAL_filterKeyValueData: filterKeyValueData } = sentry('@sentry/core');
         const out = filterKeyValueData(
             {
                 'x-runtime-sealed-token': context,
@@ -55,4 +53,3 @@ describe('Runtime model-turn context redaction', () => {
     });
 });
 import { createRequire } from 'module';
-import { dirname, join } from 'path';

@@ -13,7 +13,16 @@ import {
     KodyRulesStatus,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
+import { z } from 'zod';
+
+import { McpToolDefinition } from '../types/mcp-tool.interface';
 import { KodyRulesTools } from './kodyRules.tools';
+
+// A tool may declare its output as a zod object or as a raw shape.
+const outputSchemaOf = (definition: McpToolDefinition) =>
+    definition.outputSchema instanceof z.ZodObject
+        ? definition.outputSchema
+        : z.object(definition.outputSchema);
 
 describe('KodyRulesTools.createKodyRule', () => {
     const baseUrl = 'https://app.kodus.io';
@@ -434,7 +443,7 @@ describe('KodyRulesTools rule listings', () => {
                 updatedAt: '2026-10-02T11:30:00.000Z',
             });
             expect(() =>
-                definition.outputSchema.parse(result.structuredContent),
+                outputSchemaOf(definition).parse(result.structuredContent),
             ).not.toThrow();
         },
     );
@@ -496,7 +505,7 @@ describe('KodyRulesTools rule listings', () => {
                 );
             }
             expect(() =>
-                definition.outputSchema.parse(result.structuredContent),
+                outputSchemaOf(definition).parse(result.structuredContent),
             ).not.toThrow();
         },
     );

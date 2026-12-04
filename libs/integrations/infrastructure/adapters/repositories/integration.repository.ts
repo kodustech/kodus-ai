@@ -87,7 +87,9 @@ export class IntegrationRepository implements IIntegrationRepository {
                     ...teamCondition,
                     ...authIntegrationCondition,
                 },
-                relations: ['authIntegration'],
+                relations: {
+                    authIntegration: true,
+                },
                 order: { createdAt: 'ASC' },
             };
 
@@ -137,7 +139,9 @@ export class IntegrationRepository implements IIntegrationRepository {
                     ...teamCondition,
                     ...authIntegrationCondition,
                 },
-                relations: ['authIntegration'],
+                relations: {
+                    authIntegration: true,
+                },
                 order: FIRST_ACTIVE,
             };
 
@@ -368,7 +372,10 @@ export class IntegrationRepository implements IIntegrationRepository {
                     } as any,
                     platform: platform,
                 },
-                relations: ['authIntegration', 'integrationConfigs'],
+                relations: {
+                    authIntegration: true,
+                    integrationConfigs: true,
+                },
                 order: {
                     updatedAt: 'DESC',
                 },

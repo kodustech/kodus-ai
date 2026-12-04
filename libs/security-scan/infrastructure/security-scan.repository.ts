@@ -309,7 +309,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                         ? { $push: { reported: { $each: appendReported } } }
                         : {}),
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
         return doc ? toRecord(doc) : null;
@@ -340,7 +340,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                         leaseExpiresAt: new Date(now.getTime() + leaseMs),
                     },
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
         return doc ? toRecord(doc) : null;

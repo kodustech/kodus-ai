@@ -45,7 +45,7 @@ const logger = createLogger('RepeatCheck');
 
 export interface RepeatCheckFinding {
     label?: string;
-    brokenKodyRulesIds?: string[];
+    brokenKodyRulesIds?: readonly string[];
     relevantFile?: string;
     relevantLinesStart?: number;
     relevantLinesEnd?: number;

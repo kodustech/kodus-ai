@@ -49,10 +49,10 @@ import {
     openInstallationState,
     sealInstallationState,
 } from './installation-authorization';
-import { throttling } from '@octokit/plugin-throttling';
+import { throttling, type ThrottlingOptions } from '@octokit/plugin-throttling';
 import { Octokit, RestEndpointMethodTypes } from '@octokit/rest';
 
-import * as moment from 'moment-timezone';
+import moment from 'moment-timezone';
 
 import pLimit from 'p-limit';
 import { v4 as uuidv4 } from 'uuid';
@@ -433,39 +433,15 @@ export class GithubService
         retry?: {
             doNotRetry: number[];
         };
-        throttle?: {
-            /** Clients with the same id share the plugin's write queues. */
-            id?: string;
-            onRateLimit: (
-                retryAfter: number,
-                options: { method: string; url: string },
-                octokit: Octokit,
-            ) => boolean;
-            onSecondaryRateLimit: (
-                retryAfter: number,
-                options: { method: string; url: string },
-                octokit: Octokit,
-            ) => boolean;
-        };
+        /** The throttling plugin's options. Clients with the same `id`
+         *  share the plugin's write queues. */
+        throttle?: ThrottlingOptions;
     }): Octokit {
         const baseUrl = this.getGithubApiBaseUrl(params.host);
-        const throttleConfig =
-            params.throttle ??
-            ({
-                onRateLimit: () => false,
-                onSecondaryRateLimit: () => false,
-            } as {
-                onRateLimit: (
-                    retryAfter: number,
-                    options: { method: string; url: string },
-                    octokit: Octokit,
-                ) => boolean;
-                onSecondaryRateLimit: (
-                    retryAfter: number,
-                    options: { method: string; url: string },
-                    octokit: Octokit,
-                ) => boolean;
-            });
+        const throttleConfig: ThrottlingOptions = params.throttle ?? {
+            onRateLimit: () => false,
+            onSecondaryRateLimit: () => false,
+        };
 
         // Use the enterprise plugin only for GHES hosts to avoid changing
         // endpoint behavior for github.com PAT integrations.

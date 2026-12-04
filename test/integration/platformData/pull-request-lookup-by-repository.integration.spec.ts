@@ -275,9 +275,12 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
                     organizationAndTeamData,
                 );
 
-                expect(result.files[0].filename).toBe('src/complex.ts');
-                expect(result.files[0].additions).toBe(50);
-                expect(result.files[0].deletions).toBe(30);
+                // Stored as the provider sent it: these keys are not IFile's.
+                expect(result.files[0]).toMatchObject({
+                    filename: 'src/complex.ts',
+                    additions: 50,
+                    deletions: 30,
+                });
             });
 
             it('should preserve commit structure with all relevant fields', async () => {

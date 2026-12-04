@@ -37,6 +37,8 @@ jest.mock('@libs/core/log/logger', () => ({
         debug: jest.fn(),
         info: jest.fn(),
     }),
+    // TypeOrmCustomLogger formats bound values with it on every logged query.
+    describeBoundValues: () => undefined,
 }));
 
 // The observability/tracing subsystem was ported out of into

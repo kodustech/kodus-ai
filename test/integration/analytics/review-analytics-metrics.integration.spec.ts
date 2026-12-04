@@ -23,6 +23,7 @@
 import { execSync } from 'child_process';
 
 import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { CockpitReviewAnalyticsService } from '@libs/cockpit/infrastructure/services/cockpit-review-analytics.service';
 import { GetKodyRulesHealthUseCase } from '@libs/cockpit/application/use-cases/get-kody-rules-health.use-case';
@@ -247,7 +248,7 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                 await new Promise((r) => setTimeout(r, 500));
             }
 
-            ds = new DataSource({
+            ds = new KodusDataSource({
                 type: 'postgres',
                 host: '127.0.0.1',
                 port: PORT,
@@ -484,9 +485,14 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
                     ],
                 }),
             };
+            // No teams: rule scopes stay unlabelled, which this spec does
+            // not read.
             const useCase = new GetKodyRulesHealthUseCase(
                 service,
                 kodyRulesService as never,
+                { find: jest.fn().mockResolvedValue([]) } as never,
+                {} as never,
+                {} as never,
             );
 
             const rows = await useCase.execute(Q);

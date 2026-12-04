@@ -16,11 +16,10 @@ export interface PostTracePrCommentInput {
     repository: { name: string; id: string };
     decisions: TraceContextDecision[];
     platformType?: string;
-    dryRun?: { enabled?: boolean };
 }
 
 export type PostTracePrCommentOutcome =
-    | { action: 'skipped'; reason: 'no-decisions' | 'dry-run' | 'error' }
+    | { action: 'skipped'; reason: 'no-decisions' | 'error' }
     | { action: 'created'; commentId?: number }
     | { action: 'updated'; commentId?: number };
 
@@ -42,18 +41,14 @@ export class PostTracePrCommentUseCase {
     async execute(
         input: PostTracePrCommentInput,
     ): Promise<PostTracePrCommentOutcome> {
-        const decisions = (input.decisions ?? []).filter(
-            (decision) => decision?.decision?.trim(),
+        const decisions = (input.decisions ?? []).filter((decision) =>
+            decision?.decision?.trim(),
         );
 
         // A PR with no recorded decisions gets no comment at all — not an empty
         // one, and not an edit of a previous one.
         if (decisions.length === 0) {
             return { action: 'skipped', reason: 'no-decisions' };
-        }
-
-        if (input.dryRun?.enabled) {
-            return { action: 'skipped', reason: 'dry-run' };
         }
 
         const body = renderTraceComment(decisions);
@@ -127,9 +122,7 @@ function commentBody(comment: Record<string, unknown>): string {
     return typeof candidate === 'string' ? candidate : '';
 }
 
-export function renderTraceComment(
-    decisions: TraceContextDecision[],
-): string {
+export function renderTraceComment(decisions: TraceContextDecision[]): string {
     const grouped = new Map<string, TraceContextDecision[]>();
     for (const decision of decisions) {
         const key = decision.type ?? 'other';

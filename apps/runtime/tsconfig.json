@@ -3,7 +3,6 @@
     "compilerOptions": {
         "outDir": "../../dist/apps/runtime",
         "tsBuildInfoFile": "../../dist/apps/runtime/.tsbuildinfo",
-        "baseUrl": ".",
         "resolveJsonModule": true,
         "paths": {
             "@libs/*": ["../../libs/*"]

@@ -131,7 +131,8 @@ describe('per-key-rate-gate', () => {
             waitedMs: 0,
             retryAfterMs: 60_000,
         });
-        expect(error.message).toBe(
+        expect(error).toHaveProperty(
+            'message',
             'Rate gate k: gave up after waiting 0ms (key parked for another 60000ms)',
         );
         expect(fn).not.toHaveBeenCalled();
