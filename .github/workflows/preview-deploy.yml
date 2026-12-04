@@ -349,7 +349,7 @@ jobs:
                   else
                     echo "::notice::PREVIEW_OPENAI_EMBEDDINGS_KEY is not set — the dedup guard runs without embeddings and vetoes low-overlap merges"
                   fi
-                  if [ "${{ inputs.provider_approval_smoke }}" = 'true' ] || [ "${{ inputs.risk_pipeline_smoke }}" = 'true' ]; then
+                  if [ "${{ inputs.provider_approval_smoke }}" = 'true' ] || [ "${{ inputs.risk_pipeline_smoke }}" = 'true' ] || [ "${{ inputs.human_handoff_smoke }}" = 'true' ]; then
                     : "${PREVIEW_FIREWORKS_QA_KEY:?BYOK_FIREWORKS_API_KEY is required for managed trial review QA}"
                     grep -v '^API_FIREWORKS_API_KEY=' .env > "$RUNNER_TEMP/env.no-fireworks"
                     {

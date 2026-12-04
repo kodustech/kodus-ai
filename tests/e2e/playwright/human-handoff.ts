@@ -115,7 +115,7 @@ function execution(pr: OpenedPR) {
     assert.match(session.organizationId, /^[0-9a-f-]{36}$/);
     assert.match(String(repo.id), /^\d+$/);
     assert.ok(Number.isSafeInteger(pr.number));
-    const query = `SELECT json_build_object('status',status,'humanReview',"dataExecution"->'humanReview','error',"errorMessage") FROM automation_execution WHERE "dataExecution"#>>'{organizationAndTeamData,organizationId}'='${session.organizationId}' AND "repositoryId"='${repo.id}' AND "pullRequestNumber"=${pr.number} ORDER BY "createdAt" DESC LIMIT 1`;
+    const query = `SELECT json_build_object('id',uuid,'status',status,'humanReview',"dataExecution"->'humanReview','error',"errorMessage") FROM automation_execution WHERE "dataExecution"#>>'{organizationAndTeamData,organizationId}'='${session.organizationId}' AND "repositoryId"='${repo.id}' AND "pullRequestNumber"=${pr.number} ORDER BY "createdAt" DESC LIMIT 1`;
     const encoded = Buffer.from(query).toString('base64');
     const cmd = `echo ${encoded} | base64 -d | docker exec -i db_postgres sh -c 'PGPASSWORD=$POSTGRES_PASSWORD psql -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`;
     const output = execFileSync(
@@ -266,6 +266,43 @@ try {
     const ready = (s: Awaited<ReturnType<typeof observe>>) =>
         s.labels.includes(label) && s.approvals === 0;
     const initial = await wait(pr, 'current-clean-head-ready', ready);
+    const initialExecution = execution(pr);
+    assert.equal(initialExecution?.humanReview?.headSha, initial.sha);
+    assert.match(
+        initialExecution.humanReview.reason,
+        /automatic approval is disabled/i,
+    );
+    record('human-required-reason', {
+        url: pr.url,
+        execution: initialExecution,
+    });
+    await provider.pushFollowupCommit(
+        pr,
+        { [file]: clean + 'export const minutesPerHour = 60;\n' },
+        'Start a clean review that will be superseded',
+    );
+    const intermediate = await wait(
+        pr,
+        'new-head-invalidated-before-review',
+        (s) =>
+            s.sha !== initial.sha && !s.labels.includes(label) && !s.approvals,
+        120000,
+    );
+    let inFlight = execution(pr);
+    const deadline = Date.now() + 90000;
+    while (
+        inFlight?.id === initialExecution.id ||
+        inFlight?.status !== 'in_progress'
+    ) {
+        if (Date.now() > deadline) break;
+        await delay(2000);
+        inFlight = execution(pr);
+    }
+    record('superseding-review', {
+        sha: intermediate.sha,
+        execution: inFlight,
+    });
+
     await provider.pushFollowupCommit(
         pr,
         {
@@ -280,11 +317,13 @@ try {
             s.sha !== initial.sha && !s.labels.includes(label) && !s.approvals,
         120000,
     );
-    await wait(
-        pr,
-        'current-head-finding',
-        (s) => s.findings > 0 && !s.labels.includes(label) && !s.approvals,
-    );
+    await wait(pr, 'current-head-finding', (s) => {
+        assert.ok(
+            !s.labels.includes(label),
+            'A superseded clean review restored the label on a head with a defect',
+        );
+        return s.findings > 0 && !s.approvals;
+    });
     await provider.pushFollowupCommit(
         pr,
         { [file]: clean + 'export const hoursPerDay = 24;\n' },
