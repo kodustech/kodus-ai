@@ -39,6 +39,15 @@ FROM moby/buildkit:v0.34.0-rootless@sha256:65eca3c01cd1180c8f64565c4e3c5983af514
 ARG BUILDKIT_VERSION
 ARG KODUS_REVISION
 COPY --from=build --chmod=755 /out/buildkitd /usr/bin/buildkitd
+# rootlesskit maps its user namespace through newuidmap and newgidmap. Upstream gives
+# them file capabilities (security.capability), which do not survive every copy of the
+# image store: the host base's disk image drops xattrs, and without them newuidmap
+# fails with "Could not set caps" (measured 2026-12-04). The setuid bit is a plain mode
+# bit that every copy keeps, and the builder does not run with no-new-privileges, so
+# newuidmap works either way.
+USER root
+RUN chmod u+s /usr/bin/newuidmap /usr/bin/newgidmap
+USER 1000:1000
 LABEL org.opencontainers.image.title="kodus-runtime-builder" \
       org.opencontainers.image.description="Rootless BuildKit for the Kody Runtime cell, with the overlay differ fixed for gVisor and a CA bundle every RUN trusts" \
       org.opencontainers.image.source="https://github.com/kodustech/kodus-ai" \
