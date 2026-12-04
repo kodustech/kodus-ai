@@ -1,5 +1,6 @@
 "use client";
 
+import NextLink from "next/link";
 import {
     RuntimeEmptyState,
     RuntimeErrorState,
@@ -8,6 +9,7 @@ import { RelativeTime } from "@components/runtime/relative-time";
 import { RuntimeHeader } from "@components/runtime/runtime-header";
 import { RuntimeSection } from "@components/runtime/section";
 import { StatusChip } from "@components/runtime/status-chip";
+import { Button } from "@components/ui/button";
 import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
 import {
@@ -39,9 +41,10 @@ import {
     useRuntimeSettings,
 } from "@services/runtime/queries";
 
+import { PlusIcon } from "lucide-react";
+
 import { AgentPromptHint } from "./_components/agent-prompt-hint";
 import { ConnectCell, RevokeCell } from "./_components/cell-actions";
-import { CreateEnvironmentDialog } from "./_components/create-environment-dialog";
 import { EnvironmentsTable } from "./_components/environments-table";
 import { FirstRun } from "./_components/first-run";
 
@@ -161,9 +164,16 @@ export const EnvironmentsPage = () => {
                                 : "An environment groups the repositories Kody starts together. Someone who can edit repository settings sets them up here."}
                     </p>
                     {canCreate && (
-                        <CreateEnvironmentDialog
-                            repositories={settings.data?.repositories ?? []}
-                        />
+                        <NextLink href="/runtime/environments/new">
+                            <Button
+                                type="button"
+                                size="md"
+                                variant="primary"
+                                leftIcon={<PlusIcon />}
+                                decorative>
+                                New environment
+                            </Button>
+                        </NextLink>
                     )}
                 </div>
                 {canCreate && !onboarding && envs.length === 0 && (
