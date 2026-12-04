@@ -190,6 +190,25 @@ try {
     await page.goto(web + '/settings/code-review/global/approval');
     const checkbox = page.getByRole('checkbox', { name: 'Add a GitHub label' });
     await checkbox.waitFor();
+    const setLabelEnabled = async (enabled: boolean) => {
+        // The preview can serve the server-rendered checkbox before React binds it.
+        const deadline = Date.now() + 30000;
+        while (
+            !(await checkbox.evaluate((node) =>
+                Object.keys(node).some((key) =>
+                    key.startsWith('__reactProps$'),
+                ),
+            ))
+        ) {
+            assert.ok(
+                Date.now() < deadline,
+                'Approval checkbox did not hydrate',
+            );
+            await delay(100);
+        }
+        await checkbox.setChecked(enabled);
+        assert.equal(await checkbox.isChecked(), enabled);
+    };
     const auto = page
         .locator('[data-field-name="pullRequestApprovalActive"] [role=switch]')
         .first();
@@ -218,11 +237,16 @@ try {
     });
     assert.equal(await checkbox.isChecked(), false);
     if (await auto.isChecked()) await auto.click();
-    await checkbox.click();
-    await page.getByLabel('Label name').fill(label);
+    await setLabelEnabled(true);
+    await page.screenshot({
+        path: out + '/approval-checked.png',
+        fullPage: true,
+    });
+    const input = page.locator('input[name="humanReviewLabelName.value"]');
+    await input.fill(label);
     await save();
     assert.ok(await checkbox.isChecked());
-    assert.equal(await page.getByLabel('Label name').inputValue(), label);
+    assert.equal(await input.inputValue(), label);
     assert.equal(await auto.isChecked(), false);
     await page.screenshot({
         path: out + '/approval-saved.png',
@@ -261,7 +285,7 @@ try {
         'Remove the arithmetic defect',
     );
     await wait(pr, 'clean-rereview-restored', ready);
-    await checkbox.click();
+    await setLabelEnabled(false);
     await save();
     assert.equal(await checkbox.isChecked(), false);
     await page.screenshot({
