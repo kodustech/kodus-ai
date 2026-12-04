@@ -2,6 +2,7 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import {
     githubReviewHost,
     HumanReviewLabelsService,
+    type HumanReviewTarget,
 } from '@libs/platform/application/services/human-review-labels.service';
 import { getObservability } from '@libs/core/observability';
 import { createLogger } from '@libs/core/log/logger';
@@ -266,10 +267,33 @@ export class AutomationCodeReviewService implements Omit<
                 return 'Code review already in progress for this PR';
             }
 
+            const providerHost = githubReviewHost(
+                pullRequest?.prURL ?? pullRequest?.html_url ?? pullRequest?.url,
+            );
+            const labelTarget =
+                platformType === PlatformType.GITHUB && providerHost
+                    ? {
+                          providerHost,
+                          organizationAndTeamData: {
+                              organizationId: orgId,
+                              teamId: organizationAndTeamData.teamId,
+                              integrationId:
+                                  organizationAndTeamData.integrationId,
+                          },
+                          teamAutomationId,
+                          repository: {
+                              id: repoId,
+                              name: repository.name,
+                              fullName: repository.fullName,
+                          },
+                          prNumber,
+                      }
+                    : undefined;
             execution = await this.createAutomationExecution(
                 payload,
                 AutomationStatus.IN_PROGRESS,
                 '',
+                labelTarget,
             );
 
             if (!execution) {
@@ -349,6 +373,7 @@ export class AutomationCodeReviewService implements Omit<
                 result,
                 payload,
                 lastExecution?.dataExecution,
+                labelTarget,
             );
             return 'Automation executed successfully';
         } catch (error) {
@@ -496,6 +521,7 @@ export class AutomationCodeReviewService implements Omit<
         payload: any,
         status: AutomationStatus,
         message: string,
+        labelTarget?: HumanReviewTarget,
     ) {
         const {
             organizationAndTeamData,
@@ -513,6 +539,9 @@ export class AutomationCodeReviewService implements Omit<
                         status,
                         dataExecution: {
                             platformType,
+                            ...(labelTarget && {
+                                providerHost: labelTarget.providerHost,
+                            }),
                             organizationAndTeamData,
                             pullRequestNumber: pullRequest?.number,
                             repositoryId: repository?.id,
@@ -537,8 +566,8 @@ export class AutomationCodeReviewService implements Omit<
                 );
             }
 
-            if (result?.execution)
-                await this.refreshHumanReviewLabel(payload, false);
+            if (result?.execution && labelTarget)
+                await this.humanReviewLabels?.refresh(labelTarget, false);
             return result?.execution;
         } catch (error: any) {
             // Check for unique constraint violation (PostgreSQL error code 23505)
@@ -569,34 +598,6 @@ export class AutomationCodeReviewService implements Omit<
             });
             return null;
         }
-    }
-
-    private async refreshHumanReviewLabel(payload: any, track: boolean) {
-        if (
-            payload.platformType !== PlatformType.GITHUB ||
-            !payload.repository?.id ||
-            !payload.pullRequest?.number
-        )
-            return;
-        const reviewUrl =
-            payload.pullRequest?.prURL ??
-            payload.pullRequest?.html_url ??
-            payload.pullRequest?.url ??
-            payload.codeManagementPayload?.pull_request?.html_url;
-        await this.humanReviewLabels?.refresh(
-            {
-                providerHost: githubReviewHost(reviewUrl),
-                organizationAndTeamData: payload.organizationAndTeamData,
-                teamAutomationId: payload.teamAutomationId,
-                repository: {
-                    id: payload.repository.id,
-                    name: payload.repository.name,
-                    fullName: payload.repository.fullName,
-                },
-                prNumber: payload.pullRequest.number,
-            },
-            track,
-        );
     }
 
     private async updateAutomationExecution(
@@ -641,6 +642,7 @@ export class AutomationCodeReviewService implements Omit<
         result: any,
         payload: any,
         lastExecutionData?: Record<string, any>,
+        labelTarget?: HumanReviewTarget,
     ) {
         if (!result) {
             await this.updateAutomationExecution(
@@ -660,6 +662,7 @@ export class AutomationCodeReviewService implements Omit<
             lastExecutionData,
         );
 
+        if (labelTarget) newData.providerHost = labelTarget.providerHost;
         const persisted = await this.updateAutomationExecution(
             execution,
             finalStatus,
@@ -669,10 +672,11 @@ export class AutomationCodeReviewService implements Omit<
         );
 
         if (persisted) {
-            await this.refreshHumanReviewLabel(
-                payload,
-                !!result.humanReview && result.humanReviewLabelEnabled === true,
-            );
+            if (labelTarget)
+                await this.humanReviewLabels?.refresh(
+                    labelTarget,
+                    !!result.humanReview,
+                );
             await this.enqueueImplementationCheck(payload, finalStatus, result);
         }
 

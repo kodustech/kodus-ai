@@ -117,6 +117,29 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
     }
 
     @ValidateCodeManagementIntegration()
+    async getApprovalLabelConfig(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+        files: Pick<FileChange, 'filename'>[],
+    ) {
+        const [parameter, branch] = await Promise.all([
+            this.parametersService.findOne({
+                configKey: ParametersKey.CODE_REVIEW_CONFIG,
+                team: { uuid: organizationAndTeamData.teamId },
+                active: true,
+            }),
+            this.getDefaultBranch(organizationAndTeamData, repository),
+        ]);
+        return this.getMergedCodeReviewConfigs(
+            organizationAndTeamData,
+            repository,
+            parameter?.configValue,
+            branch,
+            files,
+        );
+    }
+
+    @ValidateCodeManagementIntegration()
     async getConfig(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { name: string; id: string },

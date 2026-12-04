@@ -378,8 +378,6 @@ export class CodeReviewHandlerService {
                 threadId: result?.initialCommentData?.threadId,
                 automaticReviewStatus: result?.automaticReviewStatus,
                 humanReview,
-                humanReviewLabelEnabled:
-                    result.codeReviewConfig?.humanReviewLabelEnabled,
                 approvalDecision: result?.approvalDecision,
                 approvalRisk: result?.approvalRisk,
                 riskAssessment: result?.riskAssessment,

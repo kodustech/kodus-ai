@@ -7860,13 +7860,20 @@ This is an experimental feature that generates committable changes. Review the d
             issue_number: params.prNumber,
         };
         if (params.add) {
-            const definition = {owner:issue.owner,repo:issue.repo,name:params.name};
+            const definition = {
+                owner: issue.owner,
+                repo: issue.repo,
+                name: params.name,
+            };
             try {
                 await client.rest.issues.getLabel(definition);
             } catch (error) {
                 if (error?.status !== 404) throw error;
                 try {
-                    await client.rest.issues.createLabel({...definition,color:'d4c5f9'});
+                    await client.rest.issues.createLabel({
+                        ...definition,
+                        color: 'd4c5f9',
+                    });
                 } catch (creationError) {
                     // Another PR in the repository can create this label concurrently.
                     if (creationError?.status !== 422) throw creationError;
@@ -7878,6 +7885,34 @@ This is an experimental feature that generates committable changes. Review the d
                 labels: [params.name],
             });
         } else {
+            // A reservation predates the GitHub write. The timeline distinguishes
+            // our addition from a person who added the same label in that gap.
+            const events = await client.paginate(
+                client.rest.issues.listEventsForTimeline,
+                { ...issue, per_page: 100 },
+            );
+            const last = events
+                .reverse()
+                .find(
+                    (event) =>
+                        (event.event === 'labeled' ||
+                            event.event === 'unlabeled') &&
+                        'label' in event &&
+                        event.label?.name?.toLowerCase() ===
+                            params.name.toLowerCase(),
+                );
+            if (
+                !last ||
+                last.event !== 'labeled' ||
+                !('actor' in last) ||
+                !last.actor
+            )
+                throw new Error('Label attribution unavailable');
+            const viewer = await this.getViewer(
+                params.organizationAndTeamData,
+                auth,
+            );
+            if (!this.isViewer(viewer, last.actor)) return;
             await client.rest.issues.removeLabel({
                 ...issue,
                 name: params.name,

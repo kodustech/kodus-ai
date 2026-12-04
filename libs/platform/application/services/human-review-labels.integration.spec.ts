@@ -66,10 +66,13 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             let head = 'first';
             let state = 'open';
             let changedFilesCount: number | undefined;
+            let userAddsDuringWrite = false;
             let pushDuringWrite = false;
             let fail = false;
             const labels = new Set(['maintenance']);
             const definitions = new Set(labels);
+            const viewer = { login: 'review-bot', id: 'bot-id' };
+            const attributed = new Map<string, string>();
             const fetch = async (url: string, options: RequestInit) => {
                 const path = new URL(url).pathname;
                 let body: unknown;
@@ -109,7 +112,16 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     path === '/repos/test/sample/issues/9/labels'
                 ) {
                     const { labels: added } = JSON.parse(String(options.body));
-                    for (const label of added) labels.add(label);
+                    if (userAddsDuringWrite) {
+                        labels.add(added[0]);
+                        attributed.set(added[0], 'fixture-author');
+                        userAddsDuringWrite = false;
+                    }
+                    for (const label of added) {
+                        if (!labels.has(label))
+                            attributed.set(label, viewer.login);
+                        labels.add(label);
+                    }
                     if (pushDuringWrite) {
                         head = 'pushed';
                         pushDuringWrite = false;
@@ -122,6 +134,19 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                         );
                     }
                     body = [...labels];
+                } else if (
+                    options.method === 'GET' &&
+                    path.endsWith('/issues/9/timeline')
+                ) {
+                    body = [...attributed].map(([name, login]) => ({
+                        event: 'labeled',
+                        label: { name },
+                        actor: {
+                            login,
+                            node_id:
+                                login === viewer.login ? viewer.id : 'other-id',
+                        },
+                    }));
                 } else if (
                     options.method === 'DELETE' &&
                     path.startsWith('/repos/test/sample/issues/9/labels/')
@@ -146,6 +171,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             const github = Object.assign(
                 Object.create(GithubService.prototype),
                 {
+                    getViewer: async () => viewer,
                     instanceOctokit: async () => octokit,
                     getGithubAuthDetails: async () => ({ org: 'test' }),
                     _prStateMap: new Map([['open', 'open']]),
@@ -211,13 +237,17 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                 );
             let latest = {
                 status: 'success',
-                dataExecution: { humanReview: await reviewed() },
+                dataExecution: {
+                    platformType: 'GITHUB',
+                    providerHost: 'github.com',
+                    humanReview: await reviewed(),
+                },
             };
             const service = new HumanReviewLabelsService(
                 db,
                 git,
                 { findLatestExecutionByFilters: async () => latest } as any,
-                { getConfig: async () => config } as any,
+                { getApprovalLabelConfig: async () => config } as any,
             );
             const refresh = (track = true) => service.refresh(target, track);
             await refresh();
@@ -255,7 +285,11 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             expect([...labels]).toEqual(['maintenance']);
             latest = {
                 status: 'success',
-                dataExecution: { humanReview: await reviewed() },
+                dataExecution: {
+                    platformType: 'GITHUB',
+                    providerHost: 'github.com',
+                    humanReview: await reviewed(),
+                },
             };
             await Promise.all([refresh(), refresh()]);
             expect([...labels]).toEqual(['maintenance', 'ready']);
@@ -327,6 +361,18 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             latest.status = 'skipped';
             await refresh(false);
             expect([...labels]).toEqual(['maintenance']);
+            latest.status = 'success';
+            config.humanReviewLabelName = 'user-owned';
+            latest.dataExecution.providerHost = 'different.example';
+            await refresh();
+            expect(labels.has('user-owned')).toBe(false);
+            latest.dataExecution.providerHost = target.providerHost;
+            userAddsDuringWrite = true;
+            await refresh();
+            expect(labels.has('user-owned')).toBe(true);
+            config.humanReviewLabelEnabled = false;
+            await refresh(false);
+            expect(labels.has('user-owned')).toBe(true);
             historyUnavailable = true;
             expect(await reviewed()).toBeUndefined();
             historyUnavailable = false;

@@ -90,21 +90,47 @@ describe('AutomationCodeReviewService', () => {
                 statusInfo: { status: 'success' },
                 lastAnalyzedCommit: { sha: 'head' },
             });
-            await service.run!(makePayload({ platformType: 'GITHUB' }));
+            await service.run!(
+                makePayload({
+                    platformType: 'GITHUB',
+                    pullRequest: {
+                        number: 42,
+                        url: 'https://github.com/test/repo/pull/42',
+                    },
+                    reviewDirective: 'canary-private-directive',
+                }),
+            );
             expect(
                 automationExecutionService.updateCodeReview,
             ).toHaveBeenCalledWith(
                 { uuid: 'execution-1' },
-                expect.objectContaining({
+                {
                     status: 'success',
-                    dataExecution: expect.objectContaining({ humanReview }),
-                }),
+                    errorMessage: undefined,
+                    dataExecution: {
+                        platformType: 'GITHUB',
+                        providerHost: 'github.com',
+                        organizationAndTeamData: {
+                            organizationId: 'org-1',
+                            teamId: 'team-1',
+                        },
+                        pullRequestNumber: 42,
+                        repositoryId: 'repo-1',
+                        humanReview,
+                        lastAnalyzedCommit: { sha: 'head' },
+                        heavy: false,
+                        reviewMode: 'balanced',
+                    },
+                },
                 'Kody review passed · Human approval required. Automatic approval is disabled.',
                 'Kody Review Finished',
             );
             expect(
                 refreshHumanReviewLabel.mock.calls.map((call) => call[1]),
-            ).toEqual([false, enabled]);
+            ).toEqual([false, true]);
+            expect(
+                JSON.stringify(refreshHumanReviewLabel.mock.calls),
+            ).not.toContain('canary-private-directive');
         },
     );
 

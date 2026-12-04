@@ -29,7 +29,7 @@ export function githubReviewHost(pullRequestUrl?: string) {
         pullRequestUrl && URL.canParse(pullRequestUrl)
             ? new URL(pullRequestUrl).host
             : undefined;
-    return !host || host === 'api.github.com' ? 'github.com' : host;
+    return host === 'api.github.com' ? 'github.com' : host;
 }
 
 const table = 'kodus_workflow.human_review_labels';
@@ -92,7 +92,7 @@ export class HumanReviewLabelsService {
         baseSha: string,
         changedFilesCount?: number,
     ) {
-        let config = await this.configs.getConfig(
+        let config = await this.configs.getApprovalLabelConfig(
             target.organizationAndTeamData,
             target.repository,
             [],
@@ -109,7 +109,7 @@ export class HumanReviewLabelsService {
                 !hasCompletePrFileList(files, changedFilesCount)
             )
                 throw new Error('Current PR paths unavailable');
-            config = await this.configs.getConfig(
+            config = await this.configs.getApprovalLabelConfig(
                 target.organizationAndTeamData,
                 target.repository,
                 files.flatMap((file) => [
@@ -159,10 +159,19 @@ export class HumanReviewLabelsService {
                             repositoryId: t.repository.id,
                             pullRequestNumber: t.prNumber,
                         },
-                        { rethrow: true },
+                        {
+                            rethrow: true,
+                            repositoryInstance: {
+                                platform: PlatformType.GITHUB,
+                                host: t.providerHost,
+                            },
+                        },
                     );
                 const ready =
                     latest?.status === AutomationStatus.SUCCESS &&
+                    latest.dataExecution?.platformType ===
+                        PlatformType.GITHUB &&
+                    latest.dataExecution?.providerHost === t.providerHost &&
                     latest.dataExecution?.humanReview;
                 const live = await this.git.getPullRequest(
                     { ...t, includeLabels: true },

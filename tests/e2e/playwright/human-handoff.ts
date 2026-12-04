@@ -381,6 +381,34 @@ try {
     const initialExecution = execution(pr);
     assert.equal(initialExecution?.humanReview?.headSha, initial.sha);
     assert.equal(initialExecution.humanReview.automaticApprovalDisabled, true);
+    assert.match(initialExecution.id, /^[a-f0-9-]{36}$/);
+    const timeline = readExecutionEvidence(
+        `SELECT json_build_object('shown',EXISTS(SELECT 1 FROM code_review_execution WHERE automation_execution_id='${initialExecution.id}' AND stage_name='Kody Review Finished' AND message='Kody review passed · Human approval required. Automatic approval is disabled.'))`,
+    );
+    assert.equal(timeline.shown, true);
+    const checks = await read<{
+        check_runs: {
+            name: string;
+            output: { title?: string; summary?: string };
+        }[];
+    }>(`/commits/${initial.sha}/check-runs`);
+    const published = checks.check_runs.find(
+        (check) => check.name === 'Kody Code Review',
+    );
+    if (published) {
+        assert.equal(
+            published.output.title,
+            'Kody review passed · Human approval required',
+        );
+        assert.match(
+            published.output.summary ?? '',
+            /automatic approval is disabled/i,
+        );
+    }
+    record('published-reason', {
+        timeline: timeline.shown,
+        githubCheckPublished: !!published,
+    });
     record('human-required-reason', {
         url: pr.url,
         execution: initialExecution,

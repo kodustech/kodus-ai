@@ -318,14 +318,14 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 organizationAndTeamData: context?.organizationAndTeamData,
             });
 
+            const providerHost = githubReviewHost(prUrl);
             if (
-                payload.action === 'synchronize' ||
-                payload.action === 'reopened' ||
-                payload.action === 'closed'
+                providerHost &&
+                ['synchronize', 'reopened', 'closed'].includes(payload.action)
             ) {
                 await this.humanReviewLabels?.refresh(
                     {
-                        providerHost: githubReviewHost(prUrl),
+                        providerHost,
                         repository,
                         prNumber,
                         organizationAndTeamData:

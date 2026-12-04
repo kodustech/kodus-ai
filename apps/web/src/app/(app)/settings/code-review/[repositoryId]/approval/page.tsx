@@ -11,6 +11,7 @@ import { toast } from "@components/ui/toaster/use-toast";
 import { KodyLearningStatus } from "@services/parameters/types";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
+import { hashKey } from "@tanstack/react-query";
 import { ArrowRightIcon, LockIcon } from "lucide-react";
 import {
     Controller,
@@ -22,6 +23,7 @@ import {
     useFeatureFlags,
     usePlatformConfig,
 } from "src/app/(app)/settings/_components/context";
+import { OverrideIndicatorForm } from "src/app/(app)/settings/code-review/_components/override";
 import { AsyncBoundary } from "src/core/components/async-boundary";
 import { useCanFollowGateLink } from "src/core/components/system/gate-cta-link";
 import { planCtaTarget } from "src/core/components/system/plan-cta-target";
@@ -76,6 +78,10 @@ function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
                     </label>
                 )}
             />
+            <OverrideIndicatorForm
+                fieldName="humanReviewLabelEnabled"
+                disabled={!canEdit || !github}
+            />
             {enabled && (
                 <Controller
                     control={control}
@@ -110,6 +116,10 @@ function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
                     )}
                 />
             )}
+            <OverrideIndicatorForm
+                fieldName="humanReviewLabelName"
+                disabled={!canEdit || !github}
+            />
         </section>
     );
 }
@@ -161,10 +171,10 @@ export default function Approval() {
     );
     const submit = form.handleSubmit(async (data) => {
         const revision = scopeRevision.current;
-        const snapshot = JSON.stringify(data);
+        const snapshot = hashKey([data]);
         const stillCurrent = () =>
             revision === scopeRevision.current &&
-            snapshot === JSON.stringify(form.getValues());
+            snapshot === hashKey([form.getValues()]);
         let applied = false;
         try {
             const result = await saveSettings(data, {
