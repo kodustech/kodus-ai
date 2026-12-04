@@ -68,6 +68,19 @@ type SelectedRepo = {
 type SetupMode = "choose" | "dashboard";
 type WizardStep = 1 | 2 | 3;
 
+type PlainEnvVar = { name: string; value: string };
+type VarType = "plain" | "secret";
+
+const appendPlainEnvVars = (yaml: string, vars: readonly PlainEnvVar[]): string => {
+    if (vars.length === 0) return yaml;
+    const lines = vars.map((v) => `  ${v.name}: ${JSON.stringify(v.value)}`);
+    const trimmed = yaml.trimEnd();
+    if (/^env:\s*$/m.test(trimmed)) {
+        return trimmed.replace(/^env:\s*$/m, `env:\n${lines.join("\n")}`) + "\n";
+    }
+    return `${trimmed}\nenv:\n${lines.join("\n")}\n`;
+};
+
 const RECIPE_DOCS_URL = "https://docs.kodus.io/how_to_use/en/runtime/recipes";
 
 const EXAMPLE_RECIPE = `version: 1
@@ -182,10 +195,12 @@ export const NewEnvironmentPage = () => {
     const [pickerKey, setPickerKey] = useState(0);
     const [recipeContent, setRecipeContent] = useState("");
 
-    // Step 2 inline secret composer
-    const [showSecretForm, setShowSecretForm] = useState(false);
-    const [secretName, setSecretName] = useState("");
-    const [secretValue, setSecretValue] = useState("");
+    // Step 2 inline variable composer (plain env vars + encrypted secrets)
+    const [plainVars, setPlainVars] = useState<PlainEnvVar[]>([]);
+    const [showVarForm, setShowVarForm] = useState(false);
+    const [varType, setVarType] = useState<VarType>("plain");
+    const [varName, setVarName] = useState("");
+    const [varValue, setVarValue] = useState("");
     const [secretHosts, setSecretHosts] = useState("");
 
     // Step 3 outbound hosts
@@ -279,38 +294,52 @@ export const NewEnvironmentPage = () => {
     };
 
     const parsedSecretHosts = parseHostsInput(secretHosts);
-    const secretNameErr = secretName ? nameProblem(secretName) : undefined;
-    const secretValErr = secretValue ? valueProblem(secretValue) : undefined;
-    const secretHostsErr = secretHosts
-        ? hostsProblem(parsedSecretHosts)
-        : undefined;
-    const canSaveSecret =
-        secretName.trim().length > 0 &&
-        secretValue.length > 0 &&
-        parsedSecretHosts.length > 0 &&
-        !secretNameErr &&
-        !secretValErr &&
-        !secretHostsErr &&
-        !createSecret.isPending;
+    const varNameErr = varName ? nameProblem(varName) : undefined;
+    const varValErr = varValue ? valueProblem(varValue) : undefined;
+    const secretHostsErr =
+        varType === "secret" && secretHosts
+            ? hostsProblem(parsedSecretHosts)
+            : undefined;
+    const canSaveVar =
+        varName.trim().length > 0 &&
+        varValue.length > 0 &&
+        !varNameErr &&
+        !varValErr &&
+        (varType === "plain" ||
+            (parsedSecretHosts.length > 0 &&
+                !secretHostsErr &&
+                canManageSecrets &&
+                !createSecret.isPending));
 
-    const saveSecret = () => {
-        if (!canSaveSecret) return;
+    const saveVariable = () => {
+        if (!canSaveVar) return;
+        const cleanName = varName.trim();
+        if (varType === "plain") {
+            setPlainVars((prev) => [
+                ...prev.filter((v) => v.name !== cleanName),
+                { name: cleanName, value: varValue },
+            ]);
+            setVarName("");
+            setVarValue("");
+            setShowVarForm(false);
+            return;
+        }
         createSecret.mutate(
             {
-                name: secretName.trim(),
-                value: secretValue,
+                name: cleanName,
+                value: varValue,
                 hosts: parsedSecretHosts,
             },
             {
                 onSuccess: () => {
                     toast({
                         variant: "success",
-                        title: `Saved ${secretName.trim()}`,
+                        title: `Saved secret ${cleanName}`,
                     });
-                    setSecretName("");
-                    setSecretValue("");
+                    setVarName("");
+                    setVarValue("");
                     setSecretHosts("");
-                    setShowSecretForm(false);
+                    setShowVarForm(false);
                 },
                 onError: (error) =>
                     toast({
@@ -342,6 +371,7 @@ export const NewEnvironmentPage = () => {
         if (!step1Valid || submitting || createEnv.isPending) return;
         setSubmitting(true);
         try {
+            const finalRecipe = appendPlainEnvVars(recipeContent, plainVars);
             const created = await createEnv.mutateAsync({
                 name: name.trim(),
                 repositories: selected.map((r) => ({
@@ -349,7 +379,7 @@ export const NewEnvironmentPage = () => {
                     alias: r.alias.trim(),
                     pairBranches: r.pairBranches,
                 })),
-                recipe: { content: recipeContent },
+                recipe: { content: finalRecipe },
             });
 
             if (created?.environmentId && extraHosts.length > 0) {
@@ -500,7 +530,8 @@ export const NewEnvironmentPage = () => {
                                     </li>
                                     <li className="flex items-center gap-2.5">
                                         <KeyRoundIcon className="text-text-tertiary size-4 shrink-0" />
-                                        2. Secrets (optional)
+                                        2. Environment variables &amp; secrets
+                                        (optional)
                                     </li>
                                     <li className="flex items-center gap-2.5">
                                         <GlobeIcon className="text-text-tertiary size-4 shrink-0" />
@@ -771,7 +802,7 @@ export const NewEnvironmentPage = () => {
                             </div>
                         </div>
 
-                        {/* Step 2: Secrets (optional) */}
+                        {/* Step 2: Environment variables (optional) */}
                         <div className="flex gap-4">
                             <div className="flex flex-col items-center">
                                 <StepMarker
@@ -789,36 +820,84 @@ export const NewEnvironmentPage = () => {
                                     onClick={() => step1Valid && setStep(2)}
                                     className="flex items-center justify-between text-left disabled:opacity-50">
                                     <span className="text-text-primary text-sm font-semibold">
-                                        2. Secrets (optional)
+                                        2. Environment variables (optional)
                                     </span>
-                                    {step !== 2 &&
-                                        secrets.data?.secrets && (
-                                            <span className="text-text-tertiary text-xs">
-                                                {secrets.data.secrets.length}{" "}
-                                                configured
-                                            </span>
-                                        )}
+                                    {step !== 2 && (
+                                        <span className="text-text-tertiary text-xs">
+                                            {plainVars.length +
+                                                (secrets.data?.secrets
+                                                    ?.length ?? 0)}{" "}
+                                            configured
+                                        </span>
+                                    )}
                                 </button>
 
                                 {step === 2 && (
                                     <div className="flex flex-col gap-4">
                                         <p className="text-text-secondary text-xs">
-                                            Secrets are encrypted in Kodus and
-                                            injected only on outbound requests
-                                            to the hosts you allow.
+                                            Add plain environment variables
+                                            (saved with your recipe) or
+                                            encrypted secrets (injected only on
+                                            outbound requests to allowed hosts).
                                         </p>
 
-                                        {secrets.data?.secrets &&
-                                        secrets.data.secrets.length > 0 ? (
+                                        {plainVars.length > 0 ||
+                                        (secrets.data?.secrets &&
+                                            secrets.data.secrets.length > 0) ? (
                                             <div className="border-card-lv3/60 bg-background/40 flex flex-col divide-y divide-white/5 rounded-lg border">
-                                                {secrets.data.secrets.map(
-                                                    (s) => (
+                                                {plainVars.map((v) => (
                                                     <div
-                                                        key={s.name}
+                                                        key={`plain:${v.name}`}
                                                         className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-                                                        <code className="text-text-primary font-mono font-medium">
-                                                            {s.name}
-                                                        </code>
+                                                        <div className="flex min-w-0 items-center gap-2">
+                                                            <code className="text-text-primary font-mono font-medium">
+                                                                {v.name}
+                                                            </code>
+                                                            <span className="border-card-lv3/60 bg-card-lv2 text-text-tertiary rounded px-1.5 py-0.5 text-[10px]">
+                                                                Non-secret
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex items-center gap-2">
+                                                            <code className="text-text-secondary max-w-xs truncate font-mono">
+                                                                {v.value}
+                                                            </code>
+                                                            <button
+                                                                type="button"
+                                                                aria-label={`Remove ${v.name}`}
+                                                                onClick={() =>
+                                                                    setPlainVars(
+                                                                        (
+                                                                            prev,
+                                                                        ) =>
+                                                                            prev.filter(
+                                                                                (
+                                                                                    item,
+                                                                                ) =>
+                                                                                    item.name !==
+                                                                                    v.name,
+                                                                            ),
+                                                                    )
+                                                                }
+                                                                className="text-text-tertiary hover:text-text-primary">
+                                                                <Trash2Icon className="size-3.5" />
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                                {(
+                                                    secrets.data?.secrets ?? []
+                                                ).map((s) => (
+                                                    <div
+                                                        key={`secret:${s.name}`}
+                                                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                                                        <div className="flex min-w-0 items-center gap-2">
+                                                            <code className="text-text-primary font-mono font-medium">
+                                                                {s.name}
+                                                            </code>
+                                                            <span className="border-primary-light/30 bg-primary-light/10 text-primary-light rounded border px-1.5 py-0.5 text-[10px]">
+                                                                Secret
+                                                            </span>
+                                                        </div>
                                                         <span className="text-text-tertiary truncate">
                                                             {s.hosts.join(", ")}
                                                         </span>
@@ -828,137 +907,181 @@ export const NewEnvironmentPage = () => {
                                         ) : (
                                             <div className="border-card-lv3/60 bg-background/40 flex flex-col items-center gap-2 rounded-lg border border-dashed py-6 text-center">
                                                 <p className="text-text-primary text-sm font-medium">
-                                                    No secrets configured yet
+                                                    No environment variables
+                                                    configured
                                                 </p>
                                                 <p className="text-text-tertiary text-xs">
-                                                    Add API keys or tokens your
-                                                    app needs during Runs.
+                                                    Add plain variables or
+                                                    encrypted secrets your app
+                                                    needs during Runs.
                                                 </p>
                                             </div>
                                         )}
 
-                                        {canManageSecrets &&
-                                            (showSecretForm ? (
-                                                <div className="border-card-lv3/60 bg-background/60 flex flex-col gap-3 rounded-lg border p-4">
-                                                    <div className="grid gap-3 sm:grid-cols-2">
-                                                        <div className="flex flex-col gap-1">
-                                                            <Label htmlFor="wizard-secret-name">
-                                                                Name
-                                                            </Label>
-                                                            <Input
-                                                                id="wizard-secret-name"
-                                                                placeholder="STRIPE_SECRET_KEY"
-                                                                value={
-                                                                    secretName
-                                                                }
-                                                                onChange={(e) =>
-                                                                    setSecretName(
-                                                                        e.target
-                                                                            .value,
-                                                                    )
-                                                                }
-                                                            />
-                                                            {secretNameErr && (
-                                                                <span className="text-danger text-xs">
-                                                                    {
-                                                                        secretNameErr
-                                                                    }
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                        <div className="flex flex-col gap-1">
-                                                            <Label htmlFor="wizard-secret-value">
-                                                                Value
-                                                            </Label>
-                                                            <Input
-                                                                id="wizard-secret-value"
-                                                                type="password"
-                                                                placeholder="Secret value"
-                                                                value={
-                                                                    secretValue
-                                                                }
-                                                                onChange={(e) =>
-                                                                    setSecretValue(
-                                                                        e.target
-                                                                            .value,
-                                                                    )
-                                                                }
-                                                            />
-                                                            {secretValErr && (
-                                                                <span className="text-danger text-xs">
-                                                                    {
-                                                                        secretValErr
-                                                                    }
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                    </div>
+                                        {showVarForm ? (
+                                            <div className="border-card-lv3/60 bg-background/60 flex flex-col gap-3 rounded-lg border p-4">
+                                                <div className="grid gap-3 sm:grid-cols-2">
                                                     <div className="flex flex-col gap-1">
-                                                        <Label htmlFor="wizard-secret-hosts">
-                                                            Allowed hosts
+                                                        <Label htmlFor="wizard-var-name">
+                                                            Name
                                                         </Label>
                                                         <Input
-                                                            id="wizard-secret-hosts"
-                                                            placeholder="api.stripe.com"
-                                                            value={secretHosts}
+                                                            id="wizard-var-name"
+                                                            placeholder="VARIABLE_NAME"
+                                                            value={varName}
                                                             onChange={(e) =>
-                                                                setSecretHosts(
+                                                                setVarName(
                                                                     e.target
                                                                         .value,
                                                                 )
                                                             }
                                                         />
-                                                        {secretHostsErr && (
+                                                        {varNameErr && (
                                                             <span className="text-danger text-xs">
-                                                                {secretHostsErr}
+                                                                {varNameErr}
                                                             </span>
                                                         )}
                                                     </div>
-                                                    <div className="flex justify-end gap-2">
-                                                        <Button
-                                                            type="button"
-                                                            size="sm"
-                                                            variant="cancel"
-                                                            onClick={() =>
-                                                                setShowSecretForm(
-                                                                    false,
+                                                    <div className="flex flex-col gap-1">
+                                                        <Label htmlFor="wizard-var-value">
+                                                            Value
+                                                        </Label>
+                                                        <Input
+                                                            id="wizard-var-value"
+                                                            type={
+                                                                varType ===
+                                                                "secret"
+                                                                    ? "password"
+                                                                    : "text"
+                                                            }
+                                                            placeholder={
+                                                                varType ===
+                                                                "secret"
+                                                                    ? "Secret value"
+                                                                    : "Value"
+                                                            }
+                                                            value={varValue}
+                                                            onChange={(e) =>
+                                                                setVarValue(
+                                                                    e.target
+                                                                        .value,
                                                                 )
-                                                            }>
-                                                            Cancel
-                                                        </Button>
-                                                        <Button
-                                                            type="button"
-                                                            size="sm"
-                                                            variant="primary"
-                                                            disabled={
-                                                                !canSaveSecret
                                                             }
-                                                            loading={
-                                                                createSecret.isPending
-                                                            }
-                                                            onClick={
-                                                                saveSecret
-                                                            }>
-                                                            Save secret
-                                                        </Button>
+                                                        />
+                                                        {varValErr && (
+                                                            <span className="text-danger text-xs">
+                                                                {varValErr}
+                                                            </span>
+                                                        )}
                                                     </div>
                                                 </div>
-                                            ) : (
-                                                <div>
+
+                                                <div className="grid gap-3 sm:grid-cols-2">
+                                                    <div className="flex flex-col gap-1">
+                                                        <Label htmlFor="wizard-var-type">
+                                                            Type
+                                                        </Label>
+                                                        <Select
+                                                            value={varType}
+                                                            onValueChange={(
+                                                                v,
+                                                            ) =>
+                                                                setVarType(
+                                                                    v ===
+                                                                        "secret"
+                                                                        ? "secret"
+                                                                        : "plain",
+                                                                )
+                                                            }>
+                                                            <SelectTrigger id="wizard-var-type">
+                                                                <SelectValue />
+                                                            </SelectTrigger>
+                                                            <SelectContent>
+                                                                <SelectItem value="plain">
+                                                                    Non-secret
+                                                                    (always
+                                                                    visible)
+                                                                </SelectItem>
+                                                                {canManageSecrets && (
+                                                                    <SelectItem value="secret">
+                                                                        Secret
+                                                                        (encrypted
+                                                                        in
+                                                                        Kodus)
+                                                                    </SelectItem>
+                                                                )}
+                                                            </SelectContent>
+                                                        </Select>
+                                                    </div>
+
+                                                    {varType === "secret" && (
+                                                        <div className="flex flex-col gap-1">
+                                                            <Label htmlFor="wizard-secret-hosts">
+                                                                Allowed hosts
+                                                            </Label>
+                                                            <Input
+                                                                id="wizard-secret-hosts"
+                                                                placeholder="api.stripe.com"
+                                                                value={
+                                                                    secretHosts
+                                                                }
+                                                                onChange={(e) =>
+                                                                    setSecretHosts(
+                                                                        e.target
+                                                                            .value,
+                                                                    )
+                                                                }
+                                                            />
+                                                            {secretHostsErr && (
+                                                                <span className="text-danger text-xs">
+                                                                    {
+                                                                        secretHostsErr
+                                                                    }
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                <div className="flex justify-end gap-2">
                                                     <Button
                                                         type="button"
                                                         size="sm"
-                                                        variant="secondary"
-                                                        leftIcon={<PlusIcon />}
+                                                        variant="cancel"
                                                         onClick={() =>
-                                                            setShowSecretForm(
-                                                                true,
+                                                            setShowVarForm(
+                                                                false,
                                                             )
                                                         }>
-                                                        Add secret
+                                                        Cancel
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="primary"
+                                                        disabled={!canSaveVar}
+                                                        loading={
+                                                            createSecret.isPending
+                                                        }
+                                                        onClick={saveVariable}>
+                                                        Add variable
                                                     </Button>
                                                 </div>
-                                            ))}
+                                            </div>
+                                        ) : (
+                                            <div>
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="secondary"
+                                                    leftIcon={<PlusIcon />}
+                                                    onClick={() =>
+                                                        setShowVarForm(true)
+                                                    }>
+                                                    Add variable
+                                                </Button>
+                                            </div>
+                                        )}
 
                                         <div className="flex justify-end gap-2">
                                             <Button
