@@ -113,48 +113,36 @@ export const MachineSizeSetting = ({
                     if (o) select(o.value);
                 }}
                 disabled={!canEdit || update.isPending}
-                className="gap-2">
+                className="gap-1.5">
                 {options.map((o) => {
                     const active = choice === o.value;
                     return (
                         <Label
                             key={o.value}
-                            className={`flex cursor-pointer items-center justify-between gap-4 rounded-lg border px-3.5 py-2.5 text-sm leading-snug transition-colors ${
+                            className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm transition-colors ${
                                 active
                                     ? "border-primary-light/60 bg-primary-light/5"
-                                    : "border-card-lv3/50 bg-card-lv1 hover:bg-card-lv2/50"
+                                    : "border-card-lv3/40 hover:bg-card-lv2/50"
                             }`}>
-                            <span className="flex items-start gap-3">
-                                <RadioGroup.Item
-                                    value={o.value}
-                                    className="mt-0.5"
-                                />
-                                <span className="flex flex-col gap-0.5">
-                                    <span className="flex items-center gap-2">
-                                        <span className="text-text-primary font-semibold">
-                                            {o.label}
-                                        </span>
-                                        <span className="text-text-secondary text-xs font-normal">
-                                            {o.size
-                                                ? `${formatMachineSize(o.size)}${o.diskGb ? ` · ${o.diskGb} GB disk` : ""}`
-                                                : "Uses the host configuration"}
-                                        </span>
-                                    </span>
-                                    <span className="text-text-tertiary text-xs font-normal">
-                                        {o.hint}
-                                    </span>
+                            <span className="flex items-center gap-2.5">
+                                <RadioGroup.Item value={o.value} />
+                                <span className="text-text-primary w-6 font-semibold">
+                                    {o.label}
+                                </span>
+                                <span className="text-text-secondary text-xs font-normal whitespace-nowrap">
+                                    {o.size
+                                        ? formatMachineSize(o.size)
+                                        : "Host configuration"}
                                 </span>
                             </span>
                             {!selfHosted && o.usdPerVmMinute !== undefined && (
-                                <span className="flex shrink-0 flex-col items-end gap-0.5 text-right">
-                                    <span className="text-text-primary font-mono text-xs font-semibold">
-                                        {formatMachinePrice(o.usdPerVmMinute)}
-                                    </span>
-                                    {o.multiplier !== undefined && (
-                                        <span className="text-text-tertiary text-[11px] font-normal">
-                                            {o.multiplier}× allowance
-                                        </span>
-                                    )}
+                                <span
+                                    className={`shrink-0 font-mono text-xs whitespace-nowrap ${
+                                        active
+                                            ? "text-primary-light font-semibold"
+                                            : "text-text-tertiary font-normal"
+                                    }`}>
+                                    {formatMachinePrice(o.usdPerVmMinute)}
                                 </span>
                             )}
                         </Label>
@@ -163,9 +151,9 @@ export const MachineSizeSetting = ({
             </RadioGroup.Root>
 
             {!selfHosted && (
-                <p className="text-text-tertiary text-xs">
-                    Billed per VM-minute (by the second). Included monthly
-                    allowance: 1,000 S-min/seat on Teams, 2,000 on Enterprise.
+                <p className="text-text-tertiary text-xs leading-relaxed">
+                    Per VM-minute, billed by the second. Teams includes 1,000
+                    S-min/seat/mo (2,000 on Enterprise).
                 </p>
             )}
             {selfHosted && (
