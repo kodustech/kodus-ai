@@ -4,7 +4,6 @@ import { CodeReviewPipelineContext } from '../context/code-review-pipeline.conte
 import { LLM } from '@libs/llm/llm';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
-import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
 import {
     KODY_RULES_REUSE_STAGE_NAME,
     KodyRulesReuseService,
@@ -232,18 +231,26 @@ const marksOf = (store: ReturnType<typeof makeStore>, uuid: string) =>
             r.stageName === KODY_RULES_REUSE_STAGE_NAME,
     );
 
-/** What the comment stages save for the first attempt's rule finding. */
+/** What the file comments stage saves for an attempt's inline rule finding. */
 const deliverRuleFinding = (
     store: ReturnType<typeof makeStore>,
     executionId: string,
     deliveryStatus = DeliveryStatus.SENT,
-) =>
+) => {
     store.suggestions.push({
         label: 'kody_rules',
         executionId,
-        priorityStatus: PriorityStatus.PRIORITIZED,
         deliveryStatus,
     });
+    store.rows.push({
+        uuid: `save-${executionId}`,
+        executionUuid: executionId,
+        stageName: 'CreateFileCommentsStage',
+        status: AutomationStatus.SUCCESS,
+        metadata: {},
+        createdAt: new Date(),
+    });
+};
 
 describe('AgentReviewStage — Kody Rules reuse on a retry (#2412)', () => {
     it('runs the rules once across three failed attempts on the same commit', async () => {
@@ -311,7 +318,7 @@ describe('AgentReviewStage — Kody Rules reuse on a retry (#2412)', () => {
         const first = store.startExecution('exec-1');
         await (stage as any).executeStage(makeContext(first));
         first.status = AutomationStatus.ERROR;
-        deliverRuleFinding(store, 'exec-1', DeliveryStatus.NOT_SENT);
+        deliverRuleFinding(store, 'exec-1', DeliveryStatus.FAILED);
 
         const second = store.startExecution('exec-2');
         const out = await (stage as any).executeStage(makeContext(second));

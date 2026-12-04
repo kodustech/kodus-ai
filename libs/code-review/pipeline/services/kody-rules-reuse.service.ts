@@ -28,6 +28,8 @@ export const KODY_RULES_REUSE_STAGE_NAME = 'AgentReview::kody-rules-reuse';
 const KODY_RULES_AGENT_NAME = 'kodus-rules-review-agent';
 const KODY_RULES_TASK_NAME = 'kody-rules';
 const KODY_RULES_LABEL = 'kody_rules';
+/** Saves every file-level finding; it runs after the PR-level save. */
+const FILE_COMMENTS_STAGE_NAME = 'CreateFileCommentsStage';
 
 export const KODY_RULES_REUSED_LINE =
     '> Kody Rules reused from the previous attempt on this commit.';
@@ -50,6 +52,7 @@ export type KodyRulesReuseReason =
     | 'head_changed'
     | 'undelivered_findings'
     | 'findings_not_saved'
+    | 'save_unconfirmed'
     | 'lookup_failed';
 
 /** A reuse carries the mark to write; a run, its reason. */
@@ -81,6 +84,12 @@ export function reviewedHeadSha(
     );
 }
 
+/** A rule dropped before judging, or a candidate whose check failed. */
+const UNCHECKED_RULE_WARNINGS: ReadonlySet<string> = new Set([
+    'RULE_CONTEXT_UNAVAILABLE',
+    'KODY_RULES_PARTIAL',
+]);
+
 /**
  * The rule findings count when the rules agent ran and every judge call
  * answered; undefined when any rule may have gone unchecked.
@@ -108,7 +117,8 @@ export function kodyRulesCheckedCount(
         !rules ||
         rules.hitHardLimit ||
         rules.shardsErrored !== 0 ||
-        (rules.evidenceSkipped ?? 0) > 0
+        (rules.evidenceSkipped ?? 0) > 0 ||
+        (rules.warnings ?? []).some((w) => UNCHECKED_RULE_WARNINGS.has(w?.kind))
     ) {
         return undefined;
     }
@@ -137,6 +147,30 @@ const UNSENT_PRIORITIES: ReadonlySet<string> = new Set([
     PriorityStatus.PRIORITIZED,
     PriorityStatus.PRIORITIZED_BY_CLUSTERING,
 ]);
+
+/** A check that never returned a verdict on the finding. */
+const UNJUDGED_PRIORITIES: ReadonlySet<string> = new Set([
+    PriorityStatus.WITHHELD_BY_REPEAT_CHECK,
+    PriorityStatus.DISCARDED_BY_VERIFY_ERROR,
+]);
+
+/** Inline findings are saved without a priority; their delivery tells. */
+const FAILED_DELIVERIES: ReadonlySet<string> = new Set([
+    DeliveryStatus.FAILED,
+    DeliveryStatus.FAILED_LINES_MISMATCH,
+]);
+
+function needsAnotherRun(finding: {
+    priorityStatus?: string;
+    deliveryStatus?: string;
+}): boolean {
+    return (
+        UNJUDGED_PRIORITIES.has(finding.priorityStatus) ||
+        FAILED_DELIVERIES.has(finding.deliveryStatus) ||
+        (UNSENT_PRIORITIES.has(finding.priorityStatus) &&
+            finding.deliveryStatus !== DeliveryStatus.SENT)
+    );
+}
 
 /**
  * Whether a plain `@kody review` retry of a failed review can skip the Kody
@@ -272,14 +306,17 @@ export class KodyRulesReuseService {
             if (mark.headSha !== headSha) return ran('head_changed');
 
             const source = mark.reusedFrom ?? previous.uuid;
+            // PR-level findings are saved first; a run stopped before the
+            // file-level save left only some of them.
+            const fileSave =
+                await this.automationExecutionService.findSuccessfulStageLogs(
+                    source,
+                    FILE_COMMENTS_STAGE_NAME,
+                );
+            if (!fileSave?.length) return ran('save_unconfirmed');
+
             const findings = await this.ruleFindingsOf(context, source);
-            if (
-                findings.some(
-                    (f) =>
-                        UNSENT_PRIORITIES.has(f.priorityStatus) &&
-                        f.deliveryStatus !== DeliveryStatus.SENT,
-                )
-            ) {
+            if (findings.some(needsAnotherRun)) {
                 return ran('undelivered_findings');
             }
             // Findings the agent returned and nothing saved: the save was

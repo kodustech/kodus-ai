@@ -31,13 +31,16 @@ const makeContext = (over: Record<string, any> = {}) =>
         ...over,
     }) as any;
 
+// Inline findings are saved with a delivery status and no priority.
 const ruleFinding = (over: Record<string, any> = {}) => ({
     label: 'kody_rules',
     executionId: PREVIOUS,
-    priorityStatus: PriorityStatus.PRIORITIZED,
     deliveryStatus: DeliveryStatus.SENT,
     ...over,
 });
+
+const prLevelRuleFinding = (over: Record<string, any> = {}) =>
+    ruleFinding({ priorityStatus: PriorityStatus.PRIORITIZED, ...over });
 
 const setup = (
     opts: {
@@ -45,6 +48,7 @@ const setup = (
         marks?: any[];
         fileSuggestions?: any[];
         prLevelSuggestions?: any[];
+        fileSaveRows?: any[];
     } = {},
 ) => {
     const automationExecutionService = {
@@ -57,10 +61,12 @@ const setup = (
             ),
         findSuccessfulStageLogs: jest
             .fn()
-            .mockResolvedValue(
-                (opts.marks ?? [{ headSha: HEAD, ruleFindings: 1 }]).map(
-                    (metadata) => ({ metadata }),
-                ),
+            .mockImplementation(async (_uuid: string, stageName: string) =>
+                stageName === KODY_RULES_REUSE_STAGE_NAME
+                    ? (opts.marks ?? [{ headSha: HEAD, ruleFindings: 1 }]).map(
+                          (metadata) => ({ metadata }),
+                      )
+                    : (opts.fileSaveRows ?? [{ metadata: {} }]),
             ),
         updateCodeReview: jest
             .fn()
@@ -106,6 +112,9 @@ describe('KodyRulesReuseService.decide', () => {
         expect(
             automationExecutionService.findSuccessfulStageLogs,
         ).toHaveBeenCalledWith(PREVIOUS, KODY_RULES_REUSE_STAGE_NAME);
+        expect(
+            automationExecutionService.findSuccessfulStageLogs,
+        ).toHaveBeenCalledWith(PREVIOUS, 'CreateFileCommentsStage');
     });
 
     it('reads the rule findings of the execution a reused mark points to', async () => {
@@ -189,8 +198,8 @@ describe('KodyRulesReuseService.decide', () => {
         expect(decision).toEqual({ reused: false, reason: 'head_changed' });
     });
 
-    it.each([DeliveryStatus.NOT_SENT, DeliveryStatus.FAILED, undefined])(
-        'runs when a prioritized rule finding is %s',
+    it.each([DeliveryStatus.FAILED, DeliveryStatus.FAILED_LINES_MISMATCH])(
+        'runs when an inline rule finding is %s',
         async (deliveryStatus) => {
             const { service } = setup({
                 fileSuggestions: [
@@ -206,17 +215,74 @@ describe('KodyRulesReuseService.decide', () => {
         },
     );
 
-    it('runs when a PR-level rule finding was not delivered', async () => {
-        const { service } = setup({
-            prLevelSuggestions: [
-                ruleFinding({ deliveryStatus: DeliveryStatus.FAILED }),
-            ],
+    it.each([
+        PriorityStatus.WITHHELD_BY_REPEAT_CHECK,
+        PriorityStatus.DISCARDED_BY_VERIFY_ERROR,
+    ])(
+        'runs when a rule finding is %s, a check with no verdict',
+        async (priorityStatus) => {
+            const { service } = setup({
+                fileSuggestions: [
+                    ruleFinding(),
+                    ruleFinding({
+                        priorityStatus,
+                        deliveryStatus: DeliveryStatus.NOT_SENT,
+                    }),
+                ],
+            });
+            const decision = await service.decide(makeContext());
+            expect(decision).toEqual({
+                reused: false,
+                reason: 'undelivered_findings',
+            });
+        },
+    );
+
+    it.each([DeliveryStatus.NOT_SENT, DeliveryStatus.FAILED, undefined])(
+        'runs when a prioritized PR-level rule finding is %s',
+        async (deliveryStatus) => {
+            const { service } = setup({
+                prLevelSuggestions: [
+                    prLevelRuleFinding(),
+                    prLevelRuleFinding({ deliveryStatus }),
+                ],
+            });
+            const decision = await service.decide(makeContext());
+            expect(decision).toEqual({
+                reused: false,
+                reason: 'undelivered_findings',
+            });
+        },
+    );
+
+    it('runs when the file-level save never finished, even with PR-level findings sent', async () => {
+        const { service, pullRequestsService } = setup({
+            marks: [{ headSha: HEAD, ruleFindings: 3 }],
+            fileSuggestions: [],
+            prLevelSuggestions: [prLevelRuleFinding()],
+            fileSaveRows: [],
         });
         const decision = await service.decide(makeContext());
         expect(decision).toEqual({
             reused: false,
-            reason: 'undelivered_findings',
+            reason: 'save_unconfirmed',
         });
+        expect(
+            pullRequestsService.findByNumberAndRepositoryId,
+        ).not.toHaveBeenCalled();
+    });
+
+    it('checks the file-level save of the execution a reused mark points to', async () => {
+        const { service, automationExecutionService } = setup({
+            marks: [
+                { headSha: HEAD, ruleFindings: 1, reusedFrom: 'exec-first' },
+            ],
+            fileSuggestions: [ruleFinding({ executionId: 'exec-first' })],
+        });
+        await service.decide(makeContext());
+        expect(
+            automationExecutionService.findSuccessfulStageLogs,
+        ).toHaveBeenCalledWith('exec-first', 'CreateFileCommentsStage');
     });
 
     it('reuses past rule findings that were discarded, never prioritized', async () => {
@@ -379,6 +445,14 @@ describe('kodyRulesCheckedCount', () => {
         ['evidence went unchecked', { evidenceSkipped: 2 }],
         ['the shard counts are missing', { shardsErrored: undefined }],
         ['the agent hit its limit', { hitHardLimit: true }],
+        [
+            'a rule was dropped for missing context',
+            { warnings: [{ kind: 'RULE_CONTEXT_UNAVAILABLE' }] },
+        ],
+        [
+            'an evidence check failed',
+            { warnings: [{ kind: 'KODY_RULES_PARTIAL' }] },
+        ],
     ])('is undefined when %s', (_label, over) => {
         expect(
             kodyRulesCheckedCount({
