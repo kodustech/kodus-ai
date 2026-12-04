@@ -687,6 +687,7 @@ export const useRuntimeEnvironments = () => {
     const query = useQuery({
         queryKey: runtimeKeys.environments(),
         queryFn: listRuntimeEnvironments,
+        staleTime: 30_000,
         retry: false,
     });
     // The list shows no live progress: only a state or a setup that moved reads it again.
@@ -936,6 +937,7 @@ export const useRuntimeSettings = (enabled = true, refetchInterval?: number) =>
         queryKey: runtimeKeys.settings(),
         queryFn: getRuntimeSettings,
         enabled,
+        staleTime: 30_000,
         refetchInterval,
         retry: false,
     });

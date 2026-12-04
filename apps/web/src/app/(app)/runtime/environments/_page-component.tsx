@@ -125,23 +125,26 @@ export const EnvironmentsPage = () => {
         ResourceType.RuntimeEnvironment,
     );
 
-    // The first-run guide (model/onboarding.ts): once an environment is
-    // ready, it stays only until that repository has a Run.
+    // The first-run guide (model/onboarding.ts): only needed when there's 0 or 1
+    // environment with no recent runs — avoids a blocking waterfall on ready stacks.
     const envs = environments.data ?? [];
     const ready =
-        envs.length < ONBOARDING_MAX_ENVIRONMENTS
+        envs.length > 0 &&
+        envs.length < ONBOARDING_MAX_ENVIRONMENTS &&
+        envs.every((e) => (e.metrics?.runs7d ?? 0) === 0)
             ? firstReadyEnvironment(envs)
             : undefined;
     const readyRuns = useRuntimeRuns({
         repositoryId: ready?.repositoryId,
         limit: 1,
     });
-    const onboarding = environments.isSuccess
-        ? onboardingState(
-              envs,
-              readyRuns.isSuccess ? readyRuns.data.length > 0 : undefined,
-          )
-        : undefined;
+    const onboarding =
+        environments.isSuccess && envs.length <= 1
+            ? onboardingState(
+                  envs,
+                  readyRuns.isSuccess ? readyRuns.data.length > 0 : undefined,
+              )
+            : undefined;
     // During the guide the cells are noise, unless the setup waits on one.
     const showCells =
         canManageRuntime &&
@@ -181,8 +184,7 @@ export const EnvironmentsPage = () => {
                 )}
 
                 {environments.isLoading ||
-                settings.isLoading ||
-                (!!ready && readyRuns.isLoading) ? (
+                (envs.length === 0 && settings.isLoading) ? (
                     <Skeleton className="h-48 w-full" />
                 ) : environments.isError ? (
                     <RuntimeErrorState

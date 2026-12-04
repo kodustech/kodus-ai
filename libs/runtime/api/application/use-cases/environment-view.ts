@@ -376,20 +376,24 @@ export class EnvironmentViewBuilder {
         const readyTimes = week.map((r) => r.bootMs).filter((ms): ms is number => typeof ms === 'number' && ms >= 0);
         const readyP50Ms = percentile(readyTimes, 50);
         const readyP90Ms = percentile(readyTimes, 90);
-        const [egressBlocked, egressApprovals] = withEgress
-            ? await Promise.all([
-                  this.egress.blockedForRuns(env.organizationId, week.map((r) => r.runId), since),
-                  this.egress.approvals(env.organizationId, env.environmentId),
-              ])
-            : [[], []];
+        const [egressBlocked, egressApprovals, ours, template] = await Promise.all([
+            withEgress
+                ? this.egress.blockedForRuns(env.organizationId, week.map((r) => r.runId), since)
+                : Promise.resolve([]),
+            withEgress
+                ? this.egress.approvals(env.organizationId, env.environmentId)
+                : Promise.resolve([]),
+            this.setup(env.organizationId, env.environmentId),
+            this.templateOf(env),
+        ]);
         const latest = mine[0];
-        const ours = await this.setup(env.organizationId, env.environmentId);
-        const repositories = await this.repositoriesOf(env, ours);
+        const [repositories, buildCache] = await Promise.all([
+            this.repositoriesOf(env, ours),
+            this.buildCacheOf(env, ours),
+        ]);
         const storedRecipe = env.submittedRecipe?.content ?? ours?.recipe?.content;
         const parsedRecipe = storedRecipe ? parseRecipe(storedRecipe) : undefined;
         const setupBoots = setupBootMetrics(ours?.boots, since);
-        const buildCache = await this.buildCacheOf(env, ours);
-        const template = await this.templateOf(env);
         const state = effectiveState(env, ours);
         return {
             environmentId: env.environmentId,
