@@ -380,6 +380,10 @@ export class CodeReviewHandlerService {
 
             return {
                 lastAnalyzedCommit: result?.lastAnalyzedCommit,
+                // The base commit the review read the PR against, as
+                // ResolveConfigStage filled it in; a rebase reads the earlier
+                // diff against it (#2872).
+                reviewedBaseSha: result?.pullRequest?.base?.sha || undefined,
                 commentId: result?.initialCommentData?.commentId,
                 noteId: result?.initialCommentData?.noteId,
                 threadId: result?.initialCommentData?.threadId,

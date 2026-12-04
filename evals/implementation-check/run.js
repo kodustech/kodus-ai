@@ -71,7 +71,7 @@ function services(route) {
     const { LLMAnalysisService } = require('../../libs/code-review/infrastructure/adapters/services/llmAnalysis.service.ts');
     const permissionValidationService = evalPermissionService(route.storedConfig);
     const aiAnalysisService = new LLMAnalysisService(null, null);
-    return (store) => new SuggestionService(aiAnalysisService, store, null, null, null, permissionValidationService);
+    return (store) => new SuggestionService(aiAnalysisService, store, null, null, permissionValidationService);
 }
 
 // One run of one case: what the store holds for each suggestion afterwards.

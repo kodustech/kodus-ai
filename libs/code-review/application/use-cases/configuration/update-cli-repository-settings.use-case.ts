@@ -13,6 +13,7 @@ import {
 } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
 import { UpdateOrCreateCodeReviewParameterUseCase } from './update-or-create-code-review-parameter-use-case';
 import { CliRepositorySettings } from './cli-repository-settings.types';
+import { withoutRetiredSuggestionControl } from '@libs/common/utils/codeReview/retired-suggestion-control';
 
 @Injectable()
 export class UpdateCliRepositorySettingsUseCase {
@@ -41,7 +42,7 @@ export class UpdateCliRepositorySettingsUseCase {
                 actor: {
                     source: 'cli',
                 },
-                configValue: {
+                configValue: withoutRetiredSuggestionControl({
                     automatedReviewActive: params.settings.reviewEnabled,
                     pullRequestApprovalActive:
                         params.settings.autoApproveEnabled,
@@ -54,7 +55,7 @@ export class UpdateCliRepositorySettingsUseCase {
                             params.settings.requestChangesMinSeverity,
                         ),
                     },
-                },
+                }),
                 organizationAndTeamData: params.organizationAndTeamData,
                 repositoryId: params.repositoryId,
                 skipAuthorization: true,

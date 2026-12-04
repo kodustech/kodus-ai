@@ -26,12 +26,15 @@ on:
             - "pnpm-lock.yaml"
 
 jobs:
-    # The suite runs in one jest process per shard (`--runInBand`, which the
-    # integration specs on the shared databases need), and one process holds
-    # every module it loaded until it exits: the whole suite outgrew any heap a
-    # runner gives one process. `jest --shard` splits the test files across
-    # these jobs, each with its own databases and its own heap; add a shard
-    # when one nears the heap limit, never raise the limit instead.
+    # The suite runs one test file at a time per shard (`--maxWorkers=1`, which
+    # the integration specs on the shared databases need), in a jest worker
+    # that is replaced once it holds more than `workerIdleMemoryLimit` between
+    # files. Do not go back to `--runInBand` or `--detectOpenHandles` (which
+    # forces in-band): in-band, one process keeps what every file loaded until
+    # it exits, and since the NestJS 12 upgrade a shard runs out of its 4 GB
+    # heap partway through. `jest --shard` splits the files across these jobs,
+    # each with its own databases; add a shard for time, never raise the heap
+    # limit.
     test-shard:
         name: Backend tests (shard ${{ matrix.shard }}/8)
         runs-on: ubuntu-latest

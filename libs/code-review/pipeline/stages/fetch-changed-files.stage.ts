@@ -26,6 +26,7 @@ import { IStageValidationResult } from '@libs/core/infrastructure/pipeline/inter
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
 import { KodyRulesScope } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
+import { reviewedBaseOf } from '@libs/code-review/utils/reviewed-commit';
 
 @Injectable()
 export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -100,7 +101,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                     context.repository,
                     context.pullRequest,
                     baseCommit,
-                    context.lastExecution?.reviewedBaseBranch,
+                    reviewedBaseOf(context.lastExecution),
                 );
         }
 

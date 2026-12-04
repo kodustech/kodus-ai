@@ -2351,6 +2351,7 @@ export class BitbucketCloudService implements Omit<
             repository,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         } = params;
 
@@ -2367,14 +2368,18 @@ export class BitbucketCloudService implements Omit<
             const bitbucketAPI =
                 this.instanceBitbucketApi(bitbucketAuthDetails);
 
-            const pr = await bitbucketAPI.pullrequests
-                .get({
-                    pull_request_id: prNumber,
-                    repo_slug: `{${repo.id}}`,
-                    workspace: `{${repo.workspaceId}}`,
-                })
-                .then((res) => res.data);
-            const destination = pr.destination?.commit?.hash;
+            // The destination the review saw, when known: the PR's live one
+            // moves when its target branch is rewritten, as a stacked PR's
+            // lower branch is (#2872).
+            const destination =
+                baseSha ||
+                (await bitbucketAPI.pullrequests
+                    .get({
+                        pull_request_id: prNumber,
+                        repo_slug: `{${repo.id}}`,
+                        workspace: `{${repo.workspaceId}}`,
+                    })
+                    .then((res) => res.data?.destination?.commit?.hash));
             if (!destination) {
                 throw new Error('PR has no destination commit');
             }
@@ -2409,6 +2414,7 @@ export class BitbucketCloudService implements Omit<
                     repositoryId: repository?.id,
                     prNumber,
                     baseBranch,
+                    baseSha,
                     headSha,
                     reason: 'compare_failed',
                 },

@@ -71,6 +71,7 @@ describe('ImplementationVerificationProcessor', () => {
                 dataExecution: {
                     lastAnalyzedCommit: { sha: 'reviewed-sha' },
                     reviewedBaseBranch: 'develop',
+                    reviewedBaseSha: 'base-at-review',
                 },
             }),
         };
@@ -140,7 +141,7 @@ describe('ImplementationVerificationProcessor', () => {
             expect.anything(),
             [],
             { sha: 'reviewed-sha' },
-            'develop',
+            { branch: 'develop', sha: 'base-at-review' },
             {
                 onDiffSource: expect.any(Function),
                 onRemovedFiles: expect.any(Function),

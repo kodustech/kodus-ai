@@ -39,8 +39,8 @@ const REVIEW_MODES = ['balanced', 'heavy'] as const;
  * - businessLogic.taskSource / taskSourceTool: connecting a task source.
  * - customMessages and language: stored outside CODE_REVIEW_CONFIG.
  * - knowledge (Skills page): a revision-guarded list of repository files.
- * - codeReviewVersion, suggestionControl.limitationType/maxSuggestions,
- *   v2PromptOverrides.level.*: in the config type, but on no settings page.
+ * - codeReviewVersion, v2PromptOverrides.level.*: in the config type, but on
+ *   no settings page.
  */
 export const REVIEW_SETTINGS: readonly ReviewSettingDefinition[] = [
     // General
@@ -305,13 +305,6 @@ export const REVIEW_SETTINGS: readonly ReviewSettingDefinition[] = [
     },
     // Suggestion control
     {
-        key: 'suggestionControl.groupingMode',
-        type: 'enum',
-        section: 'suggestion-control',
-        values: ['minimal', 'full'],
-        description: 'How suggestions are grouped into comments.',
-    },
-    {
         key: 'suggestionControl.severityLevelFilter',
         type: 'enum',
         section: 'suggestion-control',
@@ -324,12 +317,6 @@ export const REVIEW_SETTINGS: readonly ReviewSettingDefinition[] = [
         section: 'suggestion-control',
         description: 'Apply the severity filter to Kody Rules findings too.',
     },
-    ...SEVERITIES.map((severity): ReviewSettingDefinition => ({
-        key: `suggestionControl.severityLimits.${severity}`,
-        type: 'number',
-        section: 'suggestion-control',
-        description: `Maximum ${severity} suggestions per review (0 = no limit).`,
-    })),
     // PR summary
     {
         key: 'summary.generatePRSummary',

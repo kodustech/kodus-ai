@@ -975,8 +975,12 @@ export class AutomationCodeReviewService implements Omit<
             Object.assign(baseData, {
                 lastAnalyzedCommit: result.lastAnalyzedCommit,
                 // What the reviewed commit was compared against; a rebase
-                // reads its earlier diff against the same branch (#2037).
+                // reads its earlier diff against the same base (#2037). The
+                // commit stays right after the branch is rewritten (#2872).
                 reviewedBaseBranch: pullRequest?.base?.ref,
+                ...(result.reviewedBaseSha && {
+                    reviewedBaseSha: result.reviewedBaseSha,
+                }),
                 commentId: result.commentId,
                 noteId: result.noteId,
                 threadId: result.threadId,

@@ -440,10 +440,32 @@ describe('AutomationCodeReviewService', () => {
             );
         });
 
-        it('records no base branch when no commit was reviewed', () => {
-            expect(build({ lastAnalyzedCommit: undefined })).not.toHaveProperty(
-                'reviewedBaseBranch',
+        // #2872: the commit, not only the branch: a stacked PR's base branch
+        // can be rewritten, and its tip then leads to another diff.
+        it('records the base commit the reviewed commit was compared against', () => {
+            expect(
+                build({
+                    lastAnalyzedCommit: { sha: 'reviewed-sha' },
+                    reviewedBaseSha: 'base-at-review',
+                }),
+            ).toEqual(
+                expect.objectContaining({ reviewedBaseSha: 'base-at-review' }),
             );
+        });
+
+        it('records no base commit when the review read none', () => {
+            expect(
+                build({ lastAnalyzedCommit: { sha: 'reviewed-sha' } }),
+            ).not.toHaveProperty('reviewedBaseSha');
+        });
+
+        it('records no base branch when no commit was reviewed', () => {
+            const data = build({
+                lastAnalyzedCommit: undefined,
+                reviewedBaseSha: 'base-at-review',
+            });
+            expect(data).not.toHaveProperty('reviewedBaseBranch');
+            expect(data).not.toHaveProperty('reviewedBaseSha');
         });
 
         it('preserves shared risk and intentional agent skips when a later stage did not complete review', () => {
