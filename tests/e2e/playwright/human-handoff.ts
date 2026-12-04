@@ -125,14 +125,11 @@ assert.ok(
 );
 const labelPreflight = await fetch(api + '/labels/' + label, { headers });
 assert.equal(labelPreflight.status, 404, 'QA label must be unique');
-function execution(pr: OpenedPR) {
+const executionEvidenceProjection = `json_build_object('id',uuid,'status',status,'humanReview',json_build_object('headSha',"dataExecution"#>>'{humanReview,headSha}','automaticApprovalDisabled',"dataExecution"#>>'{humanReview,reason}'='Automatic approval is disabled.'),'hasError',"errorMessage" IS NOT NULL)`;
+function readExecutionEvidence(query: string) {
     const [bin, entry] = (process.env.RUNO ?? '').split(' ');
     assert.equal(bin, 'bun');
     assert.ok(entry && process.env.HEAD_REF);
-    assert.match(session.organizationId, /^[0-9a-f-]{36}$/);
-    assert.match(String(repo.id), /^\d+$/);
-    assert.ok(Number.isSafeInteger(pr.number));
-    const query = `SELECT json_build_object('id',uuid,'status',status,'humanReview',"dataExecution"->'humanReview','error',"errorMessage") FROM automation_execution WHERE "dataExecution"#>>'{organizationAndTeamData,organizationId}'='${session.organizationId}' AND "repositoryId"='${repo.id}' AND "pullRequestNumber"=${pr.number} ORDER BY "createdAt" DESC LIMIT 1`;
     const encoded = Buffer.from(query).toString('base64');
     const cmd = `echo ${encoded} | base64 -d | docker exec -i db_postgres sh -c 'PGPASSWORD=$POSTGRES_PASSWORD psql -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`;
     const output = execFileSync(
@@ -152,6 +149,23 @@ function execution(pr: OpenedPR) {
     const line = output.split('\n').find((line) => line.startsWith('{'));
     return line ? JSON.parse(line) : null;
 }
+function execution(pr: OpenedPR) {
+    assert.match(session.organizationId, /^[0-9a-f-]{36}$/);
+    assert.match(String(repo.id), /^\d+$/);
+    assert.ok(Number.isSafeInteger(pr.number));
+    return readExecutionEvidence(
+        `SELECT ${executionEvidenceProjection} FROM automation_execution WHERE "dataExecution"#>>'{organizationAndTeamData,organizationId}'='${session.organizationId}' AND "repositoryId"='${repo.id}' AND "pullRequestNumber"=${pr.number} ORDER BY "createdAt" DESC LIMIT 1`,
+    );
+}
+const canaryEvidence = readExecutionEvidence(
+    `SELECT ${executionEvidenceProjection} FROM (SELECT 'fixture' AS uuid, 'error' AS status, '{"humanReview":{"reason":"qa-canary-private-prose","headSha":null}}'::jsonb AS "dataExecution", 'qa-canary-private-error' AS "errorMessage") fixture`,
+);
+assert.deepEqual(canaryEvidence, {
+    id: 'fixture',
+    status: 'error',
+    humanReview: { headSha: null, automaticApprovalDisabled: false },
+    hasError: true,
+});
 const open = async (suffix: string) => {
     const pr = await provider.openPR({
         branch: `e2e/handoff-${run}-${suffix}`,
@@ -366,10 +380,7 @@ try {
     const initial = await wait(pr, 'current-clean-head-ready', ready);
     const initialExecution = execution(pr);
     assert.equal(initialExecution?.humanReview?.headSha, initial.sha);
-    assert.match(
-        initialExecution.humanReview.reason,
-        /automatic approval is disabled/i,
-    );
+    assert.equal(initialExecution.humanReview.automaticApprovalDisabled, true);
     record('human-required-reason', {
         url: pr.url,
         execution: initialExecution,
@@ -532,11 +543,11 @@ try {
         'formal-approval',
         (s) => s.approvals > 0 && !s.labels.includes(label),
     );
-} catch (error) {
-    record('stopped', {
-        reason: error instanceof Error ? error.message : 'Unexpected error',
-    });
-    throw error;
+} catch {
+    record('stopped', { failed: true });
+    throw new Error(
+        'Human handoff validation failed; see the recorded fixture observations.',
+    );
 } finally {
     await browser.close();
     for (const pr of prs) await provider.closePR(pr);

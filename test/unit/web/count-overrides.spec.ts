@@ -111,3 +111,13 @@ describe("countConfigOverridesForRoutes — aggregate badge", () => {
         expect(count).toBe(2);
     });
 });
+
+it("counts approval risk conditions separately from risk assessment", () => {
+    const config = {
+        approvalRiskActive: overridden("repository", "default"),
+        approvalRiskInstructions: overridden("repository", "default", "instructions", ""),
+        riskAssessmentActive: overridden("repository", "default"),
+    } as any;
+    expect(countConfigOverridesByRoute(config, "approval", "repository" as any)).toBe(2);
+    expect(countConfigOverridesByRoute(config, "risk", "repository" as any)).toBe(1);
+});

@@ -10,6 +10,8 @@ const CODE_REVIEW_ROUTE_OVERRIDE_PATH_PREFIXES: Record<string, string[]> = {
         "approvalPolicies",
         "approvalLabels",
         "approvalAuthors",
+        "approvalRiskActive",
+        "approvalRiskInstructions",
         "approvalSensitivePaths",
         "humanReviewLabelEnabled",
         "humanReviewLabelName",

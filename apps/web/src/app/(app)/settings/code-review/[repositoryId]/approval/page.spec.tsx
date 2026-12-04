@@ -1,8 +1,15 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom";
 
+import { toast } from "@components/ui/toaster/use-toast";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+    act,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+} from "@testing-library/react";
 import { FormProvider, useForm } from "react-hook-form";
 
 import Approval from "./page";
@@ -116,6 +123,11 @@ it.each([
     await waitFor(() => expect(submit).toBeEnabled());
     fireEvent.click(submit);
     await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save.mock.calls[0].slice(1)).toEqual([
+        "team",
+        scope.repositoryId,
+        scope.directoryId,
+    ]);
     expect(save.mock.calls[0][0]).toEqual({
         humanReviewLabelEnabled: true,
         humanReviewLabelName: "review-ready",
@@ -135,3 +147,53 @@ it.each([
         ).toBeDisabled();
     },
 );
+
+it("explains an invalid label and permits saving once corrected", async () => {
+    mount();
+    fireEvent.click(
+        await screen.findByRole("checkbox", { name: "Add a GitHub label" }),
+    );
+    const input = screen.getByLabelText("Label name");
+    fireEvent.change(input, { target: { value: " leading" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+        "without leading or trailing spaces",
+    );
+    expect(
+        screen.getByRole("button", { name: "Save settings" }),
+    ).toBeDisabled();
+    fireEvent.change(input, { target: { value: "ready" } });
+    await waitFor(() =>
+        expect(
+            screen.getByRole("button", { name: "Save settings" }),
+        ).toBeEnabled(),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("preserves a newer edit when an earlier save finishes", async () => {
+    let finishSave!: (value: boolean) => void;
+    save.mockImplementationOnce(
+        () =>
+            new Promise<boolean>((resolve) => {
+                finishSave = resolve;
+            }),
+    );
+    jest.mocked(toast).mockClear();
+    mount();
+    fireEvent.click(
+        await screen.findByRole("checkbox", { name: "Add a GitHub label" }),
+    );
+    const input = screen.getByLabelText("Label name");
+    fireEvent.change(input, { target: { value: "first" } });
+    const submit = screen.getByRole("button", { name: "Save settings" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    fireEvent.change(input, { target: { value: "second" } });
+    await act(async () => {
+        finishSave(true);
+    });
+    expect(input).toHaveValue("second");
+    expect(submit).toBeEnabled();
+    expect(toast).not.toHaveBeenCalled();
+});

@@ -179,7 +179,17 @@ describe('GitHubPullRequestHandler', () => {
         } as any);
 
         expect(refreshHumanReviewLabel).toHaveBeenCalledWith(
-            expect.objectContaining({ prNumber: 42, teamAutomationId: 'ta-1' }),
+            {
+                prNumber: 42,
+                teamAutomationId: 'ta-1',
+                organizationAndTeamData,
+                providerHost: 'github.com',
+                repository: {
+                    id: '12345',
+                    name: 'test-repo',
+                    fullName: 'org/test-repo',
+                },
+            },
             false,
         );
         expect(

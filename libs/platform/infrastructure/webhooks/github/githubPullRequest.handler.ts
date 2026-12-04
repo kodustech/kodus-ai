@@ -1,4 +1,7 @@
-import { HumanReviewLabelsService } from '@libs/platform/application/services/human-review-labels.service';
+import {
+    githubReviewHost,
+    HumanReviewLabelsService,
+} from '@libs/platform/application/services/human-review-labels.service';
 import { classifyGitHubError } from '@libs/core/workflow/domain/errors/classify-github-error';
 import { reviewCommandAccess } from '@libs/platform/application/services/commenter-access';
 import { isRateLimitError } from '@libs/core/workflow/domain/errors/rate-limit.error';
@@ -317,17 +320,19 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
 
             if (
                 payload.action === 'synchronize' ||
+                payload.action === 'reopened' ||
                 payload.action === 'closed'
             ) {
                 await this.humanReviewLabels?.refresh(
                     {
+                        providerHost: githubReviewHost(prUrl),
                         repository,
                         prNumber,
                         organizationAndTeamData:
                             context.organizationAndTeamData,
                         teamAutomationId: context.teamAutomationId,
                     },
-                    false,
+                    payload.action === 'reopened',
                 );
             }
             if (this.enqueueCodeReviewJobUseCase) {

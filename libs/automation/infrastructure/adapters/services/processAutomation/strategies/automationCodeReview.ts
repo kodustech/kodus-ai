@@ -1,5 +1,8 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
-import { HumanReviewLabelsService } from '@libs/platform/application/services/human-review-labels.service';
+import {
+    githubReviewHost,
+    HumanReviewLabelsService,
+} from '@libs/platform/application/services/human-review-labels.service';
 import { getObservability } from '@libs/core/observability';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
@@ -575,8 +578,14 @@ export class AutomationCodeReviewService implements Omit<
             !payload.pullRequest?.number
         )
             return;
+        const reviewUrl =
+            payload.pullRequest?.prURL ??
+            payload.pullRequest?.html_url ??
+            payload.pullRequest?.url ??
+            payload.codeManagementPayload?.pull_request?.html_url;
         await this.humanReviewLabels?.refresh(
             {
+                providerHost: githubReviewHost(reviewUrl),
                 organizationAndTeamData: payload.organizationAndTeamData,
                 teamAutomationId: payload.teamAutomationId,
                 repository: {

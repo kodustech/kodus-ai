@@ -38,6 +38,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             teamAutomationId: randomUUID(),
             repository: { id: '17', name: 'sample', fullName: 'test/sample' },
             prNumber: 9,
+            providerHost: 'github.com',
         };
         beforeAll(async () => {
             await db.initialize();
@@ -46,13 +47,9 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     "SELECT pg_advisory_xact_lock(hashtext('test-human-review-labels-migration'))",
                 );
                 await tx.query('CREATE SCHEMA IF NOT EXISTS kodus_workflow');
-                const [row] = await tx.query(
-                    "SELECT to_regclass('kodus_workflow.human_review_labels') AS existing",
-                );
-                if (!row.existing)
-                    await new HumanReviewLabels2026120400000100().up(
-                        tx.queryRunner!,
-                    );
+                const migration = new HumanReviewLabels2026120400000100();
+                await migration.up(tx.queryRunner!);
+                await migration.up(tx.queryRunner!);
             });
         });
         afterAll(async () => {
@@ -67,6 +64,8 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
 
         it('adds, invalidates, retries and renames only the owned label, checking the latest run and live head', async () => {
             let head = 'first';
+            let state = 'open';
+            let changedFilesCount: number | undefined;
             let pushDuringWrite = false;
             let fail = false;
             const labels = new Set(['maintenance']);
@@ -80,7 +79,9 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                 ) {
                     body = {
                         number: 9,
-                        state: 'open',
+                        html_url: 'https://github.com/test/sample/pull/9',
+                        state,
+                        changed_files: changedFilesCount,
                         head: { sha: head },
                         base: { sha: 'base' },
                         labels: [...labels].map((name) => ({ name })),
@@ -152,6 +153,8 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                 },
             );
             const config = {
+                approvalSettingsMayVaryByDirectory: false,
+                reviewSettingsError: false,
                 humanReviewLabelEnabled: true,
                 humanReviewLabelName: 'ready',
             };
@@ -164,11 +167,15 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                             integration: { uuid: 'fixture' },
                         }),
                     },
+                    getFilesByPullRequestId: async () => [
+                        { filename: 'src/a.ts' },
+                    ],
                     platformIntegrationFactory: {
                         getCodeManagementService: () => github,
                     },
                 },
             );
+            let historyUnavailable = false;
             const storedFindings: unknown[] = [];
             const finish = new RequestChangesOrApproveStage(
                 git,
@@ -177,9 +184,11 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                 {} as any,
                 {} as any,
                 {
-                    findByNumberAndRepositoryId: async () => ({
-                        files: [{ suggestions: storedFindings }],
-                    }),
+                    findByNumberAndRepositoryId: async () => {
+                        if (historyUnavailable)
+                            throw new Error('Read interrupted');
+                        return { files: [{ suggestions: storedFindings }] };
+                    },
                 } as any,
             );
             const reviewed = async () =>
@@ -213,6 +222,32 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             const refresh = (track = true) => service.refresh(target, track);
             await refresh();
             expect([...labels]).toEqual(['maintenance', 'ready']);
+            config.approvalSettingsMayVaryByDirectory = true;
+            config.humanReviewLabelName = 'directory-label';
+            for (const count of [undefined, 2]) {
+                changedFilesCount = count;
+                await refresh(false);
+                expect([...labels]).toEqual(['maintenance', 'ready']);
+            }
+            changedFilesCount = 1;
+            await refresh(false);
+            expect([...labels]).toEqual(['maintenance', 'directory-label']);
+            config.approvalSettingsMayVaryByDirectory = false;
+            config.humanReviewLabelName = 'ready';
+            state = 'closed';
+            await refresh(false);
+            expect([...labels]).toEqual(['maintenance']);
+            state = 'open';
+            await refresh(true);
+            expect([...labels]).toEqual(['maintenance', 'ready']);
+            latest.status = 'in_progress';
+            await refresh(false);
+            const [tracked] = await db.query(
+                "SELECT managed FROM kodus_workflow.human_review_labels WHERE target->>'teamAutomationId'=$1",
+                [target.teamAutomationId],
+            );
+            expect(tracked).toEqual({ managed: null });
+            latest.status = 'success';
             head = 'second';
             await refresh(false);
             expect([...labels]).toEqual(['maintenance']);
@@ -224,6 +259,13 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             };
             await Promise.all([refresh(), refresh()]);
             expect([...labels]).toEqual(['maintenance', 'ready']);
+            config.reviewSettingsError = true;
+            await refresh(false);
+            expect([...labels]).toEqual(['maintenance', 'ready']);
+            config.reviewSettingsError = false;
+            config.humanReviewLabelName = 'READY';
+            await refresh(false);
+            expect([...labels]).toEqual(['maintenance', 'ready']);
             config.humanReviewLabelName = 'handoff';
             await refresh(false);
             expect([...labels]).toEqual(['maintenance', 'handoff']);
@@ -234,6 +276,44 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             fail = true;
             await refresh();
             expect(labels.has('handoff')).toBe(true);
+            const persisted = async () =>
+                db.query(
+                    "SELECT key, managed FROM kodus_workflow.human_review_labels WHERE target->>'teamAutomationId'=$1",
+                    [target.teamAutomationId],
+                );
+            const [owned] = await persisted();
+            expect(owned.managed).toBe('handoff');
+            await db.query(
+                'UPDATE kodus_workflow.human_review_labels SET next_check=now() WHERE key=$1',
+                [owned.key],
+            );
+            const siblings = [
+                { ...target, prNumber: 10 },
+                {
+                    ...target,
+                    organizationAndTeamData: {
+                        ...target.organizationAndTeamData,
+                        organizationId: randomUUID(),
+                    },
+                },
+            ];
+            const siblingKeys = siblings.map(() => randomUUID());
+            for (const [index, sibling] of siblings.entries()) {
+                await db.query(
+                    "INSERT INTO kodus_workflow.human_review_labels(key,target,managed,next_check) VALUES ($1,$2,'sibling',now()+interval '1 hour')",
+                    [siblingKeys[index], sibling],
+                );
+            }
+            labels.delete('handoff');
+            await service.retryDue();
+            expect(labels.has('handoff')).toBe(true);
+            const records = await persisted();
+            expect(
+                records.find((r: { key: string }) => r.key === owned.key)
+                    .managed,
+            ).toBe('handoff');
+            for (const key of siblingKeys)
+                expect(records).toContainEqual({ key, managed: 'sibling' });
             head = 'third';
             await refresh(false);
             expect([...labels]).toEqual(['maintenance']);
@@ -247,6 +327,9 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             latest.status = 'skipped';
             await refresh(false);
             expect([...labels]).toEqual(['maintenance']);
+            historyUnavailable = true;
+            expect(await reviewed()).toBeUndefined();
+            historyUnavailable = false;
             storedFindings.push({
                 deliveryStatus: 'sent',
                 implementationStatus: 'not_implemented',

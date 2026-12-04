@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Checkbox } from "@components/ui/checkbox";
@@ -37,6 +38,8 @@ import { useHasGithubConnection } from "../../../_components/use-code-management
 import { useCodeReviewRouteParams } from "../../../_hooks";
 import { ApprovalPolicySettings } from "../general/_components/approval-policy";
 import { PullRequestApprovalActive } from "../general/_components/pull-request-approval-active";
+
+const labelNamePattern = /^\S(?:[^\r\n]*\S)?$/;
 
 function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
     const github = useHasGithubConnection();
@@ -80,7 +83,7 @@ function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
                     rules={{
                         required: true,
                         maxLength: 50,
-                        pattern: /^\S(?:[^\r\n]*\S)?$/,
+                        pattern: labelNamePattern,
                     }}
                     defaultValue="kody-ready-for-human-review"
                     render={({ field }) => (
@@ -95,6 +98,14 @@ function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
                                 maxLength={50}
                                 disabled={!github || !canEdit || field.disabled}
                             />
+                            {field.value != null &&
+                                (!labelNamePattern.test(field.value) ||
+                                    field.value.length > 50) && (
+                                    <span role="alert">
+                                        Use 1–50 characters on one line, without
+                                        leading or trailing spaces.
+                                    </span>
+                                )}
                         </label>
                     )}
                 />
@@ -141,9 +152,30 @@ export default function Approval() {
         repositoryId,
     );
 
+    const scopeRevision = useRef(0);
+    useEffect(
+        () => () => {
+            scopeRevision.current++;
+        },
+        [teamId, repositoryId, directoryId],
+    );
     const submit = form.handleSubmit(async (data) => {
+        const revision = scopeRevision.current;
+        const snapshot = JSON.stringify(data);
+        const stillCurrent = () =>
+            revision === scopeRevision.current &&
+            snapshot === JSON.stringify(form.getValues());
+        let applied = false;
         try {
-            const result = await saveSettings(data);
+            const result = await saveSettings(data, {
+                canApplySavedValues: () => (applied = stillCurrent()),
+            });
+            if (
+                !applied ||
+                revision !== scopeRevision.current ||
+                !stillCurrent()
+            )
+                return;
             toast(
                 result?.centralizedPr
                     ? getCentralizedPrToastPayload(
@@ -153,6 +185,7 @@ export default function Approval() {
                     : { description: "Settings saved", variant: "success" },
             );
         } catch {
+            if (!stillCurrent()) return;
             toast({
                 description: "Could not save approval settings.",
                 variant: "danger",

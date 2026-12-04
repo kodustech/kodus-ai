@@ -21,7 +21,8 @@ const ready = (patch: Record<string, unknown> = {}) =>
     } as unknown as CodeReviewPipelineContext);
 
 it('records why the reviewed commit requires a person when automatic approval and labeling are off', () => {
-    expect(ready()).toMatchObject({
+    expect(ready()).toEqual({
+        baseSha: 'base',
         headSha: 'a',
         reason: 'Automatic approval is disabled.',
     });

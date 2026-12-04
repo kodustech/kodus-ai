@@ -329,64 +329,74 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         });
 
         if (!humanReviewCandidate(context)) return context;
-        const request = { organizationAndTeamData, repository, prNumber };
-        const stored = await this.pullRequests?.findByNumberAndRepositoryId(
-            prNumber,
-            repository.id,
-            organizationAndTeamData,
-            {
-                'files.suggestions.comment': 1,
-                'files.suggestions.deliveryStatus': 1,
-                'files.suggestions.implementationStatus': 1,
-            },
-        );
-        if (!stored) return context;
-        const pending = stored.files
-            .flatMap((file) => file.suggestions ?? [])
-            .filter(
-                (suggestion) =>
-                    suggestion.deliveryStatus === DeliveryStatus.SENT &&
-                    suggestion.implementationStatus !==
-                        ImplementationStatus.IMPLEMENTED,
+        try {
+            const request = { organizationAndTeamData, repository, prNumber };
+            const stored = await this.pullRequests?.findByNumberAndRepositoryId(
+                prNumber,
+                repository.id,
+                organizationAndTeamData,
+                {
+                    'files.suggestions.comment': 1,
+                    'files.suggestions.deliveryStatus': 1,
+                    'files.suggestions.implementationStatus': 1,
+                },
             );
-        const hold = await deliveredReviewFindingsHoldReason(
-            pending,
-            { lineFindings: 0 },
-            context.platformType,
-            () =>
-                context.platformType === PlatformType.GITHUB
-                    ? this.codeManagementService.getPullRequestReviewThreads(
-                          request,
-                          context.platformType,
-                      )
-                    : this.codeManagementService.getPullRequestReviewComments(
-                          request,
-                          context.platformType,
-                      ),
-        );
-        if (hold) return context;
-        const live = await this.codeManagementService.getPullRequest(
-            {
-                ...request,
-                includeLabels: !!context.approvalDecision?.reviewedMetadataKey,
-            },
-            context.platformType,
-        );
-        if (
-            live?.head?.sha !== pullRequest.head.sha ||
-            live?.base?.sha !== pullRequest.base.sha ||
-            live.state !== 'open'
-        )
+            if (!stored) return context;
+            const pending = stored.files
+                .flatMap((file) => file.suggestions ?? [])
+                .filter(
+                    (suggestion) =>
+                        suggestion.deliveryStatus === DeliveryStatus.SENT &&
+                        suggestion.implementationStatus !==
+                            ImplementationStatus.IMPLEMENTED,
+                );
+            const hold = await deliveredReviewFindingsHoldReason(
+                pending,
+                { lineFindings: 0 },
+                context.platformType,
+                () =>
+                    context.platformType === PlatformType.GITHUB
+                        ? this.codeManagementService.getPullRequestReviewThreads(
+                              request,
+                              context.platformType,
+                          )
+                        : this.codeManagementService.getPullRequestReviewComments(
+                              request,
+                              context.platformType,
+                          ),
+            );
+            if (hold) return context;
+            const live = await this.codeManagementService.getPullRequest(
+                {
+                    ...request,
+                    includeLabels:
+                        !!context.approvalDecision?.reviewedMetadataKey,
+                },
+                context.platformType,
+            );
+            if (
+                live?.head?.sha !== pullRequest.head.sha ||
+                live?.base?.sha !== pullRequest.base.sha ||
+                live.state !== 'open'
+            )
+                return context;
+            if (
+                context.approvalDecision?.reviewedMetadataKey &&
+                approvalPrMetadataKey(live) !==
+                    context.approvalDecision.reviewedMetadataKey
+            )
+                return context;
+            return this.updateContext(context, (draft) => {
+                draft.noPendingReviewFindings = true;
+            });
+        } catch {
+            this.logger.warn({
+                message: 'Could not verify human review readiness',
+                context: this.stageName,
+                metadata: approvalMetadata,
+            });
             return context;
-        if (
-            context.approvalDecision?.reviewedMetadataKey &&
-            approvalPrMetadataKey(live) !==
-                context.approvalDecision.reviewedMetadataKey
-        )
-            return context;
-        return this.updateContext(context, (draft) => {
-            draft.noPendingReviewFindings = true;
-        });
+        }
     }
 
     /**

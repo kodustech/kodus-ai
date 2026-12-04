@@ -1,3 +1,7 @@
+import {
+    humanReviewLabelMaxLength,
+    humanReviewLabelPattern,
+} from '@libs/code-review/domain/approval/human-review-label-name';
 import { Transform, Type } from 'class-transformer';
 import { MAX_RISK_CRITERIA } from '@libs/core/infrastructure/config/types/general/risk-rule-ids';
 import {
@@ -1006,8 +1010,8 @@ class CodeReviewConfigWithoutLLMProviderDto {
 
     @IsOptional()
     @IsString()
-    @MaxLength(50)
-    @Matches(/^\S(?:[^\r\n]*\S)?$/)
+    @MaxLength(humanReviewLabelMaxLength)
+    @Matches(humanReviewLabelPattern)
     humanReviewLabelName?: string;
 
     @IsOptional()

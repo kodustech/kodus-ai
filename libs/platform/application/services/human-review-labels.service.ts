@@ -1,4 +1,6 @@
+import { isHumanReviewLabelName } from '@libs/code-review/domain/approval/human-review-label-name';
 import { Inject, Injectable } from '@nestjs/common';
+import { hasCompletePrFileList } from '@libs/code-review/domain/review-files';
 import { DataSource } from 'typeorm';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import {
@@ -19,6 +21,15 @@ export interface HumanReviewTarget {
     teamAutomationId: string;
     repository: { id: string; name: string; fullName?: string };
     prNumber: number;
+    providerHost: string;
+}
+
+export function githubReviewHost(pullRequestUrl?: string) {
+    const host =
+        pullRequestUrl && URL.canParse(pullRequestUrl)
+            ? new URL(pullRequestUrl).host
+            : undefined;
+    return !host || host === 'api.github.com' ? 'github.com' : host;
 }
 
 const table = 'kodus_workflow.human_review_labels';
@@ -26,6 +37,8 @@ const targetKey = (t: HumanReviewTarget) =>
     JSON.stringify([
         t.organizationAndTeamData.organizationId,
         t.organizationAndTeamData.teamId,
+        PlatformType.GITHUB,
+        t.providerHost,
         t.repository.id,
         t.prNumber,
     ]);
@@ -58,11 +71,10 @@ export class HumanReviewLabelsService {
                       [key],
                   );
             if (rows.length) await this.reconcile(key);
-        } catch (error) {
+        } catch {
             this.logger.error({
                 message: 'Could not schedule human review label reconciliation',
                 context: HumanReviewLabelsService.name,
-                error,
             });
         }
     }
@@ -78,18 +90,24 @@ export class HumanReviewLabelsService {
         target: HumanReviewTarget,
         headSha: string,
         baseSha: string,
+        changedFilesCount?: number,
     ) {
         let config = await this.configs.getConfig(
             target.organizationAndTeamData,
             target.repository,
             [],
         );
+        if (config.reviewSettingsError)
+            throw new Error('Approval settings unavailable');
         if (config.approvalSettingsMayVaryByDirectory) {
             const files = await this.git.getFilesByPullRequestId(
                 { ...target, headSha, baseSha },
                 PlatformType.GITHUB,
             );
-            if (!files?.length || files.some((file) => !file.filename))
+            if (
+                changedFilesCount === undefined ||
+                !hasCompletePrFileList(files, changedFilesCount)
+            )
                 throw new Error('Current PR paths unavailable');
             config = await this.configs.getConfig(
                 target.organizationAndTeamData,
@@ -102,25 +120,16 @@ export class HumanReviewLabelsService {
                 ]),
             );
         }
-        if (
-            config.reviewSettingsError ||
-            config.humanReviewLabelEnabled !== true
-        )
-            return;
+        if (config.reviewSettingsError)
+            throw new Error('Approval settings unavailable');
+        if (config.humanReviewLabelEnabled !== true) return;
         const name =
             config.humanReviewLabelName ?? 'kody-ready-for-human-review';
         const approvalInputs = [
             ...(config.approvalLabels ?? []),
             ...(config.approvalPolicies ?? []).flatMap((p) => p.labels ?? []),
         ];
-        if (
-            typeof name !== 'string' ||
-            !name ||
-            name.trim() !== name ||
-            name.length > 50 ||
-            /[\r\n]/.test(name)
-        )
-            return;
+        if (!isHumanReviewLabelName(name)) return;
         if (
             approvalInputs.some(
                 (label) => label.toLowerCase() === name.toLowerCase(),
@@ -159,7 +168,11 @@ export class HumanReviewLabelsService {
                     { ...t, includeLabels: true },
                     PlatformType.GITHUB,
                 );
-                if (!live?.head?.sha || !Array.isArray(live.labels))
+                if (
+                    !live?.head?.sha ||
+                    !Array.isArray(live.labels) ||
+                    new URL(live.prURL).host !== t.providerHost
+                )
                     throw new Error('GitHub PR snapshot unavailable');
                 const current =
                     ready &&
@@ -167,7 +180,12 @@ export class HumanReviewLabelsService {
                     ready.headSha === live.head.sha &&
                     ready.baseSha === live.base?.sha;
                 const name = current
-                    ? await this.labelName(t, ready.headSha, ready.baseSha)
+                    ? await this.labelName(
+                          t,
+                          ready.headSha,
+                          ready.baseSha,
+                          live.changedFilesCount,
+                      )
                     : undefined;
                 const labels = new Set(
                     live.labels.map((label) => label.toLowerCase()),
@@ -179,7 +197,10 @@ export class HumanReviewLabelsService {
                         [key, row.revision],
                     );
                     if (!locked.length) return true;
-                    if (row.managed && row.managed !== name) {
+                    if (
+                        row.managed &&
+                        row.managed.toLowerCase() !== name?.toLowerCase()
+                    ) {
                         if (labels.has(row.managed.toLowerCase()))
                             await this.git.updateHumanReviewLabel(
                                 { ...t, name: row.managed, add: false },
@@ -211,7 +232,11 @@ export class HumanReviewLabelsService {
                         }
                         return true;
                     }
-                    if (!current)
+                    if (
+                        !current &&
+                        (live.state !== 'open' ||
+                            latest?.status !== AutomationStatus.IN_PROGRESS)
+                    )
                         await tx.query(`DELETE FROM ${table} WHERE key=$1`, [
                             key,
                         ]);
@@ -224,7 +249,7 @@ export class HumanReviewLabelsService {
                 });
                 if (!again) return;
             }
-        } catch (error) {
+        } catch {
             await this.db.query(
                 `UPDATE ${table} SET next_check=now()+interval '1 minute' WHERE key=$1`,
                 [key],
@@ -232,7 +257,6 @@ export class HumanReviewLabelsService {
             this.logger.warn({
                 message: 'GitHub human review label reconciliation will retry',
                 context: HumanReviewLabelsService.name,
-                error,
             });
         }
     }
