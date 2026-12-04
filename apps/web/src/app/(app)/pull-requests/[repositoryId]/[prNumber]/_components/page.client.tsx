@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import NextLink from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Skeleton } from "@components/ui/skeleton";
+import { usePermission } from "@services/permissions/hooks";
+import { Action, ResourceType } from "@services/permissions/types";
 import {
     useInfinitePullRequestExecutions,
     usePullRequestFiles,
@@ -12,11 +14,17 @@ import {
     type PullRequestExecution,
     type PullRequestFile,
 } from "@services/pull-requests";
+import { mainRunOf } from "@services/runtime/model/pull-request-runs";
+import { prefetchRuntimeRun } from "@services/runtime/queries";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon } from "lucide-react";
+import { parseAsStringLiteral, useQueryState } from "nuqs";
 // Review screen — ported from the `try` app: a max-w page that scrolls as a
 // whole, with sticky left (file tree) and right (issues/metadata) rails and a
 // center column carrying the PR header + diff.
 import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
+import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
+import { isReleasedTo } from "src/core/config/feature-flags";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { BusinessLogicCard } from "./business-logic-card";
@@ -28,6 +36,8 @@ import {
     type ReviewRunStatus,
 } from "./review-run-status";
 import { ReviewStateProvider, useReviewStore } from "./review-store";
+import { usePrRuntime } from "./runtime-card";
+import { PrRuntimeTab } from "./runtime-tab";
 import { adaptForTryDiffViewer, buildHeaderPrInfo } from "./try-port/adapt";
 import { CommitsList } from "./try-port/CommitsList";
 import { FileTree, type FileTreeMode } from "./try-port/FileTree";
@@ -372,7 +382,39 @@ function ReviewLayout({
     repositoryName?: string;
 }) {
     const { state, dispatch, navigateFile } = useReviewStore();
-    const [activeTab, setActiveTab] = useState<PrTab>("review");
+    // The Kody Runtime tab (screen 8) for whoever can read this repo's Runs.
+    // Hidden from an org Kody Runtime (catalog alpha) is not released to.
+    const runtimeReleased = isReleasedTo("kodyRuntime", useFeatureFlags());
+    const canReadRuntimePermission = usePermission(
+        Action.Read,
+        ResourceType.RuntimeRun,
+        repositoryId,
+    );
+    const canReadRuntime = runtimeReleased && canReadRuntimePermission;
+    const tabs: PrTab[] = canReadRuntime
+        ? ["review", "runtime", "commits"]
+        : WEB_TABS;
+    // The latest Run, its environment and its regressions: read by the Proof tab badge.
+    const queryClient = useQueryClient();
+    const prRuntime = usePrRuntime(repositoryId, prNumber, canReadRuntime);
+    const latestRuntimeRunId = prRuntime
+        ? mainRunOf(prRuntime)?.runId
+        : undefined;
+    useEffect(() => {
+        if (canReadRuntime && latestRuntimeRunId) {
+            prefetchRuntimeRun(queryClient, latestRuntimeRunId);
+        }
+    }, [canReadRuntime, latestRuntimeRunId, queryClient]);
+    const [requestedTab, setActiveTab] = useQueryState(
+        "tab",
+        parseAsStringLiteral([
+            "review",
+            "commits",
+            "runtime",
+        ] as const).withDefault("review"),
+    );
+    const activeTab =
+        requestedTab === "runtime" && !canReadRuntime ? "review" : requestedTab;
     // Folder tree vs. role-grouped cohorts. Persisted so the choice sticks
     // across PRs. Applied AFTER mount (not in the initializer) so the server
     // and the first client render agree on the "tree" default — reading
@@ -429,6 +471,9 @@ function ReviewLayout({
     // column, so drop the rail entirely and let the diff column reclaim the
     // width — the all-clear reads off the full-width summary bar instead.
     const hasFindings = treeIssues.length > 0;
+    // The rail also holds the Kody Runtime card; without findings or the card
+    // it is dropped.
+    const showRightRail = hasFindings;
 
     // Orientation + signal hierarchy for the review header: how far the
     // reviewer has gotten, and how many findings actually need attention vs.
@@ -586,10 +631,10 @@ function ReviewLayout({
                     <div
                         className={`grid grid-cols-1 gap-5 transition-[grid-template-columns] duration-200 ease-out ${
                             state.sidebarOpen
-                                ? hasFindings
+                                ? showRightRail
                                     ? "lg:grid-cols-[280px_minmax(0,1fr)_300px]"
                                     : "lg:grid-cols-[280px_minmax(0,1fr)]"
-                                : hasFindings
+                                : showRightRail
                                   ? "lg:grid-cols-[40px_minmax(0,1fr)_300px]"
                                   : "lg:grid-cols-[40px_minmax(0,1fr)]"
                         }`}>
@@ -625,8 +670,20 @@ function ReviewLayout({
                                 pr={pr}
                                 suggestionCount={findingsTotal}
                                 activeTab={activeTab}
-                                onTabChange={setActiveTab}
-                                tabs={WEB_TABS}
+                                onTabChange={(tab) => {
+                                    if (
+                                        tab === "review" ||
+                                        tab === "commits" ||
+                                        tab === "runtime"
+                                    )
+                                        void setActiveTab(tab);
+                                }}
+                                tabs={tabs}
+                                runtimeRegressions={
+                                    prRuntime
+                                        ? mainRunOf(prRuntime)?.regressions
+                                        : undefined
+                                }
                             />
 
                             <BusinessLogicCard
@@ -665,15 +722,30 @@ function ReviewLayout({
                             {activeTab === "commits" && (
                                 <CommitsList commits={commits} />
                             )}
+
+                            {activeTab === "runtime" && (
+                                <ErrorBoundary FallbackComponent={PanelError}>
+                                    <PrRuntimeTab
+                                        repositoryId={repositoryId}
+                                        prNumber={prNumber}
+                                        patchFiles={patchFiles}
+                                        selectedRunId={
+                                            searchParams.get("run") ?? undefined
+                                        }
+                                        latestRunId={latestRuntimeRunId}
+                                    />
+                                </ErrorBoundary>
+                            )}
                         </div>
 
                         {/* RIGHT — issues + PR metadata. Reserved only when
                             there are findings to show; otherwise the column is
                             dropped so the diff expands to fill the width. */}
-                        {hasFindings && (
+                        {showRightRail && (
                             <aside className={stickyAside}>
                                 <ErrorBoundary FallbackComponent={PanelError}>
                                     <RightSidebar
+                                        top={null}
                                         pr={pr}
                                         issues={treeIssues}
                                         isCompleted

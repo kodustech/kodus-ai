@@ -85,7 +85,7 @@ RUN sed -e "s/__CLOUD_MODE__/${API_CLOUD_MODE}/g" \
 # rebuild → seconds. sharing=private because build:apps runs the 6 nest builds in
 # parallel against one shared cache dir.
 RUN --mount=type=cache,target=/usr/src/app/node_modules/.cache,sharing=locked \
-    pnpm run build:apps && pnpm run build:migrations
+    pnpm run build:apps && pnpm exec nest build runtime-fleet && pnpm run build:migrations
 
 # Install production dependencies only
 FROM base AS prod-deps
@@ -171,7 +171,7 @@ ENV PATH="/home/node/.bun/bin:${PATH}"
 # busybox grep reads stdin when given no path and lacks --include/-P), and the
 # bash scripts shipped under scripts/ are run in the container by operators.
 RUN apk upgrade --no-cache \
-  && apk add --no-cache ca-certificates procps git ripgrep gcompat \
+  && apk add --no-cache ca-certificates procps git ripgrep gcompat openssh-client \
     grep findutils coreutils bash sed gawk tar gzip which
 
 # Copy the bun binary from the official image.
@@ -221,6 +221,49 @@ COPY --from=analyzer-source /osv-scanner /usr/local/bin/osv-scanner
 # `ast-grep` name: on Linux `sg` is util-linux's setgroups.
 COPY --from=analyzer-source /ast-grep /usr/local/bin/ast-grep
 CMD ["node", "dist/apps/worker/main.js"]
+# Kody Runtime control plane (ADR-045): the hub (WebSocket + mTLS for the
+# cells, internal HTTP for the worker) and the runtime-worker (DBOS). Their
+# own slim base: no bun, kodus-graph, git, ripgrep, ssh, scripts or skills
+# (the hub faces the internet). Neither runs product migrations; each applies
+# the versioned Runtime migrations it owns. RUNTIME_PRODUCTION_IMAGE=1 makes
+# both refuse the test-only and dev switches (plaintext mode, insecure cells,
+# the fake environment driver). The base is pinned by digest, as the cell's
+# images are: the hub faces the internet.
+# Same Node and libc as prod-deps (NODE_IMAGE), so its node_modules run here.
+FROM docker.io/library/node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS runtime-control-plane
+LABEL org.opencontainers.image.source="https://github.com/kodustech/kodus-ai"
+WORKDIR /usr/src/app
+ENV NODE_ENV=production \
+    RUNTIME_PRODUCTION_IMAGE=1 \
+    RUN_MIGRATIONS=false
+COPY --chown=1000:1000 --from=prod-deps /usr/src/app/node_modules ./node_modules
+COPY --chown=1000:1000 --from=build /usr/src/app/dist/apps/runtime ./dist/apps/runtime
+COPY --chown=1000:1000 --from=build /usr/src/app/package.json ./package.json
+USER 1000
+
+FROM runtime-control-plane AS runtime-hub
+CMD ["node", "dist/apps/runtime/hub/main.js"]
+
+FROM runtime-control-plane AS runtime-worker
+CMD ["node", "dist/apps/runtime/worker/main.js"]
+
+# The preview edge (docs/runtime/preview-urls.md): serves *.RUNTIME_PREVIEW_DOMAIN to
+# browsers and takes the cells' preview tunnels (mTLS). Its own deployment, same image.
+FROM runtime-control-plane AS runtime-preview-edge
+CMD ["node", "dist/apps/runtime/edge/main.js"]
+
+# runtime-fleet (docs/runtime/host-providers.md §4.1): makes and removes the hosts
+# of perRun pools; the only process that holds a host provider key. The same image
+# runs `apply -f <dir>` from the deploy pipeline to write the pools (§5.2):
+#   docker run --rm -e RUNTIME_DATABASE_URL -v ./pools:/pools:ro <image> \
+#     node dist/apps/runtime/fleet/main.js apply -f /pools
+# The build stage compiles it with its own `nest build runtime-fleet` (build:apps in
+# package.json does not include it); the check below stops the image if that ever drifts.
+FROM runtime-control-plane AS runtime-fleet
+RUN test -s dist/apps/runtime/fleet/main.js \
+ || { echo "dist/apps/runtime/fleet/main.js is missing: build:apps must run 'nest build runtime-fleet'" >&2; exit 1; }
+CMD ["node", "dist/apps/runtime/fleet/main.js"]
+
 FROM runtime-common AS mcp-manager
 ENTRYPOINT ["/usr/local/bin/prod-entrypoint-mcp-manager"]
 CMD ["node", "dist/apps/mcp-manager/main.js"]

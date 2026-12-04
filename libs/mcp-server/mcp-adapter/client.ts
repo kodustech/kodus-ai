@@ -684,6 +684,16 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
         } catch (error) {
             this.metricsCollector.recordConnection(false);
 
+            // A transport whose start failed is still alive: the SSE one keeps
+            // re-dialing the server on a timer until it is closed.
+            const failedTransport = this.transport;
+            this.transport = null;
+            try {
+                await failedTransport?.close();
+            } catch {
+                /* best-effort: the connect error is the one to report */
+            }
+
             this.auditLogger.log({
                 event: 'connection_failed',
                 success: false,
@@ -696,7 +706,9 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
 
     async disconnect(): Promise<void> {
         if (!this.connected) {
-            // The session manager is created in connect(); nothing to release.
+            // The session manager is created in connect(); the metrics timer starts in the
+            // constructor, so a client whose connect failed must still stop it.
+            this.stopMetricsCollection();
             return;
         }
 
@@ -1717,6 +1729,13 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
         // The MCP SDK requires specific notification schemas for setNotificationHandler
     }
 
+    private stopMetricsCollection(): void {
+        if (this.metricsIntervalId) {
+            clearInterval(this.metricsIntervalId);
+            this.metricsIntervalId = undefined;
+        }
+    }
+
     private setupMetricsCollection(): void {
         if (this.config.observability?.enableMetrics) {
             if (this.metricsIntervalId) {
@@ -1763,10 +1782,7 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
         this.serverCapabilities = null;
         this.transport = null;
 
-        if (this.metricsIntervalId) {
-            clearInterval(this.metricsIntervalId);
-            this.metricsIntervalId = undefined;
-        }
+        this.stopMetricsCollection();
         this.sessionManager?.destroy();
         this.sessionManager = undefined;
 

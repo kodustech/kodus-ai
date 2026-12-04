@@ -1,0 +1,789 @@
+import { parseHostPool } from '@libs/runtime/fleet/pool';
+import { ProviderError } from '@libs/runtime/fleet/provider-error';
+import { FakeHostProvider } from '@libs/runtime/fleet/testing';
+import { devSealKey } from '../testing/dev-seal-key';
+
+import { fleetHostId } from './fleet-store';
+import { runPerRunHost, type PerRunHostDeps } from './per-run-host';
+import { FakeClock, FakeHubFleet, FixedTemplates, InMemoryFleetStore, InMemoryTemplateStore, RecordingSteps } from './testing';
+import { StoreTemplateResolver } from './template/template-store';
+
+const pool = (provider: 'fake' | 'agent37' = 'fake', base?: string, network?: { allow: string[] }) =>
+    parseHostPool({
+        kind: 'HostPool',
+        name: 'agent37-eu-perrun',
+        scope: 'kodus',
+        provider,
+        lifecycle: 'perRun',
+        hostClass: provider === 'agent37' ? { kind: 'HostClass', name: 'agent37-large-cell', provider: 'agent37', agent37: { size: '4x16', ...(base ? { base } : {}), ...(network ? { network } : {}) } } : { kind: 'HostClass', name: 'fake', provider: 'fake' },
+        perRun: { registrationTimeoutSeconds: 600, maxRunMinutes: 120 },
+    });
+
+/** A perRun pool with one Run waiting for its host, and everything the workflow talks to. */
+function world(opts: { provider?: 'fake' | 'agent37'; base?: string; template?: string | null; registersAfterMs?: number | null; /** Per created host (0 = the first), overriding registersAfterMs. */ registersByHost?: Array<number | null>; boundKey?: string; network?: { allow: string[] } } = {}) {
+    const clock = new FakeClock();
+    const store = new InMemoryFleetStore(clock);
+    const poolId = store.addPool(pool(opts.provider ?? 'fake', opts.base, opts.network));
+    const boundKey = opts.boundKey ?? 'run:org-a/r-1';
+    store.addDemand({ poolId, boundKey, organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+    const provider = new FakeHostProvider({ installation: 'it', startState: 'running' });
+    const hub = new FakeHubFleet();
+    const hostId = fleetHostId(poolId, boundKey);
+    const bootedAt = new Map<string, number>();
+    const steps = new RecordingSteps(clock, () => {
+        const created = [...provider.hosts.values()].map((h) => h.tags.host);
+        created.forEach((id, idx) => {
+            if (!bootedAt.has(id)) bootedAt.set(id, clock.t);
+            const after = opts.registersByHost && idx in opts.registersByHost ? opts.registersByHost[idx] : opts.registersAfterMs === undefined ? 20_000 : opts.registersAfterMs;
+            if (after !== null && clock.t - bootedAt.get(id)! >= after) store.connected.add(id);
+        });
+    });
+    const deps: PerRunHostDeps = {
+        step: steps.step,
+        sleep: steps.sleep,
+        now: clock.now,
+        store,
+        hub,
+        providerFor: (kind) => (kind === 'fake' || kind === 'agent37' ? provider : undefined),
+        templates: new FixedTemplates(opts.template === undefined ? 'kodus-env-a1-b2-c3' : opts.template),
+        installation: 'it',
+        bootstrap: { hubUrl: 'https://hub.example:3410', hubCa: 'CA' },
+        sealKey: devSealKey(),
+    };
+    const input = { hostId, poolId, boundKey, organizationId: 'org-a', environmentId: 'env-1' };
+    /** The Run stops asking for the host (its demand expires) once the clock passes `at`. */
+    const runEndsAt = (at: number) => {
+        const d = store.demand.get(`${poolId}\n${boundKey}`)!;
+        d.expiresAt = at;
+    };
+    return { clock, store, provider, hub, steps, deps, input, hostId, poolId, boundKey, runEndsAt };
+}
+
+describe('the perRun host workflow', () => {
+    // Behavior: a agent37 class with a network policy gets the environment's claim hosts, read once in a step, on its create.
+    it("reads the environment's claim hosts once and sends them with the create of a class with a network policy; none without one", async () => {
+        for (const network of [{ allow: ['hub.example'] }, undefined]) {
+            const w = world({ provider: 'agent37', network });
+            const asked: Array<[string, string | null]> = [];
+            w.deps.egressHosts = { hostsFor: async (org, env) => (asked.push([org, env]), ['registry.npmjs.org']) };
+            const creates: Array<{ egressHosts?: readonly string[] }> = [];
+            const create = w.provider.create.bind(w.provider);
+            w.provider.create = async (req) => (creates.push(req), create(req));
+            w.runEndsAt(60_000);
+            await runPerRunHost(w.input, w.deps);
+            if (network) {
+                expect(asked).toEqual([['org-a', 'env-1']]);
+                expect(creates.map((c) => c.egressHosts)).toEqual([['registry.npmjs.org']]);
+            } else {
+                expect(asked).toEqual([]);
+                expect(creates[0]).not.toHaveProperty('egressHosts');
+            }
+        }
+    });
+
+    // docs/runtime/e2e-suites.md section 5: one host per shard of a suite run, kept for the re-run, gone with the suite.
+    it("a suite shard's host boots from the environment's template and stays up between its first pass and its re-run, while no claim holds it, until the suite run ends its demand", async () => {
+        const w = world({ provider: 'agent37', boundKey: 'suite:org-a/sr-1/0' });
+        const suiteEndsAt = w.clock.t + 40 * 60_000;
+        w.runEndsAt(suiteEndsAt);
+        const hostState: Array<{ at: number; provider: string }> = [];
+        const sleep = w.deps.sleep;
+        w.deps.sleep = async (ms) => {
+            await sleep(ms);
+            const elapsed = w.clock.t - (suiteEndsAt - 40 * 60_000);
+            // first pass from minute 2 to 12, nothing for 8 minutes (the other shards finish), the re-run from 20 to 24.
+            w.store.claims.set(w.hostId, (elapsed >= 2 * 60_000 && elapsed < 12 * 60_000) || (elapsed >= 20 * 60_000 && elapsed < 24 * 60_000) ? 1 : 0);
+            hostState.push({ at: elapsed, provider: [...w.provider.hosts.values()][0]?.state ?? 'none' });
+        };
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect([...w.provider.hosts.values()][0].from).toBe('kodus-env-a1-b2-c3');
+        expect(w.provider.hosts.size).toBe(1);
+        // Up through the gap with no claim; only the end of the suite's demand (minute 40) retires it.
+        expect(hostState.filter((h) => h.at < 39 * 60_000).every((h) => h.provider === 'running')).toBe(true);
+        expect(w.hub.retired).toEqual([w.hostId]);
+        expect(w.store.events.map((e) => e.to).slice(-2)).toEqual(['terminating', 'terminated']);
+    });
+
+    it('creates one host from the template with a single-use token, serves the Run until it stops asking, then retires the cell and destroys the host', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 30 * 60_000);
+        const r = await runPerRunHost(w.input, w.deps);
+        expect(r).toEqual({ outcome: 'served' });
+        const [host] = [...w.provider.hosts.values()];
+        expect(w.provider.hosts.size).toBe(1);
+        expect(host.from).toBe('kodus-env-a1-b2-c3');
+        expect(host.bootstrap).toEqual({ hubUrl: 'https://hub.example:3410', hubCa: 'CA', token: w.hub.minted[0].token });
+        expect(host.state).toBe('gone');
+        expect(w.hub.retired).toEqual([w.hostId]);
+        expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+        expect(w.store.events.map((e) => e.to)).toEqual(['requested', 'provisioning', 'bootstrapping', 'ready', 'terminating', 'terminated']);
+    });
+
+    it('never keeps a usable token in a step output: it is sealed to the host', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 60_000);
+        await runPerRunHost(w.input, w.deps);
+        expect(JSON.stringify([...w.steps.outputs.values()])).not.toContain(w.hub.minted[0].token);
+    });
+
+    it('pushes the dead-man TTL forward while the Run lives', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 30 * 60_000);
+        await runPerRunHost(w.input, w.deps);
+        expect(w.provider.calls.filter((c) => c.op === 'extend').length).toBeGreaterThanOrEqual(5);
+    });
+
+    it('a host whose cell never registers is destroyed at the registration timeout and its Run is told why', async () => {
+        const w = world({ registersAfterMs: null });
+        const r = await runPerRunHost(w.input, w.deps);
+        expect(r).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
+        expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)!.failure).toBe('registration_timeout');
+        expect([...w.provider.hosts.values()][0].state).toBe('gone');
+        expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+        expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures).toBe(1);
+    });
+
+    it('a agent37 pool with no template for the environment fails before any create', async () => {
+        const w = world({ provider: 'agent37', template: null });
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_missing' });
+        expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+        expect(w.hub.minted).toEqual([]);
+    });
+
+    it("a agent37 Run host of an environment with no template of its own starts from the pool's cell base: the Run builds cold instead of failing", async () => {
+        const w = world({ provider: 'agent37', base: 'kodus-cell-r42-gvisor', template: null });
+        w.runEndsAt(w.clock.t + 60_000);
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-cell-r42-gvisor']);
+    });
+
+    it("the environment's own template wins over the cell base", async () => {
+        const w = world({ provider: 'agent37', base: 'kodus-cell-r42-gvisor' });
+        w.runEndsAt(w.clock.t + 60_000);
+        await runPerRunHost(w.input, w.deps);
+        expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-env-a1-b2-c3']);
+    });
+
+    // A Run asked while its environment's template is still being built used to boot a second host from the cell base
+    // and fail `environment_not_prepared` (two cells, neither with a prepared image): now its host waits for the template.
+    describe('a Run asked while the environment template is being built', () => {
+        const BASE = 'kodus-cell-r42-gvisor';
+        const key = { organizationId: 'org-a', environmentId: 'env-1', poolId: 'agent37-eu-perrun', fingerprint: 'f'.repeat(64), cellBase: BASE };
+        const building = async (w: ReturnType<typeof world>) => {
+            const templates = new InMemoryTemplateStore();
+            await templates.begin({ ...key, name: 'kodus-env-built-1', setupHostId: 'setup-1' });
+            w.deps.templates = new StoreTemplateResolver(templates);
+            return templates;
+        };
+
+        it('waits for it without creating a host, then starts the host from the ready template', async () => {
+            const w = world({ provider: 'agent37', base: BASE, template: null });
+            const templates = await building(w);
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const sleep = w.deps.sleep;
+            const asked = w.clock.t;
+            let createdBeforeReady: number | undefined;
+            w.deps.sleep = async (ms) => {
+                await sleep(ms);
+                // The build finishes 10 minutes after the Run asked.
+                if (createdBeforeReady === undefined && w.clock.t - asked >= 10 * 60_000) {
+                    createdBeforeReady = w.provider.calls.filter((c) => c.op === 'create').length;
+                    await templates.promote(key);
+                }
+            };
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-env-built-1']);
+            expect(w.clock.t - asked).toBeGreaterThanOrEqual(10 * 60_000);
+            // No host existed while it waited: the one create came after the template was ready.
+            expect(createdBeforeReady).toBe(0);
+        });
+
+        const failsWhileWaiting = async (reason: string) => {
+            const w = world({ provider: 'agent37', base: BASE, template: null });
+            const templates = await building(w);
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const sleep = w.deps.sleep;
+            const asked = w.clock.t;
+            w.deps.sleep = async (ms) => {
+                await sleep(ms);
+                if (w.clock.t - asked >= 5 * 60_000) await templates.fail(key, reason, 'setup-1');
+            };
+            return w;
+        };
+
+        it("ends the Run's demand `template_failed` when the environment's own setup failed, with no host made and the pool's breaker untouched", async () => {
+            const w = await failsWhileWaiting('bake_failed');
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_failed' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)?.failure).toBe('template_failed');
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+            expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures ?? 0).toBe(0);
+        });
+
+        it('a build that failed for the platform (not the environment) boots the host cold, as before', async () => {
+            const w = await failsWhileWaiting('build_error:boom');
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual([BASE]);
+        });
+
+        it('the check after the wait never triggers a build', async () => {
+            const w = await failsWhileWaiting('bake_failed');
+            const resolve = jest.fn(w.deps.templates.resolve.bind(w.deps.templates));
+            const peek = jest.fn(w.deps.templates.peek!.bind(w.deps.templates));
+            w.deps.templates = { resolve, peek, build: w.deps.templates.build!.bind(w.deps.templates) } as typeof w.deps.templates;
+            await runPerRunHost(w.input, w.deps);
+            expect(peek).toHaveBeenCalledTimes(1);
+            expect(resolve).toHaveBeenCalledTimes(1);
+        });
+
+        it('stops waiting when the Run stops asking, and makes no host', async () => {
+            const w = world({ provider: 'agent37', base: BASE, template: null });
+            await building(w);
+            w.runEndsAt(w.clock.t + 3 * 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+        });
+
+        it('a ready template is used at once, and a failure from before this Run (nothing building) keeps the cold boot', async () => {
+            const ready = world({ provider: 'agent37', base: BASE });
+            ready.runEndsAt(ready.clock.t + 60_000);
+            const before = ready.clock.t;
+            await runPerRunHost(ready.input, ready.deps);
+            expect([...ready.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-env-a1-b2-c3']);
+            expect(ready.clock.t - before).toBeLessThan(5 * 60_000);
+
+            const w = world({ provider: 'agent37', base: BASE, template: null });
+            const templates = await building(w);
+            await templates.fail(key, 'build_error', 'setup-1');
+            w.runEndsAt(w.clock.t + 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual([BASE]);
+        });
+
+        it("a suite shard's host does not wait for the template", async () => {
+            const w = world({ provider: 'agent37', base: BASE, template: null, boundKey: 'suite:org-a/sr-1/0' });
+            await building(w);
+            w.runEndsAt(w.clock.t + 60_000);
+            await runPerRunHost(w.input, w.deps);
+            expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual([BASE]);
+        });
+    });
+
+    it('a throttled create waits what the provider asked and retries with the same client token: one host', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 60_000);
+        w.provider.failNext('create', new ProviderError('throttled', 'rate_limited', { retryAfterMs: 30_000, window: 'minute' }));
+        const before = w.clock.t;
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.provider.hosts.size).toBe(1);
+        expect(w.provider.calls.filter((c) => c.op === 'create').length).toBe(2);
+        expect(w.clock.t - before).toBeGreaterThanOrEqual(30_000);
+    });
+
+    it('a create the provider refuses for good fails the host without a second try', async () => {
+        const w = world();
+        w.provider.failNext('create', new ProviderError('unauthorized', 'unauthorized', { status: 401 }));
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'provider_refused' });
+        expect(w.provider.calls.filter((c) => c.op === 'create').length).toBe(1);
+        expect(w.hub.retired).toEqual([w.hostId]);
+    });
+
+    // Another replica's host took the room the reconcile pass counted: the account is full for now, not refused for good.
+    it('a create refused because the account is full waits for room past the create attempts, and is served once a host ends', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 300_000);
+        // More refusals than createAttempts (6): a refused create for room is not counted against them.
+        for (let i = 0; i < 8; i++) w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
+        const before = w.clock.t;
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.provider.calls.filter((c) => c.op === 'create').length).toBe(9);
+        expect(w.provider.hosts.size).toBe(1);
+        expect(w.clock.t - before).toBeGreaterThanOrEqual(8 * 15_000);
+    });
+
+    it('a create the account stays too full for fails provider_unavailable at the registration deadline, never provider_refused', async () => {
+        const w = world();
+        for (let i = 0; i < 200; i++) w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'provider_unavailable' });
+        expect(w.provider.hosts.size).toBe(0);
+    });
+
+    it("counts a host the provider refused for the account, so an alert pages instead of a log line nobody reads", async () => {
+        const w = world();
+        const failed: string[] = [];
+        w.provider.failNext('create', new ProviderError('unauthorized', 'credit_required', { status: 402 }));
+        await runPerRunHost(w.input, { ...w.deps, metrics: { hostFailed: (r) => void failed.push(r) } });
+        expect(failed).toEqual(['provider_refused']);
+    });
+
+    it('a Run that keeps asking past maxRunMinutes loses its host: the dead-man bound holds even when the Run does not end', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 24 * 3_600_000);
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'expired' });
+        expect([...w.provider.hosts.values()][0].state).toBe('gone');
+    });
+
+    it('a process that dies anywhere resumes the same workflow and still makes one host', async () => {
+        for (let crashAt = 1; crashAt < 16; crashAt++) {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            w.steps.crashAfter = crashAt;
+            void runPerRunHost(w.input, w.deps);
+            await w.steps.crashed;
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.provider.hosts.size).toBe(1);
+            expect(w.hub.minted.length).toBe(1);
+        }
+    });
+
+    it('a create that reached the provider but whose answer was never kept is sent again with the same token and client token: one host', async () => {
+        for (const step of ['token', 'create:0', 'host.bootstrapping']) {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            w.steps.crashInside = step;
+            void runPerRunHost(w.input, w.deps);
+            await w.steps.crashed;
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.provider.hosts.size).toBe(1);
+            // A mint whose answer was lost mints again; the hub replaces the unused token, so only the second is live.
+            const used = [...w.provider.hosts.values()][0].bootstrap!.token;
+            expect(used).toBe(w.hub.minted[w.hub.minted.length - 1].token);
+        }
+    });
+
+    // A leaked host: a claim row nobody released (a workflow that died, a release that raced a boot) keeps the host
+    // for its whole hard expiry. The Run or suite that owned it is over, so the fleet takes it back on its own.
+    describe('a host whose Run or suite run is over', () => {
+        it.each([['a Run', 'run:org-a/r-1/pr'], ['a suite shard', 'suite:org-a/sr-1/0']])('%s that ended leaves a claim nobody released: the host is retired after the grace, not at the claim\'s hard expiry', async (_n, boundKey) => {
+            const w = world({ boundKey });
+            const endedAt = w.clock.t + 10 * 60_000;
+            w.runEndsAt(endedAt);
+            w.store.claims.set(w.hostId, 1);
+            w.store.consumerEndedAt.set(boundKey, endedAt);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+            expect(w.store.events.find((e) => e.to === 'terminating')!.reason).toBe('abandoned');
+            // Within minutes of the end, not at the 2 h bound of the pool.
+            expect(w.clock.t - endedAt).toBeLessThan(15 * 60_000);
+            expect(w.hub.retired).toEqual([w.hostId]);
+        });
+
+        it('keeps the host while the consumer is not over, whatever the claims say', async () => {
+            const w = world({ boundKey: 'suite:org-a/sr-1/0' });
+            w.runEndsAt(w.clock.t + 10 * 60_000);
+            w.store.claims.set(w.hostId, 1);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'expired' });
+        });
+
+        it('keeps the host while its demand is live, even if the consumer reads as over', async () => {
+            const w = world({ boundKey: 'run:org-a/r-1/pr' });
+            w.runEndsAt(w.clock.t + 24 * 3_600_000);
+            w.store.claims.set(w.hostId, 1);
+            w.store.consumerEndedAt.set(w.boundKey, w.clock.t);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'expired' });
+        });
+
+        it('keeps the host of a claim held for diagnosis: its machines are evidence', async () => {
+            const w = world({ boundKey: 'run:org-a/r-1/pr' });
+            w.runEndsAt(w.clock.t + 10 * 60_000);
+            w.store.claims.set(w.hostId, 1);
+            w.store.heldOnHost.add(w.hostId);
+            w.store.consumerEndedAt.set(w.boundKey, w.clock.t);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'expired' });
+        });
+    });
+
+    // The PR side's builder pushes its PR image after its release, and the Run's suite shards wait for that image: a host
+    // destroyed as soon as its Run stops asking ended the push (the image stayed pending, every shard timed out).
+    it("keeps a Run's PR-side host up after the Run stops asking while its released builder still pushes the PR image, then destroys it", async () => {
+        const w = world({ boundKey: 'run:org-a/r-1/pr' });
+        const runEndsAt = w.clock.t + 20 * 60_000;
+        const pushEndsAt = runEndsAt + 9 * 60_000;
+        w.runEndsAt(runEndsAt);
+        w.store.pushes.set(w.hostId, 1);
+        const sleep = w.deps.sleep;
+        w.deps.sleep = async (ms) => {
+            await sleep(ms);
+            if (w.clock.t >= pushEndsAt) w.store.pushes.set(w.hostId, 0);
+        };
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.hub.retired).toEqual([w.hostId]);
+        const served = w.store.events.find((e) => e.to === 'terminating');
+        expect(served?.reason).toBe('served');
+        // Not torn down when the Run stopped asking (minute 20): only once the push ended (minute 29).
+        expect(w.clock.t).toBeGreaterThanOrEqual(pushEndsAt);
+    });
+
+    it('a host with no PR image push left is destroyed as soon as its Run stops asking', async () => {
+        const w = world({ boundKey: 'run:org-a/r-1/pr' });
+        const runEndsAt = w.clock.t + 20 * 60_000;
+        w.runEndsAt(runEndsAt);
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.clock.t).toBeLessThan(runEndsAt + 5 * 60_000);
+    });
+
+    it('a host lost while it serves (its cell gone) is destroyed and the Run is told', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 30 * 60_000);
+        const sleep = w.deps.sleep;
+        w.deps.sleep = async (ms) => {
+            await sleep(ms);
+            if (w.store.hosts.get(w.hostId)?.state === 'ready' && w.clock.t > Date.parse('2026-11-17T12:10:00Z')) w.store.connected.delete(w.hostId);
+        };
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'host_lost' });
+        expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)!.failure).toBe('host_lost');
+    });
+
+    it('a database blip while the host boots or serves does not cost the Run its host', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 30 * 60_000);
+        for (const read of ['hostCell', 'liveClaimsOnHost', 'insertHost'] as const) {
+            const original = (w.store[read] as (...a: unknown[]) => Promise<unknown>).bind(w.store);
+            let blips = 1;
+            (w.store as any)[read] = async (...a: unknown[]) => {
+                if (blips-- > 0) throw new Error('connection terminated unexpectedly');
+                return original(...a);
+            };
+        }
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+    });
+
+    // v-core N9: the provider made the host, then the database failed to record it. The machine must still be destroyed.
+    it('a database error right after the provider made the host never leaves the machine running', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 60_000);
+        const moveHost = w.store.moveHost.bind(w.store);
+        w.store.moveHost = async (...a: Parameters<typeof moveHost>) => {
+            if (a[1] === 'provisioning') throw new Error('connection terminated unexpectedly');
+            return moveHost(...a);
+        };
+        await runPerRunHost(w.input, w.deps).catch(() => undefined);
+        const hosts = [...w.provider.hosts.values()];
+        expect(hosts).toHaveLength(1);
+        expect(hosts[0].state).toBe('gone');
+    });
+
+    describe('teardown', () => {
+        it('a hub that cannot retire the cell does not keep the host alive: the host is destroyed, and the cell is retired once the hub answers again', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            // Longer than one retried step: the hub is down for a while.
+            w.hub.failRetires = 20;
+            const retire = w.hub.retire.bind(w.hub);
+            let hostWhenRetired: string | undefined;
+            w.hub.retire = async (id) => {
+                await retire(id);
+                hostWhenRetired = [...w.provider.hosts.values()][0].state;
+            };
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            // The machine did not wait for the hub.
+            expect(hostWhenRetired).toBe('gone');
+            expect(w.hub.retired).toEqual([w.hostId]);
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+        });
+
+        it('a provider that fails to destroy is asked again until it accepts; the row is terminated only after that', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            for (let i = 0; i < 12; i++) w.provider.failNext('destroy', new ProviderError('transient', 'http_503', { status: 503 }));
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.provider.calls.filter((c) => c.op === 'destroy').length).toBe(13);
+            expect([...w.provider.hosts.values()][0].state).toBe('gone');
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+        });
+
+        it('a store that fails while the host failure is recorded still has the host destroyed and its cell retired', async () => {
+            const w = world({ registersAfterMs: null });
+            const failDemand = w.store.failDemand.bind(w.store);
+            let broken = 10;
+            w.store.failDemand = async (...a) => {
+                if (broken-- > 0) throw new Error('connection terminated');
+                return failDemand(...a);
+            };
+            await expect(runPerRunHost(w.input, w.deps)).rejects.toThrow('connection terminated');
+            expect([...w.provider.hosts.values()][0].state).toBe('gone');
+            // The first host was replaced once (registration_timeout), the replacement failed too: both retired and terminated.
+            expect(w.hub.retired).toEqual([w.hostId, `${w.hostId}-r1`]);
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+            // The other failure records still ran.
+            expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures).toBe(1);
+        });
+
+        it('a transient store error while the failure is recorded is retried, so the Run is still told why', async () => {
+            const w = world({ registersAfterMs: null });
+            const failDemand = w.store.failDemand.bind(w.store);
+            let broken = 1;
+            w.store.failDemand = async (...a) => {
+                if (broken-- > 0) throw new Error('connection terminated');
+                return failDemand(...a);
+            };
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)!.failure).toBe('registration_timeout');
+        });
+
+        it('a teardown that never succeeds gives up at its bound, marks the host failed, and ends the workflow in error', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            w.hub.failRetires = Number.POSITIVE_INFINITY;
+            const before = w.clock.t;
+            await expect(runPerRunHost(w.input, w.deps)).rejects.toThrow(/teardown/);
+            // The host itself was destroyed; only the hub never answered.
+            expect([...w.provider.hosts.values()][0].state).toBe('gone');
+            expect(w.store.hosts.get(w.hostId)).toMatchObject({ state: 'failed', lastError: 'teardown_failed' });
+            // It kept trying for at least a day: longer than any dead-man TTL and the cell's certificate.
+            expect(w.clock.t - before).toBeGreaterThanOrEqual(24 * 3_600_000);
+        });
+
+        it('a process that dies during teardown resumes it and still ends with one host destroyed and the cell retired', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            w.hub.failRetires = 8;
+            await runPerRunHost(w.input, w.deps);
+            const total = w.steps.ran.length;
+            for (let crashAt = total - 6; crashAt < total; crashAt++) {
+                const v = world();
+                v.runEndsAt(v.clock.t + 60_000);
+                v.hub.failRetires = 8;
+                v.steps.crashAfter = crashAt;
+                void runPerRunHost(v.input, v.deps);
+                await v.steps.crashed;
+                expect(await runPerRunHost(v.input, v.deps)).toEqual({ outcome: 'served' });
+                expect(v.hub.retired).toEqual([v.hostId]);
+                expect(v.store.hosts.get(v.hostId)!.state).toBe('terminated');
+            }
+        });
+    });
+
+    describe('a host whose cell does not register', () => {
+        const FAILED_OUT = [
+            '\u25cf kodus-cell-injector.service loaded failed failed Kodus cell injector',
+            '  docker.service loaded failed failed Docker',
+            'not a unit line $(rm -rf /)',
+            '  evil name.service loaded failed failed x',
+        ].join('\n');
+        const logOf = (w: ReturnType<typeof world>) => {
+            const logged: Array<{ msg: string; fields: Record<string, unknown> }> = [];
+            w.deps.log = (msg, fields) => void logged.push({ msg, fields });
+            return logged;
+        };
+        const repairs = (w: ReturnType<typeof world>) => w.provider.execCommands.filter((c) => c.command.includes('start --no-block kodus-cell.service'));
+        /** The cell of the host the repair ran on starts, as it would after systemctl start. */
+        const repairStartsCell = (w: ReturnType<typeof world>) => {
+            const exec = w.provider.exec.bind(w.provider);
+            w.provider.exec = async (id, command, opts) => {
+                if (command.includes('start --no-block kodus-cell.service')) w.store.connected.add(w.provider.hosts.get(id)!.tags.host);
+                return exec(id, command, opts);
+            };
+        };
+
+        it('is repaired once after the repair threshold, and a cell that then registers is served with no replacement', async () => {
+            const w = world({ registersAfterMs: null });
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            w.provider.execOutputs.set('systemctl --failed', FAILED_OUT);
+            repairStartsCell(w);
+            const logged = logOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(repairs(w).length).toBe(1);
+            expect(w.provider.execCommands[0].command).toBe('systemctl --failed --no-legend --no-pager');
+            expect(w.provider.execCommands[1].command).toContain('systemctl reset-failed');
+            const line = logged.filter((l) => l.msg === 'fleet.host.repair');
+            expect(line.length).toBe(1);
+            expect(line[0].fields).toEqual({ hostId: w.hostId, providerId: [...w.provider.hosts.keys()][0], boundKey: w.boundKey, failedUnits: ['kodus-cell-injector.service', 'docker.service'], ok: true });
+            expect(JSON.stringify(line)).not.toContain('rm -rf');
+            expect(w.provider.hosts.size).toBe(1);
+            expect(logged.some((l) => l.msg === 'fleet.host.replaced')).toBe(false);
+            expect(w.clock.t).toBeGreaterThanOrEqual(360_000);
+        });
+
+        it('that still does not register at the deadline is torn down (its journal kept) and replaced once; the replacement is served', async () => {
+            const w = world({ registersByHost: [null, 20_000] });
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const logged = logOf(w);
+            w.provider.execOutputs.set('journalctl', 'cell: Dependency failed\n');
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            const [first, second] = [...w.provider.hosts.values()];
+            expect(w.provider.hosts.size).toBe(2);
+            expect(first.state).toBe('gone');
+            expect(second.state).toBe('gone');
+            expect(second.tags.host).toBe(`${w.hostId}-r1`);
+            // One repair on the first host; the replacement registers before its own threshold.
+            expect(repairs(w).map((c) => c.providerId)).toEqual([first.providerId]);
+            expect(logged.find((l) => l.msg === 'fleet.host.replaced')!.fields).toEqual({ hostId: w.hostId, newHostId: `${w.hostId}-r1`, providerId: first.providerId, newProviderId: second.providerId, boundKey: w.boundKey, reason: 'registration_timeout' });
+            // The dead host's row says why; the replacement has its own row, and the Run's demand is not failed.
+            expect(w.store.hosts.get(w.hostId)).toMatchObject({ state: 'terminated', lastError: 'registration_timeout' });
+            expect(w.store.hosts.get(`${w.hostId}-r1`)).toMatchObject({ state: 'terminated', boundKey: w.boundKey });
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)!.failure).toBeUndefined();
+            expect(w.hub.retired).toEqual([w.hostId, `${w.hostId}-r1`]);
+            // Its journal was captured before the destroy.
+            const begins = logged.filter((l) => l.msg === 'fleet.host_logs.begin');
+            expect(begins[0].fields).toMatchObject({ hostId: w.hostId, providerId: first.providerId, reasons: ['host_registration_timeout'] });
+            expect(logged.filter((l) => l.msg === 'fleet.host_log').some((l) => l.fields.hostId === w.hostId && String(l.fields.line).includes('Dependency failed'))).toBe(true);
+            expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures).toBe(0);
+        });
+
+        it('that is replaced by a host that does not register either fails with registration_timeout: two hosts made, both destroyed', async () => {
+            const w = world({ registersAfterMs: null });
+            const logged = logOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
+            expect(w.provider.hosts.size).toBe(2);
+            expect([...w.provider.hosts.values()].every((h) => h.state === 'gone')).toBe(true);
+            expect(logged.filter((l) => l.msg === 'fleet.host.replaced').length).toBe(1);
+            expect(logged.filter((l) => l.msg === 'fleet.host_logs.begin').length).toBe(2);
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)!.failure).toBe('registration_timeout');
+            expect(w.store.hosts.get(w.hostId)).toMatchObject({ state: 'terminated', lastError: 'registration_timeout' });
+            expect(w.store.hosts.get(`${w.hostId}-r1`)).toMatchObject({ state: 'terminated', lastError: 'registration_timeout' });
+        });
+
+        it('that registers before the repair threshold costs no exec and no replacement', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            const logged = logOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.provider.calls.some((c) => c.op === 'exec')).toBe(false);
+            expect(w.provider.hosts.size).toBe(1);
+            expect(logged.some((l) => l.msg === 'fleet.host.repair' || l.msg === 'fleet.host.replaced')).toBe(false);
+        });
+
+        it('that is warm is repaired but never replaced', async () => {
+            const w = world({ registersAfterMs: null, boundKey: 'warm:org-a/env-1/a1b2c3d4e5f6' });
+            const logged = logOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
+            expect(w.provider.hosts.size).toBe(1);
+            expect(repairs(w).length).toBe(1);
+            expect(logged.some((l) => l.msg === 'fleet.host.replaced')).toBe(false);
+        });
+
+        it('a repair that cannot run is only logged: the host keeps waiting and is replaced at the deadline', async () => {
+            const w = world({ registersByHost: [null, 20_000] });
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const logged = logOf(w);
+            w.provider.failNext('exec', new ProviderError('transient', 'http_502', { status: 502 }));
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(logged.find((l) => l.msg === 'fleet.host.repair')!.fields).toMatchObject({ ok: false, failedUnits: [] });
+            expect(w.provider.hosts.size).toBe(2);
+        });
+    });
+
+    describe('the cell logs of a host that had trouble', () => {
+        const SECRET = `kodus_${'a1B2c3D4e5F6g7H8i9J0k1L2'}`;
+        const journalOf = (w: ReturnType<typeof world>) => {
+            w.provider.execOutputs.set('journalctl', `cell.start\nclaim failed create_workload: no resolver for kodus-claim-1 key=${SECRET}\n`);
+            w.provider.execOutputs.set('dmesg', 'Out of memory: Killed process 42 (node)\n');
+        };
+        /** What the fleet wrote to its log, in order. */
+        const logOf = (w: ReturnType<typeof world>) => {
+            const logged: Array<{ msg: string; fields: Record<string, unknown> }> = [];
+            w.deps.log = (msg, fields) => void logged.push({ msg, fields });
+            return logged;
+        };
+        const begin = (logged: ReturnType<typeof logOf>) => logged.find((l) => l.msg === 'fleet.host_logs.begin')?.fields;
+        const hostLines = (logged: ReturnType<typeof logOf>) => logged.filter((l) => l.msg === 'fleet.host_log').map((l) => l.fields);
+        /** The state the machine was in when the logs were read: the capture must come before the destroy. */
+        const stateAtExec = (w: ReturnType<typeof world>) => {
+            const seen: string[] = [];
+            const exec = w.provider.exec.bind(w.provider);
+            w.provider.exec = async (id, command, opts) => {
+                seen.push([...w.provider.hosts.values()][0].state);
+                return exec(id, command, opts);
+            };
+            return seen;
+        };
+
+        it('writes the journal tail and dmesg, redacted, to the fleet log with the claims that ran there, before the host is destroyed', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            journalOf(w);
+            const logged = logOf(w);
+            const seen = stateAtExec(w);
+            w.store.trouble.set(w.hostId, { claimIds: ['claim-a', 'claim-b'], reasons: ['claim_blocked', 'workload_state_blocker'] });
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(seen).toEqual(['running', 'running']);
+            expect(begin(logged)).toMatchObject({ hostId: w.hostId, providerId: [...w.provider.hosts.keys()][0], organizationId: 'org-a', boundKey: w.boundKey, claimIds: ['claim-a', 'claim-b'], reasons: ['claim_blocked', 'workload_state_blocker'], lines: 3, truncated: false });
+            expect(begin(logged)!.unread).toBeUndefined();
+            expect(hostLines(logged)).toEqual([
+                { hostId: w.hostId, section: 'journal', n: 1, line: 'cell.start' },
+                { hostId: w.hostId, section: 'journal', n: 2, line: expect.stringContaining('no resolver for kodus-claim-1') },
+                { hostId: w.hostId, section: 'dmesg', n: 1, line: 'Out of memory: Killed process 42 (node)' },
+            ]);
+            expect(JSON.stringify(logged)).not.toContain(SECRET);
+            expect(logged.map((l) => l.msg).filter((m) => m.startsWith('fleet.host_log')).at(-1)).toBe('fleet.host_logs.end');
+            const [journal, dmesg] = w.provider.execCommands.map((c) => c.command);
+            // A cell that never started says only "Dependency failed": the failed units and every unit the cell requires are read too.
+            expect(journal).toContain('systemctl --failed');
+            for (const unit of ['kodus-cell', 'kodus-cell-enroll', 'kodus-cell-injector', 'kodus-cell-egress', 'docker', 'kodus-cell-start-retry', 'kodus-cell-reaper']) expect(journal).toContain(`-u ${unit} `);
+            expect(journal).toContain('-o short-iso');
+            expect(dmesg).toBe('sudo dmesg -T | tail -200');
+            expect(w.provider.execCommands.every((c) => c.timeoutSeconds <= 30)).toBe(true);
+        });
+
+        it('writes nothing for a clean host: no read of the machine', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            const logged = logOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.provider.calls.some((c) => c.op === 'exec')).toBe(false);
+            expect(logged.some((l) => l.msg.startsWith('fleet.host_log'))).toBe(false);
+        });
+
+        it('writes them for a host that failed, whatever its claims say', async () => {
+            const w = world({ registersAfterMs: null });
+            journalOf(w);
+            const logged = logOf(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
+            expect(begin(logged)).toMatchObject({ reasons: ['host_registration_timeout'], claimIds: [] });
+            // The first host and its replacement each leave their journal: three lines per host.
+            expect(hostLines(logged).length).toBe(6);
+            expect(logged.filter((l) => l.msg === 'fleet.host_logs.begin').map((l) => l.fields.hostId)).toEqual([w.hostId, `${w.hostId}-r1`]);
+        });
+
+        it('a machine that cannot be read is destroyed all the same, and the log says why there are no lines', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            const logged = logOf(w);
+            w.store.trouble.set(w.hostId, { claimIds: ['claim-a'], reasons: ['claim_failed'] });
+            w.provider.failNext('exec', new ProviderError('transient', 'http_502', { status: 502 }));
+            w.provider.failNext('exec', new ProviderError('transient', 'http_502', { status: 502 }));
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(begin(logged)).toMatchObject({ lines: 0, unread: 'journal:http_502,dmesg:http_502' });
+            expect(hostLines(logged)).toEqual([]);
+            expect([...w.provider.hosts.values()][0].state).toBe('gone');
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+        });
+
+        it('a provider that cannot exec costs nothing: the host is destroyed and no line is written', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            const logged = logOf(w);
+            w.store.trouble.set(w.hostId, { claimIds: ['claim-a'], reasons: ['claim_blocked'] });
+            (w.provider as { exec?: unknown }).exec = undefined;
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(logged.some((l) => l.msg.startsWith('fleet.host_log'))).toBe(false);
+            expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+        });
+
+        it('a process that dies around the capture still ends with the lines written once and the machine read once', async () => {
+            const w = world();
+            w.runEndsAt(w.clock.t + 60_000);
+            journalOf(w);
+            w.store.trouble.set(w.hostId, { claimIds: ['claim-a'], reasons: ['claim_blocked'] });
+            await runPerRunHost(w.input, w.deps);
+            const total = w.steps.ran.length;
+            for (let crashAt = total - 8; crashAt < total; crashAt++) {
+                const v = world();
+                v.runEndsAt(v.clock.t + 60_000);
+                journalOf(v);
+                const logged = logOf(v);
+                v.store.trouble.set(v.hostId, { claimIds: ['claim-a'], reasons: ['claim_blocked'] });
+                v.steps.crashAfter = crashAt;
+                void runPerRunHost(v.input, v.deps);
+                await v.steps.crashed;
+                expect(await runPerRunHost(v.input, v.deps)).toEqual({ outcome: 'served' });
+                expect(logged.filter((l) => l.msg === 'fleet.host_logs.begin').length).toBe(1);
+                expect(hostLines(logged).length).toBe(3);
+                expect(v.provider.execCommands.length).toBeLessThanOrEqual(2);
+                expect(v.store.hosts.get(v.hostId)!.state).toBe('terminated');
+            }
+        });
+    });
+});

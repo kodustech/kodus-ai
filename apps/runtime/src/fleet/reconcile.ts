@@ -1,0 +1,262 @@
+import type { HostProvider } from '@libs/runtime/fleet/host-provider';
+import { cellBaseOf, IMAGE_PROVIDERS } from '@libs/runtime/fleet/pool';
+import { isWarmKey, mayBindWarm, newWarmKey, parseWarmKey, warmHostId } from '@libs/runtime/fleet/warm-host';
+
+import type { FleetMetrics } from './fleet-metrics';
+import { fleetHostId, type Demand, type FleetStore, type StoredPool } from './fleet-store';
+import type { HubFleetPort, PerRunHostInput, TemplateResolver } from './per-run-host';
+
+// One pass of the fleet controller (docs/runtime/host-providers.md §7.0): a
+// level-triggered loop over Postgres rows (the Runs that asked for a host)
+// and the provider's own list (what exists). It decides; each host's life is
+// its own DBOS workflow, started here and idempotent by its id. Runs under
+// the fleet's DistributedLocks lock, so one replica decides at a time.
+
+/** After this long with no new failure, a pool whose breaker opened tries one host again (half-open). */
+export const BREAKER_COOLDOWN_MS = 5 * 60_000;
+
+export interface ReconcileDeps {
+    store: FleetStore;
+    /** Starts the host's workflow; a second start of the same host is a no-op. */
+    start(input: PerRunHostInput): Promise<void>;
+    providerFor(kind: string): HostProvider | undefined;
+    installation: string;
+    now(): number;
+    /** Warm hosts only (docs section 7.0.1): the hub's rebind of a warm host's cell. Absent with `templates`: no warm host is made or taken. */
+    hub?: Pick<HubFleetPort, 'bind'>;
+    /** What tells a warm host's template is ready; never starts a build. */
+    templates?: Pick<TemplateResolver, 'resolve'>;
+    log(msg: string, fields: Record<string, unknown>): void;
+    /** The setup hosts of environment templates building now (runtime_env_templates): not in the host rows, never orphans. */
+    templateSetupHosts?(): Promise<string[]>;
+    /** Absent: no metric. */
+    metrics?: Pick<FleetMetrics, 'poolStatuses'>;
+}
+
+export interface ReconcileResult {
+    started: string[];
+    destroyed: string[];
+}
+
+const invalidWarned = new WeakMap<object, Set<string>>();
+const warnedInvalid = (store: object): Set<string> => {
+    let s = invalidWarned.get(store);
+    if (!s) invalidWarned.set(store, (s = new Set()));
+    return s;
+};
+
+export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean } = {}): Promise<ReconcileResult> {
+    const out: ReconcileResult = { started: [], destroyed: [] };
+    const { pools, invalid } = await d.store.controlledPools();
+    const statuses: Array<{ scalable: boolean; reason?: string }> = [];
+    // A spec this fleet cannot read (a provider it no longer has, a field it does not know) takes no Run: its last status
+    // would otherwise keep placement sending Runs to a pool nothing scales.
+    // Logged once per pool, not on every tick: it is a standing condition an operator fixes by applying a valid spec, and a
+    // line per tick would bury the log. A pool whose spec reads again is forgotten, so a later break logs again.
+    const warned = warnedInvalid(d.store);
+    for (const poolId of [...warned]) if (!invalid.includes(poolId)) warned.delete(poolId);
+    for (const poolId of invalid) {
+        if (!warned.has(poolId)) {
+            warned.add(poolId);
+            d.log('fleet.pool.invalid_spec', { poolId });
+        }
+        const status = { scalable: false, reason: 'invalid_spec' };
+        statuses.push(status);
+        await d.store.setPoolStatus(poolId, status);
+    }
+    for (const p of pools) {
+        const { room, ...status } = await statusOf(p, d);
+        statuses.push(status);
+        await d.store.setPoolStatus(p.poolId, status);
+        if (!status.scalable) continue;
+        let made = 0;
+        let waiting = 0;
+        let left = room;
+        const warm = warmEnabled(p, d) ? await warmHosts(p, d) : [];
+        for (const demand of byPriority(await d.store.openDemand(p.poolId))) {
+            // A warm host of the Run's organization and environment, if one is ready, is the Run's host now.
+            if (!demand.hostId && (await takeWarm(p, demand, warm, d))) continue;
+            // A host already on its way is its workflow's; one never started (a start lost with its replica) starts now.
+            if (demand.hostId && (await d.store.host(demand.hostId))) continue;
+            // The account holds no more hosts this pass: the demand waits, open, for a host to end.
+            if (left <= 0) {
+                waiting++;
+                continue;
+            }
+            const hostId = demand.hostId ?? fleetHostId(p.poolId, demand.boundKey);
+            if (!demand.hostId && !(await d.store.claimDemand(p.poolId, demand.boundKey, hostId))) continue;
+            await d.start({ hostId, poolId: p.poolId, boundKey: demand.boundKey, organizationId: demand.organizationId, environmentId: demand.environmentId });
+            out.started.push(hostId);
+            made++;
+            left--;
+        }
+        if (waiting > 0) d.log('fleet.pool.waiting_for_room', { poolId: p.poolId, waiting, started: made });
+        // Runs first: warm hosts are made only on a pass that made none for a Run and left none waiting.
+        if (warmEnabled(p, d)) await topUpWarm(p, warm, made === 0 && waiting === 0, out, d);
+    }
+    // Read only after every pool was judged: a pass cut short says nothing rather than half the fleet.
+    d.metrics?.poolStatuses(statuses);
+    if (opts.orphans) out.destroyed = await destroyOrphans(pools, d);
+    return out;
+}
+
+/**
+ * Open demand in the order the account's room goes to it: a Run's side before a suite shard (a Run's verdict waits on its
+ * one host; a suite runs on with the shards it has), each kind oldest first.
+ */
+function byPriority<T extends { boundKey: string }>(demand: T[]): T[] {
+    const rank = (k: string) => (k.startsWith('suite:') ? 1 : 0);
+    return demand.map((x, i) => ({ x, i })).sort((a, b) => rank(a.x.boundKey) - rank(b.x.boundKey) || a.i - b.i).map(({ x }) => x);
+}
+
+async function statusOf(p: StoredPool, d: ReconcileDeps): Promise<{ scalable: boolean; reason?: string; hostClass?: { memoryMb: number; cpus: number }; maxHosts?: number | null; room: number }> {
+    if (p.pool.lifecycle !== 'perRun') return { scalable: false, reason: 'lifecycle_not_built', room: 0 };
+    const provider = d.providerFor(p.pool.provider);
+    if (!provider) return { scalable: false, reason: 'provider_not_configured', room: 0 };
+    const failures = p.status.consecutiveFailures ?? 0;
+    const lastFailureAt = p.status.lastFailureAt ? Date.parse(p.status.lastFailureAt) : 0;
+    if (failures >= p.pool.health.maxConsecutiveFailures && d.now() - lastFailureAt < BREAKER_COOLDOWN_MS) return { scalable: false, reason: 'breaker_open', room: 0 };
+    // An agent37 host boots only from a saved image: with no cell base to fall back on, a Run whose environment has no
+    // template would fail at once, so the pool takes none and placement moves it on (§8.2).
+    if (IMAGE_PROVIDERS.has(p.pool.provider)) {
+        const base = cellBaseOf(p.pool.hostClass);
+        if (!base) return { scalable: false, reason: 'base_missing', room: 0 };
+        // An unanswered read changes nothing, as for quotas below.
+        const image = provider.images ? await provider.images.get(base).catch(() => undefined) : undefined;
+        if (image === null || (image && image.state !== 'ready')) return { scalable: false, reason: 'base_missing', room: 0 };
+    }
+    // The provider's own word on starts and sizes, when it has one; an unanswered read changes nothing.
+    const quotas = await provider.quotas(p.pool.hostClass).catch(() => null);
+    if (quotas && !quotas.classAvailable) return { scalable: false, reason: 'class_unavailable', room: 0 };
+    if (quotas && quotas.startsRemaining.minute === 0) return { scalable: false, reason: 'rate_budget', room: 0 };
+    const facts = provider.describe(p.pool.hostClass);
+    // How many hosts the account holds now (agent37: memory awake under the account's limit). A full account is a queue, not
+    // a broken pool: the pool stays scalable, placement keeps sending it Runs, and their demand waits for a host to end.
+    const room = !quotas ? Infinity : !quotas.canStart ? 0 : quotas.maxActiveHosts === null ? Infinity : Math.max(1, quotas.maxActiveHosts - quotas.activeHosts);
+    // The account's ceiling, so a suite never plans more shards than can be awake at once (it would hold some and wait on the rest).
+    // Written only from an answered read: an unanswered one keeps the last.
+    return { scalable: true, hostClass: { memoryMb: facts.memoryMb, cpus: facts.vcpu }, ...(quotas ? { maxHosts: quotas.maxActiveHosts } : {}), room };
+}
+
+/**
+ * A provider host of this installation whose tag names no live host row was never ours to keep: its row is
+ * terminated or was never written (rows are written before every create). Destroyed, never another
+ * installation's (list filters by the installation tag, destroy refuses it).
+ *
+ * The provider is listed before the rows are read. Per-host workflows run on every replica, outside the
+ * reconcile lock, and each writes its row before its create: a machine the list returns had its row
+ * written before the list began, so the read after it sees that row. Reading the rows first would miss a
+ * host made between the two reads and destroy it.
+ */
+async function destroyOrphans(pools: StoredPool[], d: ReconcileDeps): Promise<string[]> {
+    const destroyed: string[] = [];
+    for (const kind of new Set(pools.map((p) => p.pool.provider))) {
+        const provider = d.providerFor(kind);
+        if (!provider) continue;
+        let hosts;
+        try {
+            hosts = await provider.list({ installation: d.installation });
+        } catch (e) {
+            d.log('fleet.orphan.list_failed', { provider: kind, error: (e as Error).name });
+            continue;
+        }
+        if (hosts.length === 0) continue;
+        const live = new Set([...(await d.store.liveHosts()).map((h) => h.hostId), ...((await d.templateSetupHosts?.()) ?? [])]);
+        for (const h of hosts) {
+            if (h.tags.host && live.has(h.tags.host)) continue;
+            await provider.destroy(h.providerId);
+            destroyed.push(h.providerId);
+            d.log('fleet.orphan.destroyed', { provider: kind, providerId: h.providerId, hostId: h.tags.host ?? null });
+        }
+    }
+    return destroyed;
+}
+
+/** Warm hosts need the pool's setting, the hub's bind and a template reader. */
+const warmEnabled = (p: StoredPool, d: ReconcileDeps) => !!p.pool.perRun.warm && !!d.hub && !!d.templates;
+
+/** What a warm top-up leaves for Runs of the provider's start budget: it never spends the last starts of a minute, an hour or a day. */
+export const WARM_START_RESERVE = { minute: 4, hour: 15, day: 50 };
+
+type WarmRow = { hostId: string; boundKey: string; state: string };
+
+/** The pool's live warm hosts (bound to no Run yet), each started again: a start is idempotent by its id, and one lost with its replica runs now. */
+async function warmHosts(p: StoredPool, d: ReconcileDeps): Promise<WarmRow[]> {
+    const rows = (await d.store.liveHosts(p.poolId)).flatMap((h) => (isWarmKey(h.boundKey) ? [{ hostId: h.hostId, boundKey: h.boundKey, state: h.state }] : []));
+    for (const w of rows) {
+        const key = parseWarmKey(w.boundKey)!;
+        if (w.state === 'requested') await d.start({ hostId: w.hostId, poolId: p.poolId, boundKey: w.boundKey, organizationId: key.organizationId, environmentId: key.environmentId });
+    }
+    return rows;
+}
+
+/**
+ * Binds a ready warm host to a Run's demand: the host row first (the compare-and-set that decides between this Run and the
+ * host's idle expiry), then the hub's rebind of the cell, then the demand. Only a host made for the Run's own organization and
+ * environment, and only a plain Run key. A hub that refuses puts the row back, and the Run gets a host made for it as before.
+ */
+async function takeWarm(p: StoredPool, demand: Demand, warm: WarmRow[], d: ReconcileDeps): Promise<boolean> {
+    if (!demand.environmentId || !d.hub) return false;
+    const i = warm.findIndex((w) => {
+        const k = parseWarmKey(w.boundKey);
+        return w.state === 'ready' && !!k && k.organizationId === demand.organizationId && k.environmentId === demand.environmentId && mayBindWarm(w.boundKey, demand.boundKey);
+    });
+    if (i < 0) return false;
+    const host = warm[i];
+    if (!(await d.store.rebindHost(host.hostId, host.boundKey, demand.boundKey))) return false;
+    let bound = false;
+    try {
+        bound = await d.hub.bind(host.hostId, host.boundKey, demand.boundKey);
+    } catch (e) {
+        d.log('fleet.warm.bind_failed', { poolId: p.poolId, hostId: host.hostId, error: (e as Error).name });
+    }
+    if (!bound || !(await d.store.claimDemand(p.poolId, demand.boundKey, host.hostId))) {
+        // Back to warm, unless the host is already taken: then its workflow serves a Run key nobody asks for and ends it.
+        await d.store.rebindHost(host.hostId, demand.boundKey, host.boundKey);
+        return false;
+    }
+    warm.splice(i, 1);
+    d.log('fleet.warm.bound', { poolId: p.poolId, hostId: host.hostId });
+    return true;
+}
+
+/**
+ * Makes warm hosts up to `warm.perEnvironment` for each organization and environment whose Runs asked this pool within
+ * the idle window, from a ready template only (nothing here starts a build), up to `warm.maxHosts` in the pool. Skipped when the
+ * pool made a host for a Run on this pass, or the provider's start budget is near its limit. The pool's breaker and
+ * quota gates already ran (a pool that is not scalable never gets here), and a warm host's failure counts in the breaker.
+ */
+async function topUpWarm(p: StoredPool, warm: WarmRow[], idlePass: boolean, out: ReconcileResult, d: ReconcileDeps) {
+    const cfg = p.pool.perRun.warm!;
+    if (!idlePass || warm.length >= cfg.maxHosts) return;
+    const provider = d.providerFor(p.pool.provider);
+    // A warm host spends a start the Runs may need: with the provider's budget unread, no warm host is made this pass.
+    let quotas: Awaited<ReturnType<NonNullable<typeof provider>['quotas']>> | undefined;
+    try {
+        quotas = await provider?.quotas(p.pool.hostClass);
+    } catch (e) {
+        d.log('fleet.warm.quotas_unread', { poolId: p.poolId, error: (e as Error).name });
+        return;
+    }
+    const s = quotas?.startsRemaining;
+    if (s && ((s.minute !== null && s.minute < WARM_START_RESERVE.minute) || (s.hour !== null && s.hour < WARM_START_RESERVE.hour) || (s.day !== null && s.day < WARM_START_RESERVE.day))) return;
+    const base = cellBaseOf(p.pool.hostClass) ?? '';
+    for (const env of await d.store.recentEnvironments(p.poolId, cfg.idleMinutes * 60_000)) {
+        const have = warm.filter((w) => {
+            const k = parseWarmKey(w.boundKey);
+            return k?.organizationId === env.organizationId && k.environmentId === env.environmentId;
+        }).length;
+        // The template of this environment on this pool, ready now; none (not built, building, failed) makes no host.
+        if (have >= cfg.perEnvironment || !(await d.templates!.resolve({ ...env, poolId: p.poolId, provider: p.pool.provider, cellBase: base }))) continue;
+        for (let n = have; n < cfg.perEnvironment && warm.length < cfg.maxHosts; n++) {
+            const boundKey = newWarmKey(env.organizationId, env.environmentId);
+            const hostId = warmHostId(boundKey);
+            // Written here so the next pass counts the host before its workflow has run its first step.
+            await d.store.insertHost({ hostId, poolId: p.poolId, provider: p.pool.provider, boundKey, organizationId: env.organizationId, usdPerHour: p.pool.price?.usdPerHostHour });
+            await d.start({ hostId, poolId: p.poolId, boundKey, organizationId: env.organizationId, environmentId: env.environmentId });
+            warm.push({ hostId, boundKey, state: 'requested' });
+            out.started.push(hostId);
+            d.log('fleet.warm.started', { poolId: p.poolId, hostId });
+        }
+    }
+}

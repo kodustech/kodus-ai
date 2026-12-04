@@ -1,13 +1,25 @@
 "use client";
 
+import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Card, CardContent, CardHeader } from "@components/ui/card";
 import { Heading } from "@components/ui/heading";
 import { Link } from "@components/ui/link";
 import { Spinner } from "@components/ui/spinner";
+import {
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
+} from "@components/ui/tooltip";
 import { TruncateStart } from "@components/ui/truncate-start";
-import { ChevronsUpDownIcon } from "lucide-react";
+import {
+    ArrowUpRight,
+    ChevronRightIcon,
+    ChevronsUpDownIcon,
+    Undo2,
+} from "lucide-react";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
+import { isReleasedTo } from "src/core/config/feature-flags";
 import { ProviderAvatar } from "src/features/ee/byok/_components/provider-avatar";
 import {
     ModelCombobox,
@@ -19,14 +31,25 @@ import { UltraModelsRow } from "src/features/ee/ultra-review/ultra-models-row";
 
 import type { OrganizationRoutingController } from "./use-organization-routing";
 
-const reviewTasks: {
-    task: "riskAssessment" | "codeReview" | "codeReviewHeavy";
+const primaryTasks: {
+    task: "riskAssessment" | "codeReview" | "codeReviewHeavy" | "runtime";
     label: string;
+    title: string;
 }[] = [
-    { task: "riskAssessment", label: "Risk assessment model" },
-    { task: "codeReview", label: "Balanced model" },
-    { task: "codeReviewHeavy", label: "Heavy model" },
+    {
+        task: "riskAssessment",
+        label: "Risk assessment model",
+        title: "Risk assessment",
+    },
+    { task: "codeReview", label: "Balanced model", title: "Balanced review" },
+    {
+        task: "codeReviewHeavy",
+        label: "Heavy model",
+        title: "Heavy review",
+    },
+    { task: "runtime", label: "Kody Runtime model", title: "Kody Runtime" },
 ];
+
 const otherTasks: LlmTask[] = [
     "kodyRulesReview",
     "prSummary",
@@ -35,6 +58,9 @@ const otherTasks: LlmTask[] = [
     "customAgent",
     "securityScan",
 ];
+
+const rowClass =
+    "flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 px-5 py-3.5 sm:px-6";
 
 export function OrganizationModels({
     controller,
@@ -49,7 +75,12 @@ export function OrganizationModels({
 }) {
     const { pool, routing } = controller;
     // In alpha: outside it, the Ultra models are not offered.
-    const ultraEnabled = useFeatureFlags().ultraReview === true;
+    const flags = useFeatureFlags();
+    const ultraEnabled = flags.ultraReview === true;
+    const runtimeEnabled = isReleasedTo("kodyRuntime", flags);
+    const tasks = runtimeEnabled
+        ? primaryTasks
+        : primaryTasks.filter(({ task }) => task !== "runtime");
     const single = pool.length === 1;
     const editable = canEdit && controller.canEdit;
     const defaultModel = pool.find(
@@ -58,45 +89,66 @@ export function OrganizationModels({
     const fallbackModel = pool.find(
         (model) => model.id === routing.fallbackModelId,
     );
+    const customTaskCount = tasks.filter(({ task }) => {
+        const override = routing.taskOverrides?.[task];
+        return !!override && override !== routing.defaultModelId;
+    }).length;
+
     return (
-        <>
-            <Card color="lv1">
-                <CardHeader className="flex-row flex-wrap items-start justify-between gap-4">
-                    <div className="flex flex-col gap-1">
-                        <Heading variant="h3">Models</Heading>
-                        <p className="text-text-secondary text-sm">
-                            Defaults for your organization.
-                        </p>
-                    </div>
-                    <Link href="/byok" className="text-sm">
-                        Manage AI providers ↗
-                    </Link>
-                </CardHeader>
-                <CardContent>
-                    {controller.loading ? (
+        <Card
+            color="lv1"
+            role="region"
+            aria-label="Models"
+            className="border-card-lv3/60 border">
+            <CardHeader className="border-card-lv3/45 flex-row flex-wrap items-start justify-between gap-4 border-b px-5 py-4 sm:px-6">
+                <div className="flex flex-col gap-0.5">
+                    <Heading variant="h3">Models</Heading>
+                    <p className="text-text-secondary text-sm">
+                        Organization defaults and optional per-task overrides.
+                    </p>
+                </div>
+                <Link
+                    href="/byok"
+                    noHoverUnderline
+                    className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
+                    Manage AI providers
+                    <ArrowUpRight className="size-3.5" />
+                </Link>
+            </CardHeader>
+            <CardContent className="p-0">
+                {controller.loading ? (
+                    <div className="px-5 py-6 sm:px-6">
                         <Spinner />
-                    ) : controller.error ? (
-                        <div
-                            role="alert"
-                            className="flex flex-wrap items-center gap-3 text-sm">
-                            <p>Could not load organization models.</p>
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="helper"
-                                onClick={() => controller.refetch()}>
-                                Retry
-                            </Button>
-                        </div>
-                    ) : (
-                        <>
-                            <div className="divide-card-lv3 divide-y text-sm">
-                                <div
-                                    data-routing-anchor="default"
-                                    className="grid items-start gap-3 py-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
-                                    <span className="pt-2.5">
+                    </div>
+                ) : controller.error ? (
+                    <div
+                        role="alert"
+                        className="flex flex-wrap items-center gap-3 px-5 py-5 text-sm sm:px-6">
+                        <p>Could not load organization models.</p>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="helper"
+                            onClick={() => controller.refetch()}>
+                            Retry
+                        </Button>
+                    </div>
+                ) : (
+                    <>
+                        <div className="divide-card-lv3/45 divide-y text-sm">
+                            <div
+                                data-routing-anchor="default"
+                                className={rowClass}>
+                                <div className="min-w-0 flex-1">
+                                    <p className="text-text-primary font-medium">
                                         Default model
-                                    </span>
+                                    </p>
+                                    <p className="text-text-tertiary mt-0.5 text-xs">
+                                        Used by every task unless overridden
+                                        below.
+                                    </p>
+                                </div>
+                                <div className="w-full shrink-0 sm:w-64">
                                     <ModelCombobox
                                         models={pool}
                                         value={routing.defaultModelId}
@@ -108,7 +160,7 @@ export function OrganizationModels({
                                         trigger={
                                             <Button
                                                 type="button"
-                                                size="md"
+                                                size="sm"
                                                 variant="helper"
                                                 role="combobox"
                                                 aria-label="Default model"
@@ -116,7 +168,7 @@ export function OrganizationModels({
                                                     !editable ||
                                                     (single && !!defaultModel)
                                                 }
-                                                className="w-full justify-between sm:max-w-80"
+                                                className="bg-card-lv2 border-card-lv3/70 text-text-primary min-h-9 w-full justify-between rounded-lg border px-2.5 py-1.5 text-[13px] font-medium"
                                                 rightIcon={
                                                     <ChevronsUpDownIcon className="shrink-0 opacity-50" />
                                                 }>
@@ -138,15 +190,19 @@ export function OrganizationModels({
                                         }
                                     />
                                 </div>
-                                <div
-                                    data-routing-anchor="fallback"
-                                    className="grid items-start gap-3 py-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
-                                    <div>
-                                        <p className="pt-2.5">Fallback model</p>
-                                        <p className="text-text-secondary mt-1 text-xs">
-                                            Used when a model fails.
-                                        </p>
-                                    </div>
+                            </div>
+                            <div
+                                data-routing-anchor="fallback"
+                                className={rowClass}>
+                                <div className="min-w-0 flex-1">
+                                    <p className="text-text-primary font-medium">
+                                        Fallback model
+                                    </p>
+                                    <p className="text-text-tertiary mt-0.5 text-xs">
+                                        Used when the selected model fails.
+                                    </p>
+                                </div>
+                                <div className="w-full shrink-0 sm:w-64">
                                     <ModelCombobox
                                         models={pool.filter(
                                             (model) =>
@@ -170,7 +226,7 @@ export function OrganizationModels({
                                         trigger={
                                             <Button
                                                 type="button"
-                                                size="md"
+                                                size="sm"
                                                 variant="helper"
                                                 role="combobox"
                                                 aria-label="Fallback model"
@@ -179,7 +235,7 @@ export function OrganizationModels({
                                                     (single &&
                                                         !routing.fallbackModelId)
                                                 }
-                                                className="w-full justify-between sm:max-w-80"
+                                                className="bg-card-lv2 border-card-lv3/70 text-text-primary min-h-9 w-full justify-between rounded-lg border px-2.5 py-1.5 text-[13px] font-medium"
                                                 rightIcon={
                                                     <ChevronsUpDownIcon className="shrink-0 opacity-50" />
                                                 }>
@@ -203,21 +259,98 @@ export function OrganizationModels({
                                         }
                                     />
                                 </div>
-                                {reviewTasks.map(({ task, label }) => (
+                            </div>
+                        </div>
+
+                        <div className="border-card-lv3/45 bg-background/40 text-text-tertiary flex items-center justify-between gap-4 border-y px-5 py-2 text-[11px] font-semibold tracking-wider uppercase sm:px-6">
+                            <span>Task overrides</span>
+                            <span className="font-medium tracking-normal normal-case">
+                                {customTaskCount === 0
+                                    ? "All tasks use default"
+                                    : `${customTaskCount} overridden${defaultModel?.label ? ` · others use ${defaultModel.label}` : ""}`}
+                            </span>
+                        </div>
+
+                        <div className="divide-card-lv3/45 divide-y text-sm">
+                            {tasks.map(({ task, label, title }) => {
+                                const overrideId =
+                                    routing.taskOverrides?.[task];
+                                const isCustom =
+                                    !!overrideId &&
+                                    overrideId !== routing.defaultModelId;
+                                const fallbackDiffers =
+                                    task !== "runtime" &&
+                                    controller.effectiveModel(task).modelId !==
+                                        (overrideId ?? routing.defaultModelId);
+
+                                return (
                                     <div
                                         key={task}
                                         data-routing-anchor={`task:${task}`}
-                                        className="grid items-start gap-3 py-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
-                                        <span className="pt-2.5">{label}</span>
+                                        className={rowClass}>
+                                        <div className="min-w-0 flex-1">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <span className="text-text-primary font-medium">
+                                                    {title}
+                                                </span>
+                                                {isCustom && (
+                                                    <div className="flex items-center gap-2">
+                                                        <Tooltip>
+                                                            <TooltipTrigger
+                                                                asChild>
+                                                                <Badge
+                                                                    variant="primary-dark"
+                                                                    className="cursor-default px-2 py-1 text-[10px]">
+                                                                    Overridden
+                                                                </Badge>
+                                                            </TooltipTrigger>
+                                                            <TooltipContent>
+                                                                <p>
+                                                                    Overrides
+                                                                    the default
+                                                                    model.
+                                                                </p>
+                                                            </TooltipContent>
+                                                        </Tooltip>
+                                                        {editable && (
+                                                            <button
+                                                                type="button"
+                                                                aria-label={`Revert ${title} to default model`}
+                                                                title="Revert to default model"
+                                                                onClick={() =>
+                                                                    controller.setTask(
+                                                                        task,
+                                                                        undefined,
+                                                                    )
+                                                                }
+                                                                className="text-text-secondary hover:text-text-primary cursor-pointer rounded-md p-0.5 transition-colors">
+                                                                <Undo2 className="h-4 w-4" />
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                            {fallbackDiffers && (
+                                                <p className="text-text-secondary mt-0.5 text-xs">
+                                                    Uses{" "}
+                                                    {
+                                                        controller.effectiveModel(
+                                                            task,
+                                                        ).label
+                                                    }
+                                                </p>
+                                            )}
+                                        </div>
                                         {task === "codeReviewHeavy" &&
                                         !heavyAllowed ? (
-                                            <p className="text-text-secondary py-2.5">
+                                            <p className="text-text-tertiary text-xs">
                                                 Available on Teams and
                                                 Enterprise.
                                             </p>
                                         ) : (
-                                            <div className="min-w-0 sm:max-w-80">
+                                            <div className="w-full shrink-0 sm:w-64">
                                                 <TaskModelControl
+                                                    compact
                                                     task={task}
                                                     label={label}
                                                     models={pool}
@@ -233,73 +366,64 @@ export function OrganizationModels({
                                                     }
                                                     disabled={
                                                         !editable ||
-                                                        (single &&
-                                                            !routing
-                                                                .taskOverrides?.[
-                                                                task
-                                                            ])
+                                                        (single && !overrideId)
                                                     }
                                                 />
-                                                {controller.effectiveModel(task)
-                                                    .modelId !==
-                                                    (routing.taskOverrides?.[
-                                                        task
-                                                    ] ??
-                                                        routing.defaultModelId) && (
-                                                    <p className="text-text-secondary mt-2 text-xs">
-                                                        Uses{" "}
-                                                        {
-                                                            controller.effectiveModel(
-                                                                task,
-                                                            ).label
-                                                        }
-                                                    </p>
-                                                )}
                                             </div>
                                         )}
                                     </div>
-                                ))}
-                                {ultraEnabled && (
-                                    <UltraModelsRow
-                                        pool={pool}
-                                        ultraModelIds={routing.ultraModelIds}
-                                        fallbackModelId={
-                                            routing.fallbackModelId
-                                        }
-                                        planAllowed={ultraAllowed}
-                                        editable={editable}
-                                        onSelect={controller.setUltraModel}
-                                    />
+                                );
+                            })}
+                        </div>
+
+                        {ultraEnabled && (
+                            <UltraModelsRow
+                                pool={pool}
+                                ultraModelIds={routing.ultraModelIds}
+                                fallbackModelId={routing.fallbackModelId}
+                                planAllowed={ultraAllowed}
+                                editable={editable}
+                                onSelect={controller.setUltraModel}
+                            />
+                        )}
+
+                        <OtherTaskModels
+                            controller={controller}
+                            heavyAllowed={heavyAllowed}
+                            canEdit={canEdit}
+                        />
+
+                        {(single || !canEdit || controller.validationError) && (
+                            <div className="border-card-lv3/45 space-y-1.5 border-t px-5 py-3.5 sm:px-6">
+                                {single && (
+                                    <p className="text-text-secondary text-xs">
+                                        One connected model. Add another in AI
+                                        providers to use separate models.
+                                    </p>
+                                )}
+                                {!canEdit && (
+                                    <p className="text-text-secondary text-xs">
+                                        Organization permission is required to
+                                        edit models.
+                                    </p>
+                                )}
+                                {controller.validationError && (
+                                    <p
+                                        role="alert"
+                                        className="text-danger text-sm">
+                                        {controller.validationError}
+                                    </p>
                                 )}
                             </div>
-                            {single && (
-                                <p className="text-text-secondary mt-3 text-sm">
-                                    One connected model. Add another in AI
-                                    providers to use separate models.
-                                </p>
-                            )}
-                            {!canEdit && (
-                                <p className="text-text-secondary mt-3 text-sm">
-                                    Organization permission is required to edit
-                                    models.
-                                </p>
-                            )}
-                            {controller.validationError && (
-                                <p
-                                    role="alert"
-                                    className="text-danger mt-3 text-sm">
-                                    {controller.validationError}
-                                </p>
-                            )}
-                        </>
-                    )}
-                </CardContent>
-            </Card>
-        </>
+                        )}
+                    </>
+                )}
+            </CardContent>
+        </Card>
     );
 }
 
-export function OtherTaskModels({
+function OtherTaskModels({
     controller,
     heavyAllowed,
     canEdit,
@@ -309,41 +433,59 @@ export function OtherTaskModels({
     canEdit: boolean;
 }) {
     const { pool, routing } = controller;
-    // The deep scan is a private alpha: its card shows only where it runs.
-    const { deepScan } = useFeatureFlags();
-    const tasks = deepScan
+    const deepScanEnabled = isReleasedTo("deepScan", useFeatureFlags());
+    const tasks = deepScanEnabled
         ? otherTasks
         : otherTasks.filter((task) => task !== "securityScan");
     const single = pool.length === 1;
     const editable = canEdit && controller.canEdit;
+    const customCount = tasks.filter((task) => {
+        const override = routing.taskOverrides?.[task];
+        return !!override && override !== routing.defaultModelId;
+    }).length;
+
     return (
         <>
             {controller.ready && (
-                <Card color="lv1">
-                    <details className="group">
-                        <summary className="cursor-pointer p-6 text-sm font-semibold">
-                            Other task models
-                        </summary>
-                        <CardContent>
-                            <TaskOverrideGrid
-                                tasks={tasks}
-                                models={pool}
-                                defaultModelId={routing.defaultModelId}
-                                taskOverrides={routing.taskOverrides ?? {}}
-                                onChange={controller.setTask}
-                                heavyPlanAllowed={heavyAllowed}
-                                disabled={
-                                    !editable ||
-                                    (single &&
-                                        !tasks.some(
-                                            (task) =>
-                                                routing.taskOverrides?.[task],
-                                        ))
-                                }
+                <details className="group border-card-lv3/45 border-t">
+                    <summary className="hover:bg-card-lv2/30 focus-visible:bg-card-lv2/50 focus-visible:ring-primary-light/40 flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-sm outline-none transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-inset sm:px-6 [&::-webkit-details-marker]:hidden">
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+                            <ChevronRightIcon
+                                aria-hidden
+                                className="text-text-tertiary size-4 shrink-0 transition-transform group-open:rotate-90"
                             />
-                        </CardContent>
-                    </details>
-                </Card>
+                            <span className="text-text-primary font-medium">
+                                Other task models
+                            </span>
+                            <span className="text-text-tertiary text-xs">
+                                Kody Rules, PR summary, conversation, business
+                                rules, custom agents
+                            </span>
+                        </span>
+                        <span className="text-text-tertiary text-xs">
+                            {customCount === 0
+                                ? "All default"
+                                : `${customCount} overridden`}
+                        </span>
+                    </summary>
+                    <div className="bg-background/35 border-card-lv3/35 border-t px-5 py-4 sm:px-6">
+                        <TaskOverrideGrid
+                            tasks={tasks}
+                            models={pool}
+                            defaultModelId={routing.defaultModelId}
+                            taskOverrides={routing.taskOverrides ?? {}}
+                            onChange={controller.setTask}
+                            heavyPlanAllowed={heavyAllowed}
+                            disabled={
+                                !editable ||
+                                (single &&
+                                    !tasks.some(
+                                        (task) => routing.taskOverrides?.[task],
+                                    ))
+                            }
+                        />
+                    </div>
+                </details>
             )}
         </>
     );

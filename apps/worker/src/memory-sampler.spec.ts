@@ -132,6 +132,9 @@ describe('startMemorySampler', () => {
         sampler.stop();
 
         expect(w.gcPauseMs + w.gcMaxPauseMs).toBeGreaterThan(0);
-        expect(w.rssMb).toBeGreaterThan(w.heapUsedMb);
+        // Real readings, not zeros. RSS is not compared with the heap: on macOS compressed or swapped pages leave the
+        // resident set, so a big heap can read above it (1663 MB RSS beside a 2196 MB heap in a loaded jest shard).
+        expect(w.rssMb).toBeGreaterThan(0);
+        expect(w.heapUsedMb).toBeGreaterThan(0);
     });
 });

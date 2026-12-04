@@ -169,6 +169,20 @@ const inlineSuggestionsOf = (result: any): any[] =>
         (f: any) => f.validSuggestionsToAnalyze ?? [],
     );
 
+// The rule link's base comes from API_USER_INVITE_BASE_URL, which a local
+// .env sets through dotenv/config: unset it so the links are relative on
+// every machine, as on CI.
+const INVITE_BASE_URL = 'API_USER_INVITE_BASE_URL';
+let savedInviteBaseUrl: string | undefined;
+beforeAll(() => {
+    savedInviteBaseUrl = process.env[INVITE_BASE_URL];
+    delete process.env[INVITE_BASE_URL];
+});
+afterAll(() => {
+    if (savedInviteBaseUrl === undefined) delete process.env[INVITE_BASE_URL];
+    else process.env[INVITE_BASE_URL] = savedInviteBaseUrl;
+});
+
 let runSpy: jest.SpyInstance;
 beforeEach(() => {
     runSpy = jest

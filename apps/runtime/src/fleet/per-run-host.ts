@@ -1,0 +1,601 @@
+import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
+import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
+import { cellBaseOf, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
+import { isWarmKey } from '@libs/runtime/fleet/warm-host';
+import { isProviderError } from '@libs/runtime/fleet/provider-error';
+
+import type { EgressHostsReader } from './egress-hosts';
+import type { FleetMetrics } from './fleet-metrics';
+import { collectHostLogs, hostLogLines } from './host-logs';
+import type { FleetStore, HostFailure } from './fleet-store';
+
+// The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
+// workflow per host, `fleet.perRun:<hostId>`. Create from the environment's
+// template, wait for the cell to register, serve the Run while it asks for
+// its host or holds a claim on it (or a released builder's PR image push still
+// runs from it, within the hub's push hold), then retire the cell and destroy the host.
+// Destroy on any failure, and on every way out: teardown runs in a finally,
+// retire and destroy are each retried on their own (one failing never skips
+// the other), and a teardown that did not finish is tried again after a
+// durable sleep until TEARDOWN_BOUND_MS. Deterministic: clocks and I/O only inside a step,
+// step names derived from the loop index, so a restart resumes it. The fleet
+// token is sealed in the step that mints it (step outputs are stored) and
+// opened only inside the create step.
+
+export interface PerRunHostInput {
+    hostId: string;
+    poolId: string;
+    boundKey: string;
+    organizationId: string;
+    environmentId: string | null;
+}
+
+/** runtime-fleet's calls to the hub's internal fleet routes. */
+export interface HubFleetPort {
+    /** A kcf_ token for the host, or why not (unknown or static pool, host already registered). */
+    mint(req: { hostId: string; poolId: string; boundKey: string | null; ttlSeconds: number }): Promise<{ ok: true; token: string } | { ok: false; reason: string }>;
+    /** Rebinds a warm host's cell from its warm key to one Run's key; false when the hub refuses (not warm, not connected, another organization). */
+    bind(hostId: string, from: string, to: string): Promise<boolean>;
+    /** Cordons and revokes the host's cell; idempotent. */
+    retire(hostId: string): Promise<void>;
+}
+
+/** The environment's template (a provider's saved image name: an agent37 template): §8.2. */
+export interface TemplateResolver {
+    /** `cellBase`: the pool's base now; a template built from another base is not returned (its disk holds the old cell). */
+    resolve(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string; cellBase?: string }): Promise<string | null>;
+    /**
+     * Where the environment's build stands when `resolve` found no ready template: `building` (a Run host waits for it),
+     * `{ failed }` (the newest build on this base failed, with its failure code), or null (none under way, none failed).
+     * Absent: a Run host never waits for a template.
+     */
+    build?(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string; cellBase?: string }): Promise<'building' | { failed: string } | null>;
+    /** `resolve` without the build trigger: a read that never starts a build (the check after a wait). Absent: `resolve`. */
+    peek?(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string; cellBase?: string }): Promise<string | null>;
+}
+
+/** The start of a build failure that is the environment's own (its recipe or setup did not bake); any other failure is the platform's. */
+export const ENVIRONMENT_FAILURE = 'bake_failed';
+
+export interface PerRunTiming {
+    /** Between provider reads while the host boots. */
+    pollMs: number;
+    /** Between checks of the Run's demand and claims while the host serves. */
+    serveCheckMs: number;
+    /** How often the dead-man TTL is pushed forward while the host lives. */
+    extendEveryMs: number;
+    /**
+     * How long after its Run or suite run ended a host that still has claims is kept: the consumer releases them on its way out,
+     * so a claim still there past this was missed (a workflow that died, a release that raced a boot) and the host is taken back.
+     */
+    endedGraceMs: number;
+    /** The most create attempts for retryable provider errors (throttled, no ready machine). */
+    createAttempts: number;
+}
+
+/** A provider's refusal for a full account (agent37: memory awake at its limit), which ends when another host ends. */
+const ROOM_CODES = new Set(['instance_limit_reached']);
+const ROOM_WAIT_MS = 15_000;
+
+export const DEFAULT_PER_RUN_TIMING: PerRunTiming = { pollMs: 5_000, serveCheckMs: 15_000, extendEveryMs: 5 * 60_000, endedGraceMs: 5 * 60_000, createAttempts: 6 };
+
+/** A step that may run again when it throws (DBOS `retriesAllowed`): attempts, first wait, and its growth. */
+export interface StepRetry {
+    maxAttempts: number;
+    intervalSeconds: number;
+    backoffRate: number;
+}
+
+/**
+ * Every step that only reads or writes rows, polls the provider or calls the hub: about 30 s of tries before
+ * the step fails, so a database or network blip never costs a Run its host. The token mint and the create
+ * keep their own handling (the create retries what the provider says is retryable, with the same client token).
+ */
+export const FLEET_STEP_RETRY: StepRetry = { maxAttempts: 5, intervalSeconds: 2, backoffRate: 2 };
+
+/**
+ * How long a teardown that does not finish keeps trying, between rounds of retried steps. A day: past the
+ * longest dead-man TTL a host class allows (86400 s) and the cell certificate's lifetime, so by then the
+ * provider has removed the machine and the certificate no longer opens a session.
+ */
+export const TEARDOWN_BOUND_MS = 24 * 3_600_000;
+const TEARDOWN_FIRST_WAIT_MS = 60_000;
+const TEARDOWN_MAX_WAIT_MS = 15 * 60_000;
+
+export interface PerRunHostDeps {
+    /** Runs `fn` once as a durable step (its outcome is kept); with `retry`, a throw runs it again first. */
+    step<T>(name: string, fn: () => Promise<T>, retry?: StepRetry): Promise<T>;
+    /** A durable sleep (DBOS.sleep in the fleet's DBOS app). */
+    sleep(ms: number): Promise<void>;
+    /** Read only inside a step. */
+    now(): number;
+    store: FleetStore;
+    hub: HubFleetPort;
+    providerFor(kind: string): HostProvider | undefined;
+    templates: TemplateResolver;
+    /** What a warm host reads the template with: never starts a build (a warm host is made only from a template that is ready). Absent: `templates`. */
+    warmTemplates?: Pick<TemplateResolver, 'resolve'>;
+    installation: string;
+    bootstrap: Omit<BootstrapPayload, 'token'>;
+    sealKey: Buffer;
+    timing?: Partial<PerRunTiming>;
+    /** Absent: no metric. */
+    metrics?: Pick<FleetMetrics, 'hostFailed'>;
+    /** The claim hosts a class with a network policy adds to its own list (egress-hosts.ts). Absent: the class's list alone. */
+    egressHosts?: EgressHostsReader;
+    /** Absent: nothing is logged. Used by the best-effort host log capture, which never throws. */
+    log?: (msg: string, fields: Record<string, unknown>) => void;
+}
+
+export type PerRunOutcome = { outcome: 'served' | 'expired' } | { outcome: 'failed'; failure: HostFailure };
+
+class HostFailed extends Error {
+    constructor(readonly failure: HostFailure) {
+        super(failure);
+    }
+}
+
+/** Which providers need a template or a cell base to make a Run host (the fake one boots anything). */
+const NEEDS_TEMPLATE = IMAGE_PROVIDERS;
+
+export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): Promise<PerRunOutcome> {
+    const t = { ...DEFAULT_PER_RUN_TIMING, ...d.timing };
+    const { hostId, poolId, boundKey } = input;
+    const stored = await d.step('pool', () => d.store.pool(poolId), FLEET_STEP_RETRY);
+    if (!stored || stored.pool.lifecycle !== 'perRun') {
+        await d.step('demand.fail', () => d.store.failDemand(poolId, boundKey, 'pool_gone'), FLEET_STEP_RETRY);
+        return { outcome: 'failed', failure: 'pool_gone' };
+    }
+    const pool = stored.pool;
+    const provider = d.providerFor(pool.provider);
+    let startedAt = await d.step('clock.start', async () => d.now());
+    await d.step('host.insert', () => d.store.insertHost({ hostId, poolId, provider: pool.provider, boundKey, organizationId: input.organizationId, usdPerHour: pool.price?.usdPerHostHour }), FLEET_STEP_RETRY);
+    let providerId: string | null = (await d.step('host.read', () => d.store.host(hostId), FLEET_STEP_RETRY))?.providerId ?? null;
+    // The host being served: the first one, or its one replacement (own row, own id, steps named with REPLACEMENT_SUFFIX).
+    let cur: PerRunHostInput = input;
+    let dd: PerRunHostDeps = d;
+    let outcome: PerRunOutcome;
+    let failure: HostFailure | undefined;
+    try {
+        try {
+            if (!provider) throw new HostFailed('provider_unavailable');
+            // The environment's own template, else the class's cell base (the Run then builds its environment cold).
+            const templateReq = { organizationId: input.organizationId, environmentId: input.environmentId, poolId, provider: pool.provider, cellBase: cellBaseOf(pool.hostClass) ?? '' };
+            const warm = isWarmKey(boundKey);
+            let template = await d.step('template', () => (warm ? (d.warmTemplates ?? d.templates) : d.templates).resolve(templateReq), FLEET_STEP_RETRY);
+            // A warm host exists only for a ready template: no template (a rebuild took it) means no host, and no build is started for it.
+            if (warm && !template) throw new WarmNotNeeded();
+            // A Run asked while its environment's template is being built waits for it instead of building cold on a second host.
+            if (!template && NEEDS_TEMPLATE.has(pool.provider) && input.boundKey.startsWith(RUN_BOUND_PREFIX) && d.templates.build) {
+                const waited = await waitForTemplate(input, pool, startedAt, templateReq, d, t);
+                template = waited.template;
+                // The host's own deadlines (create, registration) count from when it is made, not from the wait.
+                if (waited.waitedMs > 0) startedAt = await d.step('clock.after_template', async () => d.now(), FLEET_STEP_RETRY);
+            }
+            const from = template ?? cellBaseOf(pool.hostClass) ?? null;
+            if (!from && NEEDS_TEMPLATE.has(pool.provider)) throw new HostFailed('template_missing');
+            if (!providerId) {
+                // Known before anything else can fail: a host the provider made is always destroyed (v-core N9).
+                providerId = (await create(input, pool, provider, from ?? undefined, startedAt, d, t)).providerId;
+                const made = providerId;
+                await d.step('host.created', () => d.store.moveHost(hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
+            }
+            await waitRunning(hostId, providerId, provider, d, t);
+            if (!(await waitRegistered(cur, providerId, provider, pool, startedAt, d, t))) {
+                // A warm host is simply not made again; a Run's or a shard's host is replaced once, so its slot is not lost.
+                if (warm) throw new HostFailed('registration_timeout');
+                // The first host is torn down whole (its journal kept, the machine destroyed) before the replacement is made.
+                d.metrics?.hostFailed('registration_timeout');
+                await d.step('replace.host.failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: 'registration_timeout' }), FLEET_STEP_RETRY);
+                await teardown(hostId, providerId, provider, d, 'registration_timeout');
+                const oldProviderId = providerId;
+                dd = withSuffix(d, REPLACEMENT_SUFFIX);
+                cur = { ...input, hostId: `${hostId}${REPLACEMENT_HOST_SUFFIX}` };
+                providerId = null;
+                startedAt = await dd.step('clock.start', async () => dd.now());
+                await dd.step('host.insert', () => dd.store.insertHost({ hostId: cur.hostId, poolId, provider: pool.provider, boundKey, organizationId: input.organizationId, usdPerHour: pool.price?.usdPerHostHour }), FLEET_STEP_RETRY);
+                providerId = (await create(cur, pool, provider, from ?? undefined, startedAt, dd, t)).providerId;
+                const made = providerId;
+                await dd.step('host.created', () => dd.store.moveHost(cur.hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
+                d.log?.('fleet.host.replaced', { hostId, newHostId: cur.hostId, providerId: oldProviderId, newProviderId: made, boundKey, reason: 'registration_timeout' });
+                await waitRunning(cur.hostId, providerId, provider, dd, t);
+                if (!(await waitRegistered(cur, providerId, provider, pool, startedAt, dd, t))) throw new HostFailed('registration_timeout');
+            }
+            await dd.step('pool.ok', () => dd.store.recordPoolOutcome(poolId, { ok: true }), FLEET_STEP_RETRY);
+            outcome = warm ? await keepWarm(cur, pool, provider, providerId, template!, templateReq, dd, t) : await serve(cur, pool, provider, providerId, startedAt, dd, t);
+        } catch (e) {
+            if (e instanceof RunNoLongerAsks) {
+                outcome = { outcome: 'served' };
+            } else if (e instanceof WarmNotNeeded) {
+                outcome = { outcome: 'expired' };
+            } else {
+                failure = e instanceof HostFailed ? e.failure : 'host_lost';
+                outcome = { outcome: 'failed', failure };
+                await recordFailure(cur, failure, dd);
+            }
+        }
+    } finally {
+        // Whatever happened above, including a failure record that did not go through.
+        await teardown(cur.hostId, providerId, provider, dd, failure);
+    }
+    return outcome;
+}
+
+/** The replacement host's id and step names: the first host keeps every name it always had, so a resumed workflow replays both. */
+const REPLACEMENT_HOST_SUFFIX = '-r1';
+const REPLACEMENT_SUFFIX = '@r1';
+
+const withSuffix = (d: PerRunHostDeps, suffix: string): PerRunHostDeps => ({ ...d, step: (name, fn, retry) => d.step(`${name}${suffix}`, fn, retry) });
+
+/** A Run's bound key (`run:<org>/<run>`); a suite shard's host never waits for a template (e2e-suites.md section 5). */
+const RUN_BOUND_PREFIX = 'run:';
+
+/** A warm host has nothing to be made from (its environment's template is gone): nothing was made, nothing failed. */
+class WarmNotNeeded extends Error {}
+
+/** The Run stopped asking for its host while the host waited for the template: nothing was made, nothing failed. */
+class RunNoLongerAsks extends Error {}
+
+/**
+ * The environment's template is being built (the Run that triggered it, or an earlier one, started it): the host is not
+ * made yet. The Run's demand stays unmet, so its acquire keeps getting `no_capacity` (hostStarting) and waits within the
+ * Run's own budget; checked every `serveCheckMs`, durable. When the build ends ready the host starts from it; when it ends
+ * failed with the environment's own failure (`bake_failed`) the demand fails `template_failed` (the Run says the environment's setup failed; the pool's breaker is not touched), and any other failure boots cold; when the Run stops asking,
+ * or `maxRunMinutes` pass, nothing more is waited for (the host then builds cold, as before).
+ */
+async function waitForTemplate(
+    input: PerRunHostInput,
+    pool: HostPool,
+    startedAt: number,
+    req: Parameters<TemplateResolver['resolve']>[0],
+    d: PerRunHostDeps,
+    t: PerRunTiming,
+): Promise<{ template: string | null; waitedMs: number }> {
+    let waitedMs = 0;
+    for (let i = 0; ; i++) {
+        const s = await d.step(
+            `template.build:${i}`,
+            async () => ({ build: await d.templates.build!(req), asked: await d.store.demandLive(input.poolId, input.boundKey), now: d.now() }),
+            FLEET_STEP_RETRY,
+        );
+        if (s.build !== 'building') {
+            // Nothing was waited for: a template that is simply absent, or a failure from before this Run, keeps the cold boot.
+            if (!waitedMs) return { template: null, waitedMs };
+            // A read that never triggers: after a failed build a triggering resolve could start another one and wait for its row.
+            const ready = await d.step('template.after', () => (d.templates.peek ? d.templates.peek(req) : d.templates.resolve(req)), FLEET_STEP_RETRY);
+            if (ready) return { template: ready, waitedMs };
+            // Only the environment's own failure (its setup did not bake) is told to the Run; a platform failure (provider, save, watchdog) boots cold as before.
+            if (s.build && s.build.failed.startsWith(ENVIRONMENT_FAILURE)) throw new HostFailed('template_failed');
+            return { template: null, waitedMs };
+        }
+        if (!s.asked) throw new RunNoLongerAsks();
+        if (s.now - startedAt >= pool.perRun.maxRunMinutes * 60_000) return { template: null, waitedMs };
+        await d.sleep(t.serveCheckMs);
+        waitedMs = s.now - startedAt + t.serveCheckMs;
+    }
+}
+
+/**
+ * A warm host (docs/runtime/host-providers.md section 7.0.1) waits, registered and bound to no Run, until the fleet binds
+ * it to one: the host row's bound key then names the Run, and the host serves it as any perRun host does. It is taken
+ * back, never kept, when `idleMinutes` pass, when its environment's template is no longer the one it was made from, or
+ * when the pool no longer asks for warm hosts. Taking and expiring both move the row with a compare-and-set on its bound
+ * key (store.rebindHost, store.expireWarmHost), so a host is either a Run's or ended, never both.
+ */
+async function keepWarm(
+    input: PerRunHostInput,
+    pool: HostPool,
+    provider: HostProvider,
+    providerId: string,
+    template: string,
+    req: Parameters<TemplateResolver['resolve']>[0],
+    d: PerRunHostDeps,
+    t: PerRunTiming,
+): Promise<PerRunOutcome> {
+    const idleMs = (pool.perRun.warm?.idleMinutes ?? 0) * 60_000;
+    const readyAt = await d.step('clock.warm', async () => d.now(), FLEET_STEP_RETRY);
+    const ttl = hostTtlSecondsOf(pool.hostClass);
+    let lastExtend = readyAt;
+    for (let i = 0; ; i++) {
+        const s = await d.step(
+            `warm:${i}`,
+            async () => ({ row: await d.store.host(input.hostId), cell: await d.store.hostCell(input.hostId), current: await (d.warmTemplates ?? d.templates).resolve(req), now: d.now() }),
+            FLEET_STEP_RETRY,
+        );
+        // Bound to a Run: it asks for this host from now on, and the host serves it.
+        if (s.row?.boundKey && s.row.boundKey !== input.boundKey) return serve({ ...input, boundKey: s.row.boundKey }, pool, provider, providerId, s.now, d, t);
+        if (!s.cell) throw new HostFailed('host_lost');
+        if (s.now - readyAt >= idleMs || s.current !== template || !pool.perRun.warm) {
+            const ended = await d.step(`warm.expire:${i}`, () => d.store.expireWarmHost(input.hostId, input.boundKey), FLEET_STEP_RETRY);
+            if (ended) return { outcome: 'expired' };
+            // A Run took it between the read and the expiry: the next read says so.
+            await d.sleep(t.pollMs);
+            continue;
+        }
+        if (provider.extend && s.now - lastExtend >= t.extendEveryMs) {
+            await d.step(`warm.extend:${i}`, () => provider.extend!(providerId, ttl), FLEET_STEP_RETRY);
+            lastExtend = s.now;
+        }
+        await d.sleep(t.serveCheckMs);
+    }
+}
+
+/** Says why the host failed: the Run (host_unavailable), the pool's breaker, the host row. Each is tried; the first error is thrown after all ran. */
+async function recordFailure(input: PerRunHostInput, failure: HostFailure, d: PerRunHostDeps) {
+    const { hostId, poolId, boundKey } = input;
+    d.metrics?.hostFailed(failure);
+    const writes: Array<[string, () => Promise<void>]> = [
+        ['demand.fail', () => d.store.failDemand(poolId, boundKey, failure)],
+        // The environment's own setup failure is the environment's, not the pool's: it never trips the breaker every tenant shares.
+        ...(failure === 'template_failed' ? [] : [['pool.failed', () => d.store.recordPoolOutcome(poolId, { ok: false, reason: failure })] as [string, () => Promise<void>]]),
+        ['host.failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: failure })],
+    ];
+    let first: unknown;
+    for (const [name, fn] of writes) {
+        try {
+            await d.step(name, fn, FLEET_STEP_RETRY);
+        } catch (e) {
+            first ??= e;
+        }
+    }
+    if (first !== undefined) throw first;
+}
+
+async function create(input: PerRunHostInput, pool: HostPool, provider: HostProvider, from: string | undefined, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<ProviderHost> {
+    const { hostId, poolId, boundKey } = input;
+    const sealed = await d.step('token', async () => {
+        const r = await d.hub.mint({ hostId, poolId, boundKey, ttlSeconds: pool.perRun.registrationTimeoutSeconds });
+        return r.ok === false ? { ok: false as const, reason: r.reason } : { ok: true as const, sealed: sealSecret(r.token, d.sealKey, hostId) };
+    });
+    if (!sealed.ok) throw new HostFailed('token_refused');
+    // A class with a provider network policy: the environment's hosts are read once, in a step, so a retried create sends the same list.
+    const egressHosts =
+        hasProviderNetwork(pool.hostClass) && d.egressHosts
+            ? await d.step('egress', () => d.egressHosts!.hostsFor(input.organizationId, input.environmentId), FLEET_STEP_RETRY)
+            : undefined;
+    for (let attempt = 0; ; attempt++) {
+        const r = await d.step(`create:${attempt}`, async () => {
+            try {
+                const token = openSecret(sealed.sealed, d.sealKey, hostId);
+                const host = await provider.create({
+                    hostId,
+                    clientToken: hostId,
+                    cls: pool.hostClass,
+                    ...(from ? { from } : {}),
+                    bootstrap: { ...d.bootstrap, token },
+                    tags: { installation: d.installation, pool: poolId, host: hostId },
+                    ...(egressHosts ? { egressHosts } : {}),
+                });
+                // Recorded in its own retried step (host.created): a database error here would lose the providerId.
+                return { ok: true as const, host };
+            } catch (e) {
+                if (isProviderError(e) && e.retryable) return { ok: false as const, retryAfterMs: e.detail.retryAfterMs ?? t.pollMs, code: e.code };
+                // The account is full (another replica's host took the room the reconcile pass counted): the host waits for
+                // room until its registration window ends, as a Run waits for capacity, instead of failing the Run.
+                if (isProviderError(e) && e.kind === 'quota_exceeded' && ROOM_CODES.has(e.code)) return { ok: false as const, retryAfterMs: Math.max(t.pollMs, ROOM_WAIT_MS), code: e.code, room: true };
+                if (isProviderError(e)) return { ok: false as const, fatal: e.kind === 'unauthorized' || e.kind === 'invalid_class' || e.kind === 'quota_exceeded' ? ('provider_refused' as const) : ('provider_unavailable' as const), code: e.code };
+                throw e;
+            }
+        });
+        if (r.ok) return r.host;
+        if ('fatal' in r && r.fatal) throw new HostFailed(r.fatal);
+        const now = await d.step(`clock.create:${attempt}`, async () => d.now());
+        if ((!('room' in r && r.room) && attempt + 1 >= t.createAttempts) || now + (r.retryAfterMs ?? 0) > startedAt + pool.perRun.registrationTimeoutSeconds * 1000) throw new HostFailed('provider_unavailable');
+        await d.sleep(r.retryAfterMs ?? t.pollMs);
+    }
+}
+
+async function waitRunning(hostId: string, providerId: string, provider: HostProvider, d: PerRunHostDeps, t: PerRunTiming) {
+    for (let i = 0; i < 120; i++) {
+        const h = await d.step(`poll:${i}`, () => provider.get(providerId), FLEET_STEP_RETRY);
+        if (!h || h.state === 'gone' || h.state === 'failed' || h.state === 'stopped' || h.state === 'stopping') throw new HostFailed('host_lost');
+        if (h.state === 'running') {
+            await d.step('host.bootstrapping', () => d.store.moveHost(hostId, 'bootstrapping', 'running'), FLEET_STEP_RETRY);
+            return;
+        }
+        await d.sleep(t.pollMs);
+    }
+    throw new HostFailed('registration_timeout');
+}
+
+/** What `systemctl --failed` lists (and a failed unit's name is all the log keeps of it): a strict unit name, at most this many. */
+const FAILED_UNITS_MAX = 5;
+const UNIT_NAME = /^\s*(?:[●*x]\s+)?([A-Za-z0-9_.@:\\-]{1,100}\.(?:service|socket|mount|timer|target|path|slice|scope|swap|device|automount))(?:\s|$)/;
+export const REPAIR_READ_COMMAND = 'systemctl --failed --no-legend --no-pager';
+export const REPAIR_COMMAND = "sudo sh -c 'systemctl reset-failed; systemctl start --no-block kodus-cell.service'";
+const REPAIR_TIMEOUT_SECONDS = 20;
+
+export function failedUnitsOf(output: string): string[] {
+    const units: string[] = [];
+    for (const line of output.split('\n')) {
+        const m = UNIT_NAME.exec(line);
+        if (m && !units.includes(m[1])) units.push(m[1]);
+        if (units.length >= FAILED_UNITS_MAX) break;
+    }
+    return units;
+}
+
+/**
+ * A host that is running but whose cell has not registered after `repairAfterSeconds`: a cell that failed its first start because one
+ * of the units it requires did, never starts again (systemd's Restart=on-failure does not cover a start failed by a dependency;
+ * measured on dev, 2026-12-03). One repair per host: the failed units are read, reset, and the cell is started. Best effort: a failure
+ * is only logged, the host keeps waiting to its deadline. One step, so a resumed workflow does not run it again.
+ */
+async function repairHost(cur: PerRunHostInput, providerId: string, provider: HostProvider, d: PerRunHostDeps) {
+    const exec = provider.exec?.bind(provider);
+    if (!exec) return;
+    await d.step('repair', async () => {
+        let units: string[] = [];
+        let ok = false;
+        try {
+            const read = await exec(providerId, REPAIR_READ_COMMAND, { timeoutSeconds: REPAIR_TIMEOUT_SECONDS });
+            units = failedUnitsOf(read.stdout);
+            const fix = await exec(providerId, REPAIR_COMMAND, { timeoutSeconds: REPAIR_TIMEOUT_SECONDS });
+            ok = !read.timedOut && !fix.timedOut && fix.exitCode === 0;
+        } catch {
+            ok = false;
+        }
+        d.log?.('fleet.host.repair', { hostId: cur.hostId, providerId, boundKey: cur.boundKey, failedUnits: units, ok });
+    });
+}
+
+/** Whether the cell registered before the deadline (false: it did not, and nothing was changed on the host row). */
+async function waitRegistered(cur: PerRunHostInput, providerId: string, provider: HostProvider, pool: HostPool, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<boolean> {
+    const timeoutMs = pool.perRun.registrationTimeoutSeconds * 1000;
+    const deadline = startedAt + timeoutMs;
+    const repairAt = startedAt + repairAfterSeconds(pool.perRun) * 1000;
+    let repaired = false;
+    for (let i = 0; ; i++) {
+        const seen = await d.step(`registered:${i}`, async () => ({ cell: await d.store.hostCell(cur.hostId), now: d.now() }), FLEET_STEP_RETRY);
+        if (seen.cell?.connected) {
+            await d.step('host.ready', () => d.store.moveHost(cur.hostId, 'ready', 'registered'), FLEET_STEP_RETRY);
+            return true;
+        }
+        if (seen.now >= deadline) return false;
+        if (!repaired && seen.now >= repairAt) {
+            repaired = true;
+            await repairHost(cur, providerId, provider, d);
+        }
+        await d.sleep(t.pollMs);
+    }
+}
+
+async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvider, providerId: string, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<PerRunOutcome> {
+    const until = startedAt + pool.perRun.maxRunMinutes * 60_000;
+    const ttl = hostTtlSecondsOf(pool.hostClass);
+    let lastExtend = startedAt;
+    for (let i = 0; ; i++) {
+        const s = await d.step(
+            `serve:${i}`,
+            async () => {
+                const asked = await d.store.demandLive(input.poolId, input.boundKey);
+                const claims = await d.store.liveClaimsOnHost(input.hostId);
+                // A released builder's PR image push runs on after its release: read only when nothing else keeps the host.
+                const pushes = !asked && claims === 0 ? await d.store.prPushesOnHost(input.hostId) : 0;
+                // Read only when something would keep the host: a claim a finished consumer never released.
+                const ended = !asked && claims > 0 && (await d.store.consumerEnded(input.hostId, input.boundKey, t.endedGraceMs));
+                return { asked, claims, pushes, ended, cell: await d.store.hostCell(input.hostId), now: d.now() };
+            },
+            FLEET_STEP_RETRY,
+        );
+        if (!s.asked && s.claims === 0 && s.pushes === 0) {
+            await d.step('host.served', () => d.store.moveHost(input.hostId, 'terminating', 'served'), FLEET_STEP_RETRY);
+            return { outcome: 'served' };
+        }
+        // Its Run or suite run is over (past the grace) and no demand asks for the host: what still holds it is a claim nobody released.
+        if (!s.asked && s.ended) {
+            await d.step('host.abandoned', () => d.store.moveHost(input.hostId, 'terminating', 'abandoned'), FLEET_STEP_RETRY);
+            return { outcome: 'served' };
+        }
+        if (s.now >= until) {
+            await d.step('host.expired', () => d.store.moveHost(input.hostId, 'terminating', 'expired'), FLEET_STEP_RETRY);
+            return { outcome: 'expired' };
+        }
+        if (!s.cell) throw new HostFailed('host_lost');
+        if (provider.extend && s.now - lastExtend >= t.extendEveryMs) {
+            await d.step(`extend:${i}`, () => provider.extend!(providerId, ttl), FLEET_STEP_RETRY);
+            lastExtend = s.now;
+        }
+        await d.sleep(t.serveCheckMs);
+    }
+}
+
+/**
+ * Retires the cell (cordon and revoke on the hub) and destroys the host, each on its own: a hub that does not
+ * answer never keeps the machine alive, and a provider that fails never keeps the cell enrolled. What did not
+ * go through is tried again after a durable sleep, for TEARDOWN_BOUND_MS; then the host row is marked failed
+ * (`teardown_failed`) and the workflow ends in error, so an operator sees it.
+ */
+async function teardown(hostId: string, providerId: string | null, provider: HostProvider | undefined, d: PerRunHostDeps, failure?: HostFailure) {
+    if (providerId && provider) await captureHostLogs(hostId, providerId, provider, d, failure);
+    let retired = false;
+    let destroyed = !(providerId && provider);
+    let waited = 0;
+    let lastError: unknown;
+    for (let round = 0; ; round++) {
+        // Round 0 keeps the step names a teardown always had.
+        const n = round === 0 ? '' : `:${round}`;
+        if (!retired) {
+            try {
+                await d.step(`retire${n}`, () => d.hub.retire(hostId), FLEET_STEP_RETRY);
+                retired = true;
+            } catch (e) {
+                lastError = e;
+            }
+        }
+        if (!destroyed) {
+            try {
+                await destroy(providerId!, provider!, n, d);
+                destroyed = true;
+            } catch (e) {
+                lastError = e;
+            }
+        }
+        if (retired && destroyed) {
+            await d.step(`host.terminated${n}`, () => d.store.moveHost(hostId, 'terminated', 'destroyed'), FLEET_STEP_RETRY);
+            return;
+        }
+        const wait = Math.min(TEARDOWN_FIRST_WAIT_MS * 2 ** round, TEARDOWN_MAX_WAIT_MS);
+        if (waited + wait > TEARDOWN_BOUND_MS) break;
+        await d.sleep(wait);
+        waited += wait;
+    }
+    const what = [retired ? null : 'retire', destroyed ? null : 'destroy'].filter(Boolean).join(' and ');
+    await d.step('host.teardown_failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: 'teardown_failed' }), FLEET_STEP_RETRY).catch(() => undefined);
+    throw new Error(`perRun teardown of ${hostId} did not finish (${what}): ${(lastError as Error | undefined)?.message ?? 'unknown error'}`);
+}
+
+/**
+ * Before a host on which something went wrong is destroyed, writes its cell journal and dmesg (host-logs.ts) to the fleet's
+ * stdout, one log line per host line between `fleet.host_logs.begin` and `fleet.host_logs.end`: a clean host costs one read and
+ * nothing else. Best effort, bounded by HOST_LOGS_TIMEOUT_MS, and every failure is only logged: it never keeps a host alive. Two
+ * steps with fixed names, so a resumed teardown does not read the machine again once the lines were written.
+ */
+async function captureHostLogs(hostId: string, providerId: string, provider: HostProvider, d: PerRunHostDeps, failure?: HostFailure) {
+    const log = d.log;
+    if (!provider.exec || !log) return;
+    try {
+        const trouble = await d.step('hostlogs.read', async () => {
+            const t = await d.store.hostTrouble(hostId);
+            const host = await d.store.host(hostId);
+            return {
+                claimIds: t.claimIds,
+                reasons: [...t.reasons, ...(failure ? [`host_${failure}`] : [])],
+                organizationId: host?.organizationId ?? undefined,
+                boundKey: host?.boundKey ?? undefined,
+            };
+        }, FLEET_STEP_RETRY);
+        if (trouble.reasons.length === 0) return;
+        await d.step('hostlogs.capture', async () => {
+            const logs = await collectHostLogs(provider, providerId);
+            const lines = hostLogLines(logs);
+            log('fleet.host_logs.begin', {
+                hostId,
+                providerId,
+                organizationId: trouble.organizationId,
+                boundKey: trouble.boundKey,
+                // The newest claims: a log line keeps a bounded number of values.
+                claimIds: trouble.claimIds.slice(-20),
+                reasons: trouble.reasons,
+                lines: lines.length,
+                truncated: logs.truncated,
+                // What could not be read (a provider error code), under a name the logger keeps as text.
+                unread: logs.error ?? undefined,
+            });
+            for (const l of lines) log('fleet.host_log', { hostId, ...l });
+            log('fleet.host_logs.end', { hostId, lines: lines.length });
+        });
+    } catch (e) {
+        log('fleet.host_logs.failed', { hostId, error: (e as Error).name });
+    }
+}
+
+/** Asks the provider to destroy the host, then waits up to five minutes for it to be gone; a destroy the provider accepted counts. */
+async function destroy(providerId: string, provider: HostProvider, n: string, d: PerRunHostDeps) {
+    await d.step(`destroy${n}`, () => provider.destroy(providerId), FLEET_STEP_RETRY);
+    for (let i = 0; i < 60; i++) {
+        const gone = await d.step(`destroyed${n}:${i}`, async () => (await provider.get(providerId)) === null).catch(() => false);
+        if (gone) break;
+        await d.sleep(5_000);
+    }
+}
