@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { Page } from "@components/ui/page";
+import { TypedFetchError } from "@services/fetch";
 import { getLLMConfigStatus } from "@services/organizationParameters/fetch";
 import {
     getTokenPricingBatch,
@@ -23,6 +24,26 @@ import { validateOrganizationLicense } from "src/features/ee/subscription/_servi
 import { fetchModelPricingFromModelsDev } from "src/features/ee/subscription/choose-plan/_services/models";
 
 import { TokenUsagePageClient } from "./_components/page.client";
+
+const PartialConnectionAccess = () => (
+    <Page.Root>
+        <Page.Header>
+            <Page.Title>Token Usage</Page.Title>
+        </Page.Header>
+        <Page.Content>
+            <div className="flex flex-col items-center gap-2 py-24 text-center">
+                <h2 className="text-xl font-semibold">
+                    Token usage covers every Git connection
+                </h2>
+                <p className="text-text-secondary max-w-md text-sm">
+                    Your access covers only some of this workspace&apos;s Git
+                    connections. An owner, a billing manager, or a member who
+                    reads all of them can see the workspace&apos;s token usage.
+                </p>
+            </div>
+        </Page.Content>
+    </Page.Root>
+);
 
 function buildFallbackPricing(
     model: string,
@@ -153,13 +174,7 @@ export default async function TokenUsagePage({
     // to a single developer). Cache-shared with the view fetch when no
     // developer is selected (identical key), so it's usually free.
     const developerListFilters = { ...filters, developer: undefined };
-    const [
-        overview,
-        developerData,
-        developerOptionsData,
-        reviewData,
-        previousOverview,
-    ] = await Promise.all([
+    const fetches = Promise.all([
         getTokenUsageOverview(filters),
         filterType === "by-developer"
             ? getTokenUsageByDeveloper(filters)
@@ -172,6 +187,24 @@ export default async function TokenUsagePage({
             : Promise.resolve(null),
         getTokenUsageOverview(previousFilters).catch(() => null),
     ]);
+    let results: Awaited<typeof fetches>;
+    try {
+        results = await fetches;
+    } catch (error) {
+        // A member granted some of the Git connections can't read the
+        // workspace's usage: an answer to explain, not a failure to retry.
+        if (TypedFetchError.isError(error) && error.statusCode === 403) {
+            return <PartialConnectionAccess />;
+        }
+        throw error;
+    }
+    const [
+        overview,
+        developerData,
+        developerOptionsData,
+        reviewData,
+        previousOverview,
+    ] = results;
 
     const developerOptions = [
         ...new Set(

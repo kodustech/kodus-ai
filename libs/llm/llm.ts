@@ -50,7 +50,10 @@ import {
 /** The raw AI SDK result an agent-loop call returns (steps / usage / text). */
 export type AgentLoopResult = Awaited<ReturnType<typeof generateText>>;
 
-export interface LlmRequest extends Omit<BaseReviewCallParams, 'byokConfig' | 'user'> {
+export interface LlmRequest extends Omit<
+    BaseReviewCallParams,
+    'byokConfig' | 'user'
+> {
     /** A pre-resolved slot — the caller already routed task → slot. */
     byokConfig?: NormalizedModel;
     /** OR route here: the org's stored BYOK config + the task. Pure routing. */
@@ -69,7 +72,9 @@ export interface LlmRequest extends Omit<BaseReviewCallParams, 'byokConfig' | 'u
     loop?: AgentLoopSeams;
     /** The conversation array for the loop path (the runner assembles it). */
     messages?: ModelMessage[];
-    /** Cancellation / hard-timeout signal (loop path; the caller composes it). */
+    /** Cancellation / hard-timeout signal. The loop composes it with its own
+     *  deadline; a one-shot call aborts its requests and its rate-limit waits
+     *  on it. */
     signal?: AbortSignal;
     /** BYOK failure reporter (byok-error-counter hook). */
     reporter?: (input: {
@@ -126,7 +131,6 @@ function toExecutorParams(
         // loop-only fields never reach the one-shot executor
         loop: _loop,
         messages: _messages,
-        signal: _signal,
         reporter: _reporter,
         // a pre-resolved slot is re-injected per attempt by `run`, not here
         byokConfig: _byokConfig,

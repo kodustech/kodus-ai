@@ -95,7 +95,9 @@ export interface ModelReasoningTraits {
      *  Source required, per model: platform.kimi.ai states it for k2.6
      *  ("temperature is not modifiable, so no need to set it") and k2.7-code
      *  ("temperature is not modifiable and thinking is always on; neither needs
-     *  to be set"). Absent ⇒ no claim. */
+     *  to be set"); platform.minimax.io states it for MiniMax-M3 and
+     *  M3.1-Flash ("Not supported yet; any value passed has no effect ...
+     *  always use 1"). Absent ⇒ no claim. */
     temperatureNotModifiable?: boolean;
     /** The endpoint does not SUPPORT sampling params (temperature, top_p,
      *  presence/frequency_penalty) while thinking is active, so they must be
@@ -125,6 +127,45 @@ export interface ModelReasoningTraits {
      * user picked FOR its reasoning.
      */
     omittingDisablesReasoning?: boolean;
+    /**
+     * Reasons on every call, measured, where `thinksByDefault` stays
+     * conservative because no safe parameter is known (MiniMax M3.1: thinking
+     * blocks with the field omitted, `disabled` a hard 400, #2036). Read only by
+     * `alwaysReasons`; nothing sent on the wire depends on it. Absent ⇒ derived:
+     * thinks by default and exposes no disable.
+     */
+    alwaysReasons?: boolean;
+    /**
+     * On the Anthropic protocol the level is `output_config.effort` beside
+     * `thinking: { type: 'adaptive' }`, the shape adaptive Claude takes, and
+     * thinking cannot be turned off (`disabled` and effort `none` are 400s).
+     * MiniMax M3.1: "Accepts `low`, `medium`, `high`, `xhigh`, and `max`;
+     * defaults to `max` when omitted" (platform.minimax.io, Anthropic SDK).
+     */
+    adaptiveEffort?: boolean;
+}
+
+/** The model reasons on every call, whatever is sent. */
+export function alwaysReasons(t: ModelReasoningTraits): boolean {
+    return t.alwaysReasons ?? (t.thinksByDefault && !t.canDisableThinking);
+}
+
+/**
+ * A slot that saves no level is still sent one (`defaultReasoningEffortFor`):
+ * the model thinks by default and omitting the parameter would not leave its
+ * own default in force.
+ */
+export function sendsDefaultReasoningLevel(t: ModelReasoningTraits): boolean {
+    return t.thinksByDefault && t.omittingDisablesReasoning !== false;
+}
+
+/**
+ * What `ModelCapabilities.reasoningAlwaysOn` reports on a transport that takes
+ * a level only when the slot's default sends one: the model reasons on every
+ * call and, with no level picked, none is sent.
+ */
+export function reasonsWithNoLevelSent(t: ModelReasoningTraits): boolean {
+    return alwaysReasons(t) && !sendsDefaultReasoningLevel(t);
 }
 
 /**
@@ -295,15 +336,33 @@ export function resolveCompatibleReasoningTraits(
     // of 37 Kody Rules shards for one org, zero tool calls), while the same
     // shard asked for JSON in plain text answered correctly. So no forced tool
     // for a structured call (the plan below becomes 'reroute-json'), and no
-    // `disabled` either — nothing shows M3 accepts it. `thinksByDefault` stays
-    // false: its answers carry <think> blocks, but no parameter is known that
-    // would be safe to send.
+    // `disabled` either. `thinksByDefault` stays false: no parameter is known
+    // that would be safe to send.
+    //
+    // The generations differ (#2036, measured on api.minimax.io/anthropic):
+    // `MiniMax-M3` answers with NO thinking blocks whether the field is omitted
+    // or `disabled`; `MiniMax-M3.1-Flash-Preview` returns thinking blocks with
+    // the field omitted and 400s on `disabled`. Only the 3.1 line reasons on
+    // every call (`alwaysReasons`); what is sent is the same for both.
     if (family === 'minimax' && /minimax[-_.]?m3/.test(m)) {
         return {
             thinksByDefault: false,
             canDisableThinking: false,
             supportsForcedToolChoice: true,
             forcedToolChoiceRejectsThinking: true,
+            // platform.minimax.io (Anthropic API): temperature is "Not
+            // supported yet; any value passed has no effect. MiniMax-M3.1-Flash
+            // and MiniMax-M3 always use 1." The form showed a value the model
+            // never read, and the SDK dropped it once thinking was sent
+            // (#2795 review).
+            temperatureNotModifiable: true,
+            // M3.1 takes its level as adaptive thinking + effort on the
+            // Anthropic protocol (platform.minimax.io, Anthropic SDK: "if
+            // `type` is sent it must be `adaptive`"; effort low..max). M3 has
+            // no level: thinking is off unless `adaptive` is sent.
+            ...(/minimax[-_.]?m3\.[1-9]/.test(m)
+                ? { alwaysReasons: true, adaptiveEffort: true }
+                : {}),
         };
     }
 

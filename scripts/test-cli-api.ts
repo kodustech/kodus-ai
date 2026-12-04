@@ -15,7 +15,9 @@ async function getTestData() {
     // Get first active team
     const team = await dataSourceInstance.getRepository(TeamModel).findOne({
         where: { status: 'active' as any },
-        relations: ['organization'],
+        relations: {
+            organization: true,
+        },
     });
 
     // Get first active user

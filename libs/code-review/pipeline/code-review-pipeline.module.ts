@@ -25,9 +25,13 @@ import { ConditionalApprovalAccessService } from '@libs/code-review/infrastructu
 import { CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN } from '@libs/code-review/domain/approval/conditional-approval-access.contract';
 import { PlatformDataModule } from '@libs/platformData/platformData.module';
 import { InitialCommentStage } from './stages/initial-comment.stage';
-import { BusinessLogicValidationStage } from './stages/business-logic-validation.stage';
+import {
+    AwaitBusinessLogicValidationStage,
+    BusinessLogicValidationStage,
+} from './stages/business-logic-validation.stage';
 import { ResolveConfigStage } from './stages/resolve-config.stage';
 import { ValidateConfigStage } from './stages/validate-config.stage';
+import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
 import { ValidateNewCommitsStage } from './stages/validate-new-commits.stage';
 import { ValidatePrerequisitesStage } from './stages/validate-prerequisites.stage';
 
@@ -170,9 +174,11 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         ValidatePrerequisitesStage,
         ResolveConfigStage,
         ValidateConfigStage,
+        UltraReviewGate,
         FetchChangedFilesStage,
         InitialCommentStage,
         BusinessLogicValidationStage,
+        AwaitBusinessLogicValidationStage,
         SandboxSyntaxValidator,
         GraphContentFormatter,
         SuggestionLLMValidator,
@@ -246,6 +252,7 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         CreatePrLevelCommentsStage,
         UpdateCommentsAndGenerateSummaryStage,
         BusinessLogicValidationStage,
+        AwaitBusinessLogicValidationStage,
         ResolveConfigStage,
         ValidateConfigStage,
         ValidateNewCommitsStage,

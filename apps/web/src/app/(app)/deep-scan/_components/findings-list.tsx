@@ -70,6 +70,15 @@ export const FindingsList = ({
     severity: SeverityLevel | null;
 }) => {
     const [peek, setPeek] = useQueryState("peek");
+    // An id is unique only on its platform and instance (a GitHub repository
+    // and a GitLab project can share one); the name is not stable, a renamed
+    // repository keeps its old name on findings stored before.
+    const shownRepositories = new Set(
+        shown.map(
+            (f) =>
+                `${f.repository.platform ?? ""}|${f.repository.host ?? ""}|${f.repository.id}`,
+        ),
+    ).size;
 
     // Counted under the same severity filter the list shows.
     const countOf = (value: FindingsStatusFilter) =>
@@ -83,17 +92,25 @@ export const FindingsList = ({
                 <h2 className="text-base font-semibold">Findings</h2>
 
                 <div className="flex flex-wrap items-center gap-3">
-                    {shown.length > 0 && (
-                        <CopyFixPromptButton
-                            size="sm"
-                            ids={shown.map((f) => f.uuid)}
-                            label={
-                                shown.length === 1
-                                    ? "Copy fix prompt"
-                                    : `Copy fix prompt for ${Math.min(shown.length, FIX_PROMPT_MAX_ISSUES)}`
-                            }
-                        />
-                    )}
+                    {shown.length > 0 &&
+                        (shownRepositories > 1 ? (
+                            // A coding agent fixes one checkout: a prompt
+                            // spanning repositories would send it to files
+                            // it does not have.
+                            <span className="text-text-tertiary text-xs">
+                                Pick a repository to copy a fix prompt
+                            </span>
+                        ) : (
+                            <CopyFixPromptButton
+                                size="sm"
+                                ids={shown.map((f) => f.uuid)}
+                                label={
+                                    shown.length === 1
+                                        ? "Copy fix prompt"
+                                        : `Copy fix prompt for ${Math.min(shown.length, FIX_PROMPT_MAX_ISSUES)}`
+                                }
+                            />
+                        ))}
 
                     <div
                         role="tablist"

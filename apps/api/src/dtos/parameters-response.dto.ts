@@ -50,38 +50,12 @@ export class CodeReviewOptionsDto {
     business_logic?: boolean;
 }
 
-export class SeverityLimitsDto {
-    @ApiProperty()
-    low: number;
-
-    @ApiProperty()
-    medium: number;
-
-    @ApiProperty()
-    high: number;
-
-    @ApiProperty()
-    critical: number;
-}
-
 export class SuggestionControlDto {
-    @ApiProperty()
-    groupingMode: string;
-
     @ApiProperty()
     applyFiltersToKodyRules: boolean;
 
     @ApiProperty()
-    limitationType: string;
-
-    @ApiProperty()
-    maxSuggestions: number;
-
-    @ApiProperty()
     severityLevelFilter: string;
-
-    @ApiProperty({ type: SeverityLimitsDto })
-    severityLimits: SeverityLimitsDto;
 }
 
 export class ReviewSummaryDto {

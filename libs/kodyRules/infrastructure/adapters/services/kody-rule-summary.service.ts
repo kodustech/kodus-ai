@@ -202,6 +202,7 @@ async function mapLimit<T, R>(
     limit: number,
     fn: (item: T) => Promise<R>,
 ): Promise<R[]> {
+    if (!Array.isArray(items)) return [];
     const out: R[] = new Array(items.length);
     let next = 0;
     await Promise.all(

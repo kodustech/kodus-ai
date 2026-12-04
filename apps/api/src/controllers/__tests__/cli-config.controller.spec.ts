@@ -398,6 +398,6 @@ describe('CliConfigController', () => {
                 },
             },
         );
-        expect(result.autoApproveEnabled).toBe(true);
+        expect(result).toMatchObject({ autoApproveEnabled: true });
     });
 });

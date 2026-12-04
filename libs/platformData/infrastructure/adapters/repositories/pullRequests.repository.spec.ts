@@ -284,7 +284,7 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
                 $push: { prLevelSuggestions: { $each: [{ id: 'new' }] } },
                 $set: { updatedAt: expect.any(String) },
             });
-            expect(options).toEqual({ new: true });
+            expect(options).toEqual({ returnDocument: 'after' });
         });
     });
 

@@ -11,6 +11,17 @@
     }
   },
   {
+    "key": "businessLogic.controller.ts#intentPullRequestList",
+    "httpMethod": "GET",
+    "urlPath": "/business-logic/intent/pull-requests",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "businessLogic.controller.ts#postTest",
     "httpMethod": "POST",
     "urlPath": "/business-logic/test/post",
@@ -19,6 +30,17 @@
       "billing_manager": "deny",
       "repo_admin": "allow",
       "contributor": "deny"
+    }
+  },
+  {
+    "key": "businessLogic.controller.ts#pullRequest",
+    "httpMethod": "GET",
+    "urlPath": "/business-logic/pull-request",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
     }
   },
   {
@@ -107,6 +129,17 @@
       "billing_manager": "deny",
       "repo_admin": "allow",
       "contributor": "allow"
+    }
+  },
+  {
+    "key": "cockpit.controller.ts#access",
+    "httpMethod": "GET",
+    "urlPath": "/cockpit/access",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
     }
   },
   {
@@ -759,6 +792,17 @@
     }
   },
   {
+    "key": "integration.controller.ts#getConnectionAccess",
+    "httpMethod": "GET",
+    "urlPath": "/integration/connections/:connectionId/access",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "integration.controller.ts#getConnections",
     "httpMethod": "GET",
     "urlPath": "/integration/connections",
@@ -792,6 +836,28 @@
     }
   },
   {
+    "key": "integration.controller.ts#setConnectionAccess",
+    "httpMethod": "PUT",
+    "urlPath": "/integration/connections/:connectionId/access",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "integration.controller.ts#updateConnection",
+    "httpMethod": "PATCH",
+    "urlPath": "/integration/connections/:connectionId",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "integrationConfig.controller.ts#getIntegrationConfigsByIntegrationCategory",
     "httpMethod": "GET",
     "urlPath": "/integration-config/get-integration-configs-by-integration-category",
@@ -817,6 +883,17 @@
     "key": "issues.controller.ts#countIssues",
     "httpMethod": "GET",
     "urlPath": "/issues/count",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "key": "issues.controller.ts#fixPromptAvailability",
+    "httpMethod": "GET",
+    "urlPath": "/issues/fix-prompt",
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
@@ -1463,6 +1540,17 @@
     }
   },
   {
+    "key": "organizationParameters.controller.ts#updateAuthorFilters",
+    "httpMethod": "POST",
+    "urlPath": "/organization-parameters/author-filters",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "organizationParameters.controller.ts#updateAutoLicenseAllowedUsers",
     "httpMethod": "POST",
     "urlPath": "/organization-parameters/auto-license/allowed-users",
@@ -1804,6 +1892,17 @@
     }
   },
   {
+    "key": "riskAssessment.controller.ts#defaultCriteria",
+    "httpMethod": "GET",
+    "urlPath": "/code-review/risk/default-criteria",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "riskAssessment.controller.ts#previewApprovalOnPr",
     "httpMethod": "POST",
     "urlPath": "/code-review/risk/approval-preview",
@@ -1856,6 +1955,50 @@
       "billing_manager": "deny",
       "repo_admin": "allow",
       "contributor": "allow"
+    }
+  },
+  {
+    "key": "securityScans.controller.ts#listSchedules",
+    "httpMethod": "GET",
+    "urlPath": "/security-scans/schedules",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "key": "securityScans.controller.ts#removeSchedule",
+    "httpMethod": "DELETE",
+    "urlPath": "/security-scans/schedules/:repositoryId",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "securityScans.controller.ts#saveSchedule",
+    "httpMethod": "PUT",
+    "urlPath": "/security-scans/schedules",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "securityScans.controller.ts#setScheduleEnabled",
+    "httpMethod": "PATCH",
+    "urlPath": "/security-scans/schedules/:repositoryId",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
     }
   },
   {

@@ -1,9 +1,8 @@
 import type { NormalizedModel } from '@libs/llm/byok-config';
-import { knownSlotContextWindow } from '@libs/llm/slot-window';
+import { slotContextWindow } from '@libs/llm/slot-window';
 import { structuredCallAnswerTokens } from '@libs/llm/structured-review-call';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 import { LLM } from '@libs/llm/llm';
-import { LLM_ENVELOPE_TAG } from '@libs/llm/log-tags';
 import { Inject, Injectable } from '@nestjs/common';
 import {
     APPROVAL_REASON_WRITE_TIMEOUT_MS,
@@ -19,7 +18,6 @@ import {
     PULL_REQUESTS_SERVICE_TOKEN,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { LanguageValue } from '@libs/core/domain/enums/language-parameter.enum';
-import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { formatBitbucketPromptReply } from '@libs/common/utils/codeManagement/bitbucket-suggestion-comment';
 import {
@@ -33,9 +31,7 @@ import { extractTaskReferenceLines } from '@libs/common/utils/codeManagement/prT
 import {
     BehaviourForExistingDescription,
     BehaviourForNewCommits,
-    ClusteringType,
     CodeReviewConfig,
-    CodeSuggestion,
     Comment,
     CommentResult,
     FallbackSuggestionsBySeverity,
@@ -56,14 +52,13 @@ import {
     ICommentManagerService,
     type ApprovalReasonOptions,
 } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
-import { LLMResponseProcessor } from '@libs/ai-engine/infrastructure/adapters/services/llmResponseProcessor.transform';
 import {
     MessageTemplateProcessor,
     PlaceholderContext,
 } from './messageTemplateProcessor.service';
 import { ObservabilityService } from '@libs/core/log/observability.service';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
-import { getModelName, KODUS_TRIAL_MODEL } from '@libs/llm/byok-to-vercel';
+import { KODUS_TRIAL_MODEL } from '@libs/llm/byok-to-vercel';
 import { LLM_TASK } from '@libs/llm/byok-config';
 import {
     attachClassification,
@@ -75,9 +70,9 @@ import {
     getTranslationsForLanguageByCategory,
     TranslationsCategory,
 } from '@libs/common/utils/translations/translations';
-import { prompt_repeated_suggestion_clustering_system } from '@libs/common/utils/prompts/repeatedCodeReviewSuggestionClustering';
 import { reviewedCommitIn } from '@libs/code-review/utils/reviewed-commit';
 import { createLogger } from '@libs/core/log/logger';
+import { isPrimaryReviewAgent } from '@libs/code-review/pipeline/stages/primary-review-agents';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
 import {
@@ -85,33 +80,6 @@ import {
     type ReviewWarning,
 } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import { estimateTokens } from './utils/token-estimator';
-
-interface ClusteredSuggestion {
-    id: string;
-    sameSuggestionsId?: string[];
-    problemDescription?: string;
-    actionStatement?: string;
-}
-
-/**
- * Structured-output schema for `repeatedCodeReviewSuggestionClustering`. Mirrors
- * the JSON shape the `prompt_repeated_suggestion_clustering_system` prompt
- * already declares in its `<output_format>` block, so migrating the STRING/JSON
- * parser onto the structured AI-SDK path does not force the model to fabricate
- * fields. The structured result is re-serialized (JSON.stringify) and fed through
- * `LLMResponseProcessor.processResponse` exactly as the STRING path did, keeping
- * the downstream clustering/enrichment mapping byte-for-byte identical.
- */
-export const repeatedClusteringSchema = z.object({
-    codeSuggestions: z.array(
-        z.object({
-            id: z.string(),
-            sameSuggestionsId: z.array(z.string()).optional(),
-            problemDescription: z.string().optional(),
-            actionStatement: z.string().optional(),
-        }),
-    ),
-});
 
 const prSummaryOutputSchema = z.object({
     description: z
@@ -121,7 +89,6 @@ const prSummaryOutputSchema = z.object({
 
 @Injectable()
 export class CommentManagerService implements ICommentManagerService {
-    private readonly llmResponseProcessor: LLMResponseProcessor;
     private readonly logger = createLogger(CommentManagerService.name);
 
     constructor(
@@ -133,9 +100,7 @@ export class CommentManagerService implements ICommentManagerService {
         private readonly codeManagementService: CodeManagementService,
         @Inject(PULL_REQUESTS_SERVICE_TOKEN)
         private readonly pullRequestsService: IPullRequestsService,
-    ) {
-        this.llmResponseProcessor = new LLMResponseProcessor();
-    }
+    ) {}
 
     async postApprovalReason(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -647,10 +612,9 @@ export class CommentManagerService implements ICommentManagerService {
                 };
 
                 // --- Chunk changedFiles to the model's window (#2233) ---
-                // The slot's own limit, else the model's known window, less
-                // the answer the slot declares. With neither known, no limit,
-                // as before: a guess would split or skip what a larger model
-                // takes.
+                // The window of the slot and its fallback (the default one
+                // for a model the table doesn't know, as the review uses),
+                // less the answer the slot declares.
                 const maxInputTokens =
                     overflowBudget ??
                     (await this.summaryInputBudget(byokConfigValue));
@@ -684,7 +648,7 @@ export class CommentManagerService implements ICommentManagerService {
                 // More than 4 chunks → skip summary generation
                 if (!fileChunks) {
                     this.logger.warn({
-                        message: `Skipping PR summary generation: changedFiles exceed max 4 chunks for PR#${pullRequest?.number}`,
+                        message: `Skipping PR summary generation for PR#${pullRequest?.number}: the changed files need more than 4 calls of ${maxInputTokens} tokens, or the prompt alone fills one`,
                         context: CommentManagerService.name,
                         metadata: {
                             organizationAndTeamData,
@@ -1309,6 +1273,14 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
         approvalDecision?: import('@libs/code-review/domain/approval/approval-decision').ApprovalDecision,
         /** A line the review adds at the end (an Ultra review's fallback). */
         extraLine?: string,
+        /**
+         * The PR-level comments the review posted. A PR whose only findings
+         * are PR-level (a rename-only PR) has no line comment, and without
+         * these the summary called it clean.
+         */
+        prLevelCommentResults?: Array<CommentResult>,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
     ): Promise<void> {
         try {
             // When the review failed, we cannot honor a customer-configured
@@ -1317,13 +1289,11 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
             // `withErrors` variant renders the real reason.
             // Same when no comment could be posted: a template written for a
             // finished review would hide that the findings never reached it.
-            const nothingDelivered =
-                countUndeliveredComments(codeSuggestions) > 0 &&
-                !codeSuggestions?.some(
-                    (c) => c?.deliveryStatus === DeliveryStatus.SENT,
-                );
             let commentBody =
-                reviewFailed || nothingDelivered ? undefined : finalCommentBody;
+                reviewFailed ||
+                nothingDelivered(codeSuggestions, prLevelCommentResults)
+                    ? undefined
+                    : finalCommentBody;
 
             if (!commentBody || commentBody === '') {
                 commentBody = await this.generateLastReviewCommenBody(
@@ -1332,7 +1302,7 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                     platformType,
                     codeSuggestions,
                     codeReviewConfig,
-                    undefined,
+                    prLevelCommentResults,
                     reviewFailed,
                     reviewErrorMessage,
                     reviewHasPartialErrors,
@@ -1340,6 +1310,7 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                     linkedRepositoriesMetadata,
                     reviewWarnings,
                     singleAgentRun,
+                    reviewErrorAgentName,
                 );
             } else {
                 // Custom end-review template is rendering — the default
@@ -1360,6 +1331,12 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                     if (notice) {
                         commentBody = `${commentBody}${notice}`;
                     }
+                    commentBody = this.appendPrimaryAgentDidNotRun(
+                        commentBody,
+                        reviewErrorMessage,
+                        reviewErrorAgentName,
+                        language,
+                    );
                 }
                 const skippedNotice = this.resolveSkippedRulesNotice(
                     reviewWarnings,
@@ -1436,6 +1413,8 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
         reviewWarnings?: ReviewWarning[],
         /** `@kody -v <agent>`: one agent re-checked the pull request. */
         singleAgentRun?: boolean,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
     ): Promise<string> {
         let commentBody = await this.generatePullRequestFinishSummaryMarkdown(
             organizationAndTeamData,
@@ -1450,6 +1429,7 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
             linkedRepositoriesMetadata,
             reviewWarnings,
             singleAgentRun,
+            reviewErrorAgentName,
         );
 
         commentBody = this.sanitizeBitbucketMarkdown(commentBody, platformType);
@@ -2100,6 +2080,62 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
     }
 
     /**
+     * Names a primary reviewer that did not run.
+     *
+     * Downgrading that failure to partial leaves the `withErrors` template,
+     * so the comment would say the review found nothing and the generic
+     * notice would name neither the agent nor the reason. Callers only
+     * reach this when the run is partial. A summary-only failure is not
+     * partial, and an auxiliary agent (Kody Rules, a custom agent) must
+     * not be described as a primary reviewer that failed.
+     */
+    private appendPrimaryAgentDidNotRun(
+        body: string,
+        reviewErrorMessage: string | undefined,
+        reviewErrorAgentName: string | readonly string[] | undefined,
+        language: string,
+    ): string {
+        const agentNames = (
+            typeof reviewErrorAgentName === 'string'
+                ? [reviewErrorAgentName]
+                : (reviewErrorAgentName ?? [])
+        )
+            .map((name) => name?.trim())
+            .filter(Boolean);
+        const reason = reviewErrorMessage?.trim();
+        if (
+            !agentNames.length ||
+            !reason ||
+            !agentNames.every((name) => isPrimaryReviewAgent(name))
+        ) {
+            return body;
+        }
+        const several = agentNames.length > 1;
+        const key = several
+            ? 'primaryAgentsDidNotRun'
+            : 'primaryAgentDidNotRun';
+        const template =
+            getTranslationsForLanguageByCategory(
+                language as LanguageValue,
+                TranslationsCategory.PullRequestFinishSummaryMarkdown,
+            )?.[key] ??
+            getTranslationsForLanguageByCategory(
+                LanguageValue.ENGLISH,
+                TranslationsCategory.PullRequestFinishSummaryMarkdown,
+            )?.[key] ??
+            (several
+                ? 'The {{agentNames}} reviews did not run: {{reason}}'
+                : 'The {{agentName}} review did not run: {{reason}}');
+        const names = several
+            ? listInLanguage(agentNames, language)
+            : agentNames[0];
+        const sentence = template
+            .replace(/\{\{agentNames?\}\}/g, () => names)
+            .replace(/\{\{reason\}\}/g, () => reason);
+        return `${body}\n\n${sentence}`;
+    }
+
+    /**
      * Build the localized collapsible notice naming the Kody Rules that were
      * NOT judged because the repository context they declared they need could
      * not be retrieved (issue #1826, KRC-16).
@@ -2165,6 +2201,8 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
         reviewWarnings?: ReviewWarning[],
         /** `@kody -v <agent>`: one agent re-checked the pull request. */
         singleAgentRun?: boolean,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
     ): Promise<string> {
         try {
             const language =
@@ -2267,6 +2305,12 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                     if (notice) {
                         resultText = `${resultText}${notice}`;
                     }
+                    resultText = this.appendPrimaryAgentDidNotRun(
+                        resultText,
+                        reviewErrorMessage,
+                        reviewErrorAgentName,
+                        language,
+                    );
                 }
             }
 
@@ -2462,346 +2506,6 @@ ${reviewOptions}
         }
     }
 
-    //#region Repeated Code Review Suggestion Clustering
-    async repeatedCodeReviewSuggestionClustering(
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-        codeSuggestions: any[],
-        byokConfig?: NormalizedModel,
-    ) {
-        const language = (
-            await this.parametersService.findByKey(
-                ParametersKey.LANGUAGE_CONFIG,
-                organizationAndTeamData,
-            )
-        )?.configValue;
-
-        const baseContext = { codeSuggestions, language };
-        let repeteadSuggetionsClustered;
-
-        try {
-            const userPrompt = `<codeSuggestionsContext>${JSON.stringify(baseContext?.codeSuggestions) || 'No code suggestions provided'}</codeSuggestionsContext>`;
-
-            const runName = 'repeatedCodeReviewSuggestionClustering';
-
-            // Migrated off the legacy LangChain PromptRunner onto the AI SDK
-            // path (REQ-NOLC-01). Single span via runStructuredReviewCall — the
-            // outer runLLMInSpan wrapper is dropped (Q4). The BYOK org keeps its
-            // own model. The structured result is re-serialized and fed through
-            // LLMResponseProcessor exactly as the STRING/JSON path did, preserving
-            // the downstream clustering/enrichment mapping. `prompt_repeated_*` is
-            // a payload-taking prompt fn (the builder called it with the payload),
-            // so it is invoked explicitly here with the language.
-            const clustered = await LLM.run({
-                schema: repeatedClusteringSchema,
-                system: prompt_repeated_suggestion_clustering_system({
-                    language,
-                }),
-                user: userPrompt,
-                runName,
-                organizationId: organizationAndTeamData?.organizationId,
-                byokConfig,
-                attrs: {
-                    organizationId: organizationAndTeamData?.organizationId,
-                    prNumber,
-                },
-            });
-
-            const result = clustered ? JSON.stringify(clustered) : null;
-
-            if (!result) {
-                const message =
-                    'No result returned from repeated code review suggestion clustering';
-                this.logger.error({
-                    message,
-                    context: CommentManagerService.name,
-                    metadata: {
-                        organizationAndTeamData,
-                        prNumber,
-                        // The actual model that ran (same name
-                        // runStructuredReviewCall traces): BYOK slot or the
-                        // managed default.
-                        model: getModelName(byokConfig),
-                    },
-                });
-                throw new Error(message);
-            }
-
-            repeteadSuggetionsClustered =
-                this.llmResponseProcessor.processResponse(
-                    organizationAndTeamData,
-                    prNumber,
-                    result,
-                );
-
-            const clusters = repeteadSuggetionsClustered?.codeSuggestions;
-            if (!Array.isArray(clusters) || clusters.length === 0) {
-                return codeSuggestions;
-            }
-            return await this.processSuggestions(codeSuggestions, {
-                codeSuggestions: this.sanitizeClusters(
-                    codeSuggestions,
-                    clusters,
-                    organizationAndTeamData,
-                    prNumber,
-                ),
-            });
-        } catch (error) {
-            this.logger.error({
-                message:
-                    'Error executing repeated code review suggestion clustering chain:',
-                error,
-                context: CommentManagerService.name,
-                metadata: {
-                    organizationAndTeamData,
-                    prNumber,
-                    model: getModelName(byokConfig),
-                },
-            });
-
-            return codeSuggestions;
-        }
-    }
-
-    /**
-     * Keep only what the clustering can apply: a cluster whose parent is one
-     * of the suggestions, with related ids that are too. `sameSuggestionsId`
-     * is optional in the schema, so a cluster may arrive without it.
-     */
-    private sanitizeClusters(
-        codeSuggestions: any[],
-        clusters: ClusteredSuggestion[],
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-    ): ClusteredSuggestion[] {
-        const known = new Set(codeSuggestions.map((s) => s?.id));
-        let droppedClusters = 0;
-        let droppedIds = 0;
-        const valid: ClusteredSuggestion[] = [];
-        for (const cluster of clusters) {
-            if (!cluster || !known.has(cluster.id)) {
-                droppedClusters++;
-                continue;
-            }
-            const related = Array.isArray(cluster.sameSuggestionsId)
-                ? cluster.sameSuggestionsId
-                : [];
-            const sameSuggestionsId = related.filter(
-                (id) => known.has(id) && id !== cluster.id,
-            );
-            droppedIds += related.length - sameSuggestionsId.length;
-            // The parent's body becomes the problemDescription plus the list
-            // of places; without both there is nothing to merge.
-            if (
-                sameSuggestionsId.length === 0 ||
-                typeof cluster.problemDescription !== 'string' ||
-                !cluster.problemDescription.trim()
-            ) {
-                droppedClusters++;
-                continue;
-            }
-            valid.push({ ...cluster, sameSuggestionsId });
-        }
-        if (droppedClusters > 0 || droppedIds > 0) {
-            this.logger.warn({
-                message: `${LLM_ENVELOPE_TAG} clustering reply had clusters that cannot be applied (unknown suggestions, no related ids or no problem description); ignored them`,
-                context: CommentManagerService.name,
-                metadata: {
-                    organizationAndTeamData,
-                    prNumber,
-                    clusters: clusters.length,
-                    droppedClusters,
-                    droppedIds,
-                },
-            });
-        }
-        return valid;
-    }
-
-    private async enrichSuggestions(
-        originalSuggestions: any[],
-        clusteredSuggestions: ClusteredSuggestion[],
-    ): Promise<Partial<CodeSuggestion>[]> {
-        const clusteredIds =
-            await this.extractAllClusteredIds(clusteredSuggestions);
-
-        const nonClusteredSuggestions =
-            await this.filterNonClusteredSuggestions(
-                originalSuggestions,
-                clusteredIds,
-            );
-
-        const enrichedClusteredSuggestions =
-            await this.enrichClusteredSuggestions(
-                originalSuggestions,
-                clusteredSuggestions,
-            );
-
-        // Filters duplicate suggestions
-        const suggestions = [
-            ...nonClusteredSuggestions,
-            ...enrichedClusteredSuggestions,
-        ];
-
-        return suggestions;
-    }
-
-    private async extractAllClusteredIds(
-        clusteredSuggestions: ClusteredSuggestion[],
-    ): Promise<Set<string>> {
-        const allIds = new Set<string>();
-
-        await Promise.all(
-            clusteredSuggestions.map(async (suggestion) => {
-                allIds.add(suggestion.id);
-                await Promise.all(
-                    suggestion.sameSuggestionsId.map(async (id) =>
-                        allIds.add(id),
-                    ),
-                );
-            }),
-        );
-
-        return allIds;
-    }
-
-    private async filterNonClusteredSuggestions(
-        originalSuggestions: any[],
-        clusteredIds: Set<string>,
-    ): Promise<Partial<CodeSuggestion>[]> {
-        // PERF: filter já cria novo array, não precisa copiar objetos
-        return originalSuggestions.filter(
-            (suggestion) => !clusteredIds.has(suggestion.id),
-        );
-    }
-
-    private async enrichClusteredSuggestions(
-        originalSuggestions: any[],
-        clusteredSuggestions: ClusteredSuggestion[],
-    ): Promise<Partial<CodeSuggestion>[]> {
-        const enrichedSuggestions: Partial<CodeSuggestion>[] = [];
-
-        // PERF: Create lookup map for O(1) access instead of O(n) find per iteration
-        const suggestionsMap = new Map(
-            originalSuggestions.map((s) => [s.id, s]),
-        );
-
-        for (const cluster of clusteredSuggestions) {
-            const parentSuggestion = this.enrichParentSuggestion(
-                suggestionsMap,
-                cluster,
-            );
-            enrichedSuggestions.push(parentSuggestion);
-
-            const relatedSuggestions = this.enrichRelatedSuggestions(
-                suggestionsMap,
-                cluster,
-            );
-            enrichedSuggestions.push(...relatedSuggestions);
-        }
-
-        return enrichedSuggestions;
-    }
-
-    private enrichParentSuggestion(
-        suggestionsMap: Map<string, any>,
-        cluster: ClusteredSuggestion,
-    ): Partial<CodeSuggestion> {
-        const originalSuggestion = suggestionsMap.get(cluster.id);
-
-        return {
-            ...originalSuggestion,
-            clusteringInformation: {
-                type: ClusteringType.PARENT,
-                relatedSuggestionsIds: cluster.sameSuggestionsId,
-                problemDescription: cluster.problemDescription,
-                actionStatement: cluster.actionStatement,
-            },
-        };
-    }
-
-    private enrichRelatedSuggestions(
-        suggestionsMap: Map<string, any>,
-        cluster: ClusteredSuggestion,
-    ): Partial<CodeSuggestion>[] {
-        return cluster.sameSuggestionsId.map((id) => {
-            const originalSuggestion = suggestionsMap.get(id);
-
-            return {
-                ...originalSuggestion,
-                clusteringInformation: {
-                    type: ClusteringType.RELATED,
-                    parentSuggestionId: cluster.id,
-                },
-            };
-        });
-    }
-
-    // Usage in your service:
-    private async processSuggestions(
-        codeSuggestions: any[],
-        repeatedSuggestionsClustered: {
-            codeSuggestions: ClusteredSuggestion[];
-        },
-    ) {
-        return this.enrichSuggestions(
-            codeSuggestions,
-            repeatedSuggestionsClustered.codeSuggestions,
-        );
-    }
-    //#endregion
-
-    async enrichParentSuggestionsWithRelated(
-        suggestions: CodeSuggestion[],
-    ): Promise<CodeSuggestion[]> {
-        // PERF: Build lookup map of RELATED suggestions grouped by parentSuggestionId
-        // This avoids O(n²) from filtering inside map
-        const relatedByParentId = new Map<string, CodeSuggestion[]>();
-        for (const s of suggestions) {
-            if (
-                s.clusteringInformation?.type === ClusteringType.RELATED &&
-                s.clusteringInformation?.parentSuggestionId
-            ) {
-                const parentId = s.clusteringInformation.parentSuggestionId;
-                if (!relatedByParentId.has(parentId)) {
-                    relatedByParentId.set(parentId, []);
-                }
-                relatedByParentId.get(parentId)!.push(s);
-            }
-        }
-
-        return suggestions.map((suggestion) => {
-            if (
-                suggestion.clusteringInformation?.type !== ClusteringType.PARENT
-            ) {
-                return suggestion;
-            }
-
-            const relatedSuggestions =
-                relatedByParentId.get(suggestion.id) || [];
-
-            const occurrences = [
-                {
-                    file: suggestion.relevantFile,
-                    lines: `${suggestion.relevantLinesStart}-${suggestion.relevantLinesEnd}`,
-                },
-                ...relatedSuggestions.map((s) => ({
-                    file: s.relevantFile,
-                    lines: `${s.relevantLinesStart}-${s.relevantLinesEnd}`,
-                })),
-            ];
-
-            const enrichedBody = `${suggestion?.clusteringInformation?.problemDescription}\n\nThis issue appears in multiple locations:\n${occurrences
-                .map((o) => `* ${o.file}: Lines ${o.lines}`)
-                .join('\n')}`;
-
-            return {
-                ...suggestion,
-                suggestionContent: enrichedBody,
-            };
-        });
-    }
-
     private sanitizeBitbucketMarkdown(
         markdown: string,
         platformType: PlatformType,
@@ -2968,6 +2672,7 @@ ${reviewOptions}
                 platformType ??
                 (await this.codeManagementService.getTypeIntegration(
                     organizationAndTeamData,
+                    { id: repository.id, name: repository.name },
                 ));
 
             const commentResults = [];
@@ -3049,7 +2754,13 @@ ${reviewOptions}
                             },
                             deliveryStatus: DeliveryStatus.SENT,
                             codeReviewFeedbackData: {
-                                commentId: createdComment.id,
+                                // Azure numbers comments within a thread, so
+                                // every new thread's comment is 1; the thread
+                                // id is what tells two PR-level comments apart,
+                                // and what its line comments store too.
+                                commentId:
+                                    createdComment.threadId ??
+                                    createdComment.id,
                                 pullRequestReviewId: null, // PR-level comments do not have review ID
                                 suggestionId: suggestion.id,
                             },
@@ -3278,16 +2989,22 @@ ${reviewOptions}
         reviewErrorCustomMessage?: string,
         reviewWarnings?: ReviewWarning[],
         approvalDecision?: import('@libs/code-review/domain/approval/approval-decision').ApprovalDecision,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
         /** A line under the body, e.g. an Ultra review's fallback notice. */
         extraLine?: string,
     ): Promise<void> {
         let commentBody: string;
 
         // Same rationale as updateOverallComment: customer end-review
-        // templates assert success; when the review failed we override to
-        // the default path so the `withErrors` variant shows the real
-        // reason instead of a misleading "all good" template.
-        if (endReviewMessage && !reviewFailed) {
+        // templates assert success; when the review failed, or none of its
+        // comments could be posted, we override to the default path so the
+        // summary shows the real outcome instead of a misleading template.
+        if (
+            endReviewMessage &&
+            !reviewFailed &&
+            !nothingDelivered(codeSuggestions, prLevelCommentResults)
+        ) {
             const placeholderContext = await this.getTemplateContext(
                 changedFiles,
                 organizationAndTeamData,
@@ -3315,6 +3032,12 @@ ${reviewOptions}
                 if (notice) {
                     commentBody = `${commentBody}${notice}`;
                 }
+                commentBody = this.appendPrimaryAgentDidNotRun(
+                    commentBody,
+                    reviewErrorMessage,
+                    reviewErrorAgentName,
+                    language ?? LanguageValue.ENGLISH,
+                );
             }
             // Adaptive-fit fidelity warnings are NOT appended to the PR
             // comment (admin-only signal — see updateOverallComment); skipped
@@ -3341,6 +3064,8 @@ ${reviewOptions}
                 reviewErrorCustomMessage,
                 undefined,
                 reviewWarnings,
+                undefined,
+                reviewErrorAgentName,
             );
         }
 
@@ -3401,19 +3126,18 @@ ${reviewOptions}
     }
 
     /**
-     * The input tokens a summary call has: the slot's window (or the model's
-     * known one) less the answer the call declares on the slot or its
-     * fallback. Anthropic's adapter declares the model's whole output limit
-     * when the slot sets none, so that is kept too. Undefined when neither
-     * the slot nor the model table knows the window.
+     * The input tokens a summary call has: the window of the slot and its
+     * fallback less the answer the call declares on either. Anthropic's
+     * adapter declares the model's whole output limit when the slot sets
+     * none, so that is kept too. A model the table doesn't know gets the
+     * default window the review plans with: the summary of a PR the review
+     * sized to 128k went out as one 274k request (#2233 QA). A larger model
+     * says so with `maxInputTokens`.
      */
     private async summaryInputBudget(
         slot: NormalizedModel | undefined,
-    ): Promise<number | undefined> {
-        const window = knownSlotContextWindow(slot);
-        if (window === undefined) {
-            return undefined;
-        }
+    ): Promise<number> {
+        const window = slotContextWindow(slot);
         const answer = (await structuredCallAnswerTokens(slot)) ?? 0;
         return Math.max(1, window - answer);
     }
@@ -3535,6 +3259,16 @@ function countUndeliveredComments(
         ).length;
 }
 
+/** The review produced comments and the platform refused every one. */
+function nothingDelivered(
+    ...results: Array<CommentResult[] | undefined>
+): boolean {
+    return (
+        countUndeliveredComments(...results) > 0 &&
+        !results.flat().some((c) => c?.deliveryStatus === DeliveryStatus.SENT)
+    );
+}
+
 /** Tokens a text can never exceed: a summary call must fit the window. */
 function worstTokens(text: string): number {
     return estimateTextTokens(text, { worstCase: true });
@@ -3585,4 +3319,19 @@ function wholeCharacters(text: string, end: number): string {
     }
     const last = text.charCodeAt(end - 1);
     return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
+}
+
+/** "security and performance", joined the way the review language joins a list. */
+function listInLanguage(items: readonly string[], language: string): string {
+    try {
+        return new Intl.ListFormat(language, {
+            style: 'long',
+            type: 'conjunction',
+        }).format(items);
+    } catch {
+        return new Intl.ListFormat('en-US', {
+            style: 'long',
+            type: 'conjunction',
+        }).format(items);
+    }
 }

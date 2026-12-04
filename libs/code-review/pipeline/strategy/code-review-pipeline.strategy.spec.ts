@@ -21,6 +21,7 @@ const buildStrategy = (): CodeReviewPipelineStrategy =>
         mockStage('LoadCiEvidenceStage') as any,
         mockStage('InitialCommentStage') as any,
         mockStage('BusinessLogicValidationStage') as any,
+        mockStage('AwaitBusinessLogicValidationStage') as any,
         mockStage('CreateSandboxStage') as any,
         mockStage('RunAnalyzersStage') as any,
         mockStage('AgentReviewStage') as any,
@@ -52,7 +53,8 @@ const EXPECTED_ORDER = [
     'CreateSandboxStage',
     'RunAnalyzersStage',
     'AgentReviewStage',
-    // shared post
+    // shared post: business logic, started beside the review, ends here (#2747)
+    'AwaitBusinessLogicValidationStage',
     'CreatePrLevelCommentsStage',
     'ValidateSuggestionsStage',
     'CreateFileCommentsStage',

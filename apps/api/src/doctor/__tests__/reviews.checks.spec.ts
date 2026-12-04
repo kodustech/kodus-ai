@@ -1,8 +1,11 @@
+import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
+import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
 import {
     MIN_DEGRADED_RUNS,
     recentReviewsCheck,
     recentSuggestionsCheck,
     ReviewRun,
+    skipReasonOf,
     SuggestionsDeps,
 } from '../checks/reviews.checks';
 import { DoctorContext, DoctorResult, DoctorTeam } from '../doctor.types';
@@ -215,6 +218,21 @@ describe('recent reviews (#2066)', () => {
             title: '3 pull request(s) in the last 7 days were skipped by your settings (3 draft).',
         });
         expect(problems(allSkipped)).toEqual([]);
+    });
+
+    it('names a rebase that only took reviewed changes out of the PR (#2872)', () => {
+        expect(
+            skipReasonOf(
+                StageMessageHelper.skippedWithReason(
+                    PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                    'The rebase took the reviewed changes to src/pay.ts out of the PR',
+                ),
+            ),
+        ).toEqual({
+            kind: 'settings',
+            label: 'rebase only removed changes',
+            fix: undefined,
+        });
     });
 
     describe('skips that are not settings', () => {

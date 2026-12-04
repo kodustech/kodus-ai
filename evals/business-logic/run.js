@@ -60,8 +60,8 @@ async function main() {
                 const run = await harness.reviewCase(world, c, { verifyAnalyzerResult: !!args.verify, storedConfig: ROUTE.storedConfig });
                 // A stage that threw recorded it as an error outcome: not a measurement.
                 if (run.outcome?.kind === 'error') throw new Error(run.outcome.message);
-                // The judge's call failed (a key, a quota, a timeout): nothing was judged.
-                const failedCall = run.judgeFailures.find((f) => f.reason === 'analyzer_failure');
+                // The judge's call failed or ran out of time: nothing was judged, an infra error.
+                const failedCall = run.judgeFailures.find((f) => f.reason === 'analyzer_failure' || f.reason === 'analyzer_timeout');
                 if (failedCall) throw new Error(`the judge's call failed: ${failedCall.cause}`);
                 results.push({ id: c.id, checks: c.checks, ...score(c, run) });
                 console.log(`  ${c.id.padEnd(22)} ${results[results.length - 1].detail.map((d) => `${d.ok ? '✓' : '✗'} ${d.what}`).join('  ')}`);

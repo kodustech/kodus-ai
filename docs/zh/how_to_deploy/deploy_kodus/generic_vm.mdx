@@ -108,6 +108,8 @@ API_DATABASE_DISABLE_SSL=true                 # disable SSL for local DBs
 
 API 支持 `DATABASE_URL` 和 `MONGODB_URI`。使用安装程序时，仍需设置 `API_PG_DB_PASSWORD` 和 `API_MG_DB_PASSWORD`。安装程序要求这两个值，Compose 也仍会启动内置容器。
 
+通过 PgBouncer 或其他连接池访问 PostgreSQL,或使用高可用集群?请参阅[连接池后面的 PostgreSQL](/zh/how_to_deploy/deploy_kodus/postgres_pooler)。
+
 ### RabbitMQ 配置
 
 RabbitMQ 是必需的。请保持 URI 与用户、密码和虚拟主机同步。
@@ -124,7 +126,7 @@ API_RABBITMQ_URI=amqp://kodus:kodus@rabbitmq:5672/kodus-ai # RabbitMQ connection
 API_RABBITMQ_ENABLED=true                    # RabbitMQ is required
 ```
 
-虚拟主机必须是 `kodus-ai`。使用你自己的 broker 时，请设置 `USE_LOCAL_RABBITMQ=false`，启用 `rabbitmq_delayed_message_exchange` 插件，创建 `kodus-ai` 和 `kodus-ast` 虚拟主机，并在 `rabbitmq.conf` 中设置 `consumer_timeout = 7200000`。默认的 30 分钟会关闭运行时间更长的审查所使用的通道。
+虚拟主机必须是 `kodus-ai`。使用你自己的 broker 时，请设置 `USE_LOCAL_RABBITMQ=false`，创建 `kodus-ai` 和 `kodus-ast` 虚拟主机，并在 `rabbitmq.conf` 中设置 `consumer_timeout = 7200000`。默认的 30 分钟会关闭运行时间更长的审查所使用的通道。broker 无需任何插件；Kodus 2.2.19 及更早版本还需要 `rabbitmq_delayed_message_exchange` 插件。
 
 ### Worker 配置
 

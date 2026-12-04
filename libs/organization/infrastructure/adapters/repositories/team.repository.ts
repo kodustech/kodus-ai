@@ -58,7 +58,9 @@ export class TeamDatabaseRepository implements ITeamRepository {
                         ? { uuid: organization.uuid }
                         : undefined,
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                },
                 ...options,
             } as FindManyOptions<TeamModel>;
 
@@ -79,7 +81,9 @@ export class TeamDatabaseRepository implements ITeamRepository {
                     },
                     status: In([STATUS.ACTIVE, STATUS.PENDING]),
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                },
 
                 order: {
                     createdAt: 'ASC',
@@ -113,7 +117,9 @@ export class TeamDatabaseRepository implements ITeamRepository {
                 where: {
                     ...otherFilterAttributes,
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                },
             };
 
             if (organization?.uuid) {
@@ -145,7 +151,9 @@ export class TeamDatabaseRepository implements ITeamRepository {
                 where: {
                     uuid,
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                },
             };
 
             const teamSelected =
@@ -163,7 +171,9 @@ export class TeamDatabaseRepository implements ITeamRepository {
                 where: {
                     uuid: In(teamIds),
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                },
             };
 
             const teams = await this.teamRepository.find(findManyOptions);

@@ -210,14 +210,19 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
     getChangedFilesSinceLastCommit(params: any): Promise<any | null>;
     /**
      * The PR's diff as it stood when `headSha` was its head: from the merge
-     * base of `baseBranch` and `headSha` to `headSha`. Null when the host
-     * can't give it whole (commit gone, response capped, no such API).
+     * base of the base and `headSha` to `headSha`. The base is `baseSha`, the
+     * base commit the PR was read against then, when known; else the tip of
+     * `baseBranch` (or of the PR's target, on Bitbucket), which a rewritten
+     * base branch has moved (#2872). Azure Repos reads the merge base its PR
+     * iteration kept and ignores both. Null when the host can't give it whole
+     * (commit gone, response capped, no such API).
      */
     getPullRequestFilesAtCommit(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; project?: { id: string } };
         prNumber: number;
         baseBranch: string;
+        baseSha?: string;
         headSha: string;
     }): Promise<FileChange[] | null>;
     createReviewComment(params: any): Promise<any | null>;
@@ -375,6 +380,17 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: Partial<Repository>;
         prNumber: number;
     }): Promise<PullRequestReviewComment[] | null>;
+
+    /**
+     * The ids of Kody's root comments whose thread has at least one reply, in
+     * the format `suggestion.comment.id` is saved in. Null when the host could
+     * not be read. OPTIONAL: Forgejo has no reply threads.
+     */
+    getAnsweredReviewThreadRootIds?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<Set<string> | null>;
 
     getListOfValidReviews(params: {
         organizationAndTeamData: OrganizationAndTeamData;

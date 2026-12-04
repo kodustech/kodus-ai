@@ -75,6 +75,10 @@ export class BitbucketService implements Omit<
         organizationAndTeamData?: OrganizationAndTeamData,
         requestedHost?: string,
     ): Promise<any> {
+        if (requestedHost !== undefined && typeof requestedHost !== 'string') {
+            throw new BadRequestException('Bitbucket host must be a string.');
+        }
+
         // A request that carries a Data Center host is a first-time setup: no
         // auth is stored yet, so the lookup below cannot answer, and Cloud
         // would take the call and report a connection it never made (#2570).
@@ -659,12 +663,16 @@ export class BitbucketService implements Omit<
     }
 
     async createAuthIntegration(params: any) {
-        const impl = await this.getImplementation(
-            params?.organizationAndTeamData,
-            // The submitted host decides, not the stored one: on the first
-            // Data Center connection there is nothing stored to read.
-            params?.host,
-        );
+        // The submitted host decides, not the stored one: on the first Data
+        // Center connection there is nothing stored to read, and a new
+        // connection beside a Data Center one is Cloud when it names no host.
+        const impl =
+            params?.newConnection && !params?.host?.trim()
+                ? this.bitbucketCloudService
+                : await this.getImplementation(
+                      params?.organizationAndTeamData,
+                      params?.host,
+                  );
         return impl.createAuthIntegration(params);
     }
 
@@ -711,16 +719,11 @@ export class BitbucketService implements Omit<
     }
 
     async handleIntegration(
-        integration: any,
         authDetails: any,
         organizationAndTeamData: OrganizationAndTeamData,
     ) {
         const impl = await this.getImplementation(organizationAndTeamData);
-        return impl.handleIntegration(
-            integration,
-            authDetails,
-            organizationAndTeamData,
-        );
+        return impl.handleIntegration(authDetails, organizationAndTeamData);
     }
 
     async addAccessToken(
@@ -821,6 +824,16 @@ export class BitbucketService implements Omit<
             params.organizationAndTeamData,
         );
         return impl.getPullRequestReviewComments(params);
+    }
+
+    async getAnsweredReviewThreadRootIds(params: any) {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        if (typeof impl.getAnsweredReviewThreadRootIds !== 'function') {
+            return null;
+        }
+        return impl.getAnsweredReviewThreadRootIds(params);
     }
 
     async isWebhookActive(params: any) {

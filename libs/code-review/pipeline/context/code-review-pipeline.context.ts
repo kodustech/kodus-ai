@@ -13,7 +13,7 @@ import type {
 } from '@libs/ai-engine/infrastructure/adapters/services/context/context-pack';
 import { IExternalPromptContext } from '@libs/ai-engine/domain/prompt/interfaces/promptExternalReference.interface';
 import { ContextAugmentationsMap } from '@libs/ai-engine/infrastructure/adapters/services/context/interfaces/code-review-context-pack.interface';
-import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
+import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
 import {
     CreateSandboxParams,
     SandboxInstance,
@@ -159,6 +159,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
         lastAnalyzedCommit?: any;
         /** Base branch the last review read the PR against. */
         reviewedBaseBranch?: string;
+        /** Base commit the last review read the PR against (#2872). */
+        reviewedBaseSha?: string;
         riskAssessment?: RiskAssessmentResult;
         approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
     };
@@ -179,7 +181,10 @@ export interface CodeReviewPipelineContext extends PipelineContext {
         pipelineName?: string;
         parentPipelineId?: string;
         rootPipelineId?: string;
-        lastExecution?: AutomationExecutionEntity;
+        /** The execution this run writes to: its uuid, plus the data the
+         *  trigger carried over from the previous successful run (a plain
+         *  object, not an AutomationExecutionEntity). */
+        lastExecution?: Partial<IAutomationExecution> & { uuid: string };
         notificationHandled?: boolean;
         showStatusFeedback?: boolean;
         forceFullRerun?: boolean;
@@ -233,8 +238,13 @@ export interface CodeReviewPipelineContext extends PipelineContext {
                   unchangedFiles: number;
                   partialFiles: number;
                   uncomparedFiles: number;
+                  /** Files that lost a reviewed change: reviewed whole when
+                   *  still in the PR (#2872). */
+                  revertedFiles: number;
                   hunksKept: number;
                   hunksDropped: number;
+                  /** What the earlier diff was read against (#2872). */
+                  previousDiffBase: 'reviewed_sha' | 'base_branch';
               }
             | { fallback: string };
     };
@@ -259,10 +269,17 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      * which is NOT what we want when only this validation is skipped.
      */
     businessLogicOutcome?: {
-        kind: 'success' | 'gap_found' | 'skipped' | 'error';
+        /** `pending`: started beside the review, not ended yet (#2747). */
+        kind: 'pending' | 'success' | 'gap_found' | 'skipped' | 'error';
         message: string;
         reason?: string;
     };
+
+    /**
+     * The validation BusinessLogicValidationStage started beside the review;
+     * AwaitBusinessLogicValidationStage settles it (#2747).
+     */
+    businessLogicPendingId?: string;
 
     /**
      * Set by BusinessLogicValidationStage when a business-logic message was

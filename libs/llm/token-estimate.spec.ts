@@ -76,6 +76,20 @@ describe('estimateTextTokens — falsy guard', () => {
         );
     });
 
+    it('returns 0 for a non-string with a length, without reading it', () => {
+        withFreshModule(
+            (getEncoding) => {
+                getEncoding.mockReturnValue(fixedLengthEncoder(5));
+            },
+            ({ estimateTextTokens }, getEncoding) => {
+                expect(
+                    estimateTextTokens({ length: 1e9 } as unknown as string),
+                ).toBe(0);
+                expect(getEncoding).not.toHaveBeenCalled();
+            },
+        );
+    });
+
     it('does NOT short-circuit a non-empty string (guard is !text, not always-true)', () => {
         withFreshModule(
             (getEncoding) => {

@@ -33,11 +33,12 @@ export class AuthIntegrationRepository implements IAuthIntegrationRepository {
 
             const findOptions: FindManyOptions<AuthIntegrationModel> = {
                 where: { ...otherFilterAttributes },
-                relations: [
-                    'organization',
-                    'organization.teams',
-                    'integration',
-                ],
+                relations: {
+                    organization: {
+                        teams: true,
+                    },
+                    integration: true,
+                },
             };
 
             // Adds organization condition, if defined
@@ -113,7 +114,8 @@ export class AuthIntegrationRepository implements IAuthIntegrationRepository {
             );
 
             // Same matching as findOne: authDetails by JSON containment, and
-            // the organization loaded so callers can tell links apart.
+            // the organization and workspace loaded so callers can tell links
+            // apart.
             const findOptions: FindManyOptions<AuthIntegrationModel> = {
                 where: {
                     ...otherFilterAttributes,
@@ -129,7 +131,10 @@ export class AuthIntegrationRepository implements IAuthIntegrationRepository {
                           }
                         : {}),
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                    team: true,
+                },
             };
 
             const authIntegrations =
@@ -268,7 +273,9 @@ export class AuthIntegrationRepository implements IAuthIntegrationRepository {
     ): Promise<string | undefined> {
         try {
             const findOptions: FindManyOptions<AuthIntegrationModel> = {
-                relations: ['integration'],
+                relations: {
+                    integration: true,
+                },
                 where: {
                     authDetails: Raw((alias) => `${alias} @> :authDetails`, {
                         authDetails: JSON.stringify(authDetails),

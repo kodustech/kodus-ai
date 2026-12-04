@@ -99,7 +99,7 @@ jobs:
             - name: Setup Node
               uses: actions/setup-node@v4
               with:
-                  node-version: "22"
+                  node-version: "24"
 
             - name: Install e2e deps
               working-directory: tests/e2e
@@ -577,7 +577,7 @@ jobs:
             - name: Setup Node
               uses: actions/setup-node@v4
               with:
-                  node-version: "22"
+                  node-version: "24"
 
             - name: Install e2e deps
               working-directory: tests/e2e

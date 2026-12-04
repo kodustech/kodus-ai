@@ -6,7 +6,11 @@ import { createLogger, SimpleLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { CommandExitError, Sandbox } from 'e2b';
+import { CommandExitError, Sandbox, type CommandHandle } from 'e2b';
+import {
+    cutAt,
+    MAX_TOOL_SCAN_CHARS,
+} from '@libs/common/utils/tool-output/scan-prefix';
 
 import {
     CreateSandboxParams,
@@ -14,6 +18,7 @@ import {
     SandboxInstance,
     SandboxRunOptions,
     SandboxRunResult,
+    sandboxSetupDetails,
     toBranchName,
 } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import {
@@ -41,6 +46,7 @@ import type {
 import {
     fetchSubmodules,
     isContainedRelativePath,
+    scopedAuthHeaderConfigKey,
     SubmoduleGitHost,
 } from '@libs/sandbox/infrastructure/providers/submodule-fetch';
 
@@ -125,6 +131,13 @@ export function firewallReasonFrom(
     return /Could not resolve host/i.test(text) ? undefined : 'unreachable';
 }
 
+/**
+ * The E2B timeout a `Sandbox.connect` sets. Sent explicitly: e2b >= 2.51 no
+ * longer presets 5 minutes on connect and leaves the value to the API's
+ * default instead.
+ */
+export const E2B_CONNECT_TIMEOUT_MS = 300_000;
+
 const TIMEOUTS = {
     // Shallow `git fetch` of the PR head / base branch. Kept at 5 min: the
     // largest repositories need it on a healthy path, and lowering it would
@@ -149,6 +162,63 @@ const TIMEOUTS = {
     COMMAND_LONG_MS: 30_000,
     COMMAND_SHORT_MS: 10_000,
 };
+
+/**
+ * Most stdout characters `exec` keeps; the command is stopped past it.
+ *
+ * E2B buffers a command's whole stdout in the worker before `run` returns,
+ * and nothing downstream reads more than MAX_TOOL_SCAN_CHARS of it. A
+ * conversation `exec` of a `git log -p` over JSON fixtures printed 424 MB
+ * twice (Nov 2026): the worker held the string, then froze 125 s filtering
+ * it. Twice the scan limit, so a reader still sees that more was printed.
+ * The local provider caps the same output at 5 MB.
+ */
+export const MAX_EXEC_OUTPUT_CHARS = 2 * MAX_TOOL_SCAN_CHARS;
+
+/** Shortens `text` to at most `max` characters, at a line end when it can. */
+function headOf(text: string, max: number): string {
+    if (!text || text.length <= max) return text;
+    const head = cutAt(text, max);
+    const lastLine = head.lastIndexOf('\n');
+    return lastLine > 0 ? head.slice(0, lastLine) : head;
+}
+
+/**
+ * A leading inline assignment and its value: `NAME=v`, `NAME+=v` or
+ * `ARR[0]=v`, the value plain, quoted, escaped, `$(…)`, `${…}` or `` `…` ``
+ * (#2744), or `$'…'`. A quoted string inside `"$(…)"`, `` "`…`" ``, `$(…)`
+ * or `${…}` is read whole: bash keeps its spaces in the value (#2805
+ * review). A space inside `${…}` is part of the value, so a bare `{` or `[`
+ * (an unclosed `${`, a `$[…]`) ends it: what follows starts with one and is
+ * logged as no program. `\$(?!\()` keeps an unclosed quote followed by many
+ * `$(a)` linear.
+ */
+const INLINE_ASSIGNMENT =
+    /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s]*\])?\+?=(?:\$'(?:[^'\\]|\\.)*'|"(?:[^"\\$`]|\\.|\$\((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^()"']|\([^()]*\))*\)|`(?:[^`\\]|\\.)*`|\$(?!\())*"|'[^']*'|`(?:[^`\\]|\\.)*`|\$\((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^()"']|\([^()]*\))*\)|\$\{(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^{}"']|\{[^{}]*\})*\}|\\.|[^\s;|&<>()'"`\\{[])*\s*/;
+/** `env` and its flags, when a command follows; `-u` and `-C` take a word. */
+const ENV_PREFIX = /^env(?:\s+(?:-[uC]\s*[^\s-]\S*|-[A-Za-z-]+))*\s+/;
+/** What a program's name looks like: a word or a path, nothing a value
+ *  could carry (`=`, a quote, a backtick, `$`, a backslash). */
+const PLAIN_PROGRAM = /^[A-Za-z0-9_./][A-Za-z0-9_./+-]*$/;
+
+/**
+ * The program a shell command runs, without its arguments. Inline
+ * assignments (`API_TOKEN=… seq`, `env -i TOKEN=… cat`) come first and carry
+ * their values, so they are skipped, never returned (#2744). Whatever is left
+ * is logged only when it reads as a program's name: an assignment form this
+ * does not parse, or a value the shell would have split, logs no program
+ * rather than a piece of it (QA of #2787: `+=`, `ARR[0]=`, a backtick).
+ */
+function programOf(command: string): string {
+    let rest = command.trim();
+    for (;;) {
+        const prefix = INLINE_ASSIGNMENT.exec(rest) ?? ENV_PREFIX.exec(rest);
+        if (!prefix) break;
+        rest = rest.slice(prefix[0].length);
+    }
+    const program = rest.split(/[\s;|&<>()]+/)[0] ?? '';
+    return PLAIN_PROGRAM.test(program) ? program.slice(0, 40) : '';
+}
 
 export interface BuildE2BRemoteCommandsOptions {
     /** Logger for the [SANDBOX-READ] empty-read warning (optional). */
@@ -221,6 +291,83 @@ export function buildE2BRemoteCommands(
                     stdout: err.stdout,
                     stderr: err.stderr,
                     exitCode: err.exitCode,
+                };
+            }
+            throw err;
+        }
+    };
+
+    // `exec` runs whatever the agent asked for, so its output has no natural
+    // bound: count stdout as it streams and stop the command past the cap,
+    // instead of letting E2B buffer all of it.
+    const runCapped = async (
+        cmd: string,
+        timeoutMs: number,
+        maxChars: number,
+    ): Promise<{
+        stdout: string;
+        stderr: string;
+        exitCode: number;
+        stopped: boolean;
+    }> => {
+        // stdout and stderr together: a command can flood either one.
+        let seen = 0;
+        let stopped = false;
+        const count = (data: string) => {
+            seen += data.length;
+            if (!stopped && seen > maxChars) {
+                stopped = true;
+                // Before `run` returns there is no handle yet: the check
+                // right after it stops the command then.
+                stop();
+            }
+        };
+        // Filled once `run` returns; onStdout can fire before that.
+        const started: { handle?: CommandHandle } = {};
+        // `kill()` ends the process, not the stream: E2B keeps appending the
+        // output already produced to the handle, and `wait()` settles only
+        // when the stream ends (30 s and 30 MB on a real sandbox).
+        // `disconnect()` drops the stream, so `wait()` rejects at once and the
+        // stopped branch below returns the head.
+        const stop = () => {
+            const handle = started.handle;
+            if (!handle) return;
+            void handle.kill().catch(() => undefined);
+            void handle.disconnect().catch(() => undefined);
+        };
+        const handle = await sandbox.commands.run(cmd, {
+            background: true,
+            timeoutMs,
+            onStdout: count,
+            onStderr: count,
+        });
+        started.handle = handle;
+        if (stopped) stop();
+        try {
+            const res = await handle.wait();
+            return {
+                stdout: headOf(res.stdout, maxChars),
+                stderr: headOf(res.stderr, maxChars),
+                exitCode: res.exitCode,
+                stopped,
+            };
+        } catch (err) {
+            if (err instanceof CommandExitError) {
+                return {
+                    stdout: headOf(err.stdout, maxChars),
+                    stderr: headOf(err.stderr, maxChars),
+                    exitCode: err.exitCode,
+                    stopped,
+                };
+            }
+            // A killed command can end its stream with an error instead of
+            // an exit code; what it printed before is still the answer.
+            if (stopped) {
+                return {
+                    stdout: headOf(handle.stdout, maxChars),
+                    stderr: headOf(handle.stderr, maxChars),
+                    exitCode: handle.exitCode ?? -1,
+                    stopped,
                 };
             }
             throw err;
@@ -334,16 +481,36 @@ export function buildE2BRemoteCommands(
 
         exec: async (
             command: string,
-        ): Promise<{ stdout: string; stderr: string; exitCode: number }> => {
-            const result = await runCmd(`cd ${REPO_DIR} && ${command}`, {
-                timeoutMs: TIMEOUTS.COMMAND_LONG_MS,
-            });
+        ): Promise<{
+            stdout: string;
+            stderr: string;
+            exitCode: number;
+            truncated?: boolean;
+        }> => {
+            const result = await runCapped(
+                `cd ${REPO_DIR} && ${command}`,
+                TIMEOUTS.COMMAND_LONG_MS,
+                MAX_EXEC_OUTPUT_CHARS,
+            );
             // stdout and stderr kept SEPARATE — merging let a subprocess error
             // masquerade as command output. Tools that want diagnostics use 2>&1.
+            if (result.stopped) {
+                logger?.warn({
+                    message: `[SANDBOX-EXEC] command stopped after ${MAX_EXEC_OUTPUT_CHARS} output characters`,
+                    context: logContext,
+                    metadata: {
+                        ...logMetadata,
+                        // The program only: arguments can carry a token.
+                        program: programOf(command),
+                        maxChars: MAX_EXEC_OUTPUT_CHARS,
+                    },
+                });
+            }
             return {
                 stdout: result.stdout,
                 stderr: result.stderr || '',
                 exitCode: result.exitCode,
+                ...(result.stopped ? { truncated: true } : {}),
             };
         },
     };
@@ -374,6 +541,21 @@ function resolvePrRefspec(
         default:
             return `refs/pull/${prNumber}/head`;
     }
+}
+
+function gitAuthEnvironment(cloneUrl: string, header: string) {
+    const key = header && scopedAuthHeaderConfigKey(cloneUrl);
+    return key
+        ? {
+              envs: {
+                  GIT_CONFIG_COUNT: '2',
+                  GIT_CONFIG_KEY_0: key,
+                  GIT_CONFIG_VALUE_0: header,
+                  GIT_CONFIG_KEY_1: 'core.hooksPath',
+                  GIT_CONFIG_VALUE_1: '/dev/null',
+              },
+          }
+        : {};
 }
 
 /** Standalone so it can be shared with `syncE2BSandboxRepo` — see
@@ -563,9 +745,10 @@ export async function syncE2BSandboxRepo(
     const safeCloneUrl = shSingleQuote(cloneUrl);
     const safeRefspec = shSingleQuote(refspec);
 
-    const fetchCmd = hasAuth
-        ? `git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 ${safeCloneUrl} ${safeRefspec}`
-        : `git fetch --depth=1 ${safeCloneUrl} ${safeRefspec}`;
+    // The create's depth: a depth-1 fetch marks the tip shallow and cuts off
+    // the parent a graph incremental diffs against, even one already there.
+    const depth = params.includeParentCommit ? 2 : 1;
+    const fetchCmd = `git fetch --depth=${depth} ${safeCloneUrl} ${safeRefspec}`;
 
     // `git checkout -f` only overwrites TRACKED files — a file the previous
     // round's agent left in the working tree (scratch output, an untracked
@@ -583,7 +766,7 @@ export async function syncE2BSandboxRepo(
             ].join(' && '),
             {
                 timeoutMs,
-                ...(hasAuth && { envs: { GIT_AUTH_HEADER: authHeader } }),
+                ...gitAuthEnvironment(cloneUrl, authHeader),
             },
         );
     } catch (err) {
@@ -661,6 +844,7 @@ export async function runE2BCommand(
 ): Promise<SandboxRunResult> {
     const result = await sandbox.commands.run(command, {
         timeoutMs: opts?.timeoutMs ?? TIMEOUTS.COMMAND_LONG_MS,
+        ...(opts?.signal && { signal: opts.signal }),
         ...(opts?.envs && { envs: opts.envs }),
         ...(opts?.asRoot && { user: 'root' }),
     });
@@ -1002,15 +1186,7 @@ export class E2BSandboxService implements ISandboxProvider {
     async createSandboxWithRepo(
         params: CreateSandboxParams,
     ): Promise<SandboxInstance> {
-        const {
-            cloneUrl,
-            authToken,
-            authUsername,
-            branch,
-            prNumber,
-            platform,
-            baseBranch,
-        } = params;
+        const { cloneUrl, authToken, branch, prNumber, platform } = params;
         const apiKey = this.configService.get<string>('API_E2B_KEY');
 
         if (!apiKey) {
@@ -1217,7 +1393,10 @@ export class E2BSandboxService implements ISandboxProvider {
             context: E2BSandboxService.name,
             metadata: { sandboxId },
         });
-        return Sandbox.connect(sandboxId, { apiKey });
+        return Sandbox.connect(sandboxId, {
+            apiKey,
+            timeoutMs: E2B_CONNECT_TIMEOUT_MS,
+        });
     }
 
     private async installDependencies(sandbox: Sandbox): Promise<void> {
@@ -1304,44 +1483,56 @@ export class E2BSandboxService implements ISandboxProvider {
         const safeRefspec = shSingleQuote(refspec);
         const safeLocalRef = shSingleQuote(localRef);
 
-        const fetchCmd = hasAuth
-            ? `git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 ${safeCloneUrl} ${safeRefspec}:${safeLocalRef}`
-            : `git fetch --depth=1 ${safeCloneUrl} ${safeRefspec}:${safeLocalRef}`;
+        const depth = params.includeParentCommit ? 2 : 1;
+        const fetchCmd = `git fetch --depth=${depth} ${safeCloneUrl} ${safeRefspec}:${safeLocalRef}`;
 
-        const cloneResult = await sandbox.commands.run(
-            [
-                `git init ${REPO_DIR}`,
-                `cd ${REPO_DIR}`,
-                // Fetch using token from env var via git credential header (never touches disk/process args)
-                fetchCmd,
-                `git checkout ${safeLocalRef}`,
-                // Set a dummy remote for any tools that expect "origin" to exist
-                `git remote add origin ${safeCloneUrl}`,
-                // Block any push from the sandbox
-                `git remote set-url --push origin no-push-allowed`,
-            ].join(' && '),
-            {
-                timeoutMs: TIMEOUTS.CLONE_MS,
-                ...(hasAuth && { envs: { GIT_AUTH_HEADER: authHeader } }),
-            },
-        );
-
+        const cloneResult = await sandbox.commands
+            .run(
+                [
+                    `git init ${REPO_DIR}`,
+                    `cd ${REPO_DIR}`,
+                    // Fetch using token from env var via git credential header (never touches disk/process args)
+                    fetchCmd,
+                    `git checkout ${safeLocalRef}`,
+                    // Set a dummy remote for any tools that expect "origin" to exist
+                    `git remote add origin ${safeCloneUrl}`,
+                    // Block any push from the sandbox
+                    `git remote set-url --push origin no-push-allowed`,
+                ].join(' && '),
+                {
+                    timeoutMs: TIMEOUTS.CLONE_MS,
+                    ...gitAuthEnvironment(cloneUrl, authHeader),
+                },
+            )
+            .catch((error) => {
+                if (error instanceof CommandExitError)
+                    // The egress policy needs the native SDK error; the setup
+                    // metadata contains only the command category and exit code.
+                    Object.assign(
+                        error,
+                        sandboxSetupDetails('git-fetch', error.exitCode),
+                    );
+                throw error;
+            });
         this.logger.log({
             message: `[DEBUG] Git clone finished: exitCode=${cloneResult.exitCode} stdout=${(cloneResult.stdout || '').length}chars stderr=${(cloneResult.stderr || '').length}chars`,
             context: E2BSandboxService.name,
             metadata: {
                 exitCode: cloneResult.exitCode,
-                stdout: cloneResult.stdout?.slice(0, 500),
-                stderr: cloneResult.stderr?.slice(0, 500),
+                stdoutLength: cloneResult.stdout?.length ?? 0,
+                stderrLength: cloneResult.stderr?.length ?? 0,
             },
         });
 
         if (cloneResult.exitCode !== 0) {
-            throw new Error(
-                `Git clone failed in E2B sandbox (exit code ${cloneResult.exitCode}): ${cloneResult.stderr || cloneResult.stdout}`.slice(
-                    0,
-                    500,
+            throw Object.assign(
+                new Error(
+                    `Git clone failed in E2B sandbox (exit code ${cloneResult.exitCode}): ${cloneResult.stderr || cloneResult.stdout}`.slice(
+                        0,
+                        500,
+                    ),
                 ),
+                sandboxSetupDetails('git-fetch', cloneResult.exitCode),
             );
         }
 
@@ -1468,14 +1659,12 @@ export class E2BSandboxService implements ISandboxProvider {
         const safeBaseBranch = shSingleQuote(baseBranch);
         const safeCloneUrl = shSingleQuote(cloneUrl);
 
-        const baseCmd = hasAuth
-            ? `cd ${REPO_DIR} && git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 ${safeCloneUrl} refs/heads/${safeBaseBranch}:refs/remotes/origin/${safeBaseBranch}`
-            : `cd ${REPO_DIR} && git fetch --depth=1 ${safeCloneUrl} refs/heads/${safeBaseBranch}:refs/remotes/origin/${safeBaseBranch}`;
+        const baseCmd = `cd ${REPO_DIR} && git fetch --depth=1 ${safeCloneUrl} refs/heads/${safeBaseBranch}:refs/remotes/origin/${safeBaseBranch}`;
 
         try {
             const result = await sandbox.commands.run(baseCmd, {
                 timeoutMs: TIMEOUTS.CLONE_MS,
-                ...(hasAuth && { envs: { GIT_AUTH_HEADER: authHeader } }),
+                ...gitAuthEnvironment(cloneUrl, authHeader),
             });
 
             if (result.exitCode === 0) {
@@ -1533,8 +1722,10 @@ export class E2BSandboxService implements ISandboxProvider {
                     lifecycle: { onTimeout: 'pause', autoResume: true }, // SBX-03: pause not kill; autoResume must be explicit
                     // envd (which runs commands as any user, root included)
                     // answers only with the access token the SDK holds, so
-                    // a process inside the sandbox cannot use it. SDK
-                    // default, pinned because the privilege drop relies on it.
+                    // a process inside the sandbox cannot use it. The privilege
+                    // drop relies on it. Since e2b 2.51 every sandbox is created
+                    // secured (v2 endpoint) and this option is deprecated and
+                    // ignored; kept so a downgrade cannot silently lose it.
                     secure: true,
                 });
                 return { sandbox, usedTemplate: true };

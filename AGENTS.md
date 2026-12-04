@@ -13,18 +13,18 @@ AI-powered code review platform. Monorepo with 4 NestJS/Next.js apps and 20 shar
 
 ## Stack
 
-- Node.js 22, TypeScript (ES2022), Yarn workspaces
+- Node.js 24, TypeScript 7 for `tsc` (`@typescript/native`), with `typescript` installed as `@typescript/typescript6` for tools that need the compiler API (Nest CLI, ts-node), pnpm workspaces
 - Backend: NestJS with `@golevelup/nestjs-rabbitmq`
 - Frontend: Next.js 15 (App Router + Turbopack), Radix UI + TailwindCSS 4, React Query v5
 - Databases: PostgreSQL (TypeORM) + MongoDB (Mongoose)
-- Queue: RabbitMQ with delayed message exchange plugin (quorum queues)
+- Queue: RabbitMQ 4.3 (quorum queues); delayed retries wait in TTL quorum queues, no plugin
 - Auth: JWT + refresh tokens, OAuth (GitHub/GitLab), SAML SSO, Team CLI keys (`kodus_*` prefix)
 - Observability: OpenTelemetry, Pyroscope profiling, BetterStack heartbeats, Sentry
 - LLM Providers: Anthropic, OpenAI, Google Gemini, Vertex AI, Novita (with BYOK support)
 
 ## Getting Started
 
-- Node.js 22.23.4 required (`.nvmrc` at root). Run `nvm use` if you get version errors
+- Node.js 24.23.0 required (`.nvmrc` at root). Run `nvm use` if you get version errors
 - `pnpm run setup` - First-time project setup
 
 ## Commands
@@ -46,7 +46,7 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 - `pnpm run test` - Jest test suite (API_NODE_ENV=test)
 - `pnpm run build:apps` - Build all apps in parallel
 - `pnpm run migration:generate` - Generate TypeORM migrations
-- `pnpm run lint` - ESLint with auto-fix
+- `pnpm run lint` - oxlint with auto-fix (`.oxlintrc.json`)
 - `pnpm run format` - Prettier
 
 ## Architecture Patterns
@@ -68,6 +68,7 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 - Git integrations: GitHub, GitLab, Bitbucket, Azure Repos, Forgejo
 - Project management integrations: Jira, Linear, Azure Boards
 - "Dry Run" is a preview mode to test code review rules before enabling
+- "Business Logic" ("Delivered as asked") checks a PR against the task it names, beside the review; every view (Cockpit, PR page, settings card) reads its run records. How it flows, and where each definition lives, in `libs/agents/business-validation/README.md`
 - CLI reviews via team API keys (`x-team-key` header or `Bearer kodus_*`)
 
 ## Issues

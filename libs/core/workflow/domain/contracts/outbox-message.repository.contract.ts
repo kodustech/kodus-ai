@@ -12,6 +12,12 @@ export interface IOutboxMessageRepository {
     markAsPermanentlyFailed(messageId: string, error: string): Promise<void>;
     reclaimStaleMessages(olderThan: Date): Promise<number>;
     deleteProcessedOlderThan(date: Date): Promise<number>;
+    /**
+     * Deletes messages that were never sent, last touched and last due
+     * before `date`. While they stay the job they point to can never be
+     * deleted.
+     */
+    deleteUnsentOlderThan(date: Date): Promise<number>;
 }
 
 export const OUTBOX_MESSAGE_REPOSITORY_TOKEN = Symbol.for(

@@ -1,10 +1,11 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { MAX_RISK_CRITERIA } from '@libs/core/infrastructure/config/types/general/risk-rule-ids';
 import {
     approvalPoliciesSchema,
     type NamedApprovalPolicy,
 } from '@libs/core/infrastructure/config/types/general/approval-policies';
 import {
-    riskCriteriaSchema,
+    riskCriteriaInputSchema,
     riskReviewRoutingSchema,
     REVIEW_SETTINGS_INHERITABLE_FIELDS,
     type RiskCriterion,
@@ -166,21 +167,30 @@ class SeverityLimitsDto {
 }
 
 class SuggestionControlConfigDto {
+    // groupingMode, limitationType, maxSuggestions and severityLimits are
+    // retired: still accepted so old CLI versions keep saving
+    // (forbidNonWhitelisted would answer 400), then dropped before storing.
     @IsOptional()
     @IsEnum(GroupingModeSuggestions)
     @ApiPropertyOptional({
         enum: GroupingModeSuggestions,
         enumName: 'GroupingModeSuggestions',
+        deprecated: true,
     })
     groupingMode?: GroupingModeSuggestions;
 
     @IsOptional()
     @IsEnum(LimitationType)
-    @ApiPropertyOptional({ enum: LimitationType, enumName: 'LimitationType' })
+    @ApiPropertyOptional({
+        enum: LimitationType,
+        enumName: 'LimitationType',
+        deprecated: true,
+    })
     limitationType?: LimitationType;
 
     @IsOptional()
     @IsNumber()
+    @ApiPropertyOptional({ deprecated: true })
     maxSuggestions?: number;
 
     @IsOptional()
@@ -195,6 +205,7 @@ class SuggestionControlConfigDto {
     @IsOptional()
     @ValidateNested()
     @Type(() => SeverityLimitsDto)
+    @ApiPropertyOptional({ deprecated: true })
     severityLimits?: SeverityLimitsDto;
 }
 
@@ -416,6 +427,10 @@ class LinkedRepositoryDto {
  * a rejected request, not a silently ignored one.
  */
 class DeterministicEvidenceToolsDto {
+    // The stored setting is a map of tool name to switch; these are the
+    // tools the API accepts today.
+    [tool: string]: boolean | undefined;
+
     @IsOptional()
     @IsBoolean()
     @ApiPropertyOptional()
@@ -443,8 +458,13 @@ class ConversationConfigDto {
     /**
      * `false` makes Kody answer an unmentioned reply in its own thread only
      * when someone writes `@kody`. Unset leaves the classifier deciding.
+     *
+     * The API pipe's `enableImplicitConversion` turns any non-empty string
+     * into `true` before validation, so `"false"` would be stored as on and
+     * erase an opt-out. Validate the raw value instead: only a boolean passes.
      */
-    @IsOptional()
+    @ValidateIf((_, value) => value !== undefined)
+    @Transform(({ obj, key }) => obj[key])
     @IsBoolean()
     @ApiPropertyOptional()
     implicitReplies?: boolean;
@@ -947,15 +967,21 @@ class CodeReviewConfigWithoutLLMProviderDto {
 
     @ValidateIf((_, value) => value !== undefined)
     @IsArray()
-    @ArrayMaxSize(50)
+    @ArrayMaxSize(MAX_RISK_CRITERIA)
     @Type(() => Object)
+    // Stored as parsed (ids and names trimmed, unknown keys dropped), so a
+    // reader of the raw config matches a default by its id.
+    @Transform(({ value }) => {
+        const parsed = riskCriteriaInputSchema.safeParse(value);
+        return parsed.success ? parsed.data : value;
+    })
     @ValidateBy({
         name: 'riskCriteria',
         validator: {
             validate: (value: unknown) =>
-                riskCriteriaSchema.safeParse(value).success,
+                riskCriteriaInputSchema.safeParse(value).success,
             defaultMessage: () =>
-                'Risk criteria must be valid and have unique IDs.',
+                'Risk criteria must be valid, have unique IDs, and use kodus- IDs only for Kodus risk rules.',
         },
     })
     riskCriteria?: RiskCriterion[];
@@ -1044,7 +1070,8 @@ class CodeReviewConfigWithoutLLMProviderDto {
      * `implicitReplies: false` makes Kody answer an unmentioned reply in its
      * own review thread only when someone writes `@kody`.
      */
-    @IsOptional()
+    @ValidateIf((_, value) => value !== undefined)
+    @IsObject()
     @ValidateNested()
     @Type(() => ConversationConfigDto)
     @ApiPropertyOptional({ type: ConversationConfigDto })

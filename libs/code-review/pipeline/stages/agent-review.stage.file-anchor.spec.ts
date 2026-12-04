@@ -1,9 +1,11 @@
 import { frozenContext } from '../../../../test/fixtures/frozen-pipeline-context';
-import { AgentReviewStage } from './agent-review.stage';
+import { AgentReviewStage, snapLinesToDiff } from './agent-review.stage';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { resolveAgentPrompt } from '@libs/common/utils/codeManagement/suggestion-comment-blocks';
 import { LLM } from '@libs/llm/llm';
 import { hasManagedModelKey } from '@libs/llm/managed-slot';
+import { GithubService } from '@libs/platform/infrastructure/adapters/services/github/github.service';
+import githubRenameAndModeOnly from '@libs/platform/infrastructure/adapters/services/github/__fixtures__/pr-files-rename-and-mode-only.json';
 
 jest.mock(
     '@libs/code-review/infrastructure/agents/engine/classify-severity',
@@ -139,10 +141,47 @@ const run = async (
     return (stage as any).executeStage(makeContext(ctxOver)) as Promise<any>;
 };
 
+/** A files API response mapped by the real GitHub adapter. */
+const githubFilesOf = async (files: unknown[]): Promise<any[]> => {
+    const github = new GithubService(
+        {} as any,
+        {} as any,
+        {} as any,
+        { getFromCache: jest.fn(), addToCache: jest.fn() } as any,
+        { get: () => undefined } as any,
+    );
+    jest.spyOn(github as any, 'getGithubAuthDetails').mockResolvedValue({
+        org: 'acme',
+    });
+    jest.spyOn(github as any, 'instanceOctokit').mockResolvedValue({
+        rest: { pulls: { listFiles: jest.fn() } },
+        paginate: jest.fn().mockResolvedValue(files),
+    });
+    return github.getFilesByPullRequestId({
+        organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' },
+        repository: { id: 'repo-1', name: 'repo-1' },
+        prNumber: 7,
+    });
+};
+
 const inlineSuggestionsOf = (result: any): any[] =>
     (result.fileAnalysisResults ?? []).flatMap(
         (f: any) => f.validSuggestionsToAnalyze ?? [],
     );
+
+// The Kody rule link is built on API_USER_INVITE_BASE_URL; the expected
+// comments use the relative link, so a developer's .env must not leak in.
+const inviteBaseUrl = process.env.API_USER_INVITE_BASE_URL;
+beforeAll(() => {
+    delete process.env.API_USER_INVITE_BASE_URL;
+});
+afterAll(() => {
+    if (inviteBaseUrl === undefined) {
+        delete process.env.API_USER_INVITE_BASE_URL;
+    } else {
+        process.env.API_USER_INVITE_BASE_URL = inviteBaseUrl;
+    }
+});
 
 let runSpy: jest.SpyInstance;
 beforeEach(() => {
@@ -401,6 +440,31 @@ describe('a kody_rules finding with a line but no file goes PR-level, not discar
         expect(result.validSuggestionsByPR[0].suggestionContent).not.toMatch(
             /src\/user\.ts:/,
         );
+        // QA M14 on #2420: the posted text is cited and formatted, so the
+        // claim the next round's repeat check compares is kept as it was.
+        expect(result.validSuggestionsByPR[0].repeatClaim).toBe(
+            'this function is far too long',
+        );
+    });
+
+    // QA retest on #2420: a PR-scope rule finding (no file) was stored with
+    // only its linked text, so with the repeat model failing the next push
+    // could not tell it was the same claim and posted it again.
+    it('keeps the claim of a PR-scope rule finding that names no file', async () => {
+        const result = await run([
+            ruleFinding({
+                relevantFile: undefined,
+                relevantLinesStart: undefined,
+                relevantLinesEnd: undefined,
+                brokenKodyRulesIds: ['rule-about-the-pr'],
+                suggestionContent: 'The PR title must start with [qa2420].',
+            }),
+        ]);
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(result.validSuggestionsByPR[0].repeatClaim).toBe(
+            'The PR title must start with [qa2420].',
+        );
     });
 
     // The input that made the first revision's `!isFileAnchored` exemption
@@ -606,5 +670,201 @@ describe('a finding on a file with no hunks (a pure rename)', () => {
 
         expect(result.validSuggestionsByPR).toHaveLength(1);
         expect(inlineSuggestionsOf(result)).toEqual([]);
+    });
+
+    // A patch can be present and still hold no hunk. GitLab sends a binary
+    // rename's diff as the bare "Binary files ... differ" line, and a change
+    // of mode alone comes with an empty patch (GitLab `modified`). GitHub's
+    // `changed` status has no patch either. None has a line a comment can
+    // sit on.
+    it.each([
+        [
+            'a GitLab binary rename',
+            {
+                filename: 'assets/logo-new.png',
+                status: 'renamed',
+                patch: 'Binary files a/assets/logo.png and b/assets/logo-new.png differ\n',
+            },
+        ],
+        [
+            'a GitHub `changed` file',
+            { filename: 'bin/deploy.sh', status: 'changed' },
+        ],
+        [
+            'a GitLab mode-only change',
+            { filename: 'bin/deploy.sh', status: 'modified', patch: '' },
+        ],
+    ])('is delivered PR-level for %s', async (_, file) => {
+        const result = await run([findingOn(file.filename, [3, 3])], {
+            changedFiles: [{ filename: 'src/user.ts', patch: PATCH }, file],
+        });
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(result.validSuggestionsByPR[0].suggestionContent).toContain(
+            `\`${file.filename}:3\``,
+        );
+        expect(inlineSuggestionsOf(result)).toEqual([]);
+        expect(result.validSuggestions ?? []).toEqual([]);
+    });
+
+    // QA round 3 on #2671: the files API sends a mode-only change as
+    // `modified` with no patch and 0 changes, not `changed`. This is the
+    // response GitHub returned for the QA PR, mapped by the real adapter.
+    it('is delivered PR-level for the files GitHub sends with a mode-only change', async () => {
+        const changedFiles = await githubFilesOf(githubRenameAndModeOnly);
+        const MODE_ONLY = 'qa2671/deploy-kiosk.sh';
+        const result = await run(
+            [
+                {
+                    ...findingOn(MODE_ONLY, [1, 1]),
+                    label: 'kody_rules',
+                    brokenKodyRulesIds: [DIFF_ONLY_RULE],
+                },
+                { ...findingOn(MODE_ONLY, [3, 4]), label: 'bug' },
+            ],
+            { changedFiles },
+        );
+
+        const text =
+            'the client instrumentation leaks the session id into every event';
+        expect(
+            (result.validSuggestionsByPR ?? [])
+                .map((s: any) => s.suggestionContent)
+                .sort(),
+        ).toEqual([
+            `\`${MODE_ONLY}:1\` — ${text}\n\nKody rule violation: [no console\\.log](/settings/code-review/global/kody-rules/${DIFF_ONLY_RULE}?teamId=team-1)`,
+            `\`${MODE_ONLY}:3\` — ${text}`,
+        ]);
+        expect(inlineSuggestionsOf(result)).toEqual([]);
+        expect(result.validSuggestions ?? []).toEqual([]);
+    });
+
+    // A model that has no line for a finding may write a negative one (-1 is
+    // a common "none"). Citing `file:-1` points at nothing; cite the file.
+    it.each([-1, -3])('cites only the file for line %i', async (line) => {
+        const result = await run([findingOn(RENAMED, [line, line])], {
+            changedFiles: [{ filename: RENAMED, status: 'renamed' }],
+        });
+
+        const cited = `\`${RENAMED}\` — the client instrumentation leaks the session id into every event`;
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(result.validSuggestionsByPR[0]).toMatchObject({
+            suggestionContent: cited,
+            fullExplanation: cited,
+        });
+    });
+
+    // A diff GitHub withheld for size has no patch either, but it counts
+    // its changed lines: it is not a file without hunks.
+    it('keeps a GitHub file whose diff was withheld for size inline', async () => {
+        const changedFiles = await githubFilesOf([
+            {
+                filename: 'src/big.ts',
+                status: 'modified',
+                additions: 4000,
+                deletions: 10,
+                changes: 4010,
+            },
+        ]);
+        const result = await run([findingOn('src/big.ts', [3, 4])], {
+            changedFiles,
+        });
+
+        expect(result.validSuggestionsByPR ?? []).toEqual([]);
+        expect(
+            (result.validSuggestions ?? []).map((s: any) => s.relevantFile),
+        ).toEqual(['src/big.ts']);
+    });
+
+    // QA M32: the PR-level record was rebuilt from label, severity and rule
+    // ids only, so the agent's name and color fell off the comment's tag and
+    // the stored record no longer named the agent.
+    it("keeps a custom agent's finding attached to its agent", async () => {
+        const customAgent = {
+            id: 'agent-ledger',
+            name: 'Ledger Rules',
+            color: '#7B1FA2',
+        };
+        const result = await run(
+            [
+                {
+                    ...findingOn(RENAMED, [19, 19]),
+                    label: 'custom_agent',
+                    language: 'typescript',
+                    existingCode: 'line 19',
+                    customAgent,
+                },
+            ],
+            {
+                changedFiles: [
+                    { filename: 'src/user.ts', patch: PATCH },
+                    { filename: RENAMED, status: 'renamed' },
+                ],
+            },
+        );
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(result.validSuggestionsByPR[0]).toMatchObject({
+            label: 'custom_agent',
+            customAgent,
+        });
+    });
+});
+
+/**
+ * QA M19 on #2671: a model wrote a range backwards (30-19) on a file whose
+ * hunk covers 19-30. The overlap was measured with the ends as given, found
+ * none, and the finding was dropped as out of diff before the providers'
+ * own normalization could swap the ends.
+ */
+describe('a reversed line range on a file with hunks', () => {
+    // One hunk covering lines 19-30 of the new file.
+    const WIDE_PATCH = [
+        '@@ -19,11 +19,12 @@',
+        ...Array.from({ length: 11 }, (_, i) => ` line ${19 + i}`),
+        '+line 30',
+    ].join('\n');
+
+    it('is snapped to the hunk instead of being dropped', () => {
+        expect(
+            snapLinesToDiff({ relevantLinesStart: 30, relevantLinesEnd: 19 }, [
+                [19, 30],
+            ]),
+        ).toMatchObject({ relevantLinesStart: 19, relevantLinesEnd: 30 });
+    });
+
+    it.each([
+        ['a model finding', { label: 'bug' }],
+        [
+            'a Kody Rule finding',
+            { label: 'kody_rules', brokenKodyRulesIds: [DIFF_ONLY_RULE] },
+        ],
+    ])('stays inline, ascending, for %s', async (_, over) => {
+        const result = await run(
+            [
+                {
+                    relevantFile: 'src/user.ts',
+                    relevantLinesStart: 30,
+                    relevantLinesEnd: 19,
+                    severity: 'high',
+                    oneSentenceSummary: 'the session id leaks',
+                    suggestionContent: 'the session id leaks into every event',
+                    improvedCode: '',
+                    ...over,
+                },
+            ],
+            { changedFiles: [{ filename: 'src/user.ts', patch: WIDE_PATCH }] },
+        );
+
+        expect(
+            (result.discardedSuggestions ?? []).map(
+                (s: any) => s.priorityStatus,
+            ),
+        ).toEqual([]);
+        expect(inlineSuggestionsOf(result)).toHaveLength(1);
+        expect(inlineSuggestionsOf(result)[0]).toMatchObject({
+            relevantLinesStart: 19,
+            relevantLinesEnd: 30,
+        });
     });
 });
