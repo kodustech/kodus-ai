@@ -27,12 +27,13 @@
  *                1 request.
  *   json-tool    Output.object as a FORCED `json` tool. The SDK turns the tool
  *                input into the text, so it always parses; only a shape
- *                mismatch fails (→ re-ask). What a reply's TEXT block does
- *                depends on the SDK package: @ai-sdk/anthropic DROPS text
- *                blocks while it forces the json tool (so a model that answers
- *                in text instead of the tool is re-asked, whatever the text
- *                held), @ai-sdk/amazon-bedrock KEEPS them (so the text reaches
- *                `repairAndValidate` exactly like the text-parse route).
+ *                mismatch fails (→ re-ask). A reply that answers in TEXT
+ *                instead of the tool reaches `repairAndValidate` exactly like
+ *                the text-parse route, on both packages: @ai-sdk/amazon-bedrock
+ *                keeps text blocks, and @ai-sdk/anthropic >= 4.0.94 returns the
+ *                final text when the json tool was not called (changeset
+ *                e10aebb; before it, the text was dropped and every such reply
+ *                cost a re-ask). Text BEFORE a json tool call is still dropped.
  *
  * ─── ADDING A ROW ──────────────────────────────────────────────────────────
  * One entry in `ROWS`: a slot picked from the production corpus
@@ -467,14 +468,28 @@ const ROWS: Row[] = [
         channel: 'json-tool',
     },
     {
-        id: 'amazon_bedrock / claude-haiku-4-5 — output_config.format',
+        id: 'amazon_bedrock / claude-sonnet-4-5 — output_config.format',
+        slot: pick({
+            provider: 'amazon_bedrock',
+            model: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+        }),
+        plan: 'suppress-thinking',
+        protocol: 'bedrock-converse',
+        channel: 'output_config.format',
+    },
+    {
+        // @ai-sdk/amazon-bedrock >= 5.0.71 sends Haiku 4.5 (and Sonnet 4.6)
+        // through the json tool by default: Bedrock can reject
+        // `output_config.format` for Haiku 4.5 depending on the account
+        // (vercel/ai#20128). It went out as output_config.format before.
+        id: 'amazon_bedrock / claude-haiku-4-5 — forced json tool',
         slot: pick({
             provider: 'amazon_bedrock',
             model: 'anthropic.claude-haiku-4-5-20251001-v1:0',
         }),
         plan: 'suppress-thinking',
         protocol: 'bedrock-converse',
-        channel: 'output_config.format',
+        channel: 'json-tool',
     },
     {
         id: 'amazon_bedrock / claude-sonnet-5 — reroute-json',
@@ -551,15 +566,8 @@ const NO_OUTPUT = /No output generated/;
 /** The route turns what `repairAndValidate` makes of a text into what the
  *  caller sees. */
 function seenFor(route: Route, shape: Pick<Shape, 'reply' | 'outcome'>): Seen {
-    if (route === 'anthropic-json-tool') {
-        // @ai-sdk/anthropic drops every text block while it forces the json
-        // tool: the text never reaches the executor. An empty text fails to
-        // parse (→ re-ask); an empty text cut off on the token limit is not
-        // parsed at all (→ NoOutputGeneratedError, below).
-        return shape.reply.cutOff
-            ? { kind: 'throws', error: NO_OUTPUT }
-            : { kind: 'reask' };
-    }
+    // Every json-tool route now hands a text-only reply to the executor, so
+    // only reroute-json differs (see the route notes in the header).
     if (shape.outcome.kind === 'answer') return shape.outcome;
     // reroute-json re-asks through the reroute itself, except a reply the
     // token limit cut off: a re-ask would run into the same limit.

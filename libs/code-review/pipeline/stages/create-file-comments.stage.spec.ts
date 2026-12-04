@@ -250,7 +250,7 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         );
         const ctx = baseContext({
             errors: [],
-            codeReviewConfig: {},
+            codeReviewConfig: {} as never,
             validSuggestions: [
                 {
                     relevantFile: 'src/foo.ts',

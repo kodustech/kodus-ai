@@ -7,7 +7,7 @@
 require('dotenv').config();
 
 import { randomUUID } from 'node:crypto';
-import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { UserDatabaseRepository } from './user.repository';
 import { UserModel } from './schemas/user.model';
@@ -18,7 +18,7 @@ import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { OrganizationDatabaseRepository } from '@libs/organization/infrastructure/adapters/repositories/organization.repository';
 import { OrganizationModel } from '@libs/organization/infrastructure/adapters/repositories/schemas/organization.model';
 
-const dataSource = new DataSource({
+const dataSource = new KodusDataSource({
     type: 'postgres',
     host: process.env.TEST_PG_HOST ?? 'localhost',
     port: parseInt(

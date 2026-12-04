@@ -132,7 +132,11 @@ describe('GetConnectionsUseCase', () => {
                 if (params.organizationAndTeamData.integrationId === 'conn-3') {
                     throw new Error('provider down');
                 }
-                return { category: 'CODE_MANAGEMENT', hasConnection: true };
+                return {
+                    platformName: 'GITHUB',
+                    category: 'CODE_MANAGEMENT',
+                    hasConnection: true,
+                };
             },
         );
 

@@ -15,7 +15,7 @@ const FILTER = {
     'repository.host': 'github.com',
     'repository.id': 'repo-1',
 };
-const OPTIONS = { upsert: true, new: true };
+const OPTIONS = { upsert: true, returnDocument: 'after' };
 
 function withModel(write: jest.Mock) {
     const model = {
@@ -23,16 +23,33 @@ function withModel(write: jest.Mock) {
             lean: () => ({ exec: () => write(...args) }),
         })),
     };
-    const doc = { _id: 'sch-1', organizationId: 'org-1', repository, ...settings, enabled: true };
+    const doc = {
+        _id: 'sch-1',
+        organizationId: 'org-1',
+        repository,
+        ...settings,
+        enabled: true,
+    };
     write.mockImplementation(async () => doc);
-    return { schedules: new SecurityScanScheduleRepository(model as any), model };
+    return {
+        schedules: new SecurityScanScheduleRepository(model as any),
+        model,
+    };
 }
 
 describe('SecurityScanScheduleRepository.setEnabled', () => {
     it('changes only whether it runs, and its next run when resumed', async () => {
-        const write: jest.Mock = jest.fn(async () => ({ _id: 'sch-1', organizationId: 'org-1', repository, ...settings, enabled: true }));
+        const write: jest.Mock = jest.fn(async () => ({
+            _id: 'sch-1',
+            organizationId: 'org-1',
+            repository,
+            ...settings,
+            enabled: true,
+        }));
         const model = {
-            findOneAndUpdate: jest.fn((...args: unknown[]) => ({ lean: () => ({ exec: () => write(...args) }) })),
+            findOneAndUpdate: jest.fn((...args: unknown[]) => ({
+                lean: () => ({ exec: () => write(...args) }),
+            })),
         };
         const schedules = new SecurityScanScheduleRepository(model as any);
         const next = new Date('2026-11-26T03:00:00.000Z');
@@ -40,8 +57,16 @@ describe('SecurityScanScheduleRepository.setEnabled', () => {
         await schedules.setEnabled('org-1', repository, true, next);
         await schedules.setEnabled('org-1', repository, false);
 
-        expect(model.findOneAndUpdate.mock.calls[0]).toEqual([FILTER, { $set: { enabled: true, nextRunAt: next } }, { new: true }]);
-        expect(model.findOneAndUpdate.mock.calls[1]).toEqual([FILTER, { $set: { enabled: false } }, { new: true }]);
+        expect(model.findOneAndUpdate.mock.calls[0]).toEqual([
+            FILTER,
+            { $set: { enabled: true, nextRunAt: next } },
+            { returnDocument: 'after' },
+        ]);
+        expect(model.findOneAndUpdate.mock.calls[1]).toEqual([
+            FILTER,
+            { $set: { enabled: false } },
+            { returnDocument: 'after' },
+        ]);
     });
 });
 
@@ -51,7 +76,8 @@ describe('SecurityScanScheduleRepository.save', () => {
 
         await schedules.save('org-1', repository, settings);
 
-        const [filter, update, options] = model.findOneAndUpdate.mock.calls[0] as any;
+        const [filter, update, options] = model.findOneAndUpdate.mock
+            .calls[0] as any;
         expect(filter).toEqual(FILTER);
         expect(options).toEqual(OPTIONS);
         expect(update.$set).not.toHaveProperty('enabled');
@@ -61,9 +87,13 @@ describe('SecurityScanScheduleRepository.save', () => {
     it('pauses or resumes when told', async () => {
         const { schedules, model } = withModel(jest.fn());
 
-        await schedules.save('org-1', repository, { ...settings, enabled: false });
+        await schedules.save('org-1', repository, {
+            ...settings,
+            enabled: false,
+        });
 
-        const [filter, update, options] = model.findOneAndUpdate.mock.calls[0] as any;
+        const [filter, update, options] = model.findOneAndUpdate.mock
+            .calls[0] as any;
         expect(filter).toEqual(FILTER);
         expect(options).toEqual(OPTIONS);
         expect(update.$set.enabled).toBe(false);
@@ -73,7 +103,10 @@ describe('SecurityScanScheduleRepository.save', () => {
     it('stores no enabled that is not a boolean', async () => {
         const { schedules, model } = withModel(jest.fn());
 
-        await schedules.save('org-1', repository, { ...settings, enabled: null as any });
+        await schedules.save('org-1', repository, {
+            ...settings,
+            enabled: null as any,
+        });
 
         const [, update] = model.findOneAndUpdate.mock.calls[0] as any;
         expect(update.$set).not.toHaveProperty('enabled');
@@ -83,9 +116,13 @@ describe('SecurityScanScheduleRepository.save', () => {
     it('lands a save that lost the insert race as the same upsert again', async () => {
         const write = jest.fn();
         const { schedules, model } = withModel(write);
-        write.mockRejectedValueOnce(Object.assign(new Error('dup'), { code: 11000 }));
+        write.mockRejectedValueOnce(
+            Object.assign(new Error('dup'), { code: 11000 }),
+        );
 
-        await expect(schedules.save('org-1', repository, settings)).resolves.toMatchObject({ uuid: 'sch-1' });
+        await expect(
+            schedules.save('org-1', repository, settings),
+        ).resolves.toMatchObject({ uuid: 'sch-1' });
         expect(model.findOneAndUpdate).toHaveBeenCalledTimes(2);
         const [first, retry] = model.findOneAndUpdate.mock.calls as any[];
         expect(retry[0]).toEqual(FILTER);

@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import {
     FindManyOptions,
     FindOneOptions,
+    FindOptionsRelations,
     FindOptionsWhere,
     In,
     LessThan,
@@ -215,18 +216,18 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
     ): Promise<AutomationExecutionEntity[]> {
         try {
             // Determine which relations to load based on the filter
-            const relations = ['teamAutomation', 'codeReviewExecutions'];
-
             // Only load deep nested relations if the filter requires them
-            if (filter?.teamAutomation) {
-                const teamAutomationFilter = filter.teamAutomation;
-                if (teamAutomationFilter.team) {
-                    relations.push('teamAutomation.team');
-                    if (teamAutomationFilter.team.organization) {
-                        relations.push('teamAutomation.team.organization');
-                    }
-                }
-            }
+            const teamFilter = filter?.teamAutomation?.team;
+            const relations: FindOptionsRelations<AutomationExecutionModel> = {
+                teamAutomation: teamFilter
+                    ? {
+                          team: teamFilter.organization
+                              ? { organization: true }
+                              : true,
+                      }
+                    : true,
+                codeReviewExecutions: true,
+            };
 
             const findOneOptions: FindManyOptions<AutomationExecutionModel> = {
                 where: filter as FindOptionsWhere<AutomationExecutionModel>,

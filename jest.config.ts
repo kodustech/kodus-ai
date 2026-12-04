@@ -1,8 +1,21 @@
 import { createRequire } from 'module';
+import * as vm from 'node:vm';
 const require = createRequire(import.meta.url);
 
+// NestJS 12 ships ESM only. Jest loads it through require(esm), which it
+// supports from Node 24.9 with the VM modules API on; without them every spec
+// that imports @nestjs/* fails with "Must use import to load ES Module".
+// `pnpm run test` (and the other test scripts) pass the flag.
+const SourceTextModule = (vm as Record<string, unknown>).SourceTextModule as
+    { prototype: { hasAsyncGraph?: unknown } } | undefined;
+if (typeof SourceTextModule?.prototype.hasAsyncGraph !== 'function') {
+    throw new Error(
+        'Run jest on Node >= 24.9 with NODE_OPTIONS=--experimental-vm-modules ' +
+            '(pnpm run test sets it; see .nvmrc).',
+    );
+}
+
 export default {
-    preset: 'ts-jest',
     testEnvironment: 'node',
     // Jest defaults to one worker per core but one: a full local run takes
     // every core and, with the dev stack up, the machine's memory. Half the
@@ -10,7 +23,10 @@ export default {
     // (Jest rejects `maxWorkers: undefined`, so CI leaves the key out.)
     ...(process.env.CI ? {} : { maxWorkers: '50%' }),
     // Restart a worker that holds more than 1GB between test files, so a
-    // long run does not grow until the machine swaps.
+    // long run does not grow until the machine swaps or the heap runs out
+    // (in-band, a CI shard of the suite exhausts 4 GB). Jest ignores this
+    // in-band: `pnpm run test` uses `--maxWorkers=1`, not `--runInBand` or
+    // `--detectOpenHandles`.
     workerIdleMemoryLimit: '1GB',
     setupFiles: ['<rootDir>/test/jest.setup.ts'],
     moduleFileExtensions: ['ts', 'tsx', 'js', 'json'],
@@ -33,7 +49,9 @@ export default {
         '**/*.e2e-spec.ts',
     ],
     transform: {
-        '^.+\\.(t|j)sx?$': [
+        // `.mjs` too: ESM-only packages that ship only `.mjs` (gitbeaker 44)
+        // must go through swc like the other allow-listed ESM deps below.
+        '^.+\\.(t|j)sx?$|^.+\\.mjs$': [
             '@swc/jest',
             {
                 jsc: {
@@ -54,6 +72,14 @@ export default {
         ],
     },
     moduleNameMapper: {
+        // @ai-sdk/provider-utils >= 5.0.79 validates with Zod Mini and imports
+        // `zod/v4/locales/en.js`. zod's `./v4/locales/*` export maps BOTH the
+        // import and the require condition to the `.js` file, which is ESM
+        // (zod is `type: module`), so Jest's require() of it fails. zod ships
+        // the CommonJS twin as `.cjs` next to it; point Jest there. Node itself
+        // is unaffected (it loads ESM through require()).
+        '^zod/v4/locales/(.*)\\.js$':
+            '<rootDir>/node_modules/zod/v4/locales/$1.cjs',
         // e2b SDK mock — the real package depends on chalk v5+ (ESM-only)
         // which Jest cannot parse. Map to a stub to prevent ESM parse errors.
         '^e2b$': '<rootDir>/test/__mocks__/e2b.ts',
@@ -257,7 +283,8 @@ export default {
         // when NESTED (e.g. typeorm/node_modules/uuid — uuid@14 is ESM-only and
         // ships inside typeorm after the dep bump), not just at the top level.
         // TanStack Table v9 and the store it is built on ship ESM only too.
-        'node_modules/(?!(?:.*/)?(@tanstack/(?:react-table|table-core|react-store|store)|@octokit|universal-user-agent|p-limit|uuid|universal-github-app-jwt|before-after-hook|yocto-queue|jose|@ai-sdk|ai|@workflow|archiver|zip-stream|compress-commons|crc32-stream|readdir-glob|is-stream|lazystream|normalize-path)/)',
+        // gitbeaker 44 is ESM-only (`.mjs`), and so is its `picoquery` dep.
+        'node_modules/(?!(?:.*/)?(@tanstack/(?:react-table|table-core|react-store|store)|@octokit|universal-user-agent|p-limit|uuid|universal-github-app-jwt|before-after-hook|yocto-queue|jose|@gitbeaker|picoquery|@ai-sdk|ai|@workflow|archiver|zip-stream|compress-commons|crc32-stream|readdir-glob|is-stream|lazystream|normalize-path)/)',
     ],
     modulePathIgnorePatterns: [
         '<rootDir>/dist',

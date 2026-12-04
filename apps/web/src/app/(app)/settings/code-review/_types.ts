@@ -19,17 +19,6 @@ export enum CodeReviewSummaryOptions {
     COMPLEMENT = "complement",
 }
 
-export enum LimitationType {
-    FILE = "file",
-    PR = "pr",
-    SEVERITY = "severity",
-}
-
-export enum GroupingModeSuggestions {
-    MINIMAL = "minimal",
-    FULL = "full",
-}
-
 enum ClusteringType {
     PARENT = "parent",
     RELATED = "related",
@@ -65,17 +54,8 @@ export type DeterministicToolId = "secrets" | "dependencies";
 export type DeterministicToolMode = boolean;
 
 type SuggestionControlConfig = {
-    groupingMode: GroupingModeSuggestions;
-    limitationType: LimitationType;
-    maxSuggestions: number;
     severityLevelFilter: SeverityLevel;
     applyFiltersToKodyRules: boolean;
-    severityLimits?: {
-        low: number;
-        medium: number;
-        high: number;
-        critical: number;
-    };
 };
 
 export enum ReviewCadenceType {

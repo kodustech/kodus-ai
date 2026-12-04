@@ -61,6 +61,7 @@ import {
 
 import AssignReposModal from "./assign-repos.modal";
 import { DeleteModal } from "./delete-modal";
+import { roleLabel } from "./export-csv";
 
 function AssignedReposLink({
     userId,
@@ -173,10 +174,7 @@ function RoleCell({ member }: { member: MembersSetup }) {
     const rowRole =
         chosen && chosen.from === member.role ? chosen.to : member.role;
 
-    const role = rowRole
-        .toLowerCase()
-        .replaceAll("_", " ")
-        .replace(/\b\w/g, (c) => c.toUpperCase());
+    const role = roleLabel(rowRole);
 
     if (member.userId === userId || !canEdit) {
         return <span className="font-medium">{role}</span>;

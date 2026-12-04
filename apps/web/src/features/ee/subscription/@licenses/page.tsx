@@ -94,6 +94,7 @@ export default async function SubscriptionTabs() {
                 seatHolderLabels[userWithLicense.git_id] ??
                 userWithLicense.git_id,
             licenseStatus: userWithLicense.status ?? "active",
+            notInMemberList: true,
             removedFromGit: isRemovedFromGit(userWithLicense.git_id),
         })),
     ];

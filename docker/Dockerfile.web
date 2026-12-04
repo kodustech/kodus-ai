@@ -52,6 +52,9 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #   - libs/common/utils/safe-regex.ts — the Business Logic settings preview
 #     runs the same ReDoS guard (isRegexSafe) the server applies to a team's
 #     task id pattern. A zero-dependency leaf, so only the file is copied.
+#   - libs/common/utils/csv.ts — the subscription page writes its PR licenses
+#     and workspace members CSV exports with toCsv. A zero-dependency leaf,
+#     so only the file is copied.
 #   - libs/core/infrastructure/config/types/general/risk-rule-ids.ts — the risk
 #     page reads the same cap on stored risk rules (MAX_RISK_CRITERIA) the
 #     settings schema enforces. A zero-dependency leaf, so only the file is copied.
@@ -69,6 +72,7 @@ COPY libs/llm/llm-tasks.ts ./libs/llm/llm-tasks.ts
 COPY libs/llm/routing-refusal.ts ./libs/llm/routing-refusal.ts
 COPY libs/common/utils/safe-regex.ts ./libs/common/utils/safe-regex.ts
 COPY libs/common/utils/glob-pattern-validation.ts ./libs/common/utils/glob-pattern-validation.ts
+COPY libs/common/utils/csv.ts ./libs/common/utils/csv.ts
 COPY libs/core/infrastructure/config/types/general/risk-rule-ids.ts ./libs/core/infrastructure/config/types/general/risk-rule-ids.ts
 COPY libs/security-scan/domain/scan-schedule.ts ./libs/security-scan/domain/scan-schedule.ts
 

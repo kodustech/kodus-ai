@@ -13,7 +13,7 @@ import type {
 } from '@libs/ai-engine/infrastructure/adapters/services/context/context-pack';
 import { IExternalPromptContext } from '@libs/ai-engine/domain/prompt/interfaces/promptExternalReference.interface';
 import { ContextAugmentationsMap } from '@libs/ai-engine/infrastructure/adapters/services/context/interfaces/code-review-context-pack.interface';
-import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
+import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
 import {
     CreateSandboxParams,
     SandboxInstance,
@@ -188,7 +188,10 @@ export interface CodeReviewPipelineContext extends PipelineContext {
         pipelineName?: string;
         parentPipelineId?: string;
         rootPipelineId?: string;
-        lastExecution?: AutomationExecutionEntity;
+        /** The execution this run writes to: its uuid, plus the data the
+         *  trigger carried over from the previous successful run (a plain
+         *  object, not an AutomationExecutionEntity). */
+        lastExecution?: Partial<IAutomationExecution> & { uuid: string };
         notificationHandled?: boolean;
         showStatusFeedback?: boolean;
         forceFullRerun?: boolean;

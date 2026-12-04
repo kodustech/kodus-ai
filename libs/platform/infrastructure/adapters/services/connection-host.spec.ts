@@ -121,27 +121,40 @@ describe('self-hosted connection status', () => {
     });
 });
 
+// A stored GitLab record as the API saves it: the credentials come along.
+const storedAuth = (record: {
+    authMode?: AuthMode;
+    accessToken: string;
+    refreshToken?: string;
+}) => record;
+
 describe('gitlab auth mode derivation (#1926 review)', () => {
     it('reads a record that predates the field from its credentials', () => {
         // A PAT never carries a refresh token, an OAuth record always does.
-        expect(deriveGitlabAuthMode({ accessToken: 'raw' })).toBe(
+        expect(deriveGitlabAuthMode(storedAuth({ accessToken: 'raw' }))).toBe(
             AuthMode.TOKEN,
         );
         expect(
-            deriveGitlabAuthMode({ accessToken: 'raw', refreshToken: 'r' }),
+            deriveGitlabAuthMode(
+                storedAuth({ accessToken: 'raw', refreshToken: 'r' }),
+            ),
         ).toBe(AuthMode.OAUTH);
     });
 
     it('keeps a stored mode over the shape of the credentials', () => {
         expect(
-            deriveGitlabAuthMode({ authMode: AuthMode.OAUTH, accessToken: 'x' }),
+            deriveGitlabAuthMode(
+                storedAuth({ authMode: AuthMode.OAUTH, accessToken: 'x' }),
+            ),
         ).toBe(AuthMode.OAUTH);
         expect(
-            deriveGitlabAuthMode({
-                authMode: AuthMode.TOKEN,
-                accessToken: 'x',
-                refreshToken: 'r',
-            }),
+            deriveGitlabAuthMode(
+                storedAuth({
+                    authMode: AuthMode.TOKEN,
+                    accessToken: 'x',
+                    refreshToken: 'r',
+                }),
+            ),
         ).toBe(AuthMode.TOKEN);
     });
 

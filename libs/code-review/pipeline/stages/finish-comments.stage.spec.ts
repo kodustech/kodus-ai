@@ -330,7 +330,6 @@ describe('UpdateCommentsAndGenerateSummaryStage - Trace pack forwarding', () => 
             pullRequest: { number: 42 },
             repository: { id: 'repo-1', name: 'repo-1' },
             traceDecisions: selected,
-            dryRun: { enabled: false },
         };
 
         await (stage as any).postTraceComment(context);

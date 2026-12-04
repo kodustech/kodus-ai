@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import type { Cache } from 'cache-manager';
 
 import { BoundedMemoryStore } from './bounded-memory-store';
+import { cacheBackingMap } from './cache.service';
 import {
     GLOBAL_CACHE_BOUNDS,
     GlobalCacheModule,
@@ -53,16 +54,28 @@ describe('GlobalCacheModule', () => {
     // The options the module was registered with before were ignored, and the
     // app ran on an unbounded Map. Read what the app's cache really holds.
     it('stores through a BoundedMemoryStore with those bounds', () => {
-        const store = (cache as any).stores[0].store;
+        const store = cacheBackingMap(cache) as BoundedMemoryStore;
         expect(store).toBeInstanceOf(BoundedMemoryStore);
         expect(store.bounds).toEqual(GLOBAL_CACHE_BOUNDS);
+    });
+
+    // Keyv 6 wraps each serialized value in a `{ value, expires }` record
+    // before it reaches the store: the byte budget must still count the
+    // value, not a flat size per record.
+    it('counts the bytes of a value set through the cache', async () => {
+        const store = cacheBackingMap(cache) as BoundedMemoryStore;
+        const before = store.heldBytes;
+        await cache.set('k:bytes', 'x'.repeat(100_000), 60_000);
+        expect(store.heldBytes - before).toBeGreaterThanOrEqual(100_000);
+        await cache.del('k:bytes');
+        expect(store.heldBytes).toBe(before);
     });
 
     // This loop takes 300-500 s on the CI runner. With a 60 s TTL the store
     // rightly swept the expired keys midway and held 42,243: the TTL must
     // outlive the run, or this measures the clock instead of the bound.
     it('stops growing at the entry bound when set through the cache', async () => {
-        const store: BoundedMemoryStore = (cache as any).stores[0].store;
+        const store = cacheBackingMap(cache) as BoundedMemoryStore;
         const outlivesTheRun = 24 * 60 * 60_000;
         for (let i = 0; i <= GLOBAL_CACHE_BOUNDS.maxEntries; i++) {
             await cache.set(`k:count:${i}`, 'v', outlivesTheRun);

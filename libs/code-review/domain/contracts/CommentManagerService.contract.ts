@@ -1,11 +1,8 @@
-import type { NormalizedModel } from '@libs/llm/byok-config';
-
 import { IPullRequestMessages } from '@libs/code-review/domain/pullRequestMessages/interfaces/pullRequestMessages.interface';
 import { ISuggestionByPR } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import {
     CodeReviewConfig,
-    CodeSuggestion,
     Comment,
     CommentResult,
     FallbackSuggestionsBySeverity,
@@ -130,17 +127,6 @@ export interface ICommentManagerService {
         commits: any[];
         commentResults: Array<CommentResult>;
     }>;
-
-    repeatedCodeReviewSuggestionClustering(
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-        suggestions: any[],
-        byokConfig?: NormalizedModel,
-    ): Promise<any>;
-
-    enrichParentSuggestionsWithRelated(
-        suggestions: CodeSuggestion[],
-    ): Promise<CodeSuggestion[]>;
 
     createPrLevelReviewComments(
         organizationAndTeamData: OrganizationAndTeamData,

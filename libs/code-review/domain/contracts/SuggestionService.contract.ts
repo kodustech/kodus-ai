@@ -11,19 +11,14 @@ import {
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
 import {
-    CodeReviewConfig,
     CodeReviewVersion,
     CodeSuggestion,
     CommentResult,
-    GroupingModeSuggestions,
-    LimitationType,
     ReviewModeResponse,
     ReviewOptions,
-    SuggestionControlConfig,
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { IKodyRule } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
-import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
 import {
     ISuggestion,
     ISuggestionByPR,
@@ -101,86 +96,6 @@ export interface ISuggestionService {
     ): Promise<any>;
 
     /**
-     * Prioritizes suggestions based on severity level
-     */
-    processSeverityFilter(
-        suggestions: Partial<CodeSuggestion>[],
-        severityLevelFilter: string,
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-    ): Promise<{
-        prioritizedBySeverity: Partial<CodeSuggestion>[];
-        discardedBySeverity: Partial<CodeSuggestion>[];
-    }>;
-
-    /**
-     * Prioritizes suggestions by limiting the number per file
-     */
-    prioritizeSuggestionsByFile(
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-        suggestions: Partial<CodeSuggestion>[],
-        limitPerFile: number,
-    ): Promise<Partial<CodeSuggestion>[]>;
-
-    /**
-     * Prioritizes suggestions across an entire PR
-     */
-    prioritizeSuggestionsByPR(
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-        suggestions: Partial<CodeSuggestion>[],
-        prLimit: number,
-    ): Promise<Partial<CodeSuggestion>[]>;
-
-    /**
-     * Prioritizes suggestions based on quantity limits
-     */
-    prioritizeByQuantity(
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-        limitationType: LimitationType,
-        maxSuggestions: number,
-        groupingMode: GroupingModeSuggestions,
-        prioritizedBySeverity: Partial<CodeSuggestion>[],
-        severityLimits?: {
-            low: number;
-            medium: number;
-            high: number;
-            critical: number;
-        },
-    ): Promise<Partial<CodeSuggestion>[]>;
-
-    prioritizeSuggestionsBySeverityLimits(
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-        suggestions: Partial<CodeSuggestion>[],
-        severityLimits: {
-            low: number;
-            medium: number;
-            high: number;
-            critical: number;
-        },
-    ): Promise<Partial<CodeSuggestion>[]>;
-
-    /**
-     * Gets suggestions discarded during quantity filtering
-     */
-    getDiscardedByQuantity(
-        beforeQuantityFilter: Partial<CodeSuggestion>[],
-        afterQuantityFilter: Partial<CodeSuggestion>[],
-    ): Partial<CodeSuggestion>[];
-
-    /**
-     * Gets suggestions discarded during any filtering process
-     */
-    getDiscardedSuggestions(
-        allSuggestions: Partial<CodeSuggestion>[],
-        filteredSuggestions: Partial<CodeSuggestion>[],
-        discardReason: PriorityStatus,
-    ): Partial<CodeSuggestion>[];
-
-    /**
      * Analyzes and assigns severity levels to code suggestions
      */
     analyzeSuggestionsSeverity(
@@ -193,64 +108,9 @@ export interface ISuggestionService {
     ): Promise<Partial<CodeSuggestion>[]>;
 
     /**
-     * Main method to prioritize suggestions based on configured rules
-     */
-    prioritizeSuggestions(
-        organizationAndTeamData: OrganizationAndTeamData,
-        suggestionControl: SuggestionControlConfig,
-        prNumber: number,
-        suggestions: Partial<CodeSuggestion>[],
-        byokConfig?: NormalizedModel,
-    ): Promise<{
-        prioritizedSuggestions: Partial<CodeSuggestion>[];
-        discardedSuggestionsBySeverityOrQuantity: Partial<CodeSuggestion>[];
-    }>;
-
-    /**
-     * Sorts and prioritizes suggestions for a PR
-     */
-    sortAndPrioritizeSuggestions(
-        organizationAndTeamData: OrganizationAndTeamData,
-        codeReviewConfig: CodeReviewConfig,
-        pullRequest: { number: number },
-        validSuggestionsToAnalyze: Partial<CodeSuggestion>[],
-        discardedSuggestionsBySafeGuard: Partial<CodeSuggestion>[],
-    ): Promise<{
-        sortedPrioritizedSuggestions: Partial<CodeSuggestion>[];
-        allDiscardedSuggestions: Partial<CodeSuggestion>[];
-    }>;
-
-    /**
      * Normalizes suggestion labels to handle variations
      */
     normalizeLabel(label: string): string;
-
-    /**
-     * Filters suggestions by severity level
-     */
-    filterSuggestionsBySeverityLevel(
-        suggestions: any[],
-        severityLevelFilter: string,
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-    ): Promise<any[]>;
-
-    /**
-     * Sorts suggestions by file path and severity
-     */
-    sortSuggestionsByFilePathAndSeverity(
-        suggestions: CodeSuggestion[],
-        groupingMode: GroupingModeSuggestions,
-    ): any[];
-
-    /**
-     * Sorts suggestions by calculated priority score
-     */
-    sortSuggestionsByPriority(
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-        suggestions: any[],
-    ): any[];
 
     /**
      * Calculates a priority score for a suggestion based on category and severity

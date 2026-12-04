@@ -154,31 +154,6 @@
         "suggestionControl": {
             "type": "object",
             "properties": {
-                "groupingMode": {
-                    "type": "string",
-                    "enum": [
-                        "minimal",
-                        "full"
-                    ],
-                    "default": "full",
-                    "description": "Defines the grouping mode for suggestions."
-                },
-                "limitationType": {
-                    "type": "string",
-                    "enum": [
-                        "file",
-                        "pr",
-                        "severity"
-                    ],
-                    "default": "pr",
-                    "description": "Defines the limitation type for suggestions."
-                },
-                "maxSuggestions": {
-                    "type": "integer",
-                    "default": 9,
-                    "minimum": 9,
-                    "description": "Maximum number of suggestions to provide."
-                },
                 "severityLevelFilter": {
                     "type": "string",
                     "enum": [
@@ -193,70 +168,13 @@
                 "applyFiltersToKodyRules": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Whether to apply all filters (severity and quantity) to Kody Rules. When false, Kody Rules ignore all filters."
-                },
-                "severityLimits": {
-                    "type": "object",
-                    "properties": {
-                        "low": {
-                            "type": "integer",
-                            "default": 0,
-                            "minimum": 0,
-                            "description": "Maximum number of low severity suggestions."
-                        },
-                        "medium": {
-                            "type": "integer",
-                            "default": 0,
-                            "minimum": 0,
-                            "description": "Maximum number of medium severity suggestions."
-                        },
-                        "high": {
-                            "type": "integer",
-                            "default": 0,
-                            "minimum": 0,
-                            "description": "Maximum number of high severity suggestions."
-                        },
-                        "critical": {
-                            "type": "integer",
-                            "default": 0,
-                            "minimum": 0,
-                            "description": "Maximum number of critical severity suggestions."
-                        }
-                    },
-                    "required": [
-                        "low",
-                        "medium",
-                        "high",
-                        "critical"
-                    ],
-                    "additionalProperties": false,
-                    "description": "Limits for suggestions by severity level. Only used when limitationType is 'severity'."
+                    "description": "Whether to apply the severity filter to Kody Rules. When false, Kody Rules ignore it."
                 }
             },
             "required": [
-                "groupingMode",
-                "limitationType",
-                "maxSuggestions",
                 "severityLevelFilter"
             ],
-            "additionalProperties": false,
-            "if": {
-                "properties": {
-                    "limitationType": {
-                        "const": "file"
-                    }
-                }
-            },
-            "then": {
-                "properties": {
-                    "maxSuggestions": {
-                        "maximum": 20
-                    }
-                }
-            },
-            "else": {
-                "properties": {}
-            }
+            "additionalProperties": false
         },
         "ignoredTitleKeywords": {
             "type": "array",
