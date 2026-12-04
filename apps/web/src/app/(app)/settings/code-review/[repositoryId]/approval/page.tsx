@@ -45,7 +45,8 @@ const labelNamePattern = /^\S(?:[^\r\n]*\S)?$/;
 
 function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
     const github = useHasGithubConnection();
-    const { control, resetField, getValues } = useFormContext<CodeReviewFormType>();
+    const { control, resetField, getValues } =
+        useFormContext<CodeReviewFormType>();
     const enabled = useWatch({
         control,
         name: "humanReviewLabelEnabled.value",
@@ -72,8 +73,17 @@ function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
                             disabled={!github || !canEdit || field.disabled}
                             onCheckedChange={(value) => {
                                 if (value !== true) {
-                                    const name = getValues("humanReviewLabelName.value");
-                                    if (typeof name === "string" && (!labelNamePattern.test(name) || name.length > 50)) resetField("humanReviewLabelName.value");
+                                    const name = getValues(
+                                        "humanReviewLabelName.value",
+                                    );
+                                    if (
+                                        typeof name === "string" &&
+                                        (!labelNamePattern.test(name) ||
+                                            name.length > 50)
+                                    )
+                                        resetField(
+                                            "humanReviewLabelName.value",
+                                        );
                                 }
                                 field.onChange(value === true);
                             }}
@@ -184,10 +194,7 @@ export default function Approval() {
             const result = await saveSettings(data, {
                 canApplySavedValues: () => (applied = stillCurrent()),
             });
-            if (
-                !applied || revision !== scopeRevision.current
-            )
-                return;
+            if (!applied || revision !== scopeRevision.current) return;
             toast(
                 result?.centralizedPr
                     ? getCentralizedPrToastPayload(

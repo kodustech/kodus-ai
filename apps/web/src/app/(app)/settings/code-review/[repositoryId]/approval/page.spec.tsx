@@ -197,3 +197,24 @@ it("preserves a newer edit when an earlier save finishes", async () => {
     expect(submit).toBeEnabled();
     expect(toast).not.toHaveBeenCalled();
 });
+
+it("saves automatic approval after hiding an invalid unsaved label name", async () => {
+    mount();
+    const toggle = await screen.findByRole("checkbox", {
+        name: "Add a GitHub label",
+    });
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByLabelText("Label name"), {
+        target: { value: " invalid" },
+    });
+    expect(await screen.findByRole("alert")).toBeVisible();
+    fireEvent.click(toggle);
+    fireEvent.click(
+        screen.getByRole("switch", { name: "Automatic PR approval" }),
+    );
+    const submit = screen.getByRole("button", { name: "Save settings" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save.mock.calls[0][0]).toEqual({ pullRequestApprovalActive: true });
+});
