@@ -1,28 +1,27 @@
-import { Linter } from 'eslint';
 import { join } from 'path';
 
-// kodusRuntime/no-silent-catch (scripts/runtime/eslint-no-silent-catch.js): fixtures are linted as
-// virtual files inside the Runtime tree, so scope and ignores behave as in the real run.
+// kodusRuntime/no-silent-catch (scripts/runtime/eslint-no-silent-catch.js), driven as ESLint drives a rule: its
+// Program:exit gets the parsed program and the context (cwd, filename, options, source). Fixtures are virtual
+// files inside the Runtime tree, so scope and ignores behave as in the real run. ESLint left the repository with
+// TypeScript 7; the parse is oxc's (scripts/runtime/silent-catch-parse.js), as the baseline tool's.
 
 const ROOT = join(__dirname, '../../../../..');
 const rule = require(join(ROOT, 'scripts/runtime/eslint-no-silent-catch.js'));
 const sites = require(join(ROOT, 'scripts/runtime/silent-catch-sites.js'));
-const parser = require('@typescript-eslint/parser');
+const { parseTs } = require(join(ROOT, 'scripts/runtime/silent-catch-parse.js'));
+const parser = { parse: (code: string, _opts?: unknown) => parseTs(code) };
 
 function lint(code: string, file = 'apps/runtime/src/worker/fixture.ts', baseline: { entries: Array<{ fingerprint: string }> } = { entries: [] }) {
-    const linter = new Linter({ cwd: ROOT });
-    return linter.verify(
-        code,
-        [
-            {
-                files: ['**/*.ts'],
-                languageOptions: { parser },
-                plugins: { kodusRuntime: { rules: { 'no-silent-catch': rule } } },
-                rules: { 'kodusRuntime/no-silent-catch': ['error', { baseline }] },
-            },
-        ],
-        { filename: join(ROOT, file) },
-    );
+    const reports: Array<{ ruleId: string; messageId: string }> = [];
+    const listeners = rule.create({
+        cwd: ROOT,
+        filename: join(ROOT, file),
+        options: [{ baseline }],
+        sourceCode: { getText: () => code },
+        report: (r: { messageId: string }) => void reports.push({ ruleId: 'kodusRuntime/no-silent-catch', messageId: r.messageId }),
+    });
+    listeners['Program:exit']?.(parseTs(code, file));
+    return reports;
 }
 
 const BAD: Array<[string, string]> = [

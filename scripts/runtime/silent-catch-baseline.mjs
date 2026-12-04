@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { findSites, inScope } = require('./silent-catch-sites.js');
-const { parse } = require('@typescript-eslint/parser');
+const { parseTs } = require('./silent-catch-parse.js');
 
 const ROOTS = ['apps/runtime', 'libs/runtime', 'libs/runtime-publish'];
 
@@ -44,7 +44,7 @@ export function scanTree(root) {
     const sites = [];
     for (const rel of ROOTS.flatMap((r) => listFiles(root, r)).sort()) {
         const text = readFileSync(path.join(root, rel), 'utf8');
-        const ast = parse(text, { range: true, loc: true, sourceType: 'module', comment: false });
+        const ast = parseTs(text, rel);
         for (const s of findSites(ast, text, rel)) sites.push({ kind: s.kind, fingerprint: s.fingerprint, line: s.line, file: rel });
     }
     return sites;
