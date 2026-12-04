@@ -763,10 +763,10 @@ export class GetCodeReviewParameterUseCase {
                     typeof childValue === 'object' &&
                     childValue !== null &&
                     !Array.isArray(childValue) &&
-                    parentNode
+                    (parentNode || key === 'runtimePolicy')
                 ) {
                     formattedChild[key] = this.formatLevel(
-                        parentNode,
+                        (parentNode ?? {}) as FormattedCodeReviewConfig,
                         childValue,
                         childLevel,
                     );

@@ -32,7 +32,7 @@ beforeEach(() => {
 });
 
 describe("MachineSizeSetting", () => {
-    it("starts on the saved size with nothing to save", () => {
+    it("starts on Small by default on Kodus Cloud and hides Host default", () => {
         render(
             <MachineSizeSetting
                 environmentId="env-1"
@@ -42,7 +42,10 @@ describe("MachineSizeSetting", () => {
             />,
         );
         expect(
-            screen.getByRole("radio", { name: /Host default/ }),
+            screen.queryByRole("radio", { name: /Host default/ }),
+        ).not.toBeInTheDocument();
+        expect(
+            screen.getByRole("radio", { name: /Small.*4 GB · 2 CPUs/ }),
         ).toBeChecked();
         expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
         expect(screen.queryByText(/Set it up again/)).not.toBeInTheDocument();
@@ -157,6 +160,7 @@ describe("MachineSizeSetting", () => {
                 bootedAt={{ memoryMb: 16_384, cpus: 8 }}
                 hasSetup
                 canEdit
+                selfHosted
             />,
         );
         fireEvent.click(screen.getByRole("radio", { name: /Host default/ }));

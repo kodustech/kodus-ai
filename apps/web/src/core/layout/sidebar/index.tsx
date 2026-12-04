@@ -738,14 +738,6 @@ const CODE_REVIEW_PAGES: Array<{
         // Relationships are directional and repo-scoped (#1576).
         repoOnly: true,
     },
-    {
-        // Kody Runtime (screen 2): set per repository, in the Runtime API.
-        href: "kody-runtime",
-        label: "Runtime",
-        icon: FlaskConicalIcon,
-        repoOnly: true,
-        release: "kodyRuntime",
-    },
 ];
 
 type Scope = ScopeTarget;
@@ -1238,14 +1230,6 @@ const OrganizationGroup = () => {
             label: "Notifications",
             icon: BellIcon,
             visible: canEditOrg,
-        },
-        {
-            href: "/runtime/environments",
-            label: "Kody Runtime",
-            icon: ContainerIcon,
-            visible:
-                canReadRuntimeEnvironments && featureFlags.kodyRuntime === true,
-            match: "/runtime",
         },
         {
             href: "/settings/subscription",

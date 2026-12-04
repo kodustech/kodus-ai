@@ -185,3 +185,32 @@ export function decideRun(settings: RepositoryTriggerSettings, pr: PullRequestFa
     const rule = settings.rules.findIndex((r) => r.conditions.every((c) => conditionHolds(c, pr)));
     return rule >= 0 ? { run: true, rule } : { run: false, reason: 'rule_not_matched' };
 }
+
+import type { RuntimeReviewPreference } from './ports';
+
+/** A review setting gates the PR repository. Existing environment rules determine how it runs. */
+export function effectiveRuntimeMode(
+    legacy: RuntimeMode,
+    preference: RuntimeReviewPreference,
+): RuntimeMode {
+    if (typeof preference === 'object' && preference !== null) {
+        if (preference.mode === 'off') return 'off';
+        if (preference.mode === 'manual') return 'on_request';
+        if (preference.mode === 'automatic') return 'rules';
+        if (preference.mode === 'risk') {
+            if (
+                preference.riskAssessmentActive === false &&
+                preference.riskUnavailable === 'off'
+            ) {
+                return 'off';
+            }
+            return 'on_request';
+        }
+        if (preference.enabled === false) return 'off';
+        return preference.enabled === true && legacy === 'off'
+            ? 'on_request'
+            : legacy;
+    }
+    if (preference === false) return 'off';
+    return preference === true && legacy === 'off' ? 'on_request' : legacy;
+}

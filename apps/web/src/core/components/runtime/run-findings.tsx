@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { Button } from "@components/ui/button";
 import type {
@@ -26,7 +27,14 @@ import {
 import type { Finding, FindingSide } from "@services/runtime/model/findings";
 import { hasLaneEvents } from "@services/runtime/model/replay-lanes";
 import { whatHappened } from "@services/runtime/model/what-happened";
-import { ArrowRightIcon, ChevronRightIcon } from "lucide-react";
+import {
+    AlertTriangleIcon,
+    ArrowRightIcon,
+    CheckCircle2Icon,
+    CheckIcon,
+    ChevronRightIcon,
+    CopyIcon,
+} from "lucide-react";
 import { cn } from "src/core/utils/components";
 
 import { BrowserEvidence } from "./browser-evidence";
@@ -257,52 +265,177 @@ const ComparisonAnswer = ({
         (round) => round.answer !== "not recorded",
     );
     const varied = attempts.length > 1 && !side.steady;
+    const isOk = status !== undefined && status >= 200 && status < 300;
+    const isErr = status !== undefined && status >= 400;
+    const statusText =
+        status !== undefined
+            ? varied
+                ? "Mixed responses"
+                : statusLabel(status).replace(/^\d+ ?/, "") || "HTTP response"
+            : side.answer === "not recorded"
+              ? "Response unavailable"
+              : undefined;
     return (
-        <div className="bg-card-lv2 border-border flex min-w-0 flex-col gap-1 rounded-lg border px-4 py-3">
-            <span className="text-text-secondary text-xs font-medium">
-                {label}
-            </span>
-            <strong
-                className={cn(
-                    "text-text-primary font-mono text-xl leading-snug sm:text-2xl",
-                    status !== undefined &&
-                        status >= 200 &&
-                        status < 300 &&
-                        "text-success",
-                    highlight &&
-                        status !== undefined &&
-                        status >= 400 &&
-                        "text-danger",
-                )}>
-                {status ?? (side.answer === "not recorded" ? "—" : side.answer)}
-            </strong>
-            {status !== undefined ? (
-                <span className="text-text-primary text-sm font-medium">
-                    {varied
-                        ? "Mixed responses"
-                        : statusLabel(status).replace(/^\d+ ?/, "") ||
-                          "HTTP response"}
+        <div
+            className={cn(
+                "flex min-w-0 flex-col gap-2 rounded-xl border px-4 py-3.5",
+                highlight && isErr
+                    ? "border-danger/35 bg-danger/[0.04]"
+                    : "border-card-lv3/50 bg-card-lv2/55",
+            )}>
+            <div className="flex items-center justify-between gap-2">
+                <span className="text-text-secondary text-xs font-medium">
+                    {label}
                 </span>
-            ) : (
-                side.answer === "not recorded" && (
-                    <span className="text-text-tertiary text-xs">
-                        Response unavailable
+                {attempts.length > 0 && (
+                    <span className="text-text-tertiary text-[11px]">
+                        {attempts.length}{" "}
+                        {attempts.length === 1 ? "attempt" : "attempts"}
                     </span>
-                )
-            )}
-            {attempts.length > 0 && (
-                <span className="text-text-tertiary text-xs">
-                    {attempts.length}{" "}
-                    {attempts.length === 1 ? "attempt" : "attempts"}
-                    {" · "}
-                    {varied
-                        ? attempts
-                              .map((round) => round.status ?? round.answer)
-                              .join(", ")
-                        : attempts[0].answer}
-                </span>
+                )}
+            </div>
+            <div className="flex flex-wrap items-baseline gap-2.5">
+                <strong
+                    className={cn(
+                        "font-mono text-2xl leading-none font-semibold tracking-tight",
+                        isOk
+                            ? "text-success"
+                            : highlight && isErr
+                              ? "text-danger"
+                              : "text-text-primary",
+                    )}>
+                    {status ??
+                        (side.answer === "not recorded" ? "—" : side.answer)}
+                </strong>
+                {statusText && (
+                    <span className="text-text-secondary text-xs font-medium">
+                        {statusText}
+                    </span>
+                )}
+            </div>
+            {attempts.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {attempts.map((round) => (
+                        <span
+                            key={round.stepId}
+                            className={cn(
+                                "rounded-md border px-1.5 py-0.5 font-mono text-[11px]",
+                                round.lost
+                                    ? "border-danger/35 bg-danger/10 text-danger"
+                                    : "border-card-lv3/50 bg-card-lv2 text-text-secondary",
+                            )}>
+                            {round.status ?? round.answer}
+                        </span>
+                    ))}
+                </div>
             )}
         </div>
+    );
+};
+
+function richTextToPlain(sentences: ReturnType<typeof whatHappened>): string {
+    return sentences
+        .map((sentence) =>
+            sentence
+                .map((part) => (typeof part === "string" ? part : part.text))
+                .join(""),
+        )
+        .join(" ")
+        .trim();
+}
+
+function buildFixPrompt(
+    finding: Finding,
+    baseLabel: string,
+    story: ReturnType<typeof whatHappened>,
+): string {
+    const lines: string[] = [
+        `Fix the regression detected by Kodus Proof on \`${finding.route}\`.`,
+        "",
+        `Finding: ${findingHeadline(finding)}`,
+    ];
+    if (finding.purpose?.trim()) {
+        lines.push(`Goal: ${finding.purpose.trim()}`);
+    }
+    const summary = richTextToPlain(story);
+    if (summary) {
+        lines.push(`What happened: ${summary}`);
+    }
+    lines.push(
+        `Base (${baseLabel}): ${finding.base.answer}` +
+            (finding.base.rounds.length
+                ? ` (${finding.base.rounds.map((r) => r.status ?? r.answer).join(", ")})`
+                : ""),
+        `This PR: ${finding.pr.answer}` +
+            (finding.pr.rounds.length
+                ? ` (${finding.pr.rounds.map((r) => r.status ?? r.answer).join(", ")})`
+                : ""),
+    );
+    const failedBrowserStep = finding.lanes?.pr.browser?.steps.find(
+        (s) => !s.ok,
+    );
+    if (failedBrowserStep) {
+        lines.push(
+            `Failed browser step: ${failedBrowserStep.label}` +
+                (failedBrowserStep.error ? ` (${failedBrowserStep.error})` : ""),
+        );
+    }
+    const consoleErrors =
+        finding.lanes?.pr.browser?.console.filter((c) => c.level === "error") ??
+        [];
+    if (consoleErrors.length) {
+        lines.push(
+            "Console errors on this PR:",
+            ...consoleErrors.map((e) => `- ${e.text}`),
+        );
+    }
+    if (finding.diffRef) {
+        lines.push(
+            `Changed code: ${finding.diffRef.file}${finding.diffRef.line ? `:${finding.diffRef.line}` : ""}`,
+        );
+    }
+    lines.push(
+        "",
+        `Investigate why \`${finding.route}\` regressed compared to \`${baseLabel}\` and fix it without breaking the intent of this PR.`,
+    );
+    return lines.join("\n");
+}
+
+const CopyPromptButton = ({
+    finding,
+    baseLabel,
+    story,
+}: {
+    finding: Finding;
+    baseLabel: string;
+    story: ReturnType<typeof whatHappened>;
+}) => {
+    const [copied, setCopied] = useState(false);
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(
+                buildFixPrompt(finding, baseLabel, story),
+            );
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 2000);
+        } catch {
+            // Clipboard unavailable in restricted contexts.
+        }
+    };
+    return (
+        <Button
+            size="xs"
+            variant="helper"
+            leftIcon={
+                copied ? (
+                    <CheckIcon className="text-success" />
+                ) : (
+                    <CopyIcon />
+                )
+            }
+            onClick={copy}>
+            {copied ? "Copied prompt" : "Copy prompt"}
+        </Button>
     );
 };
 
@@ -344,7 +477,12 @@ export const FindingCard = ({
         url: pullRequestUrl,
         headSha: finding.pr.sha,
     });
-    const [, ...story] = whatHappened(finding, { codeRef, bootFailure });
+    const [leadStory, ...restStory] = whatHappened(finding, {
+        codeRef,
+        bootFailure,
+    });
+    const story =
+        restStory.length > 0 ? restStory : leadStory ? [leadStory] : [];
     const hasAttempts = [finding.base, finding.pr].some((side) =>
         side.rounds.some((round) => round.answer !== "not recorded"),
     );
@@ -365,7 +503,7 @@ export const FindingCard = ({
     const prFailed = prStatus !== undefined && prStatus >= 400;
     const proof = findingProof(finding);
     const browserLanes =
-        focused && finding.lanes && hasBrowserEvidence(finding.lanes)
+        finding.lanes && hasBrowserEvidence(finding.lanes)
             ? finding.lanes
             : undefined;
     const hunk =
@@ -377,252 +515,171 @@ export const FindingCard = ({
             id={findingAnchorId(finding.probeId)}
             aria-labelledby={titleId}
             className={cn(
-                "bg-card-lv2/40 flex scroll-mt-24 flex-col gap-4 rounded-xl p-5",
-                focused
-                    ? "border-border border"
-                    : real && "ring-danger/40 ring-1",
+                "bg-card-lv1 flex scroll-mt-24 flex-col overflow-hidden rounded-xl border",
+                real ? "border-danger/35" : "border-card-lv3/60",
             )}>
-            <header className="flex flex-col items-start gap-2">
-                {focused && (
-                    <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
-                )}
-                <h3
-                    id={titleId}
-                    className={cn(
-                        "text-text-primary flex flex-wrap items-center gap-x-3 gap-y-1 font-semibold",
-                        focused ? "text-lg" : "text-base",
-                    )}>
-                    {!focused && real && (
-                        <span aria-hidden className="text-danger">
-                            ✕
-                        </span>
-                    )}
-                    <span>{findingHeadline(finding)}</span>
-                    {!focused && (
-                        <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
-                    )}
-                    {!focused && finding.via && <ViaNote via={finding.via} />}
-                </h3>
-                {!focused && finding.purpose?.trim() && (
-                    <p className="text-text-tertiary truncate text-xs">
-                        {finding.purpose.trim()}
-                    </p>
-                )}
-            </header>
-
-            {finding.boot ? (
-                <p className="text-text-secondary text-sm">
-                    {bootFailure?.side === "pr"
-                        ? bootFailure.title
-                        : "No request was sent: this PR never got ready."}
-                </p>
-            ) : browserLanes ? (
-                <BrowserEvidence
-                    key={finding.probeId}
-                    runId={runId}
-                    lanes={browserLanes}
-                    baseLabel={baseLabel}
-                />
-            ) : focused ? (
-                <section
-                    aria-label="Base and pull request comparison"
-                    className="flex flex-col gap-3">
+            <header className="border-card-lv3/45 flex flex-col gap-2 border-b px-5 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                        <code className="bg-card-lv2 rounded px-2 py-1 text-xs">
-                            {proof.request}
-                        </code>
-                        {finding.purpose?.trim() && (
-                            <span className="text-text-secondary text-sm">
-                                {finding.purpose.trim()}
-                            </span>
+                        <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
+                        {!finding.boot && (
+                            <code className="border-card-lv3/50 bg-card-lv2 text-text-secondary rounded-md border px-2 py-0.5 font-mono text-xs">
+                                {proof.request}
+                            </code>
                         )}
+                        {finding.via && <ViaNote via={finding.via} />}
                     </div>
-                    <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-stretch">
-                        <ComparisonAnswer
-                            side={finding.base}
-                            label={`Base · ${baseLabel}`}
-                            highlight={false}
-                        />
-                        <ArrowRightIcon
-                            aria-hidden
-                            className="text-text-tertiary hidden size-4 self-center sm:block"
-                        />
-                        <ComparisonAnswer
-                            side={finding.pr}
-                            label="This PR"
-                            highlight={real}
-                        />
-                    </div>
-                    {basePassed && prFailed && (
-                        <p className="text-text-secondary text-sm">
-                            The same request succeeded on {baseLabel} and failed
-                            on this PR.
-                        </p>
-                    )}
-                    {baseStatus !== undefined &&
-                        baseStatus >= 400 &&
-                        prFailed && (
-                            <p className="text-text-secondary text-sm">
-                                Both sides returned errors. Review the attempts
-                                to see how they differed.
-                            </p>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        {finding.reproducible && (
+                            <ReproduceFinding
+                                runId={runId}
+                                probeId={finding.probeId}
+                                entryPoint={finding.entryPoint}
+                            />
                         )}
-                </section>
-            ) : (
-                <section aria-label="Proof">
-                    <pre className="bg-card-lv2 overflow-x-auto rounded-lg px-3 py-2 font-mono text-xs leading-5">
-                        <div className="text-text-primary">{proof.request}</div>
-                        <div className="text-text-secondary">
-                            {baseLabel.padEnd(4)} {proof.base}
-                        </div>
-                        <div
-                            className={
-                                real ? "text-danger" : "text-text-primary"
-                            }>
-                            {"PR".padEnd(Math.max(4, baseLabel.length))}{" "}
-                            {proof.pr}
-                        </div>
-                    </pre>
-                </section>
-            )}
-
-            {!focused && codeRef && (
-                <WhereChanged codeRef={codeRef} hunk={hunk} />
-            )}
-
-            {focused && codeRef && (
-                <details className="group/details border-border border-t pt-3">
-                    <summary className="text-text-primary flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium [&::-webkit-details-marker]:hidden">
-                        <ChevronRightIcon
-                            aria-hidden
-                            className="size-4 group-open/details:rotate-90"
+                        <CopyPromptButton
+                            finding={finding}
+                            baseLabel={baseLabel}
+                            story={story}
                         />
-                        Changed line
-                    </summary>
-                    <div className="mt-3">
-                        <WhereChanged codeRef={codeRef} hunk={hunk} />
-                    </div>
-                </details>
-            )}
-
-            {(finding.reproducible || onMarkIntended || onVote) && (
-                <div className="flex flex-wrap items-center gap-3">
-                    {finding.reproducible && (
-                        <ReproduceFinding
-                            runId={runId}
-                            probeId={finding.probeId}
-                            entryPoint={finding.entryPoint}
-                        />
-                    )}
-                    {!finding.intended && onMarkIntended && (
-                        <Button
-                            size="xs"
-                            variant={
-                                finding.matchesExpectation &&
-                                !finding.markedIntended
-                                    ? "primary-dark"
-                                    : "helper"
-                            }
-                            loading={intentPending}
-                            aria-describedby={titleId}
-                            onClick={() =>
-                                onMarkIntended(!finding.markedIntended)
-                            }>
-                            {finding.markedIntended
-                                ? "Undo intended"
-                                : "Mark as intended"}
-                        </Button>
-                    )}
-                    {onVote && (
-                        <span className="ml-auto flex items-center gap-2">
-                            <span className="text-text-secondary text-xs">
-                                Was this useful?
-                            </span>
+                        {onVote && (
                             <PathFeedback
                                 feedback={feedback}
                                 onVote={onVote}
                                 pending={votePending}
                                 entryPoint={finding.entryPoint}
                             />
-                        </span>
-                    )}
+                        )}
+                    </div>
                 </div>
-            )}
+                <h3
+                    id={titleId}
+                    className="text-text-primary text-base font-semibold">
+                    {findingHeadline(finding)}
+                </h3>
+                {finding.purpose?.trim() && (
+                    <p className="text-text-secondary text-xs">
+                        {finding.purpose.trim()}
+                    </p>
+                )}
+            </header>
+
+            <div className="flex flex-col gap-4 px-5 py-4">
+                {finding.boot ? (
+                    <p className="text-text-secondary text-sm">
+                        {bootFailure?.side === "pr"
+                            ? bootFailure.title
+                            : "No request was sent: this PR never got ready."}
+                    </p>
+                ) : browserLanes ? (
+                    <BrowserEvidence
+                        key={finding.probeId}
+                        runId={runId}
+                        lanes={browserLanes}
+                        baseLabel={baseLabel}
+                    />
+                ) : (
+                    <section
+                        aria-label="Base and pull request comparison"
+                        className="flex flex-col gap-2.5">
+                        <div className="grid gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-stretch">
+                            <ComparisonAnswer
+                                side={finding.base}
+                                label={`Base · ${baseLabel}`}
+                                highlight={false}
+                            />
+                            <ArrowRightIcon
+                                aria-hidden
+                                className="text-text-tertiary hidden size-4 self-center sm:block"
+                            />
+                            <ComparisonAnswer
+                                side={finding.pr}
+                                label="This PR"
+                                highlight={real}
+                            />
+                        </div>
+                        {basePassed && prFailed && (
+                            <p className="text-text-secondary text-xs">
+                                Same request passed on {baseLabel} and failed on
+                                this PR.
+                            </p>
+                        )}
+                    </section>
+                )}
+
+                {finding.matchesExpectation && (
+                    <p
+                        role="note"
+                        className="bg-card-lv2 text-text-secondary rounded-xl px-4 py-3 text-sm">
+                        New behavior that matches what this PR says it does.
+                        Kody expected{" "}
+                        <code className="text-text-primary font-mono">
+                            {finding.expected?.trim()}
+                        </code>{" "}
+                        and this PR answered it; {baseLabel} answered{" "}
+                        <code className="text-text-primary font-mono">
+                            {finding.base.answer}
+                        </code>
+                        . Confirm it is intended.
+                    </p>
+                )}
+                {story.length > 0 && (
+                    <p className="text-text-secondary text-sm leading-6">
+                        {story.map((sentence, i) => (
+                            <span key={i}>
+                                {i > 0 && " "}
+                                <RichTextView text={sentence} />
+                            </span>
+                        ))}
+                    </p>
+                )}
+                {leafSentence(finding) && (
+                    <div className="flex flex-col gap-2">
+                        <p className="text-text-secondary text-sm leading-6">
+                            {leafSentence(finding)}
+                        </p>
+                        <ul className="bg-card-lv2 flex flex-col gap-1 rounded-xl p-4 font-mono text-xs">
+                            {[
+                                ...(
+                                    finding.leafChanges?.undescribed ?? []
+                                ).map((l) => ({ l, described: false })),
+                                ...(finding.leafChanges?.described ?? []).map(
+                                    (l) => ({ l, described: true }),
+                                ),
+                            ].map(({ l, described }) => (
+                                <li
+                                    key={`${described}-${l.path}`}
+                                    className="break-all">
+                                    <span className="text-text-primary">
+                                        {l.path}
+                                    </span>{" "}
+                                    <span className="text-text-secondary">
+                                        {l.base ?? "—"} → {l.pr ?? "—"}
+                                    </span>{" "}
+                                    <span className="text-text-tertiary font-sans">
+                                        {described
+                                            ? "described"
+                                            : "not described"}
+                                    </span>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
+
+                {codeRef && <WhereChanged codeRef={codeRef} hunk={hunk} />}
+            </div>
 
             {hasTechnicalDetails && (
-                <details
-                    className={cn(
-                        "group/details",
-                        focused && "border-border border-t pt-3",
-                    )}>
-                    <summary className="text-text-secondary focus-visible:ring-ring flex cursor-pointer list-none items-center gap-1 rounded text-sm focus-visible:ring-3 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
+                <details className="group/details border-card-lv3/45 border-t">
+                    <summary className="hover:bg-card-lv2/30 focus-visible:bg-card-lv2/50 focus-visible:ring-primary-light/40 text-text-secondary flex cursor-pointer list-none items-center gap-2 px-5 py-3 text-xs font-medium outline-none transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
                         <ChevronRightIcon
                             aria-hidden
-                            className="size-4 transition-transform group-open/details:rotate-90"
+                            className="text-text-tertiary size-4 transition-transform group-open/details:rotate-90"
                         />
-                        {focused ? "Attempts and logs" : "Details"}
+                        {focused ? "Attempts and logs" : "Attempts, diff and logs"}
                     </summary>
-                    <div className="mt-3 flex flex-col gap-4">
-                        {finding.matchesExpectation && (
-                            <p
-                                role="note"
-                                className="bg-card-lv2 text-text-secondary rounded-xl px-4 py-3 text-sm">
-                                New behavior that matches what this PR says it
-                                does. Kody expected{" "}
-                                <code className="text-text-primary font-mono">
-                                    {finding.expected?.trim()}
-                                </code>{" "}
-                                and this PR answered it; {baseLabel} answered{" "}
-                                <code className="text-text-primary font-mono">
-                                    {finding.base.answer}
-                                </code>
-                                . Confirm it is intended.
-                            </p>
-                        )}
-                        {story.length > 0 && (
-                            <p className="text-text-secondary text-sm leading-6">
-                                {story.map((sentence, i) => (
-                                    <span key={i}>
-                                        {i > 0 && " "}
-                                        <RichTextView text={sentence} />
-                                    </span>
-                                ))}
-                            </p>
-                        )}
-                        {leafSentence(finding) && (
-                            <div className="flex flex-col gap-2">
-                                <p className="text-text-secondary text-sm leading-6">
-                                    {leafSentence(finding)}
-                                </p>
-                                <ul className="bg-card-lv2 flex flex-col gap-1 rounded-xl p-4 font-mono text-xs">
-                                    {[
-                                        ...(
-                                            finding.leafChanges?.undescribed ??
-                                            []
-                                        ).map((l) => ({ l, described: false })),
-                                        ...(
-                                            finding.leafChanges?.described ?? []
-                                        ).map((l) => ({ l, described: true })),
-                                    ].map(({ l, described }) => (
-                                        <li
-                                            key={`${described}-${l.path}`}
-                                            className="break-all">
-                                            <span className="text-text-primary">
-                                                {l.path}
-                                            </span>{" "}
-                                            <span className="text-text-secondary">
-                                                {l.base ?? "—"} → {l.pr ?? "—"}
-                                            </span>{" "}
-                                            <span className="text-text-tertiary font-sans">
-                                                {described
-                                                    ? "described"
-                                                    : "not described"}
-                                            </span>
-                                        </li>
-                                    ))}
-                                </ul>
-                            </div>
-                        )}
+                    <div className="border-card-lv3/35 bg-background/35 flex flex-col gap-4 border-t px-5 py-4">
                         {!finding.boot && (
                             <>
                                 <ResponseDiffTable
@@ -736,33 +793,66 @@ export const RunFindingsView = ({
     const baseLabel =
         recordedBaseLabel ?? findings[0]?.baseLabel ?? baseVersionLabel();
     if (findings.length === 0) {
-        const [title, body] = missing
-            ? [
-                  "The finding is not in this Run's record yet",
-                  "The check counted a regression, but the request and both answers are not here. Kody's comment on the pull request has what it measured.",
-              ]
+        const state = missing
+            ? {
+                  tone: "warning" as const,
+                  title: "Regression recorded — details unavailable",
+                  body: "The check counted a regression, but the request and answers are not in this Run's record. Check Kody's PR comment.",
+              }
             : live
-              ? [
-                    "No findings yet",
-                    `A finding shows here first as soon as ${baseLabel} and this PR answer differently.`,
-                ]
+              ? {
+                    tone: "live" as const,
+                    title: "Running Proof checks…",
+                    body: `Findings appear here as soon as ${baseLabel} and this PR answer differently.`,
+                }
               : compared
-                ? [
-                      "No findings",
-                      newEndpoints > 0
-                          ? `Apart from the ${newEndpoints === 1 ? "route" : `${newEndpoints} routes`} this PR adds, which ${baseLabel} does not have (What Kody tested), ${baseLabel} and this PR answered the same on every path Kody reached. A finding would show here first, with the request, what ${baseLabel} and this PR answered, and a command to reproduce it.`
-                          : `On every path Kody reached, ${baseLabel} and this PR answered the same. A finding would show here first, with the request, what ${baseLabel} and this PR answered, and a command to reproduce it.`,
-                  ]
-                : [
-                      "Nothing was compared",
-                      `Kody got no answer from ${baseLabel} and this PR on the same path, so there is no finding either way. What Kody tested says why.`,
-                  ];
+                ? {
+                      tone: "ok" as const,
+                      title: "No regressions found",
+                      body:
+                          newEndpoints > 0
+                              ? `Matched ${baseLabel} on every shared path (${newEndpoints} new ${newEndpoints === 1 ? "route" : "routes"} added by this PR).`
+                              : `Matched ${baseLabel} on every tested path.`,
+                  }
+                : {
+                      tone: "warning" as const,
+                      title: "Could not compare base and PR",
+                      body: `No shared path answered on both ${baseLabel} and this PR. See the breakdown below.`,
+                  };
         return (
-            <div className="bg-card-lv2 flex flex-col gap-1 rounded-xl px-4 py-4">
-                <span className="text-text-primary text-sm font-medium">
-                    {title}
-                </span>
-                <span className="text-text-secondary text-sm">{body}</span>
+            <div
+                className={cn(
+                    "bg-card-lv1 flex items-start gap-3 rounded-xl border px-4 py-3.5",
+                    state.tone === "ok"
+                        ? "border-success/30"
+                        : state.tone === "warning"
+                          ? "border-warning/30"
+                          : "border-card-lv3/60",
+                )}>
+                {state.tone === "ok" ? (
+                    <CheckCircle2Icon
+                        aria-hidden
+                        className="text-success mt-0.5 size-4 shrink-0"
+                    />
+                ) : state.tone === "warning" ? (
+                    <AlertTriangleIcon
+                        aria-hidden
+                        className="text-warning mt-0.5 size-4 shrink-0"
+                    />
+                ) : (
+                    <span
+                        aria-hidden
+                        className="bg-primary-light mt-1.5 size-2 shrink-0 animate-pulse rounded-full"
+                    />
+                )}
+                <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-text-primary text-sm font-semibold">
+                        {state.title}
+                    </span>
+                    <span className="text-text-secondary text-xs">
+                        {state.body}
+                    </span>
+                </div>
             </div>
         );
     }

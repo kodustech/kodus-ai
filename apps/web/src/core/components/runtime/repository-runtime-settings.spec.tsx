@@ -139,7 +139,7 @@ describe("the Kody Runtime section of Code Review routing", () => {
 
         expect(screen.queryByRole("table")).not.toBeInTheDocument();
         expect(
-            screen.getByRole("heading", { name: "Run policy for shop" }),
+            screen.getByText("This policy applies to PRs routed to shop."),
         ).toBeInTheDocument();
         expect(
             screen.getByRole("combobox", { name: "When it runs" }),
@@ -150,15 +150,15 @@ describe("the Kody Runtime section of Code Review routing", () => {
         );
     });
 
-    it("starts with the repository's saved policy", () => {
+    it("uses On request when a repository has no active rules", () => {
         render(<RuntimeRoutingSection repositoryId="repo-2" />);
 
         expect(
             screen.getByRole("combobox", { name: "When it runs" }),
-        ).toHaveTextContent("Off");
+        ).toHaveTextContent("On request");
         expect(
             screen.getByRole("combobox", { name: "Who may ask @kody runtime" }),
-        ).toBeDisabled();
+        ).toHaveTextContent("Maintainers and admins");
         expect(
             screen.getByRole("button", { name: "Save Runtime settings" }),
         ).toBeDisabled();

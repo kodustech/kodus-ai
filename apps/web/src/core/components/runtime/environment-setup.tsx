@@ -4,6 +4,11 @@ import { useEffect, useId, useState, type ComponentProps } from "react";
 import { StuckNotice } from "@components/runtime/stuck-notice";
 import { Button } from "@components/ui/button";
 import { toast } from "@components/ui/toaster/use-toast";
+import {
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
+} from "@components/ui/tooltip";
 import { usePermissionOnEvery } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import type {
@@ -81,13 +86,12 @@ export const SetupEnvironmentButton = ({
     const busy = isEnvironmentBusy(env);
     const label = setupActionLabel(env);
     const named = name ? `${label.replace(/…$/, "")} ${name}` : label;
-    return (
+    const button = (
         <Button
             size={iconOnly ? "icon-sm" : size}
             variant={iconOnly ? "helper" : variant}
             leftIcon={iconOnly ? undefined : <RotateCcwIcon />}
             aria-label={iconOnly ? named : undefined}
-            title={iconOnly ? named : undefined}
             loading={setup.isPending}
             disabled={busy || setup.isPending}
             onClick={() =>
@@ -104,6 +108,17 @@ export const SetupEnvironmentButton = ({
             }>
             {iconOnly ? <RotateCcwIcon /> : label}
         </Button>
+    );
+    if (!iconOnly) return button;
+    return (
+        <Tooltip>
+            <TooltipTrigger asChild>{button}</TooltipTrigger>
+            <TooltipContent className="text-xs">
+                {busy
+                    ? label
+                    : "Rebuild environment from default branch"}
+            </TooltipContent>
+        </Tooltip>
     );
 };
 

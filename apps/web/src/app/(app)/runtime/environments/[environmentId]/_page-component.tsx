@@ -497,6 +497,59 @@ export const EnvironmentDetailPage = ({
                                                 </NextLink>
                                             )}
                                     </RuntimeSection>
+                                    <RuntimeDisclosure
+                                        id={ENVIRONMENT_SECTION.setup}
+                                        title="Last setup"
+                                        summary={setupTakeaway(env)}
+                                        defaultOpen={isEnvironmentBusy(env)}>
+                                        <EnvironmentSetupCard env={env} />
+                                        {repositories.some(
+                                            (repo) => repo.lastSetupSha,
+                                        ) && (
+                                            <TableContainer>
+                                                <Table aria-label="Repository commits in the last setup">
+                                                    <TableBody>
+                                                        {repositories.map(
+                                                            (repo) => (
+                                                                <TableRow
+                                                                    key={
+                                                                        repo.repositoryId
+                                                                    }>
+                                                                    <TableCell>
+                                                                        {repo.fullName ||
+                                                                            repo.repositoryName}
+                                                                    </TableCell>
+                                                                    <TableCell>
+                                                                        {repo.lastSetupSha ? (
+                                                                            <code
+                                                                                title={
+                                                                                    repo.lastSetupSha
+                                                                                }>
+                                                                                {shortSha(
+                                                                                    repo.lastSetupSha,
+                                                                                )}
+                                                                            </code>
+                                                                        ) : (
+                                                                            <span className="text-text-tertiary">
+                                                                                Not
+                                                                                in
+                                                                                the
+                                                                                last
+                                                                                setup
+                                                                            </span>
+                                                                        )}
+                                                                    </TableCell>
+                                                                </TableRow>
+                                                            ),
+                                                        )}
+                                                    </TableBody>
+                                                </Table>
+                                            </TableContainer>
+                                        )}
+                                        <KodyAttempts
+                                            learn={env.setup?.learn}
+                                        />
+                                    </RuntimeDisclosure>
                                 </div>
                                 {env.machineSize !== undefined && (
                                     <RuntimeSection
@@ -643,54 +696,16 @@ export const EnvironmentDetailPage = ({
                             setupAction={<SetupEnvironmentButton env={env} />}
                         />
                         <RepositoryRecipe env={env} />
+                        <RuntimeDisclosure
+                            id={ENVIRONMENT_SECTION.setup}
+                            title="Last setup"
+                            summary={setupTakeaway(env)}
+                            defaultOpen={isEnvironmentBusy(env)}>
+                            <EnvironmentSetupCard env={env} />
+                            <KodyAttempts learn={env.setup?.learn} />
+                        </RuntimeDisclosure>
                     </>
                 )}
-                <RuntimeDisclosure
-                    id={ENVIRONMENT_SECTION.setup}
-                    title="Last setup"
-                    summary={setupTakeaway(env)}
-                    defaultOpen={isEnvironmentBusy(env)}>
-                    <p className="text-text-secondary max-w-2xl text-sm">
-                        A setup installs the repository on a clean machine,
-                        starts it with the setup file and checks that it
-                        answers. Runs start from the last setup that finished
-                        ready; the pull request&apos;s code never runs here.
-                    </p>
-                    <EnvironmentSetupCard env={env} />
-                    {repositories.some((repo) => repo.lastSetupSha) && (
-                        <TableContainer>
-                            <Table aria-label="Repository commits in the last setup">
-                                <TableBody>
-                                    {repositories.map((repo) => (
-                                        <TableRow key={repo.repositoryId}>
-                                            <TableCell>
-                                                {repo.fullName ||
-                                                    repo.repositoryName}
-                                            </TableCell>
-                                            <TableCell>
-                                                {repo.lastSetupSha ? (
-                                                    <code
-                                                        title={
-                                                            repo.lastSetupSha
-                                                        }>
-                                                        {shortSha(
-                                                            repo.lastSetupSha,
-                                                        )}
-                                                    </code>
-                                                ) : (
-                                                    <span className="text-text-tertiary">
-                                                        Not in the last setup
-                                                    </span>
-                                                )}
-                                            </TableCell>
-                                        </TableRow>
-                                    ))}
-                                </TableBody>
-                            </Table>
-                        </TableContainer>
-                    )}
-                    <KodyAttempts learn={env.setup?.learn} />
-                </RuntimeDisclosure>
 
                 <LessonsSection
                     environmentId={env.environmentId}

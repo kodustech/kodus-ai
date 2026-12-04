@@ -14,7 +14,7 @@ import { RuntimeRunEnqueuer } from '../application/runtime-run-enqueuer.service'
 import { RuntimePullRequestTriggerUseCase, UNREADABLE_REPOSITORY_WARNING_WINDOW_MS } from '../application/use-cases/pull-request-trigger.use-case';
 import { ASKED_RUNS_REACHED_DETAIL } from '../application/asked-runs';
 import { COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY } from '../domain/trigger-rules';
-import type { PullRequestHead, RuntimeGitPort, RuntimeRepoTokenIssuer, RuntimeRepositorySettingsRecord } from '../domain/ports';
+import type { PullRequestHead, RuntimeGitPort, RuntimeRepoTokenIssuer, RuntimeRepositorySettingsRecord, RuntimeReviewSettingsReader } from '../domain/ports';
 import { CodeManagementRepoTokenIssuer } from '../infrastructure/repo-token-issuer.adapter';
 import { BASE_SHA, clock, config, FakeOutbox, NOW, ORG, REPO, run, SECRET, SHA, runtimeReleaseGate, storeWith, TEAM } from './fixtures';
 import { InMemoryPublicationStore, InMemoryRunTargetStore } from '@libs/runtime-publish/testing';
@@ -47,6 +47,7 @@ const rules = (patch: Partial<RuntimeRepositorySettingsRecord> = {}): RuntimeRep
 
 async function setup(opts: {
     settings?: RuntimeRepositorySettingsRecord[];
+    reviewSettings?: RuntimeReviewSettingsReader;
     runs?: ReturnType<typeof run>[];
     head?: PullRequestHead | null;
     setupState?: 'active' | 'setting_up' | 'blocked' | null;
@@ -120,6 +121,7 @@ async function setup(opts: {
         runtimeReleaseGate(opts.released ?? true),
         opts.suiteCi as any,
         opts.descriptions,
+        opts.reviewSettings,
     );
     const requested = () => outbox.rows.filter((r) => r.payload.event_name === 'runtime.run.requested').map((r) => RuntimeRunRequestedSchema.parse(stripType(r.payload.payload)));
     const cancels = () => outbox.rows.filter((r) => r.payload.event_name === 'runtime.run.cancel_requested').map((r) => RuntimeRunCancelRequestedSchema.parse(stripType(r.payload.payload)));
@@ -200,6 +202,24 @@ describe('Runtime PR trigger (PR 2)', () => {
         const s = await setup({ released: false, runs: [run({ state: 'testing' })], head: { headSha: SHA, baseSha: BASE_SHA, fork: false, state: 'closed' } });
         await expect(s.useCase.execute(event({ event: 'closed' }))).resolves.toEqual({ action: 'cancelled', reason: 'pr_closed' });
         expect(s.cancels()).toHaveLength(1);
+    });
+
+    it('honors the review preference before running matching environment rules', async () => {
+        const s = await setup({ reviewSettings: { load: async () => () => false } });
+        await expect(s.useCase.execute(event())).resolves.toEqual({ action: 'skipped', reason: 'off' });
+        expect(s.requested()).toHaveLength(0);
+        expect(s.pool.onPullRequest).not.toHaveBeenCalled();
+    });
+
+    it('enables a prepared environment on request without activating automatic tests', async () => {
+        const s = await setup({
+            settings: [],
+            canWrite: true,
+            reviewSettings: { load: async () => () => true },
+        });
+        await expect(s.useCase.execute(event())).resolves.toEqual({ action: 'skipped', reason: 'on_request_only' });
+        await expect(s.useCase.execute(event({ event: 'comment', commenter: { id: '42', login: 'maria' } })))
+            .resolves.toMatchObject({ action: 'enqueued', trigger: 'comment' });
     });
 
     it('a PR that matches a rule enqueues a Run with its publish target, from the outbox envelope', async () => {
@@ -757,5 +777,80 @@ describe('the PR author\'s description when the code review replaced it', () => 
         const descriptions = new RuntimePullRequestDescriptions(failing);
         await expect(descriptions.remember({ organizationId: ORG, repositoryId: REPO, prNumber: 7 }, AUTHOR)).resolves.toBeUndefined();
         expect(await descriptions.forRun({ organizationId: ORG, repositoryId: REPO, prNumber: 7 }, KODY_ONLY)).toBe(KODY_ONLY);
+    });
+});
+
+describe('Proof review policy (runtimePolicy)', () => {
+    const withPreference = (pref: {
+        enabled?: boolean;
+        mode?: 'off' | 'manual' | 'risk' | 'automatic';
+        riskUnavailable?: 'off' | 'manual';
+        riskAssessmentActive?: boolean;
+    }) => ({
+        load: async () => () => pref,
+    });
+
+    it('when mode is risk, PR open waits for risk assessment and risk_found enqueues a Run', async () => {
+        const s = await setup({
+            settings: [rules({ mode: 'on_request' })],
+            reviewSettings: withPreference({
+                enabled: true,
+                mode: 'risk',
+                riskAssessmentActive: true,
+            }),
+        });
+        expect(await s.useCase.execute(event({ event: 'opened' }))).toEqual({
+            action: 'skipped',
+            reason: 'awaiting_risk_assessment',
+        });
+        expect(s.requested()).toHaveLength(0);
+
+        expect(
+            await s.useCase.execute(event({ event: 'risk_found' })),
+        ).toMatchObject({ action: 'enqueued', trigger: 'pull_request' });
+        expect(s.requested()).toHaveLength(1);
+    });
+
+    it('when mode is risk and risk assessment is off, falls back to on-request or off per riskUnavailable', async () => {
+        const manualFallback = await setup({
+            settings: [rules({ mode: 'rules' })],
+            reviewSettings: withPreference({
+                enabled: true,
+                mode: 'risk',
+                riskUnavailable: 'manual',
+                riskAssessmentActive: false,
+            }),
+        });
+        expect(
+            await manualFallback.useCase.execute(event({ event: 'opened' })),
+        ).toEqual({ action: 'skipped', reason: 'on_request_only' });
+
+        const offFallback = await setup({
+            settings: [rules({ mode: 'rules' })],
+            reviewSettings: withPreference({
+                enabled: true,
+                mode: 'risk',
+                riskUnavailable: 'off',
+                riskAssessmentActive: false,
+            }),
+        });
+        expect(
+            await offFallback.useCase.execute(event({ event: 'opened' })),
+        ).toEqual({ action: 'skipped', reason: 'off' });
+    });
+
+    it('when mode is automatic, enqueues eligible PRs even when environment mode is on_request', async () => {
+        const s = await setup({
+            settings: [rules({ mode: 'on_request' })],
+            reviewSettings: withPreference({
+                enabled: true,
+                mode: 'automatic',
+            }),
+        });
+        expect(await s.useCase.execute(event({ event: 'opened' }))).toMatchObject({
+            action: 'enqueued',
+            trigger: 'pull_request',
+        });
+        expect(s.requested()).toHaveLength(1);
     });
 });

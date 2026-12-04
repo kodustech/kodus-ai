@@ -6,7 +6,14 @@ import {
 
 const CODE_REVIEW_ROUTE_OVERRIDE_PATH_PREFIXES: Record<string, string[]> = {
     "risk": ["riskAssessmentActive", "riskCriteria"],
-    "routing": ["reviewMode", "riskReviewRouting", "byokModelId", "byokModel"],
+    "routing": [
+        "reviewMode",
+        "riskReviewRouting",
+        "runtimeEnabled",
+        "runtimePolicy",
+        "byokModelId",
+        "byokModel",
+    ],
     "general": [
         "ignorePaths",
         "baseBranches",

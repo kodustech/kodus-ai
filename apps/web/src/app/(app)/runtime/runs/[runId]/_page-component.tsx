@@ -1,11 +1,10 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import NextLink from "next/link";
 import { useSearchParams } from "next/navigation";
 import { BootFailurePanel } from "@components/runtime/boot-failure";
 import { ConnectedFindings } from "@components/runtime/connected-findings";
-import { RuntimeDisclosure } from "@components/runtime/disclosure";
 import {
     RuntimeEmptyState,
     RuntimeErrorState,
@@ -23,6 +22,7 @@ import { RunSuiteTab } from "@components/runtime/run-suite";
 import { RunTimingView } from "@components/runtime/run-timing";
 import { RunWorkspaceSection } from "@components/runtime/run-workspace";
 import { Fact, RuntimeSection } from "@components/runtime/section";
+import { StatusChip } from "@components/runtime/status-chip";
 import { StuckNotice } from "@components/runtime/stuck-notice";
 import { Heading } from "@components/ui/heading";
 import { LinkTab, LinkTabs } from "@components/ui/link-tabs";
@@ -35,7 +35,13 @@ import {
     formatEstimatedUsd,
     shortSha,
 } from "@services/runtime/format";
-import { cellOwnerLabel, isTerminalRunState } from "@services/runtime/labels";
+import {
+    cellOwnerLabel,
+    isTerminalRunState,
+    runStateLabel,
+    runStateTone,
+} from "@services/runtime/labels";
+import { cn } from "src/core/utils/components";
 import { baseVersionLabel } from "@services/runtime/model/base-version";
 import {
     bootFailureOf,
@@ -134,6 +140,9 @@ const whatWasRunningLine = (
         .join(" · ");
 
 export const RunDetailPage = ({ runId }: { runId: string }) => {
+    const [detailTab, setDetailTab] = useState<
+        "logs" | "environment" | "cost"
+    >("logs");
     const runQuery = useRuntimeRun(runId);
     const run = runQuery.data ?? undefined;
     // Started a moment ago ("Run again", "Run on this PR"): the worker has
@@ -224,9 +233,9 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                             It may belong to another organization, or the Run
                             was never recorded.{" "}
                             <NextLink
-                                href="/runtime/runs"
+                                href="/pull-requests"
                                 className="text-primary-light hover:underline">
-                                Back to runs
+                                Back to reviews
                             </NextLink>
                         </RuntimeEmptyState>
                     )}
@@ -246,44 +255,59 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
               ? "The step-by-step stream of this Run is gone (it is kept 30 days): the log shows what the Run record kept."
               : undefined;
     const openPrClass =
-        "bg-card-lv2 text-text-primary focus-visible:ring-ring inline-flex min-h-12 items-center gap-2 rounded-xl px-6 text-sm font-semibold hover:brightness-120 focus-visible:ring-3 focus-visible:outline-none";
+        "border-card-lv3/60 bg-card-lv2/70 text-text-primary hover:bg-card-lv2 inline-flex min-h-10 items-center gap-2 rounded-xl border px-4 text-sm font-medium transition-colors";
 
     const elapsed =
         timing.totalMs !== undefined
             ? formatDurationMs(timing.totalMs)
             : undefined;
+    const regressions = findings.filter(
+        (f) => !f.intended && !f.matchesExpectation,
+    ).length;
 
     return (
         <Page.Root>
             <Page.Header>
                 <div className="flex min-w-0 flex-col gap-2">
                     <NextLink
-                        href={`/runtime/runs?repositoryId=${encodeURIComponent(run.repositoryId)}`}
-                        className="text-text-secondary inline-flex min-h-11 w-fit items-center gap-1 text-sm hover:underline">
-                        <ArrowLeftIcon className="size-4" aria-hidden /> Runs of{" "}
-                        {run.repositoryName}
+                        href={`/pull-requests/${encodeURIComponent(run.repositoryId)}/${run.prNumber}?tab=runtime`}
+                        className="text-text-tertiary hover:text-text-secondary inline-flex w-fit items-center gap-1.5 text-xs transition-colors">
+                        <ArrowLeftIcon className="size-3.5" aria-hidden /> Back
+                        to PR #{run.prNumber}
                     </NextLink>
                     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                         <Heading variant="h1">
                             {run.repositoryName} #{run.prNumber}
                         </Heading>
                         {prTitle && (
-                            <span className="text-text-secondary text-lg font-medium">
+                            <span className="text-text-secondary text-base font-medium">
                                 {prTitle}
                             </span>
                         )}
                     </div>
-                    <p
-                        className="text-text-secondary text-sm"
+                    <div
+                        className="text-text-secondary flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-sm"
                         role={live ? "status" : undefined}
                         aria-live={live ? "polite" : undefined}>
-                        {runStatusLine(
-                            run,
-                            findings.filter((f) => !f.intended).length,
-                            timing.totalMs,
-                        )}
-                        {live && ` · ${STREAM_STATUS_LABEL[status]}`}
-                    </p>
+                        <StatusChip
+                            tone={
+                                run.state === "regression"
+                                    ? "alert"
+                                    : runStateTone(run.state)
+                            }>
+                            {run.state === "regression" && regressions > 0
+                                ? `${regressions} ${regressions === 1 ? "regression" : "regressions"}`
+                                : runStateLabel(run.state)}
+                        </StatusChip>
+                        <span className="text-text-tertiary text-xs">
+                            {runStatusLine(
+                                run,
+                                findings.filter((f) => !f.intended).length,
+                                timing.totalMs,
+                            )}
+                            {live && ` · ${STREAM_STATUS_LABEL[status]}`}
+                        </span>
+                    </div>
                 </div>
                 <Page.HeaderActions>
                     {pr?.url ? (
@@ -293,7 +317,7 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                             rel="noopener noreferrer"
                             className={openPrClass}>
                             Open the PR
-                            <ExternalLinkIcon className="size-4" aria-hidden />
+                            <ExternalLinkIcon className="size-3.5" aria-hidden />
                             <span className="sr-only">
                                 (opens in a new tab)
                             </span>
@@ -305,9 +329,8 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                             Open the PR
                         </NextLink>
                     )}
-                    <ApproveRunButton run={run} size="lg" />
-                    {/* The verdict card carries "Run again" when it is the thing to do: one amber button, not two. */}
-                    <RerunButton run={run} size="lg" variant="helper" />
+                    <ApproveRunButton run={run} size="md" />
+                    <RerunButton run={run} size="md" variant="helper" />
                 </Page.HeaderActions>
             </Page.Header>
 
@@ -402,15 +425,21 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                             />
                         </section>
 
-                        <RuntimeDisclosure
+                        <section
                             id="paths-tested"
-                            title="Paths tested"
-                            summary={
-                                runPaths.totalCount === 0
-                                    ? `The same request sent to ${baseLabel} and to this PR`
-                                    : `${runPaths.testedCount} of ${runPaths.totalCount} ${runPaths.totalCount === 1 ? "path" : "paths"} of this PR · the same request sent to ${baseLabel} and to this PR`
-                            }>
-                            <div className="flex flex-col gap-4">
+                            aria-label="Paths tested"
+                            className="border-card-lv3/60 bg-card-lv1 overflow-hidden rounded-xl border">
+                            <div className="border-card-lv3/45 flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5">
+                                <Heading variant="h2" className="text-sm">
+                                    Paths tested
+                                </Heading>
+                                <span className="text-text-tertiary text-xs">
+                                    {runPaths.totalCount === 0
+                                        ? `Same request sent to ${baseLabel} and this PR`
+                                        : `${runPaths.testedCount} of ${runPaths.totalCount} ${runPaths.totalCount === 1 ? "path" : "paths"} tested`}
+                                </span>
+                            </div>
+                            <div className="flex flex-col gap-4 px-5 py-4">
                                 <RunCoverageList
                                     runId={run.runId}
                                     rows={coverage}
@@ -420,93 +449,145 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                                     files={run.exercised?.files ?? []}
                                 />
                             </div>
-                        </RuntimeDisclosure>
+                        </section>
 
-                        <RuntimeDisclosure
-                            id="what-was-running"
-                            title="What was running"
-                            summary={whatWasRunningLine(
-                                run,
-                                baseLabel,
-                                workspaceRows.length,
-                            )}>
-                            <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                                <Fact label="Commits">
-                                    this PR{" "}
-                                    <code className="font-mono">
-                                        {shortSha(run.headSha)}
-                                    </code>{" "}
-                                    · {baseLabel}{" "}
-                                    <code className="font-mono">
-                                        {shortSha(run.baseSha)}
-                                    </code>
-                                </Fact>
-                                <Fact label="Environment">
-                                    <NextLink
-                                        href={environmentHref(
-                                            run.environmentId,
-                                        )}
-                                        className="text-primary-light underline-offset-2 hover:underline">
-                                        {run.repositoryName ||
-                                            "Open the environment"}
-                                    </NextLink>
-                                </Fact>
-                                <Fact label="Setup file">
-                                    {runRecipeSource(run.recipe, baseLabel)}
-                                    {run.recipe?.state !== "absent" && (
-                                        <>
-                                            {" · "}
-                                            <NextLink
-                                                href={environmentHref(
-                                                    run.environmentId,
-                                                    ENVIRONMENT_SECTION.recipe,
-                                                )}
-                                                className="text-primary-light underline-offset-2 hover:underline">
-                                                See the file
-                                            </NextLink>
-                                        </>
-                                    )}
-                                </Fact>
-                                <Fact label="Host">
-                                    {cellOwnerLabel(run.cellOwner)}
-                                </Fact>
-                            </dl>
-                            <RecipeChangedNotice run={run} />
-                            <RunWorkspaceSection
-                                embedded
-                                rows={workspaceRows}
-                                pullRequestBranch={pullRequestBranchOf(
-                                    run.workspace,
+                        <section
+                            aria-label="Run details"
+                            className="border-card-lv3/60 bg-card-lv1 overflow-hidden rounded-xl border">
+                            <div
+                                role="tablist"
+                                aria-label="Run technical details"
+                                className="border-card-lv3/45 flex flex-wrap items-center gap-1 border-b px-4 pt-2">
+                                {(
+                                    [
+                                        {
+                                            id: "logs",
+                                            label: elapsed
+                                                ? `Logs (${elapsed})`
+                                                : "Logs",
+                                        },
+                                        {
+                                            id: "environment",
+                                            label: "What was running",
+                                        },
+                                        ...(run.cost
+                                            ? [
+                                                  {
+                                                      id: "cost" as const,
+                                                      label: `Cost (${formatEstimatedUsd(run.cost.totalUsd)})`,
+                                                  },
+                                              ]
+                                            : []),
+                                    ] as const
+                                ).map((item) => {
+                                    const active = detailTab === item.id;
+                                    return (
+                                        <button
+                                            key={item.id}
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={active}
+                                            onClick={() =>
+                                                setDetailTab(item.id)
+                                            }
+                                            className={cn(
+                                                "cursor-pointer border-b-2 px-3 py-2.5 text-xs font-medium transition-colors",
+                                                active
+                                                    ? "border-primary-light text-text-primary"
+                                                    : "text-text-tertiary hover:text-text-secondary border-transparent",
+                                            )}>
+                                            {item.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="px-5 py-4">
+                                {detailTab === "logs" && (
+                                    <div
+                                        id="run-log"
+                                        className="flex flex-col gap-4">
+                                        <RunTimingView timing={timing} />
+                                        <RunLogView
+                                            runId={run.runId}
+                                            groups={log}
+                                            note={logNote}
+                                        />
+                                    </div>
                                 )}
-                            />
-                            <RunPreviewCard run={run} embedded />
-                        </RuntimeDisclosure>
-
-                        <RuntimeDisclosure
-                            id="run-log"
-                            title="Logs"
-                            summary={
-                                elapsed
-                                    ? `${elapsed} in total`
-                                    : "Not started yet"
-                            }
-                            defaultOpen={live}>
-                            <RunTimingView timing={timing} />
-                            <RunLogView
-                                runId={run.runId}
-                                groups={log}
-                                note={logNote}
-                            />
-                        </RuntimeDisclosure>
-
-                        {run.cost && (
-                            <RuntimeDisclosure
-                                id="run-cost"
-                                title="Cost"
-                                summary={`${formatEstimatedUsd(run.cost.totalUsd)} · machine time and LLM tokens at list prices`}>
-                                <RunCostBreakdown cost={run.cost} />
-                            </RuntimeDisclosure>
-                        )}
+                                {detailTab === "environment" && (
+                                    <div
+                                        id="what-was-running"
+                                        className="flex flex-col gap-4">
+                                        <p className="text-text-secondary text-xs">
+                                            {whatWasRunningLine(
+                                                run,
+                                                baseLabel,
+                                                workspaceRows.length,
+                                            )}
+                                        </p>
+                                        <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                                            <Fact label="Commits">
+                                                this PR{" "}
+                                                <code className="font-mono">
+                                                    {shortSha(run.headSha)}
+                                                </code>{" "}
+                                                · {baseLabel}{" "}
+                                                <code className="font-mono">
+                                                    {shortSha(run.baseSha)}
+                                                </code>
+                                            </Fact>
+                                            <Fact label="Environment">
+                                                <NextLink
+                                                    href={environmentHref(
+                                                        run.environmentId,
+                                                    )}
+                                                    className="text-primary-light underline-offset-2 hover:underline">
+                                                    {run.repositoryName ||
+                                                        "Open the environment"}
+                                                </NextLink>
+                                            </Fact>
+                                            <Fact label="Setup file">
+                                                {runRecipeSource(
+                                                    run.recipe,
+                                                    baseLabel,
+                                                )}
+                                                {run.recipe?.state !==
+                                                    "absent" && (
+                                                    <>
+                                                        {" · "}
+                                                        <NextLink
+                                                            href={environmentHref(
+                                                                run.environmentId,
+                                                                ENVIRONMENT_SECTION.recipe,
+                                                            )}
+                                                            className="text-primary-light underline-offset-2 hover:underline">
+                                                            See the file
+                                                        </NextLink>
+                                                    </>
+                                                )}
+                                            </Fact>
+                                            <Fact label="Host">
+                                                {cellOwnerLabel(run.cellOwner)}
+                                            </Fact>
+                                        </dl>
+                                        <RecipeChangedNotice run={run} />
+                                        <RunWorkspaceSection
+                                            embedded
+                                            rows={workspaceRows}
+                                            pullRequestBranch={pullRequestBranchOf(
+                                                run.workspace,
+                                            )}
+                                        />
+                                        <RunPreviewCard run={run} embedded />
+                                    </div>
+                                )}
+                                {detailTab === "cost" && run.cost && (
+                                    <div id="run-cost">
+                                        <RunCostBreakdown cost={run.cost} />
+                                    </div>
+                                )}
+                            </div>
+                        </section>
                     </>
                 )}
             </Page.Content>

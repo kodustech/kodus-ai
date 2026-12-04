@@ -273,21 +273,16 @@ describe("Environments table (one list)", () => {
             ).getAllByRole("listitem"),
         ).toHaveLength(1);
         const rows = bodyRows();
-        const search = rows.find((r) => r.startsWith("search"))!;
-        expect(search).toContain("Part of");
-        expect(search).toContain("its own pull requests start no Run");
-        expect(rows.find((r) => r.startsWith("billing-service"))).toContain(
-            "Its pull requests run in checkout",
-        );
+        expect(rows.some((r) => r.includes("Part of"))).toBe(false);
+        expect(rows.find((r) => r.startsWith("search"))).toBeUndefined();
+        expect(
+            rows.find((r) => r.startsWith("billing-service")),
+        ).toBeUndefined();
         expect(
             within(screen.getAllByRole("rowgroup")[1])
                 .getAllByRole("link", { name: "checkout" })
                 .map((a) => a.getAttribute("href")),
-        ).toEqual([
-            "/runtime/environments/env-2",
-            "/runtime/environments/env-2#repositories",
-            "/runtime/environments/env-2#repositories",
-        ]);
+        ).toEqual(["/runtime/environments/env-2"]);
         // Members are set up as part of their system: nothing is left to set up.
         expect(
             screen.getByRole("button", { name: "Not set up · 0" }),
@@ -302,7 +297,6 @@ describe("Environments table (one list)", () => {
         );
         expect(bodyRows().map((r) => r.slice(0, 15))).toEqual([
             "checkoutcheckou",
-            "billing-service",
         ]);
     });
 });

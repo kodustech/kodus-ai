@@ -97,11 +97,11 @@ export const PrRuntimeCard = ({
         const several = (runtime.environments?.length ?? 0) > 1;
         return (
             <section
-                aria-label="Kody Runtime"
+                aria-label="Proof"
                 className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg-2)]/70 px-3.5 py-3"
                 style={{ boxShadow: "var(--shadow-card)" }}>
                 <h3 className="text-3xs font-semibold tracking-[0.14em] text-[var(--text-dim)] uppercase">
-                    Kody Runtime
+                    Proof
                 </h3>
                 <p className="text-xs text-[var(--text-muted)]">
                     {canRequest
@@ -132,12 +132,12 @@ export const PrRuntimeCard = ({
     );
     return (
         <section
-            aria-label="Kody Runtime"
+            aria-label="Proof"
             className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg-2)]/70 px-3.5 py-3"
             style={{ boxShadow: "var(--shadow-card)" }}>
             <div className="flex items-center justify-between gap-2">
                 <h3 className="text-3xs font-semibold tracking-[0.14em] text-[var(--text-dim)] uppercase">
-                    Kody Runtime
+                    Proof
                 </h3>
                 <StatusChip tone={verdict.tone}>{verdict.label}</StatusChip>
             </div>

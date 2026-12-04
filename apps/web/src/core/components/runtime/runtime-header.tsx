@@ -32,9 +32,9 @@ export const RuntimeHeader = ({ actions }: { actions?: ReactNode }) => {
     return (
         <Page.Header>
             <div className="flex flex-col gap-2">
-                <Heading variant="h1">Kody Runtime</Heading>
+                <Heading variant="h1">Environments</Heading>
                 <LinkTabs
-                    aria-label="Kody Runtime sections"
+                    aria-label="Environments sections"
                     className="-ml-4 shadow-none">
                     {tabs.map((tab) => (
                         <LinkTab

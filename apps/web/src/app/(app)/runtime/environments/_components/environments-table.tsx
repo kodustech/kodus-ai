@@ -119,15 +119,17 @@ export const EnvironmentsTable = ({
             ]),
         })),
         ...repositories
-            .filter((r) => !withEnv.has(r.repositoryId))
+            .filter(
+                (r) =>
+                    !withEnv.has(r.repositoryId) &&
+                    !(memberships.get(r.repositoryId)?.length),
+            )
             .map((r) => {
                 const name = r.repositoryName ?? r.repositoryId;
-                const partOf = memberships.get(r.repositoryId) ?? [];
                 return {
                     repositoryId: r.repositoryId,
                     name,
                     names: [name],
-                    ...(partOf.length ? { partOf } : {}),
                 };
             }),
     ];

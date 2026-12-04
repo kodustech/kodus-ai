@@ -13,7 +13,7 @@ import { cn } from "src/core/utils/components";
 // under the reader.
 
 const SUMMARY =
-    "focus-visible:ring-ring flex cursor-pointer list-none rounded-xl hover:brightness-120 focus-visible:ring-3 focus-visible:outline-none [&::-webkit-details-marker]:hidden";
+    "flex cursor-pointer list-none rounded-xl outline-none transition-colors hover:bg-card-lv2/30 focus:outline-none focus-visible:bg-card-lv2/50 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary-light/40 [&::-webkit-details-marker]:hidden";
 
 /** Opens a disclosure by its id: an in-page link (the cost stat, the verdict's "Open the finding"). */
 export const openDisclosure = (id: string) => {
@@ -110,7 +110,7 @@ export const RuntimeDisclosure = ({
             ref={ref}
             id={id}
             open={initialOpen}
-            className="group/section bg-card-lv1 scroll-mt-24 rounded-xl">
+            className="group/section border-card-lv3/60 bg-card-lv1 scroll-mt-24 rounded-xl border">
             <summary className={cn(SUMMARY, "items-start gap-3 px-6 py-4")}>
                 <ChevronRightIcon
                     aria-hidden
