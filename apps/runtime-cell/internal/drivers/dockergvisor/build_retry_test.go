@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/clock"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
@@ -229,5 +230,55 @@ func TestABuildThatIsKilledForMemoryAloneAsWellFailsOutOfMemory(t *testing.T) {
 	}
 	if apps != 2 || len(g.runs) != 3 {
 		t.Fatalf("%d builds of app in %d, want 2 (its try and one retry) in 3", apps, len(g.runs))
+	}
+}
+
+const usernsStderr = "could not connect to unix:///run/user/1000/buildkit/buildkitd.sock after 10 trials\n" +
+	"[rootlesskit:parent] error: failed to setup UID/GID map: newuidmap 22 [0 1000 1 1 100000 65536] failed: newuidmap: Could not set caps"
+
+// dev, 2026-12-04: rootlesskit could not map the builder's user namespace on
+// hosts whose cell had started under a minute before. The build waits and
+// runs once more, and the log carries what the host showed.
+func TestABuilderThatCouldNotMapItsUserNamespaceRunsAgainOnceAfterAWait(t *testing.T) {
+	d, docker := bakeDriver(t)
+	start := time.Date(2026, 12, 4, 19, 7, 0, 0, time.UTC)
+	fake := clock.NewFake(start)
+	d.clock = fake
+	d.hooksForTest().kernelLog = func(context.Context) ([]byte, error) { return []byte("XFS (loop0): Starting recovery"), nil }
+	n := 0
+	docker.duringBuild = func(dockercli.BuildRun) {
+		n++
+		docker.buildErr = nil
+		if n == 1 {
+			docker.buildErr = &dockercli.ExitError{Command: "docker run", Code: 1, Stderr: usernsStderr}
+		}
+	}
+	logs, err := buildWithLogs(t, d, "claim-1")
+	if err != nil {
+		t.Fatalf("a build that passed on its second try failed: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("built %d times, want 2", n)
+	}
+	if !strings.Contains(logs, `"reason":"userns_map"`) || !strings.Contains(logs, "XFS (loop0): Starting recovery") {
+		t.Fatalf("no build.retry reason=userns_map with the kernel's lines in the log: %s", logs)
+	}
+	if waited := fake.Now().Sub(start); waited < usernsRetryWait {
+		t.Fatalf("the second try started %s after the first, want at least %s", waited, usernsRetryWait)
+	}
+}
+
+// A user namespace that stays unmappable fails the build after one more try.
+func TestABuilderThatNeverMapsItsUserNamespaceFailsAfterOneRetry(t *testing.T) {
+	d, docker := bakeDriver(t)
+	d.clock = clock.NewFake(time.Date(2026, 12, 4, 19, 7, 0, 0, time.UTC))
+	d.hooksForTest().kernelLog = func(context.Context) ([]byte, error) { return nil, nil }
+	docker.buildErr = &dockercli.ExitError{Command: "docker run", Code: 1, Stderr: usernsStderr}
+	_, err := buildWithLogs(t, d, "claim-1")
+	if err == nil || !errors.Is(err, driver.ErrBuilderFailed) {
+		t.Fatalf("err %v, want the platform's builder failure", err)
+	}
+	if len(docker.builds) != 2 {
+		t.Fatalf("built %d times, want 2", len(docker.builds))
 	}
 }

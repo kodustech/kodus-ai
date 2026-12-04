@@ -818,12 +818,46 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 			d.log().Info("build.retry.skipped", "machine", ref.MachineID, "service", b.Service, "reason", why)
 		}
 	}
+	// A builder whose rootlesskit could not map its user namespace never ran
+	// a step. Seen only on hosts whose cell had started under a minute
+	// before (dev, 2026-12-04: four failures 31-38 s after cell.start, none
+	// from 85 s on; the cause is not confirmed). It says what the host showed
+	// and builds once more after a wait.
+	if a.err != nil && !segfaultRetried && !a.oom && !a.overDisk && !a.stalled && ctx.Err() == nil {
+		if why, again := d.usernsRetry(ctx, a); again {
+			d.log().Warn("build.retry", "machine", ref.MachineID, "service", b.Service, "reason", why,
+				"err", firstLine(a.err), "evidence", d.usernsEvidence(ctx))
+			release()
+			release = func() {}
+			first := a
+			select {
+			case <-ctx.Done():
+				return "", withPhases(first.ran, extra...), ctx.Err()
+			case <-d.clock.After(usernsRetryWait):
+			}
+			if a, err = d.buildOnce(ctx, ref, b, tag, network, resolv, subnet, secrets, out, !stateFallback, reg); err != nil {
+				return "", withPhases(first.ran, extra...), err
+			}
+			release = a.release
+			extra = append(extra, first.prep...)
+			built += a.took + usernsRetryWait
+			extra = append(extra, buildprogress.Phase{Name: "failed try (user namespace)", Ms: first.took.Milliseconds()},
+				buildprogress.Phase{Name: "wait before user namespace retry", Ms: usernsRetryWait.Milliseconds()})
+		} else if why != "" {
+			d.log().Info("build.retry.skipped", "machine", ref.MachineID, "service", b.Service, "reason", why,
+				"evidence", d.usernsEvidence(ctx))
+		}
+	}
 	err = a.err
 	if a.overDisk && reg != nil {
 		// What it pushed is the bound's: never sealed into the seed.
 		reg.Discard()
 	}
 	if err != nil && !a.oom && !a.overDisk && !a.stalled && ctx.Err() == nil {
+		var exit *dockercli.ExitError
+		if errors.As(err, &exit) {
+			d.log().Debug("build.failed.command", "machine", ref.MachineID, "service", b.Service, "command", exit.Command)
+		}
 		err = buildFailure(a.steps, err)
 		// BuildKit named no step: what is left to say why is buildkitd's own log.
 		if errors.Is(err, driver.ErrBuilderFailed) && len(a.daemon.Tail) > 0 {
@@ -1402,6 +1436,69 @@ func (d *Driver) segfaultRetry(ctx context.Context, a *buildAttempt) (string, bo
 	return "segfault", true
 }
 
+// usernsRetryWait is how long a build whose builder could not map its user
+// namespace waits before its one more try: past the minute after a cell's
+// start in which every such failure was seen.
+const usernsRetryWait = 60 * time.Second
+
+// usernsMapFailed: rootlesskit could not set up the builder's UID/GID map
+// (newuidmap or newgidmap failed), so BuildKit never started.
+func usernsMapFailed(a *buildAttempt) bool {
+	if a.err == nil {
+		return false
+	}
+	says := func(s string) bool {
+		return strings.Contains(s, "failed to setup UID/GID map") || strings.Contains(s, "Could not set caps")
+	}
+	if says(a.err.Error()) {
+		return true
+	}
+	for _, l := range a.daemon.Tail {
+		if says(l) {
+			return true
+		}
+	}
+	return false
+}
+
+// usernsRetry says whether a build whose builder could not map its user
+// namespace runs once more, and why (or why not, when the claim has no time
+// for the wait and a second try as long as the first).
+func (d *Driver) usernsRetry(ctx context.Context, a *buildAttempt) (string, bool) {
+	if !usernsMapFailed(a) {
+		return "", false
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if deadline.Sub(d.clock.Now()) < usernsRetryWait+d.clock.Now().Sub(a.started) {
+			return "userns_map_no_time", false
+		}
+	}
+	return "userns_map", true
+}
+
+// usernsEvidence is what the host shows when a builder could not map its
+// user namespace, to confirm the cause on the next one: the host's uptime
+// and the kernel's last lines.
+func (d *Driver) usernsEvidence(ctx context.Context) []string {
+	var out []string
+	if raw, err := os.ReadFile("/proc/uptime"); err == nil {
+		if f := strings.Fields(string(raw)); len(f) > 0 {
+			out = append(out, "host uptime seconds: "+evidenceLine(f[0]))
+		}
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), evidenceReadTimeout)
+	defer cancel()
+	raw, err := d.readKernelLog(rctx)
+	if err != nil {
+		return append(out, "kernel log unavailable: "+evidenceLine(err.Error()))
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	for _, l := range lastN(lines, evidenceKernelLines) {
+		out = append(out, "kernel: "+evidenceLine(l))
+	}
+	return out
+}
+
 // buildkitSaysSolveFailed is a builder whose stderr carries BuildKit's own
 // "failed to solve" line: the build's failure, though no step was tracked.
 func buildkitSaysSolveFailed(err error) bool {
@@ -1414,6 +1511,7 @@ func buildkitSaysSolveFailed(err error) bool {
 // step that failed and the first lines it printed that say why, ahead of the
 // docker command around it.
 func buildFailure(steps *buildprogress.Tracker, err error) error {
+	err = briefBuildError(err)
 	if code, ok := dockercli.ExitCode(err); ok && code >= 125 && code <= 127 {
 		return fmt.Errorf("%w: docker could not run the builder (exit %d): %w", driver.ErrBuilderFailed, code, err)
 	}
@@ -1430,6 +1528,31 @@ func buildFailure(steps *buildprogress.Tracker, err error) error {
 		lead.WriteString("\n  " + l)
 	}
 	return fmt.Errorf("%s\n%w", lead.String(), err)
+}
+
+// briefError is an error that says less than the one it wraps: the docker
+// command line (its host paths, claim ids and every -v/--opt) stays out of the
+// message a customer reads, while errors.Is/As (ExitCode, the platform's
+// sentinels) still reach the original.
+type briefError struct {
+	msg string
+	err error
+}
+
+func (e *briefError) Error() string { return e.msg }
+func (e *briefError) Unwrap() error { return e.err }
+
+// briefBuildError is err with a command's argv replaced by its name and exit
+// status ahead of the tail of what it printed, the lines that say why. The
+// full command line goes to the cell's own log (JSON stdout) by the caller.
+func briefBuildError(err error) error {
+	var exit *dockercli.ExitError
+	if !errors.As(err, &exit) {
+		return err
+	}
+	// Only the command line is replaced: what wraps the exit error (an export
+	// failure's registry evidence, a step's lines) stays.
+	return &briefError{msg: strings.Replace(err.Error(), exit.Command+": ", exit.Label()+": ", 1), err: err}
 }
 
 // maxBuildOutputEntries bounds what checkBuildOutput walks: the builder

@@ -146,6 +146,36 @@ func TestABuilderThatDiesCarriesBuildkitdsLastLines(t *testing.T) {
 	}
 }
 
+// A builder that dies with no step failed carries its name, exit status and
+// the tail of its stderr (the lines that say why), never the docker command
+// line: the argv holds host paths and claim ids a customer reads in the
+// message. The sentinel and the exit code still reach the caller.
+func TestABuilderFailureCarriesItsStderrNotTheCommandLine(t *testing.T) {
+	d, docker := bakeDriver(t)
+	cmd := "docker run --rm --name kodus-build-abc-1 -v /var/lib/kodus/claims/claim-secret-id/ctx:/ctx:ro --opt build-arg:X=1"
+	docker.buildErr = &dockercli.ExitError{Command: cmd, Code: 1, Err: errors.New("exit status 1"),
+		Stderr: "[rootlesskit:parent] error: failed to setup UID/GID map: newuidmap 12 [0 1000 1] failed: Could not set caps"}
+	_, _, err := d.runBuild(context.Background(), machine("claim-brief", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}, "t:claim", "net", "resolv", bakeSubnet, nil)
+	if !errors.Is(err, driver.ErrBuilderFailed) {
+		t.Fatalf("err %v", err)
+	}
+	if code, ok := dockercli.ExitCode(err); !ok || code != 1 {
+		t.Fatalf("exit code %d %v", code, ok)
+	}
+	msg := err.Error()
+	for _, leak := range []string{"claim-secret-id", "/var/lib/kodus", "--opt", "-v /"} {
+		if strings.Contains(msg, leak) {
+			t.Fatalf("the command line leaked %q: %s", leak, msg)
+		}
+	}
+	if !strings.Contains(msg, "kodus-build-abc-1") || !strings.Contains(msg, "exit status 1") || !strings.Contains(msg, "Could not set caps") {
+		t.Fatalf("message: %s", msg)
+	}
+	if i, j := strings.Index(msg, "Could not set caps"), 300; i < 0 || i > j {
+		t.Fatalf("the cause starts after %d bytes: %s", i, msg)
+	}
+}
+
 // What the builder leaves is bounded before the cell loads it, and the load
 // is told the one name the image may carry.
 func TestTheBuildOutputIsBoundedAndTheLoadKnowsItsTag(t *testing.T) {

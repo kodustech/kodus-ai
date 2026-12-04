@@ -126,6 +126,27 @@ func (e *ExitError) Error() string {
 
 func (e *ExitError) Unwrap() error { return e.Err }
 
+// Label names the command without its argv (host paths, claim ids, every -v
+// and --opt): its docker verb and the container it named (--name). A
+// customer-visible message says this where Error() says the full command line.
+func (e *ExitError) Label() string {
+	fields := strings.Fields(e.Command)
+	label := "command"
+	if len(fields) > 0 {
+		label = filepath.Base(fields[0])
+		if len(fields) > 1 && !strings.HasPrefix(fields[1], "-") {
+			label += " " + fields[1]
+		}
+	}
+	for i, f := range fields {
+		if f == "--name" && i+1 < len(fields) {
+			label += " " + fields[i+1]
+			break
+		}
+	}
+	return label
+}
+
 // ExitKilled is the status of a process ended by SIGKILL (128 + 9): for a
 // container with a memory limit, the kernel's OOM killer.
 const ExitKilled = 137
