@@ -464,7 +464,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             await refresh(false);
             for (let attempt = 1; attempt <= 10; attempt++) {
                 const [scheduled] = await db.query(
-                    "SELECT failures,next_check='infinity' AS suspended,extract(epoch from (next_check-now())) AS seconds FROM kodus_workflow.human_review_labels WHERE target->>'teamAutomationId'=$1",
+                    "SELECT failures,next_check='infinity' AS suspended,CASE WHEN isfinite(next_check) THEN extract(epoch from (next_check-now())) END AS seconds FROM kodus_workflow.human_review_labels WHERE target->>'teamAutomationId'=$1",
                     [target.teamAutomationId],
                 );
                 expect(scheduled.failures).toBe(attempt);
