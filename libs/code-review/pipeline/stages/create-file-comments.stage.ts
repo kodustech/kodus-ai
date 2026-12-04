@@ -635,7 +635,9 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         // `context.heavy` write fixed in agent-review.stage (#1522).
         const pullRequestWithHeavy = { ...pullRequest, heavy };
 
-        // `null` when the save was skipped (too many files) or failed.
+        // `null` when the save was skipped (too many files) or failed; a
+        // rejected file write still returns the PR.
+        let writeErrors = 0;
         const saved =
             await this.pullRequestService.aggregateAndSaveDataStructure(
                 pullRequestWithHeavy,
@@ -649,8 +651,13 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 undefined,
                 // `pullRequest` is the PR as the review found it: a close or merge
                 // processed while the review ran stays.
-                { keepStoredState: true },
+                {
+                    keepStoredState: true,
+                    onWriteErrors: (count) => {
+                        writeErrors += count;
+                    },
+                },
             );
-        return !!saved;
+        return !!saved && writeErrors === 0;
     }
 }

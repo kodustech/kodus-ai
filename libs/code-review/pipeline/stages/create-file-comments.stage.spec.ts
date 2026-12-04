@@ -124,6 +124,19 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         },
     );
 
+    it('records the findings as not stored when a file write was rejected', async () => {
+        mockPullRequestService.aggregateAndSaveDataStructure.mockImplementation(
+            async (...args: any[]) => {
+                args[9]?.onWriteErrors?.(1);
+                return { uuid: 'pr-1' };
+            },
+        );
+        const result = await stage.execute(
+            baseContext({ validSuggestions: [] } as any),
+        );
+        expect(result.fileSuggestionsSaved).toBe(false);
+    });
+
     it('persists changedFiles even when there are no valid AND no discarded suggestions', async () => {
         // The bug: this exact combination (both arrays empty) used to skip
         // the save call entirely and leave files: [] in the document.
@@ -154,7 +167,9 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         expect(orgAndTeam.organizationId).toBe('org-A');
         // The pull request here is the one the review started with: the save
         // keeps a close or merge stored while it ran.
-        expect(callArgs[9]).toEqual({ keepStoredState: true });
+        expect(callArgs[9]).toEqual(
+            expect.objectContaining({ keepStoredState: true }),
+        );
 
         // An empty (not missing) lineComments is what lets
         // RequestChangesOrApproveStage approve a clean PR.
