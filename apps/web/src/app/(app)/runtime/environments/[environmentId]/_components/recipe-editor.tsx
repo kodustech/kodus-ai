@@ -1,14 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { RecipeGuideDialog } from "@components/runtime/recipe-guide-dialog";
 import { RuntimeSection } from "@components/runtime/section";
 import { Button } from "@components/ui/button";
 import { toast } from "@components/ui/toaster/use-toast";
 import type { RuntimeEnvironment } from "@services/runtime/contracts";
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
 import { useUpdateEnvironmentRecipe } from "@services/runtime/queries";
-import { SaveIcon } from "lucide-react";
+import { ExternalLinkIcon, SaveIcon } from "lucide-react";
+
+const RECIPE_DOCS_URL = "https://docs.kodus.io/how_to_use/en/runtime/recipes";
 
 const RECIPE_PLACEHOLDER = `version: 1
 services:
@@ -89,9 +90,14 @@ export const EnvironmentRecipeEditor = ({
             }>
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-text-tertiary text-xs">{sourceLabel}</p>
-                <RecipeGuideDialog
-                    onUseExample={canEdit ? (yaml) => setDraft(yaml) : undefined}
-                />
+                <a
+                    href={RECIPE_DOCS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-primary-light inline-flex items-center gap-1 text-xs font-medium underline-offset-2 hover:underline">
+                    How recipes work
+                    <ExternalLinkIcon className="size-3" aria-hidden />
+                </a>
             </div>
             <textarea
                 aria-label="Environment recipe YAML"

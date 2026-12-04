@@ -3,7 +3,6 @@
 import { useState } from "react";
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
-import { RecipeGuideDialog } from "@components/runtime/recipe-guide-dialog";
 import { Button } from "@components/ui/button";
 import { Heading } from "@components/ui/heading";
 import { Input } from "@components/ui/input";
@@ -47,6 +46,7 @@ import {
     ArrowRightIcon,
     CheckIcon,
     CopyIcon,
+    ExternalLinkIcon,
     GlobeIcon,
     KeyRoundIcon,
     PlayIcon,
@@ -67,6 +67,8 @@ type SelectedRepo = {
 
 type SetupMode = "choose" | "dashboard";
 type WizardStep = 1 | 2 | 3;
+
+const RECIPE_DOCS_URL = "https://docs.kodus.io/how_to_use/en/runtime/recipes";
 
 const EXAMPLE_RECIPE = `version: 1
 services:
@@ -708,13 +710,17 @@ export const NewEnvironmentPage = () => {
                                                     <Label htmlFor="env-wizard-recipe">
                                                         Recipe YAML
                                                     </Label>
-                                                    <RecipeGuideDialog
-                                                        onUseExample={(yaml) =>
-                                                            setRecipeContent(
-                                                                yaml,
-                                                            )
-                                                        }
-                                                    />
+                                                    <a
+                                                        href={RECIPE_DOCS_URL}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        className="text-primary-light inline-flex items-center gap-1 text-xs font-medium underline-offset-2 hover:underline">
+                                                        How recipes work
+                                                        <ExternalLinkIcon
+                                                            className="size-3"
+                                                            aria-hidden
+                                                        />
+                                                    </a>
                                                 </div>
                                                 {!recipeContent.trim() && (
                                                     <button
