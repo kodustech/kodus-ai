@@ -17,7 +17,7 @@ it("hides compute when Runtime is unreleased", () => {
     expect(render(<RuntimeBillingCard />).container).toBeEmptyDOMElement();
 });
 
-it("shows the org allowance, reset date, and collapsible machine rates", () => {
+it("shows compact allowance strip, reset date, and collapsible machine rates", () => {
     result({
         period: {
             start: "2026-12-01T00:00:00.000Z",
@@ -41,13 +41,15 @@ it("shows the org allowance, reset date, and collapsible machine rates", () => {
         ],
     });
     render(<RuntimeBillingCard />);
+    expect(screen.getByText("Included compute")).toBeVisible();
+    expect(screen.getByText("Teams · 1,000 min/seat/mo")).toBeVisible();
     expect(screen.getByText("10")).toBeVisible();
     expect(screen.getByText("/ 2,000 min")).toBeVisible();
-    expect(screen.getByText("Teams · 1,000 min/seat/mo")).toBeVisible();
     expect(screen.getByText("Resets Jan 1")).toBeVisible();
-    expect(
-        screen.getByRole("link", { name: /Usage breakdown/ }),
-    ).toHaveAttribute("href", "/runtime/settings/usage");
+    expect(screen.getByRole("link", { name: /Usage/ })).toHaveAttribute(
+        "href",
+        "/runtime/settings/usage",
+    );
 
     expect(
         screen.queryByRole("table", { name: "Runtime machine rates" }),

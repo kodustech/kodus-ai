@@ -7,7 +7,6 @@ import { useRuntimeBillingSummary } from "@services/runtime/queries";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 
 const minutes = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
-const percent = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const dollars = new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "USD",
@@ -33,11 +32,11 @@ export function RuntimeBillingCard() {
     if (!data) return null;
 
     const { includedMinutes, usedStandardMinutes, plan } = data;
-    const rawPct =
-        includedMinutes > 0 ? (usedStandardMinutes / includedMinutes) * 100 : 0;
-    const barPct = Math.min(100, rawPct);
+    const barPct =
+        includedMinutes > 0
+            ? Math.min(100, (usedStandardMinutes / includedMinutes) * 100)
+            : 0;
     const overAllowance = usedStandardMinutes > includedMinutes;
-    const remainingMinutes = Math.max(0, includedMinutes - usedStandardMinutes);
     const resetLabel = formatReset(data.period?.end);
     const allowanceRule =
         plan === "free"
@@ -47,146 +46,127 @@ export function RuntimeBillingCard() {
     return (
         <Card
             color="lv1"
-            className="mt-4 flex w-full flex-col gap-4 p-5 text-sm">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex flex-col gap-0.5">
+            className="mt-4 flex w-full flex-col gap-2.5 px-5 py-4 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-baseline gap-2">
                     <h2 className="text-text-primary text-sm font-medium">
-                        Monthly compute
+                        Included compute
                     </h2>
-                    <p className="text-text-tertiary text-xs">
+                    <span className="text-text-tertiary text-xs">
                         {plans[plan]} · {allowanceRule}
-                    </p>
+                    </span>
                 </div>
-                <Link
-                    href="/runtime/settings/usage"
-                    className="border-card-lv3/60 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors">
-                    Usage breakdown
-                    <ArrowUpRight className="size-3.5" />
-                </Link>
-            </div>
-
-            <div className="flex flex-col gap-2">
-                <div className="flex items-baseline justify-between gap-2">
-                    <div className="flex items-baseline gap-1.5 tabular-nums">
-                        <span className="text-text-primary text-2xl font-semibold tracking-tight">
-                            {minutes.format(usedStandardMinutes)}
-                        </span>
-                        <span className="text-text-tertiary text-xs">
+                <div className="flex items-center gap-3 text-xs tabular-nums">
+                    <span className="text-text-primary font-medium">
+                        {minutes.format(usedStandardMinutes)}
+                        <span className="text-text-tertiary font-normal">
+                            {" "}
                             / {minutes.format(includedMinutes)} min
                         </span>
-                    </div>
-                    <span
-                        className={`text-xs font-medium tabular-nums ${
-                            overAllowance
-                                ? "text-amber-400"
-                                : "text-text-secondary"
-                        }`}>
-                        {overAllowance
-                            ? `Overage ${dollars.format(data.overageUsd)}`
-                            : `${percent.format(rawPct)}% used`}
                     </span>
+                    <Link
+                        href="/runtime/settings/usage"
+                        className="text-text-secondary hover:text-text-primary inline-flex items-center gap-0.5 transition-colors">
+                        Usage
+                        <ArrowUpRight className="size-3.5" />
+                    </Link>
                 </div>
+            </div>
 
+            <div
+                role="progressbar"
+                aria-label="Monthly compute allowance used"
+                aria-valuemin={0}
+                aria-valuemax={includedMinutes}
+                aria-valuenow={Math.min(usedStandardMinutes, includedMinutes)}
+                className="bg-card-lv3 h-1.5 w-full overflow-hidden rounded-full">
                 <div
-                    role="progressbar"
-                    aria-label="Monthly compute allowance used"
-                    aria-valuemin={0}
-                    aria-valuemax={includedMinutes}
-                    aria-valuenow={Math.min(
-                        usedStandardMinutes,
-                        includedMinutes,
-                    )}
-                    className="bg-card-lv3 h-1.5 w-full overflow-hidden rounded-full">
-                    <div
-                        className={`h-full rounded-full transition-all ${
-                            overAllowance ? "bg-red-500" : "bg-amber-400"
-                        }`}
-                        style={{ width: `${barPct}%` }}
-                    />
-                </div>
+                    className={`h-full rounded-full transition-all ${
+                        overAllowance ? "bg-red-500" : "bg-amber-400"
+                    }`}
+                    style={{ width: `${barPct}%` }}
+                />
+            </div>
 
-                <p className="text-text-tertiary text-xs tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span
+                    className={
+                        overAllowance
+                            ? "font-medium text-amber-400 tabular-nums"
+                            : "text-text-tertiary"
+                    }>
                     {overAllowance
-                        ? "Included minutes exhausted. Extra usage draws from your prepaid balance below."
-                        : `${minutes.format(remainingMinutes)} min remaining this cycle`}
-                </p>
+                        ? `Overage ${dollars.format(data.overageUsd)} · draws from prepaid balance`
+                        : (resetLabel ?? "Monthly cycle")}
+                </span>
+                <button
+                    type="button"
+                    aria-expanded={ratesOpen}
+                    onClick={() => setRatesOpen((open) => !open)}
+                    className="text-text-secondary hover:text-text-primary inline-flex items-center gap-1 font-medium transition-colors">
+                    Machine rates (S–XL)
+                    <ChevronDown
+                        className={`size-3.5 transition-transform ${
+                            ratesOpen ? "rotate-180" : ""
+                        }`}
+                    />
+                </button>
             </div>
 
-            <div className="border-card-lv3/60 flex flex-col gap-3 border-t pt-3">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-text-tertiary">
-                        {resetLabel ?? "Monthly cycle"}
-                    </span>
-                    <button
-                        type="button"
-                        aria-expanded={ratesOpen}
-                        onClick={() => setRatesOpen((open) => !open)}
-                        className="text-text-secondary hover:text-text-primary inline-flex items-center gap-1 font-medium transition-colors">
-                        Machine rates (S–XL)
-                        <ChevronDown
-                            className={`size-3.5 transition-transform ${
-                                ratesOpen ? "rotate-180" : ""
-                            }`}
-                        />
-                    </button>
-                </div>
-
-                {ratesOpen && (
-                    <div className="flex flex-col gap-2">
-                        <table
-                            aria-label="Runtime machine rates"
-                            className="w-full text-left text-xs tabular-nums">
-                            <thead className="text-text-tertiary">
-                                <tr>
-                                    <th className="py-1 font-normal">Size</th>
-                                    <th className="py-1 text-right font-normal">
-                                        Memory
+            {ratesOpen && (
+                <div className="border-card-lv3/60 mt-1 flex flex-col gap-2 border-t pt-3">
+                    <table
+                        aria-label="Runtime machine rates"
+                        className="w-full text-left text-xs tabular-nums">
+                        <thead className="text-text-tertiary">
+                            <tr>
+                                <th className="py-1 font-normal">Size</th>
+                                <th className="py-1 text-right font-normal">
+                                    Memory
+                                </th>
+                                <th className="py-1 text-right font-normal">
+                                    vCPU
+                                </th>
+                                <th className="py-1 text-right font-normal">
+                                    US$/min
+                                </th>
+                                <th className="py-1 text-right font-normal">
+                                    Draw
+                                </th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {data.rates.map((rate) => (
+                                <tr
+                                    className="border-card-lv3/50 border-t"
+                                    key={rate.preset}>
+                                    <th
+                                        scope="row"
+                                        className="text-text-primary py-1.5 font-medium">
+                                        {rate.label}
                                     </th>
-                                    <th className="py-1 text-right font-normal">
-                                        vCPU
-                                    </th>
-                                    <th className="py-1 text-right font-normal">
-                                        US$/min
-                                    </th>
-                                    <th className="py-1 text-right font-normal">
-                                        Draw
-                                    </th>
+                                    <td className="text-text-secondary py-1.5 text-right">
+                                        {rate.memoryMb / 1024} GB
+                                    </td>
+                                    <td className="text-text-secondary py-1.5 text-right">
+                                        {rate.cpus}
+                                    </td>
+                                    <td className="text-text-primary py-1.5 text-right font-medium">
+                                        ${rate.usdPerVmMinute.toFixed(3)}
+                                    </td>
+                                    <td className="text-text-secondary py-1.5 text-right">
+                                        {rate.multiplier}×
+                                    </td>
                                 </tr>
-                            </thead>
-                            <tbody>
-                                {data.rates.map((rate) => (
-                                    <tr
-                                        className="border-card-lv3/50 border-t"
-                                        key={rate.preset}>
-                                        <th
-                                            scope="row"
-                                            className="text-text-primary py-1.5 font-medium">
-                                            {rate.label}
-                                        </th>
-                                        <td className="text-text-secondary py-1.5 text-right">
-                                            {rate.memoryMb / 1024} GB
-                                        </td>
-                                        <td className="text-text-secondary py-1.5 text-right">
-                                            {rate.cpus}
-                                        </td>
-                                        <td className="text-text-primary py-1.5 text-right font-medium">
-                                            ${rate.usdPerVmMinute.toFixed(3)}
-                                        </td>
-                                        <td className="text-text-secondary py-1.5 text-right">
-                                            {rate.multiplier}×
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                        <p className="text-text-tertiary text-[11px] leading-relaxed">
-                            Billed per second. Larger VMs consume monthly
-                            minutes at their multiplier rate (M = 2×, L = 3×, XL
-                            = 6×).
-                        </p>
-                    </div>
-                )}
-            </div>
+                            ))}
+                        </tbody>
+                    </table>
+                    <p className="text-text-tertiary text-[11px] leading-relaxed">
+                        Billed per second. Larger VMs draw faster from included
+                        minutes (M = 2×, L = 3×, XL = 6×).
+                    </p>
+                </div>
+            )}
         </Card>
     );
 }
