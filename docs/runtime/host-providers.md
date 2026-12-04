@@ -684,7 +684,7 @@ sequenceDiagram
 | static | a person pastes it (Settings → Cells → Connect a cell, `connect-cell.tsx`) | Today's `kcr_`, unchanged |
 
 - **No long-lived secret on a host.** The key is made on the host and never leaves it; the certificate lives 24 h and
-  renews over mTLS; the hub CA arrives in the bootstrap payload or the host image. Provider credentials (agent37 API key,
+  renews over mTLS; the hub CA arrives in the bootstrap payload or the host image. One exception is open: a cell that serves org secrets holds the injector's OpenBao AppRole (`secret_id_ttl=0`, policy `kodus-runtime-injector`, read on `orgs/+/secrets/+`), so root on a Kodus host reads every org's secrets while the credential lives (`sandbox.md` "Secrets: OpenBao"); narrowing it per host to the bound org is the open item. Provider credentials (agent37 API key,
   AWS role) exist only in runtime-fleet: the host's own AWS role holds ECR pull and its logs, nothing that creates or
   lists hosts.
 - **The host image never holds an identity.** The template pipeline builds it from a host that never registers

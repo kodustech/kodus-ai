@@ -12,6 +12,13 @@ import { RuntimeLogger } from '../shared/observability/logger';
 import { RuntimeHubModule } from './runtime-hub.module';
 
 /**
+ * Whether a request URL addresses the internal routes. Case-insensitive because Express routes are: `/INTERNAL/...` reaches
+ * the same controller as `/internal/...`, so a case-sensitive test here would let it past the listener split (the guards
+ * still answer 404 on the public port; this keeps the split itself the first line, not the only one).
+ */
+export const isInternalRoute = (url: string | undefined): boolean => /^\/internal(?:[/?#]|$)/i.test(url ?? '/');
+
+/**
  * The hub's Nest app on two listeners (ADR-054):
  *  - public (RUNTIME_HUB_PORT): the cells. It asks for a client certificate without
  *    requiring one at the handshake (/cells/register has none yet); CellGatewayService
@@ -35,7 +42,7 @@ export async function createRuntimeHubApp(config: RuntimeConfig, logger: LoggerS
         small[0](req as never, res as never, (e?: unknown) => (e ? next(e) : small[1](req as never, res as never, next)));
     });
     app.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
-        const internalRoute = (req.url ?? '/').startsWith('/internal');
+        const internalRoute = isInternalRoute(req.url);
         const onInternal = req.socket.localPort === config.internalPort;
         if (internalRoute !== onInternal) {
             res.statusCode = 404;
