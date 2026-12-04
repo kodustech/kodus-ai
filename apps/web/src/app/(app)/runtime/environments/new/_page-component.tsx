@@ -22,10 +22,7 @@ import { Action, ResourceType } from "@services/permissions/types";
 import { approveEgressHost } from "@services/runtime/api";
 import { shortRepositoryName } from "@services/runtime/format";
 import { environmentHref } from "@services/runtime/model/environment";
-import {
-    aliasProblem,
-    defaultRepositoryAlias,
-} from "@services/runtime/model/environment-repositories";
+import { defaultRepositoryAlias } from "@services/runtime/model/environment-repositories";
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
 import {
     hostsProblem,
@@ -259,19 +256,9 @@ export const NewEnvironmentPage = () => {
         );
     };
 
-    const aliasErrors = new Map<string, string>();
-    for (const item of selected) {
-        const others = selected
-            .filter((s) => s.repositoryId !== item.repositoryId)
-            .map((s) => ({ alias: s.alias, name: s.repositoryName }));
-        const err = aliasProblem(item.alias, others);
-        if (err) aliasErrors.set(item.repositoryId, err);
-    }
-
     const step1Valid =
         name.trim().length > 0 &&
         selected.length > 0 &&
-        aliasErrors.size === 0 &&
         recipeContent.trim().length > 0;
 
     const copyAgentPrompt = async () => {
@@ -642,102 +629,54 @@ export const NewEnvironmentPage = () => {
 
                                         {selected.length > 0 && (
                                             <div className="border-card-lv3/60 bg-background/40 flex flex-col divide-y divide-white/5 rounded-lg border">
-                                                {selected.map((repo) => {
-                                                    const err = aliasErrors.get(
-                                                        repo.repositoryId,
-                                                    );
-                                                    return (
-                                                        <div
-                                                            key={
-                                                                repo.repositoryId
+                                                {selected.map((repo) => (
+                                                    <div
+                                                        key={repo.repositoryId}
+                                                        className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+                                                        <span className="text-text-primary min-w-0 flex-1 truncate text-sm font-medium">
+                                                            {
+                                                                repo.repositoryName
                                                             }
-                                                            className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
-                                                            <span className="text-text-primary min-w-0 flex-1 truncate text-sm font-medium">
-                                                                {
-                                                                    repo.repositoryName
-                                                                }
-                                                            </span>
-                                                            <div className="flex flex-wrap items-center gap-3">
-                                                                {selected.length >
-                                                                    1 && (
-                                                                    <>
-                                                                        <div className="flex items-center gap-1.5">
-                                                                            <span className="text-text-tertiary text-xs">
-                                                                                Folder:
-                                                                            </span>
-                                                                            <span className="text-text-tertiary font-mono text-xs">
-                                                                                ws/
-                                                                            </span>
-                                                                            <div className="w-56">
-                                                                                <Input
-                                                                                    aria-label={`Mount folder for ${repo.repositoryName}`}
-                                                                                    value={
-                                                                                        repo.alias
-                                                                                    }
-                                                                                    onChange={(
-                                                                                        e,
-                                                                                    ) =>
-                                                                                        updateRepo(
-                                                                                            repo.repositoryId,
-                                                                                            {
-                                                                                                alias: e
-                                                                                                    .target
-                                                                                                    .value,
-                                                                                            },
-                                                                                        )
-                                                                                    }
-                                                                                    aria-invalid={
-                                                                                        !!err
-                                                                                    }
-                                                                                />
-                                                                            </div>
-                                                                        </div>
-                                                                        <label className="text-text-secondary flex cursor-pointer items-center gap-2 text-xs">
-                                                                            <Switch
-                                                                                size="sm"
-                                                                                checked={
-                                                                                    repo.pairBranches
-                                                                                }
-                                                                                onCheckedChange={(
+                                                        </span>
+                                                        <div className="flex flex-wrap items-center gap-3">
+                                                            {selected.length >
+                                                                1 && (
+                                                                <label className="text-text-secondary flex cursor-pointer items-center gap-2 text-xs">
+                                                                    <Switch
+                                                                        size="sm"
+                                                                        checked={
+                                                                            repo.pairBranches
+                                                                        }
+                                                                        onCheckedChange={(
+                                                                            pairBranches,
+                                                                        ) =>
+                                                                            updateRepo(
+                                                                                repo.repositoryId,
+                                                                                {
                                                                                     pairBranches,
-                                                                                ) =>
-                                                                                    updateRepo(
-                                                                                        repo.repositoryId,
-                                                                                        {
-                                                                                            pairBranches,
-                                                                                        },
-                                                                                    )
-                                                                                }
-                                                                            />
-                                                                            Match
-                                                                            PR
-                                                                            branch
-                                                                        </label>
-                                                                    </>
-                                                                )}
-                                                                <Button
-                                                                    type="button"
-                                                                    size="xs"
-                                                                    variant="tertiary"
-                                                                    aria-label={`Remove ${repo.repositoryName}`}
-                                                                    onClick={() =>
-                                                                        removeRepo(
-                                                                            repo.repositoryId,
-                                                                        )
-                                                                    }>
-                                                                    <Trash2Icon className="size-3.5" />
-                                                                </Button>
-                                                            </div>
-                                                            {err && (
-                                                                <p
-                                                                    role="alert"
-                                                                    className="text-danger w-full text-xs">
-                                                                    {err}
-                                                                </p>
+                                                                                },
+                                                                            )
+                                                                        }
+                                                                    />
+                                                                    Match PR
+                                                                    branch
+                                                                </label>
                                                             )}
+                                                            <Button
+                                                                type="button"
+                                                                size="xs"
+                                                                variant="tertiary"
+                                                                aria-label={`Remove ${repo.repositoryName}`}
+                                                                onClick={() =>
+                                                                    removeRepo(
+                                                                        repo.repositoryId,
+                                                                    )
+                                                                }>
+                                                                <Trash2Icon className="size-3.5" />
+                                                            </Button>
                                                         </div>
-                                                    );
-                                                })}
+                                                    </div>
+                                                ))}
                                             </div>
                                         )}
 
