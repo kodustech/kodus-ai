@@ -71,6 +71,191 @@ rss: true
 
     <div className="kodus-changelog-release">
         <div className="kodus-changelog-meta">
+            <span className="kodus-changelog-date">December 2, 2026</span>
+        </div>
+
+        <div className="kodus-changelog-content">
+            <div className="kodus-changelog-section">
+                <div role="heading" aria-level="2" className="kodus-changelog-section-label">What's new</div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-ai-engine filter-git-provider filter-self-hosted">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Customizable risk rules for teams (Beta)</div>
+                    <p className="kodus-changelog-copy">Previously, risk assessment classified few PRs as low-risk, limiting automatic approval. A single file without a diff also made the entire risk assessment unavailable.</p>
+                    <p className="kodus-changelog-copy">Risk assessment now works with nine default rules, all enabled:</p>
+                    <ul className="kodus-changelog-list">
+                        <li>Security and permissions</li>
+                        <li>Money, billing and licensing</li>
+                        <li>Stored data and migrations</li>
+                        <li>Secrets and infrastructure</li>
+                        <li>CI, build, release and dependencies</li>
+                        <li>Shared contracts and public interfaces</li>
+                        <li>Concurrency, retries, queues and caching</li>
+                        <li>Production prompts and model behavior</li>
+                        <li>Broad or mixed changes</li>
+                    </ul>
+                    <p className="kodus-changelog-copy">Teams can disable, edit, or create rules directly on the risk settings page or through <code className="kodus-changelog-code">kodus-config.yml</code>. When Kody holds a PR, her comment explains which rules were triggered.</p>
+                    <p className="kodus-changelog-copy">With these rules, clean, focused PRs can be automatically approved. Risk assessment runs after a clean review, and if none of the enabled rules apply to the PR, Kody doesn't call the model. Files without a diff, such as documentation, assets, lockfiles, and tests, are now also assessed.</p>
+                    <p className="kodus-changelog-copy">Changes to the PR title, description, or risk settings alone don't require a new review. Kody reassesses the same commits and, if the risk is now low, releases the hold on the PR.</p>
+                    <p className="kodus-changelog-copy">Existing risk instructions remain valid as team context and can be used to relax the assessment or request a review.</p>
+                    <p className="kodus-changelog-copy">Available on Teams and Enterprise plans. Self-hosted installations require <code className="kodus-changelog-code">BETA_FEATURES=true</code>.</p>
+                    <video autoPlay loop muted playsInline preload="auto" className="kodus-changelog-video">
+                        <source src="https://kodus.io/wp-content/uploads/2026/12/Regras-de-risco-personalizaveis-pelo-time-Beta.mp4" type="video/mp4" />
+                    </video>
+                </div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-self-hosted">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Support for PgBouncer and high-availability PostgreSQL</div>
+                    <p className="kodus-changelog-copy">The self-hosted version of Kodus now works with connection poolers such as PgBouncer in both session and transaction modes, including high-availability PostgreSQL environments.</p>
+                    <p className="kodus-changelog-copy">To use this setup, you need to configure a direct database connection using <code className="kodus-changelog-code">DATABASE_DIRECT_URL</code> (or <code className="kodus-changelog-code">API_PG_DB_DIRECT_HOST</code> and <code className="kodus-changelog-code">API_PG_DB_DIRECT_PORT</code>). This connection is used only for migrations and notifications. Once configured, locks are stored in a database table and continue to work behind the pooler.</p>
+                    <p className="kodus-changelog-copy">Session timeouts can also be configured using <code className="kodus-changelog-code">DB_STATEMENT_TIMEOUT_MS</code> and <code className="kodus-changelog-code">DB_IDLE_IN_TRANSACTION_TIMEOUT_MS</code>. When set to <code className="kodus-changelog-code">0</code>, these parameters are not sent to the database.</p>
+                    <p className="kodus-changelog-copy">The self-hosted doctor now includes additional checks for locks and notifications. Installations without a pooler continue to work as before.</p>
+                </div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-ai-engine">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Configure Kody to respond only when mentioned</div>
+                    <p className="kodus-changelog-copy">Kody responds to messages in her own review threads even when she isn't explicitly mentioned, as long as she understands that the message is directed at her.</p>
+                    <p className="kodus-changelog-copy">Teams using coding agents to address findings were receiving a response to every message posted by those agents, consuming tokens through their own API keys. Since agents post using the developer's account, Kody had no way to tell them apart.</p>
+                    <p className="kodus-changelog-copy">Now, by setting <code className="kodus-changelog-code">conversation.implicitReplies: false</code> in <code className="kodus-changelog-code">kodus-config.yml</code>, Kody ignores these messages and only responds when someone mentions <code className="kodus-changelog-code">@kody</code>. Ignored messages are not analyzed and do not consume tokens.</p>
+                    <p className="kodus-changelog-copy">This setting is available at the global, repository, and directory levels. Implicit replies remain enabled by default.</p>
+                </div>
+
+            </div>
+
+            <div className="kodus-changelog-section">
+                <div role="heading" aria-level="2" className="kodus-changelog-section-label">Improvements</div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-billing-licenses filter-git-provider">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Notification when a PR author doesn't have a license</div>
+                    <p className="kodus-changelog-copy">When a review is skipped because the PR author doesn't have a license, Kody now posts a comment explaining why and asking the author to request a license from a Kodus administrator.</p>
+                    <p className="kodus-changelog-copy">On GitHub, GitLab, and Forgejo, the existing reaction is preserved. On Azure Repos and Bitbucket, the comment replaces the 👎 reaction.</p>
+                    <p className="kodus-changelog-copy">The notification is posted only once per PR and respects the <code className="kodus-changelog-code">showStatusFeedback</code> setting and the list of ignored authors. After receiving a license, the author can request a review using <code className="kodus-changelog-code">@kody start-review</code>.</p>
+                </div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-performance">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Faster responses in PR conversations</div>
+                    <p className="kodus-changelog-copy">Previously, Kody prepared a copy of the repository every time she was mentioned in a PR, even when she didn't need to look at the code.</p>
+                    <p className="kodus-changelog-copy">Now, that copy is only prepared the first time Kody needs to access the code during a conversation. This eliminates the wait for responses that don't require repository access.</p>
+                    <p className="kodus-changelog-copy">If the repository cannot be prepared, Kody continues to respond, but without access to the code.</p>
+                </div>
+
+            </div>
+
+            <div className="kodus-changelog-section">
+                <div role="heading" aria-level="2" className="kodus-changelog-section-label">Bug fixes</div>
+
+                <div className="kodus-changelog-fix-list">
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ai-engine filter-byok">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Review size:</strong> reviews using models with smaller context windows were rejected even when the PR fit within the limit, while large PRs could generate prompts that exceeded the supported size. Kody now calculates prompt size based on the content that will actually be sent. Smaller reviews that fit within the limit now run, and large PRs are split into batches that stay within the context window.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-performance">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Very large PRs:</strong> fixed performance issues and increased memory usage that could cause processing to stall on PRs with thousands of files or very large code graphs.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ai-engine filter-byok">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Context window:</strong> PR conversations, PR summaries, implementation checks, and Business Logic validations now respect the model's context window, including that of the fallback model.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ai-engine">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">PR summary:</strong> when a PR summary cannot be generated, Kody now communicates this in the final review comment.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ai-engine filter-git-provider">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Renamed files:</strong> findings in files that have been renamed or copied without content changes are now posted as PR comments with file and line references instead of being lost.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-kody-rules">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Kody Rules without line references:</strong> Kody Rules findings that apply to the PR as a whole are now posted as general PR comments instead of inline comments on unrelated changed lines.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-kody-rules filter-byok">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Kody Rules recompilation:</strong> saving a rule without changing its text or examples no longer triggers a model call to recompile it.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ai-engine">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Subsequent review rounds:</strong> Kody no longer suggests reverting a suggestion you've already implemented or raises an issue that has already been addressed in the thread. This fix applies to GitHub, GitLab, Azure Repos, and Bitbucket.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ai-engine filter-git-provider">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Change requests:</strong> Kody's change request is now withdrawn when the critical findings that triggered it are fixed or their threads are resolved, including on Forgejo.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ai-engine">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Auto-approval:</strong> automatic approval is no longer blocked when the only failure in a review occurs during PR summary generation.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-byok filter-git-provider">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">API keys without credits:</strong> when your API key runs out of credits, the "Kody Code Review" check now finishes as "Skipped" instead of "Failed" and no longer blocks the merge. If another reviewer has completed their part, the check finishes as "Completed with Warnings." On Forgejo, a skipped review also allows a required check to pass.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-byok">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">BYOK:</strong></p>
+                        <ul className="kodus-changelog-list">
+                            <li>Gemini's requests-per-minute limit is no longer interpreted as insufficient credits.</li>
+                            <li>When a provider's requests-per-minute limit is reached, Kody waits for the duration specified by the provider instead of failing.</li>
+                            <li>The connection test now detects API keys without credits in the same way as the review process.</li>
+                            <li>Provider outages or connection timeouts now trigger the fallback model. The error message also indicates where the connection timed out.</li>
+                            <li>OpenRouter errors now display the reason returned by the underlying provider.</li>
+                            <li>MiniMax, Kimi, and Grok on Bedrock no longer return empty reviews.</li>
+                            <li>Responses where the model quotes code before the JSON are no longer lost.</li>
+                            <li>MiniMax M3.1 now supports reasoning level configuration when used through the Anthropic endpoint. The form also indicates that the model always uses reasoning.</li>
+                        </ul>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-byok filter-ux-interface">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Model names:</strong> outside the model selector, both version-pinned models and their aliases now display their respective IDs, making it easier to tell them apart.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-security filter-byok filter-self-hosted">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Custom endpoints:</strong> all requests to organization-configured URLs, including BYOK gateways, custom MCP servers, and self-hosted Git servers, now validate the address at connection time, including redirects. In self-hosted installations, private hosts can be allowed through <code className="kodus-changelog-code">API_ALLOWED_PRIVATE_HOSTS</code>.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ai-engine">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Business Logic:</strong></p>
+                        <ul className="kodus-changelog-list">
+                            <li>Acceptance criteria are now identified as AC01, AC02, and so on, preventing links to unrelated GitHub issues from being created.</li>
+                            <li>Jira Server and Data Center links in the <code className="kodus-changelog-code">/browse/KEY-N</code> format are now recognized.</li>
+                            <li>When a result is challenged, Kody explains whether the original assessment was upheld or changed.</li>
+                            <li>Replies that begin with a quote now reach Kody correctly.</li>
+                            <li>When a required task cannot be read, the message explains what Kody looked for and where she searched.</li>
+                        </ul>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-git-provider">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Forgejo:</strong> Kody now responds to explicit <code className="kodus-changelog-code">@kody</code> mentions in her own review threads.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-git-provider">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Bitbucket Data Center:</strong> the initial connection no longer reports success when the integration hasn't been established. Tokens with repository read permissions are now accepted, even without project administration permissions. When Data Center rejects a connection, the reason is displayed in Settings.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-git-provider">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Git integration errors:</strong> when an integration fails to connect, a clearer error message is now displayed instead of the raw error.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-self-hosted">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Scheduled jobs across multiple replicas:</strong> each scheduled job now runs only once per cycle. Previously, a replica could repeat a cycle already completed by another replica, and some reports were generated once per worker.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ux-interface">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Mobile signup and onboarding:</strong> the signup page and all onboarding steps now adapt to mobile screens. The active input field also remains visible when the keyboard opens.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-self-hosted">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Self-hosted doctor:</strong> we've reduced false error reports and added new checks to detect issues that could interrupt or affect reviews without warning, including delayed messages that never arrive, unreachable MongoDB instances, RabbitMQ disk alarms, reviews blocked by rate limits, and invalid licenses.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-self-hosted filter-byok">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Self-hosted setup:</strong> setup scripts now save <code className="kodus-changelog-code">API_LLM_PROVIDER</code> and <code className="kodus-changelog-code">API_LLM_*</code> variables instead of only those related to OpenAI. The embeddings key is preserved, and each configuration value is saved exactly as provided.</p>
+                    </div>
+
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div className="kodus-changelog-release">
+        <div className="kodus-changelog-meta">
             <span className="kodus-changelog-date">November 24, 2026</span>
         </div>
 
@@ -2303,6 +2488,158 @@ rss: true
 </div>
 
 <div className="kodus-changelog-rss-source" aria-hidden="true">
+    <Update label="December 2, 2026 - Customizable risk rules for teams (Beta)" tags={["AI Engine", "GIT Provider", "Self-hosted"]}>
+        Previously, risk assessment classified few PRs as low-risk, limiting automatic approval. A single file without a diff also made the entire risk assessment unavailable.
+
+        Risk assessment now works with nine default rules, all enabled:
+
+        - Security and permissions
+        - Money, billing and licensing
+        - Stored data and migrations
+        - Secrets and infrastructure
+        - CI, build, release and dependencies
+        - Shared contracts and public interfaces
+        - Concurrency, retries, queues and caching
+        - Production prompts and model behavior
+        - Broad or mixed changes
+
+        Teams can disable, edit, or create rules directly on the risk settings page or through `kodus-config.yml`. When Kody holds a PR, her comment explains which rules were triggered.
+
+        With these rules, clean, focused PRs can be automatically approved. Risk assessment runs after a clean review, and if none of the enabled rules apply to the PR, Kody doesn't call the model. Files without a diff, such as documentation, assets, lockfiles, and tests, are now also assessed.
+
+        Changes to the PR title, description, or risk settings alone don't require a new review. Kody reassesses the same commits and, if the risk is now low, releases the hold on the PR.
+
+        Existing risk instructions remain valid as team context and can be used to relax the assessment or request a review.
+
+        Available on Teams and Enterprise plans. Self-hosted installations require `BETA_FEATURES=true`.
+
+        Video: https://kodus.io/wp-content/uploads/2026/12/Regras-de-risco-personalizaveis-pelo-time-Beta.mp4
+    </Update>
+
+    <Update label="December 2, 2026 - Support for PgBouncer and high-availability PostgreSQL" tags={["Self-hosted"]}>
+        The self-hosted version of Kodus now works with connection poolers such as PgBouncer in both session and transaction modes, including high-availability PostgreSQL environments.
+
+        To use this setup, you need to configure a direct database connection using `DATABASE_DIRECT_URL` (or `API_PG_DB_DIRECT_HOST` and `API_PG_DB_DIRECT_PORT`). This connection is used only for migrations and notifications. Once configured, locks are stored in a database table and continue to work behind the pooler.
+
+        Session timeouts can also be configured using `DB_STATEMENT_TIMEOUT_MS` and `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`. When set to `0`, these parameters are not sent to the database.
+
+        The self-hosted doctor now includes additional checks for locks and notifications. Installations without a pooler continue to work as before.
+    </Update>
+
+    <Update label="December 2, 2026 - Configure Kody to respond only when mentioned" tags={["AI Engine"]}>
+        Kody responds to messages in her own review threads even when she isn't explicitly mentioned, as long as she understands that the message is directed at her.
+
+        Teams using coding agents to address findings were receiving a response to every message posted by those agents, consuming tokens through their own API keys. Since agents post using the developer's account, Kody had no way to tell them apart.
+
+        Now, by setting `conversation.implicitReplies: false` in `kodus-config.yml`, Kody ignores these messages and only responds when someone mentions `@kody`. Ignored messages are not analyzed and do not consume tokens.
+
+        This setting is available at the global, repository, and directory levels. Implicit replies remain enabled by default.
+    </Update>
+
+    <Update label="December 2, 2026 - Notification when a PR author doesn't have a license" tags={["Billing & Licenses", "GIT Provider"]}>
+        When a review is skipped because the PR author doesn't have a license, Kody now posts a comment explaining why and asking the author to request a license from a Kodus administrator.
+
+        On GitHub, GitLab, and Forgejo, the existing reaction is preserved. On Azure Repos and Bitbucket, the comment replaces the 👎 reaction.
+
+        The notification is posted only once per PR and respects the `showStatusFeedback` setting and the list of ignored authors. After receiving a license, the author can request a review using `@kody start-review`.
+    </Update>
+
+    <Update label="December 2, 2026 - Faster responses in PR conversations" tags={["Performance"]}>
+        Previously, Kody prepared a copy of the repository every time she was mentioned in a PR, even when she didn't need to look at the code.
+
+        Now, that copy is only prepared the first time Kody needs to access the code during a conversation. This eliminates the wait for responses that don't require repository access.
+
+        If the repository cannot be prepared, Kody continues to respond, but without access to the code.
+    </Update>
+
+    <Update label="December 2, 2026 - Review size" tags={["AI Engine", "BYOK"]}>
+        Reviews using models with smaller context windows were rejected even when the PR fit within the limit, while large PRs could generate prompts that exceeded the supported size. Kody now calculates prompt size based on the content that will actually be sent. Smaller reviews that fit within the limit now run, and large PRs are split into batches that stay within the context window.
+    </Update>
+
+    <Update label="December 2, 2026 - Very large PRs" tags={["Performance"]}>
+        Fixed performance issues and increased memory usage that could cause processing to stall on PRs with thousands of files or very large code graphs.
+    </Update>
+
+    <Update label="December 2, 2026 - Context window" tags={["AI Engine", "BYOK"]}>
+        PR conversations, PR summaries, implementation checks, and Business Logic validations now respect the model's context window, including that of the fallback model.
+    </Update>
+
+    <Update label="December 2, 2026 - PR summary" tags={["AI Engine"]}>
+        When a PR summary cannot be generated, Kody now communicates this in the final review comment.
+    </Update>
+
+    <Update label="December 2, 2026 - Renamed files" tags={["AI Engine", "GIT Provider"]}>
+        Findings in files that have been renamed or copied without content changes are now posted as PR comments with file and line references instead of being lost.
+    </Update>
+
+    <Update label="December 2, 2026 - Kody Rules without line references" tags={["Kody Rules"]}>
+        Kody Rules findings that apply to the PR as a whole are now posted as general PR comments instead of inline comments on unrelated changed lines.
+    </Update>
+
+    <Update label="December 2, 2026 - Kody Rules recompilation" tags={["Kody Rules", "BYOK"]}>
+        Saving a rule without changing its text or examples no longer triggers a model call to recompile it.
+    </Update>
+
+    <Update label="December 2, 2026 - Subsequent review rounds" tags={["AI Engine"]}>
+        Kody no longer suggests reverting a suggestion you've already implemented or raises an issue that has already been addressed in the thread. This fix applies to GitHub, GitLab, Azure Repos, and Bitbucket.
+    </Update>
+
+    <Update label="December 2, 2026 - Change requests" tags={["AI Engine", "GIT Provider"]}>
+        Kody's change request is now withdrawn when the critical findings that triggered it are fixed or their threads are resolved, including on Forgejo.
+    </Update>
+
+    <Update label="December 2, 2026 - Auto-approval" tags={["AI Engine"]}>
+        Automatic approval is no longer blocked when the only failure in a review occurs during PR summary generation.
+    </Update>
+
+    <Update label="December 2, 2026 - API keys without credits" tags={["BYOK", "GIT Provider"]}>
+        When your API key runs out of credits, the "Kody Code Review" check now finishes as "Skipped" instead of "Failed" and no longer blocks the merge. If another reviewer has completed their part, the check finishes as "Completed with Warnings." On Forgejo, a skipped review also allows a required check to pass.
+    </Update>
+
+    <Update label="December 2, 2026 - BYOK" tags={["BYOK"]}>
+        Gemini's requests-per-minute limit is no longer interpreted as insufficient credits. When a provider's requests-per-minute limit is reached, Kody waits for the duration specified by the provider instead of failing. The connection test now detects API keys without credits in the same way as the review process. Provider outages or connection timeouts now trigger the fallback model. The error message also indicates where the connection timed out. OpenRouter errors now display the reason returned by the underlying provider. MiniMax, Kimi, and Grok on Bedrock no longer return empty reviews. Responses where the model quotes code before the JSON are no longer lost. MiniMax M3.1 now supports reasoning level configuration when used through the Anthropic endpoint. The form also indicates that the model always uses reasoning.
+    </Update>
+
+    <Update label="December 2, 2026 - Model names" tags={["BYOK", "UX & Interface"]}>
+        Outside the model selector, both version-pinned models and their aliases now display their respective IDs, making it easier to tell them apart.
+    </Update>
+
+    <Update label="December 2, 2026 - Custom endpoints" tags={["Security", "BYOK", "Self-hosted"]}>
+        All requests to organization-configured URLs, including BYOK gateways, custom MCP servers, and self-hosted Git servers, now validate the address at connection time, including redirects. In self-hosted installations, private hosts can be allowed through `API_ALLOWED_PRIVATE_HOSTS`.
+    </Update>
+
+    <Update label="December 2, 2026 - Business Logic" tags={["AI Engine"]}>
+        Acceptance criteria are now identified as AC01, AC02, and so on, preventing links to unrelated GitHub issues from being created. Jira Server and Data Center links in the `/browse/KEY-N` format are now recognized. When a result is challenged, Kody explains whether the original assessment was upheld or changed. Replies that begin with a quote now reach Kody correctly. When a required task cannot be read, the message explains what Kody looked for and where she searched.
+    </Update>
+
+    <Update label="December 2, 2026 - Forgejo" tags={["GIT Provider"]}>
+        Kody now responds to explicit `@kody` mentions in her own review threads.
+    </Update>
+
+    <Update label="December 2, 2026 - Bitbucket Data Center" tags={["GIT Provider"]}>
+        The initial connection no longer reports success when the integration hasn't been established. Tokens with repository read permissions are now accepted, even without project administration permissions. When Data Center rejects a connection, the reason is displayed in Settings.
+    </Update>
+
+    <Update label="December 2, 2026 - Git integration errors" tags={["GIT Provider"]}>
+        When an integration fails to connect, a clearer error message is now displayed instead of the raw error.
+    </Update>
+
+    <Update label="December 2, 2026 - Scheduled jobs across multiple replicas" tags={["Self-hosted"]}>
+        Each scheduled job now runs only once per cycle. Previously, a replica could repeat a cycle already completed by another replica, and some reports were generated once per worker.
+    </Update>
+
+    <Update label="December 2, 2026 - Mobile signup and onboarding" tags={["UX & Interface"]}>
+        The signup page and all onboarding steps now adapt to mobile screens. The active input field also remains visible when the keyboard opens.
+    </Update>
+
+    <Update label="December 2, 2026 - Self-hosted doctor" tags={["Self-hosted"]}>
+        We've reduced false error reports and added new checks to detect issues that could interrupt or affect reviews without warning, including delayed messages that never arrive, unreachable MongoDB instances, RabbitMQ disk alarms, reviews blocked by rate limits, and invalid licenses.
+    </Update>
+
+    <Update label="December 2, 2026 - Self-hosted setup" tags={["Self-hosted", "BYOK"]}>
+        Setup scripts now save `API_LLM_PROVIDER` and `API_LLM_*` variables instead of only those related to OpenAI. The embeddings key is preserved, and each configuration value is saved exactly as provided.
+    </Update>
+
     <Update label="November 24, 2026 - See what each specialist agent did during a Heavy review" tags={["AI Engine", "UX & Interface"]}>
         In Heavy mode, Kody runs specialist agents in parallel with the general code review. Until now, you could only see the final review results, without knowing how each agent contributed.
 
