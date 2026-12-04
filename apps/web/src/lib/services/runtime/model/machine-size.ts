@@ -1,10 +1,8 @@
 import type { MachineSize, MachineSizePreset } from "../contracts";
 
-// The memory and CPUs every build and service of an environment gets. The
-// cell's default suits most apps; a heavy compiled build (a large Go, Rust or
-// TypeScript monorepo) is killed at it and needs a larger size. The values
-// mirror libs/runtime/contracts/machine-size.ts (MACHINE_SIZES), checked by
-// machine-size.parity.spec.ts: the web build takes no values from the libs.
+// The memory and CPUs every build and service of an environment gets (Agent37
+// VM shapes: S, M, L, XL). The values mirror libs/runtime/contracts/machine-size.ts
+// (MACHINE_SIZES and MACHINE_SIZE_PRICING), checked by machine-size.parity.spec.ts.
 
 /** A preset, or none chosen: the cell's default. */
 export type MachineSizeChoice = MachineSizePreset | "default";
@@ -14,6 +12,12 @@ export type MachineSizeOption = {
     label: string;
     /** Absent for the cell's default, which each cell sets. */
     size?: MachineSize;
+    /** Included disk size in GB on Agent37. */
+    diskGb?: number;
+    /** Customer price per VM-minute in USD (billed by the second). */
+    usdPerVmMinute?: number;
+    /** Monthly allowance consumption multiplier relative to S. */
+    multiplier?: number;
     hint: string;
 };
 
@@ -21,25 +25,43 @@ export const MACHINE_SIZE_OPTIONS: readonly MachineSizeOption[] = [
     {
         value: "default",
         label: "Host default",
-        hint: "What the host gives when no size is chosen: 4 GB and 2 CPUs on Kodus cloud. Enough for most Node, Python and Ruby apps.",
+        hint: "Uses your host's default configuration.",
     },
     {
         value: "small",
-        label: "Small",
-        size: { memoryMb: 4_096, cpus: 2 },
-        hint: "Most interpreted apps and small builds.",
+        label: "S",
+        size: { memoryMb: 8_192, cpus: 4 },
+        diskGb: 6,
+        usdPerVmMinute: 0.001,
+        multiplier: 1,
+        hint: "Most web apps, APIs, and standard builds.",
     },
     {
         value: "medium",
-        label: "Medium",
-        size: { memoryMb: 8_192, cpus: 4 },
-        hint: "Large JavaScript bundles (webpack, Next.js), most Java and .NET builds.",
+        label: "M",
+        size: { memoryMb: 16_384, cpus: 4 },
+        diskGb: 12,
+        usdPerVmMinute: 0.002,
+        multiplier: 2,
+        hint: "Large JS/TS monorepos, Next.js, Java, and multi-service stacks.",
     },
     {
         value: "large",
-        label: "Large",
-        size: { memoryMb: 16_384, cpus: 8 },
-        hint: "Heavy compiled builds: a large Go, Rust or C++ repository, or one that ran out of memory on Medium.",
+        label: "L",
+        size: { memoryMb: 32_768, cpus: 4 },
+        diskGb: 24,
+        usdPerVmMinute: 0.003,
+        multiplier: 3,
+        hint: "Memory-heavy builds, large Docker Compose stacks, and heavy test suites.",
+    },
+    {
+        value: "xlarge",
+        label: "XL",
+        size: { memoryMb: 65_536, cpus: 8 },
+        diskGb: 48,
+        usdPerVmMinute: 0.006,
+        multiplier: 6,
+        hint: "Maximum compute for Rust, C++, or massive multi-repo environments.",
     },
 ];
 
@@ -47,10 +69,14 @@ export const MACHINE_SIZE_OPTIONS: readonly MachineSizeOption[] = [
 export const formatMachineSize = (s: MachineSize) =>
     `${s.memoryMb % 1_024 === 0 ? s.memoryMb / 1_024 : (s.memoryMb / 1_024).toFixed(1)} GB · ${s.cpus} CPU${s.cpus === 1 ? "" : "s"}`;
 
+/** "$0.001 / min". */
+export const formatMachinePrice = (usdPerVmMinute: number) =>
+    `$${usdPerVmMinute.toFixed(3)} / min`;
+
 export const machineSizeOption = (choice: string) =>
     MACHINE_SIZE_OPTIONS.find((o) => o.value === choice);
 
-/** A choice as a sentence reads it: "Large · 16 GB · 8 CPUs", or "the host default". */
+/** A choice as a sentence reads it: "L · 32 GB · 4 CPUs", or "the host default". */
 export const machineSizeChoiceLabel = (choice: MachineSizeChoice) => {
     const o = machineSizeOption(choice);
     return o?.size

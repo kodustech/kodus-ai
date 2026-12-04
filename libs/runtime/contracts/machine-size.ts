@@ -20,15 +20,41 @@ export const MachineSizeSchema = z.strictObject({
 
 export type MachineSize = z.infer<typeof MachineSizeSchema>;
 
-/** The sizes an environment can choose; none chosen is the cell's default. */
-export const MACHINE_SIZE_PRESETS = ['small', 'medium', 'large'] as const;
+/** The sizes an environment can choose (Agent37 VM shapes: S, M, L, XL); none chosen is the cell's default. */
+export const MACHINE_SIZE_PRESETS = ['small', 'medium', 'large', 'xlarge'] as const;
 export type MachineSizePreset = (typeof MACHINE_SIZE_PRESETS)[number];
 
 export const MACHINE_SIZES: Readonly<Record<MachineSizePreset, MachineSize>> = {
-    small: { memoryMb: 4_096, cpus: 2 },
-    medium: { memoryMb: 8_192, cpus: 4 },
-    large: { memoryMb: 16_384, cpus: 8 },
+    small: { memoryMb: 8_192, cpus: 4 },
+    medium: { memoryMb: 16_384, cpus: 4 },
+    large: { memoryMb: 32_768, cpus: 4 },
+    xlarge: { memoryMb: 65_536, cpus: 8 },
 };
+
+export interface MachineSizePricingTier {
+    /** Short display label shown in UI (S, M, L, XL). */
+    label: 'S' | 'M' | 'L' | 'XL';
+    /** Included disk size in GB on Agent37. */
+    diskGb: number;
+    /** Customer rate per VM-minute in USD (billed by the second). */
+    usdPerVmMinute: number;
+    /** Allowance consumption multiplier relative to S (1x / 2x / 3x / 6x). */
+    multiplier: number;
+}
+
+export const MACHINE_SIZE_PRICING: Readonly<Record<MachineSizePreset, MachineSizePricingTier>> = {
+    small: { label: 'S', diskGb: 6, usdPerVmMinute: 0.001, multiplier: 1 },
+    medium: { label: 'M', diskGb: 12, usdPerVmMinute: 0.002, multiplier: 2 },
+    large: { label: 'L', diskGb: 24, usdPerVmMinute: 0.003, multiplier: 3 },
+    xlarge: { label: 'XL', diskGb: 48, usdPerVmMinute: 0.006, multiplier: 6 },
+};
+
+/** Monthly included VM-minutes (at S 1x rate) before prepaid USD balance is drawn. */
+export const INCLUDED_MACHINE_MINUTES_PER_MONTH = {
+    freeOrg: 500,
+    teamsPerSeat: 1_000,
+    enterprisePerSeat: 2_000,
+} as const;
 
 export const isMachineSizePreset = (v: unknown): v is MachineSizePreset => typeof v === 'string' && (MACHINE_SIZE_PRESETS as readonly string[]).includes(v);
 

@@ -555,13 +555,13 @@ describe('Machine size', () => {
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large' });
         expect(await s.get.execute({ user: owner, environmentId: env.environmentId })).toMatchObject({ machineSize: 'large' });
         await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
-        expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 16_384, cpus: 8 } });
+        expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
         // The size alone sends no pool request.
         expect(s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.pool_requested')).toHaveLength(0);
 
         await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } });
         await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
-        expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 8_192, cpus: 4 } });
+        expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 16_384, cpus: 4 } });
 
         await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: null } });
         await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
@@ -651,7 +651,7 @@ describe('recipe resources are resolved before the setup command', () => {
                     'runtime.environment.setup_requested',
             )
             .at(-1)!.payload.payload;
-        expect(payload.machineSize).toEqual({ cpus: 2, memoryMb: 4096 });
+        expect(payload.machineSize).toEqual({ cpus: 4, memoryMb: 8192 });
     });
     it.each([
         'size: { cpu: 16, memory: 32gb }',

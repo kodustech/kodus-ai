@@ -37,14 +37,14 @@ describe("machine size labels", () => {
         expect(formatMachineSize({ memoryMb: 1_536, cpus: 1 })).toBe(
             "1.5 GB · 1 CPU",
         );
-        expect(machineSizeChoiceLabel("large")).toBe("Large · 16 GB · 8 CPUs");
+        expect(machineSizeChoiceLabel("large")).toBe("L · 32 GB · 4 CPUs");
         expect(machineSizeChoiceLabel("default")).toBe("the host default");
     });
 
     it("waits for a setup only when the saved size is not the one it booted at", () => {
         expect(machineSizeAwaitsSetup("default", undefined)).toBe(false);
         expect(
-            machineSizeAwaitsSetup("medium", { memoryMb: 8_192, cpus: 4 }),
+            machineSizeAwaitsSetup("medium", { memoryMb: 16_384, cpus: 4 }),
         ).toBe(false);
         expect(machineSizeAwaitsSetup("large", undefined)).toBe(true);
         expect(

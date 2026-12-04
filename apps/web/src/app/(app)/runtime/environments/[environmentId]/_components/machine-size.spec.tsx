@@ -32,7 +32,7 @@ beforeEach(() => {
 });
 
 describe("MachineSizeSetting", () => {
-    it("starts on Small by default on Kodus Cloud and hides Host default", () => {
+    it("starts on S by default on Kodus Cloud and hides Host default", () => {
         render(
             <MachineSizeSetting
                 environmentId="env-1"
@@ -45,7 +45,7 @@ describe("MachineSizeSetting", () => {
             screen.queryByRole("radio", { name: /Host default/ }),
         ).not.toBeInTheDocument();
         expect(
-            screen.getByRole("radio", { name: /Small.*4 GB · 2 CPUs/ }),
+            screen.getByRole("radio", { name: /^S\b.*8 GB · 4 CPUs/ }),
         ).toBeChecked();
         expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
         expect(screen.queryByText(/Set it up again/)).not.toBeInTheDocument();
@@ -61,11 +61,11 @@ describe("MachineSizeSetting", () => {
             />,
         );
         expect(
-            screen.getByRole("radio", { name: /Medium.*8 GB · 4 CPUs/ }),
+            screen.getByRole("radio", { name: /^M\b.*16 GB · 4 CPUs/ }),
         ).toBeChecked();
     });
 
-    it("shows the presets with their memory and CPUs", () => {
+    it("shows S, M, L, XL with their memory, CPUs, and per-minute prices", () => {
         render(
             <MachineSizeSetting
                 environmentId="env-1"
@@ -74,13 +74,16 @@ describe("MachineSizeSetting", () => {
             />,
         );
         expect(
-            screen.getByRole("radio", { name: /Small.*4 GB · 2 CPUs/ }),
+            screen.getByRole("radio", { name: /^S\b.*8 GB · 4 CPUs.*\$0\.001 \/ min/ }),
         ).toBeInTheDocument();
         expect(
-            screen.getByRole("radio", { name: /Medium.*8 GB · 4 CPUs/ }),
+            screen.getByRole("radio", { name: /^M\b.*16 GB · 4 CPUs.*\$0\.002 \/ min/ }),
         ).toBeInTheDocument();
         expect(
-            screen.getByRole("radio", { name: /Large.*16 GB · 8 CPUs/ }),
+            screen.getByRole("radio", { name: /^L\b.*32 GB · 4 CPUs.*\$0\.003 \/ min/ }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole("radio", { name: /^XL\b.*64 GB · 8 CPUs.*\$0\.006 \/ min/ }),
         ).toBeInTheDocument();
         expect(
             screen.queryByText(/limits of your host/),
@@ -125,7 +128,7 @@ describe("MachineSizeSetting", () => {
                 canEdit
             />,
         );
-        fireEvent.click(screen.getByRole("radio", { name: /^Medium/ }));
+        fireEvent.click(screen.getByRole("radio", { name: /^M\b/ }));
         act(() => mutate.mock.calls[0][1].onError(new Error("boom")));
         expect(toast).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -144,7 +147,7 @@ describe("MachineSizeSetting", () => {
                 canEdit
             />,
         );
-        fireEvent.click(screen.getByRole("radio", { name: /^Large/ }));
+        fireEvent.click(screen.getByRole("radio", { name: /^L\b/ }));
         expect(mutate).toHaveBeenCalledWith(
             { environmentId: "env-1", machineSize: "large" },
             expect.anything(),
@@ -154,7 +157,7 @@ describe("MachineSizeSetting", () => {
             <MachineSizeSetting
                 environmentId="env-1"
                 setting="large"
-                bootedAt={{ memoryMb: 16_384, cpus: 8 }}
+                bootedAt={{ memoryMb: 32_768, cpus: 4 }}
                 hasSetup
                 canEdit
                 selfHosted
@@ -179,7 +182,7 @@ describe("MachineSizeSetting", () => {
         );
         expect(
             screen.getByText(
-                /Set up again to switch from the host default to Large/,
+                /Set up again to switch from the host default to L/,
             ),
         ).toBeInTheDocument();
         expect(

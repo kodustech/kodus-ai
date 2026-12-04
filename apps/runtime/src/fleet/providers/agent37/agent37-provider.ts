@@ -22,6 +22,7 @@ const META = { installation: 'kodus.installation', pool: 'kodus.pool', host: 'ko
 
 /** VM shapes (www.agent37.com/docs/agents-api/vm-instances, read 2026-12-03): compute $/h from the monthly list price less its disk. */
 const SIZES: Record<string, { cpu: number; memoryGb: number; usdPerHour: number }> = {
+    '4x8': { cpu: 4, memoryGb: 8, usdPerHour: 0.0301 },
     '4x16': { cpu: 4, memoryGb: 16, usdPerHour: 0.0493 },
     '4x32': { cpu: 4, memoryGb: 32, usdPerHour: 0.0877 },
     '8x64': { cpu: 8, memoryGb: 64, usdPerHour: 0.1753 },

@@ -45,7 +45,7 @@ const CellBase = z
 export const AGENT37_NETWORK_ENTRY = /^(?:(?:\*\.)?(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?)$/;
 
 /** agent37 VM shapes (vCPU x GB of memory), www.agent37.com/docs/agents-api/vm-instances (read 2026-12-03). */
-export const AGENT37_SIZES = ['4x16', '4x32', '8x64'] as const;
+export const AGENT37_SIZES = ['4x8', '4x16', '4x32', '8x64'] as const;
 
 /**
  * An agent37 VM per Run host (docs/runtime/host-providers.md): created from the environment's template, or the class's cell
