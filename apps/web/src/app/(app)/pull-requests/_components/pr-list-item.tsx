@@ -521,7 +521,7 @@ export const PrListItem = ({ group, runtime }: PrListItemProps) => {
                             onClick={(e) => e.stopPropagation()}
                             onMouseEnter={prefetchThisReview}
                             onFocus={prefetchThisReview}
-                            className="text-text-primary hover:text-primary-light min-w-0 truncate text-sm font-semibold transition-colors hover:underline">
+                            className="text-primary-light hover:text-primary-light min-w-0 truncate text-sm font-semibold transition-colors hover:underline">
                             {latest.title}
                         </NextLink>
                         {/* Secondary escape hatch: open the PR on its Git

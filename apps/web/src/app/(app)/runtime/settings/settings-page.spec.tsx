@@ -67,11 +67,14 @@ describe("the Runtime settings page", () => {
         (usePermission as jest.Mock).mockReturnValue(true);
     });
 
-    it("does not render Incident controls or Health link", () => {
+    it("does not render Incident controls, Health link, or Changed lines exercised", () => {
         mockStopState = "org_stopped";
         render(<RuntimeOrgSettingsPage />);
         expect(
             screen.queryByRole("region", { name: "Incident controls" }),
+        ).not.toBeInTheDocument();
+        expect(
+            screen.queryByRole("region", { name: "Changed lines exercised" }),
         ).not.toBeInTheDocument();
         expect(
             screen.queryByRole("button", { name: /Pause|Resume/ }),

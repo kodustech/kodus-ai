@@ -150,15 +150,17 @@ export const EnvironmentsPage = () => {
             <RuntimeHeader />
             <Page.Content>
                 <p className="text-text-secondary -mt-2 max-w-3xl text-sm">
-                    An environment groups the repositories Kody starts together
-                    to test their pull requests.{" "}
-                    {onboarding
-                        ? null
-                        : canCreate
-                          ? "Press Set up on a repository: Kody works out how to build and start it, in a few minutes. Set up several at once: a few run together and the rest wait their turn."
-                          : "Someone who can edit repository settings sets them up here."}
+                    {envs.length > 0
+                        ? "Isolated environments Kody boots to verify pull requests and run scans."
+                        : onboarding
+                          ? "An environment groups the repositories Kody starts together to test their pull requests."
+                          : canCreate
+                            ? "An environment groups the repositories Kody starts together. Press Set up on a repository to get started."
+                            : "An environment groups the repositories Kody starts together. Someone who can edit repository settings sets them up here."}
                 </p>
-                {canCreate && !onboarding && <AgentPromptHint />}
+                {canCreate && !onboarding && envs.length === 0 && (
+                    <AgentPromptHint />
+                )}
 
                 {environments.isLoading ||
                 settings.isLoading ||

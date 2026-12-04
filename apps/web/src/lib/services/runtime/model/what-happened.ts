@@ -79,6 +79,43 @@ const answersSentence = (f: Finding): RichText | undefined => {
         parts.push(fields.length === 1 ? " differs." : " differ.");
         return parts;
     }
+    if (
+        known(base.answer) &&
+        known(pr.answer) &&
+        (!pr.steady || !base.steady)
+    ) {
+        const prList = pr.rounds
+            .map((r) => r.status ?? r.answer)
+            .filter(Boolean)
+            .join(", ");
+        const baseList = base.rounds
+            .map((r) => r.status ?? r.answer)
+            .filter(Boolean)
+            .join(", ");
+        if (base.steady && !pr.steady && prList) {
+            return [
+                route,
+                " answered ",
+                strong(base.answer),
+                ` consistently on ${baseLabel}, but returned mixed responses on this PR (`,
+                code(prList),
+                ").",
+            ];
+        }
+        if (pr.steady && !base.steady && baseList) {
+            return [
+                route,
+                ` returned mixed responses on ${baseLabel} (`,
+                code(baseList),
+                "), while this PR answered ",
+                strong(pr.answer),
+                ".",
+            ];
+        }
+    }
+    if (f.reason?.trim() && !/^Recorded HTTP response\b/i.test(f.reason)) {
+        return [f.reason.trim()];
+    }
     return undefined;
 };
 

@@ -5,7 +5,7 @@ import NextLink from "next/link";
 import { ConnectedFindings } from "@components/runtime/connected-findings";
 import { RuntimeErrorState } from "@components/runtime/empty-state";
 import { RecipeChangedNotice } from "@components/runtime/recipe-changed-notice";
-import { ApproveRunButton } from "@components/runtime/run-actions";
+import { ApproveRunButton, RerunButton } from "@components/runtime/run-actions";
 import { RunCostTotal } from "@components/runtime/run-cost";
 import { StatusChip } from "@components/runtime/status-chip";
 import { TestedPaths, testedSummary } from "@components/runtime/tested-paths";
@@ -38,18 +38,27 @@ export function PrRuntimeTab({
     prNumber,
     patchFiles,
     selectedRunId,
+    latestRunId,
 }: {
     repositoryId: string;
     prNumber: number;
     selectedRunId?: string;
+    /** Latest Run id already fetched by the PR header; skips the extra list round-trip. */
+    latestRunId?: string;
     /** The files the Files view already loaded: the finding's diff hunk is cut from them. */
     patchFiles?: { filename: string; patch?: string }[];
 }) {
     const patchOf = (file: string) =>
         patchFiles?.find((f) => f.filename === file)?.patch;
-    const runs = useRuntimeRuns({ repositoryId, prNumber, limit: 1 });
+    const knownRunId = selectedRunId ?? latestRunId;
+    const runs = useRuntimeRuns({
+        repositoryId: knownRunId ? undefined : repositoryId,
+        prNumber,
+        limit: 1,
+    });
     const latest = runs.data?.[0];
-    const runQuery = useRuntimeRun(selectedRunId ?? latest?.runId);
+    const resolvedRunId = knownRunId ?? latest?.runId;
+    const runQuery = useRuntimeRun(resolvedRunId);
     const candidate = runQuery.data;
     const run =
         candidate?.repositoryId === repositoryId &&
@@ -68,8 +77,8 @@ export function PrRuntimeTab({
     );
 
     if (
-        (!selectedRunId && runs.isLoading) ||
-        ((selectedRunId || latest) && runQuery.isLoading)
+        (!knownRunId && runs.isLoading) ||
+        (resolvedRunId && runQuery.isLoading)
     ) {
         return (
             <div className="mt-6 flex flex-col gap-3" aria-busy="true">
@@ -158,8 +167,9 @@ export function PrRuntimeTab({
                             </span>
                         )}
                 </h2>
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2">
                     <ApproveRunButton run={run} size="sm" />
+                    <RerunButton run={run} size="xs" variant="secondary" />
                     <NextLink
                         href={`/runtime/runs/${encodeURIComponent(run.runId)}`}
                         className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
@@ -219,7 +229,9 @@ export function PrRuntimeTab({
                 </div>
             </div>
 
-            <details className="group border-card-lv3/60 bg-card-lv1 overflow-hidden rounded-xl border text-sm">
+            <details
+                open={findings.length === 0 && !runPaths.compared}
+                className="group border-card-lv3/60 bg-card-lv1 overflow-hidden rounded-xl border text-sm">
                 <summary className="hover:bg-card-lv2/30 focus-visible:bg-card-lv2/50 focus-visible:ring-primary-light/40 flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-4 py-3 outline-none transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
                     <span className="flex items-center gap-2">
                         <ChevronRightIcon

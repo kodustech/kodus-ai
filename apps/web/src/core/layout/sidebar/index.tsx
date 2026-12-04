@@ -738,14 +738,6 @@ const CODE_REVIEW_PAGES: Array<{
         // Relationships are directional and repo-scoped (#1576).
         repoOnly: true,
     },
-    {
-        // Proof (screen 2): set per repository, in the Runtime API.
-        href: "kody-runtime",
-        label: "Proof",
-        icon: FlaskConicalIcon,
-        repoOnly: true,
-        release: "kodyRuntime",
-    },
 ];
 
 type Scope = ScopeTarget;

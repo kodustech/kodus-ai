@@ -15,6 +15,8 @@ import {
     type PullRequestFile,
 } from "@services/pull-requests";
 import { mainRunOf } from "@services/runtime/model/pull-request-runs";
+import { prefetchRuntimeRun } from "@services/runtime/queries";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon } from "lucide-react";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
 // Review screen — ported from the `try` app: a max-w page that scrolls as a
@@ -34,7 +36,7 @@ import {
     type ReviewRunStatus,
 } from "./review-run-status";
 import { ReviewStateProvider, useReviewStore } from "./review-store";
-import { PrRuntimeCard, usePrRuntime } from "./runtime-card";
+import { usePrRuntime } from "./runtime-card";
 import { PrRuntimeTab } from "./runtime-tab";
 import { adaptForTryDiffViewer, buildHeaderPrInfo } from "./try-port/adapt";
 import { CommitsList } from "./try-port/CommitsList";
@@ -392,21 +394,17 @@ function ReviewLayout({
     const tabs: PrTab[] = canReadRuntime
         ? ["review", "runtime", "commits"]
         : WEB_TABS;
-    // The latest Run, its environment and its regressions: one call, read by
-    // the tab badge and the right rail's card.
+    // The latest Run, its environment and its regressions: read by the Proof tab badge.
+    const queryClient = useQueryClient();
     const prRuntime = usePrRuntime(repositoryId, prNumber, canReadRuntime);
-    const runtimeCard =
-        canReadRuntime &&
-        prRuntime &&
-        (prRuntime.latest || prRuntime.environment) ? (
-            <ErrorBoundary FallbackComponent={PanelError}>
-                <PrRuntimeCard
-                    runtime={prRuntime}
-                    repositoryId={repositoryId}
-                    prNumber={prNumber}
-                />
-            </ErrorBoundary>
-        ) : null;
+    const latestRuntimeRunId = prRuntime
+        ? mainRunOf(prRuntime)?.runId
+        : undefined;
+    useEffect(() => {
+        if (canReadRuntime && latestRuntimeRunId) {
+            prefetchRuntimeRun(queryClient, latestRuntimeRunId);
+        }
+    }, [canReadRuntime, latestRuntimeRunId, queryClient]);
     const [requestedTab, setActiveTab] = useQueryState(
         "tab",
         parseAsStringLiteral([
@@ -475,7 +473,7 @@ function ReviewLayout({
     const hasFindings = treeIssues.length > 0;
     // The rail also holds the Kody Runtime card; without findings or the card
     // it is dropped.
-    const showRightRail = hasFindings || !!runtimeCard;
+    const showRightRail = hasFindings;
 
     // Orientation + signal hierarchy for the review header: how far the
     // reviewer has gotten, and how many findings actually need attention vs.
@@ -734,6 +732,7 @@ function ReviewLayout({
                                         selectedRunId={
                                             searchParams.get("run") ?? undefined
                                         }
+                                        latestRunId={latestRuntimeRunId}
                                     />
                                 </ErrorBoundary>
                             )}
@@ -746,7 +745,7 @@ function ReviewLayout({
                             <aside className={stickyAside}>
                                 <ErrorBoundary FallbackComponent={PanelError}>
                                     <RightSidebar
-                                        top={runtimeCard}
+                                        top={null}
                                         pr={pr}
                                         issues={treeIssues}
                                         isCompleted

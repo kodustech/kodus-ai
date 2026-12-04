@@ -989,18 +989,21 @@ describe("the Proof section", () => {
                 name: "Connect an AI provider to use routing",
             }),
         ).toBeInTheDocument();
-        expect(screen.getByRole("region", { name: "Proof" })).toHaveTextContent(
-            "scope repo-1",
-        );
+        expect(
+            within(
+                screen.getByRole("region", { name: "Proof" }),
+            ).getByRole("link", { name: /Environments/ }),
+        ).toHaveAttribute("href", "/runtime/environments");
     });
 
     it("is scoped to the repository on a repository page", async () => {
         mockRuntimeReleased = true;
         mockRepo = "repo-1";
         mount(false);
+        const proof = await screen.findByRole("region", { name: "Proof" });
         expect(
-            await screen.findByRole("region", { name: "Proof" }),
-        ).toHaveTextContent("scope repo-1");
+            within(proof).getByRole("link", { name: /Environments/ }),
+        ).toHaveAttribute("href", "/runtime/environments");
     });
 
     it("is available to members with read-only access to a repository", async () => {
@@ -1009,9 +1012,11 @@ describe("the Proof section", () => {
         mockCanEdit = false;
         mount(false);
         await screen.findByRole("region", { name: "Review mode" });
-        expect(screen.getByRole("region", { name: "Proof" })).toHaveTextContent(
-            "scope repo-1",
-        );
+        expect(
+            within(
+                screen.getByRole("region", { name: "Proof" }),
+            ).getByRole("link", { name: /Environments/ }),
+        ).toHaveAttribute("href", "/runtime/environments");
     });
 
     it("is hidden from whoever cannot read the repository settings", async () => {

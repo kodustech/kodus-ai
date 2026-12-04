@@ -118,6 +118,8 @@ export const runtimeKeys = {
             },
         ] as const,
     run: (runId: string) => ["runtime", "run", runId] as const,
+    runStreamView: (runId: string) =>
+        ["runtime", "run-stream-view", runId] as const,
     /** The Run's e2e suite: under the Run, so a change to the Run reads it again. */
     runSuite: (runId: string) => ["runtime", "run", runId, "suite"] as const,
     /** Whether this browser follows the Run's stream live (set by useRunStream, read by useRuntimeRun). */
@@ -217,6 +219,18 @@ const startedAtOf = (
         ? queryClient.getQueryData<number>(runtimeKeys.startedRun(runId))
         : undefined;
 
+export const prefetchRuntimeRun = (
+    queryClient: ReturnType<typeof useQueryClient>,
+    runId: string | undefined,
+) => {
+    if (!runId) return;
+    void queryClient.prefetchQuery({
+        queryKey: runtimeKeys.run(runId),
+        queryFn: () => getRuntimeRun(runId),
+        staleTime: 60_000,
+    });
+};
+
 export const useRuntimeRun = (
     runId: string | undefined,
     /**
@@ -232,6 +246,10 @@ export const useRuntimeRun = (
         queryFn: () => getRuntimeRun(runId!),
         enabled: !!runId,
         retry: false,
+        staleTime: (q) =>
+            q.state.data && isTerminalRunState(q.state.data.state)
+                ? 5 * 60_000
+                : 0,
         // The stream refreshes it on each state event; this keeps a live Run
         // moving when the stream is down, and stops once it is terminal. A
         // Run this browser just started is asked for until it is recorded.
@@ -511,22 +529,40 @@ export const useRunStream = (
     projectionState: RunState | undefined,
 ) => {
     const queryClient = useQueryClient();
+    const cachedView = runId
+        ? queryClient.getQueryData<RunStreamView>(
+              runtimeKeys.runStreamView(runId),
+          )
+        : undefined;
+    const isAlreadyTerminal =
+        projectionState !== undefined && isTerminalRunState(projectionState);
     // Keyed by runId, so moving to another Run starts from an empty view
     // without resetting state inside the effect.
     const [live, setLive] = useState<{
         runId?: string;
         view: RunStreamView;
         status: RunStreamStatus;
-    }>({ view: EMPTY_RUN_STREAM_VIEW, status: "idle" });
-    const terminalRef = useRef(false);
-    useEffect(() => {
-        terminalRef.current =
-            projectionState !== undefined &&
-            isTerminalRunState(projectionState);
-    }, [projectionState]);
+    }>(() =>
+        cachedView
+            ? {
+                  runId,
+                  view: cachedView,
+                  status: isAlreadyTerminal ? "done" : "idle",
+              }
+            : { view: EMPTY_RUN_STREAM_VIEW, status: "idle" },
+    );
+    const terminalRef = useRef(isAlreadyTerminal);
+    terminalRef.current = isAlreadyTerminal;
 
     useEffect(() => {
         if (!runId) return;
+        const cached = queryClient.getQueryData<RunStreamView>(
+            runtimeKeys.runStreamView(runId),
+        );
+        if (cached && terminalRef.current) {
+            setLive({ runId, view: cached, status: "done" });
+            return;
+        }
         const controller = new AbortController();
         const forThisRun = (
             update: (current: {
@@ -534,14 +570,20 @@ export const useRunStream = (
                 status: RunStreamStatus;
             }) => { view: RunStreamView; status: RunStreamStatus },
         ) =>
-            setLive((prev) => ({
-                runId,
-                ...update(
+            setLive((prev) => {
+                const next = update(
                     prev.runId === runId
                         ? prev
                         : { view: EMPTY_RUN_STREAM_VIEW, status: "idle" },
-                ),
-            }));
+                );
+                if (next.status === "done" || terminalRef.current) {
+                    queryClient.setQueryData(
+                        runtimeKeys.runStreamView(runId),
+                        next.view,
+                    );
+                }
+                return { runId, ...next };
+            });
 
         followRunStream({
             signal: controller.signal,

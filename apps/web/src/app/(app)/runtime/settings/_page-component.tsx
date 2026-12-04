@@ -3,7 +3,6 @@
 import { useState } from "react";
 import NextLink from "next/link";
 import { OutboundAccessSection } from "@components/runtime/egress-access";
-import { ExercisedLinesThreshold } from "@components/runtime/exercised-lines-threshold";
 import { MachineHostPrice } from "@components/runtime/machine-host-price";
 import { RuntimePreviewSettingsSection } from "@components/runtime/preview-settings";
 import { RuntimeHeader } from "@components/runtime/runtime-header";
@@ -114,10 +113,6 @@ export const RuntimeOrgSettingsPage = () => {
     const hasOwnHosts =
         isSelfHosted || cells.data?.some((cell) => cell.owner === "customer");
 
-    // Absent from an API older than the setting: the field is not offered.
-    const thresholdDefault =
-        settings.data?.exercisedLinesThresholdDefaultPercent;
-    const threshold = settings.data?.exercisedLinesThresholdPercent ?? null;
     const hostPrice = settings.data?.machineUsdPerHostHour;
 
     return (
@@ -126,7 +121,7 @@ export const RuntimeOrgSettingsPage = () => {
             <Page.Content className="gap-5">
                 <div className="border-card-lv3/60 bg-card-lv1 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-5 py-3.5 text-sm">
                     <span className="text-text-secondary">
-                        Configure when Proof runs per repository in{" "}
+                        Configure when Proof runs on pull requests in{" "}
                         <NextLink
                             href="/settings/code-review/global/routing"
                             className="text-text-primary font-medium underline-offset-2 hover:underline">
@@ -151,26 +146,6 @@ export const RuntimeOrgSettingsPage = () => {
                         <TokenBudget
                             key={String(settings.data.tokenBudgetPerDay ?? "")}
                             value={settings.data.tokenBudgetPerDay}
-                            canEdit={canEditOrg}
-                        />
-                    ) : (
-                        <p className="text-text-secondary text-sm">
-                            Available once the settings load.
-                        </p>
-                    )}
-                </RuntimeSection>
-
-                {/* PATCH /runtime/settings: Update on OrganizationSettings, as the token budget. */}
-                <RuntimeSection
-                    title="Changed lines exercised"
-                    description="Share of a PR's changed lines the checks must run to say No regressions.">
-                    {settings.isLoading ? (
-                        <Skeleton className="h-10 w-80" />
-                    ) : thresholdDefault !== undefined ? (
-                        <ExercisedLinesThreshold
-                            key={String(threshold ?? "")}
-                            value={threshold}
-                            defaultPercent={thresholdDefault}
                             canEdit={canEditOrg}
                         />
                     ) : (

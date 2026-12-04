@@ -119,15 +119,15 @@ describe("RunFindingsView", () => {
         expect(onVote).toHaveBeenCalledWith("orders-coupon", "up");
     });
 
-    it("has an empty state that says what a finding would show", () => {
+    it("has an empty state when no regressions were found", () => {
         render(<RunFindingsView runId="run-1" findings={[]} />);
-        expect(screen.getByText("No findings")).toBeInTheDocument();
+        expect(screen.getByText("No regressions found")).toBeInTheDocument();
         expect(
-            screen.getByText(/base version and this PR answered the same/),
+            screen.getByText(/Matched base version on every tested path/),
         ).toBeInTheDocument();
     });
 
-    it("does not say main and this PR answered the same when the PR adds a route main lacks", () => {
+    it("notes new routes when the PR adds a route main lacks", () => {
         render(
             <RunFindingsView
                 runId="run-1"
@@ -136,22 +136,21 @@ describe("RunFindingsView", () => {
                 newEndpoints={1}
             />,
         );
-        expect(screen.getByText("No findings")).toBeInTheDocument();
+        expect(screen.getByText("No regressions found")).toBeInTheDocument();
         expect(
-            screen.getByText(/Apart from the route this PR adds/),
+            screen.getByText(/1 new route added by this PR/),
         ).toBeInTheDocument();
-        expect(
-            screen.queryByText(/^On every path Kody reached/),
-        ).not.toBeInTheDocument();
     });
 
     it("does not claim main and this PR agreed when nothing was compared", () => {
         render(
             <RunFindingsView runId="run-1" findings={[]} compared={false} />,
         );
-        expect(screen.getByText("Nothing was compared")).toBeInTheDocument();
         expect(
-            screen.queryByText(/main and this PR answered the same/),
+            screen.getByText("Could not compare base and PR"),
+        ).toBeInTheDocument();
+        expect(
+            screen.queryByText(/No regressions found/),
         ).not.toBeInTheDocument();
     });
 
@@ -165,14 +164,23 @@ describe("RunFindingsView", () => {
             />,
         );
         expect(
-            screen.getByText("The finding is not in this Run's record yet"),
+            screen.getByText("Regression recorded — details unavailable"),
         ).toBeInTheDocument();
     });
 
-    it("offers no mark to a viewer who may not make one", () => {
-        render(<RunFindingsView runId="run-2" findings={findings()} />);
+    it("offers Copy prompt instead of Mark as intended", () => {
+        render(
+            <RunFindingsView
+                runId="run-2"
+                findings={findings()}
+                onMarkIntended={jest.fn()}
+            />,
+        );
         expect(
-            screen.queryByRole("button", { name: "This change is intended" }),
+            screen.getAllByRole("button", { name: "Copy prompt" }).length,
+        ).toBeGreaterThan(0);
+        expect(
+            screen.queryByRole("button", { name: /Mark as intended/ }),
         ).not.toBeInTheDocument();
     });
 });
