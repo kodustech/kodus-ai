@@ -167,21 +167,30 @@ class SeverityLimitsDto {
 }
 
 class SuggestionControlConfigDto {
+    // groupingMode, limitationType, maxSuggestions and severityLimits are
+    // retired: still accepted so old CLI versions keep saving
+    // (forbidNonWhitelisted would answer 400), then dropped before storing.
     @IsOptional()
     @IsEnum(GroupingModeSuggestions)
     @ApiPropertyOptional({
         enum: GroupingModeSuggestions,
         enumName: 'GroupingModeSuggestions',
+        deprecated: true,
     })
     groupingMode?: GroupingModeSuggestions;
 
     @IsOptional()
     @IsEnum(LimitationType)
-    @ApiPropertyOptional({ enum: LimitationType, enumName: 'LimitationType' })
+    @ApiPropertyOptional({
+        enum: LimitationType,
+        enumName: 'LimitationType',
+        deprecated: true,
+    })
     limitationType?: LimitationType;
 
     @IsOptional()
     @IsNumber()
+    @ApiPropertyOptional({ deprecated: true })
     maxSuggestions?: number;
 
     @IsOptional()
@@ -196,6 +205,7 @@ class SuggestionControlConfigDto {
     @IsOptional()
     @ValidateNested()
     @Type(() => SeverityLimitsDto)
+    @ApiPropertyOptional({ deprecated: true })
     severityLimits?: SeverityLimitsDto;
 }
 
