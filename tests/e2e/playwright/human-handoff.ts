@@ -443,11 +443,24 @@ try {
         );
         return s.findings > 0 && !s.approvals;
     });
+    await wait(
+        pr,
+        'finding-review-completed',
+        () => execution(pr)?.status === 'success',
+    );
+    const findingExecution = execution(pr);
     await provider.pushFollowupCommit(
         pr,
         { [file]: clean + 'export const hoursPerDay = 24;\n' },
         'Remove the arithmetic defect',
     );
+    await wait(pr, 'corrected-head-reviewed', (state) => {
+        if (state.sha === defect.sha) return false;
+        const latest = execution(pr);
+        return (
+            latest?.status === 'success' && latest.id !== findingExecution?.id
+        );
+    });
     // A fixed line can still have an unresolved GitHub review thread.
     // Resolve only the outdated finding from this run's intentionally faulty commit.
     const threads = await graphql<{
