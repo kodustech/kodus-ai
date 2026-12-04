@@ -126,12 +126,20 @@ export const RuntimeOrgSettingsPage = () => {
                         </NextLink>
                         .
                     </span>
-                    <NextLink
-                        href={RUNTIME_USAGE_HREF}
-                        className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
-                        Machine time &amp; cost
-                        <ArrowUpRight className="size-3.5" />
-                    </NextLink>
+                    <div className="flex flex-wrap items-center gap-3">
+                        <NextLink
+                            href="/settings/subscription"
+                            className="text-text-secondary inline-flex items-center gap-1 text-xs hover:underline">
+                            Billing &amp; allowance{" "}
+                            <ArrowUpRight className="size-3.5" />
+                        </NextLink>
+                        <NextLink
+                            href={RUNTIME_USAGE_HREF}
+                            className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
+                            Machine time &amp; cost
+                            <ArrowUpRight className="size-3.5" />
+                        </NextLink>
+                    </div>
                 </div>
 
                 <RuntimeSection

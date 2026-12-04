@@ -1,5 +1,6 @@
 "use client";
 
+import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { useEffect, useRef, useState } from "react";
 import {
     keepPreviousData,
@@ -32,6 +33,7 @@ import {
     getRuntimeRun,
     getRuntimeSettings,
     getRuntimeSpeed,
+    getRuntimeBillingSummary,
     getRuntimeUsageReport,
     grantRunPreview,
     listCellRegistrationTokens,
@@ -971,6 +973,16 @@ export const useRuntimeSpeed = (windowDays: SpeedWindowDays, enabled = true) =>
         retry: false,
         staleTime: 5 * 60_000,
     });
+
+export const useRuntimeBillingSummary = () => {
+    const { teamId } = useSelectedTeamId();
+    return useQuery({
+        queryKey: [...runtimeKeys.all, "billing", teamId],
+        queryFn: getRuntimeBillingSummary,
+        retry: false,
+        staleTime: 30_000,
+    });
+};
 
 export const useRuntimeUsageReport = (q: RuntimeUsageQuery, enabled = true) =>
     useQuery({

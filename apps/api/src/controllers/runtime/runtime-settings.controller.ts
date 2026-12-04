@@ -15,6 +15,7 @@ import {
 } from '@libs/runtime/api/application/use-cases/settings.use-cases';
 import { GetRuntimeHealthUseCase } from '@libs/runtime/api/application/use-cases/runtime-health.use-case';
 import { GetRuntimeSpeedUseCase } from '@libs/runtime/api/application/use-cases/runtime-speed.use-case';
+import { GetRuntimeBillingSummaryUseCase } from '@libs/runtime/api/application/use-cases/runtime-billing.use-case';
 import { GetRuntimeUsageReportUseCase } from '@libs/runtime/api/application/use-cases/usage-report.use-case';
 import { RuntimePreviewSettingsUseCase } from '@libs/runtime/api/application/use-cases/preview-settings.use-cases';
 
@@ -35,6 +36,7 @@ export class RuntimeSettingsController {
         private readonly updateRepositorySettingsUseCase: UpdateRuntimeRepositorySettingsUseCase,
         private readonly getMachineMinutesUseCase: GetRuntimeMachineMinutesUseCase,
         private readonly updateMachineMinutesUseCase: UpdateRuntimeMachineMinutesUseCase,
+        private readonly billing: GetRuntimeBillingSummaryUseCase,
         private readonly getUsageReportUseCase: GetRuntimeUsageReportUseCase,
         private readonly getHealthUseCase: GetRuntimeHealthUseCase,
         private readonly getSpeedUseCase: GetRuntimeSpeedUseCase,
@@ -60,6 +62,12 @@ export class RuntimeSettingsController {
     @ApiOperation({ summary: 'Get Runtime settings', description: 'Daily token budget and the per-repository settings.' })
     getSettings(@Req() req: UserRequest) {
         return this.getSettingsUseCase.execute({ user: req.user });
+    }
+
+    @Get('billing')
+    @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.CodeReviewSettings }))
+    getBilling(@Req() req: UserRequest) {
+        return this.billing.execute({ user: req.user });
     }
 
     @Get('machine-minutes')

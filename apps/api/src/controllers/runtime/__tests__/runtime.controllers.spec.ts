@@ -82,6 +82,7 @@ import {
     UpdateRuntimeOrgSettingsUseCase,
     UpdateRuntimeRepositorySettingsUseCase,
 } from '@libs/runtime/api/application/use-cases/settings.use-cases';
+import { GetRuntimeBillingSummaryUseCase } from '@libs/runtime/api/application/use-cases/runtime-billing.use-case';
 import { GetRuntimeUsageReportUseCase } from '@libs/runtime/api/application/use-cases/usage-report.use-case';
 import { GetRuntimeHealthUseCase } from '@libs/runtime/api/application/use-cases/runtime-health.use-case';
 import { GetRuntimeSpeedUseCase } from '@libs/runtime/api/application/use-cases/runtime-speed.use-case';
@@ -406,6 +407,7 @@ describe('Runtime controllers over HTTP', () => {
                 { provide: RUNTIME_REVIEW_SETTINGS, useValue: { load: async () => () => undefined } },
                 { provide: RUNTIME_ORG_REPOSITORIES, useValue: { list: async () => ({ teamId: TEAM, repositories: [{ repositoryId: REPO, repositoryName: 'acme/shop' }] }) } },
                 { provide: RUNTIME_EGRESS_READER, useValue: { blockedForRuns: async () => [], approvals: async () => [] } },
+                GetRuntimeBillingSummaryUseCase,
                 GetRuntimeUsageReportUseCase,
                 GetRuntimeHealthUseCase,
                 GetRuntimeSpeedUseCase,
@@ -441,6 +443,7 @@ describe('Runtime controllers over HTTP', () => {
                     // One finished Run of this month in the caller's org; nothing in any other org.
                     provide: RUNTIME_USAGE_REPORT_READER,
                     useValue: {
+                        billingMachineTime: async (org: string) => org === ORG ? [{ memoryMb: 16384, minutes: 5 }] : [],
                         runsOfMonth: async (org: string) =>
                             org === ORG
                                 ? {
@@ -510,6 +513,7 @@ describe('Runtime controllers over HTTP', () => {
         try {
             await as('contributor').get('/runtime/environments').expect(404);
             await as('contributor').get('/runtime/settings').expect(404);
+            await as('contributor').get('/runtime/settings/billing').expect(404);
             await as('contributor').get('/runtime/runs').expect(404);
             await as('owner').post('/runtime/stop').send({}).expect(404);
             await as('contributor').post('/runtime/pull-request-runs').send({ pullRequests: [] }).expect(404);
@@ -532,6 +536,12 @@ describe('Runtime controllers over HTTP', () => {
         // The status a screen polls is its own route, not an environment called "status".
         expect((await as('contributor').get('/runtime/environments/status').expect(200)).body).toEqual([]);
         await as('billing_manager').get('/runtime/environments/status').expect(403);
+    });
+
+    it('billing uses the settings read policy and only counts the caller’s organization', async () => {
+        const path = '/runtime/settings/billing';
+        expect((await as('contributor').get(path).expect(200)).body).toMatchObject({ usedStandardMinutes: 10, remainingIncludedMinutes: 490 });
+        expect((await as('outsider').get(path).expect(200)).body.usedStandardMinutes).toBe(0);
     });
 
     it('settings: read by settings readers, budget by the org admin, repo by its admins', async () => {

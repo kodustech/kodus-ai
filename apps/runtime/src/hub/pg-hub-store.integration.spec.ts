@@ -11,6 +11,7 @@ import { PgCommandStore } from '../shared/persistence/pg-command-store';
 import { PgRunStreamStore } from '@libs/runtime/run/adapters/pg-run-stream.store';
 import { applyRetention, ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
 import { PgRuntimeRunStreamReader } from '@libs/runtime/api/infrastructure/pg-runtime-run-stream.reader';
+import { PgRuntimeUsageReportReader } from '@libs/runtime/api/infrastructure/pg-runtime-usage-report.reader';
 import { PgRuntimeClaimUsageReader } from '@libs/runtime/api/infrastructure/pg-runtime-claim-usage.reader';
 import { PgRuntimeHealthReader } from '@libs/runtime/api/infrastructure/pg-runtime-health.reader';
 import { RuntimeReadDb } from '@libs/runtime/api/infrastructure/runtime-read-db';
@@ -203,6 +204,25 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         await store.insertClaim(c);
         await expect(store.transitionClaim(c.claimId, ['bound'], 'failed', { reason: 'not_ready' })).rejects.toThrow(InvalidClaimTransitionError);
         expect(await store.claim(c.claimId)).toMatchObject({ state: 'bound' });
+    });
+
+    it('bills only the overlapping managed VM time at its configured size across a month boundary', async () => {
+        const orgId = randomUUID();
+        const cell = cellId();
+        const start = new Date('2026-12-01T00:00:00Z');
+        const until = new Date('2026-12-01T00:03:00Z');
+        await pool.query("INSERT INTO runtime.runtime_cells (cell_id, owner, topology) VALUES ($1, 'kodus', 'managed')", [cell]);
+        const c = { ...claim('bound', cell), orgId };
+        await store.insertClaim({ ...c, metering: { driver: 'docker-gvisor', bootMb: 2048, readyMb: 2048, allocatableMb: 32768, workloadMemoryMb: 16384 } });
+        await pool.query("UPDATE runtime.runtime_claims SET admitted_at = $2::timestamptz - interval '1 hour', hard_expires_at = $2::timestamptz + interval '1 hour' WHERE claim_id = $1", [c.claimId, start]);
+        const readDb = new RuntimeReadDb(url);
+        try {
+            const reader = new PgRuntimeUsageReportReader(readDb);
+            expect(await reader.billingMachineTime(orgId, start, until)).toEqual([{ memoryMb: 16384, minutes: 3 }]);
+            expect(await reader.billingMachineTime(randomUUID(), start, until)).toEqual([]);
+        } finally {
+            await readDb.onModuleDestroy();
+        }
     });
 
     it('records what each round held once per transition, and the API reads it org-scoped inside a read-only transaction', async () => {

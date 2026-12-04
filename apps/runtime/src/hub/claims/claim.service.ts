@@ -673,6 +673,7 @@ export class ClaimService {
         // The vCPUs the claim runs with (the usage report's vCPU·min): its size's, else (a sandbox)
         // the cell's sandbox size's, else the cell's default size's when its hello says it; none
         // from a cell that does not.
+        const workloadMemoryMb = sizeMb ?? session.defaultClaimSize?.memoryMb;
         const cpus = req.size?.cpus ?? (req.consumer === 'sandbox' ? session.sandboxClaimSize?.cpus : undefined) ?? session.defaultClaimSize?.cpus;
         return {
             metering: {
@@ -681,6 +682,7 @@ export class ClaimService {
                 readyMb: sizes?.readyMb ?? null,
                 allocatableMb: sizes?.allocatableMb ?? null,
                 ...(cpus ? { cpus } : {}),
+                ...(workloadMemoryMb ? { workloadMemoryMb } : {}),
             },
         };
     }

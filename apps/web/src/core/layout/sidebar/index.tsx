@@ -1233,7 +1233,7 @@ const OrganizationGroup = () => {
         },
         {
             href: "/settings/subscription",
-            label: "Subscription",
+            label: "Billing",
             icon: CreditCardIcon,
             visible: canReadBilling,
         },

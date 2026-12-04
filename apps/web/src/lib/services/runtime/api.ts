@@ -1,3 +1,4 @@
+import type { RuntimeBillingSummary } from "@libs/runtime/contracts/views/billing";
 import { typedFetch, TypedFetchError } from "@services/fetch";
 import { pathToApiUrl } from "src/core/utils/helpers";
 import { addSearchParamsToUrl } from "src/core/utils/url";
@@ -147,6 +148,7 @@ export const RUNTIME_PATHS = {
         pathToApiUrl(`/runtime/cells/${enc(cellId)}/revoke`),
     SETTINGS: () => pathToApiUrl("/runtime/settings"),
     MACHINE_MINUTES: () => pathToApiUrl("/runtime/settings/machine-minutes"),
+    BILLING: () => pathToApiUrl("/runtime/settings/billing"),
     USAGE: () => pathToApiUrl("/runtime/settings/usage"),
     HEALTH: () => pathToApiUrl("/runtime/settings/health"),
     HEALTH_SPEED: () => pathToApiUrl("/runtime/settings/health/speed"),
@@ -732,6 +734,9 @@ export const getRuntimeSpeed = (windowDays: SpeedWindowDays) =>
     runtimeFetch<RuntimeSpeed>(RUNTIME_PATHS.HEALTH_SPEED(), {
         params: { windowDays },
     });
+
+export const getRuntimeBillingSummary = () =>
+    orNullWhenMissing(runtimeFetch<RuntimeBillingSummary>(RUNTIME_PATHS.BILLING()));
 
 export const getRuntimeUsageReport = (q: RuntimeUsageQuery) =>
     runtimeFetch<RuntimeUsageReport>(RUNTIME_PATHS.USAGE(), {

@@ -1,3 +1,5 @@
+import { MACHINE_HOLDING_CLAIM_STATES } from '@libs/runtime/contracts/enums';
+import type { RuntimeBillingUsageReader } from '../domain/runtime-billing';
 import type { SqlQuery } from '@libs/runtime/run/adapters/pg-sql';
 
 import type { RuntimeUsageReportReader } from '../domain/ports';
@@ -65,7 +67,7 @@ function claimRecordOf(r: any): UsageClaimRecord {
  * runtime_claims_org_created_idx (migration 23); the sandbox operations on
  * runtime_sandbox_audit_org_at_idx. Every read is org-scoped and bounded.
  */
-export class PgRuntimeUsageReportReader implements RuntimeUsageReportReader {
+export class PgRuntimeUsageReportReader implements RuntimeUsageReportReader, RuntimeBillingUsageReader {
     /**
      * `db` carries the report's reads (up to 15 s, the reports' pool);
      * `screens` the one a screen waits on (Preview settings): an indexed
@@ -75,6 +77,23 @@ export class PgRuntimeUsageReportReader implements RuntimeUsageReportReader {
         private readonly db: SqlQuery,
         private readonly screens: SqlQuery = db,
     ) {}
+
+    async billingMachineTime(organizationId: string, start: Date, until: Date) {
+        const result = await this.db.query(
+            `SELECT COALESCE(c.workload_memory_mb, c.memory_mb_boot) AS memory_mb,
+                    SUM(GREATEST(0, EXTRACT(EPOCH FROM (
+                        LEAST($3::timestamptz, COALESCE(c.released_at,
+                            CASE WHEN c.state = ANY($4::text[]) THEN c.hard_expires_at ELSE c.state_changed_at END))
+                        - GREATEST(c.admitted_at, $2::timestamptz))))) / 60 AS minutes
+               FROM runtime.runtime_claims c
+               JOIN runtime.runtime_cells cell ON cell.cell_id = c.cell_id AND cell.owner = 'kodus'
+              WHERE c.org_id = $1 AND c.admitted_at < $3 AND COALESCE(c.released_at, c.hard_expires_at) > $2
+              GROUP BY COALESCE(c.workload_memory_mb, c.memory_mb_boot)`,
+            [organizationId, start, until, MACHINE_HOLDING_CLAIM_STATES],
+            { timeoutMs: REPORT_QUERY_TIMEOUT_MS },
+        );
+        return result.rows.map(row => ({ memoryMb: num(row.memory_mb), minutes: Number(row.minutes) }));
+    }
 
     async runsOfMonth(organizationId: string, window: { start: Date; end: Date }, filters: UsageReportFilters, limit: number) {
         const where = `r.organization_id = $1 AND r.requested_at >= $2 AND r.requested_at < $3

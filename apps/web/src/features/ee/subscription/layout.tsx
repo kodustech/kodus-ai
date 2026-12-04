@@ -16,6 +16,7 @@ import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { isSelfHosted } from "src/core/utils/self-hosted";
 
 import { BillingConnectionPicker } from "./_components/billing-connection-picker";
+import { RuntimeBillingCard } from "./_components/runtime-billing-card";
 import { InviteModal } from "./_components/invite-modal";
 import { LicenseKeySettings } from "./_components/license-key-settings";
 import { useSubscriptionStatus } from "./_hooks/use-subscription-status";
@@ -83,9 +84,9 @@ export default function SubscriptionLayout({
         <Page.Root>
             <Page.Header>
                 <Page.TitleContainer>
-                    <Page.Title>Subscription</Page.Title>
+                    <Page.Title>Billing</Page.Title>
                     <Page.Description>
-                        Your plan, and who holds a review seat.
+                        Your plan, compute allowance, credits, and review seats.
                     </Page.Description>
                 </Page.TitleContainer>
             </Page.Header>
@@ -106,6 +107,8 @@ export default function SubscriptionLayout({
                         <BillingConnectionPicker />
                     </Suspense>
                 )}
+
+                <RuntimeBillingCard />
 
                 {/* Seats only exist once a plan has them: an unlicensed
                     self-hosted instance has nothing to assign. */}

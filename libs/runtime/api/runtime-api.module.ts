@@ -29,6 +29,8 @@ import { FileRunStreamStore } from '@libs/runtime/run';
 import { RuntimeRunAccessService } from './application/run-access.service';
 import { RuntimeRunCostService } from './application/run-cost.service';
 import { TelemetryRuntimeLlmSpendReader } from './infrastructure/telemetry-llm-spend.reader';
+import { LicenseModule } from '@libs/ee/license/license.module';
+import { GetRuntimeBillingSummaryUseCase } from './application/use-cases/runtime-billing.use-case';
 import { PgRuntimeUsageReportReader } from './infrastructure/pg-runtime-usage-report.reader';
 import { GetRuntimeUsageReportUseCase } from './application/use-cases/usage-report.use-case';
 import { GetRuntimeHealthUseCase } from './application/use-cases/runtime-health.use-case';
@@ -278,6 +280,7 @@ const useCases = [
     GetRuntimeSettingsUseCase,
     GetRuntimeMachineMinutesUseCase,
     UpdateRuntimeMachineMinutesUseCase,
+    GetRuntimeBillingSummaryUseCase,
     GetRuntimeUsageReportUseCase,
     GetRuntimeHealthUseCase,
     GetRuntimeSpeedUseCase,
@@ -321,6 +324,7 @@ const useCases = [
  */
 @Module({
     imports: [
+        LicenseModule,
         TypeOrmModule.forFeature([
             RuntimeEnvironmentModel,
             RuntimeEnvironmentRepositoryModel,

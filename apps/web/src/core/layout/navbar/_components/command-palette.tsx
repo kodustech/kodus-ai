@@ -155,7 +155,7 @@ const PAGES: Array<{
         keywords: "spend limit alerts monthly cap credits top up balance",
     },
     {
-        label: "Subscription",
+        label: "Billing",
         href: "/settings/subscription",
         icon: CreditCardIcon,
         keywords: "billing plan licenses seats",

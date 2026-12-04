@@ -69,7 +69,7 @@ describe('code sandbox on the hub', () => {
         await c.onMessage(frame('cell-a', 'heartbeat', { claims: [], freeSlots: 4, memory: devCellMemory(4_096) }));
         const { claim } = await ctx.sandbox(c, 'sandbox:s1');
         expect(claim).toMatchObject({ claimId: claimIdFor('org-a', 'sandbox:s1'), cellId: 'cell-a' });
-        expect((await ctx.store.claim(claim.claimId))?.metering).toEqual({ driver: 'docker-gvisor', bootMb: 2_048, readyMb: 2_048, allocatableMb: 14_735, cpus: 2 });
+        expect((await ctx.store.claim(claim.claimId))?.metering).toEqual({ driver: 'docker-gvisor', bootMb: 2_048, readyMb: 2_048, allocatableMb: 14_735, cpus: 2, workloadMemoryMb: 2_048 });
     });
 
     it("a cell that names no sandbox size has the sandbox admitted at the hub's, and one that asks a size at it", async () => {

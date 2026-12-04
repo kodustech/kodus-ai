@@ -1481,6 +1481,11 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         // to read. The engine stores the catalog's kind, signature and title (redacted, bounded) here; the suite page shows them.
         sql: `ALTER TABLE runtime.runtime_suite_shards ADD COLUMN IF NOT EXISTS blocker jsonb;`,
     },
+    {
+        version: 72,
+        name: 'record the workload size for compute billing',
+        sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS workload_memory_mb integer;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */
