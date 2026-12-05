@@ -66,7 +66,7 @@ const EnvironmentSelect = ({
                     />
                 </button>
             </PopoverTrigger>
-            <PopoverContent align="start" className="w-96 p-0">
+            <PopoverContent align="start" className="w-96 overflow-hidden p-0">
                 <Command
                     filter={(_value, search, keywords) =>
                         (keywords ?? []).some((k) =>
