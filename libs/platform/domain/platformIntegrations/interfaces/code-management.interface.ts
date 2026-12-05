@@ -494,6 +494,19 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         maxBytes: number;
     }): Promise<string | null>;
 
+    /**
+     * Several files at an exact commit in one platform call per batch. Answers
+     * only the paths it settled exactly as getFileContentAtRef would (text, or
+     * null when not there); the rest are read with getFileContentAtRef.
+     */
+    getFilesContentAtRef?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        paths: string[];
+        ref: string;
+        maxBytes: number;
+    }): Promise<Map<string, string | null>>;
+
     diagnoseRepositoryAccess?(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; fullName?: string };

@@ -227,3 +227,70 @@ describe('CodeManagementRuntimeGitAdapter: repository read access', () => {
         await expect(adapter.repositoryReadAccess(input)).resolves.toBe('unknown');
     });
 });
+
+describe('CodeManagementRuntimeGitAdapter: file reads per commit (Git API call count)', () => {
+    const repo = { organizationId: 'o', teamId: 't', repositoryId: 'r1', repositoryName: 'acme/shop', sha: 'a'.repeat(40) };
+    const paths = Array.from({ length: 120 }, (_, i) => `src/m${i}.ts`);
+
+    /** A fake platform that counts the calls the Git API would see. */
+    const platform = (opts: { batch?: boolean; unsettled?: string[] } = {}) => {
+        const calls = { rest: 0, batch: 0 };
+        const codeManagement: any = {
+            getFileContentAtRef: async (i: any) => (calls.rest++, `rest ${i.path}`),
+            // CodeManagementService answers undefined when the platform has no batch read.
+            getFilesContentAtRef: async (i: any) => {
+                if (opts.batch === false) return undefined;
+                calls.batch++;
+                return new Map(i.paths.filter((p: string) => !opts.unsettled?.includes(p)).map((p: string) => [p, p === 'src/m1.ts' ? null : `batch ${p}`]));
+            },
+        };
+        return { calls, adapter: new CodeManagementRuntimeGitAdapter(codeManagement) };
+    };
+
+    it('reads 120 files with batch calls and no per-file call (was 120 per-file calls)', async () => {
+        const { calls, adapter } = platform();
+        const out = (await adapter.readFilesAtCommit({ ...repo, paths, maxBytes: 1024 })) as Map<string, string | null>;
+        expect(out.size).toBe(120);
+        expect(out.get('src/m0.ts')).toBe('batch src/m0.ts');
+        expect(out.get('src/m1.ts')).toBeNull();
+        expect(calls).toEqual({ rest: 0, batch: 1 });
+    });
+
+    it('reads again from the commit cache: the same commit is not asked twice, another commit is', async () => {
+        const { calls, adapter } = platform();
+        await adapter.readFilesAtCommit({ ...repo, paths, maxBytes: 1024 });
+        await adapter.readFilesAtCommit({ ...repo, paths, maxBytes: 1024 });
+        expect(await adapter.readFileAtCommit({ ...repo, path: 'src/m5.ts', maxBytes: 1024 })).toBe('batch src/m5.ts');
+        expect(calls).toEqual({ rest: 0, batch: 1 });
+        await adapter.readFilesAtCommit({ ...repo, sha: 'b'.repeat(40), paths, maxBytes: 1024 });
+        expect(calls.batch).toBe(2);
+        // Another organization never reads another's cached file.
+        await adapter.readFilesAtCommit({ ...repo, organizationId: 'other', paths, maxBytes: 1024 });
+        expect(calls.batch).toBe(3);
+    });
+
+    it('does not keep a read of a branch name (it moves), and a cached file too big for a smaller bound is asked again', async () => {
+        const { calls, adapter } = platform({ batch: false });
+        await adapter.readFileAtCommit({ ...repo, sha: 'main', path: 'a.ts', maxBytes: 1024 });
+        await adapter.readFileAtCommit({ ...repo, sha: 'main', path: 'a.ts', maxBytes: 1024 });
+        expect(calls.rest).toBe(2);
+        await adapter.readFileAtCommit({ ...repo, path: 'b.ts', maxBytes: 1024 });
+        await adapter.readFileAtCommit({ ...repo, path: 'b.ts', maxBytes: 1 });
+        expect(calls.rest).toBe(4);
+    });
+
+    it('reads a path the batch did not settle (binary, truncated, too big) one by one, and a platform with no batch read the same', async () => {
+        const { calls, adapter } = platform({ unsettled: ['src/m7.ts'] });
+        const out = (await adapter.readFilesAtCommit({ ...repo, paths: paths.slice(0, 10), maxBytes: 1024 })) as Map<string, string | null>;
+        expect(out.get('src/m7.ts')).toBe('rest src/m7.ts');
+        expect(calls).toEqual({ rest: 1, batch: 1 });
+        const none = platform({ batch: false });
+        await none.adapter.readFilesAtCommit({ ...repo, paths: paths.slice(0, 10), maxBytes: 1024 });
+        expect(none.calls.rest).toBe(10);
+    });
+
+    it('says unsupported_platform when the platform reads no file at a commit', async () => {
+        const adapter = new CodeManagementRuntimeGitAdapter({ getFilesContentAtRef: async () => undefined, getFileContentAtRef: async () => undefined } as any);
+        expect(await adapter.readFilesAtCommit({ ...repo, paths: ['a.ts'], maxBytes: 1024 })).toBe('unsupported_platform');
+    });
+});

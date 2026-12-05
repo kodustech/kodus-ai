@@ -1,5 +1,6 @@
 import { routesReaching } from '@libs/runtime/planner/import-graph/reach';
 
+import { CodeManagementRuntimeGitAdapter } from '../infrastructure/code-management-git.adapter';
 import { GitRepoReader, GIT_READ_MANY_PARALLEL } from '../application/recipe-author/git-repo-reader';
 
 // v-core N5 (P15): the import graph walks one reader call per batch read, so
@@ -75,5 +76,32 @@ describe('GitRepoReader.readMany', () => {
         const single = new GitRepoReader(git as any, target) as any;
         single.readMany = undefined;
         expect((await walk(single))['src/changed.ts']).toBeUndefined();
+    });
+
+    it('a cold import-graph walk over a 600-file repository costs Git API calls by batch, not by file', async () => {
+        const files = new Map<string, string>(Array.from({ length: 600 }, (_, i) => [`src/a${String(i).padStart(3, '0')}.ts`, 'export const x = 1;\n']));
+        files.set('src/changed.ts', 'export const changed = 1;\n');
+        files.set('src/zz.ts', "import { changed } from './changed';\napp.get('/deep', () => changed);\n");
+        const walk = async (batch: boolean) => {
+            const calls = { rest: 0, batch: 0 };
+            const codeManagement: any = {
+                getFileContentAtRef: async (i: any) => (calls.rest++, files.get(i.path) ?? null),
+                getRepositoryAllFiles: async () => [...files.keys()].map((path) => ({ path })),
+            };
+            // CodeManagementService answers undefined when the platform has no batch read.
+            codeManagement.getFilesContentAtRef = async (i: any) => (batch ? (calls.batch++, new Map(i.paths.map((p: string) => [p, files.get(p) ?? null]))) : undefined);
+            const reader = new GitRepoReader(new CodeManagementRuntimeGitAdapter(codeManagement), target);
+            const found = await routesReaching({ base: reader, head: reader, cacheKey: `k-${Math.random()}` }, ['src/changed.ts'], ['src/changed.ts']);
+            expect(found['src/changed.ts']?.map((r) => r.route)).toEqual(['GET /deep']);
+            return calls;
+        };
+        const before = await walk(false);
+        const after = await walk(true);
+        expect(after.rest).toBe(0);
+        expect(after.batch).toBeGreaterThan(0);
+        // Same files read, in a small fraction of the calls (the REST count is what the rate limit sees).
+        expect(after.batch).toBeLessThanOrEqual(before.rest / 10);
+        // eslint-disable-next-line no-console
+        console.info(`cold walk Git API calls: before=${before.rest} REST, after=${after.batch} GraphQL + ${after.rest} REST`);
     });
 });

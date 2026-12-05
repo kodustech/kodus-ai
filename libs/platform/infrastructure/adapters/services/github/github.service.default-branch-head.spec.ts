@@ -188,3 +188,55 @@ describe('GithubService.compareCommits', () => {
         ).rejects.toThrow('boom');
     });
 });
+
+describe('GithubService.getFilesContentAtRef', () => {
+    const buildBatch = (graphql: jest.Mock, getContent = jest.fn()) => {
+        const service = build({ getContent });
+        (service as any).instanceGraphQL = jest.fn().mockResolvedValue(graphql);
+        return service;
+    };
+    const ask = (service: GithubService, paths: string[], maxBytes = 1_024) =>
+        service.getFilesContentAtRef({ organizationAndTeamData, repository, paths, ref: SHA, maxBytes });
+
+    it('reads 120 files with 3 GraphQL queries and no REST call', async () => {
+        const getContent = jest.fn();
+        const graphql = jest.fn(async (_q: string, vars: Record<string, string>) => ({
+            repository: Object.fromEntries(
+                Object.keys(vars)
+                    .filter((k) => /^e\d+$/.test(k))
+                    .map((k) => [`f${k.slice(1)}`, { byteSize: 3, isTruncated: false, isBinary: false, text: `t:${vars[k]}` }]),
+            ),
+        }));
+        const paths = Array.from({ length: 120 }, (_, i) => `src/m${i}.ts`);
+        const out = await ask(buildBatch(graphql, getContent), paths);
+        expect(graphql).toHaveBeenCalledTimes(3);
+        expect(getContent).not.toHaveBeenCalled();
+        expect(out.size).toBe(120);
+        expect(out.get('src/m60.ts')).toBe(`t:${SHA}:src/m60.ts`);
+        expect(graphql.mock.calls[0][1]).toMatchObject({ owner: 'acme', name: 'api', e0: `${SHA}:src/m0.ts` });
+    });
+
+    it('settles a missing path and a directory as null, and leaves binary, truncated and oversize ones to the caller', async () => {
+        const graphql = jest.fn(async () => ({
+            repository: {
+                f0: null,
+                f1: {},
+                f2: { byteSize: 3, isTruncated: false, isBinary: true, text: null },
+                f3: { byteSize: 3, isTruncated: true, isBinary: false, text: 'abc' },
+                f4: { byteSize: 5_000, isTruncated: false, isBinary: false, text: 'x'.repeat(5_000) },
+                f5: { byteSize: 2, isTruncated: false, isBinary: false, text: 'ok' },
+            },
+        }));
+        const out = await ask(buildBatch(graphql), ['gone', 'dir', 'bin', 'cut', 'big', 'ok']);
+        expect([...out.entries()]).toEqual([
+            ['gone', null],
+            ['dir', null],
+            ['ok', 'ok'],
+        ]);
+    });
+
+    it('answers nothing when the query fails, so the files are read one by one', async () => {
+        const out = await ask(buildBatch(jest.fn().mockRejectedValue(new Error('rate limited'))), ['a.ts', 'b.ts']);
+        expect(out.size).toBe(0);
+    });
+});

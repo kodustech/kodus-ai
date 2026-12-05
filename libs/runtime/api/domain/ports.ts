@@ -344,6 +344,16 @@ export interface RuntimeGitPort {
         input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string; maxBytes: number },
     ): Promise<string | null | 'unsupported_platform'>;
     /**
+     * Several files at one commit, each answered as readFileAtCommit would
+     * (text, null when not there), in as few Git API calls as the platform
+     * allows (GitHub: one GraphQL query per 50 files). `unsupported_platform`
+     * when this platform cannot read a file at a commit. Throws on a Git API
+     * failure or a file larger than maxBytes.
+     */
+    readFilesAtCommit?(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number },
+    ): Promise<Map<string, string | null> | 'unsupported_platform'>;
+    /**
      * Every file path of the repository at an exact commit, from the
      * integration's tree API (Kody's recipe author lists directories from it).
      * `unsupported_platform` when this platform cannot list a commit here.

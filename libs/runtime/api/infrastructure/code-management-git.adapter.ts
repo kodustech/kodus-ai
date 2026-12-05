@@ -67,10 +67,68 @@ const MAX_PATCH = 1_000_000;
 /** A full commit SHA (SHA-1 or SHA-256). */
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
+/**
+ * Files read at a full commit SHA never change, so a read is kept for the next
+ * round, Run or plan of the same commit: the import graph walks, the recipe
+ * author and the planner's tools read the same files again and again. Bounded
+ * in entries and bytes, and by time (a "not there" can be a token that could
+ * not see the file yet).
+ */
+const READ_CACHE_TTL_MS = 10 * 60 * 1000;
+const READ_CACHE_MAX_ENTRIES = 4_000;
+const READ_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+
+class CommitFileCache {
+    private readonly entries = new Map<string, { text: string | null; bytes: number; at: number }>();
+    private bytes = 0;
+
+    constructor(private readonly now: () => number = Date.now) {}
+
+    /** The kept read, undefined when there is none (or it is too big for this caller's bound: the Git API then says so). */
+    get(key: string, maxBytes: number): string | null | undefined {
+        const hit = this.entries.get(key);
+        if (!hit) return undefined;
+        if (this.now() - hit.at > READ_CACHE_TTL_MS) {
+            this.drop(key, hit);
+            return undefined;
+        }
+        if (hit.bytes > maxBytes) return undefined;
+        // Least recently used last.
+        this.entries.delete(key);
+        this.entries.set(key, hit);
+        return hit.text;
+    }
+
+    set(key: string, text: string | null): void {
+        const bytes = text === null ? 0 : Buffer.byteLength(text);
+        if (bytes > READ_CACHE_MAX_BYTES / 8) return;
+        const old = this.entries.get(key);
+        if (old) this.drop(key, old);
+        this.entries.set(key, { text, bytes, at: this.now() });
+        this.bytes += bytes;
+        for (const [k, v] of this.entries) {
+            if (this.entries.size <= READ_CACHE_MAX_ENTRIES && this.bytes <= READ_CACHE_MAX_BYTES) break;
+            this.drop(k, v);
+        }
+    }
+
+    private drop(key: string, entry: { bytes: number }) {
+        this.entries.delete(key);
+        this.bytes -= entry.bytes;
+    }
+}
+
 /** The Git API through the product's CodeManagementService (the Runtime never has a Git credential, ADR-052). */
 @Injectable()
 export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
+    private readonly commitFiles = new CommitFileCache();
+
     constructor(private readonly codeManagement: CodeManagementService) {}
+
+    private cacheKey(input: OrgTeam & { repositoryId: string; sha: string }, path: string): string | undefined {
+        // Only a full SHA names an immutable tree (a branch or tag name moves).
+        return FULL_SHA.test(input.sha) ? `${input.organizationId}\0${input.repositoryId}\0${input.sha.toLowerCase()}\0${path}` : undefined;
+    }
 
     async openPullRequestWithFiles(
         input: OrgTeam & {
@@ -322,6 +380,9 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
     async readFileAtCommit(
         input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string; maxBytes: number },
     ): Promise<string | null | 'unsupported_platform'> {
+        const key = this.cacheKey(input, input.path);
+        const kept = key ? this.commitFiles.get(key, input.maxBytes) : undefined;
+        if (kept !== undefined) return kept;
         const text = await this.codeManagement.getFileContentAtRef({
             organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
             repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) } as { id: string; name: string; owner?: string },
@@ -329,7 +390,57 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             ref: input.sha,
             maxBytes: input.maxBytes,
         });
+        if (text !== undefined && key) this.commitFiles.set(key, text);
         return text === undefined ? 'unsupported_platform' : text;
+    }
+
+    /**
+     * Several files at one commit: what the cache holds, then the rest in one
+     * platform call per batch when the platform has a batch read (GitHub: a
+     * GraphQL query per 50 blobs instead of a REST call per file), and any
+     * path the batch did not settle one by one, as readFileAtCommit. The same
+     * answers as reading each path alone; a Git API failure throws.
+     */
+    async readFilesAtCommit(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number },
+    ): Promise<Map<string, string | null> | 'unsupported_platform'> {
+        const out = new Map<string, string | null>();
+        const missing: string[] = [];
+        for (const path of new Set(input.paths)) {
+            const key = this.cacheKey(input, path);
+            const kept = key ? this.commitFiles.get(key, input.maxBytes) : undefined;
+            if (kept !== undefined) out.set(path, kept);
+            else missing.push(path);
+        }
+        if (missing.length === 0) return out;
+        const batched = await this.codeManagement.getFilesContentAtRef({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) } as { id: string; name: string; owner?: string },
+            paths: missing,
+            ref: input.sha,
+            maxBytes: input.maxBytes,
+        });
+        const single: string[] = [];
+        for (const path of missing) {
+            const text = batched?.get(path);
+            if (text === undefined) {
+                single.push(path);
+                continue;
+            }
+            const key = this.cacheKey(input, path);
+            if (key) this.commitFiles.set(key, text);
+            out.set(path, text);
+        }
+        // Not settled by the batch (or no batch read here): one call each, a few at a time.
+        for (let i = 0; i < single.length; i += CONTENT_CONCURRENCY) {
+            const group = single.slice(i, i + CONTENT_CONCURRENCY);
+            const texts = await Promise.all(group.map((path) => this.readFileAtCommit({ ...input, path })));
+            for (let j = 0; j < group.length; j++) {
+                if (texts[j] === 'unsupported_platform') return 'unsupported_platform';
+                out.set(group[j], texts[j] as string | null);
+            }
+        }
+        return out;
     }
 
     /**

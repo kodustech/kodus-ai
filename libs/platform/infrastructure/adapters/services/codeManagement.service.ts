@@ -1791,6 +1791,33 @@ export class CodeManagementService implements ICodeManagementService {
         return service.getFileContentAtRef(params);
     }
 
+    /**
+     * Files at an exact commit, batched by the platform when it can: the
+     * paths it settled (text, or null when not there); a path left out is to
+     * be read with `getFileContentAtRef`. `undefined` when the platform has no
+     * batch read.
+     */
+    async getFilesContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        paths: string[];
+        ref: string;
+        maxBytes: number;
+    }): Promise<Map<string, string | null> | undefined> {
+        const type = await this.getTypeIntegration(
+            params.organizationAndTeamData,
+        );
+        if (!type) {
+            return undefined;
+        }
+        const service =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+        if (!service.getFilesContentAtRef) {
+            return undefined;
+        }
+        return service.getFilesContentAtRef(params);
+    }
+
     async diagnoseRepositoryAccess(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; fullName?: string };

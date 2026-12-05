@@ -55,7 +55,7 @@ export class GitRepoReader implements RepoReader {
     private tree?: Promise<string[]>;
 
     constructor(
-        private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'listFilesAtCommit'>,
+        private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'listFilesAtCommit'> & Partial<Pick<RuntimeGitPort, 'readFilesAtCommit'>>,
         private readonly target: Target,
     ) {}
 
@@ -113,17 +113,40 @@ export class GitRepoReader implements RepoReader {
 
     /**
      * Several files at the commit as one call of the caller (the import
-     * graph's walk counts one call per batch, v-core N5): each read through
-     * readFileAtCommit, GIT_READ_MANY_PARALLEL at a time. The integration has
-     * no batch read of objects yet (a GitHub GraphQL batch or a tree of blobs
-     * is the next step, in the platform service), so the Git API sees the
-     * same reads as one at a time; what this gives back is the walk's read
-     * budget, which the 300-call bound cut short. A path the reader refuses
-     * is none; any other failure throws.
+     * graph's walk counts one call per batch, v-core N5). With a git port that
+     * has readFilesAtCommit the whole batch is one batched Git API read (GitHub:
+     * one GraphQL query per 50 files, and a per-commit cache of what was read);
+     * else each file goes through readFileAtCommit, GIT_READ_MANY_PARALLEL at a
+     * time. A path the reader refuses is none; any other failure throws.
      */
     async readMany(paths: string[], maxBytes: number): Promise<Map<string, string | null>> {
         if (paths.length > READ_MANY_MAX) throw new RangeError(`readMany takes at most ${READ_MANY_MAX} paths`);
         const out = new Map<string, string | null>();
+        if (this.git.readFilesAtCommit && paths.length > 0) {
+            // A path the reader refuses is none, as in read(); the rest go to the Git API as one batch.
+            const readable = new Map<string, string>();
+            for (const path of paths) {
+                let p: string;
+                try {
+                    p = repoPath(path);
+                } catch (e) {
+                    if (!(e instanceof RepoPathError)) throw e;
+                    out.set(path, null);
+                    continue;
+                }
+                if (p) readable.set(path, p);
+                else out.set(path, null);
+            }
+            if (readable.size > 0) {
+                const got = await this.git.readFilesAtCommit({ ...this.target, paths: [...new Set(readable.values())], maxBytes: GIT_READ_MAX_BYTES });
+                if (got === 'unsupported_platform') throw new RepoPathError('this Git platform cannot read a file at a commit');
+                for (const [path, p] of readable) {
+                    const text = got.get(p);
+                    out.set(path, text === undefined || text === null ? null : cut(text, maxBytes));
+                }
+            }
+            return out;
+        }
         let next = 0;
         const worker = async () => {
             while (next < paths.length) {

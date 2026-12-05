@@ -276,6 +276,9 @@ function isInstallationRefusal(error: unknown): boolean {
     return !rateLimited;
 }
 
+/** Blobs one GraphQL query asks for (one point of the GraphQL rate limit, however many are read). */
+const GITHUB_BLOB_BATCH = 50;
+
 @Injectable()
 @IntegrationServiceDecorator(PlatformType.GITHUB, 'codeManagement')
 export class GithubService
@@ -9578,6 +9581,111 @@ This is an experimental feature that generates committable changes. Review the d
             );
         }
         return text;
+    }
+
+    /**
+     * Several files at an exact commit in GraphQL queries (up to
+     * `GITHUB_BLOB_BATCH` blobs each) instead of one REST `getContent` per
+     * file. A path is answered only when the batch settles it exactly as
+     * `getFileContentAtRef` would: its text, or null for a missing path or a
+     * directory. A binary, truncated or over-`maxBytes` blob, and every path
+     * of a query that failed, is left out of the result, so the caller reads it
+     * through `getFileContentAtRef` (same error, same size rule).
+     */
+    async getFilesContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        paths: string[];
+        ref: string;
+        maxBytes: number;
+    }): Promise<Map<string, string | null>> {
+        const settled = new Map<string, string | null>();
+        const paths = [...new Set(params.paths)];
+        if (paths.length === 0) return settled;
+        try {
+            const githubAuthDetail = await this.getGithubAuthDetails(
+                params.organizationAndTeamData,
+            );
+            const octokit = await this.instanceOctokit(
+                params.organizationAndTeamData,
+                githubAuthDetail,
+            );
+            const owner = await this.ownerFor(
+                params.repository,
+                githubAuthDetail,
+                octokit,
+            );
+            const graphql = await this.instanceGraphQL(
+                params.organizationAndTeamData,
+                githubAuthDetail,
+            );
+            for (let i = 0; i < paths.length; i += GITHUB_BLOB_BATCH) {
+                const chunk = paths.slice(i, i + GITHUB_BLOB_BATCH);
+                const declared = chunk
+                    .map((_, j) => `, $e${j}: String!`)
+                    .join('');
+                const fields = chunk
+                    .map(
+                        (_, j) =>
+                            `f${j}: object(expression: $e${j}) { ... on Blob { byteSize isTruncated isBinary text } }`,
+                    )
+                    .join('\n');
+                const query = `query ($owner: String!, $name: String!${declared}) { repository(owner: $owner, name: $name) { ${fields} } }`;
+                const variables: Record<string, string> = {
+                    owner,
+                    name: params.repository.name,
+                };
+                chunk.forEach((path, j) => {
+                    variables[`e${j}`] = `${params.ref}:${path}`;
+                });
+                let response: any;
+                try {
+                    response = await graphql(query, variables);
+                } catch (error) {
+                    this.logger.warn({
+                        message:
+                            'Batched blob read failed; the files are read one by one',
+                        context: GithubService.name,
+                        error,
+                        metadata: { files: chunk.length },
+                    });
+                    continue;
+                }
+                const repo = response?.repository;
+                if (!repo) continue;
+                chunk.forEach((path, j) => {
+                    const blob = repo[`f${j}`];
+                    if (blob === null) {
+                        settled.set(path, null);
+                        return;
+                    }
+                    // Not a blob (a directory, a submodule): REST answers null too.
+                    if (blob && typeof blob === 'object' && !('byteSize' in blob)) {
+                        settled.set(path, null);
+                        return;
+                    }
+                    if (
+                        !blob ||
+                        blob.isBinary ||
+                        blob.isTruncated ||
+                        typeof blob.text !== 'string' ||
+                        typeof blob.byteSize !== 'number' ||
+                        blob.byteSize > params.maxBytes ||
+                        Buffer.byteLength(blob.text) > params.maxBytes
+                    )
+                        return;
+                    settled.set(path, blob.text);
+                });
+            }
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Batched blob read unavailable; the files are read one by one',
+                context: GithubService.name,
+                error,
+            });
+        }
+        return settled;
     }
 
     async diagnoseRepositoryAccess(params: {
