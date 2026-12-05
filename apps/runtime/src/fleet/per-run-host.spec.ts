@@ -901,6 +901,7 @@ describe('the perRun host workflow', () => {
 
         it('whose cell keeps exiting at start fails cell_crashloop at the repair check: no restart, no replacement, the reason logged', async () => {
             const w = world({ registersAfterMs: null });
+            w.runEndsAt(w.clock.t + 60 * 60_000);
             const logged = logOf(w);
             w.provider.execOutputs.set('journalctl -u kodus-cell.service', crashes(14, true));
             const t0 = w.clock.t;
@@ -921,6 +922,7 @@ describe('the perRun host workflow', () => {
 
         it('whose cell keeps exiting at start fails cell_crashloop from systemd\'s plain JSON lines too', async () => {
             const w = world({ registersAfterMs: null });
+            w.runEndsAt(w.clock.t + 60 * 60_000);
             w.provider.execOutputs.set('journalctl -u kodus-cell.service', crashes(3));
             expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'cell_crashloop' });
             expect(repairs(w).length).toBe(0);
@@ -941,6 +943,7 @@ describe('the perRun host workflow', () => {
 
         it('a crash reason is redacted and bounded before it is logged', async () => {
             const w = world({ registersAfterMs: null });
+            w.runEndsAt(w.clock.t + 60 * 60_000);
             const logged = logOf(w);
             const secret = `kodus_${'a1B2c3D4e5F6g7H8i9J0k1L2'}`;
             const leaky = `{"level":"ERROR","msg":"cell.failed","err":"token ${secret} ${'x'.repeat(2000)}"}`;
