@@ -80,6 +80,12 @@ describe('planReportOf', () => {
         expect(r.probes.length + (r.probesOmitted ?? 0)).toBe(30);
     });
 
+    it('keeps the whole reason of a cannotProve line up to the contract cap (500), so the why is not cut off', () => {
+        const line = `src/widgets/panel.vue: ${'the page ships inside an app this environment does not serve, '.repeat(5)}`.slice(0, 400);
+        const r = planReportOf(plan({ cannotProve: [line] }));
+        expect(r.cannotProve).toEqual([line]);
+    });
+
     it('near the cap it cuts the cannotProve lines before it drops any probe', () => {
         const probes = Array.from({ length: 30 }, (_, i) => httpProbe(`p${i}-${'i'.repeat(70)}`) as any);
         const cannotProve = Array.from({ length: 20 }, (_, i) => `GET /shop/orders/${i}: ${'x'.repeat(190)}`);

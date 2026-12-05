@@ -12,7 +12,7 @@ import { boundedText } from './run-evidence';
 
 export const PLAN_REPORT_MAX_BYTES = 8_000;
 const LINES_MAX = 10;
-const LINE_CHARS = 200;
+const LINE_CHARS = 500;
 const ID_CHARS = 128;
 const ROUTE_CHARS = 200;
 const CANDIDATES_PER_FILE = 8;
