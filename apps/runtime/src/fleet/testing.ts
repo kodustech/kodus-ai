@@ -140,7 +140,7 @@ export class InMemoryFleetStore implements FleetStore {
 
 /** The hub's fleet routes: mints tokens, and lets a test say when a host's cell registered. */
 export class FakeHubFleet implements HubFleetPort {
-    readonly minted: Array<{ hostId: string; token: string }> = [];
+    readonly minted: Array<{ hostId: string; token: string; ttlSeconds?: number }> = [];
     readonly retired: string[] = [];
     readonly bound: Array<{ hostId: string; from: string; to: string }> = [];
     refuse?: string;
@@ -149,10 +149,10 @@ export class FakeHubFleet implements HubFleetPort {
     /** The next this-many retire calls fail, as a hub that restarts or answers 5xx. */
     failRetires = 0;
 
-    async mint(req: { hostId: string }) {
+    async mint(req: { hostId: string; ttlSeconds?: number }) {
         if (this.refuse) return { ok: false as const, reason: this.refuse };
         const token = `kcf_test-${req.hostId}-${this.minted.length}`;
-        this.minted.push({ hostId: req.hostId, token });
+        this.minted.push({ hostId: req.hostId, token, ttlSeconds: req.ttlSeconds });
         return { ok: true as const, token };
     }
     async bind(hostId: string, from: string, to: string) {

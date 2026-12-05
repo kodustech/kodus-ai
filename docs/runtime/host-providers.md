@@ -231,7 +231,8 @@ labels:
 weight: 100                  # higher first, when several pools may take a Run
 admission: { allowOrgs: [<kodus org id>] }   # until legal accepts customer data at rest in agent37
 perRun:
-  registrationTimeoutSeconds: 600   # create to the cell's first hello; past it the host is destroyed
+  bootTimeoutSeconds: 900    # create to the provider reporting the host running (agent37 boots measured 6 s to 11 min)
+  registrationTimeoutSeconds: 600   # running to the cell's first hello; past it the host is replaced once, then destroyed
   maxRunMinutes: 120         # a host older than this is destroyed even if the Run still asks for it
 health: { maxConsecutiveFailures: 3 }        # creates that failed in a row before placement skips the pool
 price: { usdPerHostHour: 0.10, source: list }   # 4 vCPU / 32 GB at $0.0877/h plus 100 GB of disk at $0.09 per GB per month
@@ -367,7 +368,14 @@ Placement never calls a provider; the controller owns every provider budget:
   `canStart` is false), a Run's host before a suite shard's (`byPriority`), and the rest of the demand stays open until a
   host ends (log `fleet.pool.waiting_for_room`). A create that still finds the account full (another replica took the
   room) is refused `instance_limit_reached` and waits 15 s and tries again, outside `createAttempts`, until the host's
-  registration deadline (`per-run-host.ts`, `ROOM_CODES`).
+  boot deadline (`per-run-host.ts`, `ROOM_CODES`).
+- Two clocks per host (`per-run-host.ts`: `waitRunning`, `waitRegistered`). The boot budget (`bootTimeoutSeconds`, 900 s when absent)
+  counts from when the host is asked for and covers the create and the provider's boot; past it the host fails
+  `registration_timeout` with no replacement. The registration window (`registrationTimeoutSeconds`) and the repair threshold count
+  from when the provider reports the host running, so a slow boot never eats them. The enrollment token is minted for both
+  (`bootTimeoutSeconds + registrationTimeoutSeconds`, capped at 1 h by the ledger). Measured on dev 2026-12-05: agent37 reports
+  `running` within seconds of the guest kernel starting; 4 of 39 boots took 7 to 11 min, and each of those hosts had been failed at a
+  deadline counted from the create, its cell then refused `expired`.
 - agent37's `rate_limited` and `instance_saturated` map to `throttled`, with its `Retry-After` when it sends one: the
   controller retries after the wait, never earlier. A create with no room (`no_capacity`) waits 60 s when agent37 names none.
 - A token bucket per provider account and window is kept for a provider that publishes starts, seeded from its own

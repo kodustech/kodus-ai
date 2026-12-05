@@ -529,7 +529,8 @@ Applied with `runtime-fleet apply -f <file|dir> [-f ...] [--dry-run]` (`apps/run
 | `labels.region / residency / kvm / backend / isolation / arch / tenancy / cost` | `pool.ts:28-37` | closed enums, `{}` | placement and residency match; `isolation` and `backend` feed RUNTIME_ISOLATION_MINIMUM matching | if placement must discriminate |
 | `weight` | `pool.ts:87` | int 0..1000, 0 | placement preference; not in the spec hash | no |
 | `admission.allowOrgs` | `pool.ts:89` | 1..1000 org ids, absent = all the scope admits | restrict a pool to named orgs | if trusted or legal-gated |
-| `perRun.registrationTimeoutSeconds` | `pool.ts:92` | int 60..3600, 600 | how long a per-run host may take to register | tune |
+| `perRun.bootTimeoutSeconds` | `pool.ts` | int 60..1800, absent = 900 | how long the provider may take to report a per-run host running (create and boot); the token lives for this plus the registration window | tune per provider |
+| `perRun.registrationTimeoutSeconds` | `pool.ts:92` | int 60..3600, 600 | how long a per-run host may take to register, counted from when the provider reports it running | tune |
 | `perRun.repairAfterSeconds` | `pool.ts` | int 30..3600, below `registrationTimeoutSeconds`; absent = 360 (60% of a shorter timeout) | a running host whose cell has not registered by then gets one repair (failed units reset, cell started); at the registration timeout it is replaced once (`host-providers.md` 7.0) | rarely |
 | `perRun.maxRunMinutes` | `pool.ts:93` | int 5..1440, 120 | ceiling of one per-run host life | tune |
 | `perRun.warm.perEnvironment` | `pool.ts:101` | int 1..4, absent = off | warm hosts kept per organization and environment, bound to no Run, made from the ready template; a Run binds one at once (`host-providers.md` 7.0.1). Each costs the host price while idle | when Run start latency matters |

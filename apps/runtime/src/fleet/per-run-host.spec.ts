@@ -8,7 +8,7 @@ import { runPerRunHost, type PerRunHostDeps } from './per-run-host';
 import { FakeClock, FakeHubFleet, FixedTemplates, InMemoryFleetStore, InMemoryTemplateStore, RecordingSteps } from './testing';
 import { StoreTemplateResolver } from './template/template-store';
 
-const pool = (provider: 'fake' | 'agent37' = 'fake', base?: string, network?: { allow: string[] }) =>
+const pool = (provider: 'fake' | 'agent37' = 'fake', base?: string, network?: { allow: string[] }, perRun: Record<string, number> = {}) =>
     parseHostPool({
         kind: 'HostPool',
         name: 'agent37-eu-perrun',
@@ -16,14 +16,14 @@ const pool = (provider: 'fake' | 'agent37' = 'fake', base?: string, network?: { 
         provider,
         lifecycle: 'perRun',
         hostClass: provider === 'agent37' ? { kind: 'HostClass', name: 'agent37-large-cell', provider: 'agent37', agent37: { size: '4x16', ...(base ? { base } : {}), ...(network ? { network } : {}) } } : { kind: 'HostClass', name: 'fake', provider: 'fake' },
-        perRun: { registrationTimeoutSeconds: 600, maxRunMinutes: 120 },
+        perRun: { registrationTimeoutSeconds: 600, maxRunMinutes: 120, ...perRun },
     });
 
 /** A perRun pool with one Run waiting for its host, and everything the workflow talks to. */
-function world(opts: { provider?: 'fake' | 'agent37'; base?: string; template?: string | null; registersAfterMs?: number | null; /** Per created host (0 = the first), overriding registersAfterMs. */ registersByHost?: Array<number | null>; boundKey?: string; network?: { allow: string[] } } = {}) {
+function world(opts: { provider?: 'fake' | 'agent37'; base?: string; template?: string | null; registersAfterMs?: number | null; /** Per created host (0 = the first), overriding registersAfterMs. */ registersByHost?: Array<number | null>; boundKey?: string; network?: { allow: string[] }; perRun?: Record<string, number> } = {}) {
     const clock = new FakeClock();
     const store = new InMemoryFleetStore(clock);
-    const poolId = store.addPool(pool(opts.provider ?? 'fake', opts.base, opts.network));
+    const poolId = store.addPool(pool(opts.provider ?? 'fake', opts.base, opts.network, opts.perRun));
     const boundKey = opts.boundKey ?? 'run:org-a/r-1';
     store.addDemand({ poolId, boundKey, organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
     const provider = new FakeHostProvider({ installation: 'it', startState: 'running' });
@@ -302,7 +302,7 @@ describe('the perRun host workflow', () => {
         expect(w.clock.t - before).toBeGreaterThanOrEqual(8 * 15_000);
     });
 
-    it('a create the account stays too full for fails provider_unavailable at the registration deadline, never provider_refused', async () => {
+    it('a create the account stays too full for fails provider_unavailable at the boot deadline, never provider_refused', async () => {
         const w = world();
         for (let i = 0; i < 200; i++) w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
         expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'provider_unavailable' });
@@ -576,6 +576,55 @@ describe('the perRun host workflow', () => {
                 expect(v.hub.retired).toEqual([v.hostId]);
                 expect(v.store.hosts.get(v.hostId)!.state).toBe('terminated');
             }
+        });
+    });
+
+    describe('a host the provider is slow to boot', () => {
+        /** The provider says `pending` for its hosts until `bootMs` after the first create. */
+        const slowBoot = (w: ReturnType<typeof world>, bootMs: number) => {
+            const get = w.provider.get.bind(w.provider);
+            const asked = w.clock.t;
+            w.provider.get = async (id) => {
+                const h = w.provider.hosts.get(id);
+                if (h && h.state !== 'gone') h.state = w.clock.t - asked < bootMs ? 'pending' : h.state === 'pending' ? 'running' : h.state;
+                return get(id);
+            };
+        };
+
+        // Behavior: the registration window counts from when the provider reports the host running, not from the create request.
+        it('registers and is served when the boot alone outlasts the registration window: one host, no replacement', async () => {
+            const w = world({ perRun: { registrationTimeoutSeconds: 180 }, registersAfterMs: 8 * 60_000 + 20_000 });
+            slowBoot(w, 8 * 60_000);
+            w.runEndsAt(w.clock.t + 30 * 60_000);
+            const out = await runPerRunHost(w.input, w.deps);
+            expect(out).toEqual({ outcome: 'served' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toHaveLength(1);
+            expect(w.store.hosts.get(`${w.hostId}-r1`)).toBeUndefined();
+        });
+
+        // Behavior: the enrollment token lives for the boot and the registration window, so a cell that boots late can still enroll.
+        it('mints the enrollment token for the boot budget plus the registration window', async () => {
+            for (const [perRun, ttl] of [
+                [{ registrationTimeoutSeconds: 180 }, 900 + 180],
+                [{ registrationTimeoutSeconds: 300, bootTimeoutSeconds: 900 }, 900 + 300],
+            ] as const) {
+                const w = world({ perRun });
+                w.runEndsAt(w.clock.t + 60_000);
+                await runPerRunHost(w.input, w.deps);
+                expect(w.hub.minted.map((m) => m.ttlSeconds)).toEqual([ttl]);
+            }
+        });
+
+        // Behavior: a provider that never reports the host running fails it at the boot budget, without a replacement.
+        it('fails registration_timeout at bootTimeoutSeconds when the provider never reports the host running', async () => {
+            const w = world({ perRun: { registrationTimeoutSeconds: 180, bootTimeoutSeconds: 120 } });
+            slowBoot(w, 24 * 3_600_000);
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const before = w.clock.t;
+            const out = await runPerRunHost(w.input, w.deps);
+            expect(out).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
+            expect(w.clock.t - before).toBeLessThan(5 * 60_000);
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toHaveLength(1);
         });
     });
 

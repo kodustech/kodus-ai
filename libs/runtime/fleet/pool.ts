@@ -114,6 +114,12 @@ export const HostPoolSchema = z
             .strictObject({
                 registrationTimeoutSeconds: z.number().int().min(60).max(3600).default(600),
                 /**
+                 * How long the provider may take to report a host running (the create and the machine's boot); the registration window
+                 * counts from then, so a provider that boots slowly does not eat it. The enrollment token lives for both. Absent: 900 (agent37's slow
+                 * boots measured up to 11 min on dev, 2026-12-05).
+                 */
+                bootTimeoutSeconds: z.number().int().min(60).max(1800).optional(),
+                /**
                  * A host that is running but whose cell has not registered after this long gets one repair (the failed units are reset and
                  * the cell started again); one that still has not registered at `registrationTimeoutSeconds` is replaced once. Must be
                  * below `registrationTimeoutSeconds`. Absent: 360, or 60% of the timeout when that is lower.
@@ -172,6 +178,9 @@ export type HostPool = z.infer<typeof HostPoolSchema>;
 /** When a running host that has not registered gets its one repair: the pool's `repairAfterSeconds`, else 360 s (60% of the timeout when that is lower). */
 export const repairAfterSeconds = (perRun: Pick<HostPool['perRun'], 'registrationTimeoutSeconds' | 'repairAfterSeconds'>): number =>
     perRun.repairAfterSeconds ?? Math.min(360, Math.floor(perRun.registrationTimeoutSeconds * 0.6));
+
+/** How long a perRun host may take to be reported running by its provider: the pool's `bootTimeoutSeconds`, else 900 s. */
+export const bootTimeoutSeconds = (perRun: Pick<HostPool['perRun'], 'bootTimeoutSeconds'>): number => perRun.bootTimeoutSeconds ?? 900;
 
 export const parseHostPool = (input: unknown): HostPool => HostPoolSchema.parse(input);
 

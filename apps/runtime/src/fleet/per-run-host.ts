@@ -1,6 +1,6 @@
 import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
 import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
-import { cellBaseOf, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
+import { bootTimeoutSeconds, cellBaseOf, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
 import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
@@ -180,8 +180,8 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 const made = providerId;
                 await d.step('host.created', () => d.store.moveHost(hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
             }
-            await waitRunning(hostId, providerId, provider, d, t);
-            if (!(await waitRegistered(cur, providerId, provider, pool, startedAt, d, t))) {
+            const runningAt = await waitRunning(hostId, providerId, provider, pool, startedAt, d, t);
+            if (!(await waitRegistered(cur, providerId, provider, pool, runningAt, d, t))) {
                 // A warm host is simply not made again; a Run's or a shard's host is replaced once, so its slot is not lost.
                 if (warm) throw new HostFailed('registration_timeout');
                 // The first host is torn down whole (its journal kept, the machine destroyed) before the replacement is made.
@@ -198,8 +198,8 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 const made = providerId;
                 await dd.step('host.created', () => dd.store.moveHost(cur.hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
                 d.log?.('fleet.host.replaced', { hostId, newHostId: cur.hostId, providerId: oldProviderId, newProviderId: made, boundKey, reason: 'registration_timeout' });
-                await waitRunning(cur.hostId, providerId, provider, dd, t);
-                if (!(await waitRegistered(cur, providerId, provider, pool, startedAt, dd, t))) throw new HostFailed('registration_timeout');
+                const replacedRunningAt = await waitRunning(cur.hostId, providerId, provider, pool, startedAt, dd, t);
+                if (!(await waitRegistered(cur, providerId, provider, pool, replacedRunningAt, dd, t))) throw new HostFailed('registration_timeout');
             }
             await dd.step('pool.ok', () => dd.store.recordPoolOutcome(poolId, { ok: true }), FLEET_STEP_RETRY);
             outcome = warm ? await keepWarm(cur, pool, provider, providerId, template!, templateReq, dd, t) : await serve(cur, pool, provider, providerId, startedAt, dd, t);
@@ -344,7 +344,7 @@ async function recordFailure(input: PerRunHostInput, failure: HostFailure, d: Pe
 async function create(input: PerRunHostInput, pool: HostPool, provider: HostProvider, from: string | undefined, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<ProviderHost> {
     const { hostId, poolId, boundKey } = input;
     const sealed = await d.step('token', async () => {
-        const r = await d.hub.mint({ hostId, poolId, boundKey, ttlSeconds: pool.perRun.registrationTimeoutSeconds });
+        const r = await d.hub.mint({ hostId, poolId, boundKey, ttlSeconds: bootTimeoutSeconds(pool.perRun) + pool.perRun.registrationTimeoutSeconds });
         return r.ok === false ? { ok: false as const, reason: r.reason } : { ok: true as const, sealed: sealSecret(r.token, d.sealKey, hostId) };
     });
     if (!sealed.ok) throw new HostFailed('token_refused');
@@ -390,22 +390,33 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
         if (r.ok) return r.host;
         if ('fatal' in r && r.fatal) throw new HostFailed(r.fatal);
         const now = await d.step(`clock.create:${attempt}`, async () => d.now());
-        if ((!('room' in r && r.room) && attempt + 1 >= t.createAttempts) || now + (r.retryAfterMs ?? 0) > startedAt + pool.perRun.registrationTimeoutSeconds * 1000) throw new HostFailed('provider_unavailable');
+        if ((!('room' in r && r.room) && attempt + 1 >= t.createAttempts) || now + (r.retryAfterMs ?? 0) > startedAt + bootTimeoutSeconds(pool.perRun) * 1000) throw new HostFailed('provider_unavailable');
         await d.sleep(r.retryAfterMs ?? t.pollMs);
     }
 }
 
-async function waitRunning(hostId: string, providerId: string, provider: HostProvider, d: PerRunHostDeps, t: PerRunTiming) {
-    for (let i = 0; i < 120; i++) {
-        const h = await d.step(`poll:${i}`, () => provider.get(providerId), FLEET_STEP_RETRY);
+/**
+ * Waits for the provider to report the host running, at most the pool's boot budget from when the host was asked for, and returns when
+ * it did: the registration window counts from then. agent37 reports `running` when the guest is up, and its boots took 6 s to 11 min
+ * on dev (2026-12-05); a window counted from the create had a slow boot eat it and the cell enroll after its deadline.
+ */
+type BootPoll = { h: ProviderHost | null; now: number };
+
+async function waitRunning(hostId: string, providerId: string, provider: HostProvider, pool: HostPool, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<number> {
+    const deadline = startedAt + bootTimeoutSeconds(pool.perRun) * 1000;
+    for (let i = 0; ; i++) {
+        const seen = await d.step(`poll:${i}`, async (): Promise<BootPoll> => ({ h: await provider.get(providerId), now: d.now() }), FLEET_STEP_RETRY);
+        // A workflow that polled before this shape was deployed kept the provider's answer alone, with no time.
+        const h = seen && 'now' in seen ? seen.h : (seen as unknown as ProviderHost | null);
+        const now = seen && 'now' in seen ? seen.now : startedAt;
         if (!h || h.state === 'gone' || h.state === 'failed' || h.state === 'stopped' || h.state === 'stopping') throw new HostFailed('host_lost');
         if (h.state === 'running') {
             await d.step('host.bootstrapping', () => d.store.moveHost(hostId, 'bootstrapping', 'running'), FLEET_STEP_RETRY);
-            return;
+            return now;
         }
+        if (now >= deadline) throw new HostFailed('registration_timeout');
         await d.sleep(t.pollMs);
     }
-    throw new HostFailed('registration_timeout');
 }
 
 /** What `systemctl --failed` lists (and a failed unit's name is all the log keeps of it): a strict unit name, at most this many. */
@@ -449,11 +460,11 @@ async function repairHost(cur: PerRunHostInput, providerId: string, provider: Ho
     });
 }
 
-/** Whether the cell registered before the deadline (false: it did not, and nothing was changed on the host row). */
-async function waitRegistered(cur: PerRunHostInput, providerId: string, provider: HostProvider, pool: HostPool, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<boolean> {
+/** Whether the cell registered within the window counted from `runningAt` (false: it did not, and nothing was changed on the host row). */
+async function waitRegistered(cur: PerRunHostInput, providerId: string, provider: HostProvider, pool: HostPool, runningAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<boolean> {
     const timeoutMs = pool.perRun.registrationTimeoutSeconds * 1000;
-    const deadline = startedAt + timeoutMs;
-    const repairAt = startedAt + repairAfterSeconds(pool.perRun) * 1000;
+    const deadline = runningAt + timeoutMs;
+    const repairAt = runningAt + repairAfterSeconds(pool.perRun) * 1000;
     let repaired = false;
     for (let i = 0; ; i++) {
         const seen = await d.step(`registered:${i}`, async () => ({ cell: await d.store.hostCell(cur.hostId), now: d.now() }), FLEET_STEP_RETRY);
