@@ -186,6 +186,27 @@ const coreOf = (i: RunDiagnosisInput): Core => {
     }
 };
 
+// The report schema's bounds (run-report.ts ReportDiagnosisSchema): the texts quote recorded lines and hosts of any length,
+// and a report that fails its schema is not published, so every field is cut to fit here, at the one writer.
+const TEXT_MAX = 400;
+const VERDICT_MAX = 200;
+const PHASE_MAX_MS = 86_400_000;
+const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+const phaseMs = (ms: number | undefined) => (ms === undefined || !Number.isFinite(ms) ? undefined : Math.min(PHASE_MAX_MS, Math.max(0, Math.round(ms))));
+
 export function diagnoseRun(input: RunDiagnosisInput): RunDiagnosis {
-    return { ...coreOf(input), phases: phasesOf(input), notes: notesOf(input) };
+    const core = coreOf(input);
+    const phases: RunDiagnosisPhases = {};
+    for (const [k, v] of Object.entries(phasesOf(input)) as Array<[keyof RunDiagnosisPhases, number | undefined]>) {
+        const ms = phaseMs(v);
+        if (ms !== undefined) phases[k] = ms;
+    }
+    return {
+        verdict: cut(core.verdict, VERDICT_MAX),
+        cause: core.cause,
+        causeText: cut(core.causeText, TEXT_MAX),
+        fix: cut(core.fix, TEXT_MAX),
+        phases,
+        notes: notesOf(input).map((n) => ({ code: n.code, cause: cut(n.cause, TEXT_MAX), fix: cut(n.fix, TEXT_MAX) })),
+    };
 }

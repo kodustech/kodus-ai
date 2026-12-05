@@ -1,4 +1,5 @@
 import { diagnoseRun, DIAGNOSIS_HOST_FAILURES, type RunDiagnosisInput } from './run-diagnosis';
+import { ReportDiagnosisSchema } from './run-report';
 
 const base = (over: Partial<RunDiagnosisInput>): RunDiagnosisInput => ({ state: 'no_regressions', requestedAt: '2026-01-01T00:00:00.000Z', ...over });
 const host = (reason: string): RunDiagnosisInput =>
@@ -59,5 +60,13 @@ describe('diagnoseRun', () => {
 
     it('explains a cancelled Run', () => {
         expect(diagnoseRun(base({ state: 'cancelled' })).cause).toBe('cancelled');
+    });
+    it.each([
+        ['a boot error line far past the report bound', base({ state: 'could_not_boot', bootFailure: { signature: 'build_failed', title: 'A build step failed', errorLine: 'x'.repeat(5000) } })],
+        ['five long denied egress hosts', base({ state: 'partly_tested', prEgressDenied: { hosts: Array.from({ length: 5 }, (_, n) => `${'h'.repeat(240)}${n}.example`) } })],
+        ['a long internal error cause', base({ state: 'errored', errorCause: 'e'.repeat(2000) })],
+        ['a fractional wait past a day', base({ state: 'timed_out', timeoutCause: 'capacity', capacityWaitMs: 90_000_000.5, bootingAt: '2026-01-01T00:00:00.000Z', bootMs: 0.5, endedAt: '2026-01-03T00:00:00.000Z' })],
+    ])('always fits the report schema: %s', (_name, input) => {
+        expect(ReportDiagnosisSchema.safeParse(diagnoseRun(input)).success).toBe(true);
     });
 });
