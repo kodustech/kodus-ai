@@ -59,9 +59,9 @@
 # admission). SANDBOX_MEMORY_MB and SANDBOX_CPUS are the size of a sandbox that
 # asks none and of every blank one (2048 MB and 2 CPUs by default; never the
 # Run size MEM_LIMIT). OPENBAO_ADDR (https://runtime-openbao:8200) turns on the
-# injector's org secrets: OPENBAO_DIR holds ca.pem, injector-role-id and
-# injector-secret-id (scripts/runtime/dev-openbao.sh), copied 0600 next to the
-# injector; OPENBAO_HOST_IP, when set, is where the address's host name
+# injector's org secrets: it reads them with the token the hub mints per
+# claim, so it holds no OpenBao identity; OPENBAO_DIR holds ca.pem
+# (scripts/runtime/dev-openbao.sh), copied 0600 next to the injector; OPENBAO_HOST_IP, when set, is where the address's host name
 # resolves from the injector's container (a tunnel bound on this host's
 # docker0, when OpenBao runs on another machine). ENFORCERS_SUBNET
 # (10.214.0.0/29), EGRESS_ENFORCER_IP (10.214.0.2) and INJECTOR_ENFORCER_IP
@@ -214,11 +214,8 @@ cp "$BIN/injector" "$STATE/injector/injector"
 chmod 755 "$STATE/egress/egress" "$STATE/injector/injector"
 INJECTOR_RUN=() INJECTOR_OPENBAO=()
 if [ -n "${OPENBAO_ADDR:-}" ]; then
-  for f in ca.pem injector-role-id injector-secret-id; do
-    cp "${OPENBAO_DIR:?set OPENBAO_DIR}/$f" "$STATE/injector/openbao-$f"
-  done
-  INJECTOR_OPENBAO=(-openbao-addr "$OPENBAO_ADDR" -openbao-ca /etc/kodus/injector/openbao-ca.pem
-    -openbao-role-id-file /etc/kodus/injector/openbao-injector-role-id -openbao-secret-id-file /etc/kodus/injector/openbao-injector-secret-id)
+  cp "${OPENBAO_DIR:?set OPENBAO_DIR}/ca.pem" "$STATE/injector/openbao-ca.pem"
+  INJECTOR_OPENBAO=(-openbao-addr "$OPENBAO_ADDR" -openbao-ca /etc/kodus/injector/openbao-ca.pem)
   if [ -n "${OPENBAO_HOST_IP:-}" ]; then
     h="${OPENBAO_ADDR#*://}"; h="${h%%/*}"; h="${h%%:*}"
     INJECTOR_RUN=(--add-host "$h:$OPENBAO_HOST_IP")

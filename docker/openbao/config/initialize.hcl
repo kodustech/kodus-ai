@@ -2,6 +2,14 @@
 # https://openbao.org/docs/configuration/self-init/). No root token survives
 # it and none is ever printed. The role and secret ids come from files the
 # installer (or scripts/runtime/dev-openbao.sh) writes.
+#
+# Who reads org secrets (docs/runtime/sandbox.md "Secrets: OpenBao"): no
+# standing identity. The hub (AppRole kodus-runtime-hub) mints, per claim, a
+# short-lived token whose policy reads one org's secrets
+# (token role runtime-claim, policy runtime-org-<organizationId>), and the
+# cell's injector uses it for that claim only. A dedicated cell (self-hosted,
+# or one org's own cell) may still hold a static AppRole narrowed to its org:
+# docker/openbao/policies/kodus-runtime-injector-dedicated.hcl.example.
 initialize "runtime" {
   request "mount-kv" {
     operation = "update"
@@ -23,18 +31,6 @@ initialize "runtime" {
         eval_source = "file"
         eval_type   = "string"
         path        = "/openbao/policies/kodus-runtime-api.hcl"
-      }
-    }
-  }
-
-  request "policy-injector" {
-    operation = "update"
-    path      = "sys/policies/acl/kodus-runtime-injector"
-    data = {
-      policy = {
-        eval_source = "file"
-        eval_type   = "string"
-        path        = "/openbao/policies/kodus-runtime-injector.hcl"
       }
     }
   }
@@ -83,11 +79,40 @@ initialize "runtime" {
     }
   }
 
-  request "role-injector" {
+  request "policy-hub" {
     operation = "update"
-    path      = "auth/approle/role/kodus-runtime-injector"
+    path      = "sys/policies/acl/kodus-runtime-hub"
     data = {
-      token_policies          = ["kodus-runtime-injector"]
+      policy = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/policies/kodus-runtime-hub.hcl"
+      }
+    }
+  }
+
+  # Tokens the hub mints for one claim: orphan (no parent to revoke them with),
+  # never renewable (the hub sets the TTL once, to the claim's ceiling, and
+  # that is the end), no default policy, and only a runtime-org-* policy.
+  request "token-role-claim" {
+    operation = "update"
+    path      = "auth/token/roles/runtime-claim"
+    data = {
+      orphan                  = true
+      renewable               = false
+      allowed_policies_glob   = ["runtime-org-*"]
+      token_no_default_policy = true
+      token_type              = "service"
+      token_num_uses          = 0
+      token_explicit_max_ttl  = "6h"
+    }
+  }
+
+  request "role-hub" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-runtime-hub"
+    data = {
+      token_policies          = ["kodus-runtime-hub"]
       token_no_default_policy = true
       token_ttl               = "1h"
       token_max_ttl           = "4h"
@@ -95,26 +120,26 @@ initialize "runtime" {
     }
   }
 
-  request "role-injector-id" {
+  request "role-hub-id" {
     operation = "update"
-    path      = "auth/approle/role/kodus-runtime-injector/role-id"
+    path      = "auth/approle/role/kodus-runtime-hub/role-id"
     data = {
       role_id = {
         eval_source = "file"
         eval_type   = "string"
-        path        = "/openbao/secrets/injector-role-id"
+        path        = "/openbao/secrets/hub-role-id"
       }
     }
   }
 
-  request "role-injector-secret" {
+  request "role-hub-secret" {
     operation = "update"
-    path      = "auth/approle/role/kodus-runtime-injector/custom-secret-id"
+    path      = "auth/approle/role/kodus-runtime-hub/custom-secret-id"
     data = {
       secret_id = {
         eval_source = "file"
         eval_type   = "string"
-        path        = "/openbao/secrets/injector-secret-id"
+        path        = "/openbao/secrets/hub-secret-id"
       }
     }
   }

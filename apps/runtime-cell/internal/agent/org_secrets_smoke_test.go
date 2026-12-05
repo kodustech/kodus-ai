@@ -132,15 +132,15 @@ func TestAnOrgSecretReachesItsHostAsTheValueWhileTheMachineHoldsThePlaceholder(t
 	t.Cleanup(publicUp.Close)
 
 	// The cell's egress: one policy store for the proxy and the injector,
-	// the injector reading values from OpenBao as its AppRole, each with its
+	// the injector reading values from OpenBao with the org's claim token, each with its
 	// alert feed on a control port.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	loopback, _ := netguard.ParseCIDRs("127.0.0.0/8")
 	policies := policy.NewStore(nil)
-	roleID, secretID := bao.RoleFiles("injector")
-	token := &injector.AppRoleToken{Address: bao.Address, Roots: bao.Roots, RoleIDFile: roleID, SecretIDFile: secretID}
-	values, err := injector.NewOpenBaoSecrets(injector.OpenBaoSecretsConfig{Address: bao.Address, Mount: testopenbao.Mount, Roots: bao.Roots, Token: token.Token})
+	// The cell holds no OpenBao identity: the hub mints a token for this org.
+	claimToken := bao.MintClaimToken(t, org, time.Hour)
+	values, err := injector.NewOpenBaoSecrets(injector.OpenBaoSecretsConfig{Address: bao.Address, Mount: testopenbao.Mount, Roots: bao.Roots, Token: func(context.Context) (string, error) { return claimToken.Token, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

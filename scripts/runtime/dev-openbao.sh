@@ -7,7 +7,8 @@
 #   ca.pem                     the CA the API and the injector trust for it
 #   unseal.key                 the 32-byte static auto-unseal key
 #   api-role-id/-secret-id     the API's AppRole (writes, never reads)
-#   injector-role-id/-secret-id  the injector's AppRole (reads only)
+#   hub-role-id/-secret-id     the hub's AppRole (mints the per-claim token the
+#                              injector reads one org's secrets with; reads none)
 #   pg-password / pgpass       the openbao Postgres role's password, and the
 #                              PGPASSFILE OpenBao reads it from
 #   api.env                    what the API needs (paths as the container sees them)
@@ -47,7 +48,7 @@ rm -f tls.csr tls.ext ./*.srl ../*.srl
 # Generated once: storage encrypted under the key, and AppRole ids set at the
 # first start, must survive a rerun of this script.
 [[ -f unseal.key ]] || openssl rand -out unseal.key 32
-for f in api-role-id api-secret-id injector-role-id injector-secret-id pg-password; do
+for f in api-role-id api-secret-id hub-role-id hub-secret-id pg-password; do
   # No trailing newline: OpenBao's self-init reads the file as is.
   [[ -f $f ]] || openssl rand -hex 24 | tr -d '\n' >"$f"
 done
@@ -61,5 +62,13 @@ RUNTIME_OPENBAO_MOUNT=runtime-kv
 RUNTIME_OPENBAO_CA_FILE=/certs/openbao/ca.pem
 RUNTIME_OPENBAO_ROLE_ID_FILE=/certs/openbao/api-role-id
 RUNTIME_OPENBAO_SECRET_ID_FILE=/certs/openbao/api-secret-id
+ENV
+# The hub's side (RUNTIME_OPENBAO_* for apps/runtime, paths as its container sees them).
+cat >hub.env <<ENV
+RUNTIME_OPENBAO_ADDR=https://runtime-openbao:8200
+RUNTIME_OPENBAO_MOUNT=runtime-kv
+RUNTIME_OPENBAO_CA_FILE=/certs/openbao/ca.pem
+RUNTIME_OPENBAO_ROLE_ID_FILE=/certs/openbao/hub-role-id
+RUNTIME_OPENBAO_SECRET_ID_FILE=/certs/openbao/hub-secret-id
 ENV
 echo "OpenBao dev material written to $(pwd); values were not printed"

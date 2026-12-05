@@ -37,12 +37,12 @@ const postgresImage = "docker.io/pgvector/pgvector:pg16"
 const Mount = "runtime-kv"
 
 // Bao is one OpenBao: its address, the CA its certificate chains to, and
-// the directory of the AppRoles' role and secret ids (api-*, injector-*).
+// the directory of the AppRoles' role and secret ids (api-*, hub-*).
 type Bao struct {
 	Address string
 	Roots   *x509.CertPool
-	// Dir holds api-role-id, api-secret-id, injector-role-id,
-	// injector-secret-id, as scripts/runtime/dev-openbao.sh writes them.
+	// Dir holds api-role-id, api-secret-id, hub-role-id, hub-secret-id, as
+	// scripts/runtime/dev-openbao.sh writes them.
 	Dir    string
 	Name   string // the container's name; empty for one started elsewhere
 	client *http.Client
@@ -131,7 +131,7 @@ func Start(t testing.TB) *Bao {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	files := map[string][]byte{"unseal.key": key}
-	for _, f := range []string{"api-role-id", "api-secret-id", "injector-role-id", "injector-secret-id"} {
+	for _, f := range []string{"api-role-id", "api-secret-id", "hub-role-id", "hub-secret-id"} {
 		files[f] = []byte(RandomHex(t, 24))
 	}
 	for f, b := range files {
@@ -191,20 +191,20 @@ func WaitFor(t testing.TB, limit time.Duration, ok func() bool) {
 	}
 }
 
-// WaitReady waits for the self-initialization to have created the
-// injector's role: a login that works means the whole init ran.
+// WaitReady waits for the self-initialization to have created the hub's
+// role, its last request: a login that works means the whole init ran.
 func (b *Bao) WaitReady(t testing.TB) {
 	t.Helper()
 	if b.Name != "" {
 		b.published(t)
 	}
 	WaitFor(t, 60*time.Second, func() bool {
-		status, _ := b.Call(t, "", http.MethodPost, "/v1/auth/approle/login", b.loginBody(t, "injector"))
+		status, _ := b.Call(t, "", http.MethodPost, "/v1/auth/approle/login", b.loginBody(t, "hub"))
 		return status == http.StatusOK
 	})
 }
 
-// RoleFiles are the role id and secret id files of an AppRole (api or injector).
+// RoleFiles are the role id and secret id files of an AppRole (api or hub).
 func (b *Bao) RoleFiles(role string) (roleID, secretID string) {
 	return filepath.Join(b.Dir, role+"-role-id"), filepath.Join(b.Dir, role+"-secret-id")
 }
@@ -244,7 +244,7 @@ func (b *Bao) Call(t testing.TB, token, method, path string, body any) (int, map
 	return resp.StatusCode, out
 }
 
-// Login is an AppRole login (api or injector); it returns the token.
+// Login is an AppRole login (api or hub); it returns the token.
 func (b *Bao) Login(t testing.TB, role string) string {
 	t.Helper()
 	status, out := b.Call(t, "", http.MethodPost, "/v1/auth/approle/login", b.loginBody(t, role))
@@ -265,5 +265,43 @@ func (b *Bao) WriteSecret(t testing.TB, token, org, id, value string, hosts []st
 	status, _ := b.Call(t, token, http.MethodPost, "/v1/"+Mount+"/data/orgs/"+org+"/secrets/"+id, map[string]any{"data": map[string]any{
 		"value": value, "hosts": hosts, "organizationId": org, "secretId": id,
 	}})
+	return status
+}
+
+// ClaimToken is a token the hub minted for one claim, the way
+// apps/runtime/src/hub/claims/claim-secret-tokens.ts does it: the hub's
+// AppRole writes the org's policy and creates the token through the
+// runtime-claim role. Accessor revokes it (RevokeClaimToken).
+type ClaimToken struct{ Token, Accessor string }
+
+// OrgPolicy is the text of policy runtime-org-<org>: read on that org's
+// secrets and nothing else. The hub writes this same text.
+func OrgPolicy(org string) string {
+	return "path \"" + Mount + "/data/orgs/" + org + "/secrets/+\" {\n  capabilities = [\"read\"]\n}\n"
+}
+
+// MintClaimToken is the hub's mint for org with the given TTL.
+func (b *Bao) MintClaimToken(t testing.TB, org string, ttl time.Duration) ClaimToken {
+	t.Helper()
+	hub := b.Login(t, "hub")
+	if status, _ := b.Call(t, hub, http.MethodPut, "/v1/sys/policies/acl/runtime-org-"+org, map[string]any{"policy": OrgPolicy(org)}); status != http.StatusNoContent && status != http.StatusOK {
+		t.Fatalf("hub policy write: status %d", status)
+	}
+	status, out := b.Call(t, hub, http.MethodPost, "/v1/auth/token/create/runtime-claim", map[string]any{
+		"policies": []string{"runtime-org-" + org}, "ttl": ttl.String(), "explicit_max_ttl": ttl.String(), "no_default_policy": true, "renewable": false,
+	})
+	auth, _ := out["auth"].(map[string]any)
+	token, _ := auth["client_token"].(string)
+	accessor, _ := auth["accessor"].(string)
+	if status != http.StatusOK || token == "" || accessor == "" {
+		t.Fatalf("hub token create: status %d", status)
+	}
+	return ClaimToken{Token: token, Accessor: accessor}
+}
+
+// RevokeClaimToken is the hub's revoke by accessor; it returns the status.
+func (b *Bao) RevokeClaimToken(t testing.TB, c ClaimToken) int {
+	t.Helper()
+	status, _ := b.Call(t, b.Login(t, "hub"), http.MethodPost, "/v1/auth/token/revoke-accessor", map[string]any{"accessor": c.Accessor})
 	return status
 }

@@ -1,0 +1,9 @@
+# Optional, for a dedicated cell only (self-hosted, or one organization's own
+# cell): a static AppRole for the injector, narrowed to that one organization.
+# Replace ORGANIZATION_ID, write it as the policy kodus-runtime-injector and
+# bind an AppRole to it by hand; the shared Kodus Cloud OpenBao has none (its
+# cells use the per-claim token the hub mints, docs/runtime/sandbox.md).
+# Never widen the org segment to "+": that is every organization's secrets.
+path "runtime-kv/data/orgs/ORGANIZATION_ID/secrets/+" {
+  capabilities = ["read"]
+}

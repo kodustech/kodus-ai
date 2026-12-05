@@ -760,6 +760,11 @@ services:
         <<: *runtime-service-defaults
         container_name: kodus_runtime_hub
         profiles: ['runtime']
+        env_file:
+            # The hub's OpenBao AppRole (mints the per-claim token a cell reads one org's secrets with), written by
+            # scripts/runtime/dev-openbao.sh; absent: claims carry no secret token and a cell drops their secrets.
+            - path: ${RUNTIME_CERTS_DIR:-./.runtime-certs}/openbao/hub.env
+              required: false
         # An init reaps zombies: a restart never leaves one the daemon cannot kill.
         init: true
         command: sh -c 'set -a && . /certs/container.env && set +a && exec node -r ts-node/register/transpile-only -r tsconfig-paths/register apps/runtime/src/hub/main.ts'
