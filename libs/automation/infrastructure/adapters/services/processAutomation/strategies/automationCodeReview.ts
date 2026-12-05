@@ -239,6 +239,7 @@ export class AutomationCodeReviewService implements Omit<
         }
 
         let execution: IAutomationExecution | null = null;
+        let reviewTarget: HumanReviewTarget | undefined;
         let stopHeartbeat: (() => void) | undefined;
 
         try {
@@ -274,7 +275,7 @@ export class AutomationCodeReviewService implements Omit<
                     pullRequest?.links?.html?.href ??
                     pullRequest?.url,
             );
-            const reviewTarget = providerHost
+            reviewTarget = providerHost
                 ? {
                       providerHost,
                       platform: platformType,
@@ -330,6 +331,8 @@ export class AutomationCodeReviewService implements Omit<
                     AutomationStatus.ERROR,
                     `Blocked by validation: ${payload.validationError.errorType}`,
                     this._buildExecutionData(payload),
+                    undefined,
+                    reviewTarget,
                 );
                 return `Automation blocked: ${payload.validationError.errorType}`;
             }
@@ -386,7 +389,12 @@ export class AutomationCodeReviewService implements Omit<
             if (isPrReviewInProgressError(error)) {
                 throw error;
             }
-            await this._handleExecutionError(execution, error, payload);
+            await this._handleExecutionError(
+                execution,
+                error,
+                payload,
+                reviewTarget,
+            );
             return 'Error executing automation';
         } finally {
             stopHeartbeat?.();
@@ -612,6 +620,7 @@ export class AutomationCodeReviewService implements Omit<
         message: string,
         data: any,
         stageName?: string,
+        reviewTarget?: HumanReviewTarget,
     ): Promise<boolean> {
         try {
             const errorMessage = [
@@ -631,6 +640,19 @@ export class AutomationCodeReviewService implements Omit<
                 message,
                 stageName,
             );
+            if (reviewTarget) {
+                const track =
+                    status === AutomationStatus.SUCCESS &&
+                    !!(
+                        data.pendingHumanReview ||
+                        (reviewTarget.platform === PlatformType.GITHUB &&
+                            data.humanReview)
+                    );
+                await this.humanReviewReconciliation?.refresh(
+                    reviewTarget,
+                    track,
+                );
+            }
             return true;
         } catch (error) {
             this.logger.error({
@@ -656,6 +678,8 @@ export class AutomationCodeReviewService implements Omit<
                 AutomationStatus.ERROR,
                 'Error processing the pull request: handler returned no result.',
                 this._buildExecutionData(payload, undefined, lastExecutionData),
+                undefined,
+                reviewTarget,
             );
             return;
         }
@@ -675,18 +699,10 @@ export class AutomationCodeReviewService implements Omit<
             finalMessage,
             newData,
             'Kody Review Finished',
+            reviewTarget,
         );
 
         if (persisted) {
-            if (
-                reviewTarget &&
-                (reviewTarget.platform === PlatformType.GITHUB ||
-                    result.pendingHumanReview)
-            )
-                await this.humanReviewReconciliation?.refresh(
-                    reviewTarget,
-                    !!(result.humanReview || result.pendingHumanReview),
-                );
             await this.enqueueImplementationCheck(payload, finalStatus, result);
         }
 
@@ -856,6 +872,7 @@ export class AutomationCodeReviewService implements Omit<
         execution: IAutomationExecution,
         error: any,
         payload: any,
+        reviewTarget?: HumanReviewTarget,
     ) {
         const errorMessage =
             error.message ||
@@ -868,11 +885,14 @@ export class AutomationCodeReviewService implements Omit<
             metadata: payload,
         });
 
+        if (!execution) return;
         await this.updateAutomationExecution(
             execution,
             AutomationStatus.ERROR,
             errorMessage,
             this._buildExecutionData(payload),
+            undefined,
+            reviewTarget,
         );
     }
 
