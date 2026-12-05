@@ -1098,6 +1098,35 @@ describe('why a Run is partly tested', () => {
         ]);
     });
 
+    describe('a changed page served on a port the recipe does not expose', () => {
+        const SETTINGS = 'https://app.kodus.test/settings/code-review/repo-1/kody-runtime';
+        const needs = (service: string, port: number, file = 'src/views/Card.vue') => ({ entryPoint: `unmapped:${file}`, reason: 'no_probe' as const, noProbeCause: 'target_not_exposed' as const, unreachableTarget: { service, port } });
+
+        it('says which service and port to expose, with the exact recipe line and a link to the settings', () => {
+            const reasons = partlyTestedReasons(report({ state: 'partly_tested', uncovered: [needs('cypress', 8080)] }), links);
+            expect(reasons).toEqual([
+                `Kody needs service \`cypress\` port 8080 exposed; add \`- { service: cypress, port: 8080, kind: http }\` to \`services.expose\` of the recipe to test \`src/views/Card.vue\`. [Expose it in the environment settings](${SETTINGS}).`,
+            ]);
+        });
+
+        it('says it once per service and port, and keeps the Not tested row and the check count', () => {
+            const r = report({ state: 'partly_tested', uncovered: [needs('cypress', 8080), needs('cypress', 8080, 'src/views/Other.vue'), needs('admin', 9000, 'src/views/Admin.vue')] });
+            const reasons = partlyTestedReasons(r, links);
+            expect(reasons).toHaveLength(2);
+            expect(reasons[0]).toContain('`cypress` port 8080 exposed');
+            expect(reasons[0]).toContain('`src/views/Card.vue` and `src/views/Other.vue`');
+            expect(reasons[1]).toContain('`admin` port 9000 exposed');
+            const body = renderReportComment(r, links);
+            expect(body).toContain('- `src/views/Card.vue`: Kody needs service `cypress` port 8080 exposed; add `- { service: cypress, port: 8080, kind: http }`');
+            expect(renderCheckOutput(r, links).summary).toContain('3 on a port the recipe does not expose');
+        });
+
+        it('never names a file or the planner text in the check summary', () => {
+            const out = renderCheckOutput(report({ state: 'partly_tested', uncovered: [needs('cypress', 8080)] }), links);
+            expect(out.summary).not.toContain('Card.vue');
+        });
+    });
+
     it('a pull request with nothing to call says so', () => {
         expect(partlyTestedReasons(report({ state: 'partly_tested', paths: [], uncovered: [] }), links)).toEqual([
             'This pull request changes nothing Kody can call (no route, job or command), so there was nothing to test.',

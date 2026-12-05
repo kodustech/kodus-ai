@@ -77,4 +77,39 @@ describe('applyRecipeChange', () => {
         });
         expect(r.ok).toBe(true);
     });
+
+    describe('add_expose', () => {
+        const change = { path: ['expose'] as ['expose'], value: { service: 'dashboard', port: 8080, kind: 'http' as const } };
+
+        it('appends one entry to services.expose and keeps every comment', () => {
+            const r = applyRecipeChange(RECIPE, change);
+            expect(r.ok).toBe(true);
+            if (!r.ok) return;
+            expect(r.text).toContain('# How Kody boots this repo');
+            expect(r.text).toContain('    public: web   # the ready check');
+            expect(r.text).toContain('    - { service: web, port: 3000, kind: http }\n    - { service: dashboard, port: 8080, kind: http }\ndata:');
+            expect(r.diff).toContain('+    - { service: dashboard, port: 8080, kind: http }');
+            expect(r.diff.split('\n').filter((l) => l.startsWith('-') && !l.startsWith('---'))).toEqual([]);
+        });
+
+        it('creates services.expose when the recipe has none', () => {
+            const bare = 'version: 1\nservices:\n  compose:\n    public: web\n';
+            const r = applyRecipeChange(bare, change);
+            expect(r.ok && r.text).toBe('version: 1\nservices:\n  compose:\n    public: web\n  expose:\n    - { service: dashboard, port: 8080, kind: http }\n');
+        });
+
+        it('leaves the text alone when the service and port are already exposed', () => {
+            const exposed = RECIPE.replace('port: 3000', 'port: 8080').replace('service: web,', 'service: dashboard,');
+            const again = applyRecipeChange(exposed, change);
+            expect(again).toMatchObject({ ok: true, text: exposed, diff: '' });
+        });
+
+        it('refuses past the 32 entries the recipe allows, and a flow list it cannot edit by hand', () => {
+            const many = Array.from({ length: 32 }, (_, i) => `    - { service: s${i}, port: ${3000 + i}, kind: http }`).join('\n');
+            const full = `version: 1\nservices:\n  compose:\n    public: s0\n  expose:\n${many}\n`;
+            expect(applyRecipeChange(full, change)).toMatchObject({ ok: false });
+            const flow = 'version: 1\nservices:\n  compose:\n    public: web\n  expose: [{ service: web, port: 3000, kind: http }]\n';
+            expect(applyRecipeChange(flow, change)).toMatchObject({ ok: false });
+        });
+    });
 });

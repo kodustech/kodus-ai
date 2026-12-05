@@ -771,7 +771,8 @@ export type AppliedBlockerFix =
               | "set_env"
               | "raise_health_timeout"
               | "set_health_path"
-              | "set_public_service";
+              | "set_public_service"
+              | "add_expose";
           pullRequest: { number: number; url: string };
       };
 

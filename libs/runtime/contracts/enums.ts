@@ -7,6 +7,12 @@ import { z } from 'zod';
 export const EXPOSE_KINDS = ['http', 'postgres', 'mysql', 'grpc'] as const;
 export type ExposeKind = (typeof EXPOSE_KINDS)[number];
 
+/** The line a recipe's services.expose takes for an http port: what a developer adds, and what the one-click fix writes. */
+export const exposeEntryLine = (e: { service: string; port: number }) => `- { service: ${e.service}, port: ${e.port}, kind: http }`;
+
+/** The sentence that names the service and port Kody needs exposed, and the exact line to add (a service name and a port the Run checked). */
+export const exposeNeedSentence = (e: { service: string; port: number }) => `Kody needs service \`${e.service}\` port ${e.port} exposed; add \`${exposeEntryLine(e)}\``;
+
 /** A service the environment exposes to the observer. */
 export const ExposeSchema = z.strictObject({
     service: z.string().min(1).max(128),

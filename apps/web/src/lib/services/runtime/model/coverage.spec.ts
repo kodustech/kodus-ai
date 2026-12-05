@@ -139,6 +139,35 @@ describe("report facts in plain words", () => {
         );
     });
 
+    it("says which service and port to expose, with the exact recipe line, and links to the environment", () => {
+        const { detail, action } = untestedReason(
+            {
+                entryPoint: "unmapped:src/views/Card.vue",
+                reason: "no_probe",
+                noProbeCause: "target_not_exposed",
+                unreachableTarget: { service: "cypress", port: 8080 },
+            },
+            "env-1",
+        );
+        expect(plainText(detail)).toBe(
+            "Kody needs service cypress port 8080 exposed; add - { service: cypress, port: 8080, kind: http } to services.expose of the recipe.",
+        );
+        expect(action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Expose cypress:8080",
+        });
+    });
+
+    it("falls back to a plain line when the cause carries no checked service and port", () => {
+        const reason = untestedReason(
+            { entryPoint: "pkg/main.go", reason: "no_probe", noProbeCause: "target_not_exposed" },
+            "env-1",
+        );
+        expect(plainText(reason.detail)).toBe(
+            "No test for this file: the service that serves it is not exposed in the recipe.",
+        );
+    });
+
     it("keeps the generic line for a no_probe with no recorded cause", () => {
         const reason = untestedReason({ entryPoint: "pkg/main.go", reason: "no_probe" }, "env-1");
         expect(plainText(reason.detail)).toBe("No check reached it.");

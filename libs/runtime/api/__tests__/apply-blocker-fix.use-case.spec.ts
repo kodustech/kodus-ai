@@ -57,7 +57,7 @@ const setupRecord = (over: Partial<EnvironmentSetupRecord> = {}): EnvironmentSet
     ...over,
 });
 
-function make(rec = setupRecord(), opts: { recipeOnBranch?: string | null; submittedRecipe?: string | null; deny?: boolean } = {}) {
+function make(rec = setupRecord(), opts: { recipeOnBranch?: string | null; submittedRecipe?: string | null; deny?: boolean; runs?: unknown[] } = {}) {
     const git = {
         getDefaultBranchHead: jest.fn().mockResolvedValue({
             status: 'ok',
@@ -86,7 +86,7 @@ function make(rec = setupRecord(), opts: { recipeOnBranch?: string | null; submi
                     organizationId: ORG,
                     repositoryId: 'repo-1',
                 },
-                runs: [],
+                runs: opts.runs ?? [],
             };
         }),
         setup: jest.fn().mockResolvedValue(rec),
@@ -145,6 +145,25 @@ describe('ApplyBlockerFixUseCase', () => {
             user,
         );
         expect(t.authorization.ensure).toHaveBeenCalledWith(expect.objectContaining({ action: 'update', repoIds: ['repo-1'] }));
+    });
+
+    it('exposes the service port a finished Run needed: appends it to services.expose and requests a rebuild', async () => {
+        const runs = [{ runId: 'r1', state: 'partly_tested', prNumber: 7, updatedAt: '2026-12-05T10:00:00.000Z', uncovered: [{ entryPoint: 'unmapped:src/views/Card.vue', reason: 'no_probe', noProbeCause: 'target_not_exposed', unreachableTarget: { service: 'dashboard', port: 8080 } }] }];
+        const t = make(setupRecord({ blockers: [], failureBundle: undefined }), { runs });
+        const out = await t.useCase.execute({ user, environmentId: 'env-1', signature: 'expose:dashboard:8080', fixId: 'add_expose:dashboard:8080' });
+        expect(out).toEqual({ action: 'add_expose', setupRequested: true });
+        expect(t.products.setSubmittedRecipe).toHaveBeenCalledWith(
+            ORG,
+            'env-1',
+            expect.objectContaining({
+                content: 'version: 1\nservices:\n  compose:\n    public: web # ready check\n  expose:\n    - { service: web, port: 3000, kind: http }\n    - { service: dashboard, port: 8080, kind: http }\n',
+                keyId: 'blocker-fix:add_expose:dashboard:8080',
+            }),
+        );
+        expect(t.setups.request).toHaveBeenCalledWith(expect.objectContaining({ environmentId: 'env-1' }), user);
+        // Asked again once the environment's saved recipe already exposes it, nothing is applied twice.
+        const again = make(setupRecord({ blockers: [], failureBundle: undefined }), { runs, submittedRecipe: RECIPE.replace('port: 3000', 'port: 8080').replace('service: web,', 'service: dashboard,') });
+        await expect(again.useCase.execute({ user, environmentId: 'env-1', signature: 'expose:dashboard:8080', fixId: 'add_expose:dashboard:8080' })).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('refuses when the stored recipe already has the change or is absent', async () => {

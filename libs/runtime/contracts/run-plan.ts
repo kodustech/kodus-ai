@@ -182,6 +182,46 @@ export function cannotProveOf(raw: unknown): string[] {
         .slice(0, 50);
 }
 
+/**
+ * A service of the environment's compose project that serves the code an entry point or file is about, on a port the
+ * recipe does not expose (so no probe can reach it). Structured by design: the planner's prose about it never travels.
+ */
+export interface UnreachableTarget {
+    entryPoint: string;
+    service: string;
+    port: number;
+}
+
+export const UNREACHABLE_SERVICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAX_UNREACHABLE = 8;
+
+/** What the agent says is served on a port no target covers: {file|entryPoint, service, port}, shape-checked, for something the diff changes. */
+export function unreachableTargetsOf(raw: unknown, scope: Pick<PlanScope, 'mapped' | 'unmappedFiles'>): UnreachableTarget[] {
+    if (!Array.isArray(raw)) return [];
+    const out: UnreachableTarget[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const { file, entryPoint, service, port } = item as Record<string, unknown>;
+        const what = typeof entryPoint === 'string' ? entryPoint : typeof file === 'string' ? file : undefined;
+        if (!what || typeof service !== 'string' || !UNREACHABLE_SERVICE.test(service)) continue;
+        if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65_535) continue;
+        const name = what.startsWith(UNMAPPED_PREFIX) ? what.slice(UNMAPPED_PREFIX.length) : what;
+        const id = scope.mapped.includes(what) ? what : scope.unmappedFiles.includes(name) ? `${UNMAPPED_PREFIX}${name}` : undefined;
+        if (!id || out.some((o) => o.entryPoint === id)) continue;
+        out.push({ entryPoint: id, service, port });
+        if (out.length === MAX_UNREACHABLE) break;
+    }
+    return out;
+}
+
+/**
+ * The pairs that hold against the environment: the service is one the Run's machines booted, and the recipe does not
+ * already expose it on that port. Anything else is the planner's mistake and is dropped, never reported.
+ */
+export function validUnreachableTargets(items: readonly UnreachableTarget[], env: { booted: readonly string[]; exposed: readonly { service: string; port: number }[] }): UnreachableTarget[] {
+    return items.filter((i) => env.booted.includes(i.service) && !env.exposed.some((e) => e.service === i.service && e.port === i.port));
+}
+
 export interface PlanScope {
     /** The names of the probe roles the recipe declares: a probe or a given request naming another is refused. Absent: none declared. */
     roles?: string[];
@@ -239,6 +279,8 @@ export interface CheckedPlan {
     unlabelled: string[];
     /** Entry points and unmapped files with no probe and no `cannotProve` line. */
     missing: string[];
+    /** Where the code under test is served on a port no target covers (shape-checked; the worker checks it against the booted services). */
+    unreachable: UnreachableTarget[];
 }
 
 /** Whether a `cannotProve` line names this entry point or file ("<it>: why"). */
@@ -377,7 +419,7 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !cannotProve.some((c) => names(c, e))),
         ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !cannotProve.some((c) => names(c, f) || names(c, `${UNMAPPED_PREFIX}${f}`))),
     ];
-    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing };
+    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope) };
 }
 
 /**
@@ -481,6 +523,7 @@ const ShownPlan = z.object({
     tests: z.array(z.unknown()).max(RUN_PLAN_LIMITS.maxTests),
     claims: z.array(z.unknown()).max(50),
     cannotProve: z.array(z.string().max(500)).max(50),
+    unreachable: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), service: z.string().regex(UNREACHABLE_SERVICE), port: z.number().int().min(1).max(65_535) })).max(MAX_UNREACHABLE).optional(),
 });
 
 export const RunPlanResponseSchema = z.discriminatedUnion('status', [

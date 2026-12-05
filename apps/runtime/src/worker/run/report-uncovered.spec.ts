@@ -1,7 +1,7 @@
 import { decideRunVerdict, RuntimeRunReportSchema } from '@libs/runtime/run';
 import { renderCheckOutput, renderReportComment } from '@libs/runtime-publish/domain/render-runtime-comment';
 
-import { bootBlockerOf, buildReport, noProbeCauseOf, uncoveredByBoot, uncoveredOf } from './report';
+import { bootBlockerOf, buildReport, noProbeCauseOf, uncoveredByBoot, uncoveredOf, unreachableTargetOf } from './report';
 
 import { provedPair } from '@libs/runtime/run/testing/proved-pair';
 
@@ -236,6 +236,44 @@ describe('why the planner left an entry point with no probe', () => {
         expect(rows).toEqual([{ entryPoint: 'GET /a', reason: 'inconclusive' }, { entryPoint: file, reason: 'no_probe', noProbeCause: 'explored_no_probe' }]);
         const report = buildReport({ req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: 'partly_tested' as any, probes: [], steps: [], uncovered: [file], uncoveredDetail: rows });
         expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+    });
+});
+
+describe('a page served on a service port the recipe does not expose', () => {
+    const file = 'unmapped:src/views/Card.vue';
+    const target = { service: 'dashboard', port: 8080 };
+    const plan = (unreachable: Array<{ entryPoint: string; service: string; port: number }>) => ({ probes: [], rejected: [], cannotProve: ['src/views/Card.vue: planner prose that must not travel'], explored: 1, unreachable });
+    const world = { booted: ['app', 'dashboard', 'postgres'], exposed: [{ service: 'app', port: 4400 }, { service: 'postgres', port: 5432 }] };
+
+    it('keeps only the pair the booted services and the recipe back up', () => {
+        expect(unreachableTargetOf(plan([{ entryPoint: file, ...target }]), file, world)).toEqual(target);
+        expect(unreachableTargetOf(plan([{ entryPoint: file, service: 'ghost', port: 8080 }]), file, world)).toBeUndefined();
+        expect(unreachableTargetOf(plan([{ entryPoint: file, service: 'app', port: 4400 }]), file, world)).toBeUndefined();
+        expect(unreachableTargetOf(plan([{ entryPoint: 'unmapped:other.vue', ...target }]), file, world)).toBeUndefined();
+        expect(unreachableTargetOf({ ...plan([]), unreachable: undefined }, file, world)).toBeUndefined();
+    });
+
+    it('turns a declined entry point into target_not_exposed with the pair, and no planner text', () => {
+        const rows = uncoveredOf([], [file], false, () => 'planner_declined', () => target);
+        expect(rows).toEqual([{ entryPoint: file, reason: 'no_probe', noProbeCause: 'target_not_exposed', unreachableTarget: target }]);
+        expect(JSON.stringify(rows)).not.toContain('prose');
+        const report = buildReport({ req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: 'partly_tested' as any, probes: [], steps: [], uncovered: [file], uncoveredDetail: rows });
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+    });
+
+    it('leaves another cause as it was when there is no pair, and never puts a pair on another reason', () => {
+        expect(uncoveredOf([], [file], false, () => 'planner_declined', () => undefined)).toEqual([{ entryPoint: file, reason: 'no_probe', noProbeCause: 'planner_declined' }]);
+        expect(uncoveredOf([], [file], true, () => 'planner_declined', () => target)).toEqual([{ entryPoint: file, reason: 'not_reached' }]);
+        expect(uncoveredOf([], [file], false, () => 'explored_no_probe', () => target)).toEqual([{ entryPoint: file, reason: 'no_probe', noProbeCause: 'explored_no_probe' }]);
+    });
+
+    it('the report schema refuses a service name that is not a plain identifier, a port out of range and extra fields', () => {
+        const base = { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' } as any;
+        for (const bad of [{ service: 'a b', port: 8080 }, { service: 'dashboard', port: 0 }, { service: 'dashboard', port: 65_536 }, { ...target, text: 'x' }]) {
+            const rows = [{ entryPoint: file, reason: 'no_probe', noProbeCause: 'target_not_exposed', unreachableTarget: bad }] as any;
+            const report = buildReport({ req: base, state: 'partly_tested' as any, probes: [], steps: [], uncovered: [file], uncoveredDetail: rows });
+            expect(RuntimeRunReportSchema.safeParse(report).success).toBe(false);
+        }
     });
 });
 

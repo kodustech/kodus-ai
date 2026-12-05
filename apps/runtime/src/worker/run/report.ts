@@ -1,5 +1,6 @@
 import { classifyBlocker, type BlockerInput } from '@libs/runtime/blockers/catalog';
 import { BLOCKER_KINDS, type BlockerKind } from '@libs/runtime/contracts/enums';
+import { type UnreachableTarget, validUnreachableTargets } from '@libs/runtime/contracts/run-plan';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import type { GateStep } from '@libs/runtime/gate';
 import { PIXEL_CHANGE_THRESHOLD } from '@libs/runtime/gate/probe-fields';
@@ -300,17 +301,26 @@ export function entryPointsWithRoutes(entryPoints: string[], planned: { entryPoi
  * The report and the Run projection both carry it, so the PR comment and the
  * Run page say the same thing.
  */
-export function uncoveredOf(probes: ProbeVerdict[], entryPoints: string[], stoppedEarly?: boolean, noProbeCause?: (entryPoint: string) => NoProbeCause | undefined): Uncovered[] {
+export function uncoveredOf(
+    probes: ProbeVerdict[],
+    entryPoints: string[],
+    stoppedEarly?: boolean,
+    noProbeCause?: (entryPoint: string) => NoProbeCause | undefined,
+    /** The checked service and port the planner said serves this entry point and no target covers (unreachableTargetOf). */
+    unreachableTarget?: (entryPoint: string) => { service: string; port: number } | undefined,
+): Uncovered[] {
     return entryPoints.slice(0, 100).map((entryPoint) => {
         const probe = probes.find((p) => p.entryPoint === entryPoint && UNCOVERED_FROM_VERDICT[p.verdict]);
         const preExisting = probes.some((p) => p.entryPoint === entryPoint && p.verdict === 'pre_existing');
         const reason: Uncovered['reason'] = probe ? UNCOVERED_FROM_VERDICT[probe.verdict]! : preExisting ? 'pre_existing' : stoppedEarly ? 'not_reached' : 'no_probe';
         const blocker = reason === 'blocker' ? validBlocker(probe?.blocker) : undefined;
         const refusedOnly = reason === 'no_probe' && probes.some((p) => p.entryPoint === entryPoint && validationOnly(p));
-        const cause = refusedOnly ? ('validation_only' as const) : reason === 'no_probe' ? noProbeCause?.(entryPoint) : undefined;
+        const declined = refusedOnly ? undefined : reason === 'no_probe' ? noProbeCause?.(entryPoint) : undefined;
+        const unreachable = declined === 'planner_declined' ? unreachableTarget?.(entryPoint) : undefined;
+        const cause = refusedOnly ? ('validation_only' as const) : unreachable ? ('target_not_exposed' as const) : declined;
         // The gate's own refusal reason (a closed string it writes), never the planner's text: 401 or 403 on every round of both sides.
         const unauthenticated = reason === 'inconclusive' && !!probe && probe.reason.startsWith(`${HANDLER_NOT_REACHED} (status 40`) && /^\(status 40[13]\)/.test(probe.reason.slice(HANDLER_NOT_REACHED.length + 1));
-        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const } : {}), ...(blocker ? { blocker } : {}) };
+        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const } : {}), ...(blocker ? { blocker } : {}) };
     });
 }
 
@@ -325,6 +335,21 @@ export function noProbeCauseOf(plan: { probes: unknown[]; rejected: { reason: st
     if (plan.cannotProve.some((line) => line.startsWith(`${name}:`) || line.startsWith(`${entryPoint}:`))) return 'planner_declined';
     if (plan.rejected.some((r) => r.reason.startsWith('plan: the agent submitted no valid plan'))) return 'plan_failed';
     return plan.explored > 0 ? 'explored_no_probe' : 'no_probe_submitted';
+}
+
+/**
+ * The service and port the plan says serve `entryPoint` where no target reaches, when the Run's own facts back it up:
+ * the service is one of the machines' booted compose services and the recipe does not already expose that port.
+ * The planner's text about it is never read.
+ */
+export function unreachableTargetOf(
+    plan: { unreachable?: UnreachableTarget[] },
+    entryPoint: string,
+    env: { booted: readonly string[]; exposed: readonly { service: string; port: number }[] },
+): { service: string; port: number } | undefined {
+    const mine = (plan.unreachable ?? []).filter((u) => u.entryPoint === entryPoint);
+    const kept = validUnreachableTargets(mine, env)[0];
+    return kept ? { service: kept.service, port: kept.port } : undefined;
 }
 
 /** What the comment and the page may name: a variable name only, never a value (run-report.ts UncoveredSchema). */

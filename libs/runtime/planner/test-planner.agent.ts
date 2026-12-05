@@ -36,7 +36,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-11-30.2';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-05.1';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -130,6 +130,7 @@ The diff changes UI files (pages, components, styles, templates): you may add a 
 - expectText passes when the element's text contains the given text, and Kody compares the whole text it read on both sides. For an element whose text the diff changes, give text of it the diff leaves alone, never the text a removed line holds: the read text shows the change, and a difference the diff's own lines spell out is reported as the PR's intended change, not a regression.
 - Start with goto. Before a screenshot, waitFor an element the page draws only once its data is in, so both sides are shot in the same state. Read the page's markup and script before you write a selector; never guess one.
 - Its entryPoint is the page's route ("GET /"), with via set to the changed file when that file has no route of its own.
+- When the changed page or component is served by a compose service on a port that is not one of targets (a separate dashboard or frontend server the recipe does not expose), no probe can reach it: put the file in cannotProve and also report it as "unreachableTargets":[{"file":"<changed file>","service":"<compose service>","port":<port>}] so the developer is told which service and port to expose. Read the service and port from the compose file or the app's configuration; never guess them. Only those three fields are read, so put the reason in cannotProve.
 
 Browser probe item: {"entryPoint":"GET /","via":"public/app.js","probe":{"id":"orders-page","purpose":"the orders page lists the seeded orders","expected":"the list shows the seeded orders","compare":["pixels"],"spec":{"kind":"browser","steps":[{"goto":"/"},{"waitFor":"#orders li"},{"screenshot":"orders"},{"expectText":["#orders","keyboard"]}],"viewport":{"width":1280,"height":720},"timeoutMs":60000}}}.`;
 
@@ -553,6 +554,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader }, r
                     ...(scope.mapped.length ? { tests: { type: 'array', items: { type: 'object' }, description: 'Each {id, path, command, entryPoint}: entryPoint one of entryPoints.' } } : {}),
                     claims: { type: 'array', items: { type: 'object' }, description: 'Each {text, probeId?}.' },
                     cannotProve: { type: 'array', items: { type: 'string' }, description: 'Each "<entry point or file>: <why>".' },
+                    unreachableTargets: { type: 'array', items: { type: 'object' }, description: 'Each {file or entryPoint, service, port}: the code under test is served by a compose service on a port that is not one of targets. Only these three fields are read.' },
                 },
                 required: ['probes'],
             },
@@ -650,6 +652,7 @@ function shown(plan: CheckedPlan) {
         tests: plan.tests,
         claims: plan.claims,
         cannotProve: plan.cannotProve,
+        ...(plan.unreachable.length ? { unreachable: plan.unreachable } : {}),
     };
 }
 

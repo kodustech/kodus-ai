@@ -54,6 +54,9 @@ const NO_PROBE_CAUSE_REASON: Record<
     no_probe_submitted: "No test for this file: the test plan had no test for it.",
     validation_only:
         "Not tested: every request to it was refused the same way (same 4xx) on both sides, before the changed code ran.",
+    // Read only when the entry has no checked service and port; with them untestedReason names the exact recipe line.
+    target_not_exposed:
+        "No test for this file: the service that serves it is not exposed in the recipe.",
 };
 
 /** The first try after a reset that hit a cold app, said on the side it happened. */
@@ -101,6 +104,24 @@ export const untestedReason = (
             detail: [
                 "Not tested: the probe could not authenticate (both versions refused it with 401 or 403). Add a role for these routes in the setup file.",
             ],
+        };
+    const target = uncovered.unreachableTarget;
+    if (uncovered.reason === "no_probe" && uncovered.noProbeCause === "target_not_exposed" && target)
+        // The same sentence the PR comment says (libs/runtime/contracts/enums.ts exposeNeedSentence); service and port are checked fields.
+        return {
+            detail: [
+                "Kody needs service ",
+                code(target.service),
+                ` port ${target.port} exposed; add `,
+                code(`- { service: ${target.service}, port: ${target.port}, kind: http }`),
+                " to ",
+                code("services.expose"),
+                " of the recipe.",
+            ],
+            action: {
+                href: environmentHref(environmentId),
+                label: `Expose ${target.service}:${target.port}`,
+            },
         };
     if (uncovered.reason === "no_probe" && uncovered.noProbeCause)
         return { detail: [NO_PROBE_CAUSE_REASON[uncovered.noProbeCause]] };

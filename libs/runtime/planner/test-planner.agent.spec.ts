@@ -309,6 +309,30 @@ describe('planTests on the harness (the Grafana PR)', () => {
         });
     });
 
+    it('carries the service and port a changed page is served on when no target reaches it, and never the reason', async () => {
+        const req = request({
+            entryPoints: [{ id: 'unmapped:src/views/Card.vue', kind: 'unmapped' }],
+            changedPaths: ['src/views/Card.vue'],
+        });
+        scripted([
+            {
+                tool: SUBMIT_PLAN_TOOL,
+                input: {
+                    probes: [],
+                    cannotProve: ['src/views/Card.vue: the page is served by dashboard on 8080, which is not a target'],
+                    unreachableTargets: [{ file: 'src/views/Card.vue', service: 'dashboard', port: 8080, reason: 'free text' }],
+                },
+            },
+        ]);
+        const r = await run(req);
+        expect(r).toMatchObject({ status: 'planned', plan: { unreachable: [{ entryPoint: 'unmapped:src/views/Card.vue', service: 'dashboard', port: 8080 }] } });
+        expect(JSON.stringify((r as any).plan.unreachable)).not.toContain('free text');
+    });
+
+    it('tells the planner how to report a page served on a port that is not a target', () => {
+        expect(testPlannerSystemPrompt(['src/views/Card.vue'])).toContain('unreachableTargets');
+    });
+
     it('hands commands for the base machine back to the worker, and has no exec tool once they are spent', async () => {
         const prompts = scripted([{ tool: EXEC_ON_BASE_TOOL, input: { commands: ['cat /usr/share/grafana/conf/defaults.ini', 'ls /usr/share/grafana'], notes: 'route GET /api/health in pkg/api/api.go' } }]);
         const r = await run();

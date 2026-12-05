@@ -10,7 +10,7 @@ import {
     type SkipReason,
     type Uncovered,
 } from '@libs/runtime/run';
-import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
+import { exposeNeedSentence, VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import type { BootBlockerCause } from '@libs/runtime/run/run-report';
 import { isProvedRegression } from '@libs/runtime/run/side-outcome';
@@ -334,10 +334,14 @@ const NO_PROBE_CAUSE_LABEL: Record<NonNullable<RuntimeRunReport['uncovered'][num
     explored_no_probe: 'Kody explored the app but found no request that reaches it',
     no_probe_submitted: 'the test plan had no test for it',
     validation_only: 'its requests were refused the same way on both sides before the changed code ran',
+    // Only read when the entry has no checked service and port (the schema allows it); the row with them says the exact line.
+    target_not_exposed: 'the service that serves it is not exposed in the recipe',
 };
 
 const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
-    u.reason === 'no_probe' && u.noProbeCause
+    u.reason === 'no_probe' && u.noProbeCause === 'target_not_exposed' && u.unreachableTarget
+        ? exposeNeedSentence(u.unreachableTarget)
+        : u.reason === 'no_probe' && u.noProbeCause
         ? NO_PROBE_CAUSE_LABEL[u.noProbeCause]
         : u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated'
           ? 'the probe could not authenticate (main and this PR both refused it with 401 or 403); add a role for these routes in the setup file'
@@ -808,7 +812,7 @@ function couldNotTest(report: RuntimeRunReport, links: RuntimeLinks): string[] {
 // ---------------------------------------------------------------------------
 
 /** Why an entry point could not be cleared. Blockers have their own section. */
-type UncoveredGroup = 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'unverified' | 'not_reached' | 'pre_existing';
+type UncoveredGroup = 'target_not_exposed' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'unverified' | 'not_reached' | 'pre_existing';
 
 const UNMAPPED_PREFIX = 'unmapped:';
 /** The entry point the extractor adds for a cut diff (entry-points/extract.ts). */
@@ -819,6 +823,7 @@ const FILE_ID_PREFIX = /^(unmapped|dependency_surface|job|cli):/;
 function uncoveredGroupOf(u: Uncovered): UncoveredGroup | undefined {
     if (u.reason === 'blocker') return undefined;
     if (u.entryPoint === DIFF_TRUNCATED_ENTRY_POINT) return 'diff_truncated';
+    if (u.reason === 'no_probe' && u.noProbeCause === 'target_not_exposed' && u.unreachableTarget) return 'target_not_exposed';
     if (u.reason === 'no_probe') return u.entryPoint.startsWith(UNMAPPED_PREFIX) ? 'unmapped_file' : 'no_probe';
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated') return 'not_authenticated';
     return u.reason;
@@ -839,6 +844,8 @@ function listOf(entryPoints: string[]): string {
 
 /** One sentence per group: what happened and what the developer can do. Template text; entry points only in code spans. */
 const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: RuntimeLinks) => string> = {
+    // Worded per service and port by exposeReasons: the entry points alone do not say what to expose.
+    target_not_exposed: (list) => `${list}: the service that serves it is not exposed in the recipe.`,
     pre_existing: (list) => `The same failure was observed on both versions for ${list}. These paths were exercised but could not be cleared. Investigate the existing failure before running again.`,
     unmapped_file: (list, many) =>
         `Kody could not map ${list} to a route, job or command it can call, so no probe reached ${many ? 'them' : 'it'}. Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.`,
@@ -854,7 +861,7 @@ const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: 
         `The Run stopped before it tested ${list}. ${link('Run again', links.run && `${links.run}#run-again`)} to test ${many ? 'them' : 'it'}.`,
 };
 
-const GROUP_ORDER: UncoveredGroup[] = ['unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'unverified', 'not_reached', 'pre_existing'];
+const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'unverified', 'not_reached', 'pre_existing'];
 
 function groupedUncovered(report: RuntimeRunReport): Map<UncoveredGroup, string[]> {
     const groups = new Map<UncoveredGroup, string[]>();
@@ -863,6 +870,21 @@ function groupedUncovered(report: RuntimeRunReport): Map<UncoveredGroup, string[
         if (group) groups.set(group, [...(groups.get(group) ?? []), u.entryPoint]);
     }
     return groups;
+}
+
+/**
+ * One line per service and port the planner needed exposed (checked by the worker): the exact recipe line to add, the
+ * files it would let Kody test, and where to do it. Template text; the service name and port are checked fields.
+ */
+function exposeReasons(report: RuntimeRunReport, links: RuntimeLinks): string[] {
+    const byTarget = new Map<string, { service: string; port: number; entryPoints: string[] }>();
+    for (const u of report.uncovered) {
+        if (uncoveredGroupOf(u) !== 'target_not_exposed' || !u.unreachableTarget) continue;
+        const { service, port } = u.unreachableTarget;
+        const key = `${service}:${port}`;
+        byTarget.set(key, { service, port, entryPoints: [...(byTarget.get(key)?.entryPoints ?? []), u.entryPoint] });
+    }
+    return [...byTarget.values()].map((t) => `${exposeNeedSentence(t)} to \`services.expose\` of the recipe to test ${listOf(t.entryPoints)}. ${link('Expose it in the environment settings', links.settings)}.`);
 }
 
 /**
@@ -877,9 +899,10 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
         return ['This pull request changes nothing Kody can call (no route, job or command), so there was nothing to test.'];
     }
     const groups = groupedUncovered(report);
-    const reasons = GROUP_ORDER.filter((g) => groups.has(g)).map((g) => {
+    const reasons = GROUP_ORDER.filter((g) => groups.has(g)).flatMap((g) => {
+        if (g === 'target_not_exposed') return exposeReasons(report, links);
         const entryPoints = groups.get(g)!;
-        return GROUP_REASON[g](listOf(entryPoints), entryPoints.length > 1, links);
+        return [GROUP_REASON[g](listOf(entryPoints), entryPoints.length > 1, links)];
     });
     const shortfall = exercisedShortfallOf(report);
     if (shortfall) {
@@ -894,6 +917,7 @@ const exercisedShortfallOf = (report: RuntimeRunReport) => exercisedShortfall(re
 
 /** The same causes as counts, for the check summary, which never names an entry point. */
 const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
+    target_not_exposed: (n) => `${n} on a port the recipe does not expose`,
     pre_existing: (n) => `${n} with an existing failure on both versions`,
     unmapped_file: (n) => `${plural(n, 'file')} Kody cannot map to a route, job or command`,
     diff_truncated: () => 'the diff was too large to test whole',

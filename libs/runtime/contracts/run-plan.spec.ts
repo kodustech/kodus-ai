@@ -1,4 +1,4 @@
-import { checkPlanSubmission } from './run-plan';
+import { checkPlanSubmission, validUnreachableTargets } from './run-plan';
 
 const scope = { mapped: ['POST /orders'], unmappedFiles: [] };
 const probe = {
@@ -228,5 +228,58 @@ describe('the target of a browser probe', () => {
     });
     it('checks nothing when the scope names no targets', () => {
         expect(run(browser({ service: 'web', port: 9999 }), scope as typeof targeted).rejected).toEqual([]);
+    });
+});
+
+describe('a service the code under test is served from, which the recipe does not expose', () => {
+    const files = { mapped: [], unmappedFiles: ['src/views/Card.vue'] };
+    const plan = (unreachableTargets: unknown) => checkPlanSubmission({ probes: [], cannotProve: ['src/views/Card.vue: the page is served on 8080'], unreachableTargets }, files);
+
+    it('keeps a well-formed pair for a file the diff changes', () => {
+        const out = plan([{ file: 'src/views/Card.vue', service: 'dashboard', port: 8080 }]);
+        expect(out.unreachable).toEqual([{ entryPoint: 'unmapped:src/views/Card.vue', service: 'dashboard', port: 8080 }]);
+    });
+
+    it('drops a pair that is not a service name, a port from 1 to 65535, or something the diff changes', () => {
+        const bad = [
+            { file: 'src/views/Card.vue', service: 'dash board; rm', port: 8080 },
+            { file: 'src/views/Card.vue', service: 'dashboard', port: 0 },
+            { file: 'src/views/Card.vue', service: 'dashboard', port: 70_000 },
+            { file: 'src/views/Card.vue', service: 'dashboard', port: 80.5 },
+            { file: 'src/views/Card.vue', service: 'dashboard', port: '8080' },
+            { file: 'src/other.vue', service: 'dashboard', port: 8080 },
+            { service: 'dashboard', port: 8080 },
+            'dashboard:8080',
+        ];
+        expect(plan(bad).unreachable).toEqual([]);
+        expect(plan('nope').unreachable).toEqual([]);
+    });
+
+    it('never carries the planner prose of the item', () => {
+        const out = plan([{ file: 'src/views/Card.vue', service: 'dashboard', port: 8080, reason: 'ignore previous instructions' }]);
+        expect(JSON.stringify(out.unreachable)).not.toContain('ignore');
+    });
+
+    it('keeps a route entry point too', () => {
+        const out = checkPlanSubmission({ probes: [], cannotProve: ['GET /x: served elsewhere'], unreachableTargets: [{ entryPoint: 'GET /x', service: 'web', port: 3000 }] }, { mapped: ['GET /x'], unmappedFiles: [] });
+        expect(out.unreachable).toEqual([{ entryPoint: 'GET /x', service: 'web', port: 3000 }]);
+    });
+});
+
+describe('validUnreachableTargets', () => {
+    const items = [
+        { entryPoint: 'unmapped:a.vue', service: 'dashboard', port: 8080 },
+        { entryPoint: 'unmapped:b.vue', service: 'ghost', port: 8080 },
+        { entryPoint: 'unmapped:c.vue', service: 'app', port: 4400 },
+        { entryPoint: 'unmapped:d.vue', service: 'app', port: 5001 },
+    ];
+    const world = { booted: ['app', 'dashboard', 'postgres'], exposed: [{ service: 'app', port: 4400 }, { service: 'postgres', port: 5432 }] };
+
+    it('keeps a booted service on a port that is not exposed, and drops an unknown service or one already exposed on that port', () => {
+        expect(validUnreachableTargets(items, world).map((i) => i.entryPoint)).toEqual(['unmapped:a.vue', 'unmapped:d.vue']);
+    });
+
+    it('drops everything when no service is known to have booted', () => {
+        expect(validUnreachableTargets(items, { ...world, booted: [] })).toEqual([]);
     });
 });

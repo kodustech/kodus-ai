@@ -77,7 +77,7 @@ import { claimIdFor } from '../../shared/claim-id';
 import { externalVerificationPlan } from './external-verification';
 import { keptOutcomesOf, type PlayedKeptCheck } from './kept-checks';
 import { planReportOf } from './plan-report';
-import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, uncoveredByMemberNotBooted, uncoveredOf, buildReport, observedOf } from './report';
+import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, uncoveredByMemberNotBooted, uncoveredOf, unreachableTargetOf, buildReport, observedOf } from './report';
 import { buildCacheOf, buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
 import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
@@ -2019,7 +2019,14 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
             findings: verdict.findings,
             ...(reproduction ? { reproduction: redactDeep(reproduction, canaries) } : {}),
             uncoveredEntryPoints: verdict.uncoveredEntryPoints,
-            uncovered: uncoveredOf(probes, verdict.uncoveredEntryPoints, ctx.stoppedEarly, (entryPoint) => noProbeCauseOf(plan, entryPoint)),
+            uncovered: uncoveredOf(
+                probes,
+                verdict.uncoveredEntryPoints,
+                ctx.stoppedEarly,
+                (entryPoint) => noProbeCauseOf(plan, entryPoint),
+                // The service must be one of the compose services the base machine booted, and the recipe must not expose that port already.
+                (entryPoint) => unreachableTargetOf(plan, entryPoint, { booted: base.manifest.services.map((x) => x.name), exposed: req.environment.expose }),
+            ),
             verdictState: verdict.verdictState,
             ...(exercised ? { exercised } : {}),
             ...(kept ? { keptChecks: kept } : {}),

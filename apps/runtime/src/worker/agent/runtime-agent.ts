@@ -12,6 +12,7 @@ import {
     type PlanObservation,
     RUN_PLAN_LIMITS,
     type RunPlanRequest,
+    type UnreachableTarget,
     unmappedFilesOf,
 } from '@libs/runtime/contracts/run-plan';
 import type { ExploredCommand } from '@libs/runtime/run';
@@ -41,6 +42,8 @@ export interface AgentPlan {
     claims: AgentClaim[];
     rejected: { reason: string }[];
     cannotProve: string[];
+    /** Where the code under test is served on a port no target covers: shape-checked here, checked against the booted services by the Run (run-plan.ts validUnreachableTargets). */
+    unreachable?: UnreachableTarget[];
     explored: number;
     /** Count-only local browser exploration telemetry; never replay evidence. */
     browserExploration?: Pick<BrowserExploreResult, 'status' | 'durationMs' | 'cliCalls' | 'actionsCompleted'>[];
@@ -260,6 +263,7 @@ export class RuntimeAgent {
                     claims: checked.claims,
                     rejected,
                     cannotProve: checked.cannotProve,
+                    ...(checked.unreachable.length ? { unreachable: checked.unreachable } : {}),
                     explored: observations.length,
                     ...(browserSummaries.length ? { browserExploration: browserSummaries } : {}),
                     exploration,

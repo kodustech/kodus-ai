@@ -1,6 +1,6 @@
 import { recipeOutsideRepository } from '@libs/runtime/contracts/runtime-commands';
-import { type BlockerFixView, type BlockerInput, classifyBlockerWithRule, fullEvidenceOf, KODY_FIX_PREFIX } from '@libs/runtime/blockers/catalog';
-import { BLOCKER_KINDS } from '@libs/runtime/contracts/enums';
+import { addExposeFix, type BlockerFixView, type BlockerInput, classifyBlockerWithRule, fullEvidenceOf, KODY_FIX_PREFIX } from '@libs/runtime/blockers/catalog';
+import { BLOCKER_KINDS, exposeNeedSentence } from '@libs/runtime/contracts/enums';
 import { type Lesson, lessonsFor } from '@libs/runtime/blockers/lessons';
 import { applyRecipeChange } from '@libs/runtime/blockers/recipe-edit';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
@@ -25,6 +25,15 @@ export function fixView(fix: BlockerFixView, recipe?: { text?: string; path?: st
     const edit = applyRecipeChange(recipe.text, recipeChange, recipe.path);
     if ('error' in edit) return { ...rest, who: 'dev', detail: `${rest.detail ?? ''} Not offered as a PR: ${edit.error}.`.trim() };
     return { ...rest, recipeDiff: edit.diff };
+}
+
+const EXPOSE_SERVICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** What the recipe's services.expose lists; none when there is no recipe or it does not load. */
+function parseRecipeExpose(text: string | undefined): Array<{ service: string; port: number }> {
+    if (!text) return [];
+    const parsed = parseRecipe(text);
+    return parsed.ok ? parsed.recipe.expose : [];
 }
 
 /** The verdicts of a Run whose machines booted (could_not_boot is the one that did not). */
@@ -156,6 +165,39 @@ export function blockerGroups(
         if (!hosts?.length || r.state === 'regression') continue;
         const at = r.bootFailure!.at;
         add(deniedHostsBlockerInput(hosts, at), at, r.prNumber);
+    }
+    // A finished Run whose planner needed a service port the recipe does not expose (the worker checked the service booted and the
+    // port is not exposed): one card per service and port, with the one-entry recipe fix. Like the host card above, it is raised
+    // from the Run's record. It is never cleared by a later Run (a Run that booted says nothing about a port it still lacks): it goes
+    // when the recipe exposes the port, which the diff of the fix is computed from.
+    const exposed = parseRecipeExpose(recipe.text);
+    for (const r of runs) {
+        const seen = new Set<string>();
+        for (const u of r.uncovered ?? []) {
+            const t = u.noProbeCause === 'target_not_exposed' ? u.unreachableTarget : undefined;
+            if (!t || !EXPOSE_SERVICE.test(t.service) || seen.has(`${t.service}:${t.port}`)) continue;
+            seen.add(`${t.service}:${t.port}`);
+            if (exposed.some((e) => e.service === t.service && e.port === t.port)) continue;
+            const signature = `expose:${t.service}:${t.port}`;
+            const fix = addExposeFix(t.service, t.port);
+            const at = r.finishedAt ?? r.updatedAt;
+            const g = groups.get(signature) ?? {
+                signature,
+                kind: 'recipe_outdated' as const,
+                title: exposeNeedSentence(t),
+                count: 0,
+                state: 'open' as 'open' | 'fixed',
+                evidence: { lines: [`services.expose has no entry for ${t.service}:${t.port}`], service: t.service },
+                fixes: [fixView(fix, recipe)],
+                recipeChanges: new Map([[fix.id, fix.recipeChange]]),
+            };
+            g.count += 1;
+            if (!g.lastAt || (at && at > g.lastAt)) {
+                g.lastAt = at;
+                if (r.prNumber !== undefined) g.lastPr = r.prNumber;
+            }
+            groups.set(signature, g);
+        }
     }
     // What worked before comes first (ADR-018); the catalog's order stays among the rest.
     if (memory?.lessons.length) {

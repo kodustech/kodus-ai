@@ -69,6 +69,39 @@ describe('the "approve this host" card of a PR boot the egress proxy stopped (D7
     });
 });
 
+describe('the "expose this service" card of a finished Run whose planner needed a port the recipe does not expose', () => {
+    const RECIPE = 'version: 1\nservices:\n  compose:\n    public: app # ready check\n  expose:\n    - { service: app, port: 4400, kind: http }\n';
+    const needs = (service = 'dashboard', port = 8080) => ({ entryPoint: 'unmapped:src/views/Card.vue', reason: 'no_probe' as const, noProbeCause: 'target_not_exposed' as const, unreachableTarget: { service, port } });
+    const partly = (patch: Partial<RuntimeRunProjection> = {}) => run({ state: 'partly_tested', prNumber: 7, requestedAt: '2026-12-05T10:00:00.000Z', finishedAt: '2026-12-05T10:10:00.000Z', uncovered: [needs()], ...patch });
+    const setup = (content: string | null = RECIPE) =>
+        ({ state: 'active', blockers: [], finishedAt: '2026-12-05T09:00:00.000Z', recipe: content === null ? { path: '.kodus/workspace.yaml', sha: 's', state: 'absent' } : { path: '.kodus/workspace.yaml', sha: 's', state: 'found', content } }) as unknown as Parameters<typeof blockerGroups>[0];
+
+    it('raises a blocker that names the exact recipe line, with the add_expose fix and its diff', () => {
+        const [g] = blockerGroups(setup(), [partly()]);
+        expect(g).toMatchObject({ kind: 'recipe_outdated', signature: 'expose:dashboard:8080', state: 'open', count: 1, lastPr: 7 });
+        expect(g.title).toBe('Kody needs service `dashboard` port 8080 exposed; add `- { service: dashboard, port: 8080, kind: http }`');
+        expect(g.fixes[0]).toMatchObject({ id: 'add_expose:dashboard:8080', action: 'add_expose', who: 'dev', recipeDiff: expect.stringContaining('+    - { service: dashboard, port: 8080, kind: http }') });
+        expect(g.recipeChanges.get('add_expose:dashboard:8080')).toEqual({ path: ['expose'], value: { service: 'dashboard', port: 8080, kind: 'http' } });
+    });
+
+    it('counts the Runs that needed it, once per service and port, and stays open when a later Run booted', () => {
+        const groups = blockerGroups(setup(), [partly({ runId: 'a' }), partly({ runId: 'b', requestedAt: '2026-12-05T11:00:00.000Z', finishedAt: '2026-12-05T11:10:00.000Z', uncovered: [needs(), needs('dashboard', 8080)] }), partly({ runId: 'c', requestedAt: '2026-12-05T12:00:00.000Z', uncovered: [needs('admin', 9000)] })]);
+        expect(groups.map((g) => [g.signature, g.count, g.state]).sort()).toEqual([['expose:admin:9000', 1, 'open'], ['expose:dashboard:8080', 2, 'open']]);
+    });
+
+    it('is not raised once the recipe exposes that port, and offers guidance only when there is no recipe to edit', () => {
+        expect(blockerGroups(setup(RECIPE.replace('port: 4400', 'port: 8080').replace('service: app,', 'service: dashboard,')), [partly()])).toEqual([]);
+        const [noRecipe] = blockerGroups(setup(null), [partly()]);
+        expect(noRecipe.fixes[0].recipeDiff).toBeUndefined();
+        expect(noRecipe.fixes[0].detail).toContain('not offered as a PR');
+    });
+
+    it('is never raised from another reason, or a service name that is not a plain identifier', () => {
+        expect(blockerGroups(setup(), [partly({ uncovered: [{ entryPoint: 'GET /a', reason: 'no_probe', noProbeCause: 'planner_declined' }] })])).toEqual([]);
+        expect(blockerGroups(setup(), [partly({ uncovered: [needs('bad name', 8080)] })])).toEqual([]);
+    });
+});
+
 describe('a blocker that a later success cleared', () => {
     const setup = (patch: Record<string, unknown>) => ({ state: 'active', blockers: [], finishedAt: '2026-11-17T06:00:00.000Z', ...patch }) as unknown as Parameters<typeof blockerGroups>[0];
     const timedOut = run({ runId: 'a', prNumber: 6, reason: 'resources:boot_timeout', requestedAt: '2026-11-17T00:00:00.000Z', finishedAt: '2026-11-17T00:10:00.000Z' });

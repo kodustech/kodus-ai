@@ -68,7 +68,9 @@ export type FixAction =
     /** Connect a cell of the organization's own: its claims there take no slot of the shared Kodus cells. */
     | 'use_own_cell'
     /** Create an org secret for a host that needs a credential (Settings, Secrets), its name and host prefilled. */
-    | 'add_secret';
+    | 'add_secret'
+    /** Expose a service port the planner found the code under test served on, through a recipe PR (services.expose). */
+    | 'add_expose';
 
 /**
  * Who makes a fix, and where: Kody, Kodus in one click, the dev in the
@@ -79,17 +81,32 @@ export type FixAction =
 export type FixWho = 'kody' | 'one_click' | 'dev' | 'settings';
 
 /** The fixes Kodus applies by opening a PR with a one-field recipe change. */
-export const RECIPE_PR_ACTIONS = ['set_env', 'raise_health_timeout', 'set_health_path', 'set_public_service'] as const;
+export const RECIPE_PR_ACTIONS = ['set_env', 'raise_health_timeout', 'set_health_path', 'set_public_service', 'add_expose'] as const;
 export type RecipePrAction = (typeof RECIPE_PR_ACTIONS)[number];
 export const isRecipePrAction = (a: FixAction): a is RecipePrAction => (RECIPE_PR_ACTIONS as readonly string[]).includes(a);
 /** The id prefix of a fix Kody's learn loop proved; the product adds it to the card from the setup record. */
 export const KODY_FIX_PREFIX = 'kody:';
 
-/** A recipe change a fix proposes: the field it sets, always under services.compose. */
-export type RecipeChange = {
-    path: ['env', string] | ['health_timeout'] | ['health'] | ['public'];
-    value: string;
-};
+/** The entry `add_expose` appends to services.expose. */
+export type ExposeEntry = { service: string; port: number; kind: 'http' };
+
+/** A recipe change a fix proposes: the field it sets under services.compose, or the one entry it appends to services.expose. */
+export type RecipeChange =
+    | {
+          path: ['env', string] | ['health_timeout'] | ['health'] | ['public'];
+          value: string;
+      }
+    | { path: ['expose']; value: ExposeEntry };
+
+/** The fix for a service the planner needed exposed (a finished Run's record, not a classified log): one entry appended to services.expose. */
+export const addExposeFix = (service: string, port: number): BlockerFixView => ({
+    id: `add_expose:${service}:${port}`,
+    action: 'add_expose',
+    who: 'dev',
+    label: `Expose ${service} on port ${port}`,
+    detail: 'Adds the entry to services.expose of the recipe, so the next Run can send probes to it.',
+    recipeChange: { path: ['expose'], value: { service, port, kind: 'http' } },
+});
 
 export interface BlockerFixView {
     /** Stable per blocker: action plus its parameter. */

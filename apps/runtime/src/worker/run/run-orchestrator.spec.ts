@@ -1593,6 +1593,38 @@ describe("a difference the PR's diff spells out (demo-nextjs#2)", () => {
     });
 });
 
+describe('a changed page served by a service the recipe does not expose', () => {
+    const VUE = '<template>\n  <p>Welcome back</p>\n</template>\n';
+    const PATCH = '@@ -1,3 +1,3 @@\n <template>\n-  <p>Welcome</p>\n+  <p>Welcome back</p>\n </template>';
+    const run = async (unreachable: Array<{ entryPoint: string; service: string; port: number }>, booted = ['web', 'dashboard']) => {
+        const fake = new FakeEnvironmentRuntime(SCENARIOS);
+        const h = inMemoryRunDeps({ env: fake });
+        const acquire = h.deps.env.acquire.bind(h.deps.env);
+        jest.spyOn(h.deps.env, 'acquire').mockImplementation(async (request) => {
+            const result = await acquire(request);
+            return 'status' in result ? result : { ...result, manifest: { ...result.manifest, services: booted.map((name) => ({ name, health: 'ok' as const })) } };
+        });
+        const req = shopRunRequest({ diff: [{ path: 'src/views/Card.vue', patch: PATCH, content: VUE }] });
+        jest.spyOn(h.deps.agent, 'plan').mockResolvedValue({ probes: [], tests: [], claims: [], rejected: [], cannotProve: ['src/views/Card.vue: served on 8080, not a target'], explored: 1, unreachable });
+        await seed(h.projection, req);
+        const result = await runRuntimeRun(req, h.deps);
+        return { ...h, req, result };
+    };
+
+    it('reports the service and port the planner named, once the booted services and the recipe back it up', async () => {
+        const { projection, req } = await run([{ entryPoint: 'unmapped:src/views/Card.vue', service: 'dashboard', port: 8080 }]);
+        const stored = (await projection.get(req.runId))!;
+        expect(stored.uncovered).toEqual([{ entryPoint: 'unmapped:src/views/Card.vue', reason: 'no_probe', noProbeCause: 'target_not_exposed', unreachableTarget: { service: 'dashboard', port: 8080 } }]);
+    });
+
+    it('keeps planner_declined when the service did not boot or the port is already exposed', async () => {
+        for (const bad of [{ service: 'ghost', port: 8080 }, { service: 'web', port: 3000 }]) {
+            const { projection, req } = await run([{ entryPoint: 'unmapped:src/views/Card.vue', ...bad }]);
+            expect((await projection.get(req.runId))!.uncovered).toEqual([{ entryPoint: 'unmapped:src/views/Card.vue', reason: 'no_probe', noProbeCause: 'planner_declined' }]);
+        }
+    });
+});
+
 describe('what the cell reported of the Run\'s workloads', () => {
     const fixture = (rows: Array<{ signature: string; message: string }>) => {
         const h = inMemoryRunDeps();

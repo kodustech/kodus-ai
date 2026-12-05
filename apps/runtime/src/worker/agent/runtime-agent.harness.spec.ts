@@ -229,6 +229,29 @@ describe('RuntimeAgent on the product planner', () => {
         expect(plan.exploration?.[0]).toMatchObject({ index: 0, command: 'ls /usr/share/grafana' });
     });
 
+    it('keeps the structured unreachable target of a file the diff changes, and drops one for a file it does not', async () => {
+        const p = planner([
+            {
+                status: 'planned',
+                plan: {
+                    probes: [],
+                    tests: [],
+                    claims: [],
+                    cannotProve: ['unmapped:pkg/api/health.go: served by dashboard on 8080'],
+                    unreachable: [
+                        { entryPoint: 'unmapped:pkg/api/health.go', service: 'dashboard', port: 8080 },
+                        { entryPoint: 'unmapped:other/file.go', service: 'dashboard', port: 8080 },
+                    ],
+                },
+                rejected: [],
+                usage,
+                steps: 1,
+            } as any,
+        ]);
+        const plan = await new RuntimeAgent(noLlm, env(), p.client).plan(input);
+        expect(plan.unreachable).toEqual([{ entryPoint: 'unmapped:pkg/api/health.go', service: 'dashboard', port: 8080 }]);
+    });
+
     it('numbers the commands of a later round after the earlier ones', async () => {
         const p = planner([
             { status: 'explore', commands: ['a', 'b'], usage, steps: 1 },

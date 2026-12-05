@@ -207,9 +207,11 @@ export type BootBlockerCause = (typeof BOOT_BLOCKER_CAUSES)[number];
  * plan_failed: it produced no valid plan; planner_declined: it listed the entry point as one no request reaches;
  * explored_no_probe: it explored the base machine and still submitted no probe for it; no_probe_submitted: it
  * submitted a plan with no probe for it and explored nothing; validation_only: its probes were answered with the
- * same 4xx on both sides, so none got past validation to the changed code, and the Run has no measurement showing the changed lines ran.
+ * same 4xx on both sides, so none got past validation to the changed code, and the Run has no measurement showing the changed lines ran;
+ * target_not_exposed: the planner named a compose service and port, one the Run's machines booted, that serves the code under test
+ * and that the recipe's services.expose does not list (carried with it as `unreachableTarget`, checked by the worker; the one-line fix is an expose entry).
  */
-export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only'] as const;
+export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only', 'target_not_exposed'] as const;
 export type NoProbeCause = (typeof NO_PROBE_CAUSES)[number];
 
 /**
@@ -226,6 +228,8 @@ export const UncoveredSchema = z.strictObject({
     reason: z.enum(['no_probe', 'inconclusive', 'blocker', 'unverified', 'not_reached', 'pre_existing']),
     /** For no_probe: why the planner left it without one (NO_PROBE_CAUSES). */
     noProbeCause: z.enum(NO_PROBE_CAUSES).optional(),
+    /** For target_not_exposed: the service and port to add to services.expose. Two checked fields, never the planner's text. */
+    unreachableTarget: z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/), port: z.number().int().min(1).max(65_535) }).optional(),
     /** For inconclusive: the cause the developer can act on (INCONCLUSIVE_CAUSES). */
     inconclusiveCause: z.enum(INCONCLUSIVE_CAUSES).optional(),
     /** For a blocker: its kind and, for missing_env, the variable name (never a value). */
