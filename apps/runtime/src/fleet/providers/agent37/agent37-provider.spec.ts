@@ -186,6 +186,14 @@ describe('the agent37 adapter', () => {
         await expect(provider.images.remove('kodus-env-x')).resolves.toBeUndefined();
         expect(await provider.images.get('kodus-env-x')).toBeNull();
     });
+
+    it('images.get reads the revision GET /v1/templates/{name} says, so a base saved again under its name is told apart', async () => {
+        const { a37, provider } = make();
+        const h = await provider.create(request());
+        await provider.images.save({ providerId: h.providerId, name: 'kodus-cell-base' });
+        Object.assign(a37.templates.get('kodus-cell-base')!, { status: 'ready', revision: 5 });
+        expect(await provider.images.get('kodus-cell-base')).toEqual({ name: 'kodus-cell-base', state: 'ready', revision: '5' });
+    });
 });
 
 describe('agent37 errors', () => {
