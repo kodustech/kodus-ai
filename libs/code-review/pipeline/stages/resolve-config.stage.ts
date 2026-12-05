@@ -230,6 +230,8 @@ export class ResolveConfigStage extends BasePipelineStage<CodeReviewPipelineCont
                         'approvalPolicySource',
                         'approvalLabels',
                         'approvalAuthors',
+                        'humanReviewLabelEnabled',
+                        'humanReviewLabelName',
                         'approvalSensitivePaths',
                         'approvalRiskActive',
                         'approvalRiskInstructions',

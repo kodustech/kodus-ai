@@ -194,6 +194,8 @@ export type CodeSuggestion = {
     brokenKodyRulesIds?: string[];
     /** Earlier Kody suggestion on this PR that this one revises (#2039/#2020). */
     revisesSuggestionId?: string;
+    /** The review execution that produced it; absent before #2412. */
+    executionId?: string;
     clusteringInformation?: {
         type?: ClusteringType;
         relatedSuggestionsIds?: string[];
@@ -941,6 +943,8 @@ export type CodeReviewConfig = {
     /** When enabled, only a low-risk judgment on the reviewed head can approve. */
     approvalRiskActive?: boolean;
     approvalRiskInstructions?: string;
+    humanReviewLabelEnabled?: boolean;
+    humanReviewLabelName?: string;
     /** Explicit team vetoes, independent of the calculated area map. */
     approvalSensitivePaths?: string[];
     kodusConfigFileOverridesWebPreferences: boolean;

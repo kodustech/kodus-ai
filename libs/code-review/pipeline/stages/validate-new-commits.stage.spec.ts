@@ -128,6 +128,20 @@ describe('ValidateNewCommitsStage', () => {
         expect(result.lastExecution?.reviewedBaseBranch).toBe('develop');
     });
 
+    it.each(['head-sha', 'different-head'])(
+        'marks a no-new-commit skip as reusable only for the same reviewed SHA (%s)',
+        async (lastSha) => {
+            mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                { dataExecution: { lastAnalyzedCommit: lastSha } },
+            );
+            mockPullRequestManagerService.getNewCommitsSinceLastExecution.mockResolvedValue(
+                [{ sha: lastSha }],
+            );
+            const result = await stage.execute(context);
+            expect(result.statusInfo.status).toBe(AutomationStatus.SKIPPED);
+            expect(result.unchangedReviewedHead).toBe(lastSha === 'head-sha');
+        },
+    );
     it('carries the base commit of the last review in lastExecution (#2872)', async () => {
         mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
             {

@@ -1,3 +1,4 @@
+import { PULL_REQUESTS_SERVICE_TOKEN } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { frozenContext } from '../../../../test/fixtures/frozen-pipeline-context';
 import { Test, TestingModule } from '@nestjs/testing';
 
@@ -94,6 +95,10 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 RequestChangesOrApproveStage,
+                {
+                    provide: PULL_REQUESTS_SERVICE_TOKEN,
+                    useValue: { findByNumberAndRepositoryId: jest.fn() },
+                },
                 { provide: CodeManagementService, useValue: codeManagement },
                 {
                     provide: COMMENT_MANAGER_SERVICE_TOKEN,

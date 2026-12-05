@@ -4,6 +4,8 @@ const fields = [
     "riskAssessmentActive",
     "riskCriteria",
     "approvalPolicies",
+    "humanReviewLabelEnabled",
+    "humanReviewLabelName",
     "reviewMode",
     "riskReviewRouting.noRisk",
     "riskReviewRouting.riskFound",

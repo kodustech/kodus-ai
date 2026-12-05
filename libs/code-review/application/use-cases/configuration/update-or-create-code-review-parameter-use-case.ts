@@ -1,3 +1,4 @@
+import { isHumanReviewLabelName } from '@libs/code-review/domain/approval/human-review-label-name';
 import { isDeepStrictEqual } from 'node:util';
 import { CreateOrUpdateParametersUseCase } from '@libs/organization/application/use-cases/parameters/create-or-update-use-case';
 import {
@@ -201,6 +202,14 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
     > {
         try {
             const { organizationAndTeamData, configValue, repositoryId } = body;
+            if (
+                configValue.humanReviewLabelName !== undefined &&
+                !isHumanReviewLabelName(configValue.humanReviewLabelName)
+            ) {
+                throw new BadRequestException(
+                    'Use a GitHub label of 1–50 characters on one line without leading or trailing spaces.',
+                );
+            }
             if (
                 body.inheritFields !== undefined &&
                 (!Array.isArray(body.inheritFields) ||

@@ -216,6 +216,8 @@ export interface ISuggestion {
     };
     priorityStatus: PriorityStatus;
     deliveryStatus: DeliveryStatus;
+    /** The review execution that produced it; absent before #2412. */
+    executionId?: string;
     implementationStatus?: ImplementationStatus;
     /** The last implementation check that looked at this suggestion. */
     implementationCheck?: ImplementationCheckRecord;
@@ -323,6 +325,8 @@ export interface ISuggestionByPR {
     brokenKodyRulesIds?: string[];
     priorityStatus?: PriorityStatus;
     deliveryStatus: DeliveryStatus;
+    /** The review execution that produced it; absent before #2412. */
+    executionId?: string;
     /** The custom agent whose findings this comment gathers (#2172); drives its tag. */
     customAgent?: {
         id: string;
