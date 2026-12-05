@@ -81,7 +81,7 @@ export class SuitePublisher {
     }
 
     private envelope(cmd: RuntimeSuiteRequested, phase: 'running' | 'final') {
-        return { suiteRunId: cmd.suiteRunId, targetId: cmd.targetId ?? cmd.suiteRunId, attempt: 1, key: suitePublishKey(cmd.suiteRunId, phase), correlationId: `suite-${cmd.suiteRunId}` };
+        return { suiteRunId: cmd.suiteRunId, targetId: cmd.targetId ?? cmd.suiteRunId, attempt: cmd.mode === 'run' ? cmd.parentRunAttempt ?? 1 : 1, key: suitePublishKey(cmd.suiteRunId, phase), correlationId: `suite-${cmd.suiteRunId}` };
     }
 
     private async reportOf(cmd: RuntimeSuiteRequested, result: Exclude<SuiteServiceResult, { status: 'off' }>, suite: { cwd?: string; gate?: 'default' | 'strict' }): Promise<SuiteReport | undefined> {

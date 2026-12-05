@@ -37,13 +37,13 @@ describe('the suite stage of a Run', () => {
     });
 
     it('asks the service for a Run-mode suite of this Run: its PR, the main commit, its tokens bound to the Run, and its files', async () => {
-        const req = withSuite();
+        const req = { ...withSuite(), attempt: 5 };
         const w = await world({ status: 'ran', suiteRunId: 's', state: 'passed', replayed: false });
         await w.stage.run(req, passthrough);
         const { cmd, step } = w.seen[0];
         expect(cmd).toMatchObject({
             mode: 'run', organizationId: req.organizationId, environmentId: req.environment.environmentId, repositoryId: req.repository.id, repositoryFullName: req.repository.fullName,
-            prNumber: req.pullRequest.number, prSha: req.pullRequest.headSha, mergeBase: req.pullRequest.baseSha, mainSha: 'c'.repeat(40), key: req.runId, targetId: req.runId,
+            prNumber: req.pullRequest.number, prSha: req.pullRequest.headSha, mergeBase: req.pullRequest.baseSha, mainSha: 'c'.repeat(40), key: req.runId, targetId: req.runId, parentRunAttempt: 5,
             repoToken: req.suite!.repoToken, moreRepoTokens: req.suite!.moreRepoTokens, changedFiles: ['src/a.ts'], removedFiles: ['e2e/old.cy.ts'], deltaFiles: ['src/a.ts'],
         });
         // The suite run has an id of its own, the same on a replay of the Run, and the Run's step runner carries it.

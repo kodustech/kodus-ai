@@ -41,6 +41,7 @@ export class SuiteRunStage implements SuiteStage {
             requestedAt: req.requestedAt,
             key: req.runId,
             targetId: req.runId,
+            parentRunAttempt: req.attempt,
             repoToken: s.repoToken,
             ...(s.moreRepoTokens ? { moreRepoTokens: s.moreRepoTokens } : {}),
             ...(s.changedFiles ? { changedFiles: s.changedFiles } : {}),

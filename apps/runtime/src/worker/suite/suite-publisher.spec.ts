@@ -121,7 +121,12 @@ describe('publishing the suite check', () => {
 
     it('names the target the product stored: the Run in Run mode, the suite run otherwise', async () => {
         const w = await world({ results: [failing], classification, mode: 'run' });
-        await w.publisher.finished(cmd({ mode: 'run', targetId: 'run-77' }), { status: 'ran', suiteRunId: ID, state: 'failed', replayed: false }, {});
-        expect(w.sent[0]).toMatchObject({ targetId: 'run-77', report: { mode: 'run' } });
+        const request = cmd({ mode: 'run', targetId: 'run-77', parentRunAttempt: 5 });
+        await w.publisher.started(request);
+        await w.publisher.finished(request, { status: 'ran', suiteRunId: ID, state: 'failed', replayed: false }, {});
+        expect(w.sent.map(({ targetId, attempt }) => ({ targetId, attempt }))).toEqual([
+            { targetId: 'run-77', attempt: 5 },
+            { targetId: 'run-77', attempt: 5 },
+        ]);
     });
 });

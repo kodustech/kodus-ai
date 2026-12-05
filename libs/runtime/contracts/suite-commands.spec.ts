@@ -18,6 +18,13 @@ describe('the suite commands', () => {
         expect(runtimeCommandRoute(RuntimeCommandName.SuiteRequested).routingKey).toBe(msg.routingKey);
     });
 
+    it('carries a positive parent Run attempt and accepts older requests without it', () => {
+        const run = { ...pr, mode: 'run' };
+        expect(RuntimeSuiteRequestedSchema.parse(run)).toEqual(run);
+        expect(RuntimeSuiteRequestedSchema.parse({ ...run, parentRunAttempt: 5 }).parentRunAttempt).toBe(5);
+        expect(RuntimeSuiteRequestedSchema.safeParse({ ...run, parentRunAttempt: 0 }).success).toBe(false);
+    });
+
     it('a baseline names the main commit alone, and a PR suite names its PR, head and merge base', () => {
         expect(RuntimeSuiteRequestedSchema.safeParse({ suiteRunId: pr.suiteRunId, organizationId: 'org-a', environmentId: 'env-1', repositoryId: 'repo-1', mode: 'baseline', mainSha: B, requestedAt, key: 'k' }).success).toBe(true);
         expect(RuntimeSuiteRequestedSchema.safeParse({ ...pr, mode: 'baseline' }).success).toBe(false);

@@ -485,6 +485,8 @@ export const RuntimeSuiteRequestedSchema = z
         repositoryId: id,
         /** The id the product stored the publish target under (the Run's id in Run mode); absent: the suite run's own id. */
         targetId: id.optional(),
+        /** Attempt of the parent Run that owns the publish target. */
+        parentRunAttempt: z.number().int().positive().optional(),
         /** `owner/name`, which the claim's download needs; the setup command carries it the same way. */
         repositoryFullName: RepositoryFullNameSchema.optional(),
         mode: z.enum(SUITE_MODES),
