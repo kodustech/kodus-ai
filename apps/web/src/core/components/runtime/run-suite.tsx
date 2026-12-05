@@ -555,12 +555,68 @@ const SpecsTable = ({
     );
 };
 
+const QuarantineBanner = ({
+    decisions,
+}: {
+    decisions: NonNullable<RuntimeSuiteRun["quarantineDecisions"]>;
+}) => {
+    const executed = decisions.filter((d) => d.executed).length;
+    const suppressed = decisions.reduce(
+        (count, d) => count + d.suppressedTitles.length,
+        0,
+    );
+    const withNew = decisions.filter((d) => d.newTitles.length > 0);
+    return (
+        <section
+            aria-label="Quarantine decisions"
+            className="border-card-lv3/50 bg-card-lv2/55 flex flex-col gap-1.5 rounded-lg border px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-text-secondary font-medium">
+                    {executed} quarantined specs executed · {suppressed}{" "}
+                    failures suppressed
+                </span>
+                <span className="text-text-tertiary">
+                    Did not block this PR
+                </span>
+            </div>
+            {withNew.map((decision) => (
+                <p
+                    key={decision.spec}
+                    className="text-danger font-medium">
+                    New failures in {decision.spec}:{" "}
+                    {decision.newTitles.join(", ")}
+                </p>
+            ))}
+        </section>
+    );
+};
+
+function suiteCountsSummary(suite: RuntimeSuiteRun): string {
+    const parts: string[] = [];
+    if (suite.totals.passed > 0) parts.push(`${suite.totals.passed} passed`);
+    if (suite.classes.regression > 0)
+        parts.push(
+            `${suite.classes.regression} ${suite.classes.regression === 1 ? "regression" : "regressions"}`,
+        );
+    const nonBlocking =
+        suite.classes.preExisting + suite.classes.flaky;
+    if (nonBlocking > 0) parts.push(`${nonBlocking} known`);
+    if (suite.classes.unclassified > 0)
+        parts.push(`${suite.classes.unclassified} unclassified`);
+    if (parts.length === 0)
+        return `${suite.specs.ran} of ${suite.specs.total} specs`;
+    return parts.join(" · ");
+}
+
 export const RunSuiteTab = ({
     run,
     suite,
+    variant = "full",
 }: {
     run: RuntimeRun;
     suite: RuntimeSuiteRun;
+    /** "pr" renders a compact, dev-focused Flows card for the PR Proof tab (no machine time or infra clutter). */
+    variant?: "full" | "pr";
 }) => {
     const canRetry = usePermissionOnEvery(
         Action.Create,
@@ -570,9 +626,118 @@ export const RunSuiteTab = ({
     const verdict = suiteVerdict(suite);
     const groups = failureGroups(suite);
     const why = whySpecs(suite);
+    const blockers = shardBlockerLines(suite);
+    const serviceDown = serviceDownLines(suite);
     // Only the first failed test opens, and only when it is a regression.
     const opened =
         groups[0]?.group === "regression" ? groups[0].items[0] : undefined;
+
+    if (variant === "pr") {
+        const specCount = suite.specRows.length || suite.specs.ran;
+        return (
+            <div className="border-card-lv3/60 bg-card-lv1 flex flex-col overflow-hidden rounded-xl border">
+                <section
+                    aria-label="Verdict"
+                    className="border-card-lv3/45 flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                        <span className="text-text-primary text-sm font-semibold">
+                            Flows
+                        </span>
+                        <StatusChip tone={verdict.tone}>
+                            {verdict.title}
+                        </StatusChip>
+                        <span className="text-text-secondary text-xs">
+                            {suiteCountsSummary(suite)}
+                        </span>
+                    </div>
+                    {suite.canRetry && canRetry && (
+                        <RetryFailedButton run={run} />
+                    )}
+                </section>
+
+                <div className="flex flex-col gap-3 px-4 py-3.5">
+                    {groups.length > 0 && (
+                        <section
+                            aria-label="Failed tests"
+                            className="flex flex-col gap-2.5">
+                            {groups.flatMap((g) =>
+                                g.items.map((f) => (
+                                    <FailureItem
+                                        key={`${f.spec}\u0000${f.title}`}
+                                        runId={run.runId}
+                                        failure={f}
+                                        label={g.label}
+                                        tone={g.tone}
+                                        open={f === opened}
+                                    />
+                                )),
+                            )}
+                        </section>
+                    )}
+
+                    {groups.length === 0 && (
+                        <p className="text-text-secondary text-xs">
+                            {verdict.sentence}
+                        </p>
+                    )}
+
+                    {!!suite.quarantineDecisions?.length && (
+                        <QuarantineBanner
+                            decisions={suite.quarantineDecisions}
+                        />
+                    )}
+
+                    {blockers.length > 0 && (
+                        <section
+                            aria-label="Shards that did not start"
+                            className="flex flex-col gap-1 text-xs">
+                            <span className="text-text-primary font-medium">
+                                Shards that did not start
+                            </span>
+                            <ul className="text-text-secondary flex flex-col gap-1">
+                                {blockers.map((l) => (
+                                    <li key={l.key}>{l.text}</li>
+                                ))}
+                            </ul>
+                        </section>
+                    )}
+
+                    {serviceDown.length > 0 && (
+                        <section
+                            aria-label="Service problems"
+                            className="flex flex-col gap-1 text-xs">
+                            <span className="text-text-primary font-medium">
+                                Service problems
+                            </span>
+                            <ul className="text-text-secondary flex flex-col gap-1">
+                                {serviceDown.map((l) => (
+                                    <li key={l.key}>{l.text}</li>
+                                ))}
+                            </ul>
+                        </section>
+                    )}
+                </div>
+
+                {suite.specRows.length > 0 && (
+                    <details className="group border-card-lv3/45 border-t text-xs">
+                        <summary className="hover:bg-card-lv2/30 flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 outline-none transition-colors [&::-webkit-details-marker]:hidden">
+                            <span className="text-text-secondary font-medium">
+                                All {specCount}{" "}
+                                {specCount === 1 ? "spec" : "specs"}
+                            </span>
+                            <span className="text-text-tertiary">
+                                {suite.totals.passed} passed
+                            </span>
+                        </summary>
+                        <div className="border-card-lv3/45 bg-background/35 border-t p-3">
+                            <SpecsTable run={run} suite={suite} />
+                        </div>
+                    </details>
+                )}
+            </div>
+        );
+    }
+
     return (
         <div className="flex flex-col gap-6">
             <section
@@ -609,13 +774,7 @@ export const RunSuiteTab = ({
             </section>
 
             {!!suite.quarantineDecisions?.length && (
-                <section aria-label="Quarantine decisions" className="flex flex-col gap-2">
-                    <Heading variant="h2" className="text-base">Quarantine decisions</Heading>
-                    <p>{suite.quarantineDecisions.filter((decision) => decision.executed).length} quarantined specs executed · {suite.quarantineDecisions.reduce((count, decision) => count + decision.suppressedTitles.length, 0)} failures suppressed</p>
-                    {suite.quarantineDecisions.filter((decision) => decision.newTitles.length > 0).map((decision) => (
-                        <p key={decision.spec}>New failures in {decision.spec}: {decision.newTitles.join(", ")}</p>
-                    ))}
-                </section>
+                <QuarantineBanner decisions={suite.quarantineDecisions} />
             )}
 
             {groups.length > 0 && (
@@ -640,7 +799,7 @@ export const RunSuiteTab = ({
                 </section>
             )}
 
-            {shardBlockerLines(suite).length > 0 && (
+            {blockers.length > 0 && (
                 <section
                     aria-label="Shards that did not start"
                     className="flex flex-col gap-2">
@@ -648,14 +807,14 @@ export const RunSuiteTab = ({
                         Shards that did not start
                     </Heading>
                     <ul className="text-text-secondary flex flex-col gap-1 text-sm">
-                        {shardBlockerLines(suite).map((l) => (
+                        {blockers.map((l) => (
                             <li key={l.key}>{l.text}</li>
                         ))}
                     </ul>
                 </section>
             )}
 
-            {serviceDownLines(suite).length > 0 && (
+            {serviceDown.length > 0 && (
                 <section
                     aria-label="Service problems"
                     className="flex flex-col gap-2">
@@ -663,21 +822,24 @@ export const RunSuiteTab = ({
                         Service problems
                     </Heading>
                     <ul className="text-text-secondary flex flex-col gap-1 text-sm">
-                        {serviceDownLines(suite).map((l) => (
+                        {serviceDown.map((l) => (
                             <li key={l.key}>{l.text}</li>
                         ))}
                     </ul>
                 </section>
             )}
 
-            <TimeSplit suite={suite} />
-
             <SpecsTable run={run} suite={suite} />
 
             <section aria-label="Details" className="flex flex-col gap-3">
                 <Heading variant="h2" className="text-base">
-                    Details
+                    Advanced
                 </Heading>
+                <RuntimeDisclosure
+                    title="Machine time"
+                    summary="Host and shard timing breakdown">
+                    <TimeSplit suite={suite} />
+                </RuntimeDisclosure>
                 <RuntimeDisclosure title={why.title} summary={why.summary}>
                     {why.rows.length > 0 && (
                         <ul className="flex flex-col gap-1 font-mono text-xs">

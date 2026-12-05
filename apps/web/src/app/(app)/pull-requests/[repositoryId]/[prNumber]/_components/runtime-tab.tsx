@@ -40,11 +40,8 @@ function PrRunSuite({ run }: { run: RuntimeRun }) {
     if (!suite) return null;
 
     return (
-        <section aria-label="Flows" className="flex min-w-0 flex-col gap-3">
-            <h2 className="text-text-primary text-base font-semibold">
-                Flows
-            </h2>
-            <RunSuiteTab run={run} suite={suite} />
+        <section aria-label="Flows" className="min-w-0">
+            <RunSuiteTab run={run} suite={suite} variant="pr" />
         </section>
     );
 }
