@@ -60,7 +60,7 @@ labels:
 weight: 100
 admission: { allowOrgs: [@@ORGS@@] }
 # As the dev pool: an agent37 host that has not registered after 3 min is replaced (dev 2026-12-04).
-perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120 }
+perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120, warm: { perEnvironment: 1, idleMinutes: 30, maxHosts: 1 } }
 health: { maxConsecutiveFailures: 3 }
 # 4 vCPU / 32 GB ($0.0877/h) + 100 GB disk ($0.09/GB/month)
 price: { usdPerHostHour: 0.10, source: list }
