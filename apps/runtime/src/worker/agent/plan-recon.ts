@@ -69,6 +69,12 @@ export function reconDoubts(p: PlannedProbe, a: Omit<ReconAnswer, 'doubts'>, ent
                 roleNames.length ? `the recipe declares these roles: ${roleNames.join(', ')}` : 'the recipe declares no role'
             }`,
         );
+    // The app validated the input and refused it: the handler, and so the changed code, never ran, and the replay would compare two refusals. The planner's own
+    // prediction decides: a probe planned to expect the 4xx is a negative test, not a bad request.
+    if ((a.status === 400 || a.status === 422) && p.assertions?.status !== a.status)
+        doubts.push(
+            `base answered ${a.status}: the input was refused before the handler ran; read the validator and the body it answered, send a valid request (body, content-type, the probe's "role" or credential) and keep your expected status`,
+        );
     const html = !!a.contentType && HTML.test(a.contentType);
     const json = !!a.contentType && JSON_TYPE.test(a.contentType);
     if (html) doubts.push('base answered an HTML page: if this is an API route, the request reached the web app instead (a missing mount prefix); if it is a page, it is compared by its visible text and the shape of its markup');

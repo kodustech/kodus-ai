@@ -24,6 +24,21 @@ describe('reconDoubts', () => {
         expect(reconDoubts(planned('/x'), answer({ status: 404, contentType: 'text/plain' }), [{ id: 'GET /x', added: true }])).toEqual([]);
     });
 
+    // Regression (mirror PR #4 backend runs): base answered 422 "Invalid parameters" to the planner's request, no doubt was raised, and the revision round kept a body the app rejects, so the plan ended with no probe.
+    it('a 400 or 422 on a probe that expects success is a doubt: the body or the credential was not accepted, the handler never ran', () => {
+        const post = planned('/order', { entryPoint: 'POST /order', assertions: { kind: 'http', status: 201 } });
+        for (const status of [400, 422]) {
+            const d = reconDoubts(post, answer({ status, contentType: 'application/json', bodyStart: '{"error":"Invalid parameters"}' }), []);
+            expect(d).toEqual([expect.stringContaining(`${status}`)]);
+            expect(d[0]).toMatch(/valid request|role/);
+        }
+    });
+
+    it('a 422 is no doubt when the probe was planned to expect it', () => {
+        const post = planned('/order', { entryPoint: 'POST /order', assertions: { kind: 'http', status: 422 } });
+        expect(reconDoubts(post, answer({ status: 422, contentType: 'application/json', bodyStart: '{}' }), [])).toEqual([]);
+    });
+
     // Regression: a recipe with many roles made a 401 doubt longer than the contract's 300, and the API refused the whole planner call (400).
     it('every doubt fits the contract the API validates, however many roles the recipe declares', () => {
         const a = answer({ status: 401, contentType: 'application/json', bodyStart: '{}' });
