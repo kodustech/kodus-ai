@@ -369,6 +369,8 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
                 // Recorded in its own retried step (host.created): a database error here would lose the providerId.
                 return { ok: true as const, host };
             } catch (e) {
+                // The provider's own answer, once per refused create: a host that ends provider_unavailable says why.
+                if (isProviderError(e)) d.log?.('fleet.host.create_refused', { hostId, attempt, kind: e.kind, code: e.code, status: e.detail.status ?? null });
                 if (isProviderError(e) && e.retryable) return { ok: false as const, retryAfterMs: e.detail.retryAfterMs ?? t.pollMs, code: e.code };
                 // The account is full (another replica's host took the room the reconcile pass counted): the host waits for
                 // room until its registration window ends, as a Run waits for capacity, instead of failing the Run.

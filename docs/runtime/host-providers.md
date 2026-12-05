@@ -454,7 +454,8 @@ sequenceDiagram
 - **Destroy on any failure.** A provider error, a registration timeout, a missing template, or the Run gone: the
   workflow retires the cell, destroys the host and marks the demand row failed with a reason from a closed set. The
   directory turns a failed demand into `host_unavailable` naming the pool, so the Run gets a blocker card instead of
-  waiting to its 45 minutes.
+  waiting to its 45 minutes. Every create the provider turns down logs `fleet.host.create_refused` (host, attempt, the
+  error kind, the provider's code and HTTP status), so a host that fails `provider_unavailable` says what the provider answered.
 - **Repair once, replace once (built).** A cell whose first start failed because a unit it requires (enroll, injector, egress, docker)
   failed stays down: systemd's `Restart=on-failure` does not cover a start failed by a dependency (measured on dev, 2026-12-03, on the previous provider (boat, removed 2026-12-04): about 3 to 5% of hosts;
   healthy hosts register at p50 163 s, p99 439 s). A host that is `running` but not registered after `perRun.repairAfterSeconds` (360 s by

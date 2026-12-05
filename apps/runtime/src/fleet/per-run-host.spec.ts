@@ -309,6 +309,17 @@ describe('the perRun host workflow', () => {
         expect(w.provider.hosts.size).toBe(0);
     });
 
+    it('logs each create the provider turned down with its code, so a host that fails provider_unavailable says what the provider answered', async () => {
+        const w = world();
+        const logged: Array<{ msg: string; fields: Record<string, unknown> }> = [];
+        w.deps.log = (msg, fields) => void logged.push({ msg, fields });
+        for (let i = 0; i < 200; i++) w.provider.failNext('create', new ProviderError('transient', 'http_503', { status: 503 }));
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'provider_unavailable' });
+        const lines = logged.filter((l) => l.msg === 'fleet.host.create_refused');
+        expect(lines.length).toBe(w.provider.calls.filter((c) => c.op === 'create').length);
+        expect(lines[0].fields).toEqual({ hostId: w.hostId, attempt: 0, kind: 'transient', code: 'http_503', status: 503 });
+    });
+
     it("counts a host the provider refused for the account, so an alert pages instead of a log line nobody reads", async () => {
         const w = world();
         const failed: string[] = [];
