@@ -16,7 +16,10 @@ WORKDIR=/root/kodus-cell
 # The work dir is XFS (reflink) in a sparse file on the data disk, mounted by the entrypoint at boot. Sized to a share of the
 # data disk: the rest is Docker's (the claims' images). Deletions are given back to the data disk (discard).
 WORKDISK=/root/kodus-cell.xfs
-WORKDISK_PCT=${WORKDISK_PCT:-70}
+# 85% of the 100 GB data disk (agent37's maximum): the work dir holds the build state, BuildKit and views, and at 70%
+# (~68 GB) a fresh host from the template fell under the build-state floor during its first build and evicted the warm
+# state (dev 2026-12-05: free 21405933568 vs floor 21474836480), so every Run built cold.
+WORKDISK_PCT=${WORKDISK_PCT:-85}
 VIEWS=$WORKDIR/views
 BOOTSTRAP=/tmp/kodus-enroll.json
 SOCK=/run/kodus-hostinit/control.sock
@@ -96,10 +99,14 @@ DATA_ROOT=$(docker info --format '{{.DockerRootDir}}')
 # A claim may ask up to 8 CPUs (the "large" machine size) on a host with fewer: it runs on the host's CPUs, slower,
 # instead of being refused (dockergvisor grantedCPUs). Memory is never stretched.
 CPUS_MAX=${CPUS_MAX:-8}
+# The build-state eviction floor (default 20 GiB, ~29% of the work dir) evicted the warm state a fresh host was booted
+# with; 8 GiB stays above the cell's own disk floor (-disk-min-free-gb 5).
+BUILD_STATE_MIN_FREE_GB=${BUILD_STATE_MIN_FREE_GB:-8}
 for f in "$CELL_ENV" /opt/kodus-cell/releases/*/cell.env; do
   [ -f "$f" ] || continue
   for flag in "-gvisor-build-state" "-gvisor-build-state-views-dir $VIEWS" "-gvisor-workload-runtime runc" \
-    "-gvisor-template-build-runtime runc" "-docker-data-root $DATA_ROOT" "-gvisor-cpus-max $CPUS_MAX"; do
+    "-gvisor-template-build-runtime runc" "-docker-data-root $DATA_ROOT" "-gvisor-cpus-max $CPUS_MAX" \
+    "-gvisor-build-state-min-free-gb $BUILD_STATE_MIN_FREE_GB"; do
     grep -q -- " ${flag%% *}\( \|\"\)" "$f" || sed -i "/^CELL_ARGS=\"/s|\"\$| $flag\"|" "$f"
   done
 done
