@@ -216,6 +216,7 @@ describe('buildModelFromSlot — env/managed default characterization (undefined
         expect(result.modelId).toBe('claude-sonnet-4-5');
         expect(createAnthropicMock).toHaveBeenCalledWith({
             apiKey: 'sk-anthropic-key',
+            fetch: expect.any(Function),
         });
         // baseURL omitted when the force-URL env is unset (native SDK default).
         expect(createAnthropicMock.mock.calls[0][0]).not.toHaveProperty(
@@ -238,6 +239,7 @@ describe('buildModelFromSlot — env/managed default characterization (undefined
         expect(createAnthropicMock).toHaveBeenCalledWith({
             apiKey: 'sk-anthropic-key',
             baseURL: 'https://api.anthropic.com/v1',
+            fetch: expect.any(Function),
         });
     });
 
@@ -309,7 +311,9 @@ describe('buildModelFromSlot — env/managed default characterization (undefined
 
         expect(createOpenAICompatibleMock).toHaveBeenCalledTimes(1);
         expect(result.sdk).toBe('openai-compatible');
-        expect(result.modelId).toBe('accounts/fireworks/models/deepseek-v4p1-flash');
+        expect(result.modelId).toBe(
+            'accounts/fireworks/models/deepseek-v4p1-flash',
+        );
         expect(createOpenAICompatibleMock).toHaveBeenCalledWith({
             name: 'fireworks',
             apiKey: 'fw-key',
@@ -351,7 +355,9 @@ describe('buildModelFromSlot — env/managed default characterization (undefined
         // fell through to the managed default (DEFAULT_MODEL.model =
         // accounts/fireworks/models/deepseek-v4-flash).
         expect(result.sdk).toBe('openai-compatible');
-        expect(result.modelId).toBe('accounts/fireworks/models/deepseek-v4p1-flash');
+        expect(result.modelId).toBe(
+            'accounts/fireworks/models/deepseek-v4p1-flash',
+        );
         expect(createOpenAICompatibleMock).toHaveBeenCalledWith(
             expect.objectContaining({ name: 'fireworks' }),
         );
