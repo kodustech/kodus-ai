@@ -15,6 +15,8 @@ export class FakeHostProvider implements HostProvider {
     readonly hosts = new Map<string, ProviderHost & { clientToken: string; from?: string; bootstrap?: CreateHostRequest['bootstrap']; ttlSeconds?: number; stopGetsLeft?: number; resumes?: number }>();
     readonly calls: Array<{ op: Op; id?: string }> = [];
     private readonly failures: Array<{ op: Op; error: Error }> = [];
+    /** Creates that make the host and then throw: a response lost on the wire after the provider acted. */
+    private readonly lostResponses: Error[] = [];
     private seq = 0;
     readonly savedImages = new Map<string, SavedImage>();
 
@@ -28,6 +30,11 @@ export class FakeHostProvider implements HostProvider {
     /** The next call of this operation throws `error` (once). */
     failNext(op: Op, error: Error) {
         this.failures.push({ op, error });
+    }
+
+    /** The next create makes its host and then throws `error`: the provider has the host, the caller never saw the answer. */
+    failNextCreateAfterMaking(error: Error) {
+        this.lostResponses.push(error);
     }
 
     private maybeFail(op: Op) {
@@ -63,7 +70,14 @@ export class FakeHostProvider implements HostProvider {
         const providerId = `fake-${++this.seq}`;
         const host = { providerId, state: this.opts.startState ?? 'pending', tags: { ...req.tags }, clientToken: req.clientToken, from: req.from, bootstrap: req.bootstrap };
         this.hosts.set(providerId, host);
+        if (this.lostResponses.length) throw this.lostResponses.shift()!;
         return view(host);
+    }
+
+    async findByHost(tags: Pick<HostTags, 'installation' | 'host'>) {
+        this.calls.push({ op: 'list' });
+        const h = [...this.hosts.values()].find((x) => x.state !== 'gone' && x.tags.installation === tags.installation && x.tags.host === tags.host);
+        return h ? view(h) : null;
     }
 
     async get(providerId: string) {

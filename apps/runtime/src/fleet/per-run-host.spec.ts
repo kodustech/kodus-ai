@@ -320,6 +320,19 @@ describe('the perRun host workflow', () => {
         expect(lines[0].fields).toEqual({ hostId: w.hostId, attempt: 0, kind: 'transient', code: 'http_503', status: 503 });
     });
 
+    it('adopts the host a create made when its answer was lost, instead of failing at the registration deadline', async () => {
+        const w = world();
+        const logged: Array<{ msg: string; fields: Record<string, unknown> }> = [];
+        w.deps.log = (msg, fields) => void logged.push({ msg, fields });
+        // The provider made the host; the answer never came, and the retry delay is past the registration window.
+        w.provider.failNextCreateAfterMaking(new ProviderError('transient', 'network', { retryAfterMs: 400_000 }));
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.provider.hosts.size).toBe(1);
+        expect(w.provider.calls.filter((c) => c.op === 'create').length).toBe(1);
+        const adopted = logged.filter((l) => l.msg === 'fleet.host.adopted');
+        expect(adopted).toEqual([{ msg: 'fleet.host.adopted', fields: { hostId: w.hostId, providerId: [...w.provider.hosts.keys()][0], attempt: 0 } }]);
+    });
+
     it("counts a host the provider refused for the account, so an alert pages instead of a log line nobody reads", async () => {
         const w = world();
         const failed: string[] = [];

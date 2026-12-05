@@ -111,6 +111,11 @@ export interface HostProvider {
     create(req: CreateHostRequest): Promise<ProviderHost>;
     /** null: the provider does not know the host (gone). */
     get(providerId: string): Promise<ProviderHost | null>;
+    /**
+     * Optional: the host this provider already made for this host id, or null. A create whose answer was lost (a timeout, a
+     * dropped connection) may still have made the host: the caller adopts it instead of waiting to create again.
+     */
+    findByHost?(tags: Pick<HostTags, 'installation' | 'host'>): Promise<ProviderHost | null>;
     /** Every host carrying this installation's tag, all pages. */
     list(tags: Pick<HostTags, 'installation'>): Promise<ProviderHost[]>;
     /** Idempotent: a host already gone is success. Never takes a host without this installation's tag. */

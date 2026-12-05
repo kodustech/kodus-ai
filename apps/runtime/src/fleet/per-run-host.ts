@@ -371,6 +371,14 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
             } catch (e) {
                 // The provider's own answer, once per refused create: a host that ends provider_unavailable says why.
                 if (isProviderError(e)) d.log?.('fleet.host.create_refused', { hostId, attempt, kind: e.kind, code: e.code, status: e.detail.status ?? null });
+                // A lost answer may hide a host the provider did make: adopt it now, not after a wait the registration window may not have.
+                if (isProviderError(e) && e.retryable && provider.findByHost) {
+                    const found = await provider.findByHost({ installation: d.installation, host: hostId }).catch(() => null);
+                    if (found) {
+                        d.log?.('fleet.host.adopted', { hostId, providerId: found.providerId, attempt });
+                        return { ok: true as const, host: found };
+                    }
+                }
                 if (isProviderError(e) && e.retryable) return { ok: false as const, retryAfterMs: e.detail.retryAfterMs ?? t.pollMs, code: e.code };
                 // The account is full (another replica's host took the room the reconcile pass counted): the host waits for
                 // room until its registration window ends, as a Run waits for capacity, instead of failing the Run.

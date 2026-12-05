@@ -3,7 +3,7 @@ import { ProviderError } from '@libs/runtime/fleet/provider-error';
 import { describeHostProviderConformance } from '@libs/runtime/fleet/testing';
 
 import { mapAgent37Error } from './agent37-errors';
-import { Agent37HostProvider, enrollEnv } from './agent37-provider';
+import { Agent37HostProvider, CREATE_TIMEOUT_MS, enrollEnv } from './agent37-provider';
 import { RECORDED_KEY, RecordedAgent37, recordedError } from './testing';
 
 // RECORDED FROM DOCS (www.agent37.com/docs, read 2026-12-03), with the live shapes testing.ts names.
@@ -54,6 +54,28 @@ describeHostProviderConformance('agent37 (recorded from docs)', () => {
 });
 
 describe('the agent37 adapter', () => {
+    it('findByHost returns the instance made for the host id, nothing for another host or installation', async () => {
+        const { a37, provider } = make();
+        const made = await provider.create(request('host-7'));
+        expect((await provider.findByHost({ installation: 'it', host: 'host-7' }))?.providerId).toBe(made.providerId);
+        expect(await provider.findByHost({ installation: 'it', host: 'host-8' })).toBeNull();
+        expect(await provider.findByHost({ installation: 'someone-else', host: 'host-7' })).toBeNull();
+        expect(a37.calls.filter((c) => c.method === 'POST' && c.path === '/v1/instances').length).toBe(1);
+    });
+
+    it('aborts a create well inside the 180 s registration window, so its lost answer is adopted and not waited for', async () => {
+        const { provider } = make();
+        const spy = jest.spyOn(AbortSignal, 'timeout');
+        try {
+            await provider.create(request('host-9'));
+            const ms = spy.mock.calls.map((c) => c[0]);
+            expect(ms).toContain(CREATE_TIMEOUT_MS);
+            expect(CREATE_TIMEOUT_MS).toBeLessThanOrEqual(120_000);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it('creates a VM from the template with its tags, its dead-man and the bootstrap in write-only env, never in metadata or name', async () => {
         const { a37, provider } = make();
         const host = await provider.create(request());

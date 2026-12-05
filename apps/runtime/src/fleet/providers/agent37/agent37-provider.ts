@@ -15,6 +15,9 @@ import { mapAgent37Error, transportError } from './agent37-errors';
 //   - no deletion of a running VM: the dead-man is auto-sleep. extend touches the host's URL (any answer from agent37's edge
 //     is traffic), a host nobody touched for the class's ttl sleeps, and agent37 deletes it after deleteAfterSleepSeconds.
 
+/** How long a create waits for agent37's answer: far below the 180 s registration window and Node's 300 s headers timeout. */
+export const CREATE_TIMEOUT_MS = 90_000;
+
 /** agent37's limit on an allow list (www.agent37.com/docs/agents-api/instance-network). */
 export const AGENT37_ALLOW_MAX = 100;
 
@@ -107,8 +110,8 @@ export class Agent37HostProvider implements HostProvider {
     async create(req: CreateHostRequest): Promise<ProviderHost> {
         const c = classOf(req.cls);
         // No idempotency key on agent37: a retry finds the instance its first try made.
-        const mine = (await this.instances()).find((i) => i.metadata?.[META.installation] === req.tags.installation && i.metadata?.[META.host] === req.tags.host && i.status !== 'deleting');
-        if (mine) return hostOf(mine);
+        const mine = await this.findByHost(req.tags);
+        if (mine) return mine;
         const template = req.from ?? c.base;
         if (!template) throw new ProviderError('invalid_class', 'no_template');
         const s = SIZES[c.size];
@@ -126,9 +129,16 @@ export class Agent37HostProvider implements HostProvider {
             idle_timeout_seconds: c.ttlSeconds,
             auto_delete_seconds: c.deleteAfterSleepSeconds,
         };
-        // 201 once the VM is running: minutes for a large disk.
-        const r = await this.call<Instance>('POST', '/v1/instances', body, {}, 600_000);
+        // 201 once the VM is running: minutes for a large disk. Aborted well inside the registration window (Node's own
+        // headers timeout, 300 s, would decide otherwise): the instance the aborted call made is adopted, not waited for.
+        const r = await this.call<Instance>('POST', '/v1/instances', body, {}, CREATE_TIMEOUT_MS);
         return hostOf(r);
+    }
+
+    /** The instance this installation already made for the host id (a create whose answer was lost), or null. */
+    async findByHost(tags: Pick<HostTags, 'installation' | 'host'>): Promise<ProviderHost | null> {
+        const mine = (await this.instances()).find((i) => i.metadata?.[META.installation] === tags.installation && i.metadata?.[META.host] === tags.host && i.status !== 'deleting' && i.status !== 'deleted');
+        return mine ? hostOf(mine) : null;
     }
 
     async get(providerId: string): Promise<ProviderHost | null> {

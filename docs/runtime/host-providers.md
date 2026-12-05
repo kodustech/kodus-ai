@@ -456,6 +456,10 @@ sequenceDiagram
   directory turns a failed demand into `host_unavailable` naming the pool, so the Run gets a blocker card instead of
   waiting to its 45 minutes. Every create the provider turns down logs `fleet.host.create_refused` (host, attempt, the
   error kind, the provider's code and HTTP status), so a host that fails `provider_unavailable` says what the provider answered.
+  A create whose answer is lost (agent37's create waits at most 90 s, well inside the 180 s registration window) may still have made
+  the host: after a retryable refusal the workflow asks the provider for the host it already made (`findByHost`, optional; agent37
+  matches its installation and host metadata) and adopts it, logging `fleet.host.adopted` (host, provider id, attempt). The adopted host
+  goes on to the running wait and registration as any created host; no second host is made.
 - **Repair once, replace once (built).** A cell whose first start failed because a unit it requires (enroll, injector, egress, docker)
   failed stays down: systemd's `Restart=on-failure` does not cover a start failed by a dependency (measured on dev, 2026-12-03, on the previous provider (boat, removed 2026-12-04): about 3 to 5% of hosts;
   healthy hosts register at p50 163 s, p99 439 s). A host that is `running` but not registered after `perRun.repairAfterSeconds` (360 s by
