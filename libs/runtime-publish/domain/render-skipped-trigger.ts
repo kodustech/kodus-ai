@@ -13,10 +13,10 @@ export type SkippedSetupState = 'setting_up' | 'blocked' | 'not_set_up' | 'unkno
 const AGAIN = 'comment `@kody runtime` again';
 
 const ENVIRONMENT_NOT_READY: Record<SkippedSetupState, string> = {
-    setting_up: `Kody Runtime did not run because the environment is still finishing its setup. Wait a few minutes, then ${AGAIN}.`,
-    blocked: `Kody Runtime did not run because the environment's setup stopped on a blocker. Fix it on the environment's page in Kodus, then ${AGAIN}.`,
-    not_set_up: `Kody Runtime did not run because the environment has not been set up yet. Start its setup in Kodus, then ${AGAIN}.`,
-    unknown: `Kody Runtime did not run because the environment is not ready. Check its setup in Kodus, then ${AGAIN}.`,
+    setting_up: `Kody Proof did not run because the environment is still finishing its setup. Wait a few minutes, then ${AGAIN}.`,
+    blocked: `Kody Proof did not run because the environment's setup stopped on a blocker. Fix it on the environment's page in Kodus, then ${AGAIN}.`,
+    not_set_up: `Kody Proof did not run because the environment has not been set up yet. Start its setup in Kodus, then ${AGAIN}.`,
+    unknown: `Kody Proof did not run because the environment is not ready. Check its setup in Kodus, then ${AGAIN}.`,
 };
 
 /**
@@ -24,25 +24,25 @@ const ENVIRONMENT_NOT_READY: Record<SkippedSetupState, string> = {
  * silent. A reason missing here (one added later) is silent too.
  */
 export const SKIPPED_TRIGGER_REPLIES = {
-    off: `Kody Runtime did not run because it is off for this repository. Turn it on in the repository's Kody Runtime settings in Kodus, then ${AGAIN}.`,
-    environment_off: `Kody Runtime did not run because it is off for the environment this repository runs in. Turn it on in the Kody Runtime settings of the environment's main repository in Kodus, then ${AGAIN}.`,
-    no_environment: `Kody Runtime did not run because no Kody Runtime environment includes this repository. Create one in Kodus, then ${AGAIN}.`,
-    not_triggering: `Kody Runtime did not run because this repository's environment does not run its pull requests. Turn on "Run pull requests" for this repository in the environment's settings, then ${AGAIN}.`,
-    pr_not_found: `Kody Runtime did not run because Kodus could not read this pull request from the Git provider. Wait a few minutes, then ${AGAIN}.`,
-    pr_not_open: `Kody Runtime did not run because this pull request is closed. Reopen it, then ${AGAIN}.`,
-    fork_pull_requests_skipped: `Kody Runtime did not run because this environment does not run pull requests from forks. A maintainer can allow them in the environment's settings in Kodus.`,
+    off: `Kody Proof did not run because it is off for this repository. Turn it on in the repository's Kody Proof settings in Kodus, then ${AGAIN}.`,
+    environment_off: `Kody Proof did not run because it is off for the environment this repository runs in. Turn it on in the Kody Proof settings of the environment's main repository in Kodus, then ${AGAIN}.`,
+    no_environment: `Kody Proof did not run because no Kody Proof environment includes this repository. Create one in Kodus, then ${AGAIN}.`,
+    not_triggering: `Kody Proof did not run because this repository's environment does not run its pull requests. Turn on "Run pull requests" for this repository in the environment's settings, then ${AGAIN}.`,
+    pr_not_found: `Kody Proof did not run because Kodus could not read this pull request from the Git provider. Wait a few minutes, then ${AGAIN}.`,
+    pr_not_open: `Kody Proof did not run because this pull request is closed. Reopen it, then ${AGAIN}.`,
+    fork_pull_requests_skipped: `Kody Proof did not run because this environment does not run pull requests from forks. A maintainer can allow them in the environment's settings in Kodus.`,
     comment_runs_per_day_reached: ASKED_RUNS_REACHED_DETAIL,
-    already_running: 'Kody Runtime is already running on this commit. Follow it in the Kody Runtime comment on this pull request.',
+    already_running: 'Kody Proof is already running on this commit. Follow it in the Kody Proof comment on this pull request.',
     // The Git connection itself (libs/runtime/api/domain/ports.ts RepositoryAccessProblem): only an admin fixes it.
-    repository_unreachable: `Kody Runtime did not run because Kodus cannot reach this repository on the Git provider. An admin must reconnect it in the Git settings in Kodus, or reinstall the Kodus GitHub App if it was removed, then ${AGAIN}.`,
-    pat_connection: `Kody Runtime did not run because this organization connects to GitHub with a personal access token, which Kody Runtime cannot use. An admin must connect GitHub with the Kodus GitHub App in the Git settings in Kodus, then ${AGAIN}.`,
+    repository_unreachable: `Kody Proof did not run because Kodus cannot reach this repository on the Git provider. An admin must reconnect it in the Git settings in Kodus, or reinstall the Kodus GitHub App if it was removed, then ${AGAIN}.`,
+    pat_connection: `Kody Proof did not run because this organization connects to GitHub with a personal access token, which Kody Proof cannot use. An admin must connect GitHub with the Kodus GitHub App in the Git settings in Kodus, then ${AGAIN}.`,
     // Any other ConflictException of the request builder: a repository of the environment that cannot be pinned.
-    workspace_unresolved: `Kody Runtime did not run because Kodus could not pin every repository of this environment to a commit. Check the environment's repositories in Kodus, then ${AGAIN}.`,
-    environment_not_prepared: `Kody Runtime did not run because the environment has no prepared image yet, and its setup may still be preparing one. Wait a few minutes, then ${AGAIN}, or run the environment's setup again in Kodus if it stays this way.`,
+    workspace_unresolved: `Kody Proof did not run because Kodus could not pin every repository of this environment to a commit. Check the environment's repositories in Kodus, then ${AGAIN}.`,
+    environment_not_prepared: `Kody Proof did not run because the environment has no prepared image yet, and its setup may still be preparing one. Wait a few minutes, then ${AGAIN}, or run the environment's setup again in Kodus if it stays this way.`,
     // Not reachable from a comment today (a comment runs on a draft and on a head that already ran); worded for when it is.
-    draft: `Kody Runtime did not run because this pull request is a draft. Mark it ready for review, then ${AGAIN}.`,
-    already_ran_on_head: 'Kody Runtime already ran on this commit. Its result is in the Kody Runtime comment on this pull request.',
-    // Silent: the commenter may not ask, so the PR tells a stranger nothing (not even that Kody Runtime is set up here).
+    draft: `Kody Proof did not run because this pull request is a draft. Mark it ready for review, then ${AGAIN}.`,
+    already_ran_on_head: 'Kody Proof already ran on this commit. Its result is in the Kody Proof comment on this pull request.',
+    // Silent: the commenter may not ask, so the PR tells a stranger nothing (not even that Kody Proof is set up here).
     commenter_not_allowed: null,
     // Silent: an event that does not parse names no PR to answer on.
     invalid_event: null,
@@ -61,7 +61,7 @@ export type SkippedTriggerReason = keyof typeof SKIPPED_TRIGGER_REPLIES;
 /** The line for a skipped `@kody runtime`, or null when the PR stays silent. */
 /** Where in Kodus an answer's action is done, when Kodus's address is known (API_FRONTEND_URL). */
 export interface SkippedTriggerLinks {
-    /** The repository's Kody Runtime settings page. */
+    /** The repository's Kody Proof settings page. */
     settings?: string;
     /** The organization's environments list. */
     environments?: string;
@@ -71,10 +71,10 @@ export interface SkippedTriggerLinks {
 
 /** The words of each answer that name the place in Kodus, and which link they become. */
 const LINKED_PHRASE: Partial<Record<string, readonly [phrase: string, link: keyof SkippedTriggerLinks]>> = {
-    off: ["the repository's Kody Runtime settings in Kodus", 'settings'],
+    off: ["the repository's Kody Proof settings in Kodus", 'settings'],
     not_triggering: ["the environment's settings", 'environments'],
     no_environment: ['Create one in Kodus', 'environments'],
-    environment_off: ['Kody Runtime settings', 'environments'],
+    environment_off: ['Kody Proof settings', 'environments'],
     environment_not_ready: ['in Kodus', 'environments'],
     environment_not_prepared: ['in Kodus', 'environments'],
     repository_unreachable: ['the Git settings in Kodus', 'git'],

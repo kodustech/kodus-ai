@@ -322,8 +322,19 @@ describe('PublishRuntimeRequestUseCase', () => {
             const [comment] = [...t.pr.comments.values()];
             expect(t.pr.comments.size).toBe(1);
             expect(comment.target).toEqual({ ...PR, platform: PlatformType.GITHUB });
-            expect(comment.revisions[0].startsWith('### Kody Runtime · No regressions')).toBe(true);
+            expect(comment.revisions[0].startsWith('### 🟢 Kody Proof · No regressions')).toBe(true);
             expect(comment.revisions[0].endsWith(RUNTIME_COMMENT_MARKER)).toBe(true);
+        });
+
+        it.each([
+            [PlatformType.GITHUB, true], [PlatformType.GITLAB, true], [PlatformType.FORGEJO, true],
+            [PlatformType.BITBUCKET, false], [PlatformType.AZURE_REPOS, false],
+        ] as const)('publishes a clean report with provider-appropriate Markdown on %s', async (platform, collapsible) => {
+            const t = await setup({ platform });
+            await t.useCase.execute(onTheWire(result()));
+            const [body] = t.pr.bodies();
+            expect(body).toContain('| Status | Check | main | This PR |');
+            expect(body.includes('<details>')).toBe(collapsible);
         });
 
         // Behavior: a message that names its own PR is refused; nothing appears on any PR.
@@ -444,7 +455,7 @@ describe('PublishRuntimeRequestUseCase', () => {
             await reporting;
             expect(await report).toMatchObject({ outcome: 'published', action: 'updated' });
             expect(t.pr.comments.size).toBe(1);
-            expect(t.pr.bodies()[0].startsWith('### Kody Runtime · No regressions')).toBe(true);
+            expect(t.pr.bodies()[0].startsWith('### 🟢 Kody Proof · No regressions')).toBe(true);
         });
 
         // Behavior: a slot another worker still holds after the wait sends the delivery back to the broker.
@@ -513,7 +524,7 @@ describe('PublishRuntimeRequestUseCase', () => {
             await t.slots.acquire(PR, 'dead-worker', new Date(Date.now() - 10 * 60_000));
             await t.slots.update(PR, 'dead-worker', { createPending: true });
             t.pr.seed(3, 'a human comment', { user: { id: 5, login: 'dev' } });
-            t.pr.seed(1001, `### Kody Runtime · running\n\n${RUNTIME_COMMENT_MARKER}`);
+            t.pr.seed(1001, `### ⏳ Kody Proof · running\n\n${RUNTIME_COMMENT_MARKER}`);
 
             const out = await t.useCase.execute(onTheWire(progress('testing')));
 
@@ -526,7 +537,7 @@ describe('PublishRuntimeRequestUseCase', () => {
         });
 
         it("never adopts a marked comment another author posted: it edits Kody's own, or creates a new one (#11)", async () => {
-            const body = `### Kody Runtime · running\n\n${RUNTIME_COMMENT_MARKER}`;
+            const body = `### ⏳ Kody Proof · running\n\n${RUNTIME_COMMENT_MARKER}`;
             const author: CommentAuthor = { user: { id: 5, login: 'pr-author', type: 'User' }, performed_via_github_app: null };
             const otherApp: CommentAuthor = { user: { id: 6, login: 'other[bot]', type: 'Bot' }, performed_via_github_app: { id: 12 } };
             const kody: CommentAuthor = { user: { id: 9, login: 'kodus[bot]', type: 'Bot' }, performed_via_github_app: { id: KODY_APP } };
@@ -570,7 +581,7 @@ describe('PublishRuntimeRequestUseCase', () => {
             const t = await setup();
             await t.slots.acquire(PR, 'dead-worker', new Date(Date.now() - 10 * 60_000));
             await t.slots.update(PR, 'dead-worker', { createPending: true });
-            t.pr.seed(1001, `### Kody Runtime · running\n\n${RUNTIME_COMMENT_MARKER}`);
+            t.pr.seed(1001, `### ⏳ Kody Proof · running\n\n${RUNTIME_COMMENT_MARKER}`);
             t.pr.listErrors.push(httpError(502));
 
             await expect(t.useCase.execute(onTheWire(progress('testing')))).rejects.toThrow();
@@ -703,7 +714,7 @@ describe('PublishRuntimeRequestUseCase', () => {
                 expect.objectContaining({
                     repository: { owner: 'acme', name: 'widgets' },
                     sha: HEAD,
-                    context: 'Kody Runtime',
+                    context: 'Kody Proof',
                     status: CheckStatus.COMPLETED,
                     conclusion: CheckConclusion.SUCCESS,
                     description: 'No regressions in what was tested',
@@ -726,10 +737,10 @@ describe('PublishRuntimeRequestUseCase', () => {
             await t.useCase.execute(onTheWire(finalCheck({ report: report({ state: 'regression', verdictState: 'regression', paths: [{ entryPoint: 'GET /orders', probeId: 'list', verdict: 'finding', base: { status: 200 }, pr: { status: 500 } }] }) })));
 
             expect(t.checks.statuses.map((s) => [s.context, s.status, s.conclusion, s.description])).toEqual([
-                ['Kody Runtime', CheckStatus.COMPLETED, CheckConclusion.ACTION_REQUIRED, 'Waiting for a maintainer'],
-                ['Kody Runtime', CheckStatus.QUEUED, undefined, 'Queued'],
-                ['Kody Runtime', CheckStatus.IN_PROGRESS, undefined, 'Running'],
-                ['Kody Runtime', CheckStatus.COMPLETED, CheckConclusion.FAILURE, '1 regression'],
+                ['Kody Proof', CheckStatus.COMPLETED, CheckConclusion.ACTION_REQUIRED, 'Waiting for a maintainer'],
+                ['Kody Proof', CheckStatus.QUEUED, undefined, 'Queued'],
+                ['Kody Proof', CheckStatus.IN_PROGRESS, undefined, 'Running'],
+                ['Kody Proof', CheckStatus.COMPLETED, CheckConclusion.FAILURE, '1 regression'],
             ]);
             expect(t.checks.runs.size).toBe(0);
         });

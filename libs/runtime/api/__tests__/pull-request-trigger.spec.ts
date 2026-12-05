@@ -518,7 +518,7 @@ describe('Runtime PR trigger (PR 2)', () => {
             await s.useCase.execute(comment());
             await s.useCase.execute(comment({ commentId: 'c-2' }));
             expect(platform.comments.map((c) => c.body.split('\n')[0])).toEqual([
-                'Kody Runtime did not run because the environment is still finishing its setup. Wait a few minutes, then comment `@kody runtime` again.',
+                'Kody Proof did not run because the environment is still finishing its setup. Wait a few minutes, then comment `@kody runtime` again.',
             ]);
             // Another reason on the same head, and the same reason on a new head, each answer once.
             await (await setup({ setupState: 'blocked', canWrite: true, head, platform, publications })).useCase.execute(comment());
@@ -631,11 +631,11 @@ describe('Runtime PR trigger (PR 2)', () => {
             expect(await s.useCase.execute(comment())).toEqual({ action: 'skipped', reason: 'pr_not_found' });
         });
 
-        it('an organization connected with a personal access token is told Kody Runtime cannot use it, and its PR pushes stop retrying', async () => {
+        it('an organization connected with a personal access token is told Kody Proof cannot use it, and its PR pushes stop retrying', async () => {
             const s = await setup({ canWrite: true, issuer: patIssuer(), settings: [rules({ mode: 'on_request' })] });
             expect(await s.useCase.execute(comment())).toEqual({ action: 'skipped', reason: 'pat_connection' });
             expect(s.platform.comments).toHaveLength(1);
-            expect(s.platform.comments[0].body.split('\n')[0]).toContain('personal access token, which Kody Runtime cannot use');
+            expect(s.platform.comments[0].body.split('\n')[0]).toContain('personal access token, which Kody Proof cannot use');
             expect(s.requested()).toEqual([]);
 
             // A push on the same connection decides the same refusal: dropped, never failed into the broker's retries.

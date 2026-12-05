@@ -18,7 +18,7 @@ import { exercisedFact, exercisedShortfall, exercisedThresholdPercent } from '@l
 
 import type { RunTargetWorkspaceRef } from './run-target';
 
-// The product's wording of a Kody Runtime result (product screens 6, 7 and 9).
+// The product's wording of a Kody Proof result (product screens 6, 7 and 9).
 // Built only from the structured fields of RuntimePublishRequested (ADR-052):
 // every string that came from the Runtime (entry points, probe ids, hosts) is
 // put in an inline code span, cut, and stripped of backticks and line
@@ -218,6 +218,7 @@ const branchText = (branch: string) => (PLAIN_BRANCH.test(branch) ? branch : cod
 
 /** What the Run ran with besides the pull request (its stored target's workspace). */
 export interface RanWith {
+    collapsible?: boolean;
     workspace?: readonly WorkspaceRefLine[];
 }
 
@@ -314,7 +315,7 @@ const SKIP_LABEL: Record<SkipReason, string> = {
     bot_author: 'Pull requests opened by bots do not run.',
     budget: "The organization's daily Runtime budget is used up.",
     rule_not_matched: 'No rule of this repository matched the pull request.',
-    stopped: 'Kody Runtime is stopped for this organization.',
+    stopped: 'Kody Proof is stopped for this organization.',
 };
 
 const UNCOVERED_LABEL: Record<RuntimeRunReport['uncovered'][number]['reason'], string> = {
@@ -379,7 +380,7 @@ const PHASE_WORDING: Record<CommentPhase, { running: string; done: string }> = {
     booting: { running: 'Starting main and this pull request in isolated machines', done: 'Started main' },
     // Main is up; this pull request is still building and starting.
     applying: { running: 'Building and starting this pull request', done: 'Started this pull request' },
-    testing: { running: 'Evaluating probes', done: 'Evaluated probes' },
+    testing: { running: 'Running checks', done: 'Finished checks' },
     reporting: { running: 'Writing the report', done: 'Wrote the report' },
 };
 
@@ -416,7 +417,7 @@ function testingDetail(progress: RuntimeRunProgress, done: boolean): string | un
     const regressions = progress.regressions ?? 0;
     return (
         [
-            tested ? (done ? plural(tested.total, 'probe outcome') : `${tested.done} of ${tested.total} done`) : undefined,
+            tested ? (done ? plural(tested.total, 'check') : `${tested.done} of ${tested.total} done`) : undefined,
             regressions ? `${plural(regressions, 'regression')}${done ? '' : ' so far'}` : undefined,
         ]
             .filter(Boolean)
@@ -456,7 +457,7 @@ export function renderProgressComment(
     const at = formatUtcTime(progress.startedAt);
     const started = at ? `Started at ${at}` : 'Started';
     return [
-        '### Kody Runtime · running',
+        '### ⏳ Kody Proof · running',
         '',
         progress.trigger ? `${started} because ${TRIGGER[progress.trigger]}.` : `${started}.`,
         '',
@@ -726,31 +727,31 @@ const isVisualChange = (p: ReportPath): boolean =>
     !!p.base?.browser && !!p.pr?.browser;
 
 const resultLabel = (p: ReportPath) => {
-    if (isVisualChange(p)) return 'Visual change';
-    if (isRegression(p)) return 'Regression';
-    if (isNewEndpointError(p)) return 'Error on a new endpoint';
-    if (isIntended(p)) return 'Intended change';
+    if (isVisualChange(p)) return '🟡 Visual change';
+    if (isRegression(p)) return '🔴 Regression';
+    if (isNewEndpointError(p)) return '🔴 New endpoint error';
+    if (isIntended(p)) return '🟡 Intended change';
     switch (p.verdict) {
         case 'new_endpoint':
-            return 'New endpoint';
+            return '🟢 New endpoint';
         case 'described_change':
-            return 'Described change';
+            return '🟡 Described change';
         case 'intent_mismatch':
-            return 'Not what the PR describes';
+            return '🟡 PR expectation missed';
         case 'not_reproduced':
-            return 'Same on main and PR';
+            return '🟢 Passed';
         case 'pre_existing':
             // Both sides answer the same, but not what Kody expected (demo-grafana #9: 200 and 200
             // where the probe expected a 503). "Fails on main too" read as a bug on main.
-            return 'Same on main, not as expected';
+            return '🟡 Same on main, not as expected';
         case 'inconclusive':
-            return 'Inconclusive';
+            return '⚪ Inconclusive';
         case 'blocker':
-            return 'Blocked';
+            return '🟡 Blocked';
         case 'unverified':
-            return 'Not verified';
-        default:
-            return p.verdict;
+            return '⚪ Not verified';
+        case 'finding':
+            return '⚪ Not verified';
     }
 };
 
@@ -920,16 +921,28 @@ function partlyTestedCheckLine(report: RuntimeRunReport): string {
     return causes.length ? `${head}: ${causes.join(', ')}.` : `${head}.`;
 }
 
+const OPEN_IN_KODUS_BADGE_PATH = '/images/badges/open-in-kodus.svg';
+
+/** Clickable Markdown badge served from the Kodus dashboard origin (pure Markdown, works on all 5 Git providers). */
+function openInKodusBadge(runUrl: string | undefined): string | undefined {
+    if (!runUrl) return undefined;
+    try {
+        const u = new URL(runUrl);
+        if (u.protocol !== 'https:' || u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
+            return undefined;
+        }
+        const badgeUrl = new URL(OPEN_IN_KODUS_BADGE_PATH, u.origin).toString();
+        return `[![Open in Kodus](${badgeUrl})](${runUrl})`;
+    } catch {
+        return undefined;
+    }
+}
+
 function footer(report: RuntimeRunReport, links: RuntimeLinks): string {
     const parts = [
-        `Last run on \`${report.headSha.slice(0, 7)}\``,
+        `Commit \`${report.headSha.slice(0, 7)}\``,
         links.run ? link('Open in Kodus', links.run) : undefined,
-        links.run ? link('Run again', `${links.run}#run-again`) : undefined,
-        report.commands !== undefined
-            ? plural(report.commands, 'command')
-            : undefined,
-        report.machinesDestroyed ? 'machine destroyed' : undefined,
-        report.cellOwner === 'customer' ? 'ran on your own cell' : undefined,
+        links.run ? link('Re-run', `${links.run}#run-again`) : undefined,
     ].filter(Boolean);
     return parts.join(' · ');
 }
@@ -965,7 +978,7 @@ function providerQuotaLine(quota: NonNullable<RuntimeRunReport['providerQuota']>
     const when = utcMoment(quota.resetsAt);
     const again = link('Run again', links.run && `${links.run}#run-again`);
     const after = when ? `${again} after ${when}` : `${again} once the quota is back`;
-    return `The model provider that answers Kody has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. ${after}. If your organization set its own model for the Kody Runtime, check that provider account.`;
+    return `The model provider that answers Kody has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. ${after}. If your organization set its own model for Kody Proof, check that provider account.`;
 }
 
 /** One line under the title, per state (screen 9 wording; the review is never affected). */
@@ -1019,6 +1032,18 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
     }
 }
 
+function reportHeading(report: RuntimeRunReport, check: CheckOutcome): string {
+    const failed = check.conclusion === 'failure' || report.paths.some(isFailing) || report.securityViolation || report.securityEvent;
+    const status = failed ? '🔴' : report.state === 'no_regressions' ? '🟢' : '🟡';
+    return `### ${status} Kody Proof · ${check.title}`;
+}
+
+function section(title: string, body: string[], collapse: boolean): string[] {
+    return collapse
+        ? ['', `<details><summary>${title}</summary>`, '', ...body, '', '</details>']
+        : ['', `**${title}**`, '', ...body];
+}
+
 export function renderReportComment(
     original: RuntimeRunReport,
     links: RuntimeLinks,
@@ -1030,25 +1055,29 @@ export function renderReportComment(
     const newEndpointErrors = report.paths.filter(isNewEndpointError);
     const intended = report.paths.filter(isIntended);
     const newEndpoints = report.paths.filter(isNewEndpoint);
-    const lines: string[] = [`### Kody Runtime · ${check.title}`, ''];
+    const lines: string[] = [reportHeading(report, check), ''];
 
     const summary = [
         report.bootMs !== undefined
             ? `Booted in ${formatDuration(report.bootMs)}`
             : undefined,
         report.paths.length
-            ? plural(report.paths.length, 'probe outcome')
+            ? plural(report.paths.length, 'check')
             : undefined,
         report.paths.length ? plural(regressions.length, 'regression') : undefined,
         newEndpointErrors.length ? plural(newEndpointErrors.length, 'error on a new endpoint', 'errors on new endpoints') : undefined,
         newEndpoints.length ? plural(newEndpoints.length, 'new endpoint') : undefined,
     ].filter(Boolean);
-    if (summary.length) lines.push(summary.join(' · '));
-    if (report.trigger) lines.push(`Ran because: ${TRIGGER[report.trigger]}`);
+    const findings = regressions.length + newEndpointErrors.length;
+    if (summary.length) {
+        const highlight = findings || report.state === 'no_regressions';
+        lines.push(`${highlight ? '> ' : ''}${summary.join(' · ')}`);
+    }
+    if (report.cellOwner === 'customer') lines.push('', 'This ran on your own cell.');
     const exercised = exercisedFact(report.exercised?.summary);
-    if (exercised) lines.push(exercised);
+    if (exercised) lines.push('', exercised);
     const workspace = workspaceLine(ran.workspace);
-    if (workspace) lines.push(workspace);
+    if (workspace) lines.push('', workspace);
     const extra = stateLine(report, links);
     if (extra) lines.push('', extra);
     const why = partlyTestedReasons(report, links);
@@ -1115,39 +1144,27 @@ export function renderReportComment(
     }
 
     if (report.paths.length) {
-        lines.push(
-            '',
-            `<details><summary>Probe outcomes (${report.paths.length})</summary>`,
-            '',
-            '| Path | main | this PR | Result |',
-            '|---|---|---|---|',
-            ...report.paths.map(
-                (p) =>
-                    `| ${shownPath(p, cell)}${sharesRoute(p, report.paths) ? ` · ${cell(p.probeId)}` : ''} | ${formatObserved(p.base)} | ${formatObserved(p.pr)} | ${resultLabel(p)} |`,
-            ),
-            ...(() => {
-                const cold = report.paths.map((p) => coldStartLine(p, cell)).filter((l): l is string => !!l);
-                return cold.length ? ['', ...cold] : [];
-            })(),
-            '',
-            '</details>',
+        const rows = report.paths.map((p) =>
+            `| ${resultLabel(p)} | ${shownPath(p, cell)}${sharesRoute(p, report.paths) ? ` · ${cell(p.probeId)}` : ''} | ${formatObserved(p.base)} | ${formatObserved(p.pr)} |`,
         );
+        const cold = report.paths.map((p) => coldStartLine(p, cell)).filter((line): line is string => !!line);
+        lines.push(...section(`Checks run (${rows.length})`, [
+            '| Status | Check | main | This PR |',
+            '|---|---|---|---|',
+            ...rows,
+            ...(cold.length ? ['', ...cold] : []),
+        ], ran.collapsible !== false && (!findings || rows.length > 10)));
     }
     const notTested = report.uncovered.filter((u) => u.reason !== 'blocker');
     if (notTested.length) {
-        lines.push(
-            '',
-            `<details><summary>Not tested (${notTested.length})</summary>`,
-            '',
-            ...notTested.map(
-                (u) => `- ${entryPointLabel(u.entryPoint)}: ${uncoveredLabelOf(u)}`,
-            ),
-            '',
-            '</details>',
-        );
+        lines.push(...section(`Not tested (${notTested.length})`, notTested.map(
+            (u) => `- ${entryPointLabel(u.entryPoint)}: ${uncoveredLabelOf(u)}`,
+        ), ran.collapsible !== false));
     }
 
     if (offersPreview(report, links, ran)) lines.push('', previewLine(links.preview));
+    const badge = openInKodusBadge(links.run);
+    if (badge) lines.push('', badge);
     lines.push('', '---', footer(report, links));
     return lines.join('\n');
 }
@@ -1165,9 +1182,14 @@ function intentLines(report: RuntimeRunReport): string[] {
     if (!intent || intent.state === 'off' || intent.state === 'unavailable') return [];
     const lines: string[] = [];
     if (intent.mismatches.length) {
-        lines.push('', '**Not what the PR describes**', '');
+        lines.push('', '**PR expectations**', '');
+        const regressionRoutes = new Set(report.paths.filter(isRegression).map((p) => p.entryPoint));
+        const coveredRequests = new Set(report.paths.filter((p) => regressionRoutes.has(p.entryPoint)).map((p) => p.probeId));
         for (const m of intent.mismatches) {
-            lines.push(`- ${code(m.request)}: ${sourceWords(m.source)} says ${quoteSpan(m.quote)} Expected ${code(m.expected)}, received ${code(m.received)}.`);
+            const difference = `Expected ${code(m.expected)}, received ${code(m.received)}.`;
+            lines.push(coveredRequests.has(m.probeId)
+                ? `- ${code(m.request)}: ${difference}`
+                : `- ${code(m.request)}: ${sourceWords(m.source)} says ${quoteSpan(m.quote)} ${difference}`);
         }
     }
     if (intent.described.length) {
@@ -1198,12 +1220,12 @@ export function renderUndeliveredReportComment(
 ): string {
     const where = links.run ? link('Open in Kodus', links.run) : 'It is on the Run page in Kodus.';
     return [
-        `### Kody Runtime · ${checkOf(report).title}`,
+        reportHeading(provenView(report), checkOf(report)),
         '',
         `Kody finished this Run but could not post the full report here. ${where}`,
         '',
         '---',
-        `Last run on \`${report.headSha.slice(0, 7)}\``,
+        `Commit \`${report.headSha.slice(0, 7)}\``,
     ].join('\n');
 }
 
@@ -1262,14 +1284,14 @@ export function renderCheckOutput(
     switch (report.state) {
         case 'no_regressions':
             line = newEndpoints
-                ? `${plural(report.paths.length, 'probe outcome')}, no regression.${added}`
-                : `${plural(report.paths.length, 'probe outcome')}, same result on main and on this PR.`;
+                ? `${plural(report.paths.length, 'check')}, no regression.${added}`
+                : `${plural(report.paths.length, 'check')}, same result on main and on this PR.`;
             break;
         case 'regression':
-            line = `${reproduced} reproduced out of ${plural(report.paths.length, 'probe outcome')}.${added}`;
+            line = `${reproduced} reproduced out of ${plural(report.paths.length, 'check')}.${added}`;
             break;
         case 'halted':
-            line = `${report.securityViolation ? 'Security violation' : 'Security event'}: the Run stopped. ${reproduced} reproduced out of ${plural(report.paths.length, 'probe outcome')}.`;
+            line = `${report.securityViolation ? 'Security violation' : 'Security event'}: the Run stopped. ${reproduced} reproduced out of ${plural(report.paths.length, 'check')}.`;
             break;
         case 'partly_tested': {
             const missing = blockers.find((b) => b.blocker?.name);

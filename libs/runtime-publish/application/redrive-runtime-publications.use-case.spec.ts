@@ -250,6 +250,6 @@ describe('RedriveRuntimePublicationsUseCase', () => {
         expect(t.publications.rows.get(finalComment().key)).toMatchObject({ status: 'published', redrive: { attempts: 1 } });
         // Edited in place: still one comment on the PR, now with the report.
         expect(t.codeManagement.createIssueComment).toHaveBeenCalledTimes(1);
-        expect(t.codeManagement.updateIssueComment.mock.calls.at(-1)?.[0].body).toContain('### Kody Runtime · Partly tested');
+        expect(t.codeManagement.updateIssueComment.mock.calls.at(-1)?.[0].body).toContain('### 🟡 Kody Proof · Partly tested');
     });
 });

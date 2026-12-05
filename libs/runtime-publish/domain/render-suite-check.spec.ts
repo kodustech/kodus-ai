@@ -19,9 +19,9 @@ const report = (over: Partial<SuiteReport> = {}): SuiteReport => ({ ...base, ...
 
 describe('the name of the suite check', () => {
     it('is its own, beside the Run check: one per environment the PR runs in', () => {
-        expect(KODY_RUNTIME_E2E_CHECK_NAME).toBe('Kody Runtime e2e');
-        expect(suiteCheckNameOf({ key: '' })).toBe('Kody Runtime e2e');
-        expect(suiteCheckNameOf({ key: 'abc', name: 'demo-shop' })).toBe('Kody Runtime e2e (demo-shop)');
+        expect(KODY_RUNTIME_E2E_CHECK_NAME).toBe('Kody Proof e2e');
+        expect(suiteCheckNameOf({ key: '' })).toBe('Kody Proof e2e');
+        expect(suiteCheckNameOf({ key: 'abc', name: 'demo-shop' })).toBe('Kody Proof e2e (demo-shop)');
     });
 });
 

@@ -13,7 +13,7 @@ import { PublishSuiteCheckUseCase } from './publish-suite-check.use-case';
 const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
 jest.mock('@libs/core/log/logger', () => ({ createLogger: () => logger }));
 
-// docs/runtime/e2e-suites.md section 10.1: the suite gets its own check slot, `Kody Runtime e2e`, on the PR head, opened when the
+// docs/runtime/e2e-suites.md section 10.1: the suite gets its own check slot, `Kody Proof e2e`, on the PR head, opened when the
 // suite starts, closed with the conclusion and the annotations, which GitHub takes 50 a request.
 
 const SUITE_ID = '0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c';
@@ -79,7 +79,7 @@ describe('PublishSuiteCheckUseCase', () => {
     it('opens the suite check on the PR head when the suite starts, and closes the same check with the verdict', async () => {
         const t = await setup();
         expect(await t.useCase.execute(onTheWire(runningMsg()))).toEqual({ outcome: 'published', key: suitePublishKey(SUITE_ID, 'running'), action: 'created' });
-        expect([...t.checks.runs.values()]).toEqual([expect.objectContaining({ name: 'Kody Runtime e2e', headSha: HEAD, status: CheckStatus.IN_PROGRESS })]);
+        expect([...t.checks.runs.values()]).toEqual([expect.objectContaining({ name: 'Kody Proof e2e', headSha: HEAD, status: CheckStatus.IN_PROGRESS })]);
         expect(await t.useCase.execute(onTheWire(finalMsg()))).toEqual({ outcome: 'published', key: suitePublishKey(SUITE_ID, 'final'), action: 'updated' });
         const [run] = [...t.checks.runs.values()];
         expect(t.checks.runs.size).toBe(1);
@@ -95,7 +95,7 @@ describe('PublishSuiteCheckUseCase', () => {
         const run = await setup();
         await run.useCase.execute(onTheWire(finalMsg({ report: report({ mode: 'run' }) })));
         const [check] = [...run.checks.runs.values()];
-        expect(check.name).toBe('Kody Runtime e2e');
+        expect(check.name).toBe('Kody Proof e2e');
         expect(check.output.summary).toContain(`[Open the Run](https://app.kodus.test/runtime/runs/${SUITE_ID})`);
         expect(check.output.title).toBe([...ci.checks.runs.values()][0].output.title);
     });
@@ -142,7 +142,7 @@ describe('PublishSuiteCheckUseCase', () => {
         const t = await setup();
         t.checks.checksApi = false;
         expect(await t.useCase.execute(onTheWire(finalMsg()))).toMatchObject({ outcome: 'published' });
-        expect(t.checks.statuses).toEqual([expect.objectContaining({ context: 'Kody Runtime e2e', sha: HEAD, conclusion: CheckConclusion.FAILURE, description: '1 regression · 9 specs passed' })]);
+        expect(t.checks.statuses).toEqual([expect.objectContaining({ context: 'Kody Proof e2e', sha: HEAD, conclusion: CheckConclusion.FAILURE, description: '1 regression · 9 specs passed' })]);
         expect(t.checks.runs.size).toBe(0);
     });
 
@@ -158,7 +158,7 @@ describe('PublishSuiteCheckUseCase', () => {
     it('names the check with the environment when the PR is in a repository that is a member of it', async () => {
         const t = await setup({ target: { workspace: [{ repositoryId: 'repo-primary', alias: 'demo-shop', baseSha: 'c'.repeat(40), headSha: 'd'.repeat(40), source: 'pr' as never }, { repositoryId: 'repo-1', alias: 'widgets', baseSha: 'c'.repeat(40), headSha: HEAD, source: 'pr' as never }] } });
         await t.useCase.execute(onTheWire(finalMsg()));
-        expect([...t.checks.runs.values()][0].name).toBe('Kody Runtime e2e (demo-shop)');
+        expect([...t.checks.runs.values()][0].name).toBe('Kody Proof e2e (demo-shop)');
     });
 
     it('a platform that refuses the close fails the delivery, so the broker tries again, and the claim is free for it', async () => {

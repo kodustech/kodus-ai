@@ -112,7 +112,7 @@ describe('ForgejoChecksService', () => {
         });
 
         it('posts another check, opened and closed, under its own name and never the code review context', async () => {
-            const id = await open('Kody Runtime');
+            const id = await open('Kody Proof');
             await service.updateCheckRun({
                 ...base,
                 checkRunId: id!,
@@ -121,8 +121,8 @@ describe('ForgejoChecksService', () => {
                 output: { title: 'Regression found', summary: '' },
             });
 
-            expect(contextOf(0)).toBe('Kody Runtime');
-            expect(contextOf(1)).toBe('Kody Runtime');
+            expect(contextOf(0)).toBe('Kody Proof');
+            expect(contextOf(1)).toBe('Kody Proof');
             expect(createStatus.mock.calls[1][0].body.description).toBe(
                 'Regression found',
             );
@@ -130,7 +130,7 @@ describe('ForgejoChecksService', () => {
 
         it('keeps two checks on the same commit apart', async () => {
             const review = await open(KODY_CHECK_RUN_NAME);
-            const runtime = await open('Kody Runtime (staging)');
+            const runtime = await open('Kody Proof (staging)');
             expect(review).not.toEqual(runtime);
 
             await service.updateCheckRun({
@@ -146,7 +146,7 @@ describe('ForgejoChecksService', () => {
                 conclusion: CheckConclusion.SUCCESS,
             });
 
-            expect(contextOf(2)).toBe('Kody Runtime (staging)');
+            expect(contextOf(2)).toBe('Kody Proof (staging)');
             expect(contextOf(3)).toBe('Kodus Code Review');
         });
 

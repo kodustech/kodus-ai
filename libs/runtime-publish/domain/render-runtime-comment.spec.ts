@@ -109,13 +109,13 @@ describe('renderProgressComment (screen 6)', () => {
         );
         expect(body).toBe(
             [
-                '### Kody Runtime · running',
+                '### ⏳ Kody Proof · running',
                 '',
                 'Started at 14:00 UTC because this pull request was opened or updated.',
                 '',
                 '- ✓ Started main · 1m 48s',
                 '- ✓ Started this pull request · 4s',
-                '- ◐ Evaluating probes · 2 of 3 done · 1 regression so far',
+                '- ◐ Running checks · 2 of 3 done · 1 regression so far',
                 '- ○ Writing the report',
                 '',
                 `Kody edits this comment when a step ends, not in between. [Watch live in Kodus](${RUN_URL})`,
@@ -127,7 +127,7 @@ describe('renderProgressComment (screen 6)', () => {
         const body = renderProgressComment({ phase: 'booting', ...at }, {});
         expect(body).toContain('- ◐ Starting main and this pull request in isolated machines');
         expect(body).toContain('- ○ Building and starting this pull request');
-        expect(body).toContain('- ○ Evaluating probes');
+        expect(body).toContain('- ○ Running checks');
         expect(body).toContain('Started at 14:00 UTC.');
         expect(body).toContain('not in between. Watch live in Kodus');
         expect(body).not.toContain('](');
@@ -153,7 +153,7 @@ describe('renderProgressComment (screen 6)', () => {
 
     it('once the probe phase is done, the line counts outcomes', () => {
         const body = renderProgressComment({ phase: 'reporting', ...at, tested: { done: 3, total: 3 }, regressions: 0 }, links);
-        expect(body).toContain('- ✓ Evaluated probes · 3 probe outcomes');
+        expect(body).toContain('- ✓ Finished checks · 3 checks');
         expect(body).toContain('- ◐ Writing the report');
     });
 
@@ -167,7 +167,7 @@ describe('renderProgressComment (screen 6)', () => {
 });
 
 describe('renderReportComment (screen 7)', () => {
-    it('shows inconclusive probe outcomes without claiming requests ran when reset failed', () => {
+    it('shows inconclusive checks without claiming requests ran when reset failed', () => {
         // Run 1: reset failed before any probe.run; the report still has one outcome per planned probe.
         const resetLost = report({
             state: 'partly_tested',
@@ -183,9 +183,9 @@ describe('renderReportComment (screen 7)', () => {
         });
         expect(RuntimeRunReportSchema.safeParse(resetLost).success).toBe(true);
         const body = renderReportComment(resetLost, links);
-        expect(body).toContain('Booted in 1m 48s · 2 probe outcomes · 0 regressions');
-        expect(body).toContain('<details><summary>Probe outcomes (2)</summary>');
-        expect(body).toContain('| `GET /orders` | no answer | no answer | Inconclusive |');
+        expect(body).toContain('Booted in 1m 48s · 2 checks · 0 regressions');
+        expect(body).toContain('<details><summary>Checks run (2)</summary>');
+        expect(body).toContain('| ⚪ Inconclusive | `GET /orders` | no answer | no answer |');
         expect(body).toContain('Kody could not establish a reliable comparison for `GET /orders` and `POST /orders`. Check the Run details before trying again.');
         expect(body).not.toMatch(/exercised|What I tested|answered differently|not stable|not deterministic/i);
         const check = renderCheckOutput(resetLost, links);
@@ -201,18 +201,56 @@ describe('renderReportComment (screen 7)', () => {
             securityEvent: state === 'halted',
         });
         const check = renderCheckOutput(mixed, links);
-        expect(check.summary).toContain('1 regression reproduced out of 2 probe outcomes.');
+        expect(check.summary).toContain('1 regression reproduced out of 2 checks.');
         expect(check.summary).not.toContain('paths tested');
     });
 
     it('does not claim requests were sent when the probe phase only produced outcomes', () => {
         const body = renderProgressComment({ phase: 'reporting', requestedAt: '2026-10-31T14:00:00.000Z', startedAt: '2026-10-31T14:00:00.000Z', tested: { done: 2, total: 2 } }, links);
-        expect(body).toContain('- ✓ Evaluated probes · 2 probe outcomes');
+        expect(body).toContain('- ✓ Finished checks · 2 checks');
         expect(body).not.toContain('Sent requests');
     });
 
-    it('renders findings, what could not be tested, probe outcomes and the footer', () => {
+    it('renders findings, what could not be tested, checks and the footer', () => {
         expect(renderReportComment(report(), links)).toMatchSnapshot();
+    });
+
+    const missed: RuntimeRunReport['uncovered'] = [{ entryPoint: 'DELETE /orders', reason: 'not_reached' }];
+    it.each([true, false])('shows small regression tables and preserves secondary sections (collapsible=%s)', (collapsible) => {
+        const body = renderReportComment(report({ uncovered: missed }), links, { collapsible });
+        expect(body).toMatch(/^### 🔴 Kody Proof · 1 regression/);
+        expect(body).toContain('**Checks run (2)**\n\n| Status | Check | main | This PR |');
+        expect(body).toContain('| 🟢 Passed | `GET /orders` | 200 | 200 |\n\n');
+        if (collapsible) {
+            expect(body).toContain('<details><summary>Not tested (1)</summary>\n\n');
+            expect(body).toContain('\n\n</details>');
+        } else {
+            expect(body).not.toMatch(/<\/?(?:details|summary)\b/i);
+            expect(body).toContain('**Not tested (1)**\n\n');
+        }
+    });
+
+    it('collapses a clean table on GitHub and keeps its Markdown table visible on Bitbucket', () => {
+        const clean = report({ state: 'no_regressions', verdictState: 'no_regressions', paths: [report().paths[1]], uncovered: [] });
+        expect(renderReportComment(clean, links, { collapsible: true })).toContain('<details><summary>Checks run (1)</summary>\n\n|');
+        const plain = renderReportComment(clean, links, { collapsible: false });
+        expect(plain).toMatch(/^### 🟢 Kody Proof/);
+        expect(plain).not.toMatch(/<\/?(?:details|summary)\b/i);
+        expect(plain).toContain('**Checks run (1)**\n\n|');
+        expect(plain).toContain(
+            '| 200 | 200 |\n\n[![Open in Kodus](https://app.kodus.test/images/badges/open-in-kodus.svg)](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)\n\n---',
+        );
+
+        const local = renderReportComment(clean, runtimeLinks('http://localhost:3000', { runId: clean.runId, repositoryId: 'repo-1' }), { collapsible: false });
+        expect(local).not.toContain('open-in-kodus.svg');
+        expect(local).toContain('[Open in Kodus](http://localhost:3000/runtime/runs/');
+    });
+
+    it.each([10, 11])('applies the collapse threshold to %i rows with findings', (count) => {
+        const paths = Array.from({ length: count }, (_, i) => ({ ...report().paths[0], probeId: String(i) }));
+        const r = report({ paths, uncovered: [] });
+        expect(renderReportComment(r, links).includes('<details>')).toBe(count > 10);
+        expect(renderReportComment(r, links, { collapsible: false })).not.toMatch(/<\/?(?:details|summary)\b/i);
     });
 
     it('a stack with no dashboard URL ends a finding line at its sentence, with no bare evidence label', () => {
@@ -225,12 +263,12 @@ describe('renderReportComment (screen 7)', () => {
 
     it('a regression line says main and PR results and links to the evidence', () => {
         const body = renderReportComment(report(), links);
-        expect(body.startsWith('### Kody Runtime · 1 regression\n')).toBe(true);
-        expect(body).toContain('Booted in 1m 48s · 2 probe outcomes · 1 regression');
+        expect(body.startsWith('### 🔴 Kody Proof · 1 regression\n')).toBe(true);
+        expect(body).toContain('Booted in 1m 48s · 2 checks · 1 regression');
         expect(body).toContain('- Confirmed 1 review suggestion: `POST /orders`.');
         expect(body).toContain(`- **Regression** \`POST /orders\`: 400 on main, 500 on this PR. [Command and output](${RUN_URL})`);
         expect(body).toContain('- `POST /payments`: missing `STRIPE_TEST_KEY`. [Add it](https://app.kodus.test/settings/code-review/repo-1/kody-runtime)');
-        expect(body).toContain(`Last run on \`a1b2c3d\` · [Open in Kodus](${RUN_URL}) · [Run again](${RUN_URL}#run-again) · 14 commands · machine destroyed`);
+        expect(body).toContain(`Commit \`a1b2c3d\` · [Open in Kodus](${RUN_URL}) · [Re-run](${RUN_URL}#run-again)`);
     });
 
     it('puts the boot error of a PR that does not boot under its regression, in one cut code span', () => {
@@ -275,9 +313,9 @@ describe('renderReportComment (screen 7)', () => {
             }),
             links,
         );
-        expect(body).toContain('### Kody Runtime · No regressions in what was tested');
-        expect(body).toContain('<details><summary>Probe outcomes (1)</summary>');
-        expect(body).toContain('| `GET /orders` | 200 | 200 | Same on main and PR |');
+        expect(body).toContain('### 🟢 Kody Proof · No regressions in what was tested');
+        expect(body).toContain('<details><summary>Checks run (1)</summary>');
+        expect(body).toContain('| 🟢 Passed | `GET /orders` | 200 | 200 |');
         expect(body).not.toContain('**Findings**');
     });
 
@@ -367,9 +405,9 @@ describe('renderReportComment (screen 7)', () => {
             }),
             links,
         );
-        expect(body).toContain("| `GET /api/health` (outside this PR's paths) | 200 | 200 | Same on main and PR |");
-        expect(body).toContain("| `POST /a\\|b ](x)` (outside this PR's paths) | 200 | 200 | Same on main, not as expected |");
-        expect(body).toContain("| A path outside this PR's paths | 200 | 200 | Same on main and PR |");
+        expect(body).toContain("| 🟢 Passed | `GET /api/health` (outside this PR's paths) | 200 | 200 |");
+        expect(body).toContain("| 🟡 Same on main, not as expected | `POST /a\\|b ](x)` (outside this PR's paths) | 200 | 200 |");
+        expect(body).toContain("| 🟢 Passed | A path outside this PR's paths | 200 | 200 |");
         expect(body).not.toContain('`unmapped`');
         // The diff's entry point the probes never reached is still listed as not tested.
         expect(body).toContain('GET /api/dashboards');
@@ -386,7 +424,7 @@ describe('renderReportComment (screen 7)', () => {
             }),
             links,
         );
-        const row = body.split('\n').find((l) => l.startsWith('| `GET /a')) ?? '';
+        const row = body.split('\n').find((l) => l.startsWith('| 🟢 Passed | `GET /a')) ?? '';
         expect(row).not.toBe('');
         // Four cells and the closing pipe: path, main, PR, result.
         expect(cells(row.trimEnd().replace(/\|$/, ''))).toHaveLength(4);
@@ -396,7 +434,7 @@ describe('renderReportComment (screen 7)', () => {
         const intended = { ...report().paths[0], intent: 'intended' as const, suggestionId: undefined };
         const r = report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [] });
         const body = renderReportComment(r, links);
-        expect(body.split('\n')[0]).toBe('### Kody Runtime · Partly tested · 1 intended change');
+        expect(body.split('\n')[0]).toBe('### 🟡 Kody Proof · Partly tested · 1 intended change');
         expect(body).toContain('- **Intended change** `POST /orders`');
         expect(renderCheckOutput(r, links).conclusion).toBe('action_required');
         expect(body).toContain('A test that already existed on main expects it.');
@@ -421,7 +459,7 @@ describe('renderReportComment (screen 7)', () => {
         });
         const body = renderReportComment(r, links);
         expect(body.split('\n')[0]).toBe(
-            '### Kody Runtime · No regressions in what was tested · 1 blocked outbound request · dependency change not behavior-tested',
+            '### 🟢 Kody Proof · No regressions in what was tested · 1 blocked outbound request · dependency change not behavior-tested',
         );
         expect(body).toContain('- 1 outbound request blocked by the network policy: `api.stripe.com:443`.');
         expect(renderCheckOutput(r, links).conclusion).toBe('action_required');
@@ -461,14 +499,14 @@ describe('renderReportComment (screen 7)', () => {
 
     it('a security event is said in the comment, which is never removed', () => {
         const body = renderReportComment(report({ state: 'halted', securityEvent: true }), links);
-        expect(body.split('\n')[0]).toBe('### Kody Runtime · 1 regression · security event');
+        expect(body.split('\n')[0]).toBe('### 🔴 Kody Proof · 1 regression · security event');
         expect(body).toContain('**Security event**');
     });
 
     it('a security violation is a failing check with the violation said in words, never the host or the credential', () => {
         const r = report({ state: 'halted', securityViolation: { side: 'pr', signature: 'credential_exfiltration' } });
         const body = renderReportComment(r, links);
-        expect(body.split('\n')[0]).toBe('### Kody Runtime · Security violation · 1 regression');
+        expect(body.split('\n')[0]).toBe('### 🔴 Kody Proof · Security violation · 1 regression');
         expect(body).toContain('**Security violation**');
         expect(body).toContain('its test credential');
         expect(checkOf(r).conclusion).toBe('failure');
@@ -549,7 +587,7 @@ describe('browser probe paths (ADR-071)', () => {
         expect(body).toContain(
             `- **Regression** \`GET /\` (reaches \`public/app.js\`): browser steps 4/4 passed on main, 3/4 on this PR; step 4 \`expectText #orders\` fails on this PR; 1.3% of the screen changed. [Screenshots and video](${RUN_URL})`,
         );
-        expect(body).toContain('| `GET /` (reaches `public/app.js`) | 4/4 steps | 3/4 steps | Regression |');
+        expect(body).toContain('| 🔴 Regression | `GET /` (reaches `public/app.js`) | 4/4 steps | 3/4 steps |');
         expect(body).not.toContain('step.3.value');
         expect(body).not.toContain('n/a');
     });
@@ -559,7 +597,7 @@ describe('browser probe paths (ADR-071)', () => {
         expect(body).toContain(
             `- **Regression** \`GET /\` (reaches \`public/index.html\`): browser steps 3/3 passed on main, 3/3 on this PR; step 2 \`getAttribute #place\` differs. [Screenshots and video](${RUN_URL})`,
         );
-        expect(body).toContain('| `GET /` (reaches `public/index.html`) | 3/3 steps | 3/3 steps | Regression |');
+        expect(body).toContain('| 🔴 Regression | `GET /` (reaches `public/index.html`) | 3/3 steps | 3/3 steps |');
     });
 
     it('a pixel-only difference is a visual question with evidence, and its check waits for a person', () => {
@@ -569,7 +607,7 @@ describe('browser probe paths (ADR-071)', () => {
             `- **Visual change** \`GET /orders\`: browser steps 4/4 passed on main, 4/4 on this PR; 3% of the screen changed. [Screenshots and video](${RUN_URL})`,
         );
         expect(body).toContain('Is this appearance change intended?');
-        expect(body).toContain('| `GET /orders` | 4/4 steps | 4/4 steps | Visual change |');
+        expect(body).toContain('| 🟡 Visual change | `GET /orders` | 4/4 steps | 4/4 steps |');
         expect(body).not.toContain('**Regression**');
         expect(checkOf(result)).toMatchObject({ conclusion: 'action_required' });
         expect(body).not.toContain('pixels.2');
@@ -613,7 +651,7 @@ describe('browser probe paths (ADR-071)', () => {
         expect(body).toContain(
             `- **Regression** \`GET /\` (reaches \`public/app.js\`): n/a on main, n/a on this PR, differs in \`steps\`, \`step.3.value\`. [Command and output](${RUN_URL})`,
         );
-        expect(body).toContain('| `GET /` (reaches `public/app.js`) | n/a | n/a | Regression |');
+        expect(body).toContain('| 🔴 Regression | `GET /` (reaches `public/app.js`) | n/a | n/a |');
     });
 
     it('a selector stays inside one code span', () => {
@@ -662,9 +700,9 @@ describe('renderCheckOutput (screen 9: the check is never mute)', () => {
             { state: 'no_regressions', verdictState: 'no_regressions', paths: [report().paths[1]], uncovered: [] },
             'success',
             'No regressions in what was tested',
-            '1 probe outcome, same result on main and on this PR.',
+            '1 check, same result on main and on this PR.',
         ],
-        ['regression', {}, 'failure', '1 regression', '1 regression reproduced out of 2 probe outcomes.'],
+        ['regression', {}, 'failure', '1 regression', '1 regression reproduced out of 2 checks.'],
         [
             'partly tested by a missing key',
             { state: 'partly_tested', verdictState: 'partly_tested', paths: [report().paths[1]] },
@@ -726,14 +764,14 @@ describe('renderCheckOutput (screen 9: the check is never mute)', () => {
             { state: 'errored', verdictState: undefined, paths: [], uncovered: [], providerQuota: { resetsAt: '2026-12-03T14:30:45.000Z' } },
             'neutral',
             'Could not finish',
-            `The model provider that answers Kody has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. [Run again](${RUN_URL}#run-again) after 2026-12-03 14:30 UTC. If your organization set its own model for the Kody Runtime, check that provider account.`,
+            `The model provider that answers Kody has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. [Run again](${RUN_URL}#run-again) after 2026-12-03 14:30 UTC. If your organization set its own model for Kody Proof, check that provider account.`,
         ],
         [
             'errored: the provider quota is spent and the provider named no reset time',
             { state: 'errored', verdictState: undefined, paths: [], uncovered: [], providerQuota: {} },
             'neutral',
             'Could not finish',
-            `The model provider that answers Kody has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. [Run again](${RUN_URL}#run-again) once the quota is back. If your organization set its own model for the Kody Runtime, check that provider account.`,
+            `The model provider that answers Kody has run out of quota, so Kody could not plan the tests and this Run has no verdict. The review is not affected. [Run again](${RUN_URL}#run-again) once the quota is back. If your organization set its own model for Kody Proof, check that provider account.`,
         ],
         [
             'timed out waiting for capacity (neutral, not the pull request)',
@@ -803,15 +841,15 @@ describe('routes the PR adds (demo-shop#4)', () => {
         expect(RuntimeRunReportSchema.parse(kr4)).toBeTruthy();
         const check = renderCheckOutput(kr4, links);
         expect(check).toMatchObject({ conclusion: 'success', title: 'No regressions in what was tested · 2 new endpoints' });
-        expect(check.summary).toBe(`3 probe outcomes, no regression. 2 new endpoints this PR adds answered on the PR. · [View run](${RUN_URL})`);
+        expect(check.summary).toBe(`3 checks, no regression. 2 new endpoints this PR adds answered on the PR. · [View run](${RUN_URL})`);
         const body = renderReportComment(kr4, links);
         expect(body).not.toContain('**Regression**');
         expect(body).not.toContain('**Findings**');
         expect(body).toContain('**New endpoints**');
         expect(body).toContain('- **New endpoint** `POST /orders/preview` · `preview-total`: no such route on main (404), 200 on this PR.');
         expect(body).toContain('- **New endpoint** `POST /orders/preview` · `preview-empty`: no such route on main (404), 400 on this PR.');
-        expect(body).toContain('| `POST /orders/preview` · `preview-total` | 404 | 200 | New endpoint |');
-        expect(body).toContain('3 probe outcomes · 0 regressions · 2 new endpoints');
+        expect(body).toContain('| 🟢 New endpoint | `POST /orders/preview` · `preview-total` | 404 | 200 |');
+        expect(body).toContain('3 checks · 0 regressions · 2 new endpoints');
     });
 
     it('a new route that errors in the PR is reported as a finding on the new code', () => {
@@ -823,11 +861,11 @@ describe('routes the PR adds (demo-shop#4)', () => {
         });
         const check = renderCheckOutput(failing, links);
         expect(check).toMatchObject({ conclusion: 'failure', title: '1 error on a new endpoint · 1 new endpoint' });
-        expect(check.summary).toContain('1 error on a new endpoint reproduced out of 3 probe outcomes.');
+        expect(check.summary).toContain('1 error on a new endpoint reproduced out of 3 checks.');
         const body = renderReportComment(failing, links);
         expect(body).not.toContain('**Regression**');
         expect(body).toContain('- **Error on a new endpoint** `POST /orders/preview` · `preview-total`: no such route on main (404), 502 on this PR.');
-        expect(body).toContain('| `POST /orders/preview` · `preview-total` | 404 | 502 | Error on a new endpoint |');
+        expect(body).toContain('| 🔴 New endpoint error | `POST /orders/preview` · `preview-total` | 404 | 502 |');
     });
 
     it('a route the PR removes still fails as a regression', () => {
@@ -872,13 +910,21 @@ describe('what the PR describes (docs/runtime/intent-oracle.md)', () => {
         expect(RuntimeRunReportSchema.parse(kr7)).toBeTruthy();
         expect(renderCheckOutput(kr7, links)).toMatchObject({ conclusion: 'success', title: 'No regressions in what was tested · 1 new endpoint · 1 not what the PR describes' });
         const body = renderReportComment(kr7, links);
-        expect(body).toContain('**Not what the PR describes**');
+        expect(body).toContain('**PR expectations**');
         expect(body).toContain(
             "- `POST /orders/quote {\"item\":\"monitor\",\"quantity\":2,\"coupon\":\"SAVE20\"}`: the description says `'charge' is what the card is charged, so it must equal 'total'.` Expected `$.charge = $.total (320)`, received `400`.",
         );
         expect(body).toContain('1 of 2 assertions from what the PR describes held.');
-        expect(body).toContain('| `POST /orders/quote` · `intent-1` | 404 | 200 | Not what the PR describes |');
+        expect(body).toContain('| 🟡 PR expectation missed | `POST /orders/quote` · `intent-1` | 404 | 200 |');
         expect(body).not.toContain('**Regression**');
+    });
+
+    it('keeps expectations on a regression route to the request and the observed difference', () => {
+        const r = { ...kr7, paths: [quoteRoute({ verdict: 'finding', findingKind: 'behavior_change' }), mismatch] };
+        const body = renderReportComment(r, links);
+        expect(body).toContain('**PR expectations**');
+        expect(body).toContain('Expected `$.charge = $.total (320)`, received `400`.');
+        expect(body).not.toContain('the description says');
     });
 
     it('lists a described change with its sentence, never as a regression (kr-shop #12)', () => {
@@ -896,7 +942,7 @@ describe('what the PR describes (docs/runtime/intent-oracle.md)', () => {
         expect(body).toContain('**Described changes**');
         expect(body).toContain("- `GET /orders/:id`: differs from main as the description says: `'total' is 'unitPrice × quantity'.`");
         expect(body).toContain('1 of 1 assertion from what the PR describes held.');
-        expect(body).toContain('| `GET /orders/:id` | 200 | 200 | Described change |');
+        expect(body).toContain('| 🟡 Described change | `GET /orders/:id` | 200 | 200 |');
     });
 
     it('a linked task is named as the source of its sentence', () => {
@@ -1082,12 +1128,12 @@ describe('renderUndeliveredReportComment (the report could not be posted)', () =
     it('replaces the progress with the verdict and a link to the Run, nothing from the report', () => {
         expect(renderUndeliveredReportComment(report(), links)).toBe(
             [
-                '### Kody Runtime · 1 regression',
+                '### 🔴 Kody Proof · 1 regression',
                 '',
                 `Kody finished this Run but could not post the full report here. [Open in Kodus](${RUN_URL})`,
                 '',
                 '---',
-                'Last run on `a1b2c3d`',
+                'Commit `a1b2c3d`',
             ].join('\n'),
         );
     });
@@ -1143,7 +1189,7 @@ describe('nothing to test at runtime (planner-eval.md fix 1)', () => {
     it('the report is valid, and the comment says the PR does not change what runs and which files were read so', () => {
         expect(RuntimeRunReportSchema.safeParse(nothing).success).toBe(true);
         const body = renderReportComment(nothing, links);
-        expect(body).toContain('### Kody Runtime · Nothing to test at runtime');
+        expect(body).toContain('### 🟡 Kody Proof · Nothing to test at runtime');
         expect(body).toContain('does not change what the app does at runtime');
         expect(body).toContain(code('server/src/controllers/server.controller.ts'));
         expect(body).not.toContain('Why partly tested');

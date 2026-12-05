@@ -3,11 +3,11 @@ import { type FullReason, NOT_RUN_CAUSE_PHRASE, INFRA_SPECS_SHOWN, type SuiteChe
 import type { PublishEnvironment } from './publish-environment';
 import { codeExcerpt, type RuntimeLinks } from './render-runtime-comment';
 
-// The suite's own check (docs/runtime/e2e-suites.md section 10.1): `Kody Runtime e2e`, beside the Run's `Kody Runtime`. Every
+// The suite's own check (docs/runtime/e2e-suites.md section 10.1): `Kody Proof e2e`, beside the Run's `Kody Proof`. Every
 // sentence is the product's, written from the structured report; nothing of the Runtime's own text reaches the PR except the
 // bounded error of an annotation.
 
-export const KODY_RUNTIME_E2E_CHECK_NAME = 'Kody Runtime e2e';
+export const KODY_RUNTIME_E2E_CHECK_NAME = 'Kody Proof e2e';
 
 /** One check per environment the PR runs in, named with it, as the Run's check is. */
 export const suiteCheckNameOf = (env: PublishEnvironment): string => (env.key && env.name ? `${KODY_RUNTIME_E2E_CHECK_NAME} (${env.name})` : KODY_RUNTIME_E2E_CHECK_NAME);

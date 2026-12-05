@@ -87,7 +87,7 @@ export class CommentPublisher {
                 organizationAndTeamData,
                 repository: { id: repository.id, name: repository.name },
                 prNumber: scope.prNumber,
-                body: withCommentMarker(commentBodyOf(msg, links, fallback, target.workspace), marker),
+                body: withCommentMarker(commentBodyOf(msg, links, fallback, target.workspace, platformType), marker),
             };
             const done = fallback ? { fallback: true } : {};
 
@@ -272,11 +272,13 @@ function commentBodyOf(
     links: RuntimeLinks,
     fallback: boolean,
     workspace: PublishTarget['workspace'],
+    platformType: PlatformType,
 ): string {
     if (msg.progress) return renderProgressComment(msg.progress, links);
+    const collapsible = ![PlatformType.BITBUCKET, PlatformType.AZURE_REPOS].includes(platformType);
     return fallback
         ? renderUndeliveredReportComment(msg.report!, links)
-        : renderReportComment(msg.report!, links, workspace ? { workspace } : {});
+        : renderReportComment(msg.report!, links, { ...(workspace ? { workspace } : {}), collapsible });
 }
 
 /**

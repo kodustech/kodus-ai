@@ -44,7 +44,7 @@ export interface CommentSlotWait {
 }
 
 /** Name of the check run on the PR head. */
-export const KODY_RUNTIME_CHECK_NAME = 'Kody Runtime';
+export const KODY_RUNTIME_CHECK_NAME = 'Kody Proof';
 
 /** A repository as the product's integration config knows it. */
 export interface PublishRepository {

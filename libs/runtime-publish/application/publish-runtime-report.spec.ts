@@ -151,7 +151,7 @@ describe('a PR that runs in two environments', () => {
         await t.useCase.execute(final(clean, NEXT_RUN));
         const [own, shop] = t.codeManagement.createIssueComment.mock.calls.map((c) => c[0].body as string);
         expect(t.codeManagement.createIssueComment).toHaveBeenCalledTimes(2);
-        expect(own.startsWith('### Kody Runtime · 1 regression')).toBe(true);
+        expect(own.startsWith('### 🔴 Kody Proof · 1 regression')).toBe(true);
         expect(own).toContain('<!-- kody-runtime:comment -->');
         expect(shop).toMatch(/<!-- kody-runtime:comment env=[0-9a-f]{16} -->/);
         expect(shop).not.toContain('<!-- kody-runtime:comment -->');
@@ -159,8 +159,8 @@ describe('a PR that runs in two environments', () => {
 
         await t.useCase.execute(checkOf(RUN_ID, report()));
         await t.useCase.execute(checkOf(NEXT_RUN, clean));
-        expect(t.adapter.createCheckRun.mock.calls.map((c) => c[0].name)).toEqual(['Kody Runtime', 'Kody Runtime (demo-shop)']);
-        expect(t.adapter.findCheckRun.mock.calls.map((c) => c[0].name)).toEqual(['Kody Runtime', 'Kody Runtime (demo-shop)']);
+        expect(t.adapter.createCheckRun.mock.calls.map((c) => c[0].name)).toEqual(['Kody Proof', 'Kody Proof (demo-shop)']);
+        expect(t.adapter.findCheckRun.mock.calls.map((c) => c[0].name)).toEqual(['Kody Proof', 'Kody Proof (demo-shop)']);
     });
 
     it('a crash after creating one environment\'s comment adopts that one, never the other environment\'s', async () => {
@@ -189,7 +189,7 @@ describe('Runtime comment edited per phase (screen 6)', () => {
         expect(t.codeManagement.updateIssueComment).toHaveBeenCalledTimes(2);
         const last = t.codeManagement.updateIssueComment.mock.calls[1][0];
         expect(last.commentId).toBe(1001);
-        expect(last.body.startsWith('### Kody Runtime · 1 regression')).toBe(true);
+        expect(last.body.startsWith('### 🔴 Kody Proof · 1 regression')).toBe(true);
     });
 
     it('an earlier phase delivered late does not overwrite a later one', async () => {

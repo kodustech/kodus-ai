@@ -129,7 +129,7 @@ describe('GithubChecksService', () => {
                 repository: mockRepository,
                 headSha: 'sha',
                 status: CheckStatus.IN_PROGRESS,
-                name: 'Kody Runtime e2e',
+                name: 'Kody Proof e2e',
                 output: { title: 't', summary: 's', annotations: [{ path: 'a.ts', startLine: 3, endLine: 3, level: 'failure', message: 'm' }] },
             });
             expect(mockOctokit.checks.create.mock.calls[0][0].output.annotations).toEqual([{ path: 'a.ts', start_line: 3, end_line: 3, annotation_level: 'failure', message: 'm' }]);
@@ -588,7 +588,7 @@ describe('GithubChecksService', () => {
             organizationAndTeamData: mockOrganizationAndTeamData,
             repository: { owner: 'acme', name: 'widgets' },
             sha: 'sha123',
-            context: 'Kody Runtime',
+            context: 'Kody Proof',
             description: 'No regressions in what was tested',
             targetUrl: 'https://app.kodus.test/runtime/runs/run-1',
         };
@@ -615,7 +615,7 @@ describe('GithubChecksService', () => {
                 repo: 'widgets',
                 sha: 'sha123',
                 state,
-                context: 'Kody Runtime',
+                context: 'Kody Proof',
                 description: 'No regressions in what was tested',
                 target_url: 'https://app.kodus.test/runtime/runs/run-1',
             });

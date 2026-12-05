@@ -71,7 +71,7 @@ const schema = `runtime_publications_it_${process.pid}`;
 
     it('a check slot is held by one delivery at a time and keeps the highest order published (V-02)', async () => {
         const checks = new TypeOrmCheckSlotStore(new TypeOrmSql(source));
-        const ref = { organizationId: 'org-a', repositoryId: 'repo-1', headSha: 'c'.repeat(40), checkName: 'Kody Runtime' };
+        const ref = { organizationId: 'org-a', repositoryId: 'repo-1', headSha: 'c'.repeat(40), checkName: 'Kody Proof' };
         const held = await Promise.all(Array.from({ length: 6 }, (_, i) => checks.acquire(ref, `owner-${i}`, NOW)));
         expect(held.filter(Boolean)).toHaveLength(1);
         const owner = held.find(Boolean)!.leaseOwner!;

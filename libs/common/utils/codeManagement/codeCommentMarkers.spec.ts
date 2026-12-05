@@ -100,6 +100,7 @@ describe('hasKodyMarker and the Kody Runtime', () => {
         '@kody runtime',
         '  @kody runtime --again',
         '### Kody Runtime · No regressions\n\n<!-- kody-runtime:comment -->',
+        '### 🟢 Kody Proof · No regressions in what was tested\n\n<!-- kody-runtime:comment -->',
         'body\n<!-- kody-runtime:comment env=staging -->',
         'reply\n<!-- kody-runtime:skipped:0123456789abcdef01234567 -->',
     ])('marks the command and the Runtime own comments: %j', (text) => {
