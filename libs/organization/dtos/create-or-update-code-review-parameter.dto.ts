@@ -1,3 +1,7 @@
+import {
+    humanReviewLabelMaxLength,
+    humanReviewLabelPattern,
+} from '@libs/code-review/domain/approval/human-review-label-name';
 import { Transform, Type } from 'class-transformer';
 import { MAX_RISK_CRITERIA } from '@libs/core/infrastructure/config/types/general/risk-rule-ids';
 import {
@@ -1009,6 +1013,16 @@ class CodeReviewConfigWithoutLLMProviderDto {
     @ArrayMaxSize(100)
     @IsString({ each: true })
     approvalSensitivePaths?: string[];
+
+    @IsOptional()
+    @IsBoolean()
+    humanReviewLabelEnabled?: boolean;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(humanReviewLabelMaxLength)
+    @Matches(humanReviewLabelPattern)
+    humanReviewLabelName?: string;
 
     @IsOptional()
     @IsBoolean()

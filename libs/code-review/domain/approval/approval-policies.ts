@@ -6,6 +6,7 @@ import {
 } from '@libs/core/infrastructure/config/types/general/approval-policies';
 import type { CodeReviewConfig } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import {
+    riskSnapshotMismatch,
     riskApprovalVeto,
     type RiskAssessmentResult,
 } from '../risk/risk-assessment';
@@ -197,7 +198,17 @@ export async function evaluateApprovalPolicies(
         baseSha: input.currentBaseSha,
         description: input.currentDescription,
     });
-    if (veto) return hold(veto);
+    if (veto)
+        return {
+            ...hold(veto),
+            ...(input.risk?.status === 'assessed' &&
+                input.risk.riskIdentified &&
+                !riskSnapshotMismatch(input.risk, {
+                    headSha: input.currentHeadSha,
+                    baseSha: input.currentBaseSha,
+                    description: input.currentDescription,
+                }) && { requiresHumanApproval: true as const }),
+        };
     if (input.sensitivePaths?.length) {
         if (!input.files?.length || input.files.some((file) => !file.filename))
             return hold('The complete PR file list could not be verified.');
@@ -206,11 +217,17 @@ export async function evaluateApprovalPolicies(
                 isFileMatchingGlob(path, input.sensitivePaths),
             )
         ) {
-            return hold('The PR changes a file requiring human approval.');
+            return {
+                ...hold('The PR changes a file requiring human approval.'),
+                requiresHumanApproval: true,
+            };
         }
     }
     if (!policies.some((policy) => policy.enabled))
-        return hold('No approval policies are enabled.');
+        return {
+            ...hold('No approval policies are enabled.'),
+            requiresHumanApproval: true,
+        };
     const membershipCache = new Map<string, Promise<TeamMembership>>();
     const membership = (team: string, author: string) => {
         const key = `${normalize(team)}\0${author}`;
@@ -273,6 +290,9 @@ export async function evaluateApprovalPolicies(
     }
     return {
         kind: 'out-of-scope',
+        ...(results.every((result) => result.status !== 'unavailable') && {
+            requiresHumanApproval: true as const,
+        }),
         reason: `No approval policy matched.\n${results
             .filter((result) => result.status !== 'disabled')
             .map(

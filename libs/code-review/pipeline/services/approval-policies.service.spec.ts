@@ -1,3 +1,4 @@
+import { prRiskDescriptionKey } from '@libs/code-review/domain/risk/risk-configuration';
 import {
     ApprovalPoliciesService,
     type ApprovalPoliciesRequest,
@@ -442,3 +443,35 @@ it('decides on fixed conditions alone: no risk veto, no instruction call, no fin
         'out-of-scope',
     );
 });
+
+it.each(['current', 'stale head', 'stale base', 'stale description'])(
+    'marks only verified risk for human approval (%s)',
+    async (scenario) => {
+        const input = request({
+            risk: {
+                status: 'assessed',
+                riskIdentified: true,
+                reason: 'risk',
+                snapshot: {
+                    organizationId: 'org',
+                    repositoryId: 'repo',
+                    prNumber: 4,
+                    assessmentKey: 'assessment',
+                    headSha: scenario === 'stale head' ? 'older' : 'head',
+                    baseSha: scenario === 'stale base' ? 'older' : 'base',
+                    descriptionKey:
+                        scenario === 'stale description'
+                            ? 'older'
+                            : prRiskDescriptionKey(live),
+                },
+            },
+        });
+        input.config.riskAssessmentActive = true;
+        const { decision } = await service().evaluate(input);
+        expect(decision.kind).toBe('hold');
+        expect(decision.requiresHumanApproval === true).toBe(
+            scenario === 'current',
+        );
+        expect(LLM.run).not.toHaveBeenCalled();
+    },
+);

@@ -27,7 +27,10 @@ import {
     riskRulesFor,
 } from '@libs/code-review/domain/risk/assess-pr-risk';
 import { reviewsOnlyIgnoredFiles } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
-import { riskApprovalVeto } from '@libs/code-review/domain/risk/risk-assessment';
+import {
+    riskApprovalVeto,
+    riskSnapshotMismatch,
+} from '@libs/code-review/domain/risk/risk-assessment';
 import {
     CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN,
     IConditionalApprovalAccessService,
@@ -184,7 +187,7 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
             organizationAndTeamData,
             repository,
             prNumber: pullRequest.number,
-            includeLabels: !!policy.labels?.length,
+            includeLabels: true,
         });
         const liveHold =
             reviewedSnapshotHoldReason(livePr, {
@@ -209,6 +212,7 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
             return this.updateContext(context, (draft) => {
                 draft.approvalDecision = {
                     kind: 'out-of-scope',
+                    requiresHumanApproval: true,
                     reason:
                         authorScope.reason ??
                         'The PR author is outside the approval scope.',
@@ -329,6 +333,13 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
             ? {
                   kind: 'hold' as const,
                   reason: sharedVeto,
+                  ...(sharedRisk?.status === 'assessed' &&
+                      sharedRisk.riskIdentified &&
+                      !riskSnapshotMismatch(sharedRisk, {
+                          headSha,
+                          baseSha: livePr.base?.sha,
+                          description: livePr,
+                      }) && { requiresHumanApproval: true as const }),
                   ...(evaluateApproval({
                       ...approvalInput,
                       policy: policy && { ...policy, assessRisk: false },
