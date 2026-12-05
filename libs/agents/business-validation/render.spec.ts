@@ -289,6 +289,44 @@ describe('a met task', () => {
     });
 });
 
+describe('a met task with documents Kody did not read (#2724)', () => {
+    const metWith = (unreadDocuments?: string[]) => {
+        const met = outcome({ passed: true });
+        met.passed = true;
+        met.checks[0].verdict.requirements =
+            met.checks[0].verdict.requirements!.filter(
+                (r) => r.state === 'met',
+            );
+        met.checks[0].verdict.outOfScope = [];
+        met.checks[0].task.unreadDocuments = unreadDocuments;
+        return met;
+    };
+
+    it('says the coverage is incomplete and names what was not read', () => {
+        const comment = renderComment(
+            metWith([
+                'artifact #4 qa.md (over the 3-document limit)',
+                'artifact #3 big.md (only read in part, cut at the size limit)',
+            ]),
+        );
+
+        expect(comment).toContain(
+            'All requirements read are met · coverage incomplete',
+        );
+        expect(comment).not.toContain('All requirements met');
+        expect(comment).toContain(
+            '> ⚠️ Coverage incomplete: not read, so not checked: artifact #4 qa.md (over the 3-document limit); artifact #3 big.md (only read in part, cut at the size limit). Requirements in them may be missing from this PR.',
+        );
+    });
+
+    it('stays as it was when every document was read', () => {
+        const comment = renderComment(metWith(undefined));
+
+        expect(comment).toContain('All requirements met');
+        expect(comment).not.toContain('Coverage incomplete');
+    });
+});
+
 describe('the met summary names each row once', () => {
     it('names two rows by their own words when their labels read the same (AC #1 and AC01)', () => {
         const met = outcome({ passed: true });

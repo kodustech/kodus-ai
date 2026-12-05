@@ -112,6 +112,9 @@ export function toRunTasks(result: BusinessValidationResult): RunTask[] {
             requirements: check.verdict.requirements ?? [],
             outOfScope: check.verdict.outOfScope ?? [],
             textHash: check.textHash ?? taskTextHash(check.task),
+            ...(check.task.unreadDocuments?.length
+                ? { unreadDocuments: check.task.unreadDocuments }
+                : {}),
         }));
     }
     return [];
@@ -285,6 +288,9 @@ export function buildRun(
         ...(extra.previewId ? { previewId: extra.previewId } : {}),
         outcome: outcome.kind,
         ...(outcome.kind === 'skipped' ? { skipReason: outcome.reason } : {}),
+        ...(outcome.kind === 'skipped' && outcome.timeout
+            ? { timeout: outcome.timeout }
+            : {}),
         ...(outcome.kind === 'validated' ? { passed: outcome.passed } : {}),
         ...(outcome.kind === 'task_required' ||
         (outcome.kind === 'task_missing' && outcome.required)
@@ -341,6 +347,9 @@ export function outcomeFromRun(
                 title: t.title,
                 url: t.url,
                 updatedAt: t.updatedAt,
+                ...(t.unreadDocuments?.length
+                    ? { unreadDocuments: t.unreadDocuments }
+                    : {}),
             },
             ...(t.intent
                 ? {

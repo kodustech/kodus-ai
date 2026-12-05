@@ -176,6 +176,12 @@ function renderTaskSection(check: TaskCheck, context: RenderContext): string {
         // A model that answered in prose: show what it said.
         lines.push(verdict.summary);
     }
+    if (task.unreadDocuments?.length) {
+        lines.push(
+            '',
+            `> ⚠️ Coverage incomplete: not read, so not checked: ${task.unreadDocuments.join('; ')}. Requirements in them may be missing from this PR.`,
+        );
+    }
     if (verdict.scopeMismatch) {
         lines.push(
             '',
@@ -223,9 +229,11 @@ function headline(check: TaskCheck): string {
     ].filter((f) => f.n);
 
     if (!blockers.missing && !blockers.partial && !blockers.notInTask) {
-        return manual
-            ? `All requirements met · ${manual} to check manually`
+        // Met only as far as Kody read: not every document of the task (#2724).
+        const met = check.task.unreadDocuments?.length
+            ? 'All requirements read are met · coverage incomplete'
             : 'All requirements met';
+        return manual ? `${met} · ${manual} to check manually` : met;
     }
     const toMerge = found.filter((f) => f.blocks).map((f) => f.text);
     const rest = found.filter((f) => !f.blocks).map((f) => f.text);

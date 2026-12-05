@@ -117,6 +117,12 @@ export interface Task {
      */
     coverageNotes?: string[];
     /**
+     * The same documents by name and why (`artifact #4 qa.md (over the
+     * 3-document limit)`), for the PR comment and page: a check that passed
+     * without them says so (#2724).
+     */
+    unreadDocuments?: string[];
+    /**
      * Raw text of documents read with the task (GitHub issue artifacts), by
      * label, so acceptance criteria can be detected in them. Never shown to
      * the judge as such: `description` already carries them, quoted.
@@ -329,7 +335,13 @@ export type BusinessValidationOutcome =
      * Nothing was judged. `message` explains why, for a door that must answer
      * (command, CLI); the automatic review posts nothing.
      */
-    | { kind: 'skipped'; reason: SkipReason; message: string };
+    | {
+          kind: 'skipped';
+          reason: SkipReason;
+          message: string;
+          /** For `judge_timeout`: the model and the limit it ran out of. */
+          timeout?: { model?: string; seconds: number; overridden?: boolean };
+      };
 
 export interface BusinessValidationResult {
     outcome: BusinessValidationOutcome;

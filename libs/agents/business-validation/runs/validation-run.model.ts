@@ -34,6 +34,8 @@ export interface RunTask {
     outOfScope: OutOfScopeChange[];
     /** The task's text as judged, hashed: a re-check carries acceptances by likeness only onto the same text. */
     textHash?: string;
+    /** Documents of the task that were not read in full, by name and why (#2724). */
+    unreadDocuments?: string[];
 }
 
 /** The PR comment a run wrote, with the ids each platform needs to edit it. */
@@ -43,6 +45,15 @@ export interface RunComment {
     noteId?: number | string;
     /** Azure Repos: the thread the comment opened. */
     threadId?: number | string;
+}
+
+/** A judge that ran out of time: what the PR page names (#2747). */
+export interface RunTimeout {
+    /** The team's own model; absent when Kodus runs the judge. */
+    model?: string;
+    seconds: number;
+    /** The repository or directory sets its own model, which wins over Routing. */
+    overridden?: boolean;
 }
 
 /** Who wrote the PR's code, from its commits (UC-42). */
@@ -101,6 +112,10 @@ export class BusinessValidationRunModel extends CoreDocument {
     /** Why nothing was judged, for `skipped`. */
     @Prop({ type: String, required: false })
     skipReason?: string;
+
+    /** For `judge_timeout`: the model and the limit it ran out of. */
+    @Prop({ type: Object, required: false })
+    timeout?: RunTimeout;
 
     /** For `validated`: whether the check passed. */
     @Prop({ type: Boolean, required: false })

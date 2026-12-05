@@ -206,6 +206,15 @@ export type IntentPullRequest = {
     details: Array<{ state?: string; text: string }>;
 };
 
+/** Mirrors `RunTimeout` in libs/agents/business-validation/runs/validation-run.model.ts. */
+export type BusinessLogicTimeout = {
+    /** The team's own model; absent when Kodus runs the judge. */
+    model?: string;
+    seconds: number;
+    /** The repository sets its own model, which wins over Routing. */
+    overridden?: boolean;
+};
+
 /** Mirrors `PullRequestBusinessLogic` in libs/agents/business-validation/runs/pull-request-view.ts. */
 export type PullRequestBusinessLogic = {
     status: "met" | "gaps" | "not_checked";
@@ -215,17 +224,22 @@ export type PullRequestBusinessLogic = {
     notChecked?: NotCheckedReason;
     /** The exact reason, for advice that fits it; older APIs leave it out. */
     notCheckedReason?: string;
+    /** For a judge that ran out of time: the model and the limit. */
+    timeout?: BusinessLogicTimeout;
     /** A re-check after this result that was skipped; the result still stands. */
     skippedSince?: {
         checkedAt: string;
         notChecked?: NotCheckedReason;
         notCheckedReason?: string;
+        timeout?: BusinessLogicTimeout;
     };
     tasks: Array<{
         tracker: string;
         id: string;
         title?: string;
         url?: string;
+        /** Documents of the task not read in full, by name and why. */
+        unreadDocuments?: string[];
         requirements: Array<{
             requirement: string;
             source?: string;

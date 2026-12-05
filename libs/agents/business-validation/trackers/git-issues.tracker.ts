@@ -118,6 +118,9 @@ export class GitIssuesTracker extends McpTaskTracker {
                 ...(artifacts?.coverageNotes
                     ? { coverageNotes: artifacts.coverageNotes }
                     : {}),
+                ...(artifacts?.unreadDocuments
+                    ? { unreadDocuments: artifacts.unreadDocuments }
+                    : {}),
                 links: artifacts?.documents.length
                     ? { ...links, documents: artifacts.documents }
                     : links,

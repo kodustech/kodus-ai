@@ -1,4 +1,10 @@
-import { buildRun, detectAuthor, sameResult } from './run-mapping';
+import {
+    buildRun,
+    detectAuthor,
+    outcomeFromRun,
+    sameResult,
+    toRunTasks,
+} from './run-mapping';
 
 describe('detectAuthor', () => {
     it('names the coding agent from a Co-Authored-By trailer', () => {
@@ -68,6 +74,82 @@ describe('buildRun: a PR waiting on its tracker (UC-22)', () => {
         const run = buildRun(request('cli'), skipped as any);
         expect(run.pendingRecheck).toBeUndefined();
         expect(run.pendingSince).toBeUndefined();
+    });
+});
+
+describe('buildRun: a judge that ran out of time (#2747)', () => {
+    const request = {
+        door: 'auto' as const,
+        organizationAndTeamData: { organizationId: 'org-1' },
+        repository: { id: 'repo-1', name: 'notes' },
+        pullRequest: { number: 12 },
+        diff: '',
+    };
+    const result = (outcome: Record<string, unknown>) =>
+        ({ outcome, references: [], attempts: [], trackers: [] }) as any;
+
+    it('keeps the model and the limit, which the PR page names', () => {
+        const run = buildRun(
+            request,
+            result({
+                kind: 'skipped',
+                reason: 'judge_timeout',
+                message: 'timed out',
+                timeout: { model: 'glm-5.3-flash', seconds: 300 },
+            }),
+        );
+
+        expect(run.skipReason).toBe('judge_timeout');
+        expect(run.timeout).toEqual({ model: 'glm-5.3-flash', seconds: 300 });
+    });
+
+    it('records no timeout for any other skip', () => {
+        const run = buildRun(
+            request,
+            result({ kind: 'skipped', reason: 'judge_failed', message: 'x' }),
+        );
+
+        expect(run).not.toHaveProperty('timeout');
+    });
+});
+
+describe('toRunTasks: documents not read (#2724)', () => {
+    it('keeps them on the run, and a run rebuilt for a re-render carries them back', () => {
+        const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+        const [task] = toRunTasks({
+            outcome: {
+                kind: 'validated',
+                checks: [
+                    {
+                        task: {
+                            tracker: 'GitHub',
+                            id: '#81',
+                            description: '',
+                            unreadDocuments: unread,
+                        },
+                        verdict: {
+                            needsMoreInfo: false,
+                            summary: '',
+                            requirements: [],
+                            outOfScope: [],
+                        },
+                        passed: true,
+                        readAt: '2026-12-04T20:00:00.000Z',
+                    },
+                ],
+                thinTasks: [],
+                passed: true,
+                unseenFiles: [],
+            },
+            references: [],
+            attempts: [],
+            trackers: [],
+        } as any);
+
+        expect(task.unreadDocuments).toEqual(unread);
+        expect(outcomeFromRun([task]).checks[0].task.unreadDocuments).toEqual(
+            unread,
+        );
     });
 });
 

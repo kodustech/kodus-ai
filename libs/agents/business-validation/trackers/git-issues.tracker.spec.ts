@@ -321,6 +321,9 @@ describe('GitIssuesTracker: GitHub issue artifacts', () => {
         expect(task.coverageNotes).toEqual([
             note('the artifact list could not be verified'),
         ]);
+        expect(task.unreadDocuments).toEqual([
+            'the artifact list could not be verified',
+        ]);
         expect(taskText).toBe(
             taskTextOf(
                 `${BODY}\n\n${fenced('artifact #1 qa.md', 'Returns 422.')}`,
@@ -479,7 +482,7 @@ describe('GitIssuesTracker: GitHub issue artifacts', () => {
     });
 
     it('names the artifacts left out past the document cap instead of dropping them silently', async () => {
-        const { taskText } = await read(
+        const { task, taskText } = await read(
             issue({
                 artifacts: [
                     artifact(1, 'a.md', 'Criterion alpha.'),
@@ -500,6 +503,10 @@ describe('GitIssuesTracker: GitHub issue artifacts', () => {
                 note('artifact #4 d.md (over the 3-document limit)'),
             ),
         );
+        // By name, for the PR comment and page too (#2724 QA).
+        expect(task.unreadDocuments).toEqual([
+            'artifact #4 d.md (over the 3-document limit)',
+        ]);
     });
 
     it('keeps injected instructions inside the artifact as data', async () => {

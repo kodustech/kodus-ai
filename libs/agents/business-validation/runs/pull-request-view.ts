@@ -1,7 +1,7 @@
 import type { CodeLocation, RequirementState } from '../judge/validation.types';
 import { location } from '../render';
 import { notChecked, type NotCheckedReason } from './run-classification';
-import type { RunTask } from './validation-run.model';
+import type { RunTask, RunTimeout } from './validation-run.model';
 import type { ValidationRunRecord } from './validation-run.repository';
 
 /** A task as every Business Logic list names it. */
@@ -45,8 +45,12 @@ export interface PullRequestBusinessLogic {
     notChecked?: NotCheckedReason;
     /** The exact reason (a skip reason, or an outcome such as `task_too_thin`), for advice that fits it. */
     notCheckedReason?: string;
+    /** For `judge_timeout`: the model and the limit it ran out of (#2747). */
+    timeout?: RunTimeout;
     tasks: Array<
         TaskRef & {
+            /** Documents of the task not read in full, by name and why (#2724). */
+            unreadDocuments?: string[];
             requirements: PullRequestRequirement[];
             outOfScope: Array<{
                 change: string;
@@ -62,6 +66,7 @@ export interface PullRequestBusinessLogic {
         checkedAt: string;
         notChecked?: NotCheckedReason;
         notCheckedReason?: string;
+        timeout?: RunTimeout;
     };
 }
 
@@ -107,6 +112,9 @@ export function pullRequestView({
                                 notCheckedReason: skipped.reason,
                             }
                           : {}),
+                      ...(skippedSince.timeout
+                          ? { timeout: skippedSince.timeout }
+                          : {}),
                   },
               }
             : {}),
@@ -119,6 +127,7 @@ export function pullRequestView({
             ...(why
                 ? { notChecked: why.group, notCheckedReason: why.reason }
                 : {}),
+            ...(latest.timeout ? { timeout: latest.timeout } : {}),
             tasks: latest.tasks.map((t) => ({
                 ...taskRef(t),
                 requirements: [],
@@ -134,6 +143,9 @@ export function pullRequestView({
         status: latest.passed ? 'met' : 'gaps',
         tasks: latest.tasks.map((t) => ({
             ...taskRef(t),
+            ...(t.unreadDocuments?.length
+                ? { unreadDocuments: t.unreadDocuments }
+                : {}),
             requirements: (t.requirements ?? []).map((r) => {
                 const where = firstPlace(r.evidence);
                 return {

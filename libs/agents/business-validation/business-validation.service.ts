@@ -605,10 +605,15 @@ export class BusinessValidationService {
                 };
             }
             if (timedOut) {
-                return skip(
-                    'judge_timeout',
-                    messages.judgeTimeoutMessage(timedOut.timedOut),
-                );
+                return {
+                    ...(await skip(
+                        'judge_timeout',
+                        messages.judgeTimeoutMessage(timedOut.timedOut),
+                    )),
+                    // The PR page names them too: on the automatic review
+                    // nothing is posted on the PR (#2747).
+                    timeout: timedOut.timedOut,
+                } as BusinessValidationOutcome;
             }
             return skip('judge_failed', messages.judgeFailedMessage());
         }
