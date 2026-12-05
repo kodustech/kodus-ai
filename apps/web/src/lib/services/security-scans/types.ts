@@ -11,6 +11,26 @@ export type SecurityScanBudget = {
     maxTokens?: number;
 };
 
+type ContractLocation = {
+    repository: {
+        id: string;
+        platform: string;
+        host: string;
+        fullName: string;
+        revision: string;
+    };
+    file: string;
+    line: number;
+};
+
+export type ContractFinding = {
+    exchange: string;
+    routingKey: string;
+    missing: string[];
+    publisher: ContractLocation;
+    subscriber: ContractLocation;
+};
+
 export type SecurityScan = {
     uuid: string;
     organizationId: string;
@@ -20,6 +40,7 @@ export type SecurityScan = {
         name: string;
         fullName: string;
         platform: string;
+        host?: string;
         defaultBranch: string;
     };
     status: SecurityScanStatus;
@@ -59,6 +80,12 @@ export type SecurityScan = {
     modelName?: string;
     /** The model picked for this scan; the Deep scan routing's when unset. */
     modelId?: string;
+    includeLinkedRepositories?: boolean;
+    contractReport?: {
+        partial: boolean;
+        repositoriesReviewed: number;
+        findings: ContractFinding[];
+    };
     mode?: SecurityScanMode;
     scheduleId?: string;
     error?: string;
@@ -77,6 +104,7 @@ export type StartSecurityScanPayload = {
     repositoryId: string;
     mode?: SecurityScanMode;
     modelId?: string;
+    includeLinkedRepositories?: boolean;
 } & SecurityScanBudget;
 
 export type ScanCadence = "daily" | "weekly";
@@ -89,6 +117,7 @@ export type SecurityScanSchedule = {
     budget: SecurityScanBudget;
     mode: SecurityScanMode;
     modelId?: string;
+    includeLinkedRepositories?: boolean;
     enabled: boolean;
     nextRunAt: string;
     lastRunAt?: string;
@@ -102,6 +131,7 @@ export type SaveScanSchedulePayload = {
     cadence: ScanCadence;
     mode?: SecurityScanMode;
     modelId?: string;
+    includeLinkedRepositories?: boolean;
     enabled?: boolean;
 } & SecurityScanBudget;
 

@@ -7,6 +7,7 @@
  */
 import {
     BadRequestException,
+    ForbiddenException,
     HttpException,
     HttpStatus,
     Inject,
@@ -69,6 +70,7 @@ export interface SaveScheduleInput {
     modelId?: string;
     /** Omitted: the schedule keeps its state (a new one starts enabled). */
     enabled?: boolean;
+    includeLinkedRepositories?: boolean;
     requestedBy?: { userId?: string; email?: string };
 }
 
@@ -143,6 +145,23 @@ export class SecurityScanSchedulesUseCase {
             input.organizationAndTeamData.organizationId,
             repositoryKey,
         );
+        const otherOwner =
+            existing?.createdBy?.userId &&
+            existing.createdBy.userId !== input.requestedBy?.userId;
+        if (input.includeLinkedRepositories && !input.requestedBy?.userId) {
+            throw new BadRequestException(
+                'A linked repository schedule needs an owner.',
+            );
+        }
+        if (
+            input.includeLinkedRepositories &&
+            !existing?.includeLinkedRepositories &&
+            otherOwner
+        ) {
+            throw new ForbiddenException(
+                'Only the schedule owner can opt in to linked repository review.',
+            );
+        }
         const next =
             existing && existing.cadence === input.cadence
                 ? undefined
@@ -162,11 +181,19 @@ export class SecurityScanSchedulesUseCase {
                 budget: input.budget,
                 mode: input.mode ?? 'incremental',
                 modelId: input.modelId,
+                // Another editor saving the current opt-in must not re-enable
+                // a schedule whose owner switched it off after the read.
+                includeLinkedRepositories:
+                    input.includeLinkedRepositories && otherOwner
+                        ? undefined
+                        : input.includeLinkedRepositories,
                 // Omitted, the stored state stays (editing a paused schedule
                 // does not resume it); a new schedule starts enabled.
                 enabled: input.enabled,
                 nextRunAt: next,
-                createdBy: input.requestedBy,
+                createdBy: existing?.createdBy?.userId
+                    ? undefined
+                    : input.requestedBy,
             },
         );
     }
@@ -265,7 +292,12 @@ export class SecurityScanSchedulesUseCase {
                     mode: schedule.mode,
                     modelId: schedule.modelId,
                     scheduleId: schedule.uuid,
-                    requestedBy: { email: 'schedule' },
+                    ...(schedule.includeLinkedRepositories && {
+                        includeLinkedRepositories: true,
+                    }),
+                    requestedBy: schedule.includeLinkedRepositories
+                        ? schedule.createdBy
+                        : { email: 'schedule' },
                 });
                 await this.schedules.recordRun(schedule.uuid, {
                     lastRunAt,

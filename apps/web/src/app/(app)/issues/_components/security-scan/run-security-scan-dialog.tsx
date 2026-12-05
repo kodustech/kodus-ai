@@ -39,6 +39,7 @@ import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { extractRejectionMessage } from "src/core/utils/extract-error-message";
 import { hasPermission } from "src/core/utils/permission-map";
 
+import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
 import { useScanModels } from "../../../deep-scan/_components/use-scan-models";
 import {
@@ -106,6 +107,8 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
 
     const [repositoryId, setRepositoryId] = useState("");
     const [mode, setMode] = useState<SecurityScanMode>("incremental");
+    const [includeLinkedRepositories, setIncludeLinkedRepositories] =
+        useState(false);
     const [modelId, setModelId] = useState(ROUTING_MODEL);
     const scanModels = useScanModels();
     const [limitBy, setLimitBy] = useState<LimitBy>("usd");
@@ -141,6 +144,7 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                 teamId,
                 repositoryId,
                 mode,
+                includeLinkedRepositories,
                 ...(modelId === ROUTING_MODEL ? {} : { modelId }),
                 ...(limitValue === undefined
                     ? {}
@@ -236,6 +240,12 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                                 </FormControl.Helper>
                             )}
                     </FormControl.Root>
+
+                    <IncludeLinkedRepositories
+                        checked={includeLinkedRepositories}
+                        disabled={submitting}
+                        onChange={setIncludeLinkedRepositories}
+                    />
 
                     <FormControl.Root>
                         <FormControl.Label htmlFor="security-scan-mode">

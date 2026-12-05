@@ -68,3 +68,7 @@ Scoring hashes are captured when the runner starts, not after a long run.
 > - **Cost:** one verifier run per labelled finding (about $0.02 each on DeepSeek V4 Flash) plus one comparison per issue with a candidate.
 
 The dataset is a production scan's stored issues with a judged verdict, expected severity and duplicate clusters. It describes real vulnerabilities of the scanned repository, possibly unfixed, so it never lives in this public repository: Kodus keeps its own in the private `kodustech/kodus-eval-runs` (`gold/deep-scan-<repo>-<version>.json`, with the judges and dates). The verify stage calls `SecurityScanEngine.verifyReported`, the check a scan runs on each finding before it ships, over production's sandbox at the scanned commit; the consolidate stage calls `consolidateOpenIssues`, what the end of a scan runs over a repository's open issues. Folds outside a labelled cluster are listed for a person to read: a cluster the first-pass labels missed, or a wrong fold.
+
+## Linked RabbitMQ contracts
+
+Run `node evals/security-scan/rabbit-contracts.js` for the static NestJS contract check. The same production reader compares each producer and subscriber in isolation, then as a linked pair. The four cases cover omitted scope, supplied scope, a subscriber that rejects a missing field, and equal routing keys on different exchanges. A case passes only with the expected count, complete fixture coverage and both source citations on every finding. The runner exits nonzero on a failed case.

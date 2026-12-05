@@ -82,6 +82,21 @@ function setup() {
 const now = new Date('2026-11-24T03:01:00Z');
 
 describe('SecurityScanSchedulesUseCase', () => {
+    it('uses the schedule owner for opt-in contract review when the cron fires', async () => {
+        const { useCase, schedules, start } = setup();
+        const createdBy = { userId: 'owner' };
+        schedules.findDue.mockResolvedValue([
+            schedule({ includeLinkedRepositories: true, createdBy }),
+        ]);
+        expect(await useCase.runDue(now)).toBe(1);
+        expect(start.execute).toHaveBeenCalledWith(
+            expect.objectContaining({
+                includeLinkedRepositories: true,
+                requestedBy: createdBy,
+            }),
+        );
+    });
+
     it('starts a due scan as the schedule says, after claiming it', async () => {
         const { useCase, schedules, start } = setup();
 
@@ -203,6 +218,34 @@ describe('SecurityScanSchedulesUseCase', () => {
                 lastError: DEEP_SCAN_NOT_ENABLED_MESSAGE,
             }),
         );
+    });
+
+    it('keeps the owner on edits and requires their opt-in to expand the scan', async () => {
+        const { useCase, schedules } = setup();
+        const createdBy = { userId: 'owner' };
+        const input = {
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            repositoryId: 'repo-1',
+            cadence: 'daily' as const,
+            budget: { maxUsd: 5 },
+            includeLinkedRepositories: true,
+            requestedBy: { userId: 'editor' },
+        };
+        schedules.find.mockResolvedValue(schedule({ createdBy }));
+        await expect(useCase.save(input)).rejects.toThrow(
+            'Only the schedule owner',
+        );
+        schedules.find.mockResolvedValue(
+            schedule({ createdBy, includeLinkedRepositories: true }),
+        );
+        await useCase.save(input);
+        expect(schedules.save.mock.calls[0][2].createdBy).toBeUndefined();
+        expect(
+            schedules.save.mock.calls[0][2].includeLinkedRepositories,
+        ).toBeUndefined();
     });
 
     it('saves a schedule with its first run and incremental by default', async () => {

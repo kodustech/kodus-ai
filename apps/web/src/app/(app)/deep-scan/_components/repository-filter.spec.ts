@@ -1,0 +1,41 @@
+import { repositoryFilter, repositoryKey } from "./repository-filter";
+
+const github = {
+    id: "7",
+    platform: "github",
+    host: "github.com",
+    name: "shop",
+};
+const gitlab = {
+    id: "7",
+    platform: "gitlab",
+    host: "gitlab.com",
+    name: "billing",
+};
+
+it("restores unambiguous legacy links and keeps one option for renamed repositories", () => {
+    const filter = repositoryFilter(
+        [github, { ...github, name: "old-name" }],
+        "7",
+    );
+    expect(filter.value).toBe(repositoryKey(github));
+    expect(filter.options).toEqual([{ id: filter.value, fullName: "shop" }]);
+});
+
+it("selects only one instance for colliding provider IDs", () => {
+    const filter = repositoryFilter([github, gitlab], repositoryKey(gitlab));
+    expect(filter.options).toHaveLength(2);
+    expect(
+        [github, gitlab].filter((r) => repositoryKey(r) === filter.value),
+    ).toEqual([gitlab]);
+});
+
+it("keeps missing and ambiguous legacy selections clearable without matching other repos", () => {
+    for (const repos of [[], [github, gitlab]]) {
+        const filter = repositoryFilter(repos, "7");
+        expect(filter.options).toContainEqual({ id: "7", fullName: "7" });
+        expect(repos.some((r) => repositoryKey(r) === filter.value)).toBe(
+            false,
+        );
+    }
+});
