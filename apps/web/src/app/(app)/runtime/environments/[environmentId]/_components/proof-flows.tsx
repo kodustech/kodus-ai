@@ -414,8 +414,11 @@ function FlowCard({
         );
     };
 
+    const visibleSpecs = expanded ? flow.specs : flow.specs.slice(0, 3);
+    const hiddenCount = Math.max(0, flow.specs.length - visibleSpecs.length);
+
     return (
-        <div className="bg-card-lv2/40 border-card-lv3 rounded-xl border p-4 transition-colors">
+        <div className="bg-card-lv2/40 border-card-lv3 rounded-xl border px-4 py-3 transition-colors">
             <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -433,34 +436,49 @@ function FlowCard({
                             {flow.description}
                         </p>
                     )}
-                    {flow.specs.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1.5">
-                            {flow.specs.map((m) => (
-                                <span
-                                    key={`${m.repositoryId}:${m.spec}`}
-                                    className="bg-card-lv2 text-text-secondary border-card-lv3 inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px]">
-                                    <span>{m.spec}</span>
-                                    {repos.length > 1 && (
-                                        <span className="text-text-tertiary font-sans">
-                                            ({repoLabel(m.repositoryId)})
+                    {visibleSpecs.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            {visibleSpecs.map((m) => {
+                                const shortName =
+                                    m.spec.split("/").at(-1) ?? m.spec;
+                                return (
+                                    <span
+                                        key={`${m.repositoryId}:${m.spec}`}
+                                        title={m.spec}
+                                        className="bg-card-lv2 text-text-secondary border-card-lv3 inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px]">
+                                        <span>
+                                            {expanded ? m.spec : shortName}
                                         </span>
-                                    )}
-                                    {manage && (
-                                        <button
-                                            type="button"
-                                            aria-label={`Remove ${m.spec}`}
-                                            onClick={() =>
-                                                handleRemoveSpec(
-                                                    m.repositoryId,
-                                                    m.spec,
-                                                )
-                                            }
-                                            className="text-text-tertiary hover:text-danger transition-colors">
-                                            <XIcon className="size-3" />
-                                        </button>
-                                    )}
-                                </span>
-                            ))}
+                                        {repos.length > 1 && (
+                                            <span className="text-text-tertiary font-sans">
+                                                ({repoLabel(m.repositoryId)})
+                                            </span>
+                                        )}
+                                        {manage && expanded && (
+                                            <button
+                                                type="button"
+                                                aria-label={`Remove ${m.spec}`}
+                                                onClick={() =>
+                                                    handleRemoveSpec(
+                                                        m.repositoryId,
+                                                        m.spec,
+                                                    )
+                                                }
+                                                className="text-text-tertiary hover:text-danger transition-colors">
+                                                <XIcon className="size-3" />
+                                            </button>
+                                        )}
+                                    </span>
+                                );
+                            })}
+                            {hiddenCount > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => setExpanded(true)}
+                                    className="text-text-tertiary hover:text-text-primary px-1.5 py-0.5 text-xs transition-colors">
+                                    +{hiddenCount} more
+                                </button>
+                            )}
                         </div>
                     )}
                 </div>

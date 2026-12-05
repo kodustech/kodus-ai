@@ -1,15 +1,20 @@
 import picomatch from 'picomatch';
 
 const defaults = [
-    '**/*.{cy,spec}.{ts,tsx,js,jsx}',
-    '**/*_spec.rb',
-    '**/*Test.php',
-    '**/*Tests.cs',
-    '**/test_*.py',
-    '**/*_test.go',
-    '**/tests/*.rs',
+    '**/*.cy.{ts,tsx,js,jsx}',
+    '**/*.e2e.{ts,tsx,js,jsx}',
+    '**/*.e2e-spec.{ts,tsx,js,jsx}',
+    '{e2e,cypress,playwright}/**/*.{spec,test}.{ts,tsx,js,jsx}',
+    '**/{e2e,cypress,playwright}/**/*.{spec,test}.{ts,tsx,js,jsx}',
     'tests/e2e/scenarios/*.ts',
     'tests/e2e/playwright/*.mjs',
+    '**/spec/{system,features,e2e}/**/*_spec.rb',
+    '**/tests/{Browser,E2E,e2e}/**/*Test.php',
+    '**/tests/{E2E,e2e}/**/*Tests.cs',
+    '**/tests/{e2e,E2E}/**/test_*.py',
+    '**/*_e2e_test.go',
+    '**/e2e/**/*_test.go',
+    '**/tests/e2e/**/*.rs',
 ];
 
 export function discoverFlowsFromTree(
