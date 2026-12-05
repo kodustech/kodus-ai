@@ -3,12 +3,18 @@ import type {
     BusinessValidationRequest,
     BusinessValidationResult,
     NotJudgedTask,
+    Task,
 } from '../business-validation.types';
 import { deriveStatus } from '../judge/validation-verdict';
 import type { CheckedCommit } from '../render';
 import { matchChanges, matchPrevious, taskTextHash } from '../carry-over';
 import type { Acceptance } from '../judge/validation.types';
-import type { RunAuthor, RunNotJudged, RunTask } from './validation-run.model';
+import type {
+    RunAuthor,
+    RunNotJudged,
+    RunTask,
+    RunThinTask,
+} from './validation-run.model';
 import type {
     NewValidationRun,
     ValidationRunRecord,
@@ -136,6 +142,7 @@ type ResultFields = Pick<
     | 'references'
     | 'headSha'
     | 'notJudged'
+    | 'thinTasks'
 >;
 
 /**
@@ -200,6 +207,12 @@ function outlineKey(run: ResultFields): string {
         [...(run.unseenFiles ?? [])].sort(),
         // A task left unchecked is part of the result (#2747).
         (run.notJudged ?? []).map((t) => `${t.tracker}|${t.id}`).sort(),
+        // So is a task too thin to check, and what Kody didn't read of it.
+        (run.thinTasks ?? [])
+            .map((t) =>
+                [t.tracker, t.id, ...(t.unreadDocuments ?? [])].join('|'),
+            )
+            .sort(),
     ]);
 }
 
@@ -322,6 +335,9 @@ export function buildRun(
         outcome.notJudged?.length
             ? { notJudged: outcome.notJudged.map(toRunNotJudged) }
             : {}),
+        ...(outcome.kind === 'validated' && outcome.thinTasks.length
+            ? { thinTasks: outcome.thinTasks.map(toRunThinTask) }
+            : {}),
         ...(extra.author ? { author: extra.author } : {}),
         // The PR is waiting on the tracker, not on its author (UC-22). A CLI
         // check never comments on the PR, so nothing re-checks it.
@@ -340,8 +356,15 @@ export function buildRun(
 /** A validated outcome rebuilt from a recorded run, to re-render it after an acceptance. */
 export function outcomeFromRun(
     tasks: RunTask[],
-    unseenFiles: string[] = [],
-    notJudged: RunNotJudged[] = [],
+    {
+        unseenFiles = [],
+        notJudged = [],
+        thinTasks = [],
+    }: {
+        unseenFiles?: string[];
+        notJudged?: RunNotJudged[];
+        thinTasks?: RunThinTask[];
+    } = {},
 ): Extract<BusinessValidationOutcome, { kind: 'validated' }> {
     const checks = tasks.map((t) => {
         const verdict = {
@@ -387,7 +410,7 @@ export function outcomeFromRun(
     return {
         kind: 'validated',
         checks,
-        thinTasks: [],
+        thinTasks,
         passed: checks.every((c) => c.passed),
         unseenFiles,
         ...(notJudged.length
@@ -401,7 +424,19 @@ export function outcomeFromRun(
     };
 }
 
-function toRunNotJudged({ task, timeout }: NotJudgedTask): RunNotJudged {
+function toRunThinTask(task: Task): RunThinTask {
+    return {
+        tracker: task.tracker,
+        id: task.id,
+        ...(task.title ? { title: task.title } : {}),
+        ...(task.url ? { url: task.url } : {}),
+        ...(task.unreadDocuments?.length
+            ? { unreadDocuments: task.unreadDocuments }
+            : {}),
+    };
+}
+
+export function toRunNotJudged({ task, timeout }: NotJudgedTask): RunNotJudged {
     return {
         tracker: task.tracker,
         id: task.id,

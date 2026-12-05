@@ -11,6 +11,7 @@ import {
     type RunReference,
     type RunTask,
     type RunNotJudged,
+    type RunThinTask,
     type RunTimeout,
 } from './validation-run.model';
 import type { PullRequestRuns } from './pull-request-view';
@@ -33,6 +34,7 @@ export interface ValidationRunRecord {
     skipReason?: string;
     timeout?: RunTimeout;
     notJudged?: RunNotJudged[];
+    thinTasks?: RunThinTask[];
     passed?: boolean;
     references: RunReference[];
     attempts: Array<{

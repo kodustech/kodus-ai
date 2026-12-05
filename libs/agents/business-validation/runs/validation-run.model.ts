@@ -51,6 +51,18 @@ export interface RunComment {
 /** A judge that ran out of time, as the run keeps it (#2747). */
 export type RunTimeout = JudgeTimeout;
 
+/**
+ * A task too thin to check, beside a checked one: kept so a comment rebuilt
+ * after an acceptance still names it and what Kody didn't read (#2724).
+ */
+export interface RunThinTask {
+    tracker: string;
+    id: string;
+    title?: string;
+    url?: string;
+    unreadDocuments?: string[];
+}
+
 /** A task the judge returned nothing for while others got a result (#2747). */
 export interface RunNotJudged {
     tracker: string;
@@ -144,6 +156,10 @@ export class BusinessValidationRunModel extends CoreDocument {
     /** Tasks the judge failed or ran out of time on, beside the others. */
     @Prop({ type: [Object], required: false })
     notJudged?: RunNotJudged[];
+
+    /** For `validated`: tasks too thin to check, beside the checked ones. */
+    @Prop({ type: [Object], required: false })
+    thinTasks?: RunThinTask[];
 
     @Prop({ type: Object, required: false })
     author?: RunAuthor;

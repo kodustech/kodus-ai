@@ -515,6 +515,89 @@ describe('TriggerBusinessValidationUseCase (deterministic logic)', () => {
     });
 
     describe('execute (local diff)', () => {
+        it('reads a check with a task the model never answered for as incomplete, naming that task (#2747)', async () => {
+            const outcome = {
+                kind: 'validated',
+                checks: [
+                    {
+                        task: { tracker: 'Linear', id: 'KOD-1' },
+                        verdict: {
+                            needsMoreInfo: false,
+                            summary: 'x',
+                            requirements: [
+                                {
+                                    requirement: 'Show the refund status',
+                                    state: 'met',
+                                    evidence: [],
+                                    confidence: 'high',
+                                },
+                            ],
+                            outOfScope: [],
+                        },
+                        passed: true,
+                        readAt: '2026-12-05T00:00:00.000Z',
+                    },
+                ],
+                thinTasks: [],
+                passed: true,
+                unseenFiles: [],
+                notJudged: [
+                    {
+                        task: { tracker: 'Linear', id: 'KOD-2' },
+                        timeout: { model: 'gpt-5.5', seconds: 300 },
+                    },
+                ],
+            };
+            const cli = new TriggerBusinessValidationUseCase(
+                {
+                    getTypeIntegration: jest.fn().mockResolvedValue('github'),
+                } as any,
+                {
+                    findIntegrationConfigFormatted: jest
+                        .fn()
+                        .mockResolvedValue([]),
+                } as any,
+                {
+                    validate: jest.fn().mockResolvedValue({
+                        outcome,
+                        references: [],
+                        attempts: [],
+                        trackers: ['Linear'],
+                    }),
+                } as any,
+                {
+                    configFor: jest.fn().mockResolvedValue({
+                        settings: {},
+                        enabled: true,
+                    }),
+                    withRepository: jest.fn((r: unknown) => r),
+                    publish: jest.fn(),
+                } as any,
+                { create: jest.fn().mockResolvedValue('run-1') } as any,
+            );
+
+            const result = await cli.execute({
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                input: { diff: '+x', taskId: 'KOD-1' },
+            });
+
+            expect(result.verdict).toMatchObject({
+                status: 'incomplete',
+                passed: false,
+                notJudged: [
+                    {
+                        tracker: 'Linear',
+                        id: 'KOD-2',
+                        timeout: { model: 'gpt-5.5', seconds: 300 },
+                    },
+                ],
+            });
+            expect(result.result).toContain('status: incomplete');
+        });
+
         it('returns the verdict as text and JSON, records the run and writes nothing to a PR (UC-41)', async () => {
             const outcome = {
                 kind: 'validated',

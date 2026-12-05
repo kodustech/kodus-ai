@@ -436,8 +436,10 @@ export class BusinessLogicPublisher {
         if (previous?.comment) {
             return true;
         }
+        // A task Kody never checked must reach the PR (#2747).
         const nothingToDo =
             outcome.passed &&
+            !outcome.notJudged?.length &&
             outcome.checks.every(
                 (c) =>
                     !(c.verdict.requirements ?? []).some(

@@ -10,6 +10,7 @@ import type {
     RequirementVerdict,
 } from '@libs/agents/business-validation/judge/validation.types';
 import { deriveStatus } from '@libs/agents/business-validation/judge/validation-verdict';
+import { RERUN_COMMAND } from '@libs/agents/business-validation/render';
 import { outcomeFromRun } from '@libs/agents/business-validation/runs/run-mapping';
 import type { RunTask } from '@libs/agents/business-validation/runs/validation-run.model';
 import { extractTaskReferences } from '@libs/agents/business-validation/task-references';
@@ -259,7 +260,7 @@ export class BusinessLogicReplies {
             };
         });
 
-        const outcome = outcomeFromRun(tasks, run.unseenFiles, run.notJudged);
+        const outcome = outcomeFromRun(tasks, run);
         const published = await this.publisher.publish({
             request: { ...request, door: 'command' },
             result: {
@@ -275,16 +276,23 @@ export class BusinessLogicReplies {
             headSha: run.headSha,
         });
         const names = chosen.map((c) => `“${c.finding.text}”`).join(', ');
-        const passed =
-            published.outcome.kind === 'validated' && published.outcome.passed;
+        const { outcome: after } = published;
+        const passed = after.kind === 'validated' && after.passed;
+        // A task Kody never checked is still open, whatever was accepted (#2747).
+        const unchecked =
+            after.kind === 'validated'
+                ? (after.notJudged ?? []).map((n) => `**${n.task.id}**`)
+                : [];
         return {
             handled: true,
             reply: await say(
                 [
                     `Got it.${intent.movedTo ? ` ${intent.movedTo} exists,` : ''} I marked ${names} as accepted by @${input.sender.login} and updated the table above.`,
-                    passed
-                        ? 'Nothing is left to merge. This decision is recorded on the PR.'
-                        : 'Other requirements are still listed to merge.',
+                    unchecked.length
+                        ? `${unchecked.join(', ')} ${unchecked.length > 1 ? "weren't" : "wasn't"} checked yet: comment \`${RERUN_COMMAND}\` to check ${unchecked.length > 1 ? 'them' : 'it'}.`
+                        : passed
+                          ? 'Nothing is left to merge. This decision is recorded on the PR.'
+                          : 'Other requirements are still listed to merge.',
                 ].join(' '),
             ),
         };

@@ -158,7 +158,7 @@ describe('a task the judge returned nothing for, beside a checked one (#2747)', 
             },
             { tracker: 'Linear', id: 'KOD-3' },
         ]);
-        expect(outcomeFromRun([], [], run.notJudged).notJudged).toEqual([
+        expect(outcomeFromRun([], run).notJudged).toEqual([
             {
                 task: {
                     tracker: 'Linear',
@@ -194,6 +194,71 @@ describe('a task the judge returned nothing for, beside a checked one (#2747)', 
                 run([{ tracker: 'Linear', id: 'KOD-2' }]),
             ),
         ).toBe(true);
+    });
+});
+
+describe('a task too thin to check, beside a checked one (#2724)', () => {
+    const request = {
+        door: 'auto' as const,
+        organizationAndTeamData: { organizationId: 'org-1' },
+        repository: { id: 'repo-1', name: 'notes' },
+        pullRequest: { number: 12 },
+        diff: '',
+    };
+    const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+
+    it('keeps it and what Kody did not read on the run, and a re-render carries them back', () => {
+        const run = buildRun(request, {
+            outcome: {
+                kind: 'validated',
+                checks: [],
+                thinTasks: [
+                    {
+                        tracker: 'GitHub',
+                        id: '#82',
+                        title: 'Signup',
+                        description: 'Sign up.',
+                        unreadDocuments: unread,
+                    },
+                ],
+                passed: true,
+                unseenFiles: [],
+            },
+            references: [],
+            attempts: [],
+            trackers: [],
+        } as any);
+
+        const thin = {
+            tracker: 'GitHub',
+            id: '#82',
+            title: 'Signup',
+            unreadDocuments: unread,
+        };
+        expect(run.thinTasks).toEqual([thin]);
+        expect(outcomeFromRun([], run).thinTasks).toEqual([thin]);
+    });
+
+    it('is a different result when a thin task or what it left unread changed', () => {
+        const run = (thinTasks?: object[]) =>
+            ({
+                outcome: 'validated',
+                passed: true,
+                tasks: [],
+                references: [],
+                unseenFiles: [],
+                ...(thinTasks ? { thinTasks } : {}),
+            }) as any;
+        const thin = { tracker: 'GitHub', id: '#82' };
+
+        expect(sameResult(run([thin]), run())).toBe(false);
+        expect(
+            sameResult(
+                run([thin]),
+                run([{ ...thin, unreadDocuments: unread }]),
+            ),
+        ).toBe(false);
+        expect(sameResult(run([thin]), run([{ ...thin }]))).toBe(true);
     });
 });
 

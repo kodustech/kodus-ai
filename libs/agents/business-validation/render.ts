@@ -477,7 +477,7 @@ export function renderCliText(outcome: BusinessValidationOutcome): string {
     }
     lines.push(
         '',
-        `status: ${outcome.passed ? 'compliant' : 'issues_found'} (--format json for the full verdict)`,
+        `status: ${!outcome.passed ? 'issues_found' : outcome.notJudged?.length ? 'incomplete' : 'compliant'} (--format json for the full verdict)`,
     );
     return lines.join('\n');
 }

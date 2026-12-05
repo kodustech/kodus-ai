@@ -502,6 +502,14 @@ describe('a task the judge returned nothing for, beside a checked one (#2747)', 
         expect(text).toContain(
             "KOD-2 · Refund partial orders (Linear)\n  NOT CHECKED    gpt-5.5 didn't answer within 300 seconds",
         );
+        // Not compliant while a task went unchecked, whatever the others did.
+        const passing = renderCliText({
+            ...withNotJudged({ model: 'gpt-5.5', seconds: 300 }),
+            passed: true,
+        });
+        expect(passing).toContain(
+            'status: incomplete (--format json for the full verdict)',
+        );
     });
 });
 
