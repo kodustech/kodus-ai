@@ -419,8 +419,9 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 			continue
 		}
 		// A placeholder is worth something only where an injector swaps it:
-		// a cell that pushes no egress policy takes no secrets.
-		if (feature == protocol.FeatureSecrets || feature == protocol.FeatureEgressTiers) && a.cfg.Egress == nil {
+		// a cell that pushes no egress policy takes no secrets (nor the token
+		// they are read with).
+		if (feature == protocol.FeatureSecrets || feature == protocol.FeatureSecretToken || feature == protocol.FeatureEgressTiers) && a.cfg.Egress == nil {
 			continue
 		}
 		kept = append(kept, feature)

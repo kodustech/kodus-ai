@@ -53,6 +53,7 @@ const (
 	FeatureDevCell               = "devCell"
 	FeatureBakeOutcome           = "bakeOutcome"
 	FeatureBuildManifests        = "buildManifests"
+	FeatureSecretToken           = "secretToken"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -105,6 +106,7 @@ var CellFeatures = []string{
 	FeatureDevCell,
 	FeatureBakeOutcome,
 	FeatureBuildManifests,
+	FeatureSecretToken,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):

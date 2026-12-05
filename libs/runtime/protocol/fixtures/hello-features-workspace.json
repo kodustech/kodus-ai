@@ -63,7 +63,8 @@
         "workloadWatch",
         "devCell",
         "bakeOutcome",
-        "buildManifests"
+        "buildManifests",
+        "secretToken"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

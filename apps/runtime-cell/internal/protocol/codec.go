@@ -211,9 +211,15 @@ func refine(body any) error {
 		if err := refineSecrets(b.Secrets); err != nil {
 			return err
 		}
+		if err := refineSecretsToken(b.SecretsToken, len(b.Secrets)); err != nil {
+			return err
+		}
 		return refineRecipe(b.Recipe)
 	case *SandboxAcquireBody:
 		if err := refineSecrets(b.Secrets); err != nil {
+			return err
+		}
+		if err := refineSecretsToken(b.SecretsToken, len(b.Secrets)); err != nil {
 			return err
 		}
 		if err := refineSandboxSnapshot(b); err != nil {
@@ -252,6 +258,15 @@ func refineRepos(repos []ClaimAcquireBodyReposItem) error {
 
 // refineSecrets: each secret once, its id the lower case of its name
 // (claimSecretsError).
+// refineSecretsToken: a secrets token goes with secrets (the refine in
+// messages.ts).
+func refineSecretsToken(token *string, secrets int) error {
+	if token != nil && secrets == 0 {
+		return fmt.Errorf("secretsToken: a secrets token goes with secrets")
+	}
+	return nil
+}
+
 func refineSecrets(secrets []ClaimAcquireBodySecretsItem) error {
 	seen := map[string]bool{}
 	for _, s := range secrets {

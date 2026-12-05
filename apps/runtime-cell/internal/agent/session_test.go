@@ -226,7 +226,7 @@ func TestAHelloPastAnOlderHubsFeatureLimitIsSentTrimmedOnceAfterItsRefusal(t *te
 	full := h.a.Hello().Features
 	// The harness names fewer than a production cell: the older hub's
 	// limit is brought down to seven below what it names (buildManifests, bakeOutcome, longSetup, authoredFilesFill, skipBake, suite, the newest, and exercisedLines).
-	limit, older := olderHubFeatureLimit, len(full)-7
+	limit, older := olderHubFeatureLimit, len(full)-8
 	olderHubFeatureLimit = older
 	t.Cleanup(func() { olderHubFeatureLimit = limit })
 	if !slices.Contains(full, protocol.FeatureExercisedLines) {

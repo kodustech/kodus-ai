@@ -877,6 +877,10 @@
             "additionalProperties": false
           }
         },
+        "secretsToken": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{8,512}$"
+        },
         "sharedImages": {
           "minItems": 1,
           "maxItems": 64,
@@ -1134,6 +1138,10 @@
             ],
             "additionalProperties": false
           }
+        },
+        "secretsToken": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{8,512}$"
         },
         "prepares": {
           "type": "boolean"

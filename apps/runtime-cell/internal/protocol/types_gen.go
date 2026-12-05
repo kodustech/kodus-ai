@@ -347,6 +347,7 @@ type ClaimAcquireBody struct {
 	Identity          *ClaimAcquireBodyIdentity           `json:"identity,omitempty"`
 	Repos             []ClaimAcquireBodyReposItem         `json:"repos,omitempty"`
 	Secrets           []ClaimAcquireBodySecretsItem       `json:"secrets,omitempty"`
+	SecretsToken      *string                             `json:"secretsToken,omitempty"`
 	SharedImages      []ClaimAcquireBodySharedImagesItem  `json:"sharedImages,omitempty"`
 	ImageStore        *ClaimAcquireBodyImageStore         `json:"imageStore,omitempty"`
 }
@@ -381,6 +382,7 @@ type SandboxAcquireBody struct {
 	EgressRecommended *bool                               `json:"egressRecommended,omitempty"`
 	Size              *MachineSize                        `json:"size,omitempty"`
 	Secrets           []ClaimAcquireBodySecretsItem       `json:"secrets,omitempty"`
+	SecretsToken      *string                             `json:"secretsToken,omitempty"`
 	Prepares          *bool                               `json:"prepares,omitempty"`
 	TemplateKey       *string                             `json:"templateKey,omitempty"`
 	ResumeFrom        *string                             `json:"resumeFrom,omitempty"`

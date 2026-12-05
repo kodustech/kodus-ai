@@ -187,6 +187,14 @@ export const BLOCKED_MESSAGE_MAX = 4_096;
 /** The longest log line a failure bundle or a claim.progress carries. */
 export const LOG_LINE_MAX = 2_048;
 
+/**
+ * The OpenBao token a claim's secrets are read with (feature secretToken): minted by the hub for this claim, its
+ * policy reads the claim's org alone, it ends with the claim's ceiling. OpenBao's service tokens are "s." and
+ * base62-ish characters; the bounds only keep a malformed value off the wire. Never logged, never stored by the hub.
+ */
+export const CLAIM_SECRETS_TOKEN_PATTERN = /^[A-Za-z0-9._-]{8,512}$/;
+export const ClaimSecretsTokenSchema = z.string().regex(CLAIM_SECRETS_TOKEN_PATTERN);
+
 export const ClaimSecretSchema = z.strictObject({
     id: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
     name: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/),
@@ -439,6 +447,12 @@ export const CELL_FEATURES = [
     // environment can be compared. Sent only to a hub whose hello ack accepts it: an older hub's strict decoder refuses
     // the field. At the end, like the features before it.
     'buildManifests',
+    // claim.acquire and sandbox.acquire secretsToken (docs/runtime/sandbox.md "Secrets: OpenBao"): the OpenBao token the
+    // hub minted for this claim, whose policy reads the claim's org alone. A cell that names it holds no OpenBao
+    // identity of its own on the shared store; one that does not (an older cell, or a dedicated cell with a static
+    // AppRole) gets the secrets without a token. A strict decoder refuses the field, so the hub sends it only to a cell
+    // that names this. At the end, like the features before it.
+    'secretToken',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -1066,6 +1080,8 @@ export const MessageBodySchemas = {
         // each a placeholder in the machines' env, the injector swaps it for
         // the value on the secret's hosts. Never the PR side of a fork.
         secrets: z.array(ClaimSecretSchema).min(1).max(MAX_CLAIM_SECRETS).optional(),
+        // Feature secretToken: the token the injector reads these secrets with, for this claim only (sent only with secrets).
+        secretsToken: ClaimSecretsTokenSchema.optional(),
         // Feature bakeShare: the environment's images another cell of the org
         // baked and pushed, by fingerprint and digest. The cell pulls one by
         // digest for a build whose fingerprint matches and that it holds no
@@ -1077,6 +1093,9 @@ export const MessageBodySchemas = {
     }).refine((b) => claimSecretsError(b.secrets) === undefined, {
         message: 'each secret once, its id the lower case of its name',
         path: ['secrets'],
+    }).refine((b) => b.secretsToken === undefined || (b.secrets?.length ?? 0) > 0, {
+        message: 'a secrets token goes with secrets',
+        path: ['secretsToken'],
     }).refine((b) => !b.diagnosticHold || b.consumer === 'setup', {
         message: 'only a setup claim may ask for a diagnostic hold',
         path: ['diagnosticHold'],
@@ -1109,6 +1128,8 @@ export const MessageBodySchemas = {
         size: MachineSizeSchema.optional(),
         // The org's secrets by reference (feature secrets), as in claim.acquire.
         secrets: z.array(ClaimSecretSchema).min(1).max(MAX_CLAIM_SECRETS).optional(),
+        // Feature secretToken, as in claim.acquire.
+        secretsToken: ClaimSecretsTokenSchema.optional(),
         // Feature snapshots. prepares: this sandbox makes its org's template
         // under templateKey (claim.snapshot template); the caller runs in it
         // only what a setup runs (no PR code), and it is handed no secret.
@@ -1129,6 +1150,9 @@ export const MessageBodySchemas = {
     }).refine((b) => claimSecretsError(b.secrets) === undefined, {
         message: 'each secret once, its id the lower case of its name',
         path: ['secrets'],
+    }).refine((b) => b.secretsToken === undefined || (b.secrets?.length ?? 0) > 0, {
+        message: 'a secrets token goes with secrets',
+        path: ['secretsToken'],
     }).refine((b) => sandboxSnapshotError(b) === undefined, {
         message: 'prepares needs a templateKey and no secrets; resumeFrom goes with neither',
         path: ['prepares'],
