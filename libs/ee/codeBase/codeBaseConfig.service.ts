@@ -116,7 +116,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         this.DEFAULT_CONFIG = this.getDefaultConfigs();
     }
 
-    @ValidateCodeManagementIntegration()
+    @ValidateCodeManagementIntegration({ repositoryArgIndex: 1 })
     async getConfig(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { name: string; id: string },
