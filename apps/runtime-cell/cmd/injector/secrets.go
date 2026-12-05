@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/x509"
 	"flag"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/injector"
@@ -9,7 +10,11 @@ import (
 
 // secretStoreOptions select the org secret store (OpenBao) the placeholder
 // secrets read from. All empty: no store, and a host with a placeholder
-// secret is refused. Partly set: the injector does not start.
+// secret is refused. The address alone (the shared store): the injector holds
+// no OpenBao identity and reads each claim's secrets with the token the hub
+// minted for that claim (docs/runtime/sandbox.md "Secrets: OpenBao"). A
+// static AppRole (both files) is for a dedicated cell, narrowed to its org;
+// one file alone, or files with no address: the injector does not start.
 type secretStoreOptions struct{ address, mount, caFile, roleIDFile, secretIDFile string }
 
 func registerSecretStoreOptions(fs *flag.FlagSet) *secretStoreOptions {
@@ -17,8 +22,8 @@ func registerSecretStoreOptions(fs *flag.FlagSet) *secretStoreOptions {
 	fs.StringVar(&o.address, "openbao-addr", "", "OpenBao origin (https://host:8200) holding the org secrets")
 	fs.StringVar(&o.mount, "openbao-mount", "runtime-kv", "KV v2 mount of the org secrets")
 	fs.StringVar(&o.caFile, "openbao-ca", "", "CA that signs OpenBao's certificate; empty: the system roots")
-	fs.StringVar(&o.roleIDFile, "openbao-role-id-file", "", "the injector's AppRole role id (0600)")
-	fs.StringVar(&o.secretIDFile, "openbao-secret-id-file", "", "the injector's AppRole secret id (0600)")
+	fs.StringVar(&o.roleIDFile, "openbao-role-id-file", "", "a dedicated cell's static AppRole role id (0600), narrowed to its org; empty on the shared store")
+	fs.StringVar(&o.secretIDFile, "openbao-secret-id-file", "", "a dedicated cell's static AppRole secret id (0600); empty on the shared store")
 	return o
 }
 
@@ -26,16 +31,19 @@ func (o *secretStoreOptions) open() (injector.SecretStore, error) {
 	if o.address == "" && o.roleIDFile == "" && o.secretIDFile == "" {
 		return nil, nil //nolint:nilnil // no store configured is a valid mode: placeholder hosts are refused
 	}
-	if o.address == "" || o.roleIDFile == "" || o.secretIDFile == "" {
+	if o.address == "" || (o.roleIDFile == "") != (o.secretIDFile == "") {
 		return nil, injector.ErrVaultConfig
 	}
-	login := &injector.AppRoleToken{Address: o.address, RoleIDFile: o.roleIDFile, SecretIDFile: o.secretIDFile}
+	var roots *x509.CertPool
 	if o.caFile != "" {
-		roots, err := tlsutil.Pool(o.caFile)
-		if err != nil {
+		var err error
+		if roots, err = tlsutil.Pool(o.caFile); err != nil {
 			return nil, injector.ErrVaultConfig
 		}
-		login.Roots = roots
 	}
-	return injector.NewOpenBaoSecrets(injector.OpenBaoSecretsConfig{Address: o.address, Mount: o.mount, Roots: login.Roots, Token: login.Token})
+	cfg := injector.OpenBaoSecretsConfig{Address: o.address, Mount: o.mount, Roots: roots}
+	if o.roleIDFile != "" {
+		cfg.Token = (&injector.AppRoleToken{Address: o.address, Roots: roots, RoleIDFile: o.roleIDFile, SecretIDFile: o.secretIDFile}).Token
+	}
+	return injector.NewOpenBaoSecrets(cfg)
 }

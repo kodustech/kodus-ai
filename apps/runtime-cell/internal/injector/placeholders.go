@@ -135,7 +135,7 @@ func (in *Injector) readHostSecrets(w http.ResponseWriter, r *http.Request, info
 			http.Error(w, "no secret store for this claim", http.StatusForbidden)
 			return nil, nil, false
 		}
-		stored, err := in.Secrets.Secret(r.Context(), info.pol.OrgID, s.ID)
+		stored, err := in.Secrets.Secret(WithClaimToken(r.Context(), info.pol.SecretToken), info.pol.OrgID, s.ID)
 		if !used {
 			switch {
 			case err == nil:

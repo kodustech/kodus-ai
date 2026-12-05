@@ -155,3 +155,61 @@ func TestOpenBaoUpIsWhetherItsHealthAnswersUnsealed(t *testing.T) {
 		t.Error("an unreachable OpenBao is up")
 	}
 }
+
+// A claim's token is the identity of that claim's read: the store sends it, not
+// the static one, and a refusal of it is not retried with the static identity
+// (that would widen what the claim can read).
+func TestStoreReadsWithTheClaimTokenInsteadOfTheStaticIdentity(t *testing.T) {
+	var seen []string
+	address, roots := secretsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("X-Vault-Token"))
+		if r.Header.Get("X-Vault-Token") != "s.syntheticClaimToken0123456789" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(kvRecord(map[string]any{"value": npmValue, "hosts": []string{npmHost}, "organizationId": "org-a", "secretId": "npm"}))
+	})
+	store := newSecrets(t, address, roots)
+	ctx := WithClaimToken(context.Background(), "s.syntheticClaimToken0123456789")
+	if got, err := store.Secret(ctx, "org-a", "npm"); err != nil || got.Value != npmValue {
+		t.Fatalf("read with the claim token: %v", err)
+	}
+	wrong := WithClaimToken(context.Background(), "s.anotherClaimsTokenXXXXXXXXXXXX")
+	if _, err := store.Secret(wrong, "org-a", "npm"); !errors.Is(err, ErrVaultDenied) {
+		t.Fatalf("a refused claim token: %v", err)
+	}
+	for _, tok := range seen {
+		if tok == "synthetic-read-token" {
+			t.Fatal("a claim's read was sent with the static identity")
+		}
+	}
+}
+
+func TestStoreWithNoStaticIdentityNeedsTheClaimToken(t *testing.T) {
+	var calls atomic.Int32
+	address, roots := secretsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("X-Vault-Token") != "s.syntheticClaimToken0123456789" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(kvRecord(map[string]any{"value": npmValue, "hosts": []string{npmHost}, "organizationId": "org-a", "secretId": "npm"}))
+	})
+	store, err := NewOpenBaoSecrets(OpenBaoSecretsConfig{Address: address, Mount: "runtime-kv", Roots: roots})
+	if err != nil {
+		t.Fatalf("a store with no static identity must be configurable: %v", err)
+	}
+	t.Cleanup(store.CloseIdleConnections)
+	_, err = store.Secret(context.Background(), "org-a", "npm")
+	if !errors.Is(err, ErrNoClaimToken) || !errors.Is(err, ErrVaultDenied) || credentialFailureCode(err) != "no_claim_token" {
+		t.Fatalf("no token: %v (code %s)", err, credentialFailureCode(err))
+	}
+	if calls.Load() != 0 {
+		t.Fatal("the store called OpenBao with no identity at all")
+	}
+	if got, err := store.Secret(WithClaimToken(context.Background(), "s.syntheticClaimToken0123456789"), "org-a", "npm"); err != nil || got.Value != npmValue {
+		t.Fatalf("read with the claim token: %v", err)
+	}
+}

@@ -138,9 +138,11 @@ func TestAnOrgSecretReachesItsHostAsTheValueWhileTheMachineHoldsThePlaceholder(t
 	t.Cleanup(cancel)
 	loopback, _ := netguard.ParseCIDRs("127.0.0.0/8")
 	policies := policy.NewStore(nil)
-	// The cell holds no OpenBao identity: the hub mints a token for this org.
+	// The cell holds no OpenBao identity: the hub mints a token for this
+	// org's claim and the acquire carries it (the injector gets it in the
+	// signed policy).
 	claimToken := bao.MintClaimToken(t, org, time.Hour)
-	values, err := injector.NewOpenBaoSecrets(injector.OpenBaoSecretsConfig{Address: bao.Address, Mount: testopenbao.Mount, Roots: bao.Roots, Token: func(context.Context) (string, error) { return claimToken.Token, nil }})
+	values, err := injector.NewOpenBaoSecrets(injector.OpenBaoSecretsConfig{Address: bao.Address, Mount: testopenbao.Mount, Roots: bao.Roots})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +212,7 @@ func TestAnOrgSecretReachesItsHostAsTheValueWhileTheMachineHoldsThePlaceholder(t
 		b := h.sandboxBody(org)
 		b.EgressAllow = append(b.EgressAllow, plainHost, publicHost)
 		b.Secrets = refs
+		b.SecretsToken = &claimToken.Token
 		if err := h.handle(id, protocol.MessageTypeSandboxAcquire, b); err != nil {
 			t.Fatal(err)
 		}

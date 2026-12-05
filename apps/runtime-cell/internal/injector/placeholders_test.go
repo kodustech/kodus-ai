@@ -79,6 +79,13 @@ type secretRig struct {
 // answers instead (after the request is recorded).
 func newSecretRig(t *testing.T, store SecretStore, upstream ...http.HandlerFunc) *secretRig {
 	t.Helper()
+	return newSecretRigWithToken(t, store, "", upstream...)
+}
+
+// newSecretRigWithToken is newSecretRig for a claim whose signed policy carries
+// the hub's token for its secrets.
+func newSecretRigWithToken(t *testing.T, store SecretStore, token policy.SecretToken, upstream ...http.HandlerFunc) *secretRig {
+	t.Helper()
 	cellCA, _ := testpki.NewCA("cell-ca")
 	publicCA, _ := testpki.NewCA("public-ca")
 	upCert, _ := publicCA.Issue(npmHost, time.Hour, npmHost, apiHost)
@@ -108,6 +115,7 @@ func newSecretRig(t *testing.T, store SecretStore, upstream ...http.HandlerFunc)
 			{ID: "npm", Placeholder: npmPlaceholder, Hosts: []string{npmHost}},
 			{ID: "payments", Placeholder: apiPlaceholder, Hosts: []string{apiHost}},
 		},
+		SecretToken: token,
 	}
 	pol, _, err := policy.Build(spec, nil)
 	if err != nil {
@@ -324,5 +332,55 @@ func TestSwapsAndAlertsAreCountedByOutcomeAndKind(t *testing.T) {
 	}
 	if strings.Contains(text.String(), npmHost) || strings.Contains(text.String(), "claim-1") {
 		t.Fatal("a host or a claim became a label")
+	}
+}
+
+// tokenRecordingSecrets is memorySecrets that remembers which claim token each read came with.
+type tokenRecordingSecrets struct {
+	*memorySecrets
+	mu     sync.Mutex
+	tokens []string
+}
+
+func (s *tokenRecordingSecrets) Secret(ctx context.Context, org, id string) (StoredSecret, error) {
+	s.mu.Lock()
+	s.tokens = append(s.tokens, ClaimTokenFrom(ctx).Reveal())
+	s.mu.Unlock()
+	return s.memorySecrets.Secret(ctx, org, id)
+}
+
+// The injector reads a claim's secrets with the token its signed policy carries,
+// for that claim's request only.
+func TestTheInjectorReadsAClaimsSecretsWithThePolicysToken(t *testing.T) {
+	const token = "s.syntheticClaimToken0123456789"
+	store := &tokenRecordingSecrets{memorySecrets: fullStore()}
+	r := newSecretRigWithToken(t, store, token)
+	if status, _ := r.do(t, http.MethodGet, "https://"+npmHost+"/pkg", http.Header{"Authorization": {"Bearer " + r.npm.Placeholder}}); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	r.upstreamSaw(t)
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.tokens) == 0 {
+		t.Fatal("the store was never read")
+	}
+	for _, got := range store.tokens {
+		if got != token {
+			t.Fatalf("a read came with token %q", got)
+		}
+	}
+}
+
+// A claim whose policy carries no token reads with none, and the refusal says why.
+func TestAClaimWithoutATokenReadsWithNone(t *testing.T) {
+	store := &tokenRecordingSecrets{memorySecrets: fullStore()}
+	r := newSecretRig(t, store)
+	_, _ = r.do(t, http.MethodGet, "https://"+npmHost+"/pkg", http.Header{"Authorization": {"Bearer " + r.npm.Placeholder}})
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for _, got := range store.tokens {
+		if got != "" {
+			t.Fatalf("a read came with token %q", got)
+		}
 	}
 }

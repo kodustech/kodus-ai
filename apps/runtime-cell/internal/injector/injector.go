@@ -544,6 +544,8 @@ func credentialFailureCode(err error) string {
 	switch {
 	case err == nil:
 		return "expired"
+	case errors.Is(err, ErrNoClaimToken):
+		return "no_claim_token"
 	case errors.Is(err, ErrVaultDenied):
 		return "denied"
 	case errors.Is(err, ErrVaultNotConfigured):

@@ -37,6 +37,30 @@ func (s StoredSecret) GoString() string           { return s.String() }
 func (s StoredSecret) LogValue() slog.Value       { return slog.StringValue(s.String()) }
 func (s StoredSecret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, s.String()) }
 
+type claimTokenKey struct{}
+
+// WithClaimToken is ctx carrying the token the hub minted for the claim, which
+// SecretStore.Secret reads that claim's secrets with: its policy reads the
+// claim's org alone, so a read for another org's secret is refused by the
+// store itself. The injector takes it from the claim's signed policy.
+func WithClaimToken(ctx context.Context, token policy.SecretToken) context.Context {
+	if token == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, claimTokenKey{}, token)
+}
+
+// ClaimTokenFrom is the claim's token in ctx, or "".
+func ClaimTokenFrom(ctx context.Context) policy.SecretToken {
+	t, _ := ctx.Value(claimTokenKey{}).(policy.SecretToken)
+	return t
+}
+
+// ErrNoClaimToken: the claim came with no token and the store holds no static
+// identity of its own (the shared store: its cells have none), so nothing
+// could read this claim's secrets. It is a denial for every caller.
+var ErrNoClaimToken = fmt.Errorf("%w: no claim token and no static identity", ErrVaultDenied)
+
 // SecretStore reads an org secret's current value. Kodus writes it (the API's
 // write-only identity); the injector only reads (docs/runtime/sandbox.md).
 type SecretStore interface {
@@ -49,7 +73,10 @@ type OpenBaoSecretsConfig struct {
 	Address string
 	Mount   string
 	Roots   *x509.CertPool
-	// Token is the injector's read-only identity (AppRoleToken in production).
+	// Token is a static read identity (AppRoleToken), for a dedicated cell
+	// whose AppRole is narrowed to its one organization. Nil on the shared
+	// store: the cell holds no identity there and reads each claim's secrets
+	// with the token the hub minted for that claim (WithClaimToken).
 	Token   func(context.Context) (string, error)
 	Timeout time.Duration
 }
@@ -74,7 +101,7 @@ const maxSecretValue = 8 << 10
 
 func NewOpenBaoSecrets(cfg OpenBaoSecretsConfig) (*OpenBaoSecrets, error) {
 	address, err := openBaoAddress(cfg.Address)
-	if err != nil || !openBaoMount.MatchString(cfg.Mount) || cfg.Token == nil {
+	if err != nil || !openBaoMount.MatchString(cfg.Mount) {
 		return nil, ErrVaultConfig
 	}
 	if cfg.Timeout == 0 {
@@ -136,12 +163,20 @@ func (s *OpenBaoSecrets) Secret(ctx context.Context, orgID, secretID string) (St
 	case <-ctx.Done():
 		return StoredSecret{}, ctx.Err()
 	}
-	token, err := s.token(ctx)
-	if err != nil {
-		if errors.Is(err, ErrVaultDenied) {
-			return StoredSecret{}, ErrVaultDenied
+	// The claim's own token when it has one (never retried with the static
+	// identity: that would read what the claim may not), else the static one.
+	token := ClaimTokenFrom(ctx).Reveal()
+	if token == "" {
+		if s.token == nil {
+			return StoredSecret{}, ErrNoClaimToken
 		}
-		return StoredSecret{}, baoReadError(ctx)
+		var err error
+		if token, err = s.token(ctx); err != nil {
+			if errors.Is(err, ErrVaultDenied) {
+				return StoredSecret{}, ErrVaultDenied
+			}
+			return StoredSecret{}, baoReadError(ctx)
+		}
 	}
 	if !validOpenBaoToken(token) {
 		return StoredSecret{}, ErrVaultDenied
