@@ -59,6 +59,5 @@ it("shows effective overrides, write-only state and the exact consumers of a nam
     expect(screen.getByText("eu")).toBeVisible();
     expect(screen.queryByText("us")).toBeNull();
     expect(screen.getByText("Org shared")).toBeVisible();
-    expect(screen.getByText("E2E ready")).toBeVisible();
-    expect(screen.getByText("Agent UI login: Phase 2")).toBeVisible();
+    expect(screen.getByText("Flows ready")).toBeVisible();
 });

@@ -23,6 +23,9 @@ import {
 } from "@services/runtime/queries";
 import {
     ArrowRightIcon,
+    CheckIcon,
+    ChevronRightIcon,
+    CopyIcon,
     ExternalLinkIcon,
     GitPullRequestIcon,
     PlayIcon,
@@ -341,6 +344,42 @@ const ApproveHostSecondStep = ({
     </div>
 );
 
+const CopyAgentPromptButton = ({ prompt }: { prompt: string }) => {
+    const [copied, setCopied] = useState(false);
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(prompt);
+            setCopied(true);
+            toast({
+                variant: "success",
+                title: "Prompt copied for your coding agent",
+            });
+            setTimeout(() => setCopied(false), 2000);
+        } catch {
+            toast({
+                variant: "danger",
+                title: "Couldn’t copy prompt",
+            });
+        }
+    };
+    return (
+        <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            onClick={() => {
+                copy().catch(() => undefined);
+            }}>
+            {copied ? (
+                <CheckIcon aria-hidden className="size-3.5" />
+            ) : (
+                <CopyIcon aria-hidden className="size-3.5" />
+            )}
+            {copied ? "Copied" : "Copy prompt for agent"}
+        </Button>
+    );
+};
+
 export const BlockerCard = ({
     environmentId,
     group,
@@ -354,47 +393,70 @@ export const BlockerCard = ({
     detailsHref?: string;
 }) => {
     const fixes = group.fixes ?? [];
+    const isPlatform = group.kind === "platform";
     return (
         <article
             aria-label={group.title ?? group.signature}
-            className="bg-card-lv2 flex flex-col gap-3 rounded-lg p-4">
-            <header className="flex flex-col gap-1">
-                <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-text-primary text-sm font-semibold">
-                        {group.title ?? group.signature}
-                    </h3>
-                    <StatusChip tone="warning">
-                        {blockerKindLabel(group.kind)}
-                    </StatusChip>
+            className="border-card-lv3/60 bg-card-lv1 flex flex-col gap-3.5 rounded-xl border p-4">
+            <header className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-text-primary text-sm font-semibold">
+                            {group.title ?? group.signature}
+                        </h3>
+                        <StatusChip tone={isPlatform ? "neutral" : "warning"}>
+                            {blockerKindLabel(group.kind)}
+                        </StatusChip>
+                    </div>
+                    <span className="text-text-tertiary text-xs">
+                        Seen {group.count}×
+                        {group.lastPr ? `, last on PR #${group.lastPr}` : ""} ·{" "}
+                        <RelativeTime at={group.lastAt} />
+                        {detailsHref && (
+                            <>
+                                {" · "}
+                                <Link
+                                    href={detailsHref}
+                                    className="text-text-secondary hover:text-primary-light text-xs">
+                                    Health
+                                </Link>
+                            </>
+                        )}
+                    </span>
                 </div>
-                <span className="text-text-secondary text-xs">
-                    Seen {group.count}×
-                    {group.lastPr ? `, last on PR #${group.lastPr}` : ""} ·{" "}
-                    <RelativeTime at={group.lastAt} />
-                    {detailsHref && (
-                        <>
-                            {" · "}
-                            <Link
-                                href={detailsHref}
-                                className="text-text-secondary hover:text-primary-light text-xs">
-                                Health
-                            </Link>
-                        </>
-                    )}
-                </span>
+                {group.agentPrompt && (
+                    <CopyAgentPromptButton prompt={group.agentPrompt} />
+                )}
             </header>
 
             {group.evidence?.lines.length ? (
-                <div className="flex flex-col gap-1">
-                    <span className="text-text-tertiary text-xs">
-                        {group.evidence.service
-                            ? `From the ${group.evidence.service} logs`
-                            : "What the machine reported"}
-                    </span>
-                    <pre className="bg-card-lv1 overflow-x-auto rounded-md p-3 font-mono text-xs">
-                        {group.evidence.lines.join("\n")}
-                    </pre>
-                </div>
+                isPlatform ? (
+                    <details className="group border-card-lv3/50 bg-card-lv2/40 overflow-hidden rounded-lg border text-xs">
+                        <summary className="hover:bg-card-lv2/60 flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 outline-none transition-colors [&::-webkit-details-marker]:hidden">
+                            <ChevronRightIcon
+                                aria-hidden
+                                className="text-text-tertiary size-3.5 shrink-0 transition-transform group-open:rotate-90"
+                            />
+                            <span className="text-text-secondary font-medium">
+                                Technical details
+                            </span>
+                        </summary>
+                        <pre className="border-card-lv3/45 bg-background/40 text-text-secondary max-h-40 overflow-auto border-t p-3 font-mono text-xs leading-5">
+                            {group.evidence.lines.join("\n")}
+                        </pre>
+                    </details>
+                ) : (
+                    <div className="flex flex-col gap-1.5">
+                        <span className="text-text-tertiary text-xs">
+                            {group.evidence.service
+                                ? `From the ${group.evidence.service} logs`
+                                : "What the machine reported"}
+                        </span>
+                        <pre className="border-card-lv3/50 bg-card-lv2/65 text-text-secondary max-h-40 overflow-auto rounded-lg border p-3 font-mono text-xs leading-5">
+                            {group.evidence.lines.join("\n")}
+                        </pre>
+                    </div>
+                )
             ) : null}
 
             {group.tried?.length ? (
