@@ -59,10 +59,11 @@ export interface KeptPhaseInput {
     played: PlayedKeptCheck[];
 }
 
-/** Whether the environment still exposes what the probe targets: its service and port for http, an http service for a browser. */
-function targetExposed(spec: KeptCheck['probe']['spec'], expose: RuntimeRunRequested['environment']['expose']): boolean {
-    if (spec.kind === 'browser') return expose.some((e) => e.kind === 'http');
-    return expose.some((e) => e.kind === 'http' && e.service === spec.target.service && e.port === spec.target.port);
+/** Whether the environment still exposes what the probe targets: its service and port for http, the named http service for a browser that sets one, else any http service. */
+export function targetExposed(spec: KeptCheck['probe']['spec'], expose: RuntimeRunRequested['environment']['expose']): boolean {
+    if (spec.kind === 'browser' && !spec.target) return expose.some((e) => e.kind === 'http');
+    const target = spec.kind === 'browser' ? spec.target! : spec.target;
+    return expose.some((e) => e.kind === 'http' && e.service === target.service && e.port === target.port);
 }
 
 export async function playKeptChecks(input: KeptPhaseInput): Promise<void> {

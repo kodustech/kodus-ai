@@ -54,6 +54,8 @@ func (e Explorer) Run(ctx context.Context, spec RunSpec, req protocol.BrowserExp
 	if spec.Port != 80 {
 		origin += ":" + strconv.Itoa(spec.Port)
 	}
+	// The runner reads the origin, not the target: its request has a closed key set.
+	req.Target = nil
 	body, err := json.Marshal(struct {
 		Mode    string                         `json:"mode"`
 		Origin  string                         `json:"origin"`

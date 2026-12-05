@@ -123,3 +123,17 @@ describe('ProbeSchema', () => {
         expect(ProbeSchema.safeParse(probe).success).toBe(false);
     });
 });
+
+describe('browser probe target', () => {
+    const browser = { kind: 'browser', steps: [{ goto: '/' }, { screenshot: 'home' }], viewport: { width: 800, height: 600 }, timeoutMs: 10_000 };
+    it('is optional: absent means the first http expose', () => {
+        expect(ProbeSpecSchema.safeParse(browser).success).toBe(true);
+    });
+    it('names the service and port of another http expose', () => {
+        expect(ProbeSpecSchema.parse({ ...browser, target: { service: 'dashboard', port: 8080 } })).toEqual({ ...browser, target: { service: 'dashboard', port: 8080 } });
+    });
+    it('refuses a malformed target', () => {
+        expect(ProbeSpecSchema.safeParse({ ...browser, target: { service: 'dashboard' } }).success).toBe(false);
+        expect(ProbeSpecSchema.safeParse({ ...browser, target: { service: 'dashboard', port: 8080, path: '/' } }).success).toBe(false);
+    });
+});

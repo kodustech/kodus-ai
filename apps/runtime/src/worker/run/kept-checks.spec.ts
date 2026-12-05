@@ -6,6 +6,7 @@ import type { RuntimeRunRequested } from '@libs/runtime/run';
 import { shopRunRequest } from '../../e2e/fixtures';
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import type { KeptCheckResults } from './ports';
+import { targetExposed } from './kept-checks';
 import { runRuntimeRun } from './run-orchestrator';
 import { inMemoryRunDeps } from './testing';
 
@@ -188,5 +189,19 @@ describe('kept checks in a Run', () => {
         const out = await run({ checks: [keptCheck(), second], baseDownOnKept: true });
         expect(out.keptRounds).toBeGreaterThanOrEqual(2);
         expect(out.projection.reason).toContain('did not answer again');
+    });
+});
+
+describe('targetExposed for a browser kept check', () => {
+    const expose = [{ service: 'app', port: 4400, kind: 'http' }, { service: 'web', port: 8080, kind: 'http' }, { service: 'db', port: 5432, kind: 'postgres' }] as RuntimeRunRequested['environment']['expose'];
+    const browser = (target?: { service: string; port: number }) => ({ kind: 'browser', ...(target ? { target } : {}), steps: [{ goto: '/' }, { screenshot: 'home' }], viewport: { width: 800, height: 600 }, timeoutMs: 10_000 }) as KeptCheck['probe']['spec'];
+    it('needs any http service when no target is set', () => {
+        expect(targetExposed(browser(), expose)).toBe(true);
+        expect(targetExposed(browser(), [expose[2]])).toBe(false);
+    });
+    it('needs the named http service when a target is set', () => {
+        expect(targetExposed(browser({ service: 'web', port: 8080 }), expose)).toBe(true);
+        expect(targetExposed(browser({ service: 'web', port: 9999 }), expose)).toBe(false);
+        expect(targetExposed(browser({ service: 'db', port: 5432 }), expose)).toBe(false);
     });
 });

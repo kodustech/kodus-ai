@@ -89,6 +89,8 @@ export const BrowserStepSchema = z.union([
 
 export const BrowserProbeSchema = z.strictObject({
     kind: z.literal('browser'),
+    /** The http expose the page loads from. Absent: the first http expose (unchanged behaviour). */
+    target: ProbeTargetSchema.optional(),
     steps: z.array(BrowserStepSchema).min(1).max(100),
     viewport: z.strictObject({
         width: z.number().int().min(200).max(4_096),

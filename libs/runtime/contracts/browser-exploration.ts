@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BrowserStepSchema } from '@libs/runtime/probe/probe.schema';
+import { BrowserStepSchema, ProbeTargetSchema } from '@libs/runtime/probe/probe.schema';
 
 /** Exploration is untrusted planner input, never a replay result or a verdict. */
 export const BROWSER_EXPLORE_LIMITS = { actions: 10, timeoutMs: 30_000, runnerGraceMs: 10_000, snapshotChars: 8_000, contentChars: 8_000, candidates: 32, rounds: 2 } as const;
@@ -22,6 +22,8 @@ export const BrowserExploreStepSchema = z.union([
 ]);
 
 export const BrowserExploreRequestSchema = z.strictObject({
+    /** The http expose the page loads from. Absent: the first http expose. */
+    target: ProbeTargetSchema.optional(),
     steps: z.array(BrowserExploreStepSchema).min(1).max(BROWSER_EXPLORE_LIMITS.actions),
     viewport: z.strictObject({ width: z.number().int().min(200).max(4096), height: z.number().int().min(200).max(4096) }),
     timeoutMs: z.number().int().min(1_000).max(BROWSER_EXPLORE_LIMITS.timeoutMs),

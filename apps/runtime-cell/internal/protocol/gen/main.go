@@ -197,6 +197,7 @@ var typeNames = map[string]string{
 	"browser.explore/request":                     "BrowserExploreRequest",
 	"browser.explore/request/steps[]":             "BrowserExploreStep",
 	"browser.explore/request/viewport":            "BrowserProbeViewport",
+	"browser.explore/request/target":              "ProbeTarget",
 	"step.result/browserExploration":              "BrowserExploreResult",
 	"step.result/browserExploration/status":       "BrowserExploreStatus",
 	"step.result/browserExploration/candidates[]": "BrowserExploreCandidate",

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/browser"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/observer"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
@@ -211,6 +212,66 @@ func TestBrowserProbeGoesToTheObserverWithoutTheFeature(t *testing.T) {
 			r := h.conn.next(t, isResult(step1)).(*protocol.StepResultBody)
 			if !asked || r.Probe != nil {
 				t.Fatalf("observer asked %v, probe %+v", asked, r.Probe)
+			}
+		})
+	}
+}
+
+func TestBrowserTargetPicksTheRequestedHTTPExpose(t *testing.T) {
+	c := &claims.Claim{Acquire: protocol.ClaimAcquireBody{Expose: []protocol.Expose{
+		{Service: "db", Port: 5432, Kind: protocol.ExposeKindPostgres},
+		{Service: "app", Port: 4400, Kind: protocol.ExposeKindHTTP},
+		{Service: "app", Port: 5001, Kind: protocol.ExposeKindHTTP},
+		{Service: "web", Port: 8080, Kind: protocol.ExposeKindHTTP},
+	}}}
+	pick := func(want *protocol.ProbeTarget) (protocol.Expose, bool) { return browserTarget(c, want) }
+	if got, ok := pick(nil); !ok || got.Service != "app" || got.Port != 4400 {
+		t.Fatalf("no target: %+v %v", got, ok)
+	}
+	if got, ok := pick(&protocol.ProbeTarget{Service: "web", Port: 8080}); !ok || got.Service != "web" || got.Port != 8080 {
+		t.Fatalf("second http: %+v %v", got, ok)
+	}
+	if got, ok := pick(&protocol.ProbeTarget{Service: "app", Port: 5001}); !ok || got.Port != 5001 {
+		t.Fatalf("same service other port: %+v %v", got, ok)
+	}
+	for _, bad := range []protocol.ProbeTarget{{Service: "web", Port: 9999}, {Service: "db", Port: 5432}, {Service: "nope", Port: 80}} {
+		if got, ok := pick(&bad); ok {
+			t.Fatalf("%+v was served as %+v", bad, got)
+		}
+	}
+}
+
+func TestBrowserProbeOnAnotherHTTPServiceAndRefusalOfAnUnexposedOne(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target *protocol.ProbeTarget
+		want   int
+		played bool
+	}{
+		{"none", nil, 3000, true},
+		{"second", &protocol.ProbeTarget{Service: "web", Port: 8080}, 8080, true},
+		{"unexposed", &protocol.ProbeTarget{Service: "web", Port: 9999}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &stubRunner{}
+			h := newHarness(t, func(c *Config) { c.Browser = runner })
+			runner.t0 = h.clk.Now()
+			h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBrowser}})
+			h.ready("claim-1", func(b *protocol.ClaimAcquireBody) {
+				withApp(b)
+				b.Expose = append(b.Expose, protocol.Expose{Service: "web", Port: 8080, Kind: protocol.ExposeKindHTTP})
+			})
+			body := browserProbeRun(&protocol.EvidenceRequest{Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureBrowser}})
+			body.Probe.Spec.Browser.Target = tc.target
+			if err := h.handle("claim-1", protocol.MessageTypeProbeRun, body); err != nil {
+				t.Fatal(err)
+			}
+			result := h.conn.next(t, isResult(step1)).(*protocol.StepResultBody)
+			runner.mu.Lock()
+			spec := runner.spec
+			runner.mu.Unlock()
+			if tc.played != (result.Probe != nil) || spec.Port != tc.want {
+				t.Fatalf("played=%v port=%d result=%+v", tc.played, spec.Port, result.Probe)
 			}
 		})
 	}

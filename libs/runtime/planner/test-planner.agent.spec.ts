@@ -15,7 +15,7 @@ import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-no
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
-import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, entriesForPrompt, reachOf, candidatesShown } from './test-planner.agent';
+import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -137,6 +137,19 @@ describe('planTests on the harness (the Grafana PR)', () => {
         expect(await tools.find(t => t.name === EXEC_ON_BASE_TOOL)!.execute({ commands: ['ls'] } as any, {} as any)).toMatchObject({ isError: true });
         expect(await tools.find(t => t.name === SUBMIT_PLAN_TOOL)!.execute({ probes: [] } as any, {} as any)).toMatchObject({ isError: true });
         expect(state.explore).toBeUndefined(); expect(state.accepted).toBeUndefined();
+    });
+
+    it('refuses an exploration target that is not an http target of the run, and queues one that is', async () => {
+        const state = plannerState();
+        const tools = testPlannerTools({ base: readerOf(BASE), head: readerOf(HEAD) }, request({ changedPaths: ['public/cart.js'], browserExploration: { v: 1, left: 2 }, targets: [{ service: 'app', port: 4400, kind: 'http' }, { service: 'web', port: 8080, kind: 'http' }, { service: 'db', port: 5432, kind: 'postgres' }] } as any), state);
+        const browser = tools.find(t => t.name === BROWSER_EXPLORE_TOOL)!;
+        const valid = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, timeoutMs: 1000 };
+        for (const target of [{ service: 'db', port: 5432 }, { service: 'web', port: 9999 }]) {
+            expect(await browser.execute({ request: { ...valid, target } } as any, {} as any)).toMatchObject({ isError: true, output: expect.stringContaining('not one of the http targets') });
+        }
+        expect(state.browserExplore).toBeUndefined();
+        await browser.execute({ request: { ...valid, target: { service: 'web', port: 8080 } } } as any, {} as any);
+        expect(state.browserExplore?.request.target).toEqual({ service: 'web', port: 8080 });
     });
 
     // Behavior: the planner learns the roles by name, header and variable NAME, so it can set `role` and write "$ENV" in a command; never a value.
@@ -943,5 +956,12 @@ describe('reachOf and candidatesShown carry the finder candidates', () => {
         const out: any = await tools.find((t) => t.name === SUBMIT_PLAN_TOOL)!.execute({ probes: [{ entryPoint: 'GET /api/other', via: 'pkg/api/health.go', probe: wrong }] } as any, {} as any);
         expect(JSON.stringify(out)).toContain('does not call the changed function of pkg/api/health.go');
         expect(JSON.stringify(out)).toContain('GET /api/health');
+    });
+});
+
+describe('browser target wording', () => {
+    it('tells the model a browser probe runs on the first http target unless it sets target', () => {
+        expect(BROWSER_PROBE_RULES).toContain('first http target');
+        expect(BROWSER_PROBE_RULES).toContain('"target":{"service","port"}');
     });
 });

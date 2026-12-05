@@ -173,3 +173,43 @@ func TestBrowserExploreCapacityCancellationAndRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestBrowserExploreFollowsTheRequestedHTTPExposeAndKeepsTargetOutOfTheRunner(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target *protocol.ProbeTarget
+		port   int
+		runs   int
+	}{
+		{"none", nil, 3000, 1},
+		{"second", &protocol.ProbeTarget{Service: "web", Port: 8080}, 8080, 1},
+		{"unexposed", &protocol.ProbeTarget{Service: "web", Port: 9999}, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &explorationRunner{}
+			h := newHarness(t, func(c *Config) { c.BrowserExplore = runner })
+			h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBrowserExplore}})
+			h.ready("claim-1", func(b *protocol.ClaimAcquireBody) {
+				withApp(b)
+				b.Expose = append(b.Expose, protocol.Expose{Service: "web", Port: 8080, Kind: protocol.ExposeKindHTTP})
+			})
+			body := explorationBody()
+			body.Request.Target = tc.target
+			if err := h.handle("claim-1", protocol.MessageTypeBrowserExplore, body); err != nil {
+				t.Fatal(err)
+			}
+			result := h.conn.next(t, isResult(step1)).(*protocol.StepResultBody)
+			runner.mu.Lock()
+			defer runner.mu.Unlock()
+			if runner.calls != tc.runs || runner.spec.Port != tc.port {
+				t.Fatalf("calls=%d port=%d", runner.calls, runner.spec.Port)
+			}
+			if tc.runs == 0 && (result.BrowserExploration == nil || result.BrowserExploration.Status != protocol.BrowserExploreStatusUnavailable) {
+				t.Fatalf("unexposed target result %+v", result.BrowserExploration)
+			}
+			if strings.Contains(string(runner.job), `"target"`) {
+				t.Fatalf("runner job carries the target: %s", runner.job)
+			}
+		})
+	}
+}

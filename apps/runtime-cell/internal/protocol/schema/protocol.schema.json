@@ -1920,6 +1920,26 @@
         "request": {
           "type": "object",
           "properties": {
+            "target": {
+              "type": "object",
+              "properties": {
+                "service": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              },
+              "required": [
+                "service",
+                "port"
+              ],
+              "additionalProperties": false
+            },
             "steps": {
               "minItems": 1,
               "maxItems": 10,
@@ -1971,8 +1991,7 @@
                           }
                         ],
                         "items": false,
-                        "minItems": 2,
-                        "maxItems": 2
+                        "minItems": 2
                       }
                     },
                     "required": [
@@ -1997,8 +2016,7 @@
                           }
                         ],
                         "items": false,
-                        "minItems": 2,
-                        "maxItems": 2
+                        "minItems": 2
                       }
                     },
                     "required": [
@@ -2229,6 +2247,26 @@
                       "type": "string",
                       "const": "browser"
                     },
+                    "target": {
+                      "type": "object",
+                      "properties": {
+                        "service": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "port": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 65535
+                        }
+                      },
+                      "required": [
+                        "service",
+                        "port"
+                      ],
+                      "additionalProperties": false
+                    },
                     "steps": {
                       "minItems": 1,
                       "maxItems": 100,
@@ -2280,8 +2318,7 @@
                                   }
                                 ],
                                 "items": false,
-                                "minItems": 2,
-                                "maxItems": 2
+                                "minItems": 2
                               }
                             },
                             "required": [
@@ -2306,8 +2343,7 @@
                                   }
                                 ],
                                 "items": false,
-                                "minItems": 2,
-                                "maxItems": 2
+                                "minItems": 2
                               }
                             },
                             "required": [
@@ -2360,8 +2396,7 @@
                                   }
                                 ],
                                 "items": false,
-                                "minItems": 2,
-                                "maxItems": 2
+                                "minItems": 2
                               }
                             },
                             "required": [
@@ -2387,8 +2422,7 @@
                                   }
                                 ],
                                 "items": false,
-                                "minItems": 2,
-                                "maxItems": 2
+                                "minItems": 2
                               }
                             },
                             "required": [

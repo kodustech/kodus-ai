@@ -212,3 +212,21 @@ describe('probe roles in a plan (docs/runtime/probe-roles.md)', () => {
         expect(plan({ probe: declared, given: [{ ...given[0], role: 'admin' }] }, ['admin']).rejected).toEqual([]);
     });
 });
+
+describe('the target of a browser probe', () => {
+    const browser = (target?: { service: string; port: number }) => ({ ...probe, spec: { kind: 'browser', ...(target ? { target } : {}), steps: [{ goto: '/' }, { screenshot: 'home' }], viewport: { width: 800, height: 600 }, timeoutMs: 10_000 } });
+    const targeted = { ...scope, httpTargets: [{ service: 'app', port: 4400 }, { service: 'web', port: 8080 }] };
+    const run = (p: unknown, s = targeted) => checkPlanSubmission({ probes: [{ entryPoint: 'POST /orders', probe: p }] }, s);
+    it('accepts no target, and another http target of the run', () => {
+        expect(run(browser()).rejected).toEqual([]);
+        expect(run(browser({ service: 'web', port: 8080 })).rejected).toEqual([]);
+    });
+    it('refuses a target that is not one of the http targets', () => {
+        const plan = run(browser({ service: 'web', port: 9999 }));
+        expect(plan.probes).toEqual([]);
+        expect(plan.rejected).toEqual([{ reason: expect.stringContaining('not one of the http targets') }]);
+    });
+    it('checks nothing when the scope names no targets', () => {
+        expect(run(browser({ service: 'web', port: 9999 }), scope as typeof targeted).rejected).toEqual([]);
+    });
+});

@@ -593,6 +593,11 @@ type ClaimRenewBody struct {
 
 type ClaimReleaseBody struct{}
 
+type ProbeTarget struct {
+	Service string `json:"service"`
+	Port    int64  `json:"port"`
+}
+
 type BrowserExploreStep struct {
 	Goto    *string  `json:"goto,omitempty"`
 	Click   *string  `json:"click,omitempty"`
@@ -608,6 +613,7 @@ type BrowserProbeViewport struct {
 }
 
 type BrowserExploreRequest struct {
+	Target    *ProbeTarget         `json:"target,omitempty"`
 	Steps     []BrowserExploreStep `json:"steps"`
 	Viewport  BrowserProbeViewport `json:"viewport"`
 	TimeoutMs int64                `json:"timeoutMs"`
@@ -616,11 +622,6 @@ type BrowserExploreRequest struct {
 type BrowserExploreBody struct {
 	StepID  string                `json:"stepId"`
 	Request BrowserExploreRequest `json:"request"`
-}
-
-type ProbeTarget struct {
-	Service string `json:"service"`
-	Port    int64  `json:"port"`
 }
 
 type HTTPMethod string
@@ -667,6 +668,7 @@ type BrowserStep struct {
 
 type BrowserProbe struct {
 	Kind      string               `json:"kind"`
+	Target    *ProbeTarget         `json:"target,omitempty"`
 	Steps     []BrowserStep        `json:"steps"`
 	Viewport  BrowserProbeViewport `json:"viewport"`
 	Role      *string              `json:"role,omitempty"`

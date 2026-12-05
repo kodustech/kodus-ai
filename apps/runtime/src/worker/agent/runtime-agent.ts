@@ -200,7 +200,7 @@ export class RuntimeAgent {
      * the next round. The plan received is checked again here.
      */
     private async planOnHarness(input: AgentInput, planner: RunPlanClient, asked: { rounds: number }): Promise<AgentPlan> {
-        const scope = { mapped: input.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(input.entryPoints), roles: Object.keys(input.roles?.roles ?? {}) };
+        const scope = { mapped: input.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(input.entryPoints), roles: Object.keys(input.roles?.roles ?? {}), ...(input.targets ? { httpTargets: input.targets.filter((t) => t.kind === 'http') } : {}) };
         const observations: Observation[] = [];
         const browserObservations: NonNullable<RunPlanRequest['browserObservations']> = [];
         const browserSummaries: NonNullable<AgentPlan['browserExploration']> = [];

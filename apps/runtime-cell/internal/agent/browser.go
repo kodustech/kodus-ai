@@ -25,11 +25,16 @@ func (a *Agent) playsBrowser(b *protocol.ProbeRunBody) bool {
 	return b.Probe.Spec.Browser != nil && a.cfg.Browser != nil && a.evidence.Asked(b.Evidence, protocol.EvidenceCaptureBrowser, protocol.FeatureBrowser)
 }
 
-// appTarget is the exposed http service the page loads: the first of the
-// claim's expose.
-func appTarget(c *claims.Claim) (protocol.Expose, bool) {
+// browserTarget is the exposed http service the page loads. A probe or an
+// exploration that names a target gets that expose, only when it is an http
+// one with the same service and port; one that names none gets the first http
+// expose of the claim.
+func browserTarget(c *claims.Claim, want *protocol.ProbeTarget) (protocol.Expose, bool) {
 	for _, e := range c.Acquire.Expose {
-		if e.Kind == protocol.ExposeKindHTTP {
+		if e.Kind != protocol.ExposeKindHTTP {
+			continue
+		}
+		if want == nil || (e.Service == want.Service && int64(e.Port) == want.Port) {
 			return e, true
 		}
 	}
@@ -39,10 +44,10 @@ func appTarget(c *claims.Claim) (protocol.Expose, bool) {
 func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.ProbeRunBody) {
 	m := c.Machines()
 	res := &protocol.StepResultBody{StepID: b.StepID, Executor: protocol.ExecutorObserver, ImageID: m.Workload.ImageID, VMHealth: protocol.VMHealthOk}
-	target, ok := appTarget(c)
+	target, ok := browserTarget(c, b.Probe.Spec.Browser.Target)
 	if !ok {
 		// Refused like an observer refusal: no probe field, inconclusive.
-		c.Log.Info("probe.refused", "step", b.StepID, "reason", "target_not_exposed: the claim exposes no http service")
+		c.Log.Info("probe.refused", "step", b.StepID, "reason", "target_not_exposed: the claim exposes no such http service")
 		a.sendStepResult(ctx, c, "probe.run", res)
 		return
 	}

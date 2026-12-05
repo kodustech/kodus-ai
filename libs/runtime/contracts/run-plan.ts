@@ -198,6 +198,8 @@ export interface PlanScope {
     /** The changed files and the diff text: what the 401/403 check reads to tell a change to authentication itself. Absent: that check is off. */
     changedPaths?: string[];
     diff?: string;
+    /** The run's http targets: a browser probe naming another target is refused. Absent: that check is off. */
+    httpTargets?: { service: string; port: number }[];
 }
 
 export interface ReachCandidate {
@@ -300,6 +302,10 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         const browserProblem = browserProbeProblem(parsed.data);
         if (browserProblem) {
             rejected.push({ reason: `probe ${parsed.data.id}: ${browserProblem}` });
+            continue;
+        }
+        if (spec.kind === 'browser' && spec.target && scope.httpTargets && !scope.httpTargets.some((t) => t.service === spec.target!.service && t.port === spec.target!.port)) {
+            rejected.push({ reason: `probe ${parsed.data.id}: browser target ${spec.target.service}:${spec.target.port} is not one of the http targets (${scope.httpTargets.map((t) => `${t.service}:${t.port}`).join(', ') || 'none'}); use one of them, or none for the first` });
             continue;
         }
         let given: Given | undefined;

@@ -45,3 +45,11 @@ describe('local browser exploration boundary', () => {
         expect(RunPlanResponseSchema.safeParse({ ...explore, plan: { probes: [] } }).success).toBe(false);
     });
 });
+
+describe('browser exploration target', () => {
+    it('is optional and names another http expose', () => {
+        const target = { service: 'dashboard', port: 8080 };
+        expect(BrowserExploreRequestSchema.parse({ ...request, target })).toEqual({ ...request, target });
+        expect(BrowserExploreRequestSchema.safeParse({ ...request, target: { service: 'dashboard' } }).success).toBe(false);
+    });
+});
