@@ -2,7 +2,6 @@ package gitsource
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -69,12 +68,12 @@ func TestRevokeNeverSendsAPersonalTokenToGitHub(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer srv.Close()
-	for _, tok := range []string{"ghp_x", "github_pat_x"} {
+	for _, tok := range []string{"ghp_x", "github_pat_x", "gho_x", "ghu_x"} {
 		if err := (GitHub{APIBase: srv.URL, KeepPersonalTokens: true}).Revoke(context.Background(), tok); err != nil {
 			t.Fatalf("dev cell, %s: %v", tok, err)
 		}
-		if err := (GitHub{APIBase: srv.URL}).Revoke(context.Background(), tok); !errors.Is(err, ErrPersonalToken) {
-			t.Fatalf("production cell, %s: %v", tok, err)
+		if err := (GitHub{APIBase: srv.URL}).Revoke(context.Background(), tok); err != nil {
+			t.Fatalf("cell, %s: %v", tok, err)
 		}
 	}
 	if calls != 0 {

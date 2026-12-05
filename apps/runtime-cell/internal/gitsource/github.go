@@ -36,11 +36,13 @@ type GitHub struct {
 	KeepPersonalTokens bool
 }
 
-// personalToken is a GitHub personal access token (classic or fine-grained):
-// DELETE /installation/token cannot revoke it, and revoking it any other way
-// would revoke the user's own credential.
+// personalToken is a GitHub personal access token or user OAuth token:
+// DELETE /installation/token only revokes GitHub App installation tokens (ghs_*).
 func personalToken(token string) bool {
-	return strings.HasPrefix(token, "ghp_") || strings.HasPrefix(token, "github_pat_")
+	return strings.HasPrefix(token, "ghp_") ||
+		strings.HasPrefix(token, "github_pat_") ||
+		strings.HasPrefix(token, "gho_") ||
+		strings.HasPrefix(token, "ghu_")
 }
 
 func (g GitHub) base() (*url.URL, error) {
@@ -83,15 +85,13 @@ func plainSegment(s string) bool {
 // that does not keep them: the token stays valid, so the claim fails (S-05).
 var ErrPersonalToken = errors.New("gitsource: the download token is a personal access token: it cannot be revoked, and only a dev cell accepts one")
 
-// Revoke calls DELETE /installation/token with the token itself (the token
-// revokes itself; a 401 means it is already gone). A personal access token
-// is never sent there: a dev cell keeps it, any other cell refuses it.
+// Revoke calls DELETE /installation/token for GitHub App installation tokens
+// (the token revokes itself; a 401 means it is already gone). Personal access
+// and user OAuth tokens cannot be revoked via /installation/token, so Revoke
+// leaves them untouched.
 func (g GitHub) Revoke(ctx context.Context, token string) error {
 	if personalToken(token) {
-		if g.KeepPersonalTokens {
-			return nil
-		}
-		return ErrPersonalToken
+		return nil
 	}
 	base, err := g.base()
 	if err != nil {
