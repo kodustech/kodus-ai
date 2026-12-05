@@ -7,6 +7,7 @@ import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
 import { BootPhasesSchema, EXERCISED_LANGUAGES, EXERCISED_LINES_LIMITS, ExercisedResultSchema } from '@libs/runtime/protocol/messages';
 
 import { LEAF_CHANGE_KINDS, LEAF_DESCRIBED_BY } from './leaf-changes';
+import { DIAGNOSIS_CAUSES, DIAGNOSIS_NOTE_CODES } from './run-diagnosis';
 import { RUN_STATES } from './run-state';
 import { ReportProofSchema } from './side-outcome';
 
@@ -264,6 +265,18 @@ export const ReportExercisedSchema = z.strictObject({
 });
 export type ReportExercised = z.infer<typeof ReportExercisedSchema>;
 
+const diagMs = z.number().int().min(0).max(86_400_000).optional();
+/** The Run's diagnosis (run-diagnosis.ts): verdict, cause, fix and phase durations, derived from what the Run recorded. */
+export const ReportDiagnosisSchema = z.strictObject({
+    verdict: z.string().min(1).max(200),
+    cause: z.enum(DIAGNOSIS_CAUSES),
+    causeText: z.string().min(1).max(400),
+    fix: z.string().min(1).max(400),
+    phases: z.strictObject({ queueMs: diagMs, hostBootMs: diagMs, buildMs: diagMs, proofMs: diagMs }),
+    notes: z.array(z.strictObject({ code: z.enum(DIAGNOSIS_NOTE_CODES), cause: z.string().min(1).max(400), fix: z.string().min(1).max(400) })).max(6),
+});
+export type ReportDiagnosis = z.infer<typeof ReportDiagnosisSchema>;
+
 export const RuntimeRunReportSchema = z.strictObject({
     state: z.enum(RUN_STATES),
     verdictState: z.enum(['no_regressions', 'regression', 'partly_tested', 'could_not_boot', 'nothing_to_test']).optional(),
@@ -357,6 +370,8 @@ export const RuntimeRunReportSchema = z.strictObject({
     prEgressDenied: z.strictObject({ hosts: z.array(z.string().min(1).max(253)).min(1).max(5) }).optional(),
     /** The intent oracle (docs/runtime/intent-oracle.md); absent on Runs before it, an external finding's or a simulation's. */
     intent: ReportIntentSchema.optional(),
+    /** Why the Run ended as it did and how to fix it; absent on Runs before it. */
+    diagnosis: ReportDiagnosisSchema.optional(),
 });
 export type RuntimeRunReport = z.infer<typeof RuntimeRunReportSchema>;
 

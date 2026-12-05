@@ -163,6 +163,8 @@ export function buildReport(args: {
     partlyTestedCheck?: RuntimeRunReport['partlyTestedCheck'];
     /** The projection's intentChecks: what the intent oracle did (docs/runtime/intent-oracle.md). */
     intentChecks?: RuntimeRunProjection['intentChecks'];
+    /** The Run's diagnosis (libs/runtime/run/run-diagnosis.ts), computed by the publish step. */
+    diagnosis?: RuntimeRunReport['diagnosis'];
 }): RuntimeRunReport {
     // A report built now seals every probe by its own proof: a decisive verdict no pair of observed sides backs is inconclusive here.
     // A stored report without `proof` on its paths is a legacy one and renders as stored (libs/runtime-publish).
@@ -221,6 +223,7 @@ export function buildReport(args: {
         ...(args.partlyTestedCheck ? { partlyTestedCheck: args.partlyTestedCheck } : {}),
         ...prEgressDeniedOf(args.state, args.bootFailure),
         ...(args.intentChecks ? { intent: intentOf(args.intentChecks.state, args.probes) } : {}),
+        ...(args.diagnosis ? { diagnosis: args.diagnosis } : {}),
     };
 }
 

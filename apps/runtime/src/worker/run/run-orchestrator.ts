@@ -60,6 +60,7 @@ import { acquireWaitingForRoom, capacityWaitReason } from '../env/capacity-wait'
 import { classifyIntents, INTENT_READS_PR_DESCRIPTION, INTENT_READS_PR_TITLE } from '../intent/intent-classifier';
 import { runPlannedTests, TestRun } from '../intent/test-runs';
 import { buildComment } from './comment';
+import { diagnosisOf } from './run-diagnosis';
 import { changesOnlyTheRecipe, memberNotBootedOf, recipeChangedInPr } from './recipe-change';
 import { planReuseKey } from './plan-reuse';
 import { TEST_PLANNER_VERSION } from '@libs/runtime/planner/test-planner.agent';
@@ -661,6 +662,8 @@ export async function publish(
         // Always the structured report: the publisher refuses free text. A stopped
         // Run has no request at hand; its projection says when it was requested.
         const requestedAt = req.requestedAt ?? current?.requestedAt ?? at;
+        const diagnosis = diagnosisOf(current, state, verdict?.verdictState, requestedAt, at, ctx.bootMs);
+        deps.log?.info({ msg: 'run.diagnosis', runId: req.runId, state, cause: diagnosis.cause, verdict: diagnosis.verdict, causeText: diagnosis.causeText, fix: diagnosis.fix, phases: diagnosis.phases, notes: diagnosis.notes.map((n) => n.code) });
         const report = redactDeep(
                   buildReport({
                       req: { requestedAt, trigger: req.trigger, headSha: req.headSha },
@@ -690,6 +693,7 @@ export async function publish(
                       keptChecks: current?.keptChecks,
                       intentChecks: current?.intentChecks,
                       partlyTestedCheck: req.partlyTestedCheck,
+                      diagnosis,
                   }),
                   canaries,
               );

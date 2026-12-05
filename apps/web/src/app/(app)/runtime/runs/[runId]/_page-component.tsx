@@ -19,6 +19,7 @@ import {
 import { RunLogView } from "@components/runtime/run-log";
 import { RunPreviewCard } from "@components/runtime/run-preview";
 import { RunSuiteTab } from "@components/runtime/run-suite";
+import { RunDiagnosisCard } from "@components/runtime/run-diagnosis";
 import { RunTimingView } from "@components/runtime/run-timing";
 import { RunWorkspaceSection } from "@components/runtime/run-workspace";
 import { Fact, RuntimeSection } from "@components/runtime/section";
@@ -65,6 +66,7 @@ import {
     publicationWarnings,
     runStatusLine,
 } from "@services/runtime/model/run-status-line";
+import { runDiagnosisOf } from "@services/runtime/model/run-diagnosis";
 import { runTiming } from "@services/runtime/model/run-timing";
 import {
     useRunBeingRecorded,
@@ -192,6 +194,7 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
         const findings = buildFindings(run, view.steps);
         const timing = runTiming(run, view);
         return {
+            diagnosis: runDiagnosisOf(run),
             runPaths,
             findings,
             timing,
@@ -246,7 +249,7 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
 
     const baseLabel = baseVersionLabel(run);
     const live = !isTerminalRunState(run.state);
-    const { runPaths, findings, timing, coverage, log, bootFailure, workload } =
+    const { diagnosis, runPaths, findings, timing, coverage, log, bootFailure, workload } =
         derived;
     const logNote =
         status === "failed"
@@ -354,6 +357,8 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                 ))}
 
                 <StuckNotice what="Run" stuck={run.stuck} />
+
+                {diagnosis && <RunDiagnosisCard diagnosis={diagnosis} />}
 
                 {suite && (
                     <LinkTabs aria-label="Run sections">

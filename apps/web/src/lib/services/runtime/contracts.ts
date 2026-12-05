@@ -316,6 +316,16 @@ export type RuntimeRun = {
     bootMs?: number;
     /** `boot`: until main was ready; `apply`: how much longer this PR took. Set when both booted. */
     phaseMs?: { boot: number; apply: number };
+    /** How long the Run waited for room before its machines booted, in ms. */
+    capacityWaitMs?: number;
+    /** What the build cache did for each side's builds (run-projection.ts RunBuildCache). */
+    buildCache?: Array<{
+        side: "base" | "pr";
+        imported: "hit" | "not_found" | "error" | "off";
+        exported: "landed" | "failed" | "off";
+    }>;
+    /** A side built with no cache: the cell had evicted the environment's build state. */
+    coldBuild?: { side: "base" | "pr" };
     /** Each side's claim.ready.timing, when its cell reported one. */
     bootTiming?: Partial<Record<"base" | "pr", ClaimBootTiming>>;
     /** Each side's boot builds, step by step; a side whose cell sent nothing is missing, older Runs have none. */
