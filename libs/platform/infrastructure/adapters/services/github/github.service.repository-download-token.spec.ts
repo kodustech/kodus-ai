@@ -7,6 +7,7 @@ jest.mock(
 
 import { ConfigService } from '@nestjs/config';
 
+import { encrypt } from '@libs/common/utils/crypto';
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 
 import { GithubService } from './github.service';
@@ -112,9 +113,33 @@ describe('GithubService.issueRepositoryDownloadToken', () => {
         expect(t.revoke).not.toHaveBeenCalled();
     });
 
-    it('refuses PAT (token) auth: a personal token cannot be scoped to one repository', async () => {
+    it('returns the decrypted PAT when the organization connects via token auth', async () => {
         const t = makeService({
-            authDetail: { authMode: AuthMode.TOKEN, installationId: undefined },
+            authDetail: {
+                authMode: AuthMode.TOKEN,
+                installationId: undefined,
+                authToken: encrypt('ghp_runtime_pat_example'),
+            },
+        });
+
+        const out = await t.service.issueRepositoryDownloadToken({
+            organizationAndTeamData: org,
+            repositoryId: '123456',
+        });
+
+        expect(out.token).toBe('ghp_runtime_pat_example');
+        expect(Date.parse(out.expiresAt)).toBeGreaterThan(Date.now());
+        expect(t.createOctokit).not.toHaveBeenCalled();
+        expectCacheUntouched(t);
+    });
+
+    it('refuses token auth when no PAT is stored', async () => {
+        const t = makeService({
+            authDetail: {
+                authMode: AuthMode.TOKEN,
+                installationId: undefined,
+                authToken: undefined,
+            },
         });
 
         await expect(

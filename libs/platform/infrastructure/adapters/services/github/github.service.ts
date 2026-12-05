@@ -3357,13 +3357,19 @@ export class GithubService
             organizationAndTeamData,
         );
         if (githubAuthDetail?.authMode !== AuthMode.OAUTH) {
-            // Dev stacks connected with a PAT only (RUNTIME_DEV_ALLOW_PAT_DOWNLOAD):
-            // the PAT itself, unscoped, reaches the dev cell. Never in production.
-            if (devPatDownloadAllowed(process.env) && githubAuthDetail?.authToken) {
+            if (
+                (githubAuthDetail?.authMode === AuthMode.TOKEN ||
+                    devPatDownloadAllowed(process.env)) &&
+                githubAuthDetail?.authToken
+            ) {
                 this.logger.warn({
-                    message: 'Runtime download token is the organization PAT (dev only, not scoped to the repository)',
+                    message:
+                        'Runtime download token is the organization PAT (not scoped to a single repository)',
                     context: GithubService.name,
-                    metadata: { organizationId: organizationAndTeamData.organizationId, repositoryId },
+                    metadata: {
+                        organizationId: organizationAndTeamData.organizationId,
+                        repositoryId,
+                    },
                 });
                 return {
                     token: decrypt(githubAuthDetail.authToken),
@@ -3372,7 +3378,7 @@ export class GithubService
             }
             throw new RepositoryDownloadTokenError(
                 'unsupported_auth',
-                'A repository download token needs a GitHub App installation; a personal access token cannot be scoped to one repository',
+                'A repository download token needs a GitHub App installation or a GitHub personal access token',
             );
         }
         const installationId = Number(githubAuthDetail.installationId);
