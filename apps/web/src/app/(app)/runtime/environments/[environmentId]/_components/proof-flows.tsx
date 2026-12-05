@@ -880,7 +880,7 @@ export function ProofFlows({
             <RuntimeSection
                 id="flows-catalog"
                 title="Flows"
-                description="Group standard Cypress or Playwright specs from your repository into business journeys."
+                description="Group test specs from your repository into business journeys."
                 aside={
                     manage && !isCreateOpen ? (
                         <Button
@@ -920,8 +920,8 @@ export function ProofFlows({
                 ) : flows.data?.total === 0 ? (
                     <RuntimeEmptyState title="No flows yet">
                         Create a flow (e.g. Checkout, Login, Billing) and map
-                        your existing Cypress or Playwright specs to track
-                        health and quarantine together.
+                        specs from your repository to track health and
+                        quarantine together.
                     </RuntimeEmptyState>
                 ) : (
                     <div className="flex flex-col gap-3">

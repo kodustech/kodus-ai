@@ -101,38 +101,32 @@ export const ProofFlowsPage = () => {
                     </RuntimeEmptyState>
                 ) : (
                     <>
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex flex-wrap items-center gap-3">
-                                <label className="flex items-center gap-2 text-sm">
-                                    <span className="text-text-secondary text-xs font-medium">
-                                        Environment
-                                    </span>
-                                    <select
-                                        aria-label="Environment"
-                                        value={activeEnv?.environmentId ?? ""}
-                                        onChange={(e) =>
-                                            void setSelectedEnv(e.target.value)
-                                        }
-                                        className="bg-card-lv2 text-text-primary ring-card-lv3 rounded-xl px-3 py-2 text-sm ring-1">
-                                        {envList.map((env) => (
-                                            <option
-                                                key={env.environmentId}
-                                                value={env.environmentId}>
-                                                {env.name || env.environmentId}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </label>
-                                {activeEnv?.repositoryName && (
-                                    <span className="bg-card-lv2 text-text-secondary rounded-lg px-2.5 py-1 font-mono text-xs">
-                                        {activeEnv.repositoryName}
-                                    </span>
-                                )}
-                            </div>
-                            <p className="text-text-tertiary text-xs">
-                                Native Cypress &amp; Playwright specs stay in
-                                Git · zero lock-in
-                            </p>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <label className="flex items-center gap-2 text-sm">
+                                <span className="text-text-secondary text-xs font-medium">
+                                    Environment
+                                </span>
+                                <select
+                                    aria-label="Environment"
+                                    value={activeEnv?.environmentId ?? ""}
+                                    onChange={(e) =>
+                                        void setSelectedEnv(e.target.value)
+                                    }
+                                    className="bg-card-lv2 text-text-primary ring-card-lv3 rounded-xl px-3 py-2 text-sm ring-1">
+                                    {envList.map((env) => (
+                                        <option
+                                            key={env.environmentId}
+                                            value={env.environmentId}>
+                                            {env.name || env.environmentId}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            {activeEnv?.repositoryName && (
+                                <span className="bg-card-lv2 text-text-secondary rounded-lg px-2.5 py-1 font-mono text-xs">
+                                    {activeEnv.repositoryName}
+                                </span>
+                            )}
                         </div>
 
                         {activeEnv && (
