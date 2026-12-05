@@ -97,9 +97,11 @@ beforeEach(() => {
 });
 
 describe("Settings, e2e suite", () => {
-    it("is not there for an environment whose recipe declares no suite", () => {
-        const { container } = show(suite({ recipe: undefined }));
-        expect(container).toBeEmptyDOMElement();
+    it("shows Proof Flows without recipe controls when the recipe declares no suite", () => {
+        show(suite({ recipe: undefined }));
+        expect(screen.getByRole("heading", { name: "Proof Flows" })).toBeInTheDocument();
+        expect(screen.queryByRole("region", { name: "From the recipe" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     });
 
     it("shows what the recipe says as facts, with the way to edit it, and no control for what the recipe owns", () => {
