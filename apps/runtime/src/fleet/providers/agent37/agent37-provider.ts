@@ -45,7 +45,12 @@ const STATES: Record<string, ProviderHostState> = {
     failed: 'failed',
 };
 
-/** States that hold memory against the workspace's limit (sleeping and stopped never count). */
+/** The most awake instances a quota read lists (the log line stays bounded on a crowded account). */
+const ACCOUNT_LIST_MAX = 10;
+
+/**
+ * States that hold memory against the workspace's limit (sleeping and stopped never count). billing.md bills running, starting, restarting, updating and stopping at the full compute rate and
+ * sleeping, stopped and waking at disk only; waking and provisioning are counted anyway (they become running, and a start past the limit is a 409), so a pool errs toward waiting. */
 const AWAKE = new Set(['provisioning', 'starting', 'restarting', 'updating', 'waking', 'running', 'stopping']);
 
 export interface Agent37ProviderOptions {
@@ -62,7 +67,7 @@ export interface Agent37ProviderOptions {
     timeoutMs?: number;
 }
 
-type Instance = { id: string; status: string; metadata?: Record<string, string> | null; resources?: { memory?: number } | null; status_reason?: string | null; past_due?: boolean };
+type Instance = { id: string; name?: string | null; status: string; metadata?: Record<string, string> | null; resources?: { memory?: number } | null; status_reason?: string | null; past_due?: boolean };
 type Agent37Class = Extract<HostClass, { provider: 'agent37' }>['agent37'];
 
 /** The host's agent37 network policy: the class's entries plus the claim hosts, each once, lowercased; over agent37's limit is refused, never sent open or cut. */
@@ -104,6 +109,17 @@ export class Agent37HostProvider implements HostProvider {
             maxActiveHosts: limitGb === null ? null : Math.floor(limitGb / need),
             startsRemaining: { minute: null, hour: null, day: null },
             classAvailable: true,
+            account: {
+                usedGb,
+                limitGb,
+                needGb: need,
+                pastDue: bill.past_due === true,
+                awakeCount: awake.length,
+                awake: [...awake]
+                    .sort((a, b) => Number(b.resources?.memory ?? 0) - Number(a.resources?.memory ?? 0))
+                    .slice(0, ACCOUNT_LIST_MAX)
+                    .map((i) => ({ providerId: i.id, name: i.name ?? null, status: i.status, memoryGb: Number(i.resources?.memory ?? 0) })),
+            },
         };
     }
 

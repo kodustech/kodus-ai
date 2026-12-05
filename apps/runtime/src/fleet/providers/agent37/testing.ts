@@ -69,9 +69,9 @@ export class RecordedAgent37 {
     }
 
     /** An instance of another installation (or none). */
-    addInstance(metadata: Record<string, string> | null, status = 'running', memory = 16): string {
+    addInstance(metadata: Record<string, string> | null, status = 'running', memory = 16, name?: string): string {
         const id = this.newId();
-        this.instances.set(id, this.instance(id, { template: 'kodus-cell-x', resources: { cpu: 4, memory, disk: 100 }, metadata, status }));
+        this.instances.set(id, this.instance(id, { template: 'kodus-cell-x', resources: { cpu: 4, memory, disk: 100 }, metadata, status, ...(name ? { name } : {}) }));
         return id;
     }
 

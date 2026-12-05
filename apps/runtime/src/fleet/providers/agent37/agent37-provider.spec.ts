@@ -184,11 +184,32 @@ describe('the agent37 adapter', () => {
         a37.addInstance(null, 'running', 16);
         a37.addInstance(null, 'sleeping', 32);
         a37.addInstance(null, 'stopped', 32);
-        expect(await provider.quotas(cls)).toEqual({ canStart: true, activeHosts: 1, maxActiveHosts: 2, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        expect(await provider.quotas(cls)).toMatchObject({ canStart: true, activeHosts: 1, maxActiveHosts: 2, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
         a37.addInstance(null, 'running', 16);
         expect((await provider.quotas(cls))!.canStart).toBe(false);
         a37.billing = { ...a37.billing, memory_limit_gb: 200, past_due: true };
         expect((await provider.quotas(cls))!.canStart).toBe(false);
+    });
+
+    it('quotas: names what fills the account (every awake instance, ours or not), bounded, and counts the transitional states', async () => {
+        const { a37, provider } = make();
+        a37.billing = { ...a37.billing, memory_limit_gb: 40 };
+        a37.addInstance(null, 'running', 32, 'someone-else');
+        a37.addInstance(null, 'stopping', 8, 'kodus-host-a');
+        a37.addInstance(null, 'sleeping', 32, 'asleep');
+        a37.addInstance(null, 'stopped', 32, 'parked');
+        const q = (await provider.quotas(cls))!;
+        expect(q.canStart).toBe(false);
+        expect(q.account).toMatchObject({ usedGb: 40, limitGb: 40, needGb: 16, pastDue: false, awakeCount: 2 });
+        expect(q.account!.awake.map((i) => [i.name, i.status, i.memoryGb])).toEqual(expect.arrayContaining([['someone-else', 'running', 32], ['kodus-host-a', 'stopping', 8]]));
+        expect(q.account!.awake).toHaveLength(2);
+        expect(q.account!.awake[0]).toHaveProperty('providerId');
+        // Bounded: a crowded account lists at most 10, but counts all.
+        for (let i = 0; i < 14; i++) a37.addInstance(null, 'running', 1, `n${i}`);
+        const crowded = (await provider.quotas(cls))!.account!;
+        expect(crowded.awake).toHaveLength(10);
+        expect(crowded.awakeCount).toBe(16);
+        expect(crowded.usedGb).toBe(54);
     });
 
     it('describe: the VM shape and its list price with the disk', () => {

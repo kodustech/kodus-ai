@@ -367,7 +367,7 @@ Placement never calls a provider; the controller owns every provider budget:
 - A full account is a queue, not a broken pool: the pool stays scalable and placement keeps sending it Runs. Each
   reconcile pass starts only as many hosts as the account holds now (`maxActiveHosts - activeHosts`, none when
   `canStart` is false), a Run's host before a suite shard's (`byPriority`), and the rest of the demand stays open until a
-  host ends (log `fleet.pool.waiting_for_room`). A create that still finds the account full (another replica took the
+  host ends (log `fleet.pool.waiting_for_room`). When the account itself is what is full, `fleet.pool.account_full` is logged once per change (not per 15 s pass) with `usedGb`, `limitGb`, `needGb`, `pastDue`, `awakeCount` and `awake` (at most 10 instances, largest first: `providerId`, `name`, `status`, `memoryGb`), counted account-wide, so another app's instance shows too; it is logged again after the account had room. agent37 counts `provisioning`, `starting`, `restarting`, `updating`, `waking`, `running` and `stopping`; `sleeping` and `stopped` never count (billing.md; `waking` and `provisioning` are counted conservatively, unverified against agent37). A create that still finds the account full (another replica took the
   room) is refused `instance_limit_reached`, and a provider with no machine to give answers `capacity_unavailable`; each waits
   (15 s, or the provider's own wait) and tries again, outside `createAttempts`, until the pool's room deadline
   (`perRun.roomWaitSeconds`, 2100 s when absent, counted from when the host is asked for; `per-run-host.ts`, `ROOM_CODES`).

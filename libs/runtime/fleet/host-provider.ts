@@ -76,6 +76,19 @@ export interface ProviderQuotas {
     startsRemaining: { minute: number | null; hour: number | null; day: number | null };
     /** The class's size is not available on the account's plan (the provider's plan). */
     classAvailable: boolean;
+    /** Optional: what the account's room is made of, for a provider whose limit is account-wide (agent37). Read by logs, never by a decision. */
+    account?: AccountUse;
+}
+
+/** The account's memory in use against its limit: the figures behind `canStart`, and (bounded) the instances that fill it, ours or not. */
+export interface AccountUse {
+    usedGb: number;
+    limitGb: number | null;
+    needGb: number;
+    pastDue: boolean;
+    /** Every awake instance counted; `awake` lists at most 10 of them, the largest first. */
+    awakeCount: number;
+    awake: Array<{ providerId: string; name: string | null; status: string; memoryGb: number }>;
 }
 
 /** A frozen host disk saved under a name (agent37 templates): the environment template (§8.2). */

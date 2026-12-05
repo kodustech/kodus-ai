@@ -171,6 +171,35 @@ describe('the fleet reconcile pass', () => {
         expect(w.started.map((s) => s.poolId)).toEqual([based]);
     });
 
+    // A full account is named once per change, with what fills it, so an operator sees it without a query on the provider.
+    it('logs fleet.pool.account_full once per change with the account figures and the awake instances, and again after it cleared', async () => {
+        const w = world();
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        const deps = { ...w.deps, log: (m: string, f: Record<string, unknown>) => void logs.push([m, f]) };
+        const account = { usedGb: 40, limitGb: 40, needGb: 32, pastDue: false, awakeCount: 1, awake: [{ providerId: 'p1', name: 'other-app', status: 'running', memoryGb: 40 }] };
+        let full = true;
+        w.provider.quotas = async () => ({ canStart: !full, activeHosts: full ? 1 : 0, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true, ...(full ? { account } : {}) });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-1', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        const lines = () => logs.filter(([m]) => m === 'fleet.pool.account_full');
+        await reconcileOnce(deps);
+        await reconcileOnce(deps);
+        await reconcileOnce(deps);
+        expect(lines()).toEqual([['fleet.pool.account_full', { poolId: w.poolId, ...account }]]);
+        // The account changed (another awake instance): logged again.
+        const changed = { ...account, awakeCount: 2, awake: [...account.awake, { providerId: 'p2', name: 'x', status: 'starting', memoryGb: 1 }] };
+        w.provider.quotas = async () => ({ canStart: false, activeHosts: 2, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true, account: changed });
+        await reconcileOnce(deps);
+        expect(lines()).toHaveLength(2);
+        // Room again, then full again: the second fill is a new line.
+        full = false;
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 0, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        await reconcileOnce(deps);
+        full = true;
+        w.provider.quotas = async () => ({ canStart: false, activeHosts: 1, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true, account });
+        await reconcileOnce(deps);
+        expect(lines()).toHaveLength(3);
+    });
+
     // The account holds so many hosts awake at once (agent37: memory under its limit). The pass starts only what fits, a Run's
     // host before a suite shard's, and a full account is a queue: the pool stays scalable and the rest waits, open.
     it("starts only the hosts the account has room for, a Run's before a suite's shards, and a full account leaves the rest waiting", async () => {

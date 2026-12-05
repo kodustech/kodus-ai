@@ -1,4 +1,4 @@
-import type { HostProvider } from '@libs/runtime/fleet/host-provider';
+import type { AccountUse, HostProvider } from '@libs/runtime/fleet/host-provider';
 import { cellBaseOf, IMAGE_PROVIDERS } from '@libs/runtime/fleet/pool';
 import { isWarmKey, mayBindWarm, newWarmKey, parseWarmKey, warmHostId } from '@libs/runtime/fleet/warm-host';
 
@@ -45,6 +45,26 @@ const warnedInvalid = (store: object): Set<string> => {
     return s;
 };
 
+const accountWarned = new WeakMap<object, Map<string, string>>();
+
+/**
+ * A full account named once per change, not on every tick: the line carries the figures and the instances that fill the account
+ * (ours or not), the one thing an operator needs when `waiting_for_room` repeats. A pool whose account has room is forgotten, so
+ * the next fill logs again.
+ */
+function logAccountFull(poolId: string, account: AccountUse | undefined, d: ReconcileDeps): void {
+    let seen = accountWarned.get(d.store);
+    if (!seen) accountWarned.set(d.store, (seen = new Map()));
+    if (!account) {
+        seen.delete(poolId);
+        return;
+    }
+    const sig = JSON.stringify(account);
+    if (seen.get(poolId) === sig) return;
+    seen.set(poolId, sig);
+    d.log('fleet.pool.account_full', { poolId, ...account });
+}
+
 export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean } = {}): Promise<ReconcileResult> {
     const out: ReconcileResult = { started: [], destroyed: [] };
     const { pools, invalid } = await d.store.controlledPools();
@@ -65,7 +85,8 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
         await d.store.setPoolStatus(poolId, status);
     }
     for (const p of pools) {
-        const { room, ...status } = await statusOf(p, d);
+        const { room, account, ...status } = await statusOf(p, d);
+        logAccountFull(p.poolId, account, d);
         statuses.push(status);
         await d.store.setPoolStatus(p.poolId, status);
         if (!status.scalable) continue;
@@ -109,7 +130,7 @@ function byPriority<T extends { boundKey: string }>(demand: T[]): T[] {
     return demand.map((x, i) => ({ x, i })).sort((a, b) => rank(a.x.boundKey) - rank(b.x.boundKey) || a.i - b.i).map(({ x }) => x);
 }
 
-async function statusOf(p: StoredPool, d: ReconcileDeps): Promise<{ scalable: boolean; reason?: string; hostClass?: { memoryMb: number; cpus: number }; maxHosts?: number | null; room: number }> {
+async function statusOf(p: StoredPool, d: ReconcileDeps): Promise<{ scalable: boolean; reason?: string; hostClass?: { memoryMb: number; cpus: number }; maxHosts?: number | null; room: number; account?: AccountUse }> {
     if (p.pool.lifecycle !== 'perRun') return { scalable: false, reason: 'lifecycle_not_built', room: 0 };
     const provider = d.providerFor(p.pool.provider);
     if (!provider) return { scalable: false, reason: 'provider_not_configured', room: 0 };
@@ -135,7 +156,7 @@ async function statusOf(p: StoredPool, d: ReconcileDeps): Promise<{ scalable: bo
     const room = !quotas ? Infinity : !quotas.canStart ? 0 : quotas.maxActiveHosts === null ? Infinity : Math.max(1, quotas.maxActiveHosts - quotas.activeHosts);
     // The account's ceiling, so a suite never plans more shards than can be awake at once (it would hold some and wait on the rest).
     // Written only from an answered read: an unanswered one keeps the last.
-    return { scalable: true, hostClass: { memoryMb: facts.memoryMb, cpus: facts.vcpu }, ...(quotas ? { maxHosts: quotas.maxActiveHosts } : {}), room };
+    return { scalable: true, hostClass: { memoryMb: facts.memoryMb, cpus: facts.vcpu }, ...(quotas ? { maxHosts: quotas.maxActiveHosts } : {}), room, ...(room === 0 && quotas?.account ? { account: quotas.account } : {}) };
 }
 
 /**
