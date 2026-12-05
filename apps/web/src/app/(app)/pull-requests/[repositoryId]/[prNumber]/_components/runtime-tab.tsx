@@ -7,10 +7,12 @@ import { RuntimeErrorState } from "@components/runtime/empty-state";
 import { RecipeChangedNotice } from "@components/runtime/recipe-changed-notice";
 import { ApproveRunButton, RerunButton } from "@components/runtime/run-actions";
 import { RunCostTotal } from "@components/runtime/run-cost";
+import { RunSuiteTab } from "@components/runtime/run-suite";
 import { StatusChip } from "@components/runtime/status-chip";
 import { TestedPaths, testedSummary } from "@components/runtime/tested-paths";
 import { Button } from "@components/ui/button";
 import { Skeleton } from "@components/ui/skeleton";
+import type { RuntimeRun } from "@services/runtime/contracts";
 import { formatDurationMs, shortSha } from "@services/runtime/format";
 import {
     cellOwnerLabel,
@@ -24,10 +26,28 @@ import { buildFindings } from "@services/runtime/model/findings";
 import { buildRunPaths } from "@services/runtime/model/run-paths";
 import {
     useRunStream,
+    useRunSuite,
     useRuntimeRun,
     useRuntimeRuns,
 } from "@services/runtime/queries";
 import { ArrowUpRight, ChevronRightIcon } from "lucide-react";
+
+function PrRunSuite({ run }: { run: RuntimeRun }) {
+    const { data: suite } = useRunSuite(
+        run.runId,
+        !isTerminalRunState(run.state),
+    );
+    if (!suite) return null;
+
+    return (
+        <section aria-label="E2E suite" className="flex min-w-0 flex-col gap-3">
+            <h2 className="text-text-primary text-base font-semibold">
+                E2E suite
+            </h2>
+            <RunSuiteTab run={run} suite={suite} />
+        </section>
+    );
+}
 
 /**
  * The Proof tab of a PR (screen 8): the latest Run of this PR, leading with
@@ -228,6 +248,8 @@ export function PrRuntimeTab({
                     />
                 </div>
             </div>
+
+            <PrRunSuite key={run.runId} run={run} />
 
             <details
                 open={findings.length === 0 && !runPaths.compared}
