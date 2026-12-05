@@ -26,10 +26,11 @@ import { clock, config, user } from './fixtures';
 //   3. the Go cell half (apps/runtime-cell/internal/agent/org_secrets_smoke_test.go)
 //      takes those references in a sandbox.acquire, gives the sandbox a
 //      placeholder, and a command there reaches the secret's host, which
-//      receives the value the API wrote, read by the injector's AppRole.
+//      receives the value the API wrote, read with the token the hub mints
+//      for that claim's org (the cell holds no OpenBao identity).
 // Opt-in: RUNTIME_IT_DATABASE_URL (a role that may create a database and a
 // role), RUNTIME_IT_OPENBAO_ADDR (+ _CA_FILE, _ROLE_ID_FILE, _SECRET_ID_FILE
-// of the API's AppRole, beside the injector's, as scripts/runtime/dev-openbao.sh
+// of the API's AppRole, beside the hub's, as scripts/runtime/dev-openbao.sh
 // writes them), go, docker and curl. Synthetic values only.
 
 const ROOT = resolve(__dirname, '../../../..');
@@ -111,7 +112,7 @@ const enabled = process.env.SKIP_INTEGRATION !== 'true' && !!pgUrl && !!baoEnv.R
                     ...process.env,
                     KGR_OPENBAO_ADDR: baoEnv.RUNTIME_OPENBAO_ADDR,
                     KGR_OPENBAO_CA_FILE: baoEnv.RUNTIME_OPENBAO_CA_FILE,
-                    // dev-openbao.sh writes both AppRoles' files in one directory.
+                    // dev-openbao.sh writes both AppRoles' files in one directory (the cell half mints as the hub, hub-role-id).
                     KGR_OPENBAO_DIR: dirname(baoEnv.RUNTIME_OPENBAO_ROLE_ID_FILE!),
                     KGR_E2E_ORG: org,
                     KGR_E2E_SECRET_REFS: JSON.stringify(refs),

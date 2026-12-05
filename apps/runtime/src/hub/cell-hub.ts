@@ -26,6 +26,7 @@ import {
     type TicketServiceOptions,
 } from './claims/ticket.service';
 import type { MachineMinuteBudget } from './claims/machine-minutes';
+import type { ClaimSecretTokens } from './claims/claim-secret-tokens';
 import type { OrgSecretRefs } from './claims/org-secret-refs';
 import { ClaimPreviewService, type PreviewRouteOutcome, type PreviewTicketSink } from './claims/claim-preview.service';
 
@@ -64,6 +65,8 @@ export interface CellHubOptions {
     machineMinutes?: MachineMinuteBudget;
     /** The org's secrets by reference (the product's runtime_secrets, RUNTIME_PRODUCT_SECRETS_READ_URL); absent, no claim gets any. */
     secrets?: OrgSecretRefs;
+    /** Mints the token a cell reads a claim's secrets with, and revokes it when the claim ends (the hub's OpenBao AppRole, RUNTIME_OPENBAO_*); absent, a cell gets the secrets with no token. */
+    secretTokens?: ClaimSecretTokens;
     /** What a sandbox that asks no size is admitted at on a cell whose hello names no sandboxSize (RUNTIME_SANDBOX_MEMORY_MB; default DEFAULT_SANDBOX_MEMORY_MB). */
     sandboxMemoryMb?: number;
     /**
@@ -126,7 +129,7 @@ export class CellHub {
         this.imageStore = opts.imageStore
             ? new ImageStoreService({ ...opts.imageStore, claimState: async (id) => (await store.claim(id))?.state ?? null, claimOf: (id) => store.claim(id), sessionOf: (cellId) => store.session(cellId), metrics: this.hubMetrics, log: this.log, now })
             : undefined;
-        this.claims = new ClaimService(store, this.connections, metrics, this.hubMetrics, this.log, { readyTimeoutMs: opts.readyTimeoutMs, now, machineMinutes: opts.machineMinutes, secrets: opts.secrets, sandboxMemoryMb: opts.sandboxMemoryMb, imageStore: this.imageStore, bootPhasesOf: (claimId, orgId) => this.progress.get(claimId, orgId)?.bootPhases });
+        this.claims = new ClaimService(store, this.connections, metrics, this.hubMetrics, this.log, { readyTimeoutMs: opts.readyTimeoutMs, now, machineMinutes: opts.machineMinutes, secrets: opts.secrets, secretTokens: opts.secretTokens, sandboxMemoryMb: opts.sandboxMemoryMb, imageStore: this.imageStore, bootPhasesOf: (claimId, orgId) => this.progress.get(claimId, orgId)?.bootPhases });
         this.images = new ClaimImageService(store, this.connections, metrics, now);
         if (opts.admission) {
             this.tickets = new TicketService(

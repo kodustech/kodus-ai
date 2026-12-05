@@ -6,6 +6,7 @@ import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import { createCa } from './ca/x509';
 import { CellCredential, CellHub } from './cell-hub';
+import type { ClaimSecretTokens } from './claims/claim-secret-tokens';
 import type { OrgSecretRefs } from './claims/org-secret-refs';
 import type { HubLogLine } from './hub-types';
 import { InMemoryHubStore } from './testing';
@@ -35,7 +36,7 @@ const SHA = 'a'.repeat(40);
 const tick = () => new Promise((r) => setImmediate(r));
 const SECRETS: ClaimSecret[] = [{ id: 'npm_token', name: 'NPM_TOKEN', hosts: ['npm.corp.example'] }];
 
-function setup(refs: OrgSecretRefs | undefined, features: string[]) {
+function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens?: ClaimSecretTokens) {
     const logs: HubLogLine[] = [];
     const hub = new CellHub(new InMemoryHubStore(), new InMemoryRunStreamStore(), new RuntimeMetrics(), {
         replicaId: 'r1',
@@ -43,6 +44,7 @@ function setup(refs: OrgSecretRefs | undefined, features: string[]) {
         ca: CA,
         log: (l) => logs.push(l),
         ...(refs ? { secrets: refs } : {}),
+        ...(secretTokens ? { secretTokens } : {}),
     });
     const connect = async () => {
         const sock = new FakeSocket();
@@ -98,7 +100,34 @@ function setup(refs: OrgSecretRefs | undefined, features: string[]) {
         );
     const sandbox = (secrets?: boolean) =>
         sent(() => hub.acquireSandbox('cell-a', { organizationId: 'org-a', idempotencyKey: `sandbox:${randomUUID()}`, ...(secrets ? { secrets } : {}) }), 'sandbox.acquire');
-    return { run, preview, sandbox, logs };
+    /** A base claim that is acquired, ready, then released: its id. */
+    const runAndRelease = async () => {
+        const c = await connect();
+        const p = hub.acquire('cell-a', {
+            organizationId: 'org-a',
+            environmentId: 'shop',
+            imageId: 'img-1',
+            ref: { side: 'base', sha: SHA },
+            consumer: 'runtime',
+            idempotencyKey: `k-release-${randomUUID()}`,
+            expose: [],
+            repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
+            repoToken: 'tok',
+        });
+        await tick();
+        await tick();
+        const req = c.sock.last('claim.acquire');
+        await c.onMessage(frame('ack', {}, { re: req.id }));
+        await c.onMessage(frame('claim.ready', { manifest: { services: [], expose: [], imageId: 'img-1', seedSha: 'none' }, observer: { id: 'obs-1', state: 'ready' } }, { claimId: req.claimId }));
+        await p;
+        const rel = hub.release({ organizationId: 'org-a', claimId: req.claimId });
+        await tick();
+        const relFrame = c.sock.last('claim.release');
+        if (relFrame) await c.onMessage(frame('ack', {}, { re: relFrame.id }));
+        await rel;
+        return req.claimId as string;
+    };
+    return { run, preview, sandbox, logs, runAndRelease };
 }
 
 const refs = (secrets: ClaimSecret[] = SECRETS): OrgSecretRefs & { asked: string[] } => {
@@ -142,5 +171,85 @@ describe("the org's secrets on a claim", () => {
         const ctx = setup({ secretsOf: async () => Promise.reject(new Error('connection refused')) }, ['secrets']);
         expect(await ctx.run('base')).not.toHaveProperty('secrets');
         expect(ctx.logs).toContainEqual(expect.objectContaining({ level: 'error', msg: 'claim.secrets.unread' }));
+    });
+});
+
+// The token a cell reads a claim's secrets with (docs/runtime/sandbox.md "Secrets: OpenBao"): minted by the hub
+// per claim for that claim's org, sent only to a cell that names secretToken and only with secrets, revoked when
+// the claim ends. Never logged.
+describe("the token a claim's secrets are read with", () => {
+    const TOKEN = 's.syntheticClaimToken0123456789';
+    const tokens = (over: Partial<ClaimSecretTokens> = {}): ClaimSecretTokens & { minted: { organizationId: string; claimId: string; ttlSeconds: number }[]; revoked: string[] } => {
+        const minted: { organizationId: string; claimId: string; ttlSeconds: number }[] = [];
+        const revoked: string[] = [];
+        return { minted, revoked, mint: async (i) => (minted.push(i), TOKEN), revoke: async (id) => void revoked.push(id), ...over };
+    };
+
+    it('a claim with secrets gets a token minted for its own org and ending with its ceiling, and the log never has it', async () => {
+        const t = tokens();
+        const ctx = setup(refs(), ['secrets', 'secretToken'], t);
+        const body = await ctx.run('base');
+        expect(body.secretsToken).toBe(TOKEN);
+        expect(t.minted).toHaveLength(1);
+        expect(t.minted[0]).toMatchObject({ organizationId: 'org-a' });
+        // hardExpiresAt of the round, plus the slack; the cell's own ceiling check is separate.
+        const ttlMinutes = t.minted[0].ttlSeconds / 60;
+        expect(ttlMinutes).toBeGreaterThan(0);
+        expect(ttlMinutes).toBeLessThanOrEqual(6 * 60);
+        expect(JSON.stringify(ctx.logs)).not.toContain(TOKEN);
+    });
+
+    it('the token ends with the claim: revoked when it is released', async () => {
+        const t = tokens();
+        const ctx = setup(refs(), ['secrets', 'secretToken'], t);
+        const claimId = await ctx.runAndRelease();
+        await tick();
+        expect(t.revoked).toEqual([claimId]);
+    });
+
+    it('a sandbox gets it only when its caller asked for secrets', async () => {
+        const t = tokens();
+        const ctx = setup(refs(), ['sandbox', 'secrets', 'secretToken'], t);
+        expect(await ctx.sandbox()).not.toHaveProperty('secretsToken');
+        expect(t.minted).toHaveLength(0);
+        expect((await ctx.sandbox(true)).secretsToken).toBe(TOKEN);
+        expect(t.minted).toHaveLength(1);
+    });
+
+    it('never for the PR side of a fork, a preview without secrets, or an org with no secret: nothing is minted', async () => {
+        const t = tokens();
+        const ctx = setup(refs(), ['secrets', 'secretToken', 'preview'], t);
+        expect(await ctx.run('pr', true)).not.toHaveProperty('secretsToken');
+        expect(await ctx.preview('pr')).not.toHaveProperty('secretsToken');
+        expect(await ctx.preview('pr', { previewSecrets: true, forkPullRequest: true })).not.toHaveProperty('secretsToken');
+        expect(t.minted).toHaveLength(0);
+        const empty = setup(refs([]), ['secrets', 'secretToken'], t);
+        expect(await empty.run('base')).not.toHaveProperty('secretsToken');
+        expect(t.minted).toHaveLength(0);
+    });
+
+    it('a cell that does not name secretToken gets the secrets without one (its decoder would refuse the field)', async () => {
+        const t = tokens();
+        const ctx = setup(refs(), ['secrets'], t);
+        const body = await ctx.run('base');
+        expect(body.secrets).toEqual(SECRETS);
+        expect(body).not.toHaveProperty('secretsToken');
+        expect(t.minted).toHaveLength(0);
+    });
+
+    it('a mint that fails starts the claim with no secrets (nothing could read them) and logs it, without the token', async () => {
+        const t = tokens({ mint: async () => Promise.reject(new Error('openbao unreachable')) });
+        const ctx = setup(refs(), ['secrets', 'secretToken'], t);
+        const body = await ctx.run('base');
+        expect(body).not.toHaveProperty('secrets');
+        expect(body).not.toHaveProperty('secretsToken');
+        expect(ctx.logs).toContainEqual(expect.objectContaining({ level: 'error', msg: 'claim.secrets.token_unminted' }));
+    });
+
+    it('with no token minter configured (no hub identity at the store), a cell that names secretToken gets the secrets with no token', async () => {
+        const ctx = setup(refs(), ['secrets', 'secretToken']);
+        const body = await ctx.run('base');
+        expect(body.secrets).toEqual(SECRETS);
+        expect(body).not.toHaveProperty('secretsToken');
     });
 });

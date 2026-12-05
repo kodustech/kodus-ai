@@ -26,6 +26,8 @@ import type { PhysicalAdmissionTicket } from '../../shared/admission/admission-c
 import type { TicketService } from './ticket.service';
 import { settled, settledCleanup } from '../../shared/observability/degrade';
 import type { MachineMinuteBudget } from './machine-minutes';
+import type { ClaimSecretTokens } from './claim-secret-tokens';
+import { claimTokenTtlSeconds } from './claim-secret-tokens';
 import type { OrgSecretRefs } from './org-secret-refs';
 import { ImageStoreService, isPrImageUnavailable, type PreparedImageStore } from './image-store.service';
 import { type BuilderAcquire, ToolLayerService } from './tool-layers';
@@ -243,7 +245,7 @@ export class ClaimService {
         private readonly metrics: RuntimeMetrics,
         private readonly hubMetrics: HubMetrics,
         private readonly log: HubLog,
-        private readonly opts: { readyTimeoutMs?: number; now: () => Date; machineMinutes?: MachineMinuteBudget; secrets?: OrgSecretRefs; sandboxMemoryMb?: number; imageStore?: ImageStoreService; bootPhasesOf?: (claimId: string, orgId: string) => BootPhases | undefined },
+        private readonly opts: { readyTimeoutMs?: number; now: () => Date; machineMinutes?: MachineMinuteBudget; secrets?: OrgSecretRefs; secretTokens?: ClaimSecretTokens; sandboxMemoryMb?: number; imageStore?: ImageStoreService; bootPhasesOf?: (claimId: string, orgId: string) => BootPhases | undefined },
     ) {
         this.egress = new ClaimEgressService(store, connections, log, () => this.opts.now());
         this.layers = new ToolLayerService(store, this.egress, connections, log, () => this.opts.now(), (cellId, req) => this.acquireBuilder(cellId, req), (ref) => this.release(ref));
@@ -265,7 +267,10 @@ export class ClaimService {
         const moved = await this.store.transitionClaim(ids.claimId, from, to, cause);
         if (moved) {
             // A claim that left the live states stops renewing its store credential, and a PR image it never finished is failed.
-            if (!LIVE_CLAIM_STATES.includes(to)) void this.opts.imageStore?.onClaimEnded(ids.claimId);
+            if (!LIVE_CLAIM_STATES.includes(to)) {
+                void this.opts.imageStore?.onClaimEnded(ids.claimId);
+                void this.revokeSecretTokens(ids);
+            }
             this.hubMetrics.claimTransition({ to, reason: cause.reason });
             this.log('info', 'claim.transition', { ...ids, to, reason: cause.reason, ...(cause.detail ? { detail: telemetryDetail(cause.detail) } : {}) });
         }
@@ -756,8 +761,9 @@ export class ClaimService {
         const canaries = req.consumer !== 'setup' && req.canaries?.length && supports(session, 'canaries') ? req.canaries.map((c) => ({ slot: c.slot, value: c.value })) : [];
         // The Run's drawn identifiers (S-36), to a cell that sets them; the claim says whether it did.
         const identity = runIdentityFor(session, req);
-        // The org's secrets by reference, to a cell that gives each a placeholder; never their value.
-        const secrets = await this.secretsFor(session, req, ids);
+        // The org's secrets by reference, to a cell that gives each a placeholder; never their value. With them, the token
+        // minted for this claim's org that the cell's injector reads them with (to a cell that names secretToken).
+        const { secrets, secretsToken } = await this.secretsFor(session, req, ids, hardExpiresAt);
         // Another cell's bakes of the environment, to a cell that pulls them; never to a setup.
         const sharedImages = await this.sharedImagesFor(session, req, ids);
         let reply: Envelope;
@@ -776,6 +782,7 @@ export class ClaimService {
                           ...egressTiers,
                           ...(req.size ? { size: { memoryMb: req.size.memoryMb, cpus: req.size.cpus } } : {}),
                           ...(secrets.length ? { secrets } : {}),
+                          ...(secretsToken ? { secretsToken } : {}),
                           ...sandboxSnapshotFields(req.sandboxSnapshot, supports(session, 'snapshots')),
                           ...(layers ? { toolLayers: layers.map((l) => ({ key: l.key, id: l.plan.id })) } : {}),
                           ...(req.sandboxLayerBuild ? { layerBuild: req.sandboxLayerBuild } : {}),
@@ -811,6 +818,7 @@ export class ClaimService {
                     // Only to a cell whose hello names workspace (refused before admission otherwise).
                     ...(req.repos?.length ? { repos: req.repos.map((r) => ({ alias: r.alias, repo: r.repo, sha: r.sha, repoToken: r.repoToken })) } : {}),
                     ...(secrets.length ? { secrets } : {}),
+                    ...(secretsToken ? { secretsToken } : {}),
                     ...(sharedImages.length ? { sharedImages } : {}),
                     ...(store ? { imageStore: ImageStoreService.wire(store) } : {}),
                 },
@@ -866,19 +874,43 @@ export class ClaimService {
      * a sandbox only when its caller asked. Unreadable, the claim starts
      * without them, as with its approved hosts (logged).
      */
-    private async secretsFor(session: CellSession, req: AcquireInput, ids: ClaimIds & { orgId: string }): Promise<ClaimSecret[]> {
-        if (!this.opts.secrets || !supports(session, 'secrets')) return [];
+    private async secretsFor(session: CellSession, req: AcquireInput, ids: ClaimIds & { orgId: string }, hardExpiresAt: string): Promise<{ secrets: ClaimSecret[]; secretsToken?: string }> {
+        const none = { secrets: [] as ClaimSecret[] };
+        if (!this.opts.secrets || !supports(session, 'secrets')) return none;
         // A preview is someone driving the app by hand: no org secret unless an owner set its environment to "same as the Run" (decision 4).
-        if (req.consumer === 'preview' && req.previewSecrets !== true) return [];
-        if (req.consumer === 'sandbox' ? req.sandboxSecrets !== true : !receivesApprovedHosts({ side: req.ref.side, forkPullRequest: req.forkPullRequest })) return [];
+        if (req.consumer === 'preview' && req.previewSecrets !== true) return none;
+        if (req.consumer === 'sandbox' ? req.sandboxSecrets !== true : !receivesApprovedHosts({ side: req.ref.side, forkPullRequest: req.forkPullRequest })) return none;
+        let secrets: ClaimSecret[];
         try {
-            const secrets = await this.opts.secrets.secretsOf(req.organizationId);
+            secrets = await this.opts.secrets.secretsOf(req.organizationId);
             // Ids only: names and hosts are the org's configuration, the value is never here.
             if (secrets.length) this.log('info', 'claim.secrets', { ...ids, secrets: secrets.length });
-            return secrets;
         } catch (e) {
             this.log('error', 'claim.secrets.unread', { ...ids, error: (e as Error).message });
-            return [];
+            return none;
+        }
+        // A cell that names secretToken holds no OpenBao identity: it reads with the token minted for this claim. One that
+        // does not (older, or a dedicated cell with a static identity) gets the secrets alone.
+        if (!secrets.length || !this.opts.secretTokens || !supports(session, 'secretToken')) return { secrets };
+        try {
+            const ttlSeconds = claimTokenTtlSeconds(new Date(hardExpiresAt), this.now());
+            const secretsToken = await this.opts.secretTokens.mint({ organizationId: req.organizationId, claimId: ids.claimId, ttlSeconds });
+            this.log('info', 'claim.secrets.token_minted', { ...ids, ttlSeconds });
+            return { secrets, secretsToken };
+        } catch (e) {
+            // Nothing could read them: the claim starts without (as when the references are unreadable).
+            this.log('error', 'claim.secrets.token_unminted', { ...ids, code: e instanceof Error && 'code' in e ? String((e as { code: unknown }).code) : 'error' });
+            return none;
+        }
+    }
+
+    /** The claim left its live states: its secrets token ends now (best effort; its TTL is the backstop). */
+    private async revokeSecretTokens(ids: ClaimIds): Promise<void> {
+        if (!this.opts.secretTokens) return;
+        try {
+            await this.opts.secretTokens.revoke(ids.claimId);
+        } catch (e) {
+            this.log('warn', 'claim.secrets.token_unrevoked', { ...ids, code: e instanceof Error && 'code' in e ? String((e as { code: unknown }).code) : 'error' });
         }
     }
 

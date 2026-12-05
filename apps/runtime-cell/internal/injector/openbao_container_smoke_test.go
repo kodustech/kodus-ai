@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -219,4 +221,31 @@ func TestOpenBaoAsShippedHoldsOrgSecretsForTheInjector(t *testing.T) {
 func stringify(v any) string {
 	raw, _ := json.Marshal(v)
 	return string(raw)
+}
+
+// TestHoldOpenBaoForExternalTests starts OpenBao as shipped and keeps it up
+// for a test driven from another process (the TypeScript integration specs of
+// the hub's token minting, libs/runtime/api/__tests__): it writes the address,
+// the CA and the AppRoles' directory as JSON to KGR_HOLD_OPENBAO and returns
+// when that file is removed. Skipped when the variable is unset.
+func TestHoldOpenBaoForExternalTests(t *testing.T) {
+	path := os.Getenv("KGR_HOLD_OPENBAO")
+	if path == "" {
+		t.Skip("KGR_HOLD_OPENBAO is not set")
+	}
+	b := startOpenBao(t)
+	caPath := filepath.Join(b.Dir, "ca.pem")
+	if _, err := os.Stat(caPath); err != nil {
+		t.Fatalf("the CA file the test PKI writes moved: %v", err)
+	}
+	info, _ := json.Marshal(map[string]string{"addr": b.Address, "ca": caPath, "dir": b.Dir})
+	if err := os.WriteFile(path, info, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(path); err != nil {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }

@@ -28,6 +28,7 @@ import { FleetTokenLedger } from '@libs/runtime/contracts/fleet-token';
 import { PublicCellController } from './http/public-cell.controller';
 import { TraceContextInterceptor } from './http/trace-context.interceptor';
 import { PgMachineMinuteStore } from './claims/pg-machine-minutes.store';
+import { loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens } from './claims/claim-secret-tokens';
 import { PgOrgSecretRefs } from './claims/org-secret-refs';
 import { imageStoreProviders } from './claims/image-store-providers';
 import { PgImageStoreBook } from './claims/pg-image-store.book';
@@ -69,6 +70,8 @@ export const HUB_LOGGER = Symbol('HUB_LOGGER');
             provide: CellHub,
             inject: [RUNTIME_CONFIG, RUNTIME_PG_POOL, HUB_LOGGER, PRODUCT_SECRETS_POOL],
             useFactory: async (c: RuntimeConfig, pool: Pool, logger: RuntimeLogger, secretsPool: Pool | null) => {
+                const openBao = secretsPool ? loadOpenBaoClaimTokensConfig() : undefined;
+                if (secretsPool && !openBao) logger.write('warn', 'RUNTIME_OPENBAO_ADDR is not set: a cell that holds no OpenBao identity gets claims without the secrets token, and its injector refuses their secrets.');
                 const streams = c.streamStore === 'postgres' ? new PgRunStreamStore(pool) : new FileRunStreamStore(c.streamDir);
                 const metrics = new RuntimeMetrics();
                 // Survived failures are counted and logged (degrade.ts); production refuses to start without this.
@@ -84,6 +87,8 @@ export const HUB_LOGGER = Symbol('HUB_LOGGER');
                     imageStore: { book: new PgImageStoreBook(pool), pools: new PgPoolImageStores(pool), providerFor: imageStoreProviders(c.imageStoreSigningKey), waitMs: c.prImageWaitMs },
                     ...(c.previewTunnelUrl ? { preview: { tunnelUrl: c.previewTunnelUrl, tickets: new PgPreviewStore(pool) } } : {}),
                     ...(secretsPool ? { secrets: new PgOrgSecretRefs(secretsPool) } : {}),
+                    // The hub's own OpenBao AppRole (RUNTIME_OPENBAO_*): it mints the per-claim token a cell reads that claim's secrets with.
+                    ...(openBao ? { secretTokens: new OpenBaoClaimSecretTokens(openBao) } : {}),
                     ...(c.durableAdmission ? { admission: {
                         ownership: new PgAdmissionStore(pool),
                         directory: new PgPhysicalAdmissionDirectory(pool, { sharedClaimCap: c.orgSharedClaimCap, inTransaction: pgTransaction(pool), pools: new PgHostPoolReader(pool) }),
