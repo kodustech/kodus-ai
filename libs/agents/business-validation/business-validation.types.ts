@@ -111,11 +111,13 @@ export interface Task {
      */
     links?: TaskLinks;
     /**
-     * What the tracker could not read of the task (an artifact it could not
-     * fetch), as plain sentences for the judge. Never part of the description,
-     * so it can't count as criteria or lift the task's grade.
+     * Documents of the task that were not read in full, by name and why
+     * (`artifact #4 qa.md (over the 3-document limit)`). The judge is told
+     * apart from the description, so they can't count as criteria or lift
+     * the task's grade, and a check that passed without them says so on the
+     * PR (#2724).
      */
-    coverageNotes?: string[];
+    unreadDocuments?: string[];
     /**
      * Raw text of documents read with the task (GitHub issue artifacts), by
      * label, so acceptance criteria can be detected in them. Never shown to
@@ -305,9 +307,17 @@ export type BusinessValidationOutcome =
           passed: boolean;
           /** Changed files left out because the diff was over budget. */
           unseenFiles: string[];
+          /** Tasks the judge failed or ran out of time on, beside the judged ones. */
+          notJudged?: NotJudgedTask[];
       }
     /** Every task read says too little to judge against. */
-    | { kind: 'task_too_thin'; tasks: Task[]; message: string }
+    | {
+          kind: 'task_too_thin';
+          tasks: Task[];
+          message: string;
+          /** Tasks the judge failed or ran out of time on, beside the thin ones. */
+          notJudged?: NotJudgedTask[];
+      }
     /**
      * The reference looks like a real task id (its prefix is a team in the
      * tracker) but no such task exists: worth telling the author (UC-21).
@@ -329,7 +339,32 @@ export type BusinessValidationOutcome =
      * Nothing was judged. `message` explains why, for a door that must answer
      * (command, CLI); the automatic review posts nothing.
      */
-    | { kind: 'skipped'; reason: SkipReason; message: string };
+    | {
+          kind: 'skipped';
+          reason: SkipReason;
+          message: string;
+          /** For `judge_timeout`: the model and the limit it ran out of. */
+          timeout?: JudgeTimeout;
+      };
+
+/**
+ * A task the judge returned nothing for while another task of the PR got a
+ * result: named, so it never drops out of what the author reads (#2747).
+ */
+export interface NotJudgedTask {
+    task: Task;
+    /** The judge ran out of time; absent when its answer couldn't be used. */
+    timeout?: JudgeTimeout;
+}
+
+/** A judge that ran out of time: what the reply, the run and the PR page name (#2747). */
+export interface JudgeTimeout {
+    /** The team's own model; absent when Kodus runs the judge. */
+    model?: string;
+    seconds: number;
+    /** The repository or directory sets its own model, which wins over Routing. */
+    overridden?: boolean;
+}
 
 export interface BusinessValidationResult {
     outcome: BusinessValidationOutcome;

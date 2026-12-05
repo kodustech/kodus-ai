@@ -10,6 +10,10 @@ import type {
     RequirementVerdict,
 } from '@libs/agents/business-validation/judge/validation.types';
 import { deriveStatus } from '@libs/agents/business-validation/judge/validation-verdict';
+import {
+    RERUN_COMMAND,
+    uncheckedTasks,
+} from '@libs/agents/business-validation/render';
 import { outcomeFromRun } from '@libs/agents/business-validation/runs/run-mapping';
 import type { RunTask } from '@libs/agents/business-validation/runs/validation-run.model';
 import { extractTaskReferences } from '@libs/agents/business-validation/task-references';
@@ -259,7 +263,7 @@ export class BusinessLogicReplies {
             };
         });
 
-        const outcome = outcomeFromRun(tasks, run.unseenFiles);
+        const outcome = outcomeFromRun(tasks, run);
         const published = await this.publisher.publish({
             request: { ...request, door: 'command' },
             result: {
@@ -274,18 +278,37 @@ export class BusinessLogicReplies {
             trigger: 'accepted',
             headSha: run.headSha,
         });
-        const names = chosen.map((c) => `“${c.finding.text}”`).join(', ');
-        const passed =
-            published.outcome.kind === 'validated' && published.outcome.passed;
+        const accepted = chosen.map((c) => `“${c.finding.text}”`).join(', ');
+        const { outcome: after } = published;
+        const passed = after.kind === 'validated' && after.passed;
+        // A task Kody never checked is still open, whatever was accepted
+        // (#2724, #2747): too thin needs criteria, not judged needs a re-run.
+        const thin = new Set(
+            after.kind === 'validated' ? after.thinTasks.map((t) => t.id) : [],
+        );
+        const unchecked = uncheckedTasks(after).map((t) => t.id);
+        const names = (ids: string[]) =>
+            ids.map((id) => `**${id}**`).join(', ');
+        const notJudged = unchecked.filter((id) => !thin.has(id));
         return {
             handled: true,
             reply: await say(
                 [
-                    `Got it.${intent.movedTo ? ` ${intent.movedTo} exists,` : ''} I marked ${names} as accepted by @${input.sender.login} and updated the table above.`,
-                    passed
-                        ? 'Nothing is left to merge. This decision is recorded on the PR.'
-                        : 'Other requirements are still listed to merge.',
-                ].join(' '),
+                    `Got it.${intent.movedTo ? ` ${intent.movedTo} exists,` : ''} I marked ${accepted} as accepted by @${input.sender.login} and updated the table above.`,
+                    !passed
+                        ? 'Other requirements are still listed to merge.'
+                        : unchecked.length
+                          ? ''
+                          : 'Nothing is left to merge. This decision is recorded on the PR.',
+                    thin.size
+                        ? `${names([...thin])} ${thin.size > 1 ? 'have' : 'has'} no acceptance criteria Kody could read: add them, then comment \`${RERUN_COMMAND}\`.`
+                        : '',
+                    notJudged.length
+                        ? `${names(notJudged)} ${notJudged.length > 1 ? "weren't" : "wasn't"} checked yet: comment \`${RERUN_COMMAND}\` to check ${notJudged.length > 1 ? 'them' : 'it'}.`
+                        : '',
+                ]
+                    .filter(Boolean)
+                    .join(' '),
             ),
         };
     }

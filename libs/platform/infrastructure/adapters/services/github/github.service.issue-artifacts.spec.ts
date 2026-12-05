@@ -244,7 +244,7 @@ describe('GithubService.getIssue: issue artifacts', () => {
         expect(unreadOf(result)).toEqual([{ reason: 'invalid_payload' }]);
     });
 
-    it('names an invalid or empty item as unread and keeps the valid ones', async () => {
+    it('names an invalid item as unread, skips an empty one and keeps the valid ones', async () => {
         const { service } = serviceWith(issue(), () => [
             item(1, 'qa.md', 'Returns 422.'),
             item(2, 'empty.md', '   '),
@@ -256,7 +256,6 @@ describe('GithubService.getIssue: issue artifacts', () => {
             { number: 1, name: 'qa.md', content: 'Returns 422.' },
         ]);
         expect(unreadOf(result)).toEqual([
-            { number: 2, name: 'empty.md', reason: 'invalid_payload' },
             { name: 'bad.md', reason: 'invalid_payload' },
             { number: 4, name: 'nobody.md', reason: 'invalid_payload' },
         ]);
