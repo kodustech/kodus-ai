@@ -88,7 +88,7 @@ Test は、設定したチューニングをモデル自身のルールに照ら
 - **Default model**：オーバーライドされない限り、すべてのタスクが使用する 1 つのモデルです。
 - **Fallback model**：タスクのモデルが失敗したとき（無効または期限切れのキー、クレジット不足、アクセス拒否、プロバイダーのダウン。プロバイダー自身のリトライの後）に、Kody が呼び出しを 1 回だけ再実行する*別の*モデルです。設定しない場合、レビューは失敗します。
 - **Risk assessment model**、**Balanced model**、**Heavy model**：[リスク評価](/ja/how_to_use/code_review/configs/risk)と各レビューモードで使用するモデルです。**Heavy model** は Teams と Enterprise で利用できます。いずれも、選択するまではデフォルトを使用します。
-- **Other task models**（展開して表示）：**Kody Rules**、**PR Summary**、**Conversation**、**Business Rules**、**Custom Agents** は、それぞれ別のモデルを実行できます。たとえば、要約には安価なモデルを使えます。特定のタスクを実行できないモデルは、その行で無効化され、ツールチップが表示されます。
+- **Other task models**（展開して表示）：**Kody Rules**、**Rule Generation**、**PR Summary**、**Conversation**、**Business Rules**、**Custom Agents** は、それぞれ別のモデルを実行できます。たとえば、要約には安価なモデルを使えます。特定のタスクを実行できないモデルは、その行で無効化され、ツールチップが表示されます。
 
 **Save settings** をクリックして保存するか、**Reset** をクリックして編集内容を破棄します。**Repository overrides** パネルには、個別のリポジトリ、ディレクトリ、カスタムエージェントに設定されたモデルが一覧表示されます。リポジトリやディレクトリのモデルは、**Routing** のスコープピッカーで設定します。[ルーティング](/ja/how_to_use/code_review/configs/routing)を参照してください。
 

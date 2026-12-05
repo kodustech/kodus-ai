@@ -50,6 +50,26 @@ export const BACKFILL_ROUTING_TASKS = [...ROUTING_TASKS];
 // token-usage-tu.spec.ts).
 export const BACKFILL_CUSTOM_AGENT_RUN_PREFIX = 'code-review-custom-';
 
+// Mirror of RULE_GENERATION_RUN_NAMES in token-usage-tu.ts (asserted equal by
+// token-usage-tu.spec.ts).
+export const BACKFILL_RULE_GENERATION_RUN_NAMES = [
+    'commentIrrelevanceFilter',
+    'commentCategorizer',
+    'generateKodyRules.generate',
+    'generateKodyRules.dedupe',
+    'generateKodyRules.quality',
+    'kody-rules.summary-generation',
+    'kody-rules.atom-decomposition',
+    'kody-rules.atom-verify',
+    'kody-rules.atom-detector-compiler',
+    'kody-rules.detector-compiler',
+    'kody-rules.reference-detection',
+    'KodyRulesSyncService::kodyRulesFileToRules',
+    'kodyRulesFileToRulesRaw',
+    'kodyMemoryResolution',
+    'KodyRulesService::kodyRulesRecommendationFromSuggestions',
+];
+
 const gf = (f: string) => ({ $getField: { field: f, input: '$attributes' } });
 
 // Canonical model = last ':'-segment of gen_ai.response.model (mirrors deriveTu).
@@ -138,6 +158,45 @@ const areaExpr = {
     },
 };
 
+// Area → task de-para for a span with no stamped route (mirror of
+// routeFromArea in token-usage-tu.ts).
+const areaRouteExpr = {
+    $let: {
+        vars: { a: areaExpr },
+        in: {
+            $switch: {
+                branches: [
+                    {
+                        case: {
+                            $in: ['$$a', ['review', 'suggestions']],
+                        },
+                        then: 'codeReview',
+                    },
+                    {
+                        case: {
+                            $eq: ['$$a', 'kody_rules'],
+                        },
+                        then: 'kodyRulesReview',
+                    },
+                    {
+                        case: {
+                            $eq: ['$$a', 'summary'],
+                        },
+                        then: 'prSummary',
+                    },
+                    {
+                        case: {
+                            $eq: ['$$a', 'conversation'],
+                        },
+                        then: 'conversation',
+                    },
+                ],
+                default: '',
+            },
+        },
+    },
+};
+
 // Aggregation-pipeline $set that derives `tu` from the flat dotted-key attrs —
 // the exact same fields deriveTu reads on the write path. No `tier` (derived at
 // read from the catalog).
@@ -182,52 +241,18 @@ const SET_TU = {
                             { $in: [gf('route'), BACKFILL_ROUTING_TASKS] },
                             gf('route'),
                             {
-                                $let: {
-                                    vars: { a: areaExpr },
-                                    in: {
-                                        $switch: {
-                                            branches: [
-                                                {
-                                                    case: {
-                                                        $in: [
-                                                            '$$a',
-                                                            [
-                                                                'review',
-                                                                'suggestions',
-                                                            ],
-                                                        ],
-                                                    },
-                                                    then: 'codeReview',
-                                                },
-                                                {
-                                                    case: {
-                                                        $eq: [
-                                                            '$$a',
-                                                            'kody_rules',
-                                                        ],
-                                                    },
-                                                    then: 'kodyRulesReview',
-                                                },
-                                                {
-                                                    case: {
-                                                        $eq: ['$$a', 'summary'],
-                                                    },
-                                                    then: 'prSummary',
-                                                },
-                                                {
-                                                    case: {
-                                                        $eq: [
-                                                            '$$a',
-                                                            'conversation',
-                                                        ],
-                                                    },
-                                                    then: 'conversation',
-                                                },
-                                            ],
-                                            default: '',
-                                        },
+                                // An unstamped learning or upkeep run (mirror
+                                // of routeFromRuleGenerationRun).
+                                $cond: [
+                                    {
+                                        $in: [
+                                            rn,
+                                            BACKFILL_RULE_GENERATION_RUN_NAMES,
+                                        ],
                                     },
-                                },
+                                    'ruleGeneration',
+                                    areaRouteExpr,
+                                ],
                             },
                         ],
                     },

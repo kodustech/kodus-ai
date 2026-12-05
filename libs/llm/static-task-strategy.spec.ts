@@ -117,6 +117,28 @@ describe('StaticTaskStrategy — REQ-ROUTE-01', () => {
             expect(v.reason).not.toMatch(/inherited:/);
         });
 
+        it('resolves ruleGeneration to the DEFAULT (not the codeReview override) when it has none of its own', () => {
+            const v = strategy.resolve(
+                'ruleGeneration',
+                NO_CTX,
+                cfg({ taskOverrides: { codeReview: 'm-B' }, defaultModelId: 'm-A' }),
+            );
+            expect(v.modelId).toBe('m-A');
+            expect(v.reason).not.toMatch(/inherited:/);
+        });
+
+        it('resolves ruleGeneration to its OWN override when it has one', () => {
+            const v = strategy.resolve(
+                'ruleGeneration',
+                NO_CTX,
+                cfg({
+                    taskOverrides: { codeReview: 'm-A', ruleGeneration: 'm-B' },
+                    defaultModelId: 'm-A',
+                }),
+            );
+            expect(v.modelId).toBe('m-B');
+        });
+
         it("uses the task's OWN override when it has one", () => {
             const v = strategy.resolve(
                 'kodyRulesReview',

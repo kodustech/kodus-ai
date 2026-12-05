@@ -290,12 +290,12 @@ export class KodyRuleSummaryService {
         }
         try {
             const [byokConfig, subscriptionStatus] = await Promise.all([
-                // Model policy = the review's: resolve the codeReview task to a
-                // `{main}` carrier (BYOK main when configured; managed default
-                // only during trial). undefined ⇒ no BYOK ⇒ env default downstream.
+                // Rule upkeep: resolve the ruleGeneration task (BYOK when
+                // configured; managed default only during trial). undefined ⇒
+                // no BYOK ⇒ env default downstream.
                 this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
-                    LLM_TASK.codeReview,
+                    LLM_TASK.ruleGeneration,
                 ),
                 this.permissionValidationService.getSubscriptionStatus(
                     organizationAndTeamData,
@@ -510,12 +510,12 @@ export class KodyRuleSummaryService {
         }
         try {
             const [byokConfig, subscriptionStatus] = await Promise.all([
-                // Model policy = the review's: resolve the codeReview task to a
-                // `{main}` carrier (BYOK main when configured; managed default
-                // only during trial). undefined ⇒ no BYOK ⇒ env default downstream.
+                // Rule upkeep: resolve the ruleGeneration task (BYOK when
+                // configured; managed default only during trial). undefined ⇒
+                // no BYOK ⇒ env default downstream.
                 this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
-                    LLM_TASK.codeReview,
+                    LLM_TASK.ruleGeneration,
                 ),
                 this.permissionValidationService.getSubscriptionStatus(
                     organizationAndTeamData,
