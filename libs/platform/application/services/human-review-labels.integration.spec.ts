@@ -72,6 +72,39 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             }
         });
 
+        it('reports allowlisted scheduling and provider diagnostics for the affected scope', async () => {
+            const failure = Object.assign(
+                new Error('private response payload'),
+                { status: 403 },
+            );
+            const database = { query: jest.fn().mockRejectedValue(failure) };
+            const service = new HumanReviewReconciliationService(
+                database as any,
+                {} as any,
+                {} as any,
+                {} as any,
+            );
+            const log = jest
+                .spyOn(service['logger'], 'error')
+                .mockImplementation(() => undefined);
+            try {
+                await service.refresh(target, true);
+                const event = log.mock.calls.at(-1)?.[0];
+                expect(event).toMatchObject({
+                    metadata: {
+                        operation: 'schedule',
+                        causeCode: 'provider_http_error',
+                        httpStatus: 403,
+                        ...target.organizationAndTeamData,
+                        key: expect.stringContaining(target.repository.id),
+                    },
+                });
+                expect(JSON.stringify(event)).not.toContain('private response');
+            } finally {
+                log.mockRestore();
+            }
+        });
+
         it.each([
             ['resolved', PlatformType.GITHUB],
             ['implemented', PlatformType.GITHUB],
@@ -508,9 +541,21 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             };
             await Promise.all([refresh(), refresh()]);
             expect([...labels]).toEqual(['maintenance', 'ready']);
+            const warnings = jest.spyOn(service['logger'], 'warn');
             config.reviewSettingsError = true;
             await refresh(false);
             expect([...labels]).toEqual(['maintenance', 'ready']);
+            expect(warnings).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        causeCode: 'settings_unavailable',
+                        operation: 'read_settings',
+                        ...target.organizationAndTeamData,
+                        key: expect.any(String),
+                    }),
+                }),
+            );
+            warnings.mockRestore();
             config.reviewSettingsError = false;
             config.humanReviewLabelName = 'READY';
             await refresh(false);

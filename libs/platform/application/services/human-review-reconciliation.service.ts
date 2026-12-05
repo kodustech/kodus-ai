@@ -123,7 +123,7 @@ export class HumanReviewReconciliationService {
                       `UPDATE ${table} SET verify_lifecycle=verify_lifecycle OR $2,pending_checks=0,revision=gen_random_uuid(), failures=0, next_check=now() WHERE key=$1 RETURNING key`,
                       [key, verifyLifecycle],
                   );
-            if (rows.length) await this.reconcile(key);
+            if (rows.length) await this.reconcile(key, target);
         } catch (error) {
             this.logger.error({
                 metadata: {
@@ -137,10 +137,11 @@ export class HumanReviewReconciliationService {
     }
 
     async retryDue() {
-        const rows: { key: string }[] = await this.db.query(
-            `SELECT key FROM ${table} WHERE next_check <= now() ORDER BY next_check LIMIT 100`,
-        );
-        for (const row of rows) await this.reconcile(row.key);
+        const rows: { key: string; target: HumanReviewTarget }[] =
+            await this.db.query(
+                `SELECT key,target FROM ${table} WHERE next_check <= now() ORDER BY next_check LIMIT 100`,
+            );
+        for (const row of rows) await this.reconcile(row.key, row.target);
     }
 
     private async labelName(
@@ -255,9 +256,8 @@ export class HumanReviewReconciliationService {
         );
     }
 
-    private async reconcile(key: string) {
+    private async reconcile(key: string, target: HumanReviewTarget) {
         let revision: string | undefined;
-        let target: HumanReviewTarget | undefined;
         let operation = 'read_tracking';
         try {
             for (let pass = 0; pass < 6; pass++) {
