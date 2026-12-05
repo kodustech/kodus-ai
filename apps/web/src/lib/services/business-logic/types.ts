@@ -206,7 +206,7 @@ export type IntentPullRequest = {
     details: Array<{ state?: string; text: string }>;
 };
 
-/** Mirrors `RunTimeout` in libs/agents/business-validation/runs/validation-run.model.ts. */
+/** Mirrors `JudgeTimeout` in libs/agents/business-validation/business-validation.types.ts. */
 export type BusinessLogicTimeout = {
     /** The team's own model; absent when Kodus runs the judge. */
     model?: string;

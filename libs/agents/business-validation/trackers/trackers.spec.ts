@@ -553,6 +553,52 @@ describe('McpTaskTracker.relate: what a found task links to', () => {
         expect(task.description).toContain('Export downloads a CSV');
     });
 
+    it('names the documents it did not read, whatever the tracker (#2724)', async () => {
+        const s = session({
+            call: (name, args) => {
+                if (name === 'get_issue') {
+                    return {
+                        id: 'KOD-23',
+                        title: 'Ticket import',
+                        description: 'Spec in the attached documents.',
+                        documents: [
+                            { id: 'doc-ok', title: 'Import spec' },
+                            { id: 'doc-down', title: 'Edge cases' },
+                            { id: 'doc-long', title: 'Field map' },
+                            { id: 'doc-4', title: 'QA notes' },
+                        ],
+                    };
+                }
+                if (name === 'get_document') {
+                    if (args.id === 'doc-down') {
+                        throw new Error('503');
+                    }
+                    return {
+                        id: args.id,
+                        content:
+                            args.id === 'doc-long'
+                                ? 'x'.repeat(6_001)
+                                : '- Import reads a CSV',
+                    };
+                }
+            },
+        });
+
+        const task = await found(s, 'KOD-23');
+
+        expect(task.description).toContain('## Document: Import spec');
+        expect(task.unreadDocuments).toEqual([
+            'Edge cases (could not be read)',
+            'Field map (only read in part, cut at the size limit)',
+            'QA notes (over the 3-document limit)',
+        ]);
+    });
+
+    it('names nothing when every document was read', async () => {
+        const task = await found(linear(), 'KOD-22');
+        expect(task.unreadDocuments).toBeUndefined();
+    });
+
     it('keeps the task as found when the parent cannot be read', async () => {
         const s = session({
             call: (name, args) =>

@@ -1,8 +1,11 @@
 import type {
+    JudgeTimeout,
     ResolutionAttempt,
     Task,
     TaskReference,
 } from './business-validation.types';
+
+export type { JudgeTimeout };
 import { RERUN_COMMAND } from './render';
 import { referenceLabel } from './task-references';
 
@@ -180,13 +183,6 @@ The task, the pull request description and this PR's changes don't fit the input
 }
 
 /** The judge's model that ran out of time, and the limit it had (#2747). */
-export interface JudgeTimeout {
-    /** The team's own model; absent when Kodus runs the judge. */
-    model?: string;
-    seconds: number;
-    /** The repository or directory sets its own model, which wins over Routing. */
-    overridden?: boolean;
-}
 
 export function judgeTimeoutMessage({
     model,

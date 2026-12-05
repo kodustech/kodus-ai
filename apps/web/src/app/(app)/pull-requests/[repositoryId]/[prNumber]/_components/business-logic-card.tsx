@@ -61,17 +61,25 @@ const NOT_CHECKED_BY_REASON: Record<string, string> = {
         "This PR is too large for the Business Rules model to read at once. Split it, or pick a model with a larger context window in Routing (or in the repository's code review settings, when it sets its own model), then check again.",
     diff_unavailable:
         "Kody couldn't read this PR's changes from the Git provider. Check again in a moment.",
+    // For a run saved before the timeout carried its model and limit.
     judge_timeout:
         "The Business Rules model didn't answer in time, so this PR wasn't checked against its task. If it happens again, pick a faster Business Rules model in Routing, then check again.",
 };
 
 /** A judge that ran out of time, naming the model and the limit (#2747). */
-const timeoutAdvice = ({ model, seconds, overridden }: BusinessLogicTimeout) =>
-    !model
-        ? `The model that checks business logic didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. This is usually temporary: check again.`
-        : overridden
-          ? `${model}, the model this repository's code review settings use, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. That model wins over Routing: pick a faster one in the repository's code review settings, then check again.`
-          : `${model}, the Business Rules model, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.`;
+const timeoutAdvice = ({
+    model,
+    seconds,
+    overridden,
+}: BusinessLogicTimeout) => {
+    if (!model) {
+        return `The model that checks business logic didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. This is usually temporary: check again.`;
+    }
+    if (overridden) {
+        return `${model}, the model this repository's code review settings use, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. That model wins over Routing: pick a faster one in the repository's code review settings, then check again.`;
+    }
+    return `${model}, the Business Rules model, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.`;
+};
 
 /** A label for a code, from the record's own keys only (never `toString`). */
 const labelOf = (
@@ -244,13 +252,14 @@ export function BusinessLogicCard({
 
             {result.status === "not_checked" ? (
                 <p className="text-sm text-[var(--text)]">
-                    {(result.timeout && timeoutAdvice(result.timeout)) ??
-                        labelOf(
-                            NOT_CHECKED_BY_REASON,
-                            result.notCheckedReason,
-                        ) ??
-                        notChecked?.text ??
-                        "This PR wasn't checked against its task."}
+                    {result.timeout
+                        ? timeoutAdvice(result.timeout)
+                        : (labelOf(
+                              NOT_CHECKED_BY_REASON,
+                              result.notCheckedReason,
+                          ) ??
+                          notChecked?.text ??
+                          "This PR wasn't checked against its task.")}
                 </p>
             ) : (
                 <>

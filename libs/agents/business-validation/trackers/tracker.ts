@@ -82,6 +82,12 @@ export const MAX_DOCUMENTS = 3;
 /** A parent or a document longer than this is cut: it is context, not the task. */
 export const MAX_RELATED_CHARS = 6_000;
 
+/** One document `relate` read: its text for the judge, or why not all of it. */
+interface RelatedDocument {
+    text?: string;
+    unread?: string;
+}
+
 function clipText(text: string): string {
     return text.length > MAX_RELATED_CHARS
         ? `${text.slice(0, MAX_RELATED_CHARS)}… (cut)`
@@ -276,7 +282,8 @@ export abstract class McpTaskTracker implements TaskTracker {
             Promise.all(
                 (links?.documents ?? [])
                     .slice(0, MAX_DOCUMENTS)
-                    .map(async (doc) => {
+                    .map(async (doc): Promise<RelatedDocument> => {
+                        const name = doc.title ?? doc.id;
                         const content =
                             doc.content ??
                             (await this.documentText?.(doc.id).catch(
@@ -291,15 +298,36 @@ export abstract class McpTaskTracker implements TaskTracker {
                                     return undefined;
                                 },
                             ));
-                        return content?.trim()
-                            ? `## Document: ${doc.title ?? doc.id}\n\n${clipText(content)}`
-                            : undefined;
+                        if (!content?.trim()) {
+                            return { unread: `${name} (could not be read)` };
+                        }
+                        return {
+                            text: `## Document: ${name}\n\n${clipText(content)}`,
+                            ...(content.length > MAX_RELATED_CHARS
+                                ? {
+                                      unread: `${name} (only read in part, cut at the size limit)`,
+                                  }
+                                : {}),
+                        };
                     }),
             ),
         ]);
-        const attached = documents.filter((d): d is string => !!d);
+        const attached = documents.flatMap((d) => (d.text ? [d.text] : []));
+        // What the judge never saw, named on the PR so a met check says
+        // its coverage is incomplete (#2724).
+        const unreadDocuments = [
+            ...(found.unreadDocuments ?? []),
+            ...documents.flatMap((d) => (d.unread ? [d.unread] : [])),
+            ...(links?.documents ?? [])
+                .slice(MAX_DOCUMENTS)
+                .map(
+                    (doc) =>
+                        `${doc.title ?? doc.id} (over the ${MAX_DOCUMENTS}-document limit)`,
+                ),
+        ];
         return {
             ...found,
+            ...(unreadDocuments.length ? { unreadDocuments } : {}),
             ...(attached.length
                 ? {
                       description: [found.description, ...attached]

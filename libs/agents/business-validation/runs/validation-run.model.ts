@@ -3,6 +3,7 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { CoreDocument } from '@libs/core/infrastructure/repositories/model/mongodb';
 
 import type {
+    JudgeTimeout,
     ReferenceIntent,
     ResolutionAttempt,
     ValidationDoor,
@@ -47,14 +48,8 @@ export interface RunComment {
     threadId?: number | string;
 }
 
-/** A judge that ran out of time: what the PR page names (#2747). */
-export interface RunTimeout {
-    /** The team's own model; absent when Kodus runs the judge. */
-    model?: string;
-    seconds: number;
-    /** The repository or directory sets its own model, which wins over Routing. */
-    overridden?: boolean;
-}
+/** A judge that ran out of time, as the run keeps it (#2747). */
+export type RunTimeout = JudgeTimeout;
 
 /** Who wrote the PR's code, from its commits (UC-42). */
 export interface RunAuthor {

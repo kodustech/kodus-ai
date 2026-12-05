@@ -11,11 +11,9 @@ import { MAX_DOCUMENTS, MAX_RELATED_CHARS } from './tracker';
 export interface IssueArtifactContext {
     documents: NonNullable<TaskLinks['documents']>;
     /**
-     * Present when some artifact was not read in full: plain sentences for
-     * `Task.coverageNotes`, never part of the description or its criteria.
+     * Present when some artifact was not read in full: by name and why, for
+     * `Task.unreadDocuments`, never part of the description or its criteria.
      */
-    coverageNotes?: string[];
-    /** What was not read in full, by name and why, for the comment and page. */
     unreadDocuments?: string[];
     /** Raw text of each document folded in, for criteria detection. */
     sourceTexts: Array<{ label: string; text: string }>;
@@ -177,13 +175,6 @@ export function artifactContext(
         documents,
         sourceTexts,
         hasArtifacts: documents.length > 0,
-        ...(unread.length
-            ? {
-                  coverageNotes: [
-                      `Coverage incomplete: not every artifact of this issue was read (${unread.join('; ')}). What they contain is unknown, so do not assume it.`,
-                  ],
-                  unreadDocuments: unread,
-              }
-            : {}),
+        ...(unread.length ? { unreadDocuments: unread } : {}),
     };
 }

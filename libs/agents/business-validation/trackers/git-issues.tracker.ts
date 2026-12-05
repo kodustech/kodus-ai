@@ -115,9 +115,6 @@ export class GitIssuesTracker extends McpTaskTracker {
                     ? { sourceTexts: artifacts.sourceTexts }
                     : {}),
                 ...(artifacts?.hasArtifacts ? { hasArtifacts: true } : {}),
-                ...(artifacts?.coverageNotes
-                    ? { coverageNotes: artifacts.coverageNotes }
-                    : {}),
                 ...(artifacts?.unreadDocuments
                     ? { unreadDocuments: artifacts.unreadDocuments }
                     : {}),
