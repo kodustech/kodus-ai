@@ -23,6 +23,42 @@ const ready: Claim = {
 };
 const request = {} as AcquireRequest;
 
+describe('capacity wait while the environment template builds', () => {
+    const preparing: Blocked = {
+        status: 'blocked',
+        blockers: [{ kind: 'resources', signature: 'no_capacity', message: 'waiting for the environment to be prepared' }],
+        capacity: { awaitingTemplate: true },
+    };
+    const clockOf = () => {
+        let t = 0;
+        return { now: () => new Date(t), sleep: async (ms: number) => void (t += ms), at: () => t };
+    };
+
+    it('keeps asking past the room deadline while the refusal says the template is building, then takes the claim', async () => {
+        const c = clockOf();
+        const acquire = jest.fn(async () => (c.at() < 45 * 60_000 ? preparing : ready));
+        const r = await acquireWaitingForRoom({ acquire }, request, { until: 30 * 60_000, now: c.now, sleep: c.sleep, jitter: () => 1 });
+        expect(r.claim).toBe(ready);
+        expect(c.at()).toBeGreaterThanOrEqual(45 * 60_000);
+    });
+
+    it('stops at the template wait cap even while the template still builds', async () => {
+        const c = clockOf();
+        const acquire = jest.fn(async () => preparing);
+        const r = await acquireWaitingForRoom({ acquire }, request, { until: 30 * 60_000, now: c.now, sleep: c.sleep, jitter: () => 1, templateWaitMaxMs: 60 * 60_000 });
+        expect(r.claim).toBe(preparing);
+        expect(c.at()).toBeLessThanOrEqual(60 * 60_000);
+        expect(c.at()).toBeGreaterThan(30 * 60_000);
+    });
+
+    it('a plain refusal for room still ends at the deadline', async () => {
+        const c = clockOf();
+        const acquire = jest.fn(async () => refused);
+        await acquireWaitingForRoom({ acquire }, request, { until: 30 * 60_000, now: c.now, sleep: c.sleep, jitter: () => 1 });
+        expect(c.at()).toBeLessThanOrEqual(30 * 60_000);
+    });
+});
+
 describe('capacity wait cancellation and deadline', () => {
     afterEach(() => {
         jest.clearAllTimers();

@@ -288,6 +288,7 @@ export function capacityBlocked(r: CellRefusal): Blocked {
 
 /** What a refusal for room knows about when it may end (Blocked.capacity), for the Run page. */
 function capacityOf(r: CellRefusal): Pick<Blocked, 'capacity'> {
+    if (r.refused === 'no_capacity' && r.awaitingTemplate) return { capacity: { awaitingTemplate: true } };
     if (r.refused === 'no_capacity' && (r.hosts !== undefined || r.nextFreeAt)) return { capacity: { ...(r.hosts !== undefined ? { hosts: r.hosts } : {}), ...(r.nextFreeAt ? { nextFreeAt: r.nextFreeAt } : {}) } };
     if (r.refused === 'org_capacity') return { capacity: { cap: r.cap, ...(r.nextFreeAt ? { nextFreeAt: r.nextFreeAt } : {}) } };
     return {};

@@ -630,6 +630,7 @@ describe('acquire when no cell may take the claim', () => {
         const preparing = (await blockedBy({ refused: 'no_capacity', pool: 'agent37-eu-perrun', hostStarting: true, awaitingTemplate: true }).env.acquire(acquireReq)) as any;
         expect(preparing).toMatchObject({ status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity' }] });
         expect(preparing.blockers[0].message).toContain('waiting for the environment to be prepared');
+        expect(preparing.capacity).toMatchObject({ awaitingTemplate: true });
         const setupFailed = (await blockedBy({ refused: 'host_unavailable', pool: 'agent37-eu-perrun', reason: 'template_failed' }).env.acquire(acquireReq)) as any;
         expect(setupFailed).toMatchObject({ status: 'blocked', blockers: [{ kind: 'capacity', signature: 'host_unavailable' }] });
         expect(setupFailed.blockers[0].message).toContain("the environment's setup failed");

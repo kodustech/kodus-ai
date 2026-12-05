@@ -145,6 +145,23 @@ describe('waiting for room on a cell', () => {
         expect((await projection.get(req.runId))!.capacityWait).toBeNull();
     });
 
+    it('a Run waits past its 30 min room budget while its environment template builds, then runs from it (dev 2026-12-05)', async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
+        const real = env.acquire.bind(env);
+        const building = { ...preparing, capacity: { awaitingTemplate: true as const } };
+        env.acquire = async (req: AcquireRequest) => (clock - start < 40 * 60_000 ? building : real(req));
+        const { deps, projection } = inMemoryRunDeps({ env });
+        let clock = Date.now();
+        const start = clock;
+        deps.now = () => new Date(clock);
+        deps.sleep = async (ms) => void (clock += ms);
+        const req = shopRunRequest();
+        await seed(projection, req);
+        const result = await runRuntimeRun(req, deps);
+        expect(result.state).toBe('regression');
+        expect(clock - start).toBeGreaterThan(40 * 60_000);
+    });
+
     it('a Run whose environment setup failed while it waited ends could_not_boot with a blocker that names the failed setup', async () => {
         const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
         const failed: Blocked = {

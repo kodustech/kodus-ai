@@ -245,6 +245,11 @@ export interface CapacityWait {
      * of a live claim on them. An upper bound; a machine usually frees sooner, and others may wait first.
      */
     nextFreeAt?: string;
+    /**
+     * The environment's template is being built and the Run's host starts from it: the refusal lasts as long as the
+     * build, so the worker's wait for room is held open for it (capacity-wait.ts templateWaitMaxMs).
+     */
+    awaitingTemplate?: true;
 }
 
 /**

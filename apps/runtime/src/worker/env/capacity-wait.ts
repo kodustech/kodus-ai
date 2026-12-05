@@ -42,6 +42,12 @@ export const NO_CELL_CONNECTED: Blocked = {
 /** What a round the hub did not answer stands for: the claim's cell is out of reach, as when it drops. */
 const HUB_DROPPED: Blocked = { status: 'blocked', blockers: [{ kind: 'platform', signature: 'cell_lost', message: 'the hub did not answer while the claim was booting' }] };
 
+/**
+ * The most a claim waits while the environment's template builds (the fleet's own build timeout: a `building` row older
+ * than 3 h is taken over, template-store.ts). The room deadline is held open for it, from the first round.
+ */
+export const TEMPLATE_WAIT_MAX_MS = 3 * 60 * 60_000;
+
 export interface CapacityWaitOptions {
     /** No new round starts after this (epoch ms); the last refusal is returned. */
     until: number;
@@ -54,6 +60,8 @@ export interface CapacityWaitOptions {
     backoffMs?: readonly number[];
     /** How long a claim whose cell disconnected mid-boot is asked again (default CELL_LOST_WAIT_MS). */
     cellLostWaitMs?: number;
+    /** The most the wait lasts while the last refusal is awaitingTemplate (default TEMPLATE_WAIT_MAX_MS), counted from the first round. */
+    templateWaitMaxMs?: number;
     /** 0.8 to 1.2 of each pause, so claims refused together do not all ask again in the same instant. */
     jitter?: () => number;
 }
@@ -101,6 +109,8 @@ export async function acquireWaitingForRoom(env: Pick<EnvironmentRuntime, 'acqui
     let lostUntil: number | undefined;
     // The hub's last error: a wait that ends on a round it did not answer ends with it.
     let unreachable: HubUnreachableError | undefined;
+    // While the last refusal says the template is building, the deadline is held open (bounded by templateWaitMaxMs).
+    const deadline = () => (last?.capacity?.awaitingTemplate ? Math.max(opts.until, start + (opts.templateWaitMaxMs ?? TEMPLATE_WAIT_MAX_MS)) : opts.until);
     const ended = (claim: Blocked, waitedMs: number, rounds: number): CapacityWaitResult => {
         if (claim === HUB_DROPPED && unreachable) throw unreachable;
         return { claim, waitedMs, rounds };
@@ -108,7 +118,7 @@ export async function acquireWaitingForRoom(env: Pick<EnvironmentRuntime, 'acqui
     for (let round = 1; ; round++) {
         opts.signal?.throwIfAborted();
         const askedAt = opts.now().getTime();
-        if (last && askedAt >= (lostUntil ?? opts.until)) return ended(last, askedAt - start, round - 1);
+        if (last && askedAt >= (lostUntil ?? deadline())) return ended(last, askedAt - start, round - 1);
         let claim: Claim | Blocked;
         try {
             claim = await env.acquire(req);
@@ -137,7 +147,7 @@ export async function acquireWaitingForRoom(env: Pick<EnvironmentRuntime, 'acqui
         else return { claim, waitedMs, rounds: round };
         last = claim;
         const pause = Math.round(backoff[Math.min(round - 1, backoff.length - 1)] * jitter());
-        if (opts.now().getTime() + pause > (lostUntil ?? opts.until)) return ended(claim, waitedMs, round);
+        if (opts.now().getTime() + pause > (lostUntil ?? deadline())) return ended(claim, waitedMs, round);
         try {
             // Progress is about room: a lost cell is not shown as a claim that waits for memory.
             if (lostUntil === undefined) await opts.onWait?.({ blocked: claim, waitedMs: opts.now().getTime() - start, round });
