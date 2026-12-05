@@ -1,6 +1,6 @@
 import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
 import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
-import { bootTimeoutSeconds, cellBaseOf, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
+import { bootTimeoutSeconds, cellBaseOf, ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitSeconds, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
 import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
@@ -130,7 +130,8 @@ export interface PerRunHostDeps {
 export type PerRunOutcome = { outcome: 'served' | 'expired' } | { outcome: 'failed'; failure: HostFailure };
 
 class HostFailed extends Error {
-    constructor(readonly failure: HostFailure) {
+    /** `room`: the create waited for room to its deadline: the account was full, not the pool broken (the breaker does not count it). */
+    constructor(readonly failure: HostFailure, readonly room = false) {
         super(failure);
     }
 }
@@ -176,7 +177,10 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             if (!from && NEEDS_TEMPLATE.has(pool.provider)) throw new HostFailed('template_missing');
             if (!providerId) {
                 // Known before anything else can fail: a host the provider made is always destroyed (v-core N9).
-                providerId = (await create(input, pool, provider, from ?? undefined, startedAt, d, t)).providerId;
+                const created = await create(input, pool, provider, from ?? undefined, startedAt, d, t);
+                providerId = created.host.providerId;
+                // A create that waited for room: the host's own deadlines count from when it was made, not from when the Run asked.
+                startedAt = Math.max(startedAt, created.madeAt);
                 const made = providerId;
                 await d.step('host.created', () => d.store.moveHost(hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
             }
@@ -194,7 +198,9 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 providerId = null;
                 startedAt = await dd.step('clock.start', async () => dd.now());
                 await dd.step('host.insert', () => dd.store.insertHost({ hostId: cur.hostId, poolId, provider: pool.provider, boundKey, organizationId: input.organizationId, usdPerHour: pool.price?.usdPerHostHour }), FLEET_STEP_RETRY);
-                providerId = (await create(cur, pool, provider, from ?? undefined, startedAt, dd, t)).providerId;
+                const recreated = await create(cur, pool, provider, from ?? undefined, startedAt, dd, t);
+                providerId = recreated.host.providerId;
+                startedAt = Math.max(startedAt, recreated.madeAt);
                 const made = providerId;
                 await dd.step('host.created', () => dd.store.moveHost(cur.hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
                 d.log?.('fleet.host.replaced', { hostId, newHostId: cur.hostId, providerId: oldProviderId, newProviderId: made, boundKey, reason: 'registration_timeout' });
@@ -211,7 +217,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             } else {
                 failure = e instanceof HostFailed ? e.failure : 'host_lost';
                 outcome = { outcome: 'failed', failure };
-                await recordFailure(cur, failure, dd);
+                await recordFailure(cur, failure, dd, e instanceof HostFailed && e.room);
             }
         }
     } finally {
@@ -321,13 +327,14 @@ async function keepWarm(
 }
 
 /** Says why the host failed: the Run (host_unavailable), the pool's breaker, the host row. Each is tried; the first error is thrown after all ran. */
-async function recordFailure(input: PerRunHostInput, failure: HostFailure, d: PerRunHostDeps) {
+async function recordFailure(input: PerRunHostInput, failure: HostFailure, d: PerRunHostDeps, room = false) {
     const { hostId, poolId, boundKey } = input;
     d.metrics?.hostFailed(failure);
     const writes: Array<[string, () => Promise<void>]> = [
         ['demand.fail', () => d.store.failDemand(poolId, boundKey, failure)],
         // The environment's own setup failure is the environment's, not the pool's: it never trips the breaker every tenant shares.
-        ...(failure === 'template_failed' ? [] : [['pool.failed', () => d.store.recordPoolOutcome(poolId, { ok: false, reason: failure })] as [string, () => Promise<void>]]),
+        // Nor is a full provider account: the host waited for room to its deadline, and every tenant would share the breaker's 5 min of no hosts.
+        ...(failure === 'template_failed' || room ? [] : [['pool.failed', () => d.store.recordPoolOutcome(poolId, { ok: false, reason: failure })] as [string, () => Promise<void>]]),
         ['host.failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: failure })],
     ];
     let first: unknown;
@@ -341,10 +348,10 @@ async function recordFailure(input: PerRunHostInput, failure: HostFailure, d: Pe
     if (first !== undefined) throw first;
 }
 
-async function create(input: PerRunHostInput, pool: HostPool, provider: HostProvider, from: string | undefined, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<ProviderHost> {
+async function create(input: PerRunHostInput, pool: HostPool, provider: HostProvider, from: string | undefined, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<{ host: ProviderHost; madeAt: number }> {
     const { hostId, poolId, boundKey } = input;
     const sealed = await d.step('token', async () => {
-        const r = await d.hub.mint({ hostId, poolId, boundKey, ttlSeconds: bootTimeoutSeconds(pool.perRun) + pool.perRun.registrationTimeoutSeconds });
+        const r = await d.hub.mint({ hostId, poolId, boundKey, ttlSeconds: Math.min(ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitSeconds(pool.perRun) + bootTimeoutSeconds(pool.perRun) + pool.perRun.registrationTimeoutSeconds) });
         return r.ok === false ? { ok: false as const, reason: r.reason } : { ok: true as const, sealed: sealSecret(r.token, d.sealKey, hostId) };
     });
     if (!sealed.ok) throw new HostFailed('token_refused');
@@ -353,6 +360,8 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
         hasProviderNetwork(pool.hostClass) && d.egressHosts
             ? await d.step('egress', () => d.egressHosts!.hostsFor(input.organizationId, input.environmentId), FLEET_STEP_RETRY)
             : undefined;
+    // The last time the loop saw, and the wait it went to: when the create that went through was sent (never a step of its own).
+    let madeAt = startedAt;
     for (let attempt = 0; ; attempt++) {
         const r = await d.step(`create:${attempt}`, async () => {
             try {
@@ -379,6 +388,8 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
                         return { ok: true as const, host: found };
                     }
                 }
+                // The provider has no machine to give: a wait for room like a full account, not a try counted against createAttempts.
+                if (isProviderError(e) && e.kind === 'capacity_unavailable') return { ok: false as const, retryAfterMs: Math.max(t.pollMs, e.detail.retryAfterMs ?? ROOM_WAIT_MS), code: e.code, room: true };
                 if (isProviderError(e) && e.retryable) return { ok: false as const, retryAfterMs: e.detail.retryAfterMs ?? t.pollMs, code: e.code };
                 // The account is full (another replica's host took the room the reconcile pass counted): the host waits for
                 // room until its registration window ends, as a Run waits for capacity, instead of failing the Run.
@@ -387,10 +398,19 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
                 throw e;
             }
         });
-        if (r.ok) return r.host;
+        if (r.ok) return { host: r.host, madeAt };
         if ('fatal' in r && r.fatal) throw new HostFailed(r.fatal);
-        const now = await d.step(`clock.create:${attempt}`, async () => d.now());
-        if ((!('room' in r && r.room) && attempt + 1 >= t.createAttempts) || now + (r.retryAfterMs ?? 0) > startedAt + bootTimeoutSeconds(pool.perRun) * 1000) throw new HostFailed('provider_unavailable');
+        const waitsForRoom = 'room' in r && r.room === true;
+        // The step kept a bare number before it also read whether the Run still asks (a workflow resumed from then has no `asked`: it asks).
+        const seen = await d.step(`clock.create:${attempt}`, async (): Promise<{ now: number; asked: boolean } | number> => ({ now: d.now(), asked: waitsForRoom ? await d.store.demandLive(poolId, boundKey) : true }));
+        const now = typeof seen === 'number' ? seen : seen.now;
+        // A Run that stopped asking while its host waits for room needs no host: nothing was made, nothing failed.
+        if (typeof seen !== 'number' && !seen.asked) throw new RunNoLongerAsks();
+        // Room is waited for to the pool's room deadline (the Run waits in the queue meanwhile); any other refusal to the boot window.
+        const limitMs = waitsForRoom ? roomWaitSeconds(pool.perRun) * 1000 : bootTimeoutSeconds(pool.perRun) * 1000;
+        if ((!waitsForRoom && attempt + 1 >= t.createAttempts) || now + (r.retryAfterMs ?? 0) > startedAt + limitMs) throw new HostFailed('provider_unavailable', waitsForRoom);
+        if (waitsForRoom) d.log?.('fleet.host.waiting_for_room', { hostId, poolId, attempt, code: r.code, waitedMs: now - startedAt });
+        madeAt = now + (r.retryAfterMs ?? t.pollMs);
         await d.sleep(r.retryAfterMs ?? t.pollMs);
     }
 }

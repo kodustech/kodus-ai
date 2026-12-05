@@ -20,4 +20,15 @@ describe('poolViewOf', () => {
         expect(withMax(0)).toBeUndefined();
         expect(withMax('2')).toBeUndefined();
     });
+
+    // Behavior: a pool the controller marked not scalable only for a reason that ends by itself stays a placement candidate.
+    it('marks a pool recovering only while it is unscalable for breaker_open or rate_budget', () => {
+        const of = (status: unknown) => poolViewOf({ ...row('perRun', undefined), status });
+        expect(of({ scalable: false, reason: 'breaker_open' }).recovering).toBe(true);
+        expect(of({ scalable: false, reason: 'rate_budget' }).recovering).toBe(true);
+        for (const reason of ['base_missing', 'invalid_spec', 'provider_not_configured', 'lifecycle_not_built', 'class_unavailable', undefined]) expect(of({ scalable: false, reason }).recovering).toBeUndefined();
+        // A reason left over from an earlier pass (the status is merged) means nothing once the pool is scalable.
+        expect(of({ scalable: true, reason: 'breaker_open' }).recovering).toBeUndefined();
+        expect(poolViewOf({ ...row('pooled', undefined), provider: 'static', status: { scalable: false, reason: 'breaker_open' } }).recovering).toBeUndefined();
+    });
 });

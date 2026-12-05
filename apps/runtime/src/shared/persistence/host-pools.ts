@@ -14,6 +14,9 @@ export interface HostPoolReader {
 
 const LIST_POOLS_SQL = `SELECT pool_id, scope, provider, lifecycle, weight, cordoned_at, spec, status FROM runtime.runtime_host_pools`;
 
+/** Why a pool may be not scalable and come back with no operator: its breaker's 5 min, or the provider's minute of starts. */
+const RECOVERING_REASONS: ReadonlySet<unknown> = new Set(['breaker_open', 'rate_budget']);
+
 const ISOLATIONS = new Set(['vm', 'microvm', 'sandboxed-container']);
 
 export function poolViewOf(row: { pool_id: string; scope: string; provider: string; lifecycle: string; weight: number; cordoned_at: Date | null; spec: any; status: any }): PoolView {
@@ -30,6 +33,8 @@ export function poolViewOf(row: { pool_id: string; scope: string; provider: stri
         cordoned: row.cordoned_at !== null,
         // A pool the controller never wrote a status for is scalable only when it is static (nothing to scale).
         scalable: row.provider === 'static' ? true : row.status?.scalable === true,
+        // The reasons that end by themselves (reconcile.ts statusOf): the pool is still where a Run waits for its host.
+        ...(row.provider !== 'static' && row.status?.scalable === false && RECOVERING_REASONS.has(row.status?.reason) ? { recovering: true } : {}),
         ...(Number(row.status?.hostClass?.memoryMb) > 0 && Number(row.status?.hostClass?.cpus) > 0 ? { hostClass: { memoryMb: Number(row.status.hostClass.memoryMb), cpus: Number(row.status.hostClass.cpus) } } : {}),
         ...(Number.isInteger(row.status?.maxHosts) && row.status.maxHosts > 0 ? { maxHosts: row.status.maxHosts } : {}),
         ...(row.lifecycle === 'perRun' && row.spec?.perRun?.ownHostPerSide === true ? { ownHostPerSide: true } : {}),

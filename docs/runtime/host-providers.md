@@ -232,6 +232,7 @@ weight: 100                  # higher first, when several pools may take a Run
 admission: { allowOrgs: [<kodus org id>] }   # until legal accepts customer data at rest in agent37
 perRun:
   bootTimeoutSeconds: 900    # create to the provider reporting the host running (agent37 boots measured 6 s to 11 min)
+  roomWaitSeconds: 2100      # a create waits this long for room (full account, no machine) before the host fails; the Run queues meanwhile
   registrationTimeoutSeconds: 600   # running to the cell's first hello; past it the host is replaced once, then destroyed
   maxRunMinutes: 120         # a host older than this is destroyed even if the Run still asks for it
 health: { maxConsecutiveFailures: 3 }        # creates that failed in a row before placement skips the pool
@@ -367,13 +368,20 @@ Placement never calls a provider; the controller owns every provider budget:
   reconcile pass starts only as many hosts as the account holds now (`maxActiveHosts - activeHosts`, none when
   `canStart` is false), a Run's host before a suite shard's (`byPriority`), and the rest of the demand stays open until a
   host ends (log `fleet.pool.waiting_for_room`). A create that still finds the account full (another replica took the
-  room) is refused `instance_limit_reached` and waits 15 s and tries again, outside `createAttempts`, until the host's
-  boot deadline (`per-run-host.ts`, `ROOM_CODES`).
+  room) is refused `instance_limit_reached`, and a provider with no machine to give answers `capacity_unavailable`; each waits
+  (15 s, or the provider's own wait) and tries again, outside `createAttempts`, until the pool's room deadline
+  (`perRun.roomWaitSeconds`, 2100 s when absent, counted from when the host is asked for; `per-run-host.ts`, `ROOM_CODES`).
+  The Run waits in the queue meanwhile (phase `capacity`), and the host's boot and registration deadlines count from when the
+  create went through. A room wait that ends at the deadline fails the host `provider_unavailable` but is not counted by the
+  breaker (a full account is not a broken pool); a host whose Run stopped asking ends without a create (log
+  `fleet.host.waiting_for_room` per refused create). A pool whose breaker is open or whose start budget is spent
+  (`status.reason` `breaker_open`, `rate_budget`) stays a placement candidate (`PoolView.recovering`): a Run placed on it waits as a
+  demand until the fleet can start its host.
 - Two clocks per host (`per-run-host.ts`: `waitRunning`, `waitRegistered`). The boot budget (`bootTimeoutSeconds`, 900 s when absent)
   counts from when the host is asked for and covers the create and the provider's boot; past it the host fails
   `registration_timeout` with no replacement. The registration window (`registrationTimeoutSeconds`) and the repair threshold count
   from when the provider reports the host running, so a slow boot never eats them. The enrollment token is minted for both
-  (`bootTimeoutSeconds + registrationTimeoutSeconds`, capped at 1 h by the ledger). Measured on dev 2026-12-05: agent37 reports
+  (`roomWaitSeconds + bootTimeoutSeconds + registrationTimeoutSeconds`, capped at 1 h by the ledger, which is why `roomWaitSeconds` is clamped). Measured on dev 2026-12-05: agent37 reports
   `running` within seconds of the guest kernel starting; 4 of 39 boots took 7 to 11 min, and each of those hosts had been failed at a
   deadline counted from the create, its cell then refused `expired`.
 - agent37's `rate_limited` and `instance_saturated` map to `throttled`, with its `Retry-After` when it sends one: the

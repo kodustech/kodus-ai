@@ -302,11 +302,63 @@ describe('the perRun host workflow', () => {
         expect(w.clock.t - before).toBeGreaterThanOrEqual(8 * 15_000);
     });
 
-    it('a create the account stays too full for fails provider_unavailable at the boot deadline, never provider_refused', async () => {
-        const w = world();
+    it('a create the account stays too full for fails provider_unavailable at the pool\'s room deadline, never provider_refused', async () => {
+        // roomWaitSeconds 900: the room deadline is the boot window, as before the knob existed.
+        const w = world({ perRun: { roomWaitSeconds: 900 } });
+        w.runEndsAt(w.clock.t + 6 * 3_600_000);
         for (let i = 0; i < 200; i++) w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
         expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'provider_unavailable' });
         expect(w.provider.hosts.size).toBe(0);
+    });
+
+    // A burst never fails for room: a full account is a queue. The wait outlives the boot window, and the host's own
+    // deadlines (boot, registration) count from when the create went through, not from when the Run asked.
+    it('a create that waits for room past the boot window is served, and its boot and registration deadlines start when it was made', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 25 * 60_000 + 60_000);
+        // 80 refusals x 15 s = 20 min: past the 15 min boot window.
+        for (let i = 0; i < 80; i++) w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
+        const before = w.clock.t;
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.clock.t - before).toBeGreaterThanOrEqual(80 * 15_000);
+        expect(w.provider.hosts.size).toBe(1);
+    });
+
+    it('a room wait that ends at the pool\'s deadline is not the pool\'s fault: the breaker does not count it', async () => {
+        const w = world({ perRun: { roomWaitSeconds: 600 } });
+        w.runEndsAt(w.clock.t + 6 * 3_600_000);
+        for (let i = 0; i < 200; i++) w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'provider_unavailable' });
+        expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures ?? 0).toBe(0);
+        expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)!.failure).toBe('provider_unavailable');
+    });
+
+    it('a provider with no machine to give (capacity_unavailable) is waited for like a full account, past the create attempts', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 3_600_000);
+        for (let i = 0; i < 10; i++) w.provider.failNext('create', new ProviderError('capacity_unavailable', 'no_capacity', { retryAfterMs: 60_000, status: 503 }));
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.provider.calls.filter((c) => c.op === 'create').length).toBe(11);
+    });
+
+    it('a host waiting for room stops when its Run stops asking: no host is made for a Run that is gone', async () => {
+        const w = world();
+        w.runEndsAt(w.clock.t + 120_000);
+        for (let i = 0; i < 200; i++) w.provider.failNext('create', new ProviderError('quota_exceeded', 'instance_limit_reached', { status: 402 }));
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.provider.hosts.size).toBe(0);
+        expect(w.provider.calls.filter((c) => c.op === 'create').length).toBeLessThan(15);
+    });
+
+    it('mints an enrollment token that lives for the room wait, the boot and the registration (the hub caps it at an hour)', async () => {
+        const w = world({ perRun: { roomWaitSeconds: 1200 } });
+        w.runEndsAt(w.clock.t + 60_000);
+        await runPerRunHost(w.input, w.deps);
+        expect(w.hub.minted[0].ttlSeconds).toBe(1200 + 900 + 600);
+        const capped = world({ perRun: { roomWaitSeconds: 1500, registrationTimeoutSeconds: 1500 } });
+        capped.runEndsAt(capped.clock.t + 60_000);
+        await runPerRunHost(capped.input, capped.deps);
+        expect(capped.hub.minted[0].ttlSeconds).toBe(3600);
     });
 
     it('logs each create the provider turned down with its code, so a host that fails provider_unavailable says what the provider answered', async () => {
@@ -605,8 +657,9 @@ describe('the perRun host workflow', () => {
         // Behavior: the enrollment token lives for the boot and the registration window, so a cell that boots late can still enroll.
         it('mints the enrollment token for the boot budget plus the registration window', async () => {
             for (const [perRun, ttl] of [
-                [{ registrationTimeoutSeconds: 180 }, 900 + 180],
-                [{ registrationTimeoutSeconds: 300, bootTimeoutSeconds: 900 }, 900 + 300],
+                // roomWaitSeconds 0: the token's room share (the test below) is left out.
+                [{ registrationTimeoutSeconds: 180, roomWaitSeconds: 0 }, 900 + 180],
+                [{ registrationTimeoutSeconds: 300, bootTimeoutSeconds: 900, roomWaitSeconds: 0 }, 900 + 300],
             ] as const) {
                 const w = world({ perRun });
                 w.runEndsAt(w.clock.t + 60_000);

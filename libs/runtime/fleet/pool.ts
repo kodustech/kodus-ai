@@ -120,6 +120,14 @@ export const HostPoolSchema = z
                  */
                 bootTimeoutSeconds: z.number().int().min(60).max(1800).optional(),
                 /**
+                 * How long a create may wait for room (the provider's account is full, or it has no machine to give) counted from when
+                 * the host is asked for, before the host fails `provider_unavailable`. A Run waits in the queue meanwhile: a burst never
+                 * fails for room. The enrollment token lives through the wait, and the hub caps a token at 1 h, so the wait is clamped
+                 * to what is left of 1 h after `bootTimeoutSeconds + registrationTimeoutSeconds` (`roomWaitSeconds`). Absent: 2100
+                 * (35 min: past the Run's own 30 min wait for room, so the Run's timeout ends first). 900 is the boot window alone.
+                 */
+                roomWaitSeconds: z.number().int().min(0).max(3600).optional(),
+                /**
                  * A host that is running but whose cell has not registered after this long gets one repair (the failed units are reset and
                  * the cell started again); one that still has not registered at `registrationTimeoutSeconds` is replaced once. Must be
                  * below `registrationTimeoutSeconds`. Absent: 360, or 60% of the timeout when that is lower.
@@ -208,3 +216,11 @@ function stableJson(v: unknown): string {
     if (v && typeof v === 'object') return `{${Object.keys(v as object).sort().map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`).join(',')}}`;
     return JSON.stringify(v);
 }
+
+/** The enrollment token's longest life: the hub's own cap (fleet-enrollment.ts), so a room wait never outlives the token it holds. */
+export const ENROLLMENT_TOKEN_MAX_SECONDS = 3600;
+const DEFAULT_ROOM_WAIT_SECONDS = 2100;
+
+/** How long a perRun host's create may wait for room: the pool's `roomWaitSeconds` (else 2100 s), clamped so the token still covers the boot and the registration. */
+export const roomWaitSeconds = (perRun: Pick<HostPool['perRun'], 'roomWaitSeconds' | 'bootTimeoutSeconds' | 'registrationTimeoutSeconds'>): number =>
+    Math.max(0, Math.min(perRun.roomWaitSeconds ?? DEFAULT_ROOM_WAIT_SECONDS, ENROLLMENT_TOKEN_MAX_SECONDS - bootTimeoutSeconds(perRun) - perRun.registrationTimeoutSeconds));

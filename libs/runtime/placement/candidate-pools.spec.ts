@@ -46,6 +46,16 @@ describe('candidatePools', () => {
         expect(candidatePools([kodusStatic, { ...agent37, scalable: false }], run)).toBeNull();
     });
 
+    // A pool whose breaker is open or whose start budget is spent comes back by itself: a Run placed on it waits as a demand
+    // (the fleet starts its host once the pool is scalable again) instead of finding no cell and failing at once.
+    it('a pool that is only recovering (breaker open, start budget spent) is still a candidate, so the Run waits for its host', () => {
+        const recovering = { ...agent37, scalable: false, recovering: true };
+        expect(candidatePools([kodusStatic, recovering], run)).toEqual({ pools: ['agent37-eu-perrun', 'kodus-static'], perRun: ['agent37-eu-perrun'], boundKey: 'run:kodus/r-1' });
+        expect(candidatePools([recovering], run)?.perRun).toEqual(['agent37-eu-perrun']);
+        // Cordoned wins over recovering: an operator took the pool out.
+        expect(candidatePools([kodusStatic, { ...recovering, cordoned: true }], run)).toBeNull();
+    });
+
     it('only a claim with something to bind a host to goes to a perRun pool: a sandbox, a Run with no id, a setup with no environment never do', () => {
         expect(candidatePools([kodusStatic, agent37], { ...run, consumer: 'setup', runId: undefined })).toBeNull();
         expect(candidatePools([kodusStatic, agent37], { ...run, consumer: 'sandbox' })).toBeNull();

@@ -22,6 +22,11 @@ export interface PoolView {
     cordoned: boolean;
     /** The controller's word: false while its breaker is open or its start budget is spent. */
     scalable: boolean;
+    /**
+     * Not scalable now only for a reason that ends by itself (breaker open, start budget spent): still a candidate, and a Run
+     * placed on it waits as a demand until the fleet can start its host, instead of finding no cell.
+     */
+    recovering?: boolean;
     /** What one perRun host of the pool's class holds (the controller's word, from the provider adapter); absent: unknown, so the pair is assumed to fit. */
     hostClass?: HostCapacity;
     /** The hosts of the pool's class the provider account holds awake at once (the controller's word); absent: no limit known. */
@@ -141,7 +146,7 @@ export function candidatePools(pools: readonly PoolView[], ask: PlacementAsk): P
         (p) =>
             (p.scope === own || (p.scope === 'kodus' && (!p.allowOrgs || p.allowOrgs.includes(ask.organizationId)))) &&
             !p.cordoned &&
-            p.scalable &&
+            (p.scalable || p.recovering === true) &&
             (p.lifecycle !== 'perRun' || runBound) &&
             (!ask.isolation || !p.labels.isolation || isolationSatisfies(p.labels.isolation, ask.isolation)),
     );
