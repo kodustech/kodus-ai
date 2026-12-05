@@ -174,6 +174,7 @@ export function BusinessLogicCard({
     const outOfScope = result.tasks.flatMap((t) => t.outOfScope);
     const unread = result.tasks.flatMap((t) => t.unreadDocuments ?? []);
     const notJudged = result.notJudged ?? [];
+    const thinTasks = result.thinTasks ?? [];
     const open = expanded ?? result.status === "gaps";
     const notChecked =
         result.notChecked && Object.hasOwn(NOT_CHECKED, result.notChecked)
@@ -182,11 +183,12 @@ export function BusinessLogicCard({
     const status =
         result.status === "met"
             ? {
-                  label: notJudged.length
-                      ? "Met, not all checked"
-                      : unread.length
-                        ? "Met, partly read"
-                        : "Met",
+                  label:
+                      notJudged.length || thinTasks.length
+                          ? "Met, not all checked"
+                          : unread.length
+                            ? "Met, partly read"
+                            : "Met",
                   className: "bg-[var(--green)]/12 text-[var(--green)]",
               }
             : result.status === "gaps"
@@ -269,6 +271,17 @@ export function BusinessLogicCard({
                               `${task.id} wasn't checked`,
                           )
                         : `${task.id} wasn't checked: the model's answer couldn't be used. Check again.`}
+                </p>
+            ))}
+
+            {thinTasks.map((task) => (
+                <p
+                    key={`${task.tracker}:${task.id}`}
+                    className="rounded-md bg-[var(--yellow)]/12 px-3 py-2 text-xs text-[var(--yellow)]">
+                    {`${task.id} wasn't checked: it has too little in it to check against. Add acceptance criteria, then check again.`}
+                    {task.unreadDocuments?.length
+                        ? ` Kody didn't read ${task.unreadDocuments.join("; ")}: if the criteria are there, move them into the task.`
+                        : ""}
                 </p>
             ))}
 

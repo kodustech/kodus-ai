@@ -1,7 +1,12 @@
 import type { CodeLocation, RequirementState } from '../judge/validation.types';
 import { location } from '../render';
 import { notChecked, type NotCheckedReason } from './run-classification';
-import type { RunNotJudged, RunTask, RunTimeout } from './validation-run.model';
+import type {
+    RunNotJudged,
+    RunTask,
+    RunThinTask,
+    RunTimeout,
+} from './validation-run.model';
 import type { ValidationRunRecord } from './validation-run.repository';
 
 /** A task as every Business Logic list names it. */
@@ -49,6 +54,8 @@ export interface PullRequestBusinessLogic {
     timeout?: RunTimeout;
     /** Tasks the judge failed or ran out of time on, beside the others (#2747). */
     notJudged?: RunNotJudged[];
+    /** Tasks too thin to check beside the checked ones, with what Kody didn't read (#2724). */
+    thinTasks?: RunThinTask[];
     tasks: Array<
         TaskRef & {
             /** Documents of the task not read in full, by name and why (#2724). */
@@ -105,6 +112,7 @@ export function pullRequestView({
         ...(latest.headSha ? { headSha: latest.headSha } : {}),
         checks,
         ...(latest.notJudged?.length ? { notJudged: latest.notJudged } : {}),
+        ...(latest.thinTasks?.length ? { thinTasks: latest.thinTasks } : {}),
         ...(skippedSince
             ? {
                   skippedSince: {

@@ -250,6 +250,7 @@ export class ValidationRunRepository {
             skipReason: 1,
             timeout: 1,
             notJudged: 1,
+            thinTasks: 1,
             passed: 1,
             tasks: 1,
         };

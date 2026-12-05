@@ -174,4 +174,28 @@ describe("BusinessLogicCard · a task the model returned nothing for (#2747)", (
             ),
         ).toBeInTheDocument();
     });
+
+    it("reads a task too thin to check as not all checked, naming what Kody didn't read (#2724)", () => {
+        renderWith({
+            ...base,
+            status: "met",
+            tasks: [met],
+            thinTasks: [
+                {
+                    tracker: "GitHub",
+                    id: "#81",
+                    unreadDocuments: [
+                        "artifact #4 qa.md (over the 3-document limit)",
+                    ],
+                },
+            ],
+        });
+
+        expect(screen.getByText("Met, not all checked")).toBeInTheDocument();
+        expect(
+            screen.getByText(
+                "#81 wasn't checked: it has too little in it to check against. Add acceptance criteria, then check again. Kody didn't read artifact #4 qa.md (over the 3-document limit): if the criteria are there, move them into the task.",
+            ),
+        ).toBeInTheDocument();
+    });
 });

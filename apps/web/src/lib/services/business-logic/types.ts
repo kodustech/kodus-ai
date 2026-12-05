@@ -234,6 +234,14 @@ export type PullRequestBusinessLogic = {
         url?: string;
         timeout?: BusinessLogicTimeout;
     }>;
+    /** Tasks too thin to check beside the checked ones, with what Kody didn't read. */
+    thinTasks?: Array<{
+        tracker: string;
+        id: string;
+        title?: string;
+        url?: string;
+        unreadDocuments?: string[];
+    }>;
     /** A re-check after this result that was skipped; the result still stands. */
     skippedSince?: {
         checkedAt: string;

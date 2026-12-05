@@ -255,6 +255,37 @@ let connection: Connection | null = null;
             expect(runs.latest?.tasks[0].unreadDocuments).toEqual(unread);
         });
 
+        it('the PR page reads the tasks left unchecked beside a checked one (#2724, #2747)', async () => {
+            const notJudged = [
+                {
+                    tracker: 'Linear',
+                    id: 'KOD-2',
+                    timeout: { model: 'gpt-5.5', seconds: 300 },
+                },
+            ];
+            const thinTasks = [
+                {
+                    tracker: 'GitHub',
+                    id: '#81',
+                    unreadDocuments: ['qa.md (over the 3-document limit)'],
+                },
+            ];
+            await repository.create({
+                ...base(62),
+                door: 'command',
+                outcome: 'validated',
+                passed: true,
+                tasks: [task('met')],
+                notJudged,
+                thinTasks,
+            } as never);
+
+            const runs = await view(62);
+
+            expect(runs.latest?.notJudged).toEqual(notJudged);
+            expect(runs.latest?.thinTasks).toEqual(thinTasks);
+        });
+
         it('returns nothing for a PR with no runs', async () => {
             expect(await view(99)).toEqual({ checks: 0 });
         });

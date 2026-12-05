@@ -566,6 +566,23 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
         expect(view?.notJudged).toEqual(notJudged);
     });
 
+    it('names a task too thin to check beside a met one, with what Kody did not read (#2724)', () => {
+        const thinTasks = [
+            {
+                tracker: 'GitHub',
+                id: '#81',
+                unreadDocuments: ['qa.md (over the 3-document limit)'],
+            },
+        ];
+        const view = pullRequestView({
+            latest: run({ outcome: 'validated', passed: true, thinTasks }),
+            checks: 1,
+        });
+
+        expect(view?.status).toBe('met');
+        expect(view?.thinTasks).toEqual(thinTasks);
+    });
+
     it('names the model and the limit of a judge that ran out of time (#2747 QA)', () => {
         const view = pullRequestView({
             latest: run({
