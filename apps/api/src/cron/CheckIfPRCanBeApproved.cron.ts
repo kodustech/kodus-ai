@@ -663,11 +663,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         const organizationId = team.organization?.uuid;
                         const teamId = team.uuid;
 
-                        const organizationAndTeamData: OrganizationAndTeamData =
-                            {
-                                organizationId,
-                                teamId,
-                            };
+                        const workspace: OrganizationAndTeamData = {
+                            organizationId,
+                            teamId,
+                        };
 
                         const codeReviewParameter =
                             parametersByTeam.get(teamId);
@@ -792,6 +791,12 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                 typeof this.codeBaseConfigService.getConfig
                             >
                         >();
+                        // A workspace can hold several Git connections; each
+                        // repository is read through the one listing it.
+                        const connectionByRepository = new Map<
+                            string,
+                            Promise<OrganizationAndTeamData>
+                        >();
 
                         // Process PRs in parallel (bounded by prLimit)
                         await Promise.allSettled(
@@ -810,6 +815,24 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                     if (!codeReviewConfigFromRepo) {
                                         return;
                                     }
+
+                                    if (
+                                        !connectionByRepository.has(
+                                            repository.id,
+                                        )
+                                    ) {
+                                        connectionByRepository.set(
+                                            repository.id,
+                                            this.scopeToRepositoryConnection(
+                                                workspace,
+                                                repository,
+                                            ),
+                                        );
+                                    }
+                                    const organizationAndTeamData =
+                                        await connectionByRepository.get(
+                                            repository.id,
+                                        );
 
                                     let resolvedConfig:
                                         CodeReviewConfig | undefined;
@@ -1175,6 +1198,33 @@ export class CheckIfPRCanBeApprovedCronProvider {
         string,
         { until: number; count: number; organizationId: string }
     >();
+
+    private async scopeToRepositoryConnection(
+        workspace: OrganizationAndTeamData,
+        repository: { id: string; name?: string },
+    ): Promise<OrganizationAndTeamData> {
+        const integrationId = await this.codeManagementService.connectionIdFor(
+            workspace,
+            {
+                id: repository.id,
+                ...(repository.name ? { name: repository.name } : {}),
+            },
+        );
+        if (!integrationId) {
+            this.logger.warn({
+                message:
+                    'No single Git connection lists the repository; checking its PRs with the workspace scope',
+                context: CheckIfPRCanBeApprovedCronProvider.name,
+                metadata: {
+                    organizationId: workspace.organizationId,
+                    teamId: workspace.teamId,
+                    repositoryId: repository.id,
+                },
+            });
+            return workspace;
+        }
+        return { ...workspace, integrationId };
+    }
 
     private async withdrawResolvedChangeRequests(
         teams: Array<{ uuid: string; organization?: { uuid?: string } }>,

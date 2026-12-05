@@ -162,7 +162,7 @@ export class CreateOrUpdateKodyRulesUseCase {
                 const centralizedEnabledForScope =
                     await this.isCentralizedEnabledForRuleMutation(
                         organizationAndTeamData,
-                        kodyRule.repositoryId,
+                        kodyRule,
                     );
 
                 if (centralizedEnabledForScope) {
@@ -698,19 +698,56 @@ export class CreateOrUpdateKodyRulesUseCase {
         }
     }
 
+    /**
+     * Read from the config the rule's PR would have gone to: the one of its
+     * repository's Git connection, or of the connection whose own config
+     * synced it. Another connection's config does not govern the rule.
+     */
     private async isCentralizedEnabledForRuleMutation(
         organizationAndTeamData: OrganizationAndTeamData,
-        repositoryId?: string,
+        kodyRule: CreateKodyRuleDto,
     ): Promise<boolean> {
         const resolvedOrgAndTeamData = await this.resolveTeamContextIfMissing(
             organizationAndTeamData,
-            repositoryId,
+            kodyRule.repositoryId,
         );
+
+        const ruleSource =
+            kodyRule.centralizedConfig ??
+            (kodyRule.uuid
+                ? (
+                      (await this.kodyRulesService.findById(
+                          kodyRule.uuid,
+                          organizationAndTeamData.organizationId,
+                      )) as Partial<IKodyRule> | null
+                  )?.centralizedConfig
+                : undefined);
+
+        const scopedOrgAndTeamData =
+            await this.centralizedConfigPrService.scopeToRepositoryConnection(
+                resolvedOrgAndTeamData,
+                kodyRule.repositoryId,
+                ruleSource,
+            );
 
         const centralizedRepository =
             await this.centralizedConfigPrService.getCentralizedRepositoryIfEnabled(
-                resolvedOrgAndTeamData,
+                scopedOrgAndTeamData,
             );
+
+        if (centralizedRepository) {
+            this.logger.warn({
+                message:
+                    'Kody rule mutation reached the direct write while its centralized config is enabled',
+                context: CreateOrUpdateKodyRulesUseCase.name,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                    teamId: scopedOrgAndTeamData.teamId,
+                    integrationId: scopedOrgAndTeamData.integrationId,
+                    repositoryId: kodyRule.repositoryId,
+                },
+            });
+        }
 
         return Boolean(centralizedRepository);
     }
