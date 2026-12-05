@@ -149,7 +149,7 @@ Kody が違反を報告するのは、プルリクエストが追加または変
 |--------|---------|
 | **Active** | 新しい PR ごとにチェックされます。 |
 | **Paused** | 一覧には残りますが、すべての PR でスキップされます。 |
-| **Paused by Kody** | **Pause ignored and noisy rules** によって一時停止されました。 |
+| **Paused by Kody** | **Pause ignored, noisy and unused rules** によって一時停止されました。 |
 | **Locked** | Free プランの上限のためにスキップされます（後述）。 |
 | **Disabled** | このスコープで無効としてマークされた、継承されたルール。レビューでは引き続き適用されます。[ルール継承](/ja/how_to_use/code_review/configs/rules_inheritance)を参照してください。 |
 | **Pending add**、**Pending edit**、**Pending delete** | [集中設定](/ja/how_to_use/code_review/configs/centralized_config)のプルリクエストで待機している変更。 |
@@ -166,9 +166,9 @@ Kody が違反を報告するのは、プルリクエストが追加または変
 - **Ignored:** 5回以上発動し、サジェストのうち実装されたのが20%以下。
 - **Noisy:** 5回以上発動し、低評価が3件以上、低評価が高評価より多く、サジェストの10%以上に低評価が付いている。
 
-### Pause ignored and noisy rules
+### Pause ignored, noisy and unused rules
 
-Teams および Enterprise プランでは、**Configuration → Pause ignored and noisy rules** により、過去30日間で **Ignored** または **Noisy** となった、そのスコープ内の有効なルールが、1日1回一時停止されます。手動で作成したルールも含まれます。それらには、根拠となる数値とともに **Paused by Kody** と表示されます。管理者には通知され、いつでもルールを **Resume** できます。再開後は、その後に検出された内容のみがカウントされます。[集中設定](/ja/how_to_use/code_review/configs/centralized_config)で管理されているルールは一時停止されません。デフォルトではオフです。
+Teams および Enterprise プランでは、**Configuration → Pause ignored, noisy and unused rules** により、過去30日間で **Ignored** または **Noisy** となった、そのスコープ内の有効なルールが、1日1回一時停止されます。手動で作成したルールも含まれます。また、Kody が作成したルール（過去のレビューやオンボーディング時の分析から学習したもの）のうち、30日間レビューでモデルに送られ続けたのに何も検出しなかったものも一時停止されます。この30日間は、ルールの作成または最後の再開より前から数えることはありません。それらには、根拠となる数値とともに **Paused by Kody** と表示されます。管理者には通知され、いつでもルールを **Resume** できます。再開後は、その後に検出された内容のみがカウントされます。[集中設定](/ja/how_to_use/code_review/configs/centralized_config)で管理されているルールは一時停止されません。デフォルトではオフです。
 
 ## ルールの上限
 

@@ -289,6 +289,79 @@ function fakeJudge(
     return { run, calls };
 }
 
+describe('judgeKodyRulesSharded — rule activity', () => {
+    it('reports the rules of completed shards as evaluated and the rules with a violation as fired', async () => {
+        const { run } = fakeJudge({ 'src/a.ts': [{ ruleId: 1 }] });
+        const res = await judgeKodyRulesSharded({
+            changedFiles: [file('src/a.ts', '1 +x'), file('src/b.py', '1 +y')],
+            rules: [
+                { uuid: 'ts-rule', title: 't', rule: 'r', path: '**/*.ts' },
+                { uuid: 'quiet', title: 'q', rule: 'r' },
+                { uuid: 'rb-rule', title: 'rb', rule: 'r', path: '**/*.rb' },
+                {
+                    uuid: 'pr-rule',
+                    title: 'p',
+                    rule: 'r',
+                    scope: KodyRulesScope.PULL_REQUEST,
+                },
+            ],
+            runJudge: run,
+        });
+
+        expect([...res.evaluatedRuleUuids].sort()).toEqual([
+            'pr-rule',
+            'quiet',
+            'ts-rule',
+        ]);
+        expect(res.firedRuleUuids).toEqual(['ts-rule']);
+    });
+
+    it('does not count the rules of a failed shard as evaluated', async () => {
+        const run: RunJudge = async ({ filename }) => {
+            if (filename === 'src/a.ts') throw new Error('llm blew up');
+            if (filename === null) throw new Error('pr shard blew up');
+            return [];
+        };
+        const res = await judgeKodyRulesSharded({
+            changedFiles: [file('src/a.ts', '1 +x'), file('src/b.py', '1 +y')],
+            rules: [
+                { uuid: 'ts-rule', title: 't', rule: 'r', path: '**/*.ts' },
+                { uuid: 'py-rule', title: 'p', rule: 'r', path: '**/*.py' },
+                {
+                    uuid: 'pr-rule',
+                    title: 'p',
+                    rule: 'r',
+                    scope: KodyRulesScope.PULL_REQUEST,
+                },
+            ],
+            runJudge: run,
+            concurrency: 1,
+        });
+
+        expect(res.evaluatedRuleUuids).toEqual(['py-rule']);
+        expect(res.firedRuleUuids).toEqual([]);
+    });
+
+    it('does not count a detector rule whose detector found nothing', async () => {
+        const { run } = fakeJudge({});
+        const res = await judgeKodyRulesSharded({
+            changedFiles: [file('src/a.ts', '1 +x')],
+            rules: [
+                {
+                    uuid: 'mechanical',
+                    title: 'm',
+                    rule: 'r',
+                    detector: { pattern: 'console\\.log' } as any,
+                },
+            ],
+            runJudge: run,
+            detectorHits: new Map(),
+        });
+
+        expect(res.evaluatedRuleUuids).toEqual([]);
+    });
+});
+
 describe('judgeKodyRulesSharded — deterministic file×rule sweep (#1449)', () => {
     it('keeps repository evidence instructions on semantic and PR shards', async () => {
         const runJudge = jest.fn(async (_shard: Parameters<RunJudge>[0]) => []);
@@ -911,6 +984,8 @@ describe('judgeKodyRulesSharded — input edge cases', () => {
             violations: [],
             shardsRun: 0,
             shardsErrored: 0,
+            evaluatedRuleUuids: [],
+            firedRuleUuids: [],
             referenceStats: {
                 shards: 0,
                 entries: 0,

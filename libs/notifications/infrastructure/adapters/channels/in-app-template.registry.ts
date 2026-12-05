@@ -1,4 +1,8 @@
-import { APP_LINKS, rulesPageLink } from '../../../domain/catalog/app-links';
+import {
+    APP_LINKS,
+    autoPauseHistoryLink,
+    rulesPageLink,
+} from '../../../domain/catalog/app-links';
 import { NotificationEvent } from '../../../domain/catalog/events';
 import {
     autoPausedRuleLink,
@@ -20,6 +24,9 @@ export interface ResolvedInAppTemplate {
 export type InAppTemplateBuilder = (
     metadata: Record<string, unknown>,
 ) => ResolvedInAppTemplate;
+
+/** A run that pauses many rules names the first few; the rest are counted. */
+const MAX_AUTO_PAUSED_TITLES = 5;
 
 /**
  * Per-event in-app template registry. Mirrors EMAIL_TEMPLATE_REGISTRY:
@@ -237,14 +244,17 @@ export const IN_APP_TEMPLATE_REGISTRY: Partial<
                 ctaUrl: autoPausedRuleLink(rule),
             };
         }
+        const listed = rules
+            .slice(0, MAX_AUTO_PAUSED_TITLES)
+            .map((rule) => rule.title)
+            .join(', ');
+        const more = rules.length - MAX_AUTO_PAUSED_TITLES;
         return {
             title: `${rules.length} Kody rules paused`,
-            body: `These rules were paused because they are ignored or downvoted: ${rules
-                .map((rule) => rule.title)
-                .join(
-                    ', ',
-                )}. They are skipped on new reviews until you resume them.`,
-            ctaUrl: rulesPageLink(),
+            body: `These rules were paused because they are ignored, downvoted or unused: ${listed}${
+                more > 0 ? ` and ${more} more` : ''
+            }. They are skipped on new reviews until you resume them.`,
+            ctaUrl: autoPauseHistoryLink(),
         };
     },
 

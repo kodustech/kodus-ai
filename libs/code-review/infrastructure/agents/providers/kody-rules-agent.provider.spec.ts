@@ -2882,3 +2882,77 @@ describe('KodyRulesAgentProvider — a PR whose changed files start with "/" (Az
         expect(prompts).toContain('- /src/util.spec.ts: does not exist');
     });
 });
+
+describe('KodyRulesAgentProvider — rule activity', () => {
+    const judged = (evaluatedRuleUuids: string[], firedRuleUuids: string[]) =>
+        mockJudge.mockImplementationOnce(async () => ({
+            violations: [],
+            shardsRun: 1,
+            shardsErrored: 0,
+            evaluatedRuleUuids,
+            firedRuleUuids,
+        }));
+
+    const providerWith = (recorder?: { recordRuleActivity: jest.Mock }) =>
+        new KodyRulesAgentProvider(
+            { resolveTaskSlot: jest.fn(async () => makeSlot('openai')) } as any,
+            {} as any,
+            undefined,
+            undefined,
+            undefined,
+            recorder as any,
+        );
+
+    beforeEach(() => {
+        mockRunStructuredReviewCall.mockReset();
+        mockJudge.mockClear();
+    });
+
+    it('records the rules the judge evaluated and the ones that fired', async () => {
+        const recorder = {
+            recordRuleActivity: jest.fn().mockResolvedValue(undefined),
+        };
+        judged([RULE_UUID], [RULE_UUID]);
+
+        await providerWith(recorder).execute(boundaryInput() as any);
+
+        expect(recorder.recordRuleActivity).toHaveBeenCalledWith(
+            'org-xyz',
+            { evaluated: [RULE_UUID], fired: [RULE_UUID] },
+            expect.any(Date),
+        );
+    });
+
+    it('records nothing when no rule reached the model', async () => {
+        const recorder = {
+            recordRuleActivity: jest.fn().mockResolvedValue(undefined),
+        };
+        judged([], []);
+
+        await providerWith(recorder).execute(boundaryInput() as any);
+
+        expect(recorder.recordRuleActivity).not.toHaveBeenCalled();
+    });
+
+    it('finishes the review when recording fails', async () => {
+        const recorder = {
+            recordRuleActivity: jest
+                .fn()
+                .mockRejectedValue(new Error('mongo down')),
+        };
+        judged([RULE_UUID], []);
+
+        await expect(
+            providerWith(recorder).execute(boundaryInput() as any),
+        ).resolves.toEqual(expect.objectContaining({ suggestions: [] }));
+        await new Promise((resolve) => setImmediate(resolve));
+    });
+
+    it('runs without a recorder (evals build the provider without one)', async () => {
+        judged([RULE_UUID], []);
+
+        await expect(
+            providerWith(undefined).execute(boundaryInput() as any),
+        ).resolves.toEqual(expect.objectContaining({ suggestions: [] }));
+    });
+});

@@ -390,6 +390,7 @@ describe('KodyRulesService.createOrUpdate — auto-pause bookkeeping', () => {
     };
 
     let repo: { findByOrganizationId: jest.Mock; updateRule: jest.Mock };
+    let autoPauses: { recordResume: jest.Mock };
     let svc: KodyRulesService;
 
     const withRule = (over: Record<string, unknown>) => {
@@ -420,6 +421,7 @@ describe('KodyRulesService.createOrUpdate — auto-pause bookkeeping', () => {
             findByOrganizationId: jest.fn(),
             updateRule: jest.fn(),
         };
+        autoPauses = { recordResume: jest.fn().mockResolvedValue(true) };
         svc = new KodyRulesService(
             repo as any,
             { emit: jest.fn() } as any,
@@ -435,11 +437,85 @@ describe('KodyRulesService.createOrUpdate — auto-pause bookkeeping', () => {
             {} as any,
             {} as any,
             undefined,
+            autoPauses as any,
         );
     });
 
     afterEach(() => {
         jest.useRealTimers();
+    });
+
+    it('resuming an auto-paused rule closes its history record, naming who resumed it', async () => {
+        const resumedAt = new Date('2026-12-03T10:00:00Z');
+        jest.useFakeTimers({ now: resumedAt });
+        const stored = withRule({ status: KodyRulesStatus.PAUSED, autoPause });
+        const admin = { userId: 'u-1', userEmail: 'admin@example.com' };
+
+        await svc.createOrUpdate(
+            ORG,
+            { ...stored, status: KodyRulesStatus.ACTIVE } as any,
+            admin,
+        );
+
+        expect(autoPauses.recordResume).toHaveBeenCalledWith({
+            organizationId: 'org-1',
+            ruleId: 'r1',
+            pausedAt: autoPause.pausedAt,
+            resumedAt,
+            resumedBy: admin,
+        });
+    });
+
+    it('a resume the plan limit refuses closes no history record', async () => {
+        const stored = withRule({ status: KodyRulesStatus.PAUSED, autoPause });
+        (svc as any).kodyRulesValidationService.validateRulesLimit = jest
+            .fn()
+            .mockResolvedValue(false);
+
+        await svc.createOrUpdate(
+            ORG,
+            { ...stored, status: KodyRulesStatus.ACTIVE } as any,
+            SYSTEM,
+        );
+
+        expect(autoPauses.recordResume).not.toHaveBeenCalled();
+    });
+
+    it('resuming a rule paused by hand closes no history record', async () => {
+        const stored = withRule({
+            status: KodyRulesStatus.PAUSED,
+            lastAutoPause: autoPause,
+        });
+
+        await svc.createOrUpdate(
+            ORG,
+            { ...stored, status: KodyRulesStatus.ACTIVE } as any,
+            SYSTEM,
+        );
+
+        expect(autoPauses.recordResume).not.toHaveBeenCalled();
+    });
+
+    it('a failed history write does not fail the resume', async () => {
+        jest.spyOn((svc as any).logger, 'error').mockImplementation(() => {});
+        autoPauses.recordResume.mockRejectedValue(new Error('mongo down'));
+        const stored = withRule({ status: KodyRulesStatus.PAUSED, autoPause });
+
+        const saved = await svc.createOrUpdate(
+            ORG,
+            { ...stored, status: KodyRulesStatus.ACTIVE } as any,
+            SYSTEM,
+        );
+
+        expect(saved.status).toBe(KodyRulesStatus.ACTIVE);
+        expect((svc as any).logger.error).toHaveBeenCalledWith(
+            expect.objectContaining({
+                metadata: expect.objectContaining({
+                    organizationId: 'org-1',
+                    ruleId: 'r1',
+                }),
+            }),
+        );
     });
 
     it('records the auto-pause and keeps it out of the plan lock', async () => {

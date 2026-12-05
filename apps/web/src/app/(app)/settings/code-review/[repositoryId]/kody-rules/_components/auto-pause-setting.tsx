@@ -26,9 +26,15 @@ import { useCodeReviewRouteParams } from "../../../../_hooks";
 
 /**
  * `kodyRulesAutoPauseEnabled`: a daily job pauses the rules Cockpit labels
- * ignored or noisy. Hidden on plans without Cockpit, where it would do nothing.
+ * ignored or noisy, and the learned rules that flag nothing for 30 days.
+ * Hidden on plans without Cockpit, where it would do nothing.
  */
-export const KodyRulesAutoPauseSetting = () => {
+export const KodyRulesAutoPauseSetting = ({
+    onOpenHistory,
+}: {
+    /** Opens the history of every automatic pause in this scope. */
+    onOpenHistory?: () => void;
+}) => {
     const config = useCodeReviewConfig();
     const { license } = useSubscriptionContext();
     const { teamId } = useSelectedTeamId();
@@ -96,51 +102,68 @@ export const KodyRulesAutoPauseSetting = () => {
     if (!isCockpitTierAllowed(license)) return null;
 
     return (
-        <Button
-            size="lg"
-            variant="helper"
-            className="w-full justify-between p-0"
-            disabled={!canEdit || loading}
-            onClick={() => handleToggle()}>
-            <Card color="none" className="w-full">
-                <CardHeader>
-                    <div className="flex items-center justify-between gap-20">
-                        <Section.Root>
-                            <Section.Header>
-                                <div className="flex items-center gap-2">
-                                    <Section.Title>
-                                        Pause ignored and noisy rules
-                                    </Section.Title>
-                                    {config?.kodyRulesAutoPauseEnabled && (
-                                        <OverrideIndicator
-                                            initialState={
-                                                config.kodyRulesAutoPauseEnabled
-                                            }
-                                            currentValue={currentValue}
-                                            handleRevert={() => handleToggle()}
-                                        />
-                                    )}
-                                </div>
-                            </Section.Header>
+        <div className="flex flex-col gap-1">
+            <Button
+                size="lg"
+                variant="helper"
+                className="w-full justify-between p-0"
+                disabled={!canEdit || loading}
+                onClick={() => handleToggle()}>
+                <Card color="none" className="w-full">
+                    <CardHeader>
+                        <div className="flex items-center justify-between gap-20">
+                            <Section.Root>
+                                <Section.Header>
+                                    <div className="flex items-center gap-2">
+                                        <Section.Title>
+                                            Pause ignored, noisy and unused
+                                            rules
+                                        </Section.Title>
+                                        {config?.kodyRulesAutoPauseEnabled && (
+                                            <OverrideIndicator
+                                                initialState={
+                                                    config.kodyRulesAutoPauseEnabled
+                                                }
+                                                currentValue={currentValue}
+                                                handleRevert={() =>
+                                                    handleToggle()
+                                                }
+                                            />
+                                        )}
+                                    </div>
+                                </Section.Header>
 
-                            <Section.Content className="text-text-secondary text-sm font-normal">
-                                Once a day, Kody pauses any active rule in this
-                                scope that developers ignore (20% or less of its
-                                suggestions implemented) or downvote, over the
-                                last 30 days. This includes rules written by
-                                hand. Admins get notified and can resume a rule
-                                at any time.
-                            </Section.Content>
-                        </Section.Root>
+                                <Section.Content className="text-text-secondary text-sm font-normal">
+                                    Once a day, Kody pauses any active rule in
+                                    this scope that developers ignore (20% or
+                                    less of its suggestions implemented) or
+                                    downvote, over the last 30 days. This
+                                    includes rules written by hand. It also
+                                    pauses rules Kody wrote that reviews kept
+                                    sending but that flagged nothing for 30
+                                    days. Admins get notified and can resume a
+                                    rule at any time.
+                                </Section.Content>
+                            </Section.Root>
 
-                        <Switch
-                            decorative
-                            loading={loading}
-                            checked={currentValue}
-                        />
-                    </div>
-                </CardHeader>
-            </Card>
-        </Button>
+                            <Switch
+                                decorative
+                                loading={loading}
+                                checked={currentValue}
+                            />
+                        </div>
+                    </CardHeader>
+                </Card>
+            </Button>
+            {onOpenHistory && (
+                <Button
+                    size="xs"
+                    variant="cancel"
+                    className="self-end"
+                    onClick={onOpenHistory}>
+                    History
+                </Button>
+            )}
+        </div>
     );
 };

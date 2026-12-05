@@ -15,6 +15,7 @@ import { FindLibraryKodyRulesWithFeedbackUseCase } from '@libs/kodyRules/applica
 import { FindLibraryKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/find-library-kody-rules.use-case';
 import { FindRecommendedKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/find-recommended-kody-rules.use-case';
 import { CountRulesByRepositoryUseCase } from '@libs/kodyRules/application/use-cases/count-rules-by-repository.use-case';
+import { GetAutoPauseHistoryUseCase } from '@libs/kodyRules/application/use-cases/get-auto-pause-history.use-case';
 import { FindRulesInOrganizationByRuleFilterKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/find-rules-in-organization-by-filter.use-case';
 import { GetKodyRulesIndexUseCase } from '@libs/kodyRules/application/use-cases/get-kody-rules-index.use-case';
 import { FindSuggestionsByRuleUseCase } from '@libs/kodyRules/application/use-cases/find-suggestions-by-rule.use-case';
@@ -88,6 +89,7 @@ import {
 import { FindLibraryKodyRulesDto } from '../dtos/find-library-kody-rules.dto';
 import { FindRecommendedKodyRulesDto } from '../dtos/find-recommended-kody-rules.dto';
 import { FindSuggestionsByRuleDto } from '../dtos/find-suggestions-by-rule.dto';
+import { GetAutoPauseHistoryDto } from '../dtos/get-auto-pause-history.dto';
 import { GenerateKodyRulesDTO } from '../dtos/generate-kody-rules.dto';
 import {
     KodyRuleResponseDto,
@@ -142,6 +144,7 @@ export class KodyRulesController {
         private readonly convertPendingUpdatesToNewUseCase: ConvertPendingUpdatesToNewUseCase,
         private readonly manageImportedKodyRulesUseCase: ManageImportedKodyRulesUseCase,
         private readonly countRulesByRepositoryUseCase: CountRulesByRepositoryUseCase,
+        private readonly getAutoPauseHistoryUseCase: GetAutoPauseHistoryUseCase,
         @Inject(REQUEST)
         private readonly request: UserRequest,
 
@@ -307,6 +310,36 @@ export class KodyRulesController {
     @ApiOkResponse({ type: ApiArrayResponseDto })
     public async countRulesByRepository() {
         return this.countRulesByRepositoryUseCase.execute();
+    }
+
+    @ApiBearerAuth('jwt')
+    @Get('/auto-pause-history')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.KodyRules,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Automatic pause history',
+        description:
+            'Every rule Kody paused automatically in a scope, newest first, ' +
+            'with whether it was resumed (when, by whom) or deleted. The ' +
+            'global scope lists global rules and every repository the caller reads.',
+    })
+    @ApiOkResponse({ type: ApiObjectResponseDto })
+    public async getAutoPauseHistory(@Query() query: GetAutoPauseHistoryDto) {
+        await this.ensureRepositoryAccess(Action.Read, [query.repositoryId]);
+        return this.getAutoPauseHistoryUseCase.execute({
+            organizationId: this.request.user.organization.uuid,
+            repositoryId: query.repositoryId,
+            directoryId: query.directoryId,
+            cursor: query.cursor,
+            limit: query.limit,
+            readableRepositories: await this.readableRepositories(),
+        });
     }
 
     @ApiBearerAuth('jwt')

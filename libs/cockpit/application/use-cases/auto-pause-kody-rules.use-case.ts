@@ -12,6 +12,10 @@ import {
     LICENSE_SERVICE_TOKEN,
 } from '@libs/ee/license/interfaces/license.interface';
 import {
+    IKodyRuleAutoPausesRepository,
+    KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN,
+} from '@libs/kodyRules/domain/contracts/kodyRuleAutoPauses.repository.contract';
+import {
     IKodyRulesService,
     KODY_RULES_SERVICE_TOKEN,
 } from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
@@ -81,7 +85,8 @@ export interface AutoPauseRunResult {
 }
 
 /**
- * Pauses the active Kody Rules Cockpit labels ignored or noisy, for
+ * Pauses the active Kody Rules Cockpit labels ignored or noisy, and the ones
+ * Kody wrote that reviews keep sending but that flag nothing (`unused`), for
  * organizations that turned `kodyRulesAutoPauseEnabled` on, and tells their
  * admins in-app. The weekly email is `SendKodyRulesAutoPauseDigestUseCase`.
  *
@@ -105,6 +110,8 @@ export class AutoPauseKodyRulesUseCase {
         private readonly licenseService: ILicenseService,
         private readonly cockpitHealth: CockpitHealthService,
         private readonly notificationService: NotificationService,
+        @Inject(KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN)
+        private readonly autoPauses: IKodyRuleAutoPausesRepository,
     ) {}
 
     async execute(now: Date = new Date()): Promise<AutoPauseRunResult> {
@@ -219,6 +226,7 @@ export class AutoPauseKodyRulesUseCase {
                 usage: window?.usage,
                 settingOn: true,
                 centralized: Boolean(rule.centralizedConfig?.path),
+                now,
             });
             if (decision.action === 'skip') {
                 result.skippedRules[decision.reason] =
@@ -226,19 +234,34 @@ export class AutoPauseKodyRulesUseCase {
                 continue;
             }
 
-            const usage = window!.usage!;
-            const autoPause: IKodyRuleAutoPause = {
-                state: decision.state,
-                pausedAt: now,
-                windowStart: window!.start,
-                windowEnd: now,
-                triggers: usage.triggers,
-                implemented: usage.implemented,
-                rate: usage.rate,
-                thumbsUp: usage.thumbsUp,
-                thumbsDown: usage.thumbsDown,
-                digestedAt: null,
-            };
+            const autoPause: IKodyRuleAutoPause =
+                decision.state === 'unused'
+                    ? {
+                          state: 'unused',
+                          pausedAt: now,
+                          windowStart: decision.silentSince,
+                          windowEnd: now,
+                          triggers: 0,
+                          implemented: 0,
+                          rate: 0,
+                          thumbsUp: 0,
+                          thumbsDown: 0,
+                          lastEvaluatedAt: rule.lastEvaluatedAt ?? null,
+                          lastFiredAt: rule.lastFiredAt ?? null,
+                          digestedAt: null,
+                      }
+                    : {
+                          state: decision.state,
+                          pausedAt: now,
+                          windowStart: window!.start,
+                          windowEnd: now,
+                          triggers: window!.usage!.triggers,
+                          implemented: window!.usage!.implemented,
+                          rate: window!.usage!.rate,
+                          thumbsUp: window!.usage!.thumbsUp,
+                          thumbsDown: window!.usage!.thumbsDown,
+                          digestedAt: null,
+                      };
 
             try {
                 await this.kodyRulesService.createOrUpdate(
@@ -259,6 +282,7 @@ export class AutoPauseKodyRulesUseCase {
                 );
                 result.paused++;
                 paused.push(toEntry(rule, autoPause));
+                await this.recordPause(organizationId, rule, autoPause);
                 this.logger.log({
                     message: 'Kody Rule paused automatically',
                     context: AutoPauseKodyRulesUseCase.name,
@@ -267,11 +291,13 @@ export class AutoPauseKodyRulesUseCase {
                         ruleId: rule.uuid,
                         repositoryId: rule.repositoryId,
                         state: decision.state,
-                        triggers: usage.triggers,
-                        implemented: usage.implemented,
-                        thumbsUp: usage.thumbsUp,
-                        thumbsDown: usage.thumbsDown,
-                        windowStart: window!.start.toISOString(),
+                        triggers: autoPause.triggers,
+                        implemented: autoPause.implemented,
+                        thumbsUp: autoPause.thumbsUp,
+                        thumbsDown: autoPause.thumbsDown,
+                        windowStart: autoPause.windowStart.toISOString(),
+                        lastEvaluatedAt: autoPause.lastEvaluatedAt,
+                        lastFiredAt: autoPause.lastFiredAt,
                     },
                 });
             } catch (error) {
@@ -302,6 +328,39 @@ export class AutoPauseKodyRulesUseCase {
         });
 
         return result;
+    }
+
+    /** The history outlives the rule; a failed write keeps the pause. */
+    private async recordPause(
+        organizationId: string,
+        rule: ActiveRule,
+        autoPause: IKodyRuleAutoPause,
+    ): Promise<void> {
+        const { digestedAt: _digestedAt, ...numbers } = autoPause;
+        try {
+            await this.autoPauses.recordPause({
+                ...numbers,
+                organizationId,
+                ruleId: rule.uuid,
+                ruleTitle: rule.title,
+                repositoryId: rule.repositoryId,
+                directoryId: rule.directoryId || null,
+                origin: rule.origin ?? null,
+                resumedAt: null,
+                resumedBy: null,
+            });
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to record a Kody Rule auto-pause in its history',
+                context: AutoPauseKodyRulesUseCase.name,
+                error,
+                metadata: {
+                    organizationId,
+                    ruleId: rule.uuid,
+                    pausedAt: autoPause.pausedAt,
+                },
+            });
+        }
     }
 
     private async checkWarehouse(): Promise<
