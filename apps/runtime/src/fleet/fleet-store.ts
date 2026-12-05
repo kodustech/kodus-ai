@@ -108,6 +108,17 @@ export interface FleetStore {
      */
     prPushesOnHost(hostId: string): Promise<number>;
     /**
+     * Whether a Run is waiting for a host in this pool: a live demand (not expired, not failed) of a Run key (`run:`) that no host
+     * was made for. Per-run hosts are never rebound, so such a Run gets room only when a host of the pool ends.
+     */
+    runWaitingForRoom(poolId: string): Promise<boolean>;
+    /**
+     * Ends the pending PR image pushes `prPushesOnHost` counts for this host (state `failed`, `reason`), so the suite shards that
+     * wait for the image stop at once instead of at the end of the hold. Written here and not by the hub on purpose: the push dies
+     * with the host this fleet destroys next, and the hub's sweep would only fail it when the hold ends. Returns how many ended.
+     */
+    abandonPrPushesOnHost(hostId: string, reason: string): Promise<number>;
+    /**
      * Whether the Run or suite run the host's bound key names (`run:<org>/<run>[/<side>]`, `suite:<org>/<suiteRun>/<shard>`)
      * ended at least `graceMs` ago, and no claim on the host is held for diagnosis (its machines are evidence). A key of any
      * other kind (a setup, a template) is never ended here. Read-only: it only lets the fleet stop keeping a host for claims
@@ -273,6 +284,27 @@ export class PgFleetStore implements FleetStore {
             [hostId, PR_IMAGE_PUSH_HOLD_MS],
         );
         return Number(r.rows[0]?.n ?? 0);
+    }
+
+    async runWaitingForRoom(poolId: string) {
+        const r = await this.db.query(
+            `SELECT EXISTS (SELECT 1 FROM runtime.runtime_pool_demand WHERE pool_id = $1 AND bound_key LIKE 'run:%' AND host_id IS NULL AND failed_at IS NULL AND expires_at > now()) AS waiting`,
+            [poolId],
+        );
+        return r.rows[0]?.waiting === true;
+    }
+
+    async abandonPrPushesOnHost(hostId: string, reason: string) {
+        const r = await this.db.query(
+            `UPDATE runtime.runtime_pr_images p SET state = 'failed', reason = $3
+              WHERE p.state = 'pending' AND p.expires_at > now()
+                AND p.builder_claim IN (
+                    SELECT k.claim_id FROM runtime.runtime_claims k JOIN runtime.runtime_cells c ON c.cell_id = k.cell_id
+                     WHERE c.host_id = $1 AND k.state = 'released' AND k.ready_at IS NOT NULL
+                       AND COALESCE(k.released_at, k.state_changed_at) > now() - ($2::double precision * interval '1 millisecond'))`,
+            [hostId, PR_IMAGE_PUSH_HOLD_MS, reason],
+        );
+        return r.rowCount ?? 0;
     }
 
     async consumerEnded(hostId: string, boundKey: string, graceMs: number) {

@@ -73,6 +73,9 @@ export interface PerRunTiming {
     createAttempts: number;
 }
 
+/** The reason a PR image whose push the fleet gave up (the host went to a Run waiting for room) is failed with. */
+const PUSH_RELEASED_REASON = 'host_released_for_waiting_run';
+
 /** A provider's refusal for a full account (agent37: memory awake at its limit), which ends when another host ends. */
 const ROOM_CODES = new Set(['instance_limit_reached']);
 const ROOM_WAIT_MS = 15_000;
@@ -184,7 +187,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 const made = providerId;
                 await d.step('host.created', () => d.store.moveHost(hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
             }
-            const runningAt = await waitRunning(hostId, providerId, provider, pool, startedAt, d, t);
+            const runningAt = await waitRunning(cur, providerId, provider, pool, startedAt, d, t);
             if (!(await waitRegistered(cur, providerId, provider, pool, runningAt, d, t))) {
                 // A warm host is simply not made again; a Run's or a shard's host is replaced once, so its slot is not lost.
                 if (warm) throw new HostFailed('registration_timeout');
@@ -204,7 +207,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 const made = providerId;
                 await dd.step('host.created', () => dd.store.moveHost(cur.hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
                 d.log?.('fleet.host.replaced', { hostId, newHostId: cur.hostId, providerId: oldProviderId, newProviderId: made, boundKey, reason: 'registration_timeout' });
-                const replacedRunningAt = await waitRunning(cur.hostId, providerId, provider, pool, startedAt, dd, t);
+                const replacedRunningAt = await waitRunning(cur, providerId, provider, pool, startedAt, dd, t);
                 if (!(await waitRegistered(cur, providerId, provider, pool, replacedRunningAt, dd, t))) throw new HostFailed('registration_timeout');
             }
             await dd.step('pool.ok', () => dd.store.recordPoolOutcome(poolId, { ok: true }), FLEET_STEP_RETRY);
@@ -420,15 +423,24 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
  * it did: the registration window counts from then. agent37 reports `running` when the guest is up, and its boots took 6 s to 11 min
  * on dev (2026-12-05); a window counted from the create had a slow boot eat it and the cell enroll after its deadline.
  */
-type BootPoll = { h: ProviderHost | null; now: number };
+type BootPoll = { h: ProviderHost | null; now: number; /** False: a Run's host whose Run no longer asks for it. Absent in a poll kept before this field existed. */ asked?: boolean };
 
-async function waitRunning(hostId: string, providerId: string, provider: HostProvider, pool: HostPool, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<number> {
+/**
+ * Only a Run's host is given back while it boots: when the Run stops asking (its demand expired or failed: it gave up or ended), the host it
+ * would be served on is destroyed now, not at ready (a boot is minutes of a pool slot nobody uses). A suite shard's or a warm host's key is
+ * left alone: their demand is not this check's to read. Thrown inside the boot steps; the caller's teardown destroys what was made.
+ */
+const askedOf = async (input: PerRunHostInput, d: PerRunHostDeps): Promise<boolean | undefined> => (input.boundKey.startsWith(RUN_BOUND_PREFIX) ? d.store.demandLive(input.poolId, input.boundKey) : undefined);
+
+async function waitRunning(input: PerRunHostInput, providerId: string, provider: HostProvider, pool: HostPool, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<number> {
+    const { hostId } = input;
     const deadline = startedAt + bootTimeoutSeconds(pool.perRun) * 1000;
     for (let i = 0; ; i++) {
-        const seen = await d.step(`poll:${i}`, async (): Promise<BootPoll> => ({ h: await provider.get(providerId), now: d.now() }), FLEET_STEP_RETRY);
+        const seen = await d.step(`poll:${i}`, async (): Promise<BootPoll> => ({ h: await provider.get(providerId), now: d.now(), asked: await askedOf(input, d) }), FLEET_STEP_RETRY);
         // A workflow that polled before this shape was deployed kept the provider's answer alone, with no time.
         const h = seen && 'now' in seen ? seen.h : (seen as unknown as ProviderHost | null);
         const now = seen && 'now' in seen ? seen.now : startedAt;
+        if (seen && 'now' in seen && seen.asked === false) throw new RunNoLongerAsks();
         if (!h || h.state === 'gone' || h.state === 'failed' || h.state === 'stopped' || h.state === 'stopping') throw new HostFailed('host_lost');
         if (h.state === 'running') {
             await d.step('host.bootstrapping', () => d.store.moveHost(hostId, 'bootstrapping', 'running'), FLEET_STEP_RETRY);
@@ -529,7 +541,8 @@ async function waitRegistered(cur: PerRunHostInput, providerId: string, provider
     const repairAt = runningAt + repairAfterSeconds(pool.perRun) * 1000;
     let repaired = false;
     for (let i = 0; ; i++) {
-        const seen = await d.step(`registered:${i}`, async () => ({ cell: await d.store.hostCell(cur.hostId), now: d.now() }), FLEET_STEP_RETRY);
+        const seen = await d.step(`registered:${i}`, async () => ({ cell: await d.store.hostCell(cur.hostId), now: d.now(), asked: await askedOf(cur, d) }), FLEET_STEP_RETRY);
+        if (!seen.cell?.connected && seen.asked === false) throw new RunNoLongerAsks();
         if (seen.cell?.connected) {
             await d.step('host.ready', () => d.store.moveHost(cur.hostId, 'ready', 'registered'), FLEET_STEP_RETRY);
             return true;
@@ -555,14 +568,25 @@ async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvi
                 const asked = await d.store.demandLive(input.poolId, input.boundKey);
                 const claims = await d.store.liveClaimsOnHost(input.hostId);
                 // A released builder's PR image push runs on after its release: read only when nothing else keeps the host.
-                const pushes = !asked && claims === 0 ? await d.store.prPushesOnHost(input.hostId) : 0;
+                let pushes = !asked && claims === 0 ? await d.store.prPushesOnHost(input.hostId) : 0;
+                // The hold is for a push only an e2e suite reads; a Run waiting for room in this pool needs the host more (per-run hosts
+                // are never rebound), so the push is given up: its image is marked failed and its shards stop waiting for it.
+                let released = false;
+                if (pushes > 0 && (await d.store.runWaitingForRoom(input.poolId))) {
+                    released = true;
+                    pushes = 0;
+                }
                 // Read only when something would keep the host: a claim a finished consumer never released.
                 const ended = !asked && claims > 0 && (await d.store.consumerEnded(input.hostId, input.boundKey, t.endedGraceMs));
-                return { asked, claims, pushes, ended, cell: await d.store.hostCell(input.hostId), now: d.now() };
+                return { asked, claims, pushes, released, ended, cell: await d.store.hostCell(input.hostId), now: d.now() };
             },
             FLEET_STEP_RETRY,
         );
         if (!s.asked && s.claims === 0 && s.pushes === 0) {
+            if (s.released) {
+                const abandoned = await d.step('host.push_abandoned', () => d.store.abandonPrPushesOnHost(input.hostId, PUSH_RELEASED_REASON), FLEET_STEP_RETRY);
+                d.log?.('fleet.host.push_released', { hostId: input.hostId, poolId: input.poolId, boundKey: input.boundKey, abandoned });
+            }
             await d.step('host.served', () => d.store.moveHost(input.hostId, 'terminating', 'served'), FLEET_STEP_RETRY);
             return { outcome: 'served' };
         }

@@ -101,5 +101,34 @@ const GRACE = 5 * 60_000;
         expect(await store.prPushesOnHost('h-push')).toBe(1);
         expect(await store.prPushesOnHost('h-other')).toBe(1);
         expect(await store.prPushesOnHost('h-none')).toBe(0);
+
+        // Giving the push up (the host goes to a Run waiting for room) fails exactly the pending rows prPushesOnHost counted, on this host only.
+        expect(await store.abandonPrPushesOnHost('h-push', 'host_released_for_waiting_run')).toBe(1);
+        const rows = (await pool.query(`SELECT pr_sha, state, reason FROM runtime.runtime_pr_images ORDER BY pr_sha`)).rows;
+        const of = (sha: string) => rows.find((r) => r.pr_sha === sha);
+        expect(of('sha-pushing')).toMatchObject({ state: 'failed', reason: 'host_released_for_waiting_run' });
+        expect(of('sha-pushed')).toMatchObject({ state: 'ready' });
+        expect(of('sha-never-booted')).toMatchObject({ state: 'pending' });
+        expect(of('sha-past-hold')).toMatchObject({ state: 'pending' });
+        expect(of('sha-other')).toMatchObject({ state: 'pending' });
+        expect(await store.prPushesOnHost('h-push')).toBe(0);
+        expect(await store.abandonPrPushesOnHost('h-push', 'again')).toBe(0);
+    });
+
+    it('a Run is waiting for room only for a live Run demand of the pool that no host was made for', async () => {
+        const demand = (poolId: string, boundKey: string, o: { hostId?: string; expiresIn?: string; failed?: boolean } = {}) =>
+            pool.query(
+                `INSERT INTO runtime.runtime_pool_demand (pool_id, bound_key, organization_id, expires_at, host_id, failed_at) VALUES ($1, $2, 'org-a', now() + $3::interval, $4, CASE WHEN $5::boolean THEN now() END)`,
+                [poolId, boundKey, o.expiresIn ?? '2 minutes', o.hostId ?? null, o.failed ?? false],
+            );
+        expect(await store.runWaitingForRoom('p-wait')).toBe(false);
+        await demand('p-wait', 'suite:org-a/s/0');
+        await demand('p-wait', 'run:org-a/r-hosted/pr', { hostId: 'host-x' });
+        await demand('p-wait', 'run:org-a/r-lapsed/pr', { expiresIn: '-1 minute' });
+        await demand('p-wait', 'run:org-a/r-failed/pr', { failed: true });
+        await demand('p-other', 'run:org-a/r-other/pr');
+        expect(await store.runWaitingForRoom('p-wait')).toBe(false);
+        await demand('p-wait', 'run:org-a/r-waiting/pr');
+        expect(await store.runWaitingForRoom('p-wait')).toBe(true);
     });
 });

@@ -467,6 +467,17 @@ sequenceDiagram
   while a released PR-side builder still pushes the PR image from it (a pending `runtime_pr_images` row whose builder
   claim on the host was released after its boot, within the hub's `PR_IMAGE_PUSH_HOLD_MS`). The cell pushes after the
   release, and the Run's suite shards wait for that image: a host destroyed when its Run stopped asking ended the push.
+  The hold gives way to a Run that waits for room: while a live Run demand (`run:` key, no host made for it) is open in the
+  host's pool, the host is destroyed (reason `served`) without waiting for the push, the pending PR image row is marked
+  `failed` with reason `host_released_for_waiting_run` (so the shards' wait for it ends at once, as it does for any failed image),
+  and `fleet.host.push_released` is logged. Per-run hosts are never rebound, so the waiting Run gets room only that way (measured
+  on dev, 2026-12-05: a one-host pool held for 14 min by a push only a suite reads; the waiting Run ended `capacity_timeout`).
+  With no Run waiting the hold is kept as before. Written by the fleet (`abandonPrPushesOnHost`), the one place outside the hub
+  that writes `runtime_pr_images`: the hub's own sweep would fail the row only when the hold ends.
+- **A Run's host that is still booting is given back when its Run stops asking.** While the host is created, booting or waiting
+  for its cell, a `run:` host whose demand is no longer live (the Run gave up or ended) is destroyed at once instead of at ready.
+  A suite shard's or warm host's key is not read. Suite engine note: a PR-side shard that awaits the PR image and finds it
+  `failed` is refused with `prImageUnavailable` and the suite's `notRunCause`; it does not build the PR itself.
 - **Destroy on any failure.** A provider error, a registration timeout, a missing template, or the Run gone: the
   workflow retires the cell, destroys the host and marks the demand row failed with a reason from a closed set. The
   directory turns a failed demand into `host_unavailable` naming the pool, so the Run gets a blocker card instead of

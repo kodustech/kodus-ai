@@ -24,6 +24,8 @@ export class InMemoryFleetStore implements FleetStore {
     readonly heldOnHost = new Set<string>();
     /** PR image pushes still running from a host's cell after its builder claim was released. */
     readonly pushes = new Map<string, number>();
+    /** The hosts whose pending PR image pushes the fleet ended (failed), and why. */
+    readonly abandonedPushes: Array<{ hostId: string; reason: string }> = [];
     /** What went wrong on a host, by host id (a test says so); absent: a clean host. */
     readonly trouble = new Map<string, HostTrouble>();
 
@@ -133,6 +135,17 @@ export class InMemoryFleetStore implements FleetStore {
     }
     async prPushesOnHost(hostId: string) {
         return this.pushes.get(hostId) ?? 0;
+    }
+    async runWaitingForRoom(poolId: string) {
+        return [...this.demand.values()].some((d) => d.poolId === poolId && d.boundKey.startsWith('run:') && !d.hostId && !d.failure && d.expiresAt > this.clock.now());
+    }
+    async abandonPrPushesOnHost(hostId: string, reason: string) {
+        const n = this.pushes.get(hostId) ?? 0;
+        if (n > 0) {
+            this.pushes.set(hostId, 0);
+            this.abandonedPushes.push({ hostId, reason });
+        }
+        return n;
     }
     async hostTrouble(hostId: string): Promise<HostTrouble> {
         return this.trouble.get(hostId) ?? { claimIds: [], reasons: [] };

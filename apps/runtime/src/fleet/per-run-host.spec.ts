@@ -135,6 +135,8 @@ describe('the perRun host workflow', () => {
 
     it('a host whose cell never registers is destroyed at the registration timeout and its Run is told why', async () => {
         const w = world({ registersAfterMs: null });
+        // The Run keeps asking through the whole registration window (its acquire renews the demand).
+        w.runEndsAt(w.clock.t + 60 * 60_000);
         const r = await runPerRunHost(w.input, w.deps);
         expect(r).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
         expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)!.failure).toBe('registration_timeout');
@@ -491,6 +493,81 @@ describe('the perRun host workflow', () => {
         expect(w.clock.t).toBeGreaterThanOrEqual(pushEndsAt);
     });
 
+    // Measured on dev (2026-12-05): a Run waited for room in a one-host pool while the previous Run's host sat out the 25 min push hold
+    // for a PR image nobody but an e2e suite reads; the waiting Run timed out (capacity_timeout). Per-run hosts are never rebound.
+    describe('a PR image push held while another Run waits for room', () => {
+        const waiter = (w: ReturnType<typeof world>, over: Partial<{ boundKey: string; poolId: string }> = {}) =>
+            w.store.addDemand({ poolId: over.poolId ?? w.poolId, boundKey: over.boundKey ?? 'run:org-a/r-2', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-2', ttlMs: 3 * 3_600_000 });
+        /** The push ends at `at` (what the hold waits for when nothing asks for the room). */
+        const pushEndsAt = (w: ReturnType<typeof world>, at: number) => {
+            const sleep = w.deps.sleep;
+            w.deps.sleep = async (ms) => {
+                await sleep(ms);
+                if (w.clock.t >= at) w.store.pushes.set(w.hostId, 0);
+            };
+        };
+
+        it('is not held: the host is destroyed once the Run stops asking, and the push it would have kept is marked failed', async () => {
+            const w = world({ boundKey: 'run:org-a/r-1/pr' });
+            const runEndsAt = w.clock.t + 20 * 60_000;
+            w.runEndsAt(runEndsAt);
+            w.store.pushes.set(w.hostId, 1);
+            waiter(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.clock.t).toBeLessThan(runEndsAt + 5 * 60_000);
+            expect(w.store.events.find((e) => e.to === 'terminating')?.reason).toBe('served');
+            expect(w.store.abandonedPushes).toEqual([{ hostId: w.hostId, reason: 'host_released_for_waiting_run' }]);
+            expect(w.hub.retired).toEqual([w.hostId]);
+        });
+
+        it('releases the host the moment a Run starts waiting, not before', async () => {
+            const w = world({ boundKey: 'run:org-a/r-1/pr' });
+            const runEndsAt = w.clock.t + 20 * 60_000;
+            const waiterAt = runEndsAt + 6 * 60_000;
+            w.runEndsAt(runEndsAt);
+            w.store.pushes.set(w.hostId, 1);
+            const sleep = w.deps.sleep;
+            w.deps.sleep = async (ms) => {
+                await sleep(ms);
+                if (w.clock.t >= waiterAt && !w.store.demand.has(`${w.poolId}\nrun:org-a/r-2`)) waiter(w);
+            };
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.clock.t).toBeGreaterThanOrEqual(waiterAt);
+            expect(w.clock.t).toBeLessThan(waiterAt + 2 * 60_000);
+            expect(w.store.abandonedPushes).toHaveLength(1);
+        });
+
+        it.each([
+            ['a demand of another pool', { poolId: 'other-pool' }],
+            ['a suite shard demand', { boundKey: 'suite:org-a/s-1/0' }],
+        ])('is still held for %s', async (_name, over) => {
+            const w = world({ boundKey: 'run:org-a/r-1/pr' });
+            const runEndsAt = w.clock.t + 20 * 60_000;
+            w.runEndsAt(runEndsAt);
+            w.store.pushes.set(w.hostId, 1);
+            waiter(w, over);
+            pushEndsAt(w, runEndsAt + 9 * 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.clock.t).toBeGreaterThanOrEqual(runEndsAt + 9 * 60_000);
+            expect(w.store.abandonedPushes).toEqual([]);
+        });
+
+        it('is still held when the waiting Run already has a host, or its demand lapsed', async () => {
+            const w = world({ boundKey: 'run:org-a/r-1/pr' });
+            const runEndsAt = w.clock.t + 20 * 60_000;
+            w.runEndsAt(runEndsAt);
+            w.store.pushes.set(w.hostId, 1);
+            waiter(w);
+            w.store.demand.get(`${w.poolId}\nrun:org-a/r-2`)!.hostId = 'host-of-r-2';
+            waiter(w, { boundKey: 'run:org-a/r-3' });
+            w.store.demand.get(`${w.poolId}\nrun:org-a/r-3`)!.expiresAt = runEndsAt + 1;
+            pushEndsAt(w, runEndsAt + 9 * 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.clock.t).toBeGreaterThanOrEqual(runEndsAt + 9 * 60_000);
+            expect(w.store.abandonedPushes).toEqual([]);
+        });
+    });
+
     it('a host with no PR image push left is destroyed as soon as its Run stops asking', async () => {
         const w = world({ boundKey: 'run:org-a/r-1/pr' });
         const runEndsAt = w.clock.t + 20 * 60_000;
@@ -571,6 +648,8 @@ describe('the perRun host workflow', () => {
 
         it('a store that fails while the host failure is recorded still has the host destroyed and its cell retired', async () => {
             const w = world({ registersAfterMs: null });
+            // The Run keeps asking through the whole registration window (its acquire renews the demand).
+            w.runEndsAt(w.clock.t + 60 * 60_000);
             const failDemand = w.store.failDemand.bind(w.store);
             let broken = 10;
             w.store.failDemand = async (...a) => {
@@ -588,6 +667,8 @@ describe('the perRun host workflow', () => {
 
         it('a transient store error while the failure is recorded is retried, so the Run is still told why', async () => {
             const w = world({ registersAfterMs: null });
+            // The Run keeps asking through the whole registration window (its acquire renews the demand).
+            w.runEndsAt(w.clock.t + 60 * 60_000);
             const failDemand = w.store.failDemand.bind(w.store);
             let broken = 1;
             w.store.failDemand = async (...a) => {
@@ -679,6 +760,35 @@ describe('the perRun host workflow', () => {
             expect(w.clock.t - before).toBeLessThan(5 * 60_000);
             expect(w.provider.calls.filter((c) => c.op === 'create')).toHaveLength(1);
         });
+
+        // Measured on dev (2026-12-05): a host asked for by a Run that had given up (capacity_timeout) kept booting ~8 min and was
+        // destroyed only once it was ready, holding a slot of a one-host pool all that time.
+        it("destroys a Run's host that is still booting when its Run stops asking, instead of at ready", async () => {
+            const w = world({ registersAfterMs: 8 * 60_000 + 20_000 });
+            slowBoot(w, 8 * 60_000);
+            const before = w.clock.t;
+            w.runEndsAt(before + 2 * 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.clock.t - before).toBeLessThan(3 * 60_000);
+            expect([...w.provider.hosts.values()].map((h) => h.state)).toEqual(['gone']);
+            expect(w.hub.retired).toEqual([w.hostId]);
+        });
+
+        it("destroys a Run's host whose cell has not registered when its Run stops asking", async () => {
+            const w = world({ registersAfterMs: null });
+            const before = w.clock.t;
+            w.runEndsAt(before + 2 * 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.clock.t - before).toBeLessThan(3 * 60_000);
+            expect([...w.provider.hosts.values()].map((h) => h.state)).toEqual(['gone']);
+        });
+
+        it("keeps booting a suite shard's host whose demand lapsed (only a Run's host is given back)", async () => {
+            const w = world({ boundKey: 'suite:org-a/s-1/0', registersAfterMs: 5 * 60_000 });
+            w.runEndsAt(w.clock.t + 60_000);
+            await runPerRunHost(w.input, w.deps);
+            expect(w.store.events.some((e) => e.to === 'ready')).toBe(true);
+        });
     });
 
     describe('a host whose cell does not register', () => {
@@ -750,6 +860,8 @@ describe('the perRun host workflow', () => {
 
         it('that is replaced by a host that does not register either fails with registration_timeout: two hosts made, both destroyed', async () => {
             const w = world({ registersAfterMs: null });
+            // The Run keeps asking through the whole registration window (its acquire renews the demand).
+            w.runEndsAt(w.clock.t + 60 * 60_000);
             const logged = logOf(w);
             expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
             expect(w.provider.hosts.size).toBe(2);
@@ -915,6 +1027,8 @@ describe('the perRun host workflow', () => {
 
         it('writes them for a host that failed, whatever its claims say', async () => {
             const w = world({ registersAfterMs: null });
+            // The Run keeps asking through the whole registration window (its acquire renews the demand).
+            w.runEndsAt(w.clock.t + 60 * 60_000);
             journalOf(w);
             const logged = logOf(w);
             expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'registration_timeout' });
