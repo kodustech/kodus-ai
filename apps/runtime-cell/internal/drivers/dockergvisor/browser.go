@@ -43,10 +43,15 @@ var _ browser.Runner = BrowserRunner{}
 
 var digestRef = regexp.MustCompile(`^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$`)
 
-// CheckBrowserImage refuses a runner image that is not pinned by digest.
+// localImageID is an image id as Docker names a local image: content-addressed, so it pins as a digest does.
+var localImageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// CheckBrowserImage refuses a runner image that is not pinned: by digest
+// (repo@sha256:...) or by the local image id (sha256:...), as the cell's flag
+// check takes it. An image built on the host (the agent37 base) has only the id.
 func CheckBrowserImage(ref string) error {
-	if !digestRef.MatchString(ref) {
-		return fmt.Errorf("dockergvisor: browser image %q is not pinned by digest (repo@sha256:...)", ref)
+	if !digestRef.MatchString(ref) && !localImageID.MatchString(ref) {
+		return fmt.Errorf("dockergvisor: browser image %q is not pinned (repo@sha256:... or sha256:...)", ref)
 	}
 	return nil
 }

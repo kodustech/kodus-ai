@@ -141,3 +141,21 @@ func TestBrowserCleanupSurvivesCancellationButHasFiniteDeadline(t *testing.T) {
 		t.Fatalf("cleanup=%v err=%v", cleaned, err)
 	}
 }
+
+// An image built on the host (the agent37 base builds the runner there) has no
+// repo digest: its content-addressed id pins it as firmly, and the cell's own
+// flag check takes it. A tag still moves under the cell and stays refused.
+func TestCheckBrowserImageTakesALocalImageIDAndRefusesATag(t *testing.T) {
+	id := "sha256:" + strings.Repeat("8a", 32)
+	if err := CheckBrowserImage(id); err != nil {
+		t.Fatalf("a local image id was refused: %v", err)
+	}
+	if err := CheckBrowserImage("kodus/runtime-browser@" + id); err != nil {
+		t.Fatalf("a repo digest was refused: %v", err)
+	}
+	for _, ref := range []string{"kodus/runtime-browser:dev-amd64", "sha256:abc", "sha256:" + strings.Repeat("A", 64), ""} {
+		if CheckBrowserImage(ref) == nil {
+			t.Fatalf("%q was taken as pinned", ref)
+		}
+	}
+}
