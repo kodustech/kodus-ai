@@ -4,7 +4,7 @@ import { FakeHostProvider } from '@libs/runtime/fleet/testing';
 import { devSealKey } from '../testing/dev-seal-key';
 
 import { fleetHostId } from './fleet-store';
-import { runPerRunHost, type PerRunHostDeps } from './per-run-host';
+import { CRASH_READ_COMMAND, REPAIR_COMMAND, runPerRunHost, type PerRunHostDeps } from './per-run-host';
 import { FakeClock, FakeHubFleet, FixedTemplates, InMemoryFleetStore, InMemoryTemplateStore, RecordingSteps } from './testing';
 import { StoreTemplateResolver } from './template/template-store';
 
@@ -658,8 +658,8 @@ describe('the perRun host workflow', () => {
             const logged = logOf(w);
             expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
             expect(repairs(w).length).toBe(1);
-            expect(w.provider.execCommands[0].command).toBe('systemctl --failed --no-legend --no-pager');
-            expect(w.provider.execCommands[1].command).toContain('systemctl reset-failed');
+            // The cell's start failures are read first (crashLoopOf), then the failed units, then the repair.
+            expect(w.provider.execCommands.map((c) => c.command)).toEqual([CRASH_READ_COMMAND, 'systemctl --failed --no-legend --no-pager', REPAIR_COMMAND]);
             const line = logged.filter((l) => l.msg === 'fleet.host.repair');
             expect(line.length).toBe(1);
             expect(line[0].fields).toEqual({ hostId: w.hostId, providerId: [...w.provider.hosts.keys()][0], boundKey: w.boundKey, failedUnits: ['kodus-cell-injector.service', 'docker.service'], ok: true });
@@ -727,10 +727,71 @@ describe('the perRun host workflow', () => {
             expect(logged.some((l) => l.msg === 'fleet.host.replaced')).toBe(false);
         });
 
+        // dev 2026-12-04: a cell base passed the browser image by local id; every cell enrolled, then exited at start every 10 s
+        // until the deadline, and the replacement, from the same base, did the same. Synthetic output in the journal's shape.
+        const CRASH_LINE = '{"time":"2026-12-04T22:29:29Z","level":"ERROR","msg":"cell.failed","err":"docker-gvisor: browser image \\"sha256:0123abcd\\" is not pinned by digest (repo@sha256:...)"}';
+        /** n start failures as the journal answers them: systemd's -o cat is the JSON alone, hostinit's line carries its time and unit first. */
+        const crashes = (n: number, hostinit = false) =>
+            Array.from({ length: n }, (_, i) => [`cell.start ${i}`, hostinit ? `2026-12-04T22:29:${10 + i}Z kodus-cell: ${CRASH_LINE}` : CRASH_LINE, 'main process exited: exit status 1'].join('\n')).join('\n');
+
+        it('whose cell keeps exiting at start fails cell_crashloop at the repair check: no restart, no replacement, the reason logged', async () => {
+            const w = world({ registersAfterMs: null });
+            const logged = logOf(w);
+            w.provider.execOutputs.set('journalctl -u kodus-cell.service', crashes(14, true));
+            const t0 = w.clock.t;
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'cell_crashloop' });
+            expect(w.provider.hosts.size).toBe(1);
+            expect(repairs(w).length).toBe(0);
+            expect(logged.some((l) => l.msg === 'fleet.host.replaced')).toBe(false);
+            const line = logged.find((l) => l.msg === 'fleet.host.crashloop');
+            expect(line!.fields).toMatchObject({ hostId: w.hostId, providerId: [...w.provider.hosts.keys()][0], boundKey: w.boundKey, failures: 14 });
+            expect(String(line!.fields.err)).toContain('is not pinned by digest');
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)!.failure).toBe('cell_crashloop');
+            expect(w.store.hosts.get(w.hostId)).toMatchObject({ state: 'terminated', lastError: 'cell_crashloop' });
+            // A broken cell is the pool's trouble: the breaker counts it, so a base that breaks every cell stops being used.
+            expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures).toBe(1);
+            // Failed at the repair check, not at the registration deadline.
+            expect(w.clock.t - t0).toBeLessThan(600_000);
+        });
+
+        it('whose cell keeps exiting at start fails cell_crashloop from systemd\'s plain JSON lines too', async () => {
+            const w = world({ registersAfterMs: null });
+            w.provider.execOutputs.set('journalctl -u kodus-cell.service', crashes(3));
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'cell_crashloop' });
+            expect(repairs(w).length).toBe(0);
+        });
+
+        it.each([
+            ['logged no cell.failed line (a unit it requires failed)', 'cell: Dependency failed\ncell: Dependency failed\ncell: Dependency failed\n'],
+            ['logged cell.failed only twice', crashes(2, true)],
+            ['logged nothing', ''],
+        ])('whose cell %s is repaired as before', async (_case, out) => {
+            const w = world({ registersAfterMs: null });
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            w.provider.execOutputs.set('journalctl -u kodus-cell.service', out);
+            repairStartsCell(w);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(repairs(w).length).toBe(1);
+        });
+
+        it('a crash reason is redacted and bounded before it is logged', async () => {
+            const w = world({ registersAfterMs: null });
+            const logged = logOf(w);
+            const secret = `kodus_${'a1B2c3D4e5F6g7H8i9J0k1L2'}`;
+            const leaky = `{"level":"ERROR","msg":"cell.failed","err":"token ${secret} ${'x'.repeat(2000)}"}`;
+            w.provider.execOutputs.set('journalctl -u kodus-cell.service', [leaky, leaky, leaky].join('\n'));
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'cell_crashloop' });
+            const err = String(logged.find((l) => l.msg === 'fleet.host.crashloop')!.fields.err);
+            expect(err).not.toContain(secret);
+            expect(err.length).toBeLessThanOrEqual(480);
+        });
+
         it('a repair that cannot run is only logged: the host keeps waiting and is replaced at the deadline', async () => {
             const w = world({ registersByHost: [null, 20_000] });
             w.runEndsAt(w.clock.t + 60 * 60_000);
             const logged = logOf(w);
+            // The provider's exec is down: the crash read and the repair both fail.
+            w.provider.failNext('exec', new ProviderError('transient', 'http_502', { status: 502 }));
             w.provider.failNext('exec', new ProviderError('transient', 'http_502', { status: 502 }));
             expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
             expect(logged.find((l) => l.msg === 'fleet.host.repair')!.fields).toMatchObject({ ok: false, failedUnits: [] });

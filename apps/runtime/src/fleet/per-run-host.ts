@@ -6,7 +6,7 @@ import { isProviderError } from '@libs/runtime/fleet/provider-error';
 
 import type { EgressHostsReader } from './egress-hosts';
 import type { FleetMetrics } from './fleet-metrics';
-import { collectHostLogs, hostLogLines } from './host-logs';
+import { collectHostLogs, HOST_LOG_PIECE_CHARS, hostLogLines, scrubLogs } from './host-logs';
 import type { FleetStore, HostFailure } from './fleet-store';
 
 // The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
@@ -437,15 +437,56 @@ export function failedUnitsOf(output: string): string[] {
 }
 
 /**
+ * The start failures the cell logged. A cell that enrolled and then exits at start every time (dev 2026-12-04: a cell base gave it
+ * a browser image by local id, which it refuses) never registers, and restarting it changes nothing: the host fails at once with
+ * `cell_crashloop`, and the replacement, made from the same base, is not made. Read from the cell's journal, which systemd and
+ * agent37's hostinit both answer (hostinit has no `systemctl show -p NRestarts`, and prefixes each line with its time and unit).
+ */
+export const CRASH_READ_COMMAND = 'sudo journalctl -u kodus-cell.service -n 200 --no-pager -o cat';
+/** At least this many `cell.failed` lines: fewer may still be a unit it needs coming up late. */
+export const CRASHLOOP_FAILURES = 3;
+
+export function crashLoopOf(output: string): { failures: number; err: string } | null {
+    let failures = 0;
+    let err = '';
+    for (const line of output.split('\n')) {
+        const at = line.indexOf('{');
+        if (at < 0) continue;
+        try {
+            const j = JSON.parse(line.slice(at)) as { msg?: unknown; err?: unknown };
+            if (j && j.msg === 'cell.failed') {
+                failures++;
+                if (typeof j.err === 'string') err = j.err;
+            }
+        } catch {
+            // not one of the cell's JSON lines
+        }
+    }
+    if (failures < CRASHLOOP_FAILURES) return null;
+    return { failures, err: scrubLogs(err).slice(0, HOST_LOG_PIECE_CHARS) };
+}
+
+/**
  * A host that is running but whose cell has not registered after `repairAfterSeconds`: a cell that failed its first start because one
  * of the units it requires did, never starts again (systemd's Restart=on-failure does not cover a start failed by a dependency;
- * measured on dev, 2026-12-03). One repair per host: the failed units are read, reset, and the cell is started. Best effort: a failure
- * is only logged, the host keeps waiting to its deadline. One step, so a resumed workflow does not run it again.
+ * measured on dev, 2026-12-03). One repair per host: the failed units are read, reset, and the cell is started. A cell that is
+ * itself exiting at start (crashLoopOf) is not repaired: the step says so and the host fails. Best effort otherwise: a failure is
+ * only logged, the host keeps waiting to its deadline. One step, so a resumed workflow does not run it again.
  */
-async function repairHost(cur: PerRunHostInput, providerId: string, provider: HostProvider, d: PerRunHostDeps) {
+async function repairHost(cur: PerRunHostInput, providerId: string, provider: HostProvider, d: PerRunHostDeps): Promise<{ crash?: { failures: number; err: string } } | undefined> {
     const exec = provider.exec?.bind(provider);
-    if (!exec) return;
-    await d.step('repair', async () => {
+    if (!exec) return undefined;
+    return d.step('repair', async () => {
+        try {
+            const crashRead = await exec(providerId, CRASH_READ_COMMAND, { timeoutSeconds: REPAIR_TIMEOUT_SECONDS });
+            const crash = crashRead.timedOut ? null : crashLoopOf(crashRead.stdout);
+            if (crash) {
+                d.log?.('fleet.host.crashloop', { hostId: cur.hostId, providerId, boundKey: cur.boundKey, failures: crash.failures, err: crash.err });
+                return { crash };
+            }
+        } catch {
+            // the repair below still runs
+        }
         let units: string[] = [];
         let ok = false;
         try {
@@ -457,6 +498,7 @@ async function repairHost(cur: PerRunHostInput, providerId: string, provider: Ho
             ok = false;
         }
         d.log?.('fleet.host.repair', { hostId: cur.hostId, providerId, boundKey: cur.boundKey, failedUnits: units, ok });
+        return {};
     });
 }
 
@@ -475,7 +517,8 @@ async function waitRegistered(cur: PerRunHostInput, providerId: string, provider
         if (seen.now >= deadline) return false;
         if (!repaired && seen.now >= repairAt) {
             repaired = true;
-            await repairHost(cur, providerId, provider, d);
+            // A step that ran before this shape was deployed returned nothing: no crash seen.
+            if ((await repairHost(cur, providerId, provider, d))?.crash) throw new HostFailed('cell_crashloop');
         }
         await d.sleep(t.pollMs);
     }

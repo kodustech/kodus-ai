@@ -473,7 +473,12 @@ sequenceDiagram
   healthy hosts register at p50 163 s, p99 439 s). A host that is `running` but not registered after `perRun.repairAfterSeconds` (360 s by
   default, below `registrationTimeoutSeconds`) gets one repair through the provider's `exec` (step `repair`): `systemctl --failed`, then
   `systemctl reset-failed` and `systemctl start --no-block kodus-cell.service`; it logs `fleet.host.repair` (host, provider id, bound key, the
-  failed unit names, `ok`) and keeps waiting. A host still not registered at `registrationTimeoutSeconds` is not the end of its slot: its row is
+  failed unit names, `ok`) and keeps waiting. The repair first reads the cell's own journal (`journalctl -u kodus-cell.service -n 200 -o cat`,
+  which hostinit answers too, each line prefixed with its time and unit): three or more `cell.failed` lines mean the cell enrolled and then
+  exits at start on every restart (dev 2026-12-04: a cell base passed the browser image by local id, which the cell refuses), so restarting
+  or replacing it changes nothing. The host then fails at once with `cell_crashloop` and no replacement; `fleet.host.crashloop` (warn) logs
+  the count and the last `err`, redacted and cut to 480 characters, and the pool's breaker counts it, so a base that breaks every cell
+  stops being used instead of costing each Run two hosts and twenty minutes. A host still not registered at `registrationTimeoutSeconds` is not the end of its slot: its row is
   marked `failed` (`registration_timeout`), it is torn down as any failed host (journal captured, cell retired, machine destroyed), and one
   replacement is made for the same bound key with its own host row `<hostId>-r1`, a new token and a fresh deadline (steps carry the suffix `@r1`);
   `fleet.host.replaced` (warn) names both provider ids. The replacement is repaired the same way; if it does not register either, the demand
