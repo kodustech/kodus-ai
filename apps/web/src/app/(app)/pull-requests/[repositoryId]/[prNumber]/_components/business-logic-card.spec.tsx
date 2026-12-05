@@ -42,7 +42,7 @@ describe("BusinessLogicCard · a judge that ran out of time (#2747)", () => {
         ).not.toBeInTheDocument();
     });
 
-    it("points to the repository settings when they set the model", () => {
+    it("points to the repository or directory settings when they set the model", () => {
         renderWith({
             ...base,
             status: "not_checked",
@@ -53,7 +53,7 @@ describe("BusinessLogicCard · a judge that ran out of time (#2747)", () => {
 
         expect(
             screen.getByText(
-                "gpt-5.5, the model this repository's code review settings use, didn't answer within 300 seconds, so this PR wasn't checked against its task. That model wins over Routing: pick a faster one in the repository's code review settings, then check again.",
+                "gpt-5.5, the model this repository's (or directory's) code review settings use, didn't answer within 300 seconds, so this PR wasn't checked against its task. That model wins over Routing: pick a faster one in the repository's (or directory's) code review settings, then check again.",
             ),
         ).toBeInTheDocument();
     });
@@ -127,5 +127,51 @@ describe("BusinessLogicCard · documents Kody did not read (#2724)", () => {
         expect(
             screen.queryByText(/Coverage incomplete/),
         ).not.toBeInTheDocument();
+    });
+});
+
+describe("BusinessLogicCard · a task the model returned nothing for (#2747)", () => {
+    const met = {
+        tracker: "Linear",
+        id: "KOD-1",
+        requirements: [{ requirement: "AC1", state: "met" as const }],
+        outOfScope: [],
+    };
+
+    it("says not every task was checked and names the one that timed out", () => {
+        renderWith({
+            ...base,
+            status: "met",
+            tasks: [met],
+            notJudged: [
+                {
+                    tracker: "Linear",
+                    id: "KOD-2",
+                    timeout: { model: "gpt-5.5", seconds: 300 },
+                },
+            ],
+        });
+
+        expect(screen.getByText("Met, not all checked")).toBeInTheDocument();
+        expect(
+            screen.getByText(
+                "gpt-5.5, the Business Rules model, didn't answer within 300 seconds, so KOD-2 wasn't checked. The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.",
+            ),
+        ).toBeInTheDocument();
+    });
+
+    it("names a task whose answer couldn't be used", () => {
+        renderWith({
+            ...base,
+            status: "met",
+            tasks: [met],
+            notJudged: [{ tracker: "Linear", id: "KOD-2" }],
+        });
+
+        expect(
+            screen.getByText(
+                "KOD-2 wasn't checked: the model's answer couldn't be used. Check again.",
+            ),
+        ).toBeInTheDocument();
     });
 });

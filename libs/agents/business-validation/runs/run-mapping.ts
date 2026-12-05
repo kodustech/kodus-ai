@@ -2,12 +2,13 @@ import type {
     BusinessValidationOutcome,
     BusinessValidationRequest,
     BusinessValidationResult,
+    NotJudgedTask,
 } from '../business-validation.types';
 import { deriveStatus } from '../judge/validation-verdict';
 import type { CheckedCommit } from '../render';
 import { matchChanges, matchPrevious, taskTextHash } from '../carry-over';
 import type { Acceptance } from '../judge/validation.types';
-import type { RunAuthor, RunTask } from './validation-run.model';
+import type { RunAuthor, RunNotJudged, RunTask } from './validation-run.model';
 import type {
     NewValidationRun,
     ValidationRunRecord,
@@ -134,6 +135,7 @@ type ResultFields = Pick<
     | 'attempts'
     | 'references'
     | 'headSha'
+    | 'notJudged'
 >;
 
 /**
@@ -196,6 +198,8 @@ function outlineKey(run: ResultFields): string {
             )
             .sort(),
         [...(run.unseenFiles ?? [])].sort(),
+        // A task left unchecked is part of the result (#2747).
+        (run.notJudged ?? []).map((t) => `${t.tracker}|${t.id}`).sort(),
     ]);
 }
 
@@ -313,6 +317,11 @@ export function buildRun(
         trackers: result.trackers,
         tasks: toRunTasks(result),
         unseenFiles: outcome.kind === 'validated' ? outcome.unseenFiles : [],
+        ...((outcome.kind === 'validated' ||
+            outcome.kind === 'task_too_thin') &&
+        outcome.notJudged?.length
+            ? { notJudged: outcome.notJudged.map(toRunNotJudged) }
+            : {}),
         ...(extra.author ? { author: extra.author } : {}),
         // The PR is waiting on the tracker, not on its author (UC-22). A CLI
         // check never comments on the PR, so nothing re-checks it.
@@ -332,6 +341,7 @@ export function buildRun(
 export function outcomeFromRun(
     tasks: RunTask[],
     unseenFiles: string[] = [],
+    notJudged: RunNotJudged[] = [],
 ): Extract<BusinessValidationOutcome, { kind: 'validated' }> {
     const checks = tasks.map((t) => {
         const verdict = {
@@ -380,6 +390,24 @@ export function outcomeFromRun(
         thinTasks: [],
         passed: checks.every((c) => c.passed),
         unseenFiles,
+        ...(notJudged.length
+            ? {
+                  notJudged: notJudged.map(({ timeout, ...task }) => ({
+                      task,
+                      ...(timeout ? { timeout } : {}),
+                  })),
+              }
+            : {}),
+    };
+}
+
+function toRunNotJudged({ task, timeout }: NotJudgedTask): RunNotJudged {
+    return {
+        tracker: task.tracker,
+        id: task.id,
+        ...(task.title ? { title: task.title } : {}),
+        ...(task.url ? { url: task.url } : {}),
+        ...(timeout ? { timeout } : {}),
     };
 }
 

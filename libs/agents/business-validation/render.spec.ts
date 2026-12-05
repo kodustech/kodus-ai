@@ -1,5 +1,6 @@
 import type { BusinessValidationOutcome } from './business-validation.types';
 import { renderCliText, renderComment } from './render';
+import { taskTooThinMessage } from './messages';
 
 type Validated = Extract<BusinessValidationOutcome, { kind: 'validated' }>;
 
@@ -455,5 +456,77 @@ describe('one criterion, however the model spells it', () => {
             .split(/, (?=…)/);
         expect(names).toHaveLength(3);
         expect(new Set(names).size).toBe(3);
+    });
+});
+
+describe('a task the judge returned nothing for, beside a checked one (#2747)', () => {
+    const kod2 = {
+        tracker: 'Linear',
+        id: 'KOD-2',
+        title: 'Refund partial orders',
+    };
+    const withNotJudged = (timeout?: {
+        model?: string;
+        seconds: number;
+        overridden?: boolean;
+    }): Validated => ({
+        ...outcome(),
+        notJudged: [{ task: kod2, ...(timeout ? { timeout } : {}) }],
+    });
+
+    it('names the task, the model and the limit in the comment', () => {
+        expect(
+            renderComment(
+                withNotJudged({
+                    model: 'gpt-5.5',
+                    seconds: 300,
+                    overridden: true,
+                }),
+            ),
+        ).toContain(
+            "**KOD-2 · Refund partial orders**: `gpt-5.5`, the model this repository's (or directory's) code review settings use, didn't answer within 300 seconds, so this task wasn't checked against the PR. That model wins over Routing, so pick a faster one in the repository's (or directory's) code review settings. Then run `@kody -v business-logic`.",
+        );
+    });
+
+    it('says the answer could not be used when the judge failed', () => {
+        expect(renderComment(withNotJudged())).toContain(
+            "**KOD-2 · Refund partial orders** wasn't checked: the model's answer couldn't be used. Run `@kody -v business-logic` to check it again.",
+        );
+    });
+
+    it('lists it in the CLI text', () => {
+        const text = renderCliText(
+            withNotJudged({ model: 'gpt-5.5', seconds: 300 }),
+        );
+
+        expect(text).toContain(
+            "KOD-2 · Refund partial orders (Linear)\n  NOT CHECKED    gpt-5.5 didn't answer within 300 seconds",
+        );
+    });
+});
+
+describe('a task too thin to check, with documents Kody did not read (#2724)', () => {
+    const thin = {
+        tracker: 'GitHub',
+        id: '#81',
+        title: 'Signup',
+        unreadDocuments: ['artifact #4 qa.md (over the 3-document limit)'],
+    };
+
+    it('names the unread document in the reply, where the criteria may be', () => {
+        expect(taskTooThinMessage([thin])).toContain(
+            "and comment `@kody -v business-logic`. Kody didn't read `artifact #4 qa.md (over the 3-document limit)`: if the criteria are there, move them into the task.",
+        );
+    });
+
+    it('names it beside a checked task, in the comment and the CLI', () => {
+        const withThin: Validated = { ...outcome(), thinTasks: [thin] };
+
+        expect(renderComment(withThin)).toContain(
+            "**#81 · Signup** has too little in it to check against. Add acceptance criteria and comment `@kody -v business-logic`. Kody didn't read `artifact #4 qa.md (over the 3-document limit)`: if the criteria are there, move them into the task.",
+        );
+        expect(renderCliText(withThin)).toContain(
+            '#81 · Signup (GitHub)\n  TOO THIN       no acceptance criteria to check against\n  NOT READ       artifact #4 qa.md (over the 3-document limit)',
+        );
     });
 });

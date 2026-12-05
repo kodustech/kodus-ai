@@ -1,6 +1,9 @@
 import { REST_OF_THE_DIFF, sliceWhole } from './pull-request-diff';
 import type {
     BusinessValidationOutcome,
+    JudgeTimeout,
+    NotJudgedTask,
+    Task,
     TaskCheck,
 } from './business-validation.types';
 import { countBlockers } from './check-policy';
@@ -65,8 +68,11 @@ export function renderComment(
     );
     for (const task of outcome.thinTasks) {
         sections.push(
-            `**${taskTitle(task.id, task.title, task.url)}** has too little in it to check against. Add acceptance criteria and comment \`${RERUN_COMMAND}\`.`,
+            `**${taskTitle(task.id, task.title, task.url)}** has too little in it to check against. Add acceptance criteria and comment \`${RERUN_COMMAND}\`.${unreadNote(task)}`,
         );
+    }
+    for (const item of outcome.notJudged ?? []) {
+        sections.push(notJudgedText(item));
     }
     return [
         '## Kody · Business Logic',
@@ -77,6 +83,41 @@ export function renderComment(
         ...historyLine(context.history),
         `<sub>Disagree with a line? Reply here and mention @kody. Fixed it? Comment \`${RERUN_COMMAND}\` and this comment is updated.</sub>`,
     ].join('\n');
+}
+
+/**
+ * Why a judge that ran out of time left `what` unchecked, naming the model
+ * and the limit, and where to pick a faster one (#2747).
+ */
+export function judgeTimeoutText(
+    { model, seconds, overridden }: JudgeTimeout,
+    what: string,
+): string {
+    if (!model) {
+        return `The model that checks business logic didn't answer within ${seconds} seconds, so ${what}. This is usually temporary: run \`${RERUN_COMMAND}\` to check it again.`;
+    }
+    if (overridden) {
+        return `\`${model}\`, the model this repository's (or directory's) code review settings use, didn't answer within ${seconds} seconds, so ${what}. That model wins over Routing, so pick a faster one in the repository's (or directory's) code review settings. Then run \`${RERUN_COMMAND}\`.`;
+    }
+    return `\`${model}\`, the model that checks business logic, didn't answer within ${seconds} seconds, so ${what}. The same model will likely run out of time again: pick a faster model for Business Rules in the code review settings (Routing). Then run \`${RERUN_COMMAND}\`.`;
+}
+
+/** A task of the PR the judge returned nothing for, while others were checked. */
+export function notJudgedText({ task, timeout }: NotJudgedTask): string {
+    const title = `**${taskTitle(task.id, task.title, task.url)}**`;
+    return timeout
+        ? `${title}: ${judgeTimeoutText(timeout, "this task wasn't checked against the PR")}`
+        : `${title} wasn't checked: the model's answer couldn't be used. Run \`${RERUN_COMMAND}\` to check it again.`;
+}
+
+/**
+ * For a task too thin to check: the documents Kody didn't read, where its
+ * acceptance criteria may be (#2724).
+ */
+export function unreadNote(task: Pick<Task, 'unreadDocuments'>): string {
+    return task.unreadDocuments?.length
+        ? ` Kody didn't read ${task.unreadDocuments.map(codeSpan).join('; ')}: if the criteria are there, move them into the task.`
+        : '';
 }
 
 /** Most files the comment names as not read; the rest are counted. */
@@ -389,9 +430,7 @@ export function renderCliText(outcome: BusinessValidationOutcome): string {
     }
     const lines: string[] = [];
     for (const check of outcome.checks) {
-        lines.push(
-            `${check.task.id}${check.task.title ? ` · ${check.task.title}` : ''} (${check.task.tracker})`,
-        );
+        lines.push(cliTaskLine(check.task));
         for (const r of check.verdict.requirements ?? []) {
             const where = r.evidence.length
                 ? ` ${r.evidence.map(location).join(', ')}`
@@ -417,11 +456,34 @@ export function renderCliText(outcome: BusinessValidationOutcome): string {
             lines.push(`  ${'NOT READ'.padEnd(14)} ${doc}`);
         }
     }
+    for (const task of outcome.thinTasks) {
+        lines.push(
+            cliTaskLine(task),
+            `  ${'TOO THIN'.padEnd(14)} no acceptance criteria to check against`,
+            ...(task.unreadDocuments ?? []).map(
+                (doc) => `  ${'NOT READ'.padEnd(14)} ${doc}`,
+            ),
+        );
+    }
+    for (const { task, timeout } of outcome.notJudged ?? []) {
+        lines.push(
+            cliTaskLine(task),
+            `  ${'NOT CHECKED'.padEnd(14)} ${
+                timeout
+                    ? `${timeout.model ?? 'the model'} didn't answer within ${timeout.seconds} seconds`
+                    : "the model's answer couldn't be used"
+            }`,
+        );
+    }
     lines.push(
         '',
         `status: ${outcome.passed ? 'compliant' : 'issues_found'} (--format json for the full verdict)`,
     );
     return lines.join('\n');
+}
+
+function cliTaskLine(task: Task): string {
+    return `${task.id}${task.title ? ` · ${task.title}` : ''} (${task.tracker})`;
 }
 
 /** The label a requirement shows (`AC #1` and `AC01` both read AC01), if any. */

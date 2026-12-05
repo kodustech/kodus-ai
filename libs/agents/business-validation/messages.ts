@@ -1,12 +1,13 @@
 import type {
     JudgeTimeout,
+    NotJudgedTask,
     ResolutionAttempt,
     Task,
     TaskReference,
 } from './business-validation.types';
 
 export type { JudgeTimeout };
-import { RERUN_COMMAND } from './render';
+import { judgeTimeoutText, notJudgedText, unreadNote } from './render';
 import { referenceLabel } from './task-references';
 
 /**
@@ -16,15 +17,20 @@ import { referenceLabel } from './task-references';
 
 const RERUN = '`@kody -v business-logic`';
 
-export function taskTooThinMessage(tasks: Task[]): string {
+export function taskTooThinMessage(
+    tasks: Task[],
+    notJudged: NotJudgedTask[] = [],
+): string {
     const task = tasks[0];
     const others = tasks.slice(1).map((t) => `**${t.id}**`);
+    // Criteria may live in a document Kody didn't read (#2724).
+    const unread = tasks.map(unreadNote).filter(Boolean).join('');
     return `## 🤔 ${task.id} ${task.description?.trim() ? 'says too little to check against' : 'has only a title'}
 
 I read **${task.id}** in ${task.tracker}${task.title ? ` (“${task.title}”)` : ''}, but it doesn't say what "done" means, so there is nothing to compare this pull request with.${others.length ? ` The same goes for ${others.join(', ')}.` : ''}
 
 ### 💡 Next step
-Add acceptance criteria to ${task.id} (for example: what the feature must do, which cases it covers, what it must not change) and comment ${RERUN}.`;
+Add acceptance criteria to ${task.id} (for example: what the feature must do, which cases it covers, what it must not change) and comment ${RERUN}.${unread}${notJudged.map((item) => `\n\n${notJudgedText(item)}`).join('')}`;
 }
 
 export function tooManyReferencesMessage(count: number): string {
@@ -184,24 +190,10 @@ The task, the pull request description and this PR's changes don't fit the input
 
 /** The judge's model that ran out of time, and the limit it had (#2747). */
 
-export function judgeTimeoutMessage({
-    model,
-    seconds,
-    overridden,
-}: JudgeTimeout): string {
-    if (!model) {
-        return `## ⏱️ The model didn't answer in time
-
-The model that checks business logic didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. This is usually temporary: run \`${RERUN_COMMAND}\` to check it again.`;
-    }
-    if (overridden) {
-        return `## ⏱️ The model didn't answer in time
-
-\`${model}\`, the model this repository's code review settings use, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. That model wins over Routing, so pick a faster one in the repository's (or directory's) code review settings. Then run \`${RERUN_COMMAND}\`.`;
-    }
+export function judgeTimeoutMessage(timeout: JudgeTimeout): string {
     return `## ⏱️ The model didn't answer in time
 
-\`${model}\`, the model that checks business logic, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. The same model will likely run out of time again: pick a faster model for Business Rules in the code review settings (Routing). Then run \`${RERUN_COMMAND}\`.`;
+${judgeTimeoutText(timeout, "this PR wasn't checked against its task")}`;
 }
 
 export function judgeFailedMessage(): string {

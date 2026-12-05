@@ -259,7 +259,7 @@ export class BusinessLogicReplies {
             };
         });
 
-        const outcome = outcomeFromRun(tasks, run.unseenFiles);
+        const outcome = outcomeFromRun(tasks, run.unseenFiles, run.notJudged);
         const published = await this.publisher.publish({
             request: { ...request, door: 'command' },
             result: {

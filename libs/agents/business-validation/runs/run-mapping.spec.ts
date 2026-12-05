@@ -113,6 +113,90 @@ describe('buildRun: a judge that ran out of time (#2747)', () => {
     });
 });
 
+describe('a task the judge returned nothing for, beside a checked one (#2747)', () => {
+    const request = {
+        door: 'auto' as const,
+        organizationAndTeamData: { organizationId: 'org-1' },
+        repository: { id: 'repo-1', name: 'notes' },
+        pullRequest: { number: 12 },
+        diff: '',
+    };
+    const timeout = { model: 'gpt-5.5', seconds: 300, overridden: false };
+
+    it('keeps it on the run, and a run rebuilt for a re-render carries it back', () => {
+        const run = buildRun(request, {
+            outcome: {
+                kind: 'validated',
+                checks: [],
+                thinTasks: [],
+                passed: true,
+                unseenFiles: [],
+                notJudged: [
+                    {
+                        task: {
+                            tracker: 'Linear',
+                            id: 'KOD-2',
+                            title: 'Refund partial orders',
+                            description: 'Refund only the returned items.',
+                        },
+                        timeout,
+                    },
+                    { task: { tracker: 'Linear', id: 'KOD-3' } },
+                ],
+            },
+            references: [],
+            attempts: [],
+            trackers: [],
+        } as any);
+
+        expect(run.notJudged).toEqual([
+            {
+                tracker: 'Linear',
+                id: 'KOD-2',
+                title: 'Refund partial orders',
+                timeout,
+            },
+            { tracker: 'Linear', id: 'KOD-3' },
+        ]);
+        expect(outcomeFromRun([], [], run.notJudged).notJudged).toEqual([
+            {
+                task: {
+                    tracker: 'Linear',
+                    id: 'KOD-2',
+                    title: 'Refund partial orders',
+                },
+                timeout,
+            },
+            { task: { tracker: 'Linear', id: 'KOD-3' } },
+        ]);
+    });
+
+    it('is a different result once that task is checked', () => {
+        const run = (notJudged?: object[]) =>
+            ({
+                outcome: 'validated',
+                passed: true,
+                tasks: [],
+                references: [],
+                unseenFiles: [],
+                ...(notJudged ? { notJudged } : {}),
+            }) as any;
+
+        expect(
+            sameResult(
+                run([{ tracker: 'Linear', id: 'KOD-2', timeout }]),
+                run(),
+            ),
+        ).toBe(false);
+        expect(
+            sameResult(
+                run([{ tracker: 'Linear', id: 'KOD-2', timeout }]),
+                run([{ tracker: 'Linear', id: 'KOD-2' }]),
+            ),
+        ).toBe(true);
+    });
+});
+
 describe('toRunTasks: documents not read (#2724)', () => {
     it('keeps them on the run, and a run rebuilt for a re-render carries them back', () => {
         const unread = ['artifact #4 qa.md (over the 3-document limit)'];

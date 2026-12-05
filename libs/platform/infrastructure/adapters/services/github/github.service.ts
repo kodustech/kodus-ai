@@ -3963,14 +3963,16 @@ export class GithubService
                 !Number.isInteger(number) ||
                 number < 1 ||
                 !name?.trim() ||
-                typeof item.body !== 'string' ||
-                !item.body.trim()
+                typeof item.body !== 'string'
             ) {
                 unread.push({
                     ...(typeof number === 'number' ? { number } : {}),
                     ...(name ? { name } : {}),
                     reason: 'invalid_payload',
                 });
+            } else if (!item.body.trim()) {
+                // Read, with nothing in it: not unread coverage (#2724).
+                continue;
             } else {
                 artifacts.push({ number, name, content: item.body });
             }

@@ -211,7 +211,7 @@ export type BusinessLogicTimeout = {
     /** The team's own model; absent when Kodus runs the judge. */
     model?: string;
     seconds: number;
-    /** The repository sets its own model, which wins over Routing. */
+    /** The repository or directory sets its own model, which wins over Routing. */
     overridden?: boolean;
 };
 
@@ -226,6 +226,14 @@ export type PullRequestBusinessLogic = {
     notCheckedReason?: string;
     /** For a judge that ran out of time: the model and the limit. */
     timeout?: BusinessLogicTimeout;
+    /** Tasks the model failed or ran out of time on, beside the checked ones. */
+    notJudged?: Array<{
+        tracker: string;
+        id: string;
+        title?: string;
+        url?: string;
+        timeout?: BusinessLogicTimeout;
+    }>;
     /** A re-check after this result that was skipped; the result still stands. */
     skippedSince?: {
         checkedAt: string;

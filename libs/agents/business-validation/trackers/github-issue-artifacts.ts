@@ -125,10 +125,13 @@ export function artifactContext(
         if (
             typeof a.number !== 'number' ||
             typeof a.name !== 'string' ||
-            typeof a.content !== 'string' ||
-            !a.content.trim()
+            typeof a.content !== 'string'
         ) {
-            unread.push(`${label} (invalid or empty)`);
+            unread.push(`${label} (invalid)`);
+        } else if (!a.content.trim()) {
+            // Read, and there is nothing in it: no criteria went unchecked,
+            // as `relate` counts a blank document.
+            continue;
         } else if (documents.length >= MAX_DOCUMENTS) {
             unread.push(`${label} (over the ${MAX_DOCUMENTS}-document limit)`);
         } else {

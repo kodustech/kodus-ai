@@ -1,7 +1,7 @@
 import type { CodeLocation, RequirementState } from '../judge/validation.types';
 import { location } from '../render';
 import { notChecked, type NotCheckedReason } from './run-classification';
-import type { RunTask, RunTimeout } from './validation-run.model';
+import type { RunNotJudged, RunTask, RunTimeout } from './validation-run.model';
 import type { ValidationRunRecord } from './validation-run.repository';
 
 /** A task as every Business Logic list names it. */
@@ -47,6 +47,8 @@ export interface PullRequestBusinessLogic {
     notCheckedReason?: string;
     /** For `judge_timeout`: the model and the limit it ran out of (#2747). */
     timeout?: RunTimeout;
+    /** Tasks the judge failed or ran out of time on, beside the others (#2747). */
+    notJudged?: RunNotJudged[];
     tasks: Array<
         TaskRef & {
             /** Documents of the task not read in full, by name and why (#2724). */
@@ -102,6 +104,7 @@ export function pullRequestView({
         checkedAt: latest.createdAt.toISOString(),
         ...(latest.headSha ? { headSha: latest.headSha } : {}),
         checks,
+        ...(latest.notJudged?.length ? { notJudged: latest.notJudged } : {}),
         ...(skippedSince
             ? {
                   skippedSince: {

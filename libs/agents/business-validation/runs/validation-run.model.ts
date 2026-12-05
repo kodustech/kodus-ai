@@ -51,6 +51,16 @@ export interface RunComment {
 /** A judge that ran out of time, as the run keeps it (#2747). */
 export type RunTimeout = JudgeTimeout;
 
+/** A task the judge returned nothing for while others got a result (#2747). */
+export interface RunNotJudged {
+    tracker: string;
+    id: string;
+    title?: string;
+    url?: string;
+    /** The judge ran out of time; absent when its answer couldn't be used. */
+    timeout?: RunTimeout;
+}
+
 /** Who wrote the PR's code, from its commits (UC-42). */
 export interface RunAuthor {
     login?: string;
@@ -130,6 +140,10 @@ export class BusinessValidationRunModel extends CoreDocument {
 
     @Prop({ type: [String], default: [] })
     unseenFiles: string[];
+
+    /** Tasks the judge failed or ran out of time on, beside the others. */
+    @Prop({ type: [Object], required: false })
+    notJudged?: RunNotJudged[];
 
     @Prop({ type: Object, required: false })
     author?: RunAuthor;

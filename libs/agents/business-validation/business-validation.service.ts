@@ -36,6 +36,7 @@ import type {
     BusinessValidationRequest,
     BusinessValidationResult,
     FoundTask,
+    NotJudgedTask,
     ResolutionAttempt,
     Task,
     TaskCheck,
@@ -592,38 +593,44 @@ export class BusinessValidationService {
         const thinAfterJudge = judged
             .filter((c): c is { thin: Task } => !!c && 'thin' in c)
             .map((c) => c.thin);
-        const timedOut = judged.find(
-            (c): c is { timedOut: JudgeTimeout } => !!c && 'timedOut' in c,
+        // A task the judge failed or ran out of time on stays named beside
+        // the others, or a multi-task PR reads as fully checked (#2747).
+        const notJudged: NotJudgedTask[] = judged.flatMap((c, i) =>
+            !c
+                ? [{ task: judgeable[i].task }]
+                : 'timedOut' in c
+                  ? [{ task: judgeable[i].task, timeout: c.timedOut }]
+                  : [],
         );
+        const allThin = [...thinAfterJudge, ...thin];
+        if (!checks.length && allThin.length) {
+            return {
+                kind: 'task_too_thin',
+                tasks: allThin,
+                message: await translate(
+                    messages.taskTooThinMessage(allThin, notJudged),
+                ),
+                ...(notJudged.length ? { notJudged } : {}),
+            };
+        }
         if (!checks.length) {
-            if (thinAfterJudge.length) {
-                return {
-                    kind: 'task_too_thin',
-                    tasks: [...thinAfterJudge, ...thin],
-                    message: await translate(
-                        messages.taskTooThinMessage([
-                            ...thinAfterJudge,
-                            ...thin,
-                        ]),
-                    ),
-                };
-            }
-            if (timedOut) {
-                return skip(
-                    'judge_timeout',
-                    messages.judgeTimeoutMessage(timedOut.timedOut),
-                    timedOut.timedOut,
-                );
-            }
-            return skip('judge_failed', messages.judgeFailedMessage());
+            const timedOut = notJudged.find((n) => n.timeout)?.timeout;
+            return timedOut
+                ? skip(
+                      'judge_timeout',
+                      messages.judgeTimeoutMessage(timedOut),
+                      timedOut,
+                  )
+                : skip('judge_failed', messages.judgeFailedMessage());
         }
 
         return {
             kind: 'validated',
             checks,
-            thinTasks: [...thinAfterJudge, ...thin],
+            thinTasks: allThin,
             passed: checks.every((c) => c.passed),
             unseenFiles,
+            ...(notJudged.length ? { notJudged } : {}),
         };
     }
 
@@ -1416,6 +1423,9 @@ export class BusinessValidationService {
                     ? {
                           verdicts: outcome.checks.map(verdictLine),
                           thinTasks: outcome.thinTasks.map((t) => t.id),
+                          notJudged: (outcome.notJudged ?? []).map(
+                              (n) => n.task.id,
+                          ),
                           unseenFiles: outcome.unseenFiles.length,
                       }
                     : {}),

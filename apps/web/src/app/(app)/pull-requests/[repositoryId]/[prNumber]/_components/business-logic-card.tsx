@@ -69,23 +69,20 @@ const NOT_CHECKED_BY_REASON: Record<string, string> = {
 /** A judge that ran out of time, naming the model and the limit (#2747). */
 const timeoutAdvice = (
     { model, seconds, overridden }: BusinessLogicTimeout,
-    /** A re-check under a result that still stands: only it went unchecked. */
-    recheck = false,
+    /** What went unchecked: the PR, a re-check under a result that stands, or one task. */
+    unchecked = "this PR wasn't checked against its task",
 ) => {
     const who = !model
         ? "The model that checks business logic"
         : overridden
-          ? `${model}, the model this repository's code review settings use,`
+          ? `${model}, the model this repository's (or directory's) code review settings use,`
           : `${model}, the Business Rules model,`;
-    const what = recheck
-        ? "so the re-check didn't run."
-        : "so this PR wasn't checked against its task.";
     const next = !model
         ? "This is usually temporary: check again."
         : overridden
-          ? "That model wins over Routing: pick a faster one in the repository's code review settings, then check again."
+          ? "That model wins over Routing: pick a faster one in the repository's (or directory's) code review settings, then check again."
           : "The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.";
-    return `${who} didn't answer within ${seconds} seconds, ${what} ${next}`;
+    return `${who} didn't answer within ${seconds} seconds, so ${unchecked}. ${next}`;
 };
 
 /** A label for a code, from the record's own keys only (never `toString`). */
@@ -176,6 +173,7 @@ export function BusinessLogicCard({
     ).length;
     const outOfScope = result.tasks.flatMap((t) => t.outOfScope);
     const unread = result.tasks.flatMap((t) => t.unreadDocuments ?? []);
+    const notJudged = result.notJudged ?? [];
     const open = expanded ?? result.status === "gaps";
     const notChecked =
         result.notChecked && Object.hasOwn(NOT_CHECKED, result.notChecked)
@@ -184,7 +182,11 @@ export function BusinessLogicCard({
     const status =
         result.status === "met"
             ? {
-                  label: unread.length ? "Met, partly read" : "Met",
+                  label: notJudged.length
+                      ? "Met, not all checked"
+                      : unread.length
+                        ? "Met, partly read"
+                        : "Met",
                   className: "bg-[var(--green)]/12 text-[var(--green)]",
               }
             : result.status === "gaps"
@@ -256,6 +258,19 @@ export function BusinessLogicCard({
                     from this PR.
                 </p>
             )}
+
+            {notJudged.map((task) => (
+                <p
+                    key={`${task.tracker}:${task.id}`}
+                    className="rounded-md bg-[var(--yellow)]/12 px-3 py-2 text-xs text-[var(--yellow)]">
+                    {task.timeout
+                        ? timeoutAdvice(
+                              task.timeout,
+                              `${task.id} wasn't checked`,
+                          )
+                        : `${task.id} wasn't checked: the model's answer couldn't be used. Check again.`}
+                </p>
+            ))}
 
             {result.status === "not_checked" ? (
                 <p className="text-sm text-[var(--text)]">
@@ -329,7 +344,7 @@ export function BusinessLogicCard({
                     {skipLabel ? ` (${skipLabel})` : ""}, so the result above
                     still stands.
                     {result.skippedSince.timeout
-                        ? ` ${timeoutAdvice(result.skippedSince.timeout, true)}`
+                        ? ` ${timeoutAdvice(result.skippedSince.timeout, "the re-check didn't run")}`
                         : ""}
                 </p>
             )}

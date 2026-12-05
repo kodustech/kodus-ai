@@ -549,6 +549,23 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
         expect(view?.tasks[0].unreadDocuments).toEqual(unread);
     });
 
+    it('names a task the judge ran out of time on beside a met one (#2747)', () => {
+        const notJudged = [
+            {
+                tracker: 'Linear',
+                id: 'KOD-2',
+                timeout: { model: 'gpt-5.5', seconds: 300 },
+            },
+        ];
+        const view = pullRequestView({
+            latest: run({ outcome: 'validated', passed: true, notJudged }),
+            checks: 1,
+        });
+
+        expect(view?.status).toBe('met');
+        expect(view?.notJudged).toEqual(notJudged);
+    });
+
     it('names the model and the limit of a judge that ran out of time (#2747 QA)', () => {
         const view = pullRequestView({
             latest: run({

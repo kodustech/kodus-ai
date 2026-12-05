@@ -296,7 +296,23 @@ describe('GitIssuesTracker: GitHub issue artifacts', () => {
         expect(taskText).toBe(
             taskTextOf(
                 `${BODY}\n\n${fenced('artifact #2 qa.md', 'An empty form returns 422.')}`,
-                note('an artifact (invalid or empty)'),
+                note('an artifact (invalid)'),
+            ),
+        );
+    });
+
+    it('counts a blank artifact as read, with nothing in it to check', async () => {
+        const { taskText } = await read(
+            issue({
+                artifacts: [
+                    artifact(1, 'empty.md', '   \n'),
+                    artifact(2, 'qa.md', 'An empty form returns 422.'),
+                ],
+            }),
+        );
+        expect(taskText).toBe(
+            taskTextOf(
+                `${BODY}\n\n${fenced('artifact #2 qa.md', 'An empty form returns 422.')}`,
             ),
         );
     });
