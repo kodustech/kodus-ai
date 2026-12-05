@@ -1215,6 +1215,12 @@ describe('BusinessValidationService · a judge that runs out of time (#2747)', (
         expect(outcome.message).toContain('glm-5.3-flash');
         expect(outcome.message).toContain('300 seconds');
         expect(outcome.message).toContain('faster model');
+        // Kept on the run, so the PR page names them too (#2747 QA).
+        expect(outcome.timeout).toEqual({
+            model: 'glm-5.3-flash',
+            seconds: 300,
+            overridden: false,
+        });
     });
 
     it("points at the repository's model setting when it overrides Routing", async () => {
@@ -1226,6 +1232,11 @@ describe('BusinessValidationService · a judge that runs out of time (#2747)', (
         expect(outcome.message).toContain('gpt-5.5');
         expect(outcome.message).toContain("repository's (or directory's)");
         expect(outcome.message).not.toContain('Routing).');
+        expect(outcome.timeout).toEqual({
+            model: 'gpt-5.5',
+            seconds: 300,
+            overridden: true,
+        });
     });
 
     it('asks for a re-check when the model is the one Kodus runs', async () => {

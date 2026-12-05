@@ -387,11 +387,15 @@ export class BusinessValidationService {
                 { kind: 'skipped' }
             >['reason'],
             message: string,
+            timeout?: JudgeTimeout,
         ): Promise<BusinessValidationOutcome> => ({
             kind: 'skipped',
             reason,
             // Only a door that answers needs the text in the team's language.
             message: this.answers(request) ? await translate(message) : message,
+            // The PR page names a timeout's model and limit too: the
+            // automatic review posts nothing on the PR (#2747).
+            ...(timeout ? { timeout } : {}),
         });
 
         // A bot's PR (a dependency bump) has no task to name.
@@ -608,6 +612,7 @@ export class BusinessValidationService {
                 return skip(
                     'judge_timeout',
                     messages.judgeTimeoutMessage(timedOut.timedOut),
+                    timedOut.timedOut,
                 );
             }
             return skip('judge_failed', messages.judgeFailedMessage());

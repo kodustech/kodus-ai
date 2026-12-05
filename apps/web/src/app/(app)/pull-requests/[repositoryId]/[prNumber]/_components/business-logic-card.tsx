@@ -7,7 +7,10 @@ import {
     NOT_CHECKED_REASON_LABEL,
     REQUIREMENT_STATE_LABEL,
 } from "@services/business-logic/labels";
-import type { PullRequestBusinessLogic } from "@services/business-logic/types";
+import type {
+    BusinessLogicTimeout,
+    PullRequestBusinessLogic,
+} from "@services/business-logic/types";
 import { formatDistanceToNow } from "date-fns";
 
 import { CopyButton } from "./try-port/CopyButton";
@@ -58,6 +61,31 @@ const NOT_CHECKED_BY_REASON: Record<string, string> = {
         "This PR is too large for the Business Rules model to read at once. Split it, or pick a model with a larger context window in Routing (or in the repository's code review settings, when it sets its own model), then check again.",
     diff_unavailable:
         "Kody couldn't read this PR's changes from the Git provider. Check again in a moment.",
+    // For a run saved before the timeout carried its model and limit.
+    judge_timeout:
+        "The Business Rules model didn't answer in time, so this PR wasn't checked against its task. If it happens again, pick a faster Business Rules model in Routing, then check again.",
+};
+
+/** A judge that ran out of time, naming the model and the limit (#2747). */
+const timeoutAdvice = (
+    { model, seconds, overridden }: BusinessLogicTimeout,
+    /** A re-check under a result that still stands: only it went unchecked. */
+    recheck = false,
+) => {
+    const who = !model
+        ? "The model that checks business logic"
+        : overridden
+          ? `${model}, the model this repository's code review settings use,`
+          : `${model}, the Business Rules model,`;
+    const what = recheck
+        ? "so the re-check didn't run."
+        : "so this PR wasn't checked against its task.";
+    const next = !model
+        ? "This is usually temporary: check again."
+        : overridden
+          ? "That model wins over Routing: pick a faster one in the repository's code review settings, then check again."
+          : "The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.";
+    return `${who} didn't answer within ${seconds} seconds, ${what} ${next}`;
 };
 
 /** A label for a code, from the record's own keys only (never `toString`). */
@@ -147,6 +175,7 @@ export function BusinessLogicCard({
         (r) => r.state === "missing" && !r.acceptedBy,
     ).length;
     const outOfScope = result.tasks.flatMap((t) => t.outOfScope);
+    const unread = result.tasks.flatMap((t) => t.unreadDocuments ?? []);
     const open = expanded ?? result.status === "gaps";
     const notChecked =
         result.notChecked && Object.hasOwn(NOT_CHECKED, result.notChecked)
@@ -155,7 +184,7 @@ export function BusinessLogicCard({
     const status =
         result.status === "met"
             ? {
-                  label: "Met",
+                  label: unread.length ? "Met, partly read" : "Met",
                   className: "bg-[var(--green)]/12 text-[var(--green)]",
               }
             : result.status === "gaps"
@@ -220,11 +249,24 @@ export function BusinessLogicCard({
                 </div>
             )}
 
+            {result.status !== "not_checked" && unread.length > 0 && (
+                <p className="rounded-md bg-[var(--yellow)]/12 px-3 py-2 text-xs text-[var(--yellow)]">
+                    Coverage incomplete: not read, so not checked:{" "}
+                    {unread.join("; ")}. Requirements in them may be missing
+                    from this PR.
+                </p>
+            )}
+
             {result.status === "not_checked" ? (
                 <p className="text-sm text-[var(--text)]">
-                    {labelOf(NOT_CHECKED_BY_REASON, result.notCheckedReason) ??
-                        notChecked?.text ??
-                        "This PR wasn't checked against its task."}
+                    {result.timeout
+                        ? timeoutAdvice(result.timeout)
+                        : (labelOf(
+                              NOT_CHECKED_BY_REASON,
+                              result.notCheckedReason,
+                          ) ??
+                          notChecked?.text ??
+                          "This PR wasn't checked against its task.")}
                 </p>
             ) : (
                 <>
@@ -286,6 +328,9 @@ export function BusinessLogicCard({
                     didn&apos;t run
                     {skipLabel ? ` (${skipLabel})` : ""}, so the result above
                     still stands.
+                    {result.skippedSince.timeout
+                        ? ` ${timeoutAdvice(result.skippedSince.timeout, true)}`
+                        : ""}
                 </p>
             )}
 

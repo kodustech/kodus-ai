@@ -176,6 +176,12 @@ function renderTaskSection(check: TaskCheck, context: RenderContext): string {
         // A model that answered in prose: show what it said.
         lines.push(verdict.summary);
     }
+    if (task.unreadDocuments?.length) {
+        lines.push(
+            '',
+            `> ⚠️ Coverage incomplete: not read, so not checked: ${task.unreadDocuments.map(codeSpan).join('; ')}. Requirements in them may be missing from this PR.`,
+        );
+    }
     if (verdict.scopeMismatch) {
         lines.push(
             '',
@@ -223,9 +229,11 @@ function headline(check: TaskCheck): string {
     ].filter((f) => f.n);
 
     if (!blockers.missing && !blockers.partial && !blockers.notInTask) {
-        return manual
-            ? `All requirements met · ${manual} to check manually`
+        // Met only as far as Kody read: not every document of the task (#2724).
+        const met = check.task.unreadDocuments?.length
+            ? 'All requirements read are met · coverage incomplete'
             : 'All requirements met';
+        return manual ? `${met} · ${manual} to check manually` : met;
     }
     const toMerge = found.filter((f) => f.blocks).map((f) => f.text);
     const rest = found.filter((f) => !f.blocks).map((f) => f.text);
@@ -344,6 +352,21 @@ function cell(text: string): string {
         .trim();
 }
 
+/**
+ * Untrusted text (a tracker's document title) as one inline code span: no
+ * Markdown, mention or issue link inside it, and no line break to leave it.
+ */
+function codeSpan(text: string): string {
+    const flat = text.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' ');
+    const longest = Math.max(
+        0,
+        ...(flat.match(/`+/g) ?? []).map((run) => run.length),
+    );
+    const fence = '`'.repeat(longest + 1);
+    const pad = flat.startsWith('`') || flat.endsWith('`') ? ' ' : '';
+    return `${fence}${pad}${flat}${pad}${fence}`;
+}
+
 function escapeLinkText(text: string): string {
     return text.replace(/[\\[\]]/g, '\\$&');
 }
@@ -387,6 +410,11 @@ export function renderCliText(outcome: BusinessValidationOutcome): string {
                 ? ` ${c.evidence.map(location).join(', ')}`
                 : '';
             lines.push(`  ${'NOT IN TASK'.padEnd(14)} ${c.change}${where}`);
+        }
+        // Not read, so not checked: a coding agent must not take the rest
+        // as the whole task (#2724).
+        for (const doc of check.task.unreadDocuments ?? []) {
+            lines.push(`  ${'NOT READ'.padEnd(14)} ${doc}`);
         }
     }
     lines.push(

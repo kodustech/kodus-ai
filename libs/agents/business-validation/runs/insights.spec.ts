@@ -524,6 +524,63 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
         });
     });
 
+    it('names the documents a met task was checked without (#2724 QA)', () => {
+        const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+        const view = pullRequestView({
+            latest: run({
+                outcome: 'validated',
+                passed: true,
+                tasks: [
+                    {
+                        tracker: 'GitHub',
+                        id: '#81',
+                        readAt: '2026-12-04T20:00:00.000Z',
+                        passed: true,
+                        requirements: [],
+                        outOfScope: [],
+                        unreadDocuments: unread,
+                    },
+                ],
+            }),
+            checks: 1,
+        });
+
+        expect(view?.status).toBe('met');
+        expect(view?.tasks[0].unreadDocuments).toEqual(unread);
+    });
+
+    it('names the model and the limit of a judge that ran out of time (#2747 QA)', () => {
+        const view = pullRequestView({
+            latest: run({
+                outcome: 'skipped',
+                skipReason: 'judge_timeout',
+                timeout: { model: 'deepseek-v4.1-flash', seconds: 300 },
+            }),
+            checks: 1,
+        });
+
+        expect(view?.notCheckedReason).toBe('judge_timeout');
+        expect(view?.timeout).toEqual({
+            model: 'deepseek-v4.1-flash',
+            seconds: 300,
+        });
+    });
+
+    it('names them on a skipped re-check too, under the result that stands', () => {
+        const view = pullRequestView({
+            latest: run({ outcome: 'validated', passed: true }),
+            skippedSince: run({
+                outcome: 'skipped',
+                skipReason: 'judge_timeout',
+                timeout: { seconds: 300 },
+            }),
+            checks: 2,
+        });
+
+        expect(view?.status).toBe('met');
+        expect(view?.skippedSince?.timeout).toEqual({ seconds: 300 });
+    });
+
     it('keeps the exact reason, so a PR naming too many tasks is not told it names none', () => {
         expect(
             pullRequestView({

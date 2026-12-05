@@ -1,0 +1,131 @@
+/** @jest-environment jsdom */
+import "@testing-library/jest-dom";
+
+import type { PullRequestBusinessLogic } from "@services/business-logic/types";
+import { render, screen } from "@testing-library/react";
+
+import { BusinessLogicCard } from "./business-logic-card";
+
+let result: PullRequestBusinessLogic | undefined;
+jest.mock("@services/business-logic/hooks", () => ({
+    usePullRequestBusinessLogic: () => ({ data: { result } }),
+}));
+
+const base = {
+    checkedAt: new Date().toISOString(),
+    checks: 1,
+    tasks: [],
+};
+
+const renderWith = (value: PullRequestBusinessLogic) => {
+    result = value;
+    return render(<BusinessLogicCard repositoryId="repo-1" prNumber={12} />);
+};
+
+describe("BusinessLogicCard · a judge that ran out of time (#2747)", () => {
+    it("names the model and the limit, not the generic couldn't-judge text", () => {
+        renderWith({
+            ...base,
+            status: "not_checked",
+            notChecked: "couldnt_judge",
+            notCheckedReason: "judge_timeout",
+            timeout: { model: "deepseek-v4.1-flash", seconds: 300 },
+        });
+
+        expect(
+            screen.getByText(
+                "deepseek-v4.1-flash, the Business Rules model, didn't answer within 300 seconds, so this PR wasn't checked against its task. The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.",
+            ),
+        ).toBeInTheDocument();
+        expect(
+            screen.queryByText(/The model couldn't judge this PR/),
+        ).not.toBeInTheDocument();
+    });
+
+    it("points to the repository settings when they set the model", () => {
+        renderWith({
+            ...base,
+            status: "not_checked",
+            notChecked: "couldnt_judge",
+            notCheckedReason: "judge_timeout",
+            timeout: { model: "gpt-5.5", seconds: 300, overridden: true },
+        });
+
+        expect(
+            screen.getByText(
+                "gpt-5.5, the model this repository's code review settings use, didn't answer within 300 seconds, so this PR wasn't checked against its task. That model wins over Routing: pick a faster one in the repository's code review settings, then check again.",
+            ),
+        ).toBeInTheDocument();
+    });
+
+    it("still says it timed out for a run saved without the model", () => {
+        renderWith({
+            ...base,
+            status: "not_checked",
+            notChecked: "couldnt_judge",
+            notCheckedReason: "judge_timeout",
+        });
+
+        expect(
+            screen.getByText(
+                "The Business Rules model didn't answer in time, so this PR wasn't checked against its task. If it happens again, pick a faster Business Rules model in Routing, then check again.",
+            ),
+        ).toBeInTheDocument();
+    });
+});
+
+describe("BusinessLogicCard · a re-check that ran out of time", () => {
+    it("says only the re-check didn't run, under the result that stands", () => {
+        renderWith({
+            ...base,
+            status: "met",
+            tasks: [],
+            skippedSince: {
+                checkedAt: new Date().toISOString(),
+                notChecked: "couldnt_judge",
+                notCheckedReason: "judge_timeout",
+                timeout: { model: "deepseek-v4.1-flash", seconds: 300 },
+            },
+        });
+
+        const note = screen.getByText(/so the result above still stands/);
+        expect(note).toHaveTextContent(
+            "deepseek-v4.1-flash, the Business Rules model, didn't answer within 300 seconds, so the re-check didn't run.",
+        );
+        expect(note).not.toHaveTextContent("wasn't checked against its task");
+    });
+});
+
+describe("BusinessLogicCard · documents Kody did not read (#2724)", () => {
+    const task = (unreadDocuments?: string[]) => ({
+        tracker: "GitHub",
+        id: "#81",
+        unreadDocuments,
+        requirements: [{ requirement: "AC1", state: "met" as const }],
+        outOfScope: [],
+    });
+
+    it("says a met check is partly read and names what was not read", () => {
+        renderWith({
+            ...base,
+            status: "met",
+            tasks: [task(["artifact #4 qa.md (over the 3-document limit)"])],
+        });
+
+        expect(screen.getByText("Met, partly read")).toBeInTheDocument();
+        expect(
+            screen.getByText(
+                "Coverage incomplete: not read, so not checked: artifact #4 qa.md (over the 3-document limit). Requirements in them may be missing from this PR.",
+            ),
+        ).toBeInTheDocument();
+    });
+
+    it("stays plain Met when every document was read", () => {
+        renderWith({ ...base, status: "met", tasks: [task()] });
+
+        expect(screen.getByText("Met")).toBeInTheDocument();
+        expect(
+            screen.queryByText(/Coverage incomplete/),
+        ).not.toBeInTheDocument();
+    });
+});
