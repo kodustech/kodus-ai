@@ -35,9 +35,11 @@ Every check is a document in `businessValidationRuns` (`runs/validation-run.mode
 | View | Reads | Code |
 |---|---|---|
 | Settings card (is it working) | last 30 days | `runs/insights.ts` `summarizeStatus` |
-| Cockpit "Delivered as asked" | latest run per PR in the range | `runs/insights.ts` `summarizeIntent` |
+| Cockpit "Delivered as asked" | standing run per PR in the range | `runs/insights.ts` `summarizeIntent` |
 | The PRs behind a Cockpit number | same runs, one rule per number | `runs/intent-pull-requests.ts` |
-| PR page block | the PR's runs, newest first | `runs/pull-request-view.ts` |
+| PR page block | the PR's standing run, and a skipped re-check after it | `runs/pull-request-view.ts` |
+
+The **standing run** (`standingRank` in `runs/run-classification.ts`) is what Kody's comment on the PR shows: a verdict on the PR over a CLI verdict over a skip, newest within each. A skipped re-check never replaces a verdict; the settings health card still reads the newest run.
 
 `runs/run-classification.ts` is the one reading of a run they share: the PR key, who wrote it (commit trailers, the agent's line in the PR description, its branch prefix), why it wasn't checked (no task, task not read, too thin, couldn't judge), and what became of a flagged gap (fixed, open, waived). Change a definition there, not in a view.
 

@@ -215,6 +215,12 @@ export type PullRequestBusinessLogic = {
     notChecked?: NotCheckedReason;
     /** The exact reason, for advice that fits it; older APIs leave it out. */
     notCheckedReason?: string;
+    /** A re-check after this result that was skipped; the result still stands. */
+    skippedSince?: {
+        checkedAt: string;
+        notChecked?: NotCheckedReason;
+        notCheckedReason?: string;
+    };
     tasks: Array<{
         tracker: string;
         id: string;

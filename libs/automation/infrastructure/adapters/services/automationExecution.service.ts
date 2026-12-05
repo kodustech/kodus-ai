@@ -5,6 +5,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import {
     AUTOMATION_EXECUTION_REPOSITORY_TOKEN,
+    type LatestExecutionOptions,
     IAutomationExecutionRepository,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
 import { IAutomationExecutionService } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
@@ -55,7 +56,7 @@ export class AutomationExecutionService implements IAutomationExecutionService {
 
     findLatestExecutionByFilters(
         filters?: Partial<any>,
-        options?: { rethrow?: boolean },
+        options?: LatestExecutionOptions,
     ): Promise<AutomationExecutionEntity | null> {
         return this.automationExecutionRepository.findLatestExecutionByFilters(
             filters,

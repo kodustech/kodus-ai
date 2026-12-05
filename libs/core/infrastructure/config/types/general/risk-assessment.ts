@@ -13,6 +13,8 @@ export const REVIEW_SETTINGS_INHERITABLE_FIELDS = [
     'riskAssessmentActive',
     'riskCriteria',
     'approvalPolicies',
+    'humanReviewLabelEnabled',
+    'humanReviewLabelName',
     'reviewMode',
     'riskReviewRouting.noRisk',
     'riskReviewRouting.riskFound',

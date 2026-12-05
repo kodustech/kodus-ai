@@ -3,6 +3,7 @@ import {
     authorsByPr,
     gapFate,
     latestPerPr,
+    standingPerPr,
     NOT_IDENTIFIED,
     notChecked,
     type NotCheckedReason,
@@ -162,6 +163,8 @@ function oldestUnavailableStreak(
 function agreement(runs: ValidationRunRecord[]): { agreedRate?: number } {
     let flagged = 0;
     let disagreed = 0;
+    // The settings card reads each PR's newest run (its other runs here are
+    // only status signals), so agreement counts the same runs.
     for (const run of latestPerPr(runs)) {
         for (const task of run.tasks ?? []) {
             for (const r of task.requirements ?? []) {
@@ -226,7 +229,7 @@ export interface IntentCockpit {
 
 /** The Cockpit's intent view: delivered as asked, by who wrote it and by team (UC-42). */
 export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
-    const latest = latestPerPr(runs.filter((r) => prKey(r)));
+    const latest = standingPerPr(runs.filter((r) => prKey(r)));
     const authorOf = authorsByPr(runs);
 
     const summarize = (group: ValidationRunRecord[]) => {

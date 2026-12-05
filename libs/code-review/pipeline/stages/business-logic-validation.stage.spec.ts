@@ -535,6 +535,32 @@ describe('BusinessLogicValidationStage', () => {
         }
     });
 
+    it('lets the review go on when publishing the result never answers', async () => {
+        jest.useFakeTimers();
+        try {
+            const { stage, publisher } = build(validated(true));
+            (publisher.publish as jest.Mock).mockImplementationOnce(
+                () => new Promise(() => undefined),
+            );
+            const started = await stage.execute(context());
+            const settled = new AwaitBusinessLogicValidationStage(
+                stage,
+            ).execute(started);
+            // The validation's limit plus the grace for the publish.
+            await jest.advanceTimersByTimeAsync(600_000 + 5 * 60_000);
+            const result = await settled;
+
+            expect(result.businessLogicOutcome).toEqual({
+                kind: 'error',
+                message:
+                    'Business logic validation failed: The business logic validation did not end within 15 min of the review reaching it',
+            });
+            expect(result.errors[0].severity).toBe('partial');
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it('leaves no timeout pending once the service has answered', async () => {
         jest.useFakeTimers();
         try {

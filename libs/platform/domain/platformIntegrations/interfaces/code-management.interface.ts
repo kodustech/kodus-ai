@@ -504,6 +504,15 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         prNumber: number;
     }): Promise<boolean>;
 
+    updateHumanReviewLabel?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+        name: string;
+        add: boolean;
+        evaluatedAt?: Date;
+    }): Promise<void | 'dismissed'>;
+
     getReviewStatusByPullRequest(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
