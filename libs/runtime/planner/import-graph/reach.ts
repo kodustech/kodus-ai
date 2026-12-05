@@ -473,6 +473,21 @@ interface Reached {
     /** Changed files as the head has them. */
     changedTexts: Map<string, string | null>;
     spend: Spend;
+    graph: GraphOutcome;
+}
+
+/**
+ * Why the reverse walk stopped reading, and what it spent: every target reached a route (`routes`), the 15 s cap
+ * (`time`), the read budget (`reads`), the call bound (`calls`), the byte bound (`scan`), nothing left to read
+ * (`exhausted`), or no graph at all (`no_graph`: no tree, no JS/TS target). Logged with the planner round, so an
+ * empty answer says which bound cut it short.
+ */
+export interface GraphOutcome {
+    stopped: 'routes' | 'time' | 'reads' | 'calls' | 'scan' | 'exhausted' | 'no_graph';
+    /** Files the walk read past the changed ones. */
+    reads: number;
+    /** Reader calls the whole call made (tree, configs, reads). */
+    calls: number;
 }
 
 /**
@@ -488,9 +503,9 @@ export async function entriesReaching(
     changedPaths: readonly string[],
     targets: readonly string[],
     changedLines: (path: string) => readonly number[] = () => [],
-): Promise<{ routes: Record<string, ReachedRoute[]>; entries: Record<string, EntryCandidate[]> }> {
+): Promise<{ routes: Record<string, ReachedRoute[]>; entries: Record<string, EntryCandidate[]>; graph: GraphOutcome }> {
     const reached = await reachGraph(source, changedPaths, targets);
-    if (!reached) return { routes: {}, entries: {} };
+    if (!reached) return { routes: {}, entries: {}, graph: { stopped: 'no_graph', reads: 0, calls: 0 } };
     const entries: Record<string, EntryCandidate[]> = {};
     const routes: Record<string, ReachedRoute[]> = { ...reached.routes };
     try {
@@ -535,7 +550,7 @@ export async function entriesReaching(
     } catch {
         // The entry finder only adds to the graph's routes: nothing found changes nothing.
     }
-    return { routes, entries };
+    return { routes, entries, graph: { ...reached.graph, calls: reached.spend.calls } };
 }
 
 /**
@@ -613,6 +628,7 @@ async function reach(
     const dirSegs = new Map<string, string[]>();
     const segsOf = (d: string) => dirSegs.get(d) ?? (dirSegs.set(d, d ? d.split('/') : []), dirSegs.get(d)!);
     let reads = 0;
+    let stopped: GraphOutcome['stopped'] | undefined;
     while (reads < maxReads && !outOfTime() && spend.callsLeft > 0 && spend.scanLeft > 0) {
         // Read next the unread files nearest what the walk has reached so far (routes-looking files first).
         const rev = reverseEdges(nodes);
@@ -624,11 +640,17 @@ async function reach(
             if (!w.routes.length) unresolved++;
         }
         // Every target already reaches a route: the nearest ones are known, more reads would only add farther ones.
-        if (!unresolved) break;
+        if (!unresolved) {
+            stopped = 'routes';
+            break;
+        }
         wanted.forEach((t) => reached.add(t));
         const targetDirs = [...new Set([...reached].map(dirOf))].slice(0, 200).map(segsOf);
         const unread = candidates.filter((p) => !nodes.has(p));
-        if (!unread.length) break;
+        if (!unread.length) {
+            stopped = 'exhausted';
+            break;
+        }
         const score = new Map<string, number>();
         for (const d of new Set(unread.map(dirOf))) {
             const s = segsOf(d);
@@ -664,5 +686,6 @@ async function reach(
         const routes = walk(t, nodes, rev).routes.slice(0, IMPORT_GRAPH_LIMITS.routesPerFile);
         if (routes.length) out[t] = routes;
     }
-    return { routes: out, nodes, view, changedTexts, spend };
+    stopped ??= outOfTime() ? 'time' : reads >= maxReads ? 'reads' : spend.callsLeft <= 0 ? 'calls' : spend.scanLeft <= 0 ? 'scan' : 'routes';
+    return { routes: out, nodes, view, changedTexts, spend, graph: { stopped, reads, calls: spend.calls } };
 }

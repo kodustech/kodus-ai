@@ -27,7 +27,7 @@ import { READ_LIMITS, type RepoReader, RepoPathError, repoPath } from './repo-re
 import { SEARCH_LIMITS, searchCode } from './code-search';
 import { changedLinesByFile, mergeRanges, type Range, WINDOW_LIMITS, windowedView } from './file-window';
 import type { EntryCandidate } from './import-graph/entry-finder';
-import { entriesReaching, type ImportGraphBudget, type ReachedRoute } from './import-graph/reach';
+import { entriesReaching, type GraphOutcome, type ImportGraphBudget, type ReachedRoute } from './import-graph/reach';
 
 export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
 /**
@@ -677,6 +677,8 @@ export interface FinderOutcome {
     filesWithRoutes: number;
     candidates: number;
     ms: number;
+    /** Why the import graph stopped reading and what it read; absent when no file was unmapped. */
+    graph?: GraphOutcome;
 }
 
 /**
@@ -709,19 +711,20 @@ export async function planTests(
     const unmapped = unmappedFilesOf(input.request.entryPoints);
     const lines = changedLinesByFile(input.request.diff);
     const finderStarted = Date.now();
-    const { routes: reachedBy, entries } = unmapped.length
+    const { routes: reachedBy, entries, graph } = unmapped.length
         ? await entriesReaching(
               { base: deps.base, head: deps.head, cacheKey: `${input.repositoryName}@${input.baseSha}`, ...(input.signal ? { signal: input.signal } : {}), ...(input.importGraph ? { budget: input.importGraph } : {}) },
               input.request.changedPaths,
               unmapped,
               (path) => lines.get(path)?.head ?? [],
           )
-        : { routes: {}, entries: {} };
+        : { routes: {}, entries: {}, graph: undefined };
     const finder: FinderOutcome = {
         unmapped: unmapped.length,
         filesWithRoutes: Object.keys(reachedBy).length,
         candidates: Object.values(entries).reduce((n, list) => n + list.length, 0),
         ms: Date.now() - finderStarted,
+        ...(graph ? { graph } : {}),
     };
     const environmentNotes = await readEnvironmentNotes(deps.base);
     state.routesFound = Object.keys(reachedBy).length > 0 || Object.keys(entries).length > 0;

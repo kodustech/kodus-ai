@@ -1,6 +1,6 @@
 import type { RepoReader } from '../repo-reader';
 import { RepoPathError } from '../repo-reader';
-import { IMPORT_GRAPH_LIMITS, ImportGraphCache, routesReaching } from './reach';
+import { entriesReaching, IMPORT_GRAPH_LIMITS, ImportGraphCache, routesReaching } from './reach';
 
 const treeOf = (files: Record<string, string>, opts: { paths?: boolean; batch?: boolean } = {}): RepoReader & { reads: string[]; calls: number } => {
     const reads: string[] = [];
@@ -272,6 +272,32 @@ export default [
         } finally {
             clock.mockRestore();
         }
+    });
+
+    it('tells the caller it stopped at the 15 s cap and how many files it read', async () => {
+        let now = 1_000_000;
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const base = treeOf(farImporter());
+            const read = base.read;
+            base.read = async (path, max) => ((now += 100), read(path, max));
+            const { graph } = await entriesReaching({ base }, ['src/a/target.ts'], ['src/a/target.ts']);
+            expect(graph?.stopped).toBe('time');
+            expect(graph?.reads).toBeGreaterThan(100);
+            expect(graph?.reads).toBeLessThan(200);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it('tells the caller it stopped at the read budget', async () => {
+        const { graph } = await entriesReaching({ base: treeOf(farImporter(), { batch: true }), budget: { reads: 100 } }, ['src/a/target.ts'], ['src/a/target.ts']);
+        expect(graph).toMatchObject({ stopped: 'reads', reads: 100 });
+    });
+
+    it('tells the caller it stopped because every changed file reached a route', async () => {
+        const { graph } = await entriesReaching({ base: treeOf(NEST) }, ['src/orders/orders.service.ts'], ['src/orders/orders.service.ts']);
+        expect(graph?.stopped).toBe('routes');
     });
 
     it('reads only the changed file again for a second round on a commit it already read', async () => {
