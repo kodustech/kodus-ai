@@ -9,6 +9,7 @@ import {
     ChangedFilesOptions,
     ChangedFilesSource,
     IPullRequestManagerService,
+    ReviewedBase,
 } from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { CacheService } from '@libs/core/cache/cache.service';
@@ -70,7 +71,7 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
         pullRequest: any,
         ignorePaths?: string[],
         lastCommit?: string,
-        reviewedBaseBranch?: string,
+        reviewedBase?: ReviewedBase,
         options?: ChangedFilesOptions,
     ): Promise<FileChange[]> {
         try {
@@ -82,7 +83,7 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
                     repository,
                     pullRequest,
                     lastCommit,
-                    reviewedBaseBranch,
+                    reviewedBase,
                     options?.onDiffSource,
                     // Removed files leave the list below; only a caller that
                     // reads them asks for the ones the PR no longer lists.
@@ -315,7 +316,7 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
         repository: { name: string; id: any; fullName?: string },
         pullRequest: any,
         lastCommit?: string,
-        reviewedBaseBranch?: string,
+        reviewedBase?: ReviewedBase,
     ): Promise<FileChange[]> {
         try {
             let changedFiles: FileChange[];
@@ -326,7 +327,7 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
                     repository,
                     pullRequest,
                     lastCommit,
-                    reviewedBaseBranch,
+                    reviewedBase,
                 );
             } else {
                 changedFiles =
@@ -376,7 +377,7 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
         },
         pullRequest: any,
         lastCommit: string | Commit,
-        reviewedBaseBranch?: string,
+        reviewedBase?: ReviewedBase,
         onDiffSource?: (source: ChangedFilesSource) => void,
         keepRemovedFiles = false,
     ): Promise<FileChange[]> {
@@ -399,11 +400,12 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
             return changedFiles;
         }
 
-        // The earlier diff would be read against the new base branch, as in
-        // ValidateNewCommitsStage.
+        // Without the base commit, the earlier diff would be read against the
+        // new base branch, as in ValidateNewCommitsStage.
         const retargeted =
-            !!reviewedBaseBranch &&
-            reviewedBaseBranch !== pullRequest?.base?.ref;
+            !reviewedBase?.sha &&
+            !!reviewedBase?.branch &&
+            reviewedBase.branch !== pullRequest?.base?.ref;
         const interdiff =
             lastCommitSha && !retargeted
                 ? await this.getRebaseInterdiff(
@@ -411,17 +413,15 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
                       repository,
                       pullRequest,
                       lastCommitSha,
+                      reviewedBase?.sha,
                   )
                 : null;
-        // #2319: an interdiff cannot show a removed reviewed change, so a
-        // push with one is reviewed whole, as ValidateNewCommitsStage does.
-        const useInterdiff = !!interdiff && !interdiff.revertedFiles.length;
 
-        // With removals the interdiff has already read the whole PR.
-        const files = useInterdiff
+        // A file that lost a reviewed change comes back whole from the
+        // interdiff (#2319, #2872); the others keep only what is new.
+        const files = interdiff
             ? interdiff.files
-            : (interdiff?.currentFiles ??
-              (await this.codeManagementService.getFilesByPullRequestId({
+            : await this.codeManagementService.getFilesByPullRequestId({
                   organizationAndTeamData,
                   repository,
                   prNumber: pullRequest?.number,
@@ -429,20 +429,25 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
                   ...(pullRequest?.base?.sha
                       ? { baseSha: pullRequest.base.sha }
                       : {}),
-              })));
+              });
         // Not `[]`: that would skip the review as a PR with nothing new.
         // Readers answer an unreadable whole-PR list with `[]` too.
-        if (!files || (!useInterdiff && !files.length)) {
+        if (!files || (!interdiff && !files.length)) {
             throw new PullRequestChangesUnreadableError(
                 pullRequest?.number,
                 lastCommitSha,
             );
         }
 
-        onDiffSource?.(useInterdiff ? 'interdiff' : 'full');
+        // A file read whole does not say what changed since the review, so
+        // the implementation check must not read the list as an interdiff.
+        const revertedFiles = interdiff?.revertedFiles ?? [];
+        onDiffSource?.(
+            interdiff && !revertedFiles.length ? 'interdiff' : 'full',
+        );
 
         this.logger.warn({
-            message: `Diff of PR#${pullRequest?.number} since the last review was unreadable; reviewing ${useInterdiff ? 'its changes since then' : 'the whole PR'}`,
+            message: `Diff of PR#${pullRequest?.number} since the last review was unreadable; reviewing ${interdiff ? 'its changes since then' : 'the whole PR'}`,
             context: PullRequestHandlerService.name,
             metadata: {
                 organizationId: organizationAndTeamData?.organizationId,
@@ -454,9 +459,11 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
                 ...(pullRequest?.base?.sha
                     ? { baseSha: pullRequest.base.sha }
                     : {}),
-                fallback: useInterdiff ? 'interdiff' : 'full',
+                fallback: interdiff ? 'interdiff' : 'full',
+                previousDiffBase: interdiff?.previousDiffBase,
                 retargeted,
-                revertedFiles: interdiff?.revertedFiles.length ?? 0,
+                revertedFiles: revertedFiles.length,
+                revertedFileNames: revertedFiles.slice(0, 20),
                 files: files.length,
                 reason: 'incremental_diff_unavailable',
             },
@@ -475,15 +482,24 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
         },
         pullRequest: any,
         previousHeadSha: string,
+        reviewedBaseSha?: string,
     ): Promise<
-        (RebaseInterdiffResult & { currentFiles: FileChange[] }) | null
+        | (RebaseInterdiffResult & {
+              currentFiles: FileChange[];
+              previousDiffBase: 'reviewed_sha' | 'base_branch';
+          })
+        | null
     > {
+        // The base commit the review read the PR against, when stored: the
+        // base branch's tip moves when that branch is rewritten (a stacked
+        // PR's lower branch) and then reads its commits into the old diff.
         const previous =
             await this.codeManagementService.getPullRequestFilesAtCommit({
                 organizationAndTeamData,
                 repository,
                 prNumber: pullRequest?.number,
                 baseBranch: pullRequest?.base?.ref,
+                ...(reviewedBaseSha ? { baseSha: reviewedBaseSha } : {}),
                 headSha: previousHeadSha,
             });
         if (!previous) return null;
@@ -496,7 +512,11 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
         // An empty current diff is a failed read, not a PR with nothing in it.
         if (!current.length) return null;
 
-        return { ...rebaseInterdiff(current, previous), currentFiles: current };
+        return {
+            ...rebaseInterdiff(current, previous),
+            currentFiles: current,
+            previousDiffBase: reviewedBaseSha ? 'reviewed_sha' : 'base_branch',
+        };
     }
 
     /**

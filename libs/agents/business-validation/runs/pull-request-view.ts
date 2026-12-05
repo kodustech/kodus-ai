@@ -57,11 +57,20 @@ export interface PullRequestBusinessLogic {
     >;
     /** What the check before this one had met, to show progress. */
     previous?: { met: number; total: number };
+    /** A re-check after this result that was skipped: the result above still stands. */
+    skippedSince?: {
+        checkedAt: string;
+        notChecked?: NotCheckedReason;
+        notCheckedReason?: string;
+    };
 }
 
 /** The runs the PR page reads: the latest, the last validated one before it, and how many there were. */
 export interface PullRequestRuns {
+    /** The run that stands for the PR's result (`standingRank`). */
     latest?: ValidationRunRecord;
+    /** A skipped run newer than `latest`. */
+    skippedSince?: ValidationRunRecord;
     previousValidated?: ValidationRunRecord;
     checks: number;
 }
@@ -76,16 +85,31 @@ const firstPlace = (evidence: CodeLocation[] = []) =>
  */
 export function pullRequestView({
     latest,
+    skippedSince,
     previousValidated,
     checks,
 }: PullRequestRuns): PullRequestBusinessLogic | undefined {
     if (!latest) {
         return undefined;
     }
+    const skipped = skippedSince ? notChecked(skippedSince) : undefined;
     const base = {
         checkedAt: latest.createdAt.toISOString(),
         ...(latest.headSha ? { headSha: latest.headSha } : {}),
         checks,
+        ...(skippedSince
+            ? {
+                  skippedSince: {
+                      checkedAt: skippedSince.createdAt.toISOString(),
+                      ...(skipped
+                          ? {
+                                notChecked: skipped.group,
+                                notCheckedReason: skipped.reason,
+                            }
+                          : {}),
+                  },
+              }
+            : {}),
     };
     if (latest.outcome !== 'validated') {
         const why = notChecked(latest);
@@ -133,7 +157,10 @@ export function pullRequestView({
         ...(previous
             ? {
                   previous: {
-                      met: previous.filter((r) => r.state === 'met').length,
+                      // Counted as the card counts now: a waived one is met.
+                      met: previous.filter(
+                          (r) => r.state === 'met' || r.accepted,
+                      ).length,
                       total: previous.length,
                   },
               }

@@ -121,6 +121,15 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      */
     ultra?: UltraReviewState;
 
+    /** The execution whose Kody Rules findings this retry reused instead of
+     *  running the rules again (#2412); the final comment says so. */
+    kodyRulesReusedFrom?: string;
+
+    /** Whether each comment stage stored its findings; a Kody Rules retry
+     *  reuses only an execution that stored both (#2412). */
+    prLevelSuggestionsSaved?: boolean;
+    fileSuggestionsSaved?: boolean;
+
     codeReviewConfig?: CodeReviewConfig;
     automaticReviewStatus?: AutomaticReviewStatus;
 
@@ -159,6 +168,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
         lastAnalyzedCommit?: any;
         /** Base branch the last review read the PR against. */
         reviewedBaseBranch?: string;
+        /** Base commit the last review read the PR against (#2872). */
+        reviewedBaseSha?: string;
         riskAssessment?: RiskAssessmentResult;
         approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
     };
@@ -236,8 +247,13 @@ export interface CodeReviewPipelineContext extends PipelineContext {
                   unchangedFiles: number;
                   partialFiles: number;
                   uncomparedFiles: number;
+                  /** Files that lost a reviewed change: reviewed whole when
+                   *  still in the PR (#2872). */
+                  revertedFiles: number;
                   hunksKept: number;
                   hunksDropped: number;
+                  /** What the earlier diff was read against (#2872). */
+                  previousDiffBase: 'reviewed_sha' | 'base_branch';
               }
             | { fallback: string };
     };
@@ -307,6 +323,10 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     lineComments?: CommentResult[];
 
     /** Approval policy result for this reviewed head; reused by the finish stage. */
+    mainReviewCompleted?: boolean;
+    noPendingReviewFindings?: boolean;
+    unchangedReviewedHead?: boolean;
+    unresolvedHumanReview?: { commentIds: string[]; metadataKey: string };
     approvalDecision?: ApprovalDecision;
     approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
     approvalReviewSummary?: {

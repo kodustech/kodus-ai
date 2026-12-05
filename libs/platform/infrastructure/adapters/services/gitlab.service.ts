@@ -2762,6 +2762,7 @@ export class GitlabService implements Omit<
             repository,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         } = params;
 
@@ -2771,9 +2772,11 @@ export class GitlabService implements Omit<
             );
 
             // Not straight: from the merge base, so only the MR's own changes.
+            // The base the review saw, when known: a rewritten target branch
+            // (a stacked MR's lower branch) no longer leads there (#2872).
             const comparison = await gitlabAPI.Repositories.compare(
                 repository.id,
-                baseBranch,
+                baseSha || baseBranch,
                 headSha,
                 { straight: false },
             );
@@ -2806,6 +2809,7 @@ export class GitlabService implements Omit<
                     repositoryId: repository?.id,
                     prNumber,
                     baseBranch,
+                    baseSha,
                     headSha,
                     reason: 'compare_failed',
                 },

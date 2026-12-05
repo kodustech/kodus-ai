@@ -169,18 +169,18 @@ const inlineSuggestionsOf = (result: any): any[] =>
         (f: any) => f.validSuggestionsToAnalyze ?? [],
     );
 
-// The rule link's base comes from API_USER_INVITE_BASE_URL, which a local
-// .env sets through dotenv/config: unset it so the links are relative on
-// every machine, as on CI.
-const INVITE_BASE_URL = 'API_USER_INVITE_BASE_URL';
-let savedInviteBaseUrl: string | undefined;
+// The Kody rule link is built on API_USER_INVITE_BASE_URL; the expected
+// comments use the relative link, so a developer's .env must not leak in.
+const inviteBaseUrl = process.env.API_USER_INVITE_BASE_URL;
 beforeAll(() => {
-    savedInviteBaseUrl = process.env[INVITE_BASE_URL];
-    delete process.env[INVITE_BASE_URL];
+    delete process.env.API_USER_INVITE_BASE_URL;
 });
 afterAll(() => {
-    if (savedInviteBaseUrl === undefined) delete process.env[INVITE_BASE_URL];
-    else process.env[INVITE_BASE_URL] = savedInviteBaseUrl;
+    if (inviteBaseUrl === undefined) {
+        delete process.env.API_USER_INVITE_BASE_URL;
+    } else {
+        process.env.API_USER_INVITE_BASE_URL = inviteBaseUrl;
+    }
 });
 
 let runSpy: jest.SpyInstance;

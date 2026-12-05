@@ -1,3 +1,4 @@
+import { isHumanReviewLabelName } from '@libs/code-review/domain/approval/human-review-label-name';
 import { isDeepStrictEqual } from 'node:util';
 import { CreateOrUpdateParametersUseCase } from '@libs/organization/application/use-cases/parameters/create-or-update-use-case';
 import {
@@ -139,6 +140,10 @@ import { routesForLegacyMode } from '@libs/code-review/domain/review-mode';
 import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
 import { approvalPoliciesSchema } from '@libs/core/infrastructure/config/types/general/approval-policies';
 import { REVIEW_SETTINGS_INHERITABLE_FIELDS } from '@libs/core/infrastructure/config/types/general/risk-assessment';
+import {
+    hasRetiredSuggestionControl,
+    withoutRetiredSuggestionControl,
+} from '@libs/common/utils/codeReview/retired-suggestion-control';
 
 const INHERITABLE_REVIEW_FIELDS = new Set<string>(
     REVIEW_SETTINGS_INHERITABLE_FIELDS,
@@ -197,6 +202,14 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
     > {
         try {
             const { organizationAndTeamData, configValue, repositoryId } = body;
+            if (
+                configValue.humanReviewLabelName !== undefined &&
+                !isHumanReviewLabelName(configValue.humanReviewLabelName)
+            ) {
+                throw new BadRequestException(
+                    'Use a GitHub label of 1–50 characters on one line without leading or trailing spaces.',
+                );
+            }
             if (
                 body.inheritFields !== undefined &&
                 (!Array.isArray(body.inheritFields) ||
@@ -1109,7 +1122,9 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
 
         const { config: sanitizedConfigValue, alignedPaths } =
             alignPromptOverridesWithParent(
-                this.stripCustomMessagesFromConfig(configValue),
+                // The DTO still accepts the retired suggestionControl keys;
+                // past the strip the value is a plain config delta.
+                this.stripUnstoredKeysFromConfig(configValue) as ConfigDelta,
                 defaultConfig,
             );
         this.logAlignedPromptOverrides(
@@ -1118,7 +1133,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             'global',
         );
 
-        const updatedConfigValue = this.stripCustomMessagesFromConfig(
+        const updatedConfigValue = this.stripUnstoredKeysFromConfig(
             deepDifference(defaultConfig, sanitizedConfigValue),
         );
         this.preserveCanonicalReviewChoices(
@@ -1274,13 +1289,13 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
     ) {
         const resolver = new ConfigResolver(codeReviewConfigs);
 
-        const parentConfig = this.stripCustomMessagesFromConfig(
+        const parentConfig = this.stripUnstoredKeysFromConfig(
             await resolver.getResolvedParentConfig(repositoryId, directoryId),
         );
 
         const { config: sanitizedIncomingConfig, alignedPaths } =
             alignPromptOverridesWithParent(
-                this.stripCustomMessagesFromConfig(newConfigValue),
+                this.stripUnstoredKeysFromConfig(newConfigValue),
                 parentConfig,
             );
         this.logAlignedPromptOverrides(
@@ -1300,22 +1315,42 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             level = ConfigLevel.DIRECTORY;
             repository = resolver.findRepository(repositoryId);
             directory = resolver.findDirectory(repository, directoryId);
-            oldConfig = this.stripCustomMessagesFromConfig(
+            oldConfig = this.stripUnstoredKeysFromConfig(
                 directory.configs ?? {},
             );
             isCreation = !directory.isSelected;
         } else if (repositoryId) {
             level = ConfigLevel.REPOSITORY;
             repository = resolver.findRepository(repositoryId);
-            oldConfig = this.stripCustomMessagesFromConfig(
+            oldConfig = this.stripUnstoredKeysFromConfig(
                 repository.configs ?? {},
             );
             isCreation = !repository.isSelected;
         } else {
             level = ConfigLevel.GLOBAL;
-            oldConfig = this.stripCustomMessagesFromConfig(
+            oldConfig = this.stripUnstoredKeysFromConfig(
                 codeReviewConfigs.configs ?? {},
             );
+        }
+
+        const storedLevelConfig =
+            level === ConfigLevel.DIRECTORY
+                ? directory?.configs
+                : level === ConfigLevel.REPOSITORY
+                  ? repository?.configs
+                  : codeReviewConfigs.configs;
+        if (hasRetiredSuggestionControl(storedLevelConfig)) {
+            this.logger.debug({
+                message: 'Dropping retired suggestionControl keys on save',
+                context: UpdateOrCreateCodeReviewParameterUseCase.name,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    level,
+                    repositoryId,
+                    directoryId,
+                },
+            });
         }
 
         // During sync the centralized config file is the source of truth, so
@@ -1367,13 +1402,13 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             sanitizedIncomingConfig,
             inheritFields,
         );
-        const newResolvedConfig = this.stripCustomMessagesFromConfig(
+        const newResolvedConfig = this.stripUnstoredKeysFromConfig(
             actor?.source === 'sync'
                 ? deepMerge(parentConfig, mergeIncomingConfig)
                 : deepMerge(parentConfig, mergeOldConfig, mergeIncomingConfig),
         );
 
-        const newDelta = this.stripCustomMessagesFromConfig(
+        const newDelta = this.stripUnstoredKeysFromConfig(
             deepDifference(parentConfig, newResolvedConfig),
         );
         this.preserveCanonicalReviewChoices(
@@ -1729,13 +1764,14 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             );
 
         const existingScopedConfigWithoutCustomMessages =
-            this.stripCustomMessagesFromConfig(
+            this.stripUnstoredKeysFromConfig(
                 (existingScopedConfigFileContent ||
                     {}) as CreateOrUpdateCodeReviewParameterDto['configValue'],
             );
 
-        const oldDeltaWithoutCustomMessages =
-            this.stripCustomMessagesFromConfig(params.oldDelta || {});
+        const oldDeltaWithoutCustomMessages = this.stripUnstoredKeysFromConfig(
+            params.oldDelta || {},
+        );
 
         const configBaseWithRemovals = this.applyDeltaKeyRemovals({
             existingScopedConfig:
@@ -1748,7 +1784,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             nextDelta: (params.newDelta as Record<string, any>) || {},
         });
 
-        const mergedConfigFileContent = this.stripCustomMessagesFromConfig(
+        const mergedConfigFileContent = this.stripUnstoredKeysFromConfig(
             deepMerge(configBaseWithRemovals || {}, params.newDelta || {}),
         );
 
@@ -1773,8 +1809,12 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
 
         if (
             !folderRenamePending &&
+            // Retired keys alone are no reason to open a PR: they drop out
+            // with the next real change.
             this.hasNoScopedConfigChanges(
-                existingScopedConfigFileContent,
+                withoutRetiredSuggestionControl(
+                    existingScopedConfigFileContent,
+                ),
                 configFileContent,
                 params.level === ConfigLevel.GLOBAL,
             )
@@ -2293,7 +2333,12 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
         );
     }
 
-    private stripCustomMessagesFromConfig<T>(config: T): T {
+    /**
+     * Keys a config level never stores: `customMessages` (kept elsewhere) and
+     * the retired `suggestionControl` keys, which old configs and old CLI
+     * versions still send.
+     */
+    private stripUnstoredKeysFromConfig<T>(config: T): T {
         if (!config || typeof config !== 'object' || Array.isArray(config)) {
             return config;
         }
@@ -2303,7 +2348,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             unknown
         >;
 
-        return rest as T;
+        return withoutRetiredSuggestionControl(rest) as T;
     }
 
     private isSelectionOnlyConfigPayload(

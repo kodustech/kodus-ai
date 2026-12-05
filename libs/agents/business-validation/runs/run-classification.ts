@@ -32,6 +32,45 @@ export function latestPerPr(
     return latest;
 }
 
+/**
+ * How well a run stands for its PR's result, as Kody's comment on the PR
+ * shows it: a verdict written on the PR (2) over one from the CLI, which
+ * never writes to the PR (1), over a skip, which leaves the comment as it
+ * was (0). A re-check that was skipped doesn't take a verdict away. A
+ * "Test on a pull request" preview carries the CLI door but, once posted,
+ * wrote the comment: its `previewId` puts it on the PR.
+ */
+export function standingRank(
+    run: Pick<ValidationRunRecord, 'door' | 'outcome' | 'previewId'>,
+): number {
+    if (run.outcome === 'skipped') {
+        return 0;
+    }
+    return run.door === 'cli' && !run.previewId ? 1 : 2;
+}
+
+/**
+ * Each PR's standing run, from runs sorted newest first: the newest of its
+ * best rank. What every "delivered as asked" view reads, so the Cockpit, its
+ * lists and the PR page agree with the comment on the PR. Newest first.
+ */
+export function standingPerPr(
+    runs: ValidationRunRecord[],
+): ValidationRunRecord[] {
+    const best = new Map<PrKey, ValidationRunRecord>();
+    for (const run of runs) {
+        const key = prKey(run);
+        if (!key) {
+            continue;
+        }
+        const held = best.get(key);
+        if (!held || standingRank(run) > standingRank(held)) {
+            best.set(key, run);
+        }
+    }
+    return newestFirst([...best.values()]);
+}
+
 /** Runs newest first. */
 export function newestFirst(
     runs: ValidationRunRecord[],

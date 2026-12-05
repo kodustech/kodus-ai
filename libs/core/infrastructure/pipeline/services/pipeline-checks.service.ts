@@ -31,6 +31,10 @@ export const checkStageMap = {
             'Reviewing file-level changes: analyzing each modified file for issues and improvement suggestions.',
     },
 
+    _humanApprovalRequired: {
+        title: 'Kody review passed · Human approval required',
+        summary: 'Human approval required.',
+    },
     _pipelineEndSuccess: {
         title: 'Code Review Complete',
         summary:

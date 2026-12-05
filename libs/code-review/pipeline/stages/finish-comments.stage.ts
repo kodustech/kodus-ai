@@ -2,6 +2,7 @@ import {
     ultraDegradedNotice,
     ultraFallbackInfoLine,
 } from '@libs/ee/ultra-review/ultra-review-messages';
+import { KODY_RULES_REUSED_LINE } from '../services/kody-rules-reuse.service';
 import { reviewsOnlyIgnoredFiles } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import { Injectable, Inject } from '@nestjs/common';
 import {
@@ -538,9 +539,13 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
 
         await this.postTraceComment(context);
 
+        const kodyRulesReusedLine = context.kodyRulesReusedFrom
+            ? KODY_RULES_REUSED_LINE
+            : undefined;
         const extraLine =
-            [ultraInfoLine, summaryMissingLine].filter(Boolean).join('\n\n') ||
-            undefined;
+            [ultraInfoLine, kodyRulesReusedLine, summaryMissingLine]
+                .filter(Boolean)
+                .join('\n\n') || undefined;
 
         const { reviewFailed, reviewHasPartialErrors } =
             classifyErrors(context);

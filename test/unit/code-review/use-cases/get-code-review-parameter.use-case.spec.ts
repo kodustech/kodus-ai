@@ -305,4 +305,61 @@ describe('GetCodeReviewParameterUseCase', () => {
             mockCodeBaseConfigService.getKodusConfigFile,
         ).not.toHaveBeenCalled();
     });
+
+    it('returns no retired suggestionControl key from any level', async () => {
+        const retired = {
+            groupingMode: 'smart',
+            limitationType: 'pr',
+            maxSuggestions: 3,
+            severityLimits: { low: 0, medium: 0, high: 2, critical: 0 },
+        };
+        mockParametersService.findByKey.mockResolvedValue({
+            toObject: () => ({
+                createdAt: new Date('2025-09-10T00:00:00.000Z'),
+                configValue: {
+                    configs: {
+                        suggestionControl: {
+                            ...retired,
+                            severityLevelFilter: 'high',
+                        },
+                    },
+                    repositories: [
+                        {
+                            id: 'repo-1',
+                            name: 'repo-1',
+                            configs: {
+                                kodusConfigFileOverridesWebPreferences: true,
+                                suggestionControl: retired,
+                            },
+                            directories: [
+                                {
+                                    id: 'dir-1',
+                                    path: 'src',
+                                    configs: {
+                                        suggestionControl: {
+                                            maxSuggestions: 1,
+                                        },
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                },
+            }),
+        });
+        // The repository's kodus-config.yml still carries them too.
+        mockCodeBaseConfigService.getKodusConfigFile.mockResolvedValue({
+            suggestionControl: { ...retired },
+        });
+
+        const result = await execute();
+
+        const body = JSON.stringify(result.configValue);
+        for (const key of Object.keys(retired)) {
+            expect(body).not.toContain(`"${key}"`);
+        }
+        expect(
+            result.configValue.configs.suggestionControl.severityLevelFilter,
+        ).toEqual(expect.objectContaining({ value: 'high', level: 'global' }));
+    });
 });

@@ -1,4 +1,8 @@
 import { traceparentFor } from '@libs/runtime/telemetry/runtime-telemetry';
+import {
+    reviewProviderHost,
+    HumanReviewReconciliationService,
+} from '@libs/platform/application/services/human-review-reconciliation.service';
 import { classifyGitHubError } from '@libs/core/workflow/domain/errors/classify-github-error';
 import { reviewCommandAccess } from '@libs/platform/application/services/commenter-access';
 import { isRateLimitError } from '@libs/core/workflow/domain/errors/rate-limit.error';
@@ -85,6 +89,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         private readonly syncAllRepositoriesUseCase: SyncAllRepositoriesUseCase,
         @Optional()
         private readonly enqueueAstGraphUpdateOnMergedUseCase?: EnqueueAstGraphUpdateOnMergedUseCase,
+        private readonly humanReviewReconciliation?: HumanReviewReconciliationService,
         // Provided only where Kody Runtime is on (RuntimePullRequestGateModule);
         // without it no pull request event is written for the Runtime.
         @Optional()
@@ -353,6 +358,24 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 correlationId: params.correlationId,
             });
 
+            const providerHost = reviewProviderHost(prUrl);
+            if (
+                providerHost &&
+                ['synchronize', 'reopened', 'closed'].includes(payload.action)
+            ) {
+                await this.humanReviewReconciliation?.refresh(
+                    {
+                        providerHost,
+                        repository,
+                        prNumber,
+                        organizationAndTeamData:
+                            context.organizationAndTeamData,
+                        teamAutomationId: context.teamAutomationId,
+                    },
+                    payload.action === 'reopened',
+                    true,
+                );
+            }
             if (this.enqueueCodeReviewJobUseCase) {
                 this.enqueueCodeReviewJobUseCase
                     .execute({

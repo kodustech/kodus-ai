@@ -208,6 +208,8 @@ export const codeReviewConfigRemovePropertiesNotInType = (
         "approvalRiskActive",
         "approvalRiskInstructions",
         "approvalSensitivePaths",
+        "humanReviewLabelEnabled",
+        "humanReviewLabelName",
         "suggestionControl",
         "summary",
         "isRequestChangesActive",

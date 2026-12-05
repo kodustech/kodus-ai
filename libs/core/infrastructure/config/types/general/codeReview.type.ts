@@ -194,6 +194,8 @@ export type CodeSuggestion = {
     brokenKodyRulesIds?: string[];
     /** Earlier Kody suggestion on this PR that this one revises (#2039/#2020). */
     revisesSuggestionId?: string;
+    /** The review execution that produced it; absent before #2412. */
+    executionId?: string;
     clusteringInformation?: {
         type?: ClusteringType;
         relatedSuggestionsIds?: string[];
@@ -830,17 +832,8 @@ export interface SummaryConfig {
 }
 
 export interface SuggestionControlConfig {
-    groupingMode?: GroupingModeSuggestions;
-    limitationType?: LimitationType;
-    maxSuggestions: number;
     severityLevelFilter?: SeverityLevel;
-    applyFiltersToKodyRules?: boolean; // Default: false - Applies ALL filters (severity + quantity) to Kody Rules
-    severityLimits?: {
-        low: number;
-        medium: number;
-        high: number;
-        critical: number;
-    };
+    applyFiltersToKodyRules?: boolean; // Default: false - applies the severity filter to Kody Rules too
 }
 
 /**
@@ -955,6 +948,8 @@ export type CodeReviewConfig = {
     /** When enabled, only a low-risk judgment on the reviewed head can approve. */
     approvalRiskActive?: boolean;
     approvalRiskInstructions?: string;
+    humanReviewLabelEnabled?: boolean;
+    humanReviewLabelName?: string;
     /** Explicit team vetoes, independent of the calculated area map. */
     approvalSensitivePaths?: string[];
     kodusConfigFileOverridesWebPreferences: boolean;

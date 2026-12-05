@@ -1,3 +1,7 @@
+import {
+    humanReviewLabelMaxLength,
+    humanReviewLabelPattern,
+} from '@libs/code-review/domain/approval/human-review-label-name';
 import { Transform, Type } from 'class-transformer';
 import { MAX_RISK_CRITERIA } from '@libs/core/infrastructure/config/types/general/risk-rule-ids';
 import {
@@ -167,21 +171,30 @@ class SeverityLimitsDto {
 }
 
 class SuggestionControlConfigDto {
+    // groupingMode, limitationType, maxSuggestions and severityLimits are
+    // retired: still accepted so old CLI versions keep saving
+    // (forbidNonWhitelisted would answer 400), then dropped before storing.
     @IsOptional()
     @IsEnum(GroupingModeSuggestions)
     @ApiPropertyOptional({
         enum: GroupingModeSuggestions,
         enumName: 'GroupingModeSuggestions',
+        deprecated: true,
     })
     groupingMode?: GroupingModeSuggestions;
 
     @IsOptional()
     @IsEnum(LimitationType)
-    @ApiPropertyOptional({ enum: LimitationType, enumName: 'LimitationType' })
+    @ApiPropertyOptional({
+        enum: LimitationType,
+        enumName: 'LimitationType',
+        deprecated: true,
+    })
     limitationType?: LimitationType;
 
     @IsOptional()
     @IsNumber()
+    @ApiPropertyOptional({ deprecated: true })
     maxSuggestions?: number;
 
     @IsOptional()
@@ -196,6 +209,7 @@ class SuggestionControlConfigDto {
     @IsOptional()
     @ValidateNested()
     @Type(() => SeverityLimitsDto)
+    @ApiPropertyOptional({ deprecated: true })
     severityLimits?: SeverityLimitsDto;
 }
 
@@ -1021,6 +1035,16 @@ class CodeReviewConfigWithoutLLMProviderDto {
     @ArrayMaxSize(100)
     @IsString({ each: true })
     approvalSensitivePaths?: string[];
+
+    @IsOptional()
+    @IsBoolean()
+    humanReviewLabelEnabled?: boolean;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(humanReviewLabelMaxLength)
+    @Matches(humanReviewLabelPattern)
+    humanReviewLabelName?: string;
 
     @IsOptional()
     @IsBoolean()

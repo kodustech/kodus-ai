@@ -33,7 +33,10 @@ export default {
     // (Jest rejects `maxWorkers: undefined`, so CI leaves the key out.)
     ...(process.env.CI ? {} : { maxWorkers: '50%' }),
     // Restart a worker that holds more than 1GB between test files, so a
-    // long run does not grow until the machine swaps.
+    // long run does not grow until the machine swaps or the heap runs out
+    // (in-band, a CI shard of the suite exhausts 4 GB). Jest ignores this
+    // in-band: `pnpm run test` uses `--maxWorkers=1`, not `--runInBand` or
+    // `--detectOpenHandles`.
     workerIdleMemoryLimit: '1GB',
     setupFiles: ['<rootDir>/test/jest.setup.ts'],
     moduleFileExtensions: ['ts', 'tsx', 'js', 'json'],

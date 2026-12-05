@@ -34,6 +34,7 @@ import {
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 import {
     riskApprovalVeto,
+    riskSnapshotMismatch,
     type RiskAssessmentResult,
 } from '@libs/code-review/domain/risk/risk-assessment';
 import type { NormalizedModel } from '@libs/llm/byok-config';
@@ -169,7 +170,28 @@ export class ApprovalPoliciesService {
                 baseSha,
                 description: live,
             });
-            if (currentRiskVeto) return hold(currentRiskVeto);
+            if (currentRiskVeto) {
+                const held = hold(currentRiskVeto);
+                if (
+                    input.risk?.status === 'assessed' &&
+                    input.risk.riskIdentified &&
+                    !riskSnapshotMismatch(input.risk, {
+                        headSha,
+                        baseSha,
+                        description: live,
+                    })
+                ) {
+                    return {
+                        ...held,
+                        decision: {
+                            ...held.decision,
+                            requiresHumanApproval: true,
+                            reviewedMetadataKey: approvalPrMetadataKey(live),
+                        },
+                    };
+                }
+                return held;
+            }
             const needsFiles =
                 policies.some(
                     (policy) =>

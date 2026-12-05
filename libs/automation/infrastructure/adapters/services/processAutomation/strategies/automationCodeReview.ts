@@ -1,3 +1,9 @@
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import {
+    reviewProviderHost,
+    HumanReviewReconciliationService,
+    type HumanReviewTarget,
+} from '@libs/platform/application/services/human-review-reconciliation.service';
 import { getObservability } from '@libs/core/observability';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
@@ -86,6 +92,7 @@ export class AutomationCodeReviewService implements Omit<
         private readonly codeReviewHandlerService: CodeReviewHandlerService,
         private readonly distributedLockService: DistributedLockService,
         private readonly enqueueImplementationCheckUseCase: EnqueueImplementationCheckUseCase,
+        private readonly humanReviewReconciliation?: HumanReviewReconciliationService,
     ) {}
 
     async setup(payload?: any): Promise<any> {
@@ -232,6 +239,7 @@ export class AutomationCodeReviewService implements Omit<
         }
 
         let execution: IAutomationExecution | null = null;
+        let reviewTarget: HumanReviewTarget | undefined;
         let stopHeartbeat: (() => void) | undefined;
 
         try {
@@ -260,10 +268,39 @@ export class AutomationCodeReviewService implements Omit<
                 return 'Code review already in progress for this PR';
             }
 
+            const providerHost = reviewProviderHost(
+                [
+                    pullRequest?.prURL,
+                    pullRequest?.html_url,
+                    pullRequest?.web_url,
+                    pullRequest?.links?.html?.href,
+                    pullRequest?.url,
+                ].find((url) => typeof url === 'string' && url.trim()),
+                platformType,
+            );
+            reviewTarget = providerHost
+                ? {
+                      providerHost,
+                      platform: platformType,
+                      organizationAndTeamData: {
+                          organizationId: orgId,
+                          teamId: organizationAndTeamData.teamId,
+                          integrationId: organizationAndTeamData.integrationId,
+                      },
+                      teamAutomationId,
+                      repository: {
+                          id: repoId,
+                          name: repository.name,
+                          fullName: repository.fullName,
+                      },
+                      prNumber,
+                  }
+                : undefined;
             execution = await this.createAutomationExecution(
                 payload,
                 AutomationStatus.IN_PROGRESS,
                 '',
+                reviewTarget,
             );
 
             if (!execution) {
@@ -297,6 +334,8 @@ export class AutomationCodeReviewService implements Omit<
                     AutomationStatus.ERROR,
                     `Blocked by validation: ${payload.validationError.errorType}`,
                     this._buildExecutionData(payload),
+                    undefined,
+                    reviewTarget,
                 );
                 return `Automation blocked: ${payload.validationError.errorType}`;
             }
@@ -343,6 +382,7 @@ export class AutomationCodeReviewService implements Omit<
                 result,
                 payload,
                 lastExecution?.dataExecution,
+                reviewTarget,
             );
             return 'Automation executed successfully';
         } catch (error) {
@@ -352,7 +392,12 @@ export class AutomationCodeReviewService implements Omit<
             if (isPrReviewInProgressError(error)) {
                 throw error;
             }
-            await this._handleExecutionError(execution, error, payload);
+            await this._handleExecutionError(
+                execution,
+                error,
+                payload,
+                reviewTarget,
+            );
             return 'Error executing automation';
         } finally {
             stopHeartbeat?.();
@@ -490,6 +535,7 @@ export class AutomationCodeReviewService implements Omit<
         payload: any,
         status: AutomationStatus,
         message: string,
+        reviewTarget?: HumanReviewTarget,
     ) {
         const {
             organizationAndTeamData,
@@ -507,6 +553,9 @@ export class AutomationCodeReviewService implements Omit<
                         status,
                         dataExecution: {
                             platformType,
+                            ...(reviewTarget && {
+                                providerHost: reviewTarget.providerHost,
+                            }),
                             organizationAndTeamData,
                             pullRequestNumber: pullRequest?.number,
                             repositoryId: repository?.id,
@@ -531,6 +580,11 @@ export class AutomationCodeReviewService implements Omit<
                 );
             }
 
+            if (result?.execution && reviewTarget)
+                await this.humanReviewReconciliation?.refresh(
+                    reviewTarget,
+                    false,
+                );
             return result?.execution;
         } catch (error: any) {
             // Check for unique constraint violation (PostgreSQL error code 23505)
@@ -569,6 +623,7 @@ export class AutomationCodeReviewService implements Omit<
         message: string,
         data: any,
         stageName?: string,
+        reviewTarget?: HumanReviewTarget,
     ): Promise<boolean> {
         try {
             const errorMessage = [
@@ -588,6 +643,19 @@ export class AutomationCodeReviewService implements Omit<
                 message,
                 stageName,
             );
+            if (reviewTarget) {
+                const track =
+                    status === AutomationStatus.SUCCESS &&
+                    !!(
+                        data.pendingHumanReview ||
+                        (reviewTarget.platform === PlatformType.GITHUB &&
+                            data.humanReview)
+                    );
+                await this.humanReviewReconciliation?.refresh(
+                    reviewTarget,
+                    track,
+                );
+            }
             return true;
         } catch (error) {
             this.logger.error({
@@ -605,6 +673,7 @@ export class AutomationCodeReviewService implements Omit<
         result: any,
         payload: any,
         lastExecutionData?: Record<string, any>,
+        reviewTarget?: HumanReviewTarget,
     ) {
         if (!result) {
             await this.updateAutomationExecution(
@@ -612,6 +681,8 @@ export class AutomationCodeReviewService implements Omit<
                 AutomationStatus.ERROR,
                 'Error processing the pull request: handler returned no result.',
                 this._buildExecutionData(payload, undefined, lastExecutionData),
+                undefined,
+                reviewTarget,
             );
             return;
         }
@@ -624,12 +695,14 @@ export class AutomationCodeReviewService implements Omit<
             lastExecutionData,
         );
 
+        if (reviewTarget) newData.providerHost = reviewTarget.providerHost;
         const persisted = await this.updateAutomationExecution(
             execution,
             finalStatus,
             finalMessage,
             newData,
             'Kody Review Finished',
+            reviewTarget,
         );
 
         if (persisted) {
@@ -764,6 +837,9 @@ export class AutomationCodeReviewService implements Omit<
                 : 'Code review failed.';
         }
 
+        if (finalStatus === AutomationStatus.SUCCESS && result?.humanReview) {
+            return `Kody review passed · Human approval required. ${result.humanReview.reason}`;
+        }
         return (
             result?.statusInfo?.message || 'Automation completed successfully.'
         );
@@ -799,6 +875,7 @@ export class AutomationCodeReviewService implements Omit<
         execution: IAutomationExecution,
         error: any,
         payload: any,
+        reviewTarget?: HumanReviewTarget,
     ) {
         const errorMessage =
             error.message ||
@@ -811,11 +888,14 @@ export class AutomationCodeReviewService implements Omit<
             metadata: payload,
         });
 
+        if (!execution) return;
         await this.updateAutomationExecution(
             execution,
             AutomationStatus.ERROR,
             errorMessage,
             this._buildExecutionData(payload),
+            undefined,
+            reviewTarget,
         );
     }
 
@@ -895,6 +975,14 @@ export class AutomationCodeReviewService implements Omit<
                 approvalPolicyEligibility: result.approvalPolicyEligibility,
             });
         }
+        if (result.unchangedReviewedHead === true)
+            Object.assign(baseData, { unchangedReviewedHead: true });
+        if (result.pendingHumanReview)
+            Object.assign(baseData, {
+                pendingHumanReview: result.pendingHumanReview,
+            });
+        if (result.humanReview)
+            Object.assign(baseData, { humanReview: result.humanReview });
         if (result.approvalReviewSummary) {
             Object.assign(baseData, {
                 approvalReviewSummary: result.approvalReviewSummary,
@@ -920,8 +1008,12 @@ export class AutomationCodeReviewService implements Omit<
             Object.assign(baseData, {
                 lastAnalyzedCommit: result.lastAnalyzedCommit,
                 // What the reviewed commit was compared against; a rebase
-                // reads its earlier diff against the same branch (#2037).
+                // reads its earlier diff against the same base (#2037). The
+                // commit stays right after the branch is rewritten (#2872).
                 reviewedBaseBranch: pullRequest?.base?.ref,
+                ...(result.reviewedBaseSha && {
+                    reviewedBaseSha: result.reviewedBaseSha,
+                }),
                 commentId: result.commentId,
                 noteId: result.noteId,
                 threadId: result.threadId,
