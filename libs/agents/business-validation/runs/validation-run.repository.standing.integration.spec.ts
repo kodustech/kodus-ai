@@ -220,6 +220,41 @@ let connection: Connection | null = null;
             ).toMatchObject({ previewId: 'preview-1', passed: true });
         });
 
+        it("saves a judge timeout's model and limit, and the PR page reads them (#2747)", async () => {
+            await repository.create({
+                ...base(60),
+                door: 'auto',
+                outcome: 'skipped',
+                skipReason: 'judge_timeout',
+                timeout: { model: 'deepseek-v4.1-flash', seconds: 300 },
+                tasks: [],
+            } as never);
+
+            const runs = await view(60);
+
+            expect(runs.latest?.skipReason).toBe('judge_timeout');
+            expect(runs.latest?.timeout).toEqual({
+                model: 'deepseek-v4.1-flash',
+                seconds: 300,
+            });
+        });
+
+        it('saves the documents a task was checked without, and the PR page reads them (#2724)', async () => {
+            const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+            await repository.create({
+                ...base(61),
+                door: 'command',
+                outcome: 'validated',
+                passed: true,
+                tasks: [{ ...task('met'), unreadDocuments: unread }],
+            } as never);
+
+            const runs = await view(61);
+
+            expect(runs.latest?.passed).toBe(true);
+            expect(runs.latest?.tasks[0].unreadDocuments).toEqual(unread);
+        });
+
         it('returns nothing for a PR with no runs', async () => {
             expect(await view(99)).toEqual({ checks: 0 });
         });

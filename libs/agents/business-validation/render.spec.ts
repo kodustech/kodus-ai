@@ -319,6 +319,16 @@ describe('a met task with documents Kody did not read (#2724)', () => {
         );
     });
 
+    it('lists them in the CLI text a coding agent reads', () => {
+        const text = renderCliText(
+            metWith(['artifact #4 qa.md (over the 3-document limit)']),
+        );
+
+        expect(text).toContain(
+            '  NOT READ       artifact #4 qa.md (over the 3-document limit)',
+        );
+    });
+
     it('stays as it was when every document was read', () => {
         const comment = renderComment(metWith(undefined));
 

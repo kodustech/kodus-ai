@@ -396,6 +396,11 @@ export function renderCliText(outcome: BusinessValidationOutcome): string {
                 : '';
             lines.push(`  ${'NOT IN TASK'.padEnd(14)} ${c.change}${where}`);
         }
+        // Not read, so not checked: a coding agent must not take the rest
+        // as the whole task (#2724).
+        for (const doc of check.task.unreadDocuments ?? []) {
+            lines.push(`  ${'NOT READ'.padEnd(14)} ${doc}`);
+        }
     }
     lines.push(
         '',
