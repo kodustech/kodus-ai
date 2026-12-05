@@ -1,3 +1,5 @@
+import { AutomationCodeReviewService } from '@libs/automation/infrastructure/adapters/services/processAutomation/strategies/automationCodeReview';
+import { getMappedPlatform } from '@libs/common/utils/webhooks';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { HumanReviewReconciliation2026120500000100 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120500000100-HumanReviewReconciliation';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
@@ -109,6 +111,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
         it.each([
             ['resolved', PlatformType.GITHUB],
             ['implemented', PlatformType.GITHUB],
+            ['cloud resolved', PlatformType.BITBUCKET],
             ['head changed', PlatformType.GITHUB],
             ...[
                 PlatformType.GITLAB,
@@ -173,24 +176,6 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                         reason: 'Automatic approval is disabled.',
                         commentIds: ['11'],
                     };
-                    await pool.query(
-                        "INSERT INTO automation_execution VALUES ($1,'success',$2,DEFAULT,$3,$4,$5)",
-                        [
-                            uuid,
-                            {
-                                platformType: platform,
-                                providerHost: pr.providerHost,
-                                pendingHumanReview: pending,
-                            },
-                            pr.repository.id,
-                            pr.prNumber,
-                            pr.teamAutomationId,
-                        ],
-                    );
-                    await pool.query(
-                        "INSERT INTO code_review_execution VALUES ($1,'Kody Review Finished','finished')",
-                        [uuid],
-                    );
                     let resolved = false;
                     let implemented = false;
                     const git = {
@@ -239,7 +224,101 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                             }),
                         } as any,
                     );
-                    await service.refresh(pr, true);
+                    const url = live.prURL;
+                    const payloads = {
+                        [PlatformType.GITHUB]: {
+                            pull_request: { number: 42, html_url: url },
+                        },
+                        [PlatformType.FORGEJO]: {
+                            pull_request: { number: 42, html_url: url },
+                        },
+                        [PlatformType.GITLAB]: {
+                            object_attributes: { iid: 42, url },
+                        },
+                        [PlatformType.AZURE_REPOS]: {
+                            resource: { pullRequestId: 42, url },
+                        },
+                        [PlatformType.BITBUCKET]: {
+                            isDataCenterEvent: mode !== 'cloud resolved',
+                            pullrequest: {
+                                id: 42,
+                                links:
+                                    mode === 'cloud resolved'
+                                        ? { html: { href: url } }
+                                        : { self: [{ href: url }] },
+                            },
+                        },
+                    };
+                    const pullRequest = getMappedPlatform(
+                        platform,
+                    ).mapPullRequest({ payload: payloads[platform] as never });
+                    const handler = jest.fn().mockResolvedValueOnce({
+                        statusInfo: { status: 'success' },
+                        pendingHumanReview: pending,
+                    });
+                    const nextRun = randomUUID();
+                    const ids = [uuid, nextRun];
+                    const automation = new AutomationCodeReviewService(
+                        {} as any,
+                        {} as any,
+                        {
+                            find: async () => [],
+                            findLatestExecutionByFilters: async () => null,
+                            createCodeReview: async (run) => {
+                                const id = ids.shift();
+                                await pool.query(
+                                    'INSERT INTO automation_execution VALUES ($1,$2,$3,DEFAULT,$4,$5,$6)',
+                                    [
+                                        id,
+                                        run.status,
+                                        run.dataExecution,
+                                        run.repositoryId,
+                                        run.pullRequestNumber,
+                                        run.teamAutomation.uuid,
+                                    ],
+                                );
+                                return { execution: { uuid: id } };
+                            },
+                            updateCodeReview: async (
+                                { uuid: id },
+                                run,
+                                message,
+                                stage,
+                            ) => {
+                                await pool.query(
+                                    'UPDATE automation_execution SET status=$2,"dataExecution"=$3 WHERE uuid=$1',
+                                    [id, run.status, run.dataExecution],
+                                );
+                                await pool.query(
+                                    'INSERT INTO code_review_execution VALUES ($1,$2,$3)',
+                                    [id, stage, message],
+                                );
+                            },
+                        } as any,
+                        { findOne: async () => ({ name: 'test' }) } as any,
+                        { handlePullRequest: handler } as any,
+                        {
+                            acquire: async () => ({
+                                isReleased: () => false,
+                                release: async () => {},
+                            }),
+                        } as any,
+                        { execute: async () => {} } as any,
+                        service,
+                    );
+                    const run = () =>
+                        automation.run!({
+                            ...pr,
+                            platformType: platform,
+                            pullRequest,
+                            branch: 'feature',
+                            action: 'synchronize',
+                        });
+                    await run();
+                    const [initialTimeline] = await pool.query(
+                        'SELECT message FROM code_review_execution WHERE automation_execution_id=$1',
+                        [uuid],
+                    );
                     expect(
                         (await latest()).dataExecution.humanReview,
                     ).toBeUndefined();
@@ -274,46 +353,42 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     ).toHaveBeenCalledTimes(
                         platform === PlatformType.GITHUB ? 9 : 0,
                     );
-                    const nextRun = randomUUID();
-                    await pool.query(
-                        "INSERT INTO automation_execution VALUES ($1,'in_progress',$2,DEFAULT,$3,$4,$5)",
-                        [
-                            nextRun,
-                            {
-                                platformType: platform,
-                                providerHost: pr.providerHost,
-                            },
-                            pr.repository.id,
-                            pr.prNumber,
-                            pr.teamAutomationId,
-                        ],
-                    );
-                    await service.refresh(pr, false);
-                    expect(
-                        await pool.query(
-                            'SELECT key FROM kodus_workflow.human_review_labels WHERE key=$1',
-                            [scheduled.key],
-                        ),
-                    ).toHaveLength(1);
                     const finalStatus =
                         mode === 'error'
                             ? 'error'
                             : mode === 'new clean'
                               ? 'success'
                               : 'skipped';
-                    await pool.query(
-                        'UPDATE automation_execution SET status=$2,"dataExecution"="dataExecution" || $3::jsonb WHERE uuid=$1',
-                        [
-                            nextRun,
-                            finalStatus,
-                            {
-                                unchangedReviewedHead:
-                                    finalStatus === 'skipped',
-                            },
-                        ],
-                    );
-                    await service.refresh(pr, false);
-                    resolved = mode === 'resolved' || mode === 'head changed';
+                    handler.mockImplementationOnce(async () => {
+                        expect(
+                            await pool.query(
+                                'SELECT key FROM kodus_workflow.human_review_labels WHERE key=$1',
+                                [scheduled.key],
+                            ),
+                        ).toHaveLength(1);
+                        return {
+                            statusInfo: { status: finalStatus },
+                            unchangedReviewedHead: finalStatus === 'skipped',
+                            errors:
+                                finalStatus === 'error'
+                                    ? [{ severity: 'critical' }]
+                                    : [],
+                        };
+                    });
+                    await run();
+                    expect(
+                        await pool.query(
+                            'SELECT status FROM automation_execution WHERE uuid=$1',
+                            [nextRun],
+                        ),
+                    ).toEqual([{ status: finalStatus }]);
+                    resolved = [
+                        'resolved',
+                        'cloud resolved',
+                        'head changed',
+                        'error',
+                        'new clean',
+                    ].includes(mode);
                     implemented = mode === 'implemented';
                     if (mode === 'head changed') live.head.sha = 'newer';
                     await pool.query(
@@ -330,7 +405,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                         expect(
                             result.dataExecution.humanReview,
                         ).toBeUndefined();
-                        expect(timeline.message).toBe('finished');
+                        expect(timeline.message).toBe(initialTimeline.message);
                     } else {
                         expect(result.dataExecution.humanReview).toEqual({
                             headSha: 'clean',
