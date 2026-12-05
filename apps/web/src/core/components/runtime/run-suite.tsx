@@ -7,7 +7,6 @@ import { Metric } from "@components/runtime/section";
 import { StatusChip, TONE_TEXT_CLASS } from "@components/runtime/status-chip";
 import { Button } from "@components/ui/button";
 import { Heading } from "@components/ui/heading";
-import { Input } from "@components/ui/input";
 import {
     Table,
     TableBody,
@@ -55,6 +54,7 @@ import {
     CircleCheckIcon,
     LoaderCircleIcon,
     RotateCcwIcon,
+    SearchIcon,
     TriangleAlertIcon,
 } from "lucide-react";
 import { cn } from "src/core/utils/components";
@@ -353,9 +353,11 @@ const FILTERS: Array<{ value: SpecFilter; label: string }> = [
 const SpecsTable = ({
     run,
     suite,
+    embedded = false,
 }: {
     run: RuntimeRun;
     suite: RuntimeSuiteRun;
+    embedded?: boolean;
 }) => {
     const counts = specCounts(suite);
     const [filter, setFilter] = useState<SpecFilter>("all");
@@ -373,37 +375,51 @@ const SpecsTable = ({
         });
     return (
         <section aria-label="Specs" className="flex flex-col gap-3">
-            <Heading variant="h2" className="text-base">
-                Specs
-            </Heading>
-            <div className="flex flex-wrap items-center gap-2">
+            {!embedded && (
+                <Heading variant="h2" className="text-base">
+                    Specs
+                </Heading>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div
                     role="group"
                     aria-label="Show"
-                    className="flex flex-wrap gap-1.5">
+                    className="border-card-lv3/60 bg-card-lv2/70 inline-flex flex-wrap items-center gap-0.5 rounded-lg border p-0.5">
                     {FILTERS.filter(
                         (f) => f.value === "all" || counts[f.value] > 0,
-                    ).map((f) => (
-                        <Button
-                            key={f.value}
-                            size="xs"
-                            variant={
-                                filter === f.value ? "primary" : "secondary"
-                            }
-                            aria-pressed={filter === f.value}
-                            onClick={() => setFilter(f.value)}>
-                            {f.label} {counts[f.value]}
-                        </Button>
-                    ))}
+                    ).map((f) => {
+                        const active = filter === f.value;
+                        return (
+                            <button
+                                key={f.value}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => setFilter(f.value)}
+                                className={cn(
+                                    "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
+                                    active
+                                        ? "bg-card-lv3 text-text-primary shadow-xs"
+                                        : "text-text-secondary hover:text-text-primary",
+                                )}>
+                                {f.label} {counts[f.value]}
+                            </button>
+                        );
+                    })}
                 </div>
-                <Input
-                    type="search"
-                    aria-label="Search a spec or a test"
-                    placeholder="Search a spec or a test"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    className="min-w-0 flex-1 basis-56"
-                />
+                <div className="relative w-full sm:w-64">
+                    <SearchIcon
+                        aria-hidden
+                        className="text-text-tertiary pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2"
+                    />
+                    <input
+                        type="search"
+                        aria-label="Search a spec or a test"
+                        placeholder="Filter specs…"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        className="border-card-lv3/60 bg-card-lv2/70 text-text-primary placeholder:text-text-tertiary focus:border-primary-light/60 h-8 w-full rounded-lg border pr-3 pl-8 text-xs outline-none transition-colors"
+                    />
+                </div>
             </div>
             <TableContainer>
                 <Table>
@@ -730,7 +746,7 @@ export const RunSuiteTab = ({
                             </span>
                         </summary>
                         <div className="border-card-lv3/45 bg-background/35 border-t p-3">
-                            <SpecsTable run={run} suite={suite} />
+                            <SpecsTable run={run} suite={suite} embedded />
                         </div>
                     </details>
                 )}
