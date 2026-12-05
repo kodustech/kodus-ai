@@ -280,7 +280,7 @@ describe("the Runtime usage content", () => {
         });
         render(<RuntimeUsageContent />);
         fireEvent.click(screen.getByText("Machine usage details"));
-        const suite = screen.getByRole("region", { name: "e2e suite" });
+        const suite = screen.getByRole("region", { name: "Flows" });
         expect(suite).toHaveTextContent("1,840 machine minutes");
         const rows = within(suite)
             .getAllByRole("row")
@@ -292,7 +292,7 @@ describe("the Runtime usage content", () => {
             );
         expect(rows).toEqual([
             ["PR", "First pass on each pull request", "212", "1,140"],
-            ["Baseline", "Whole suite on main, with coverage", "31", "390"],
+            ["Baseline", "All specs on main, with coverage", "31", "390"],
             [
                 "Re-run",
                 "Failed specs again, on the PR and on main",
@@ -301,7 +301,7 @@ describe("the Runtime usage content", () => {
             ],
             [
                 "Shadow",
-                "Whole suite in the background to check selection",
+                "All specs in the background to check selection",
                 "9",
                 "160",
             ],
@@ -320,7 +320,7 @@ describe("the Runtime usage content", () => {
         });
         render(<RuntimeUsageContent />);
         expect(
-            screen.queryByRole("region", { name: "e2e suite" }),
+            screen.queryByRole("region", { name: "Flows" }),
         ).not.toBeInTheDocument();
     });
 

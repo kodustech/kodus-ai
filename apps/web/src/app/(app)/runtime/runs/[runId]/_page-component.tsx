@@ -370,7 +370,7 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                         <LinkTab
                             href={`/runtime/runs/${encodeURIComponent(run.runId)}?tab=${SUITE_TAB}`}
                             active={onSuiteTab}>
-                            e2e suite
+                            Flows
                         </LinkTab>
                     </LinkTabs>
                 )}

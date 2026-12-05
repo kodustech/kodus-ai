@@ -104,7 +104,8 @@ describe("Settings, e2e suite", () => {
 
     it("shows what the recipe says as facts, with the way to edit it, and no control for what the recipe owns", () => {
         show(suite());
-        const recipe = screen.getByRole("region", { name: "From the recipe" });
+        const flows = screen.getByRole("region", { name: "Flows" });
+        const recipe = within(flows).getByRole("region", { name: "From the recipe" });
         for (const text of [
             "Runner",
             "Playwright",

@@ -129,7 +129,7 @@ describe("RunDetailPage", () => {
         it("is not offered for a Run with no suite: the page is what it was", () => {
             show(regressionRun(), regressionView());
             expect(
-                screen.queryByRole("link", { name: "e2e suite" }),
+                screen.queryByRole("link", { name: "Flows" }),
             ).not.toBeInTheDocument();
             expect(
                 screen.queryByRole("navigation", { name: "Run sections" }),
@@ -143,7 +143,7 @@ describe("RunDetailPage", () => {
                 name: "Run sections",
             });
             expect(
-                within(nav).getByRole("link", { name: "e2e suite" }),
+                within(nav).getByRole("link", { name: "Flows" }),
             ).toHaveAttribute(
                 "href",
                 expect.stringContaining("?tab=e2e-suite"),

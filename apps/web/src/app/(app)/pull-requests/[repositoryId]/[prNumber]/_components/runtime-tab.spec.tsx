@@ -99,7 +99,7 @@ it("shows the selected run's suite verdict, failed tests and quarantine decision
     (useRunSuite as jest.Mock).mockReturnValue({ data: suite });
     render(proofTab);
     expect(useRunSuite).toHaveBeenCalledWith("selected", false);
-    const section = within(screen.getByRole("region", { name: "E2E suite" }));
+    const section = within(screen.getByRole("region", { name: "Flows" }));
     expect(section.getByRole("region", { name: "Verdict" })).toHaveTextContent(
         "1 regression",
     );
@@ -117,7 +117,7 @@ it.each([undefined, null])(
         (useRunSuite as jest.Mock).mockReturnValue({ data });
         render(proofTab);
         expect(
-            screen.queryByRole("region", { name: "E2E suite" }),
+            screen.queryByRole("region", { name: "Flows" }),
         ).not.toBeInTheDocument();
         expect(screen.getByText("What Kody tested")).toBeInTheDocument();
     },

@@ -306,12 +306,12 @@ export const InferredRecipe = ({
             {suiteOrigin && (
                 <p
                     role="note"
-                    aria-label="E2e suite origin"
+                    aria-label="Flows configuration source"
                     className="text-text-secondary text-sm break-words">
                     <span className="text-text-primary font-medium">
-                        E2e suite:
+                        Flows:
                     </span>{" "}
-                    Kody copied the suite block from the CI workflow{" "}
+                    Kody copied the Flows configuration from the CI workflow{" "}
                     <code className="font-mono">{suiteOrigin.file}</code>, job{" "}
                     <code className="font-mono">{suiteOrigin.job}</code>: the
                     runner, command, specs and shards it runs there. Check them

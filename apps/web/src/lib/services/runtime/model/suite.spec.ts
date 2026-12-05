@@ -233,7 +233,7 @@ describe("the four key facts", () => {
         expect(full).toEqual({
             label: "Specs run",
             value: "24 of 24",
-            hint: "The whole suite ran: a lockfile changed",
+            hint: "All specs ran: a lockfile changed",
         });
         expect(
             suiteFacts(
@@ -290,8 +290,8 @@ describe("the four key facts", () => {
         for (const state of ["requested", "running"] as const)
             expect(suiteFacts(run({ state, machine: undefined }))[3]).toEqual({
                 label: "Machine time",
-                value: "Measured when the suite ends",
-                hint: "The suite is still running",
+                value: "Measured when the flow run finishes",
+                hint: "The flow run is still in progress",
             });
     });
 });
@@ -459,8 +459,8 @@ describe("the environment settings: facts and the paused banner", () => {
         expect(text(undefined)).toBe("Waiting for the main template to be built");
         expect(text({ sha: MAIN, state: "queued" })).toBe(`Queued for ${MAIN.slice(0, 7)}, not started yet`);
         expect(text({ sha: MAIN, state: "started" })).toBe(`Running on ${MAIN.slice(0, 7)}`);
-        expect(text({ sha: MAIN, state: "skipped", reason: "no_suite" })).toBe(`No suite declared at ${MAIN.slice(0, 7)}, so no baseline ran`);
-        expect(text({ sha: MAIN, state: "skipped", reason: "lazy" })).toBe(`No full run needed at ${MAIN.slice(0, 7)}: the suite and its coverage map are unchanged`);
+        expect(text({ sha: MAIN, state: "skipped", reason: "no_suite" })).toBe(`No Flows configuration at ${MAIN.slice(0, 7)}, so no baseline ran`);
+        expect(text({ sha: MAIN, state: "skipped", reason: "lazy" })).toBe(`No full run needed at ${MAIN.slice(0, 7)}: the specs and their coverage map are unchanged`);
         expect(text({ sha: MAIN, state: "superseded", reason: "superseded" })).toBe(`${MAIN.slice(0, 7)} was replaced by a newer main commit before it ran`);
     });
 
@@ -477,7 +477,7 @@ describe("the environment settings: facts and the paused banner", () => {
             }),
         ).toEqual({
             title: "Spec selection is paused for the next 8 pull requests",
-            body: "The shadow check ran the whole suite for PR #38 and found a failure the selection had skipped (e2e/search.spec.ts). Until then every pull request runs the whole suite.",
+            body: "The shadow check ran every spec for PR #38 and found a failure the selection had skipped (e2e/search.spec.ts). Until then every pull request runs every spec.",
         });
         expect(
             selectionBanner({
@@ -486,7 +486,7 @@ describe("the environment settings: facts and the paused banner", () => {
             }),
         ).toEqual({
             title: "Spec selection is paused until you resume it",
-            body: "The shadow check found failures the selection had skipped. Until you resume it, every pull request runs the whole suite.",
+            body: "The shadow check found failures the selection had skipped. Until you resume it, every pull request runs every spec.",
         });
         expect(
             selectionBanner({
@@ -512,7 +512,7 @@ describe("the usage lines", () => {
         expect(u.rows.map((r) => [r.label, r.what, r.runs, r.minutes])).toEqual(
             [
                 ["PR", "First pass on each pull request", "212", "1,140"],
-                ["Baseline", "Whole suite on main, with coverage", "31", "390"],
+                ["Baseline", "All specs on main, with coverage", "31", "390"],
                 [
                     "Re-run",
                     "Failed specs again, on the PR and on main",
@@ -521,7 +521,7 @@ describe("the usage lines", () => {
                 ],
                 [
                     "Shadow",
-                    "Whole suite in the background to check selection",
+                    "All specs in the background to check selection",
                     "9",
                     "Not measured",
                 ],

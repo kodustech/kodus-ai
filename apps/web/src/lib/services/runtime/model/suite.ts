@@ -30,7 +30,7 @@ export const FULL_REASON_TEXT: Record<string, string> = {
     map_missing: "Kody has not yet learned which code each spec exercises, so it cannot pick only the specs this change affects",
     changes_unknown: "the files this pull request changes could not be read",
     map_stale: "what Kody learned about which code each spec exercises is too old to trust",
-    map_digest: "the suite changed since Kody last learned which code each spec exercises",
+    map_digest: "the flow specs changed since Kody last learned which code each spec exercises",
     noise_file: "a changed file is exercised by most specs",
     ready_for_review: "the pull request is ready for review",
     baseline: "this is the baseline on main",
@@ -77,28 +77,28 @@ export const suiteVerdict = (run: RuntimeSuiteRun): SuiteVerdict => {
             tone: "info",
             title: "Running",
             sentence:
-                "Kody is running this repository's e2e suite. The results appear here as it finishes.",
+                "Kody is running this repository's flow specs. Results appear here as they finish.",
         };
     if (run.state === "timed_out")
         return {
             tone: "warning",
             title: "Timed out",
             sentence:
-                "The suite ran out of time before every spec reported. The specs that did are below.",
+                "The flow run timed out. Results are shown for the specs that finished.",
         };
     if (run.state === "cancelled")
         return {
             tone: "neutral",
             title: "Cancelled",
             sentence:
-                "A newer push or a closed pull request stopped this suite.",
+                "A newer push or a closed pull request stopped this flow run.",
         };
     if (run.state === "errored")
         return {
             tone: "danger",
             title: "Could not finish",
             sentence:
-                "The suite stopped before it could report. Run the failed specs again.",
+                "The flow run stopped before it could report. Run the failed specs again.",
         };
     const noise = noiseSentence(preExisting, flaky);
     if (regression > 0) {
@@ -149,8 +149,8 @@ export const suiteFacts = (run: RuntimeSuiteRun): SuiteFact[] => {
             : s.mode === "none"
               ? "No spec is reached by this change"
               : s.reason
-                ? `The whole suite ran: ${reasonText(s.reason)}`
-                : "The whole suite ran";
+                ? `All specs ran: ${reasonText(s.reason)}`
+                : "All specs ran";
     const drift = run.baseDrift;
     return [
         {
@@ -186,8 +186,8 @@ export const suiteFacts = (run: RuntimeSuiteRun): SuiteFact[] => {
             : run.state === "requested" || run.state === "running"
               ? {
                     label: "Machine time",
-                    value: "Measured when the suite ends",
-                    hint: "The suite is still running",
+                    value: "Measured when the flow run finishes",
+                    hint: "The flow run is still in progress",
                 }
               : {
                   label: "Machine time",
@@ -284,7 +284,7 @@ export const whySpecs = (run: RuntimeSuiteRun): WhySpecs => {
     if (s.mode === "full")
         return {
             title: `Why all ${run.specs.total} specs`,
-            summary: reasonText(s.reason) ?? "the whole suite ran",
+            summary: reasonText(s.reason) ?? "all specs ran",
             rows: [],
             note: WHY_NOTE,
         };
@@ -333,8 +333,8 @@ export const noBaselineText = (
     if (request.state === "superseded")
         return `${at} was replaced by a newer main commit before it ran`;
     if (request.reason === "lazy")
-        return `No full run needed at ${at}: the suite and its coverage map are unchanged`;
-    return `No suite declared at ${at}, so no baseline ran`;
+        return `No full run needed at ${at}: the specs and their coverage map are unchanged`;
+    return `No Flows configuration at ${at}, so no baseline ran`;
 };
 
 /** "From the recipe": what `.kodus/workspace.yaml` says, read only (the file is where it is edited). */
@@ -386,14 +386,14 @@ export const selectionBanner = (
     if (brake.off)
         return {
             title: "Spec selection is paused until you resume it",
-            body: "The shadow check found failures the selection had skipped. Until you resume it, every pull request runs the whole suite.",
+            body: "The shadow check found failures the selection had skipped. Until you resume it, every pull request runs every spec.",
         };
     const miss = brake.miss
-        ? `The shadow check ran the whole suite for PR #${brake.miss.prNumber} and found a failure the selection had skipped (${brake.miss.specs.join(", ")}). `
+        ? `The shadow check ran every spec for PR #${brake.miss.prNumber} and found a failure the selection had skipped (${brake.miss.specs.join(", ")}). `
         : "The shadow check found a failure the selection had skipped. ";
     return {
         title: `Spec selection is paused for the next ${brake.fullPrsLeft === 1 ? "pull request" : `${brake.fullPrsLeft} pull requests`}`,
-        body: `${miss}Until then every pull request runs the whole suite.`,
+        body: `${miss}Until then every pull request runs every spec.`,
     };
 };
 
@@ -402,14 +402,14 @@ const KIND_TEXT: Record<
     { label: string; what: string }
 > = {
     pr: { label: "PR", what: "First pass on each pull request" },
-    baseline: { label: "Baseline", what: "Whole suite on main, with coverage" },
+    baseline: { label: "Baseline", what: "All specs on main, with coverage" },
     rerun: {
         label: "Re-run",
         what: "Failed specs again, on the PR and on main",
     },
     shadow: {
         label: "Shadow",
-        what: "Whole suite in the background to check selection",
+        what: "All specs in the background to check selection",
     },
 };
 
@@ -483,8 +483,8 @@ export const suiteTimeSplit = (run: RuntimeSuiteRun): SuiteTimeSplit | null => {
         [
             "start",
             run.mode === "run"
-                ? "Before the suite started (the Run's own tests)"
-                : "Before the suite started",
+                ? "Before the flow run started (the Run's own tests)"
+                : "Before the flow run started",
             at(list?.requestedAt) ??
                 (Number.isFinite(firstShardAsked)
                     ? firstShardAsked
@@ -624,7 +624,7 @@ export const specCounts = (
 const UNREADABLE_TEXT: Record<string, string> = {
     no_target: "no forwarded service could be named",
     probe_failed: "the probe of the forwarded ports could not run",
-    answering: "every forwarded service answered when the suite stopped",
+    answering: "every forwarded service answered when the flow run stopped",
     no_answer: "the service did not answer the read",
     exit_nonzero: "the read in the service failed",
     container_exited: "the service container was not running when it was read",

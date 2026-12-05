@@ -146,11 +146,11 @@ const SuiteUsage = ({ report }: { report: RuntimeUsageReport }) => {
     const max = Math.max(1, ...view.rows.map((r) => r.minutesValue ?? 0));
     return (
         <RuntimeSection
-            title="e2e suite"
+            title="Flows"
             description={
                 view.totalMinutes === undefined
-                    ? "Runs of the repository's own e2e suite this month."
-                    : `${view.totalMinutes.toLocaleString("en-US")} machine minutes this month: the time the suite's hosts were held, by kind of run.`
+                    ? "Flow runs for this repository this month."
+                    : `${view.totalMinutes.toLocaleString("en-US")} machine minutes across flow runs this month, grouped by run type.`
             }>
             <TableContainer>
                 <Table>

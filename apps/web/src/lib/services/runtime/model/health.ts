@@ -19,7 +19,7 @@ const SUBJECT: Record<RuntimeHealthStuck["subject"], string> = {
     admission: "Admission request",
     workflow: "Workflow",
     cell: "Host",
-    suite_shard: "E2E suite shard",
+    suite_shard: "Flow run shard",
 };
 
 const STATE: Record<string, string> = {

@@ -96,7 +96,7 @@ const RetryFailedButton = ({ run }: { run: RuntimeRun }) => {
                             variant: "success",
                             title: "Re-run queued",
                             description:
-                                "The failed specs run again. The result is posted to the Kody Runtime e2e check on the pull request.",
+                                "The failed specs are queued. Results will appear in the pull request checks.",
                         }),
                     onError: (error) =>
                         toast({
@@ -105,7 +105,7 @@ const RetryFailedButton = ({ run }: { run: RuntimeRun }) => {
                             description: runtimeErrorMessage(error, {
                                 fallback: "Try again in a moment.",
                                 403: "Only people allowed to ask @kody runtime on this repository can run it again.",
-                                409: "The suite is still running, or nothing is left to run again.",
+                                409: "The flow run is still in progress, or nothing is left to run again.",
                             }),
                         }),
                 })

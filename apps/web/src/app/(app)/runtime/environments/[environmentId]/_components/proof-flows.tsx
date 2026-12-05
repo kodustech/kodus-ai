@@ -223,7 +223,7 @@ function FlowFormCard({
                         size="md"
                         aria-label="Description"
                         name="description"
-                        placeholder="Critical revenue journey covered by E2E specs"
+                        placeholder="Checkout from cart to order confirmation"
                         maxLength={2000}
                         value={description}
                         onChange={(e) => setDescription(e.target.value)}
@@ -1129,7 +1129,7 @@ export function ProofFlows({
                                 : `No ${specFilter} specs`
                         }>
                         {specFilter === "all"
-                            ? "Specs appear automatically after the first E2E suite run, or when you map a spec file to a flow above."
+                            ? "Specs appear automatically after the first flow run, or when you map a spec file to a flow above."
                             : "Try switching the filter above."}
                     </RuntimeEmptyState>
                 ) : (

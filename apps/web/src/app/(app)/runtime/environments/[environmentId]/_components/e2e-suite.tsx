@@ -120,7 +120,7 @@ const Switches = ({
                 onSuccess: () =>
                     toast({
                         variant: "success",
-                        title: "e2e suite settings saved",
+                        title: "Flows settings saved",
                         description:
                             "They apply to the next pull request event.",
                     }),
@@ -128,7 +128,7 @@ const Switches = ({
                     rollback();
                     toast({
                         variant: "danger",
-                        title: "Couldn't save the e2e suite settings",
+                        title: "Couldn't save Flows settings",
                         description: runtimeErrorMessage(error, {
                             fallback: "Try again in a moment.",
                             403: "Only the owner of the organization can change it.",
@@ -181,8 +181,8 @@ const Switches = ({
                         Run on every push, as a CI check
                     </Label>
                     <p className="text-text-secondary max-w-xl text-xs">
-                        Publishes &quot;Kody Runtime e2e&quot; on the pull
-                        request. Off: the suite runs only inside a Runtime Run.
+                        Publishes flow results as a check on the pull
+                        request. When off, Flows runs only as part of a Proof run.
                         {ci.source === "deployment" &&
                             ` Until you save a choice it follows this deployment's default (${ci.enabled ? "on" : "off"}).`}
                     </p>
@@ -230,12 +230,12 @@ export const EnvironmentSuiteSection = ({
     if (!suite?.recipe) return null;
     const banner = selectionBanner(suite.selection);
     const facts = environmentSuiteFacts(suite);
-    const runner = facts[0]?.value ?? "e2e";
+    const runner = facts[0]?.value;
     return (
         <RuntimeSection
             id="e2e-suite"
-            title="e2e suite"
-            description={`Kody runs this repository's own ${runner} suite on each pull request and compares the failures with main.`}>
+            title="Flows"
+            description={`Kody runs this repository's specs${runner ? ` with ${runner}` : ""} and compares failures with main.`}>
             {banner && (
                 <SelectionPaused
                     environmentId={environmentId}

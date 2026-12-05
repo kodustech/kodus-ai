@@ -230,7 +230,7 @@ describe("InferredRecipe", () => {
                 canPropose
             />,
         );
-        const note = screen.getByLabelText("E2e suite origin");
+        const note = screen.getByLabelText("Flows configuration source");
         expect(note).toHaveTextContent(".github/workflows/e2e.yml");
         expect(note).toHaveTextContent("job cypress");
     });
@@ -243,7 +243,7 @@ describe("InferredRecipe", () => {
             />,
         );
         expect(
-            screen.queryByLabelText("E2e suite origin"),
+            screen.queryByLabelText("Flows configuration source"),
         ).not.toBeInTheDocument();
     });
 

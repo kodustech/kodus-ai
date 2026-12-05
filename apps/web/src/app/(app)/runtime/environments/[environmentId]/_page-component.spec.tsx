@@ -40,13 +40,14 @@ jest.mock("@services/runtime/queries", () => ({
         data: mockBlockers.data,
     }),
     useEnvironmentLessons: () => ({ data: mockLessons.data }),
+    useUpdateEnvironmentRecipe: () => ({ mutate: jest.fn(), isPending: false }),
     useProposeInferredRecipe: () => ({ mutate: jest.fn(), isPending: false }),
     useRuntimeEnvironments: () => ({ data: mockEnvironments.data }),
     useRuntimeSettings: () => ({ data: { repositories: [] } }),
 }));
 jest.mock("./_components/e2e-suite", () => ({
     EnvironmentSuiteSection: ({ environmentId }: { environmentId: string }) => (
-        <section aria-label="e2e suite">{environmentId}</section>
+        <section aria-label="Flows">{environmentId}</section>
     ),
 }));
 jest.mock("./_components/repositories", () => ({
@@ -167,7 +168,7 @@ describe("Environment page", () => {
         fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
         expect(fold("Machines kept ready")).not.toBeInTheDocument();
         expect(screen.queryByText("warm pool form")).not.toBeInTheDocument();
-        expect(fold("Last setup")).not.toBeInTheDocument();
+        expect(fold("Last setup")?.closest(".hidden")).toBeInTheDocument();
     });
 
     it("opens Configuration for a machine size link", () => {
@@ -200,20 +201,20 @@ describe("Environment page", () => {
         mockEnvironment.data = env({ setup: setup() });
         mockLessons.data = [{ lessonId: "l1" }];
         render(<EnvironmentDetailPage environmentId="env-1" />);
-        expect(section("Simulate on past PRs")).toHaveAttribute(
+        expect(section("Recipe")).toHaveAttribute("id", "recipe");
+        fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
+        expect(fold("Simulate on past PRs")).toHaveAttribute(
             "id",
             "simulation",
         );
-        fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
-        expect(section("Setup file")).toHaveAttribute("id", "recipe");
         expect(section("What Kody learned")).toBeInTheDocument();
     });
 
-    it("a managed environment has its e2e suite section, which is hidden by itself when the recipe declares none", () => {
+    it("a managed environment has its Flows section, which is hidden by itself when the recipe declares none", () => {
         mockEnvironment.data = env({ setup: setup() });
         render(<EnvironmentDetailPage environmentId="env-1" />);
         expect(
-            screen.getByRole("region", { name: "e2e suite" }),
+            screen.getByRole("region", { name: "Flows" }),
         ).toHaveTextContent("env-1");
     });
 
@@ -312,7 +313,7 @@ describe("Environment page", () => {
         expect(fold("Settings")).toBeNull();
         expect(section("Simulate on past PRs")).not.toBeInTheDocument();
         expect(
-            screen.queryByRole("region", { name: "e2e suite" }),
+            screen.queryByRole("region", { name: "Flows" }),
         ).not.toBeInTheDocument();
         expect(
             screen.getAllByRole("link").map((a) => a.getAttribute("href")),
