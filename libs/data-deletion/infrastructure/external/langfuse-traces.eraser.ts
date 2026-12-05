@@ -28,12 +28,16 @@ const FROM = '2024-01-01T00:00:00Z';
 export class LangfuseTracesEraser implements IExternalProcessorEraser {
     readonly processor = 'langfuse';
 
+    private readonly fetchImpl: FetchLike;
+
     constructor(
         private readonly config: ConfigService,
         @Optional()
         @Inject(FETCH_IMPL)
-        private readonly fetchImpl: FetchLike = defaultFetch,
-    ) {}
+        fetchImpl?: FetchLike,
+    ) {
+        this.fetchImpl = fetchImpl ?? defaultFetch;
+    }
 
     async eraseOrganization(input: {
         organizationId: string;

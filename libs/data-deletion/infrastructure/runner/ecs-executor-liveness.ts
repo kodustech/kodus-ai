@@ -26,11 +26,15 @@ type DescribeTasks = (input: {
 export class EcsExecutorLiveness implements IExecutorLiveness {
     private readonly logger = createLogger(EcsExecutorLiveness.name);
 
+    private readonly describe: DescribeTasks;
+
     constructor(
         @Optional()
         @Inject(ECS_DESCRIBE_TASKS)
-        private readonly describe: DescribeTasks = sdkDescribeTasks,
-    ) {}
+        describe?: DescribeTasks,
+    ) {
+        this.describe = describe ?? sdkDescribeTasks;
+    }
 
     async stopped(executorIds: string[]): Promise<Set<string>> {
         const byCluster = new Map<string, { region: string; arns: string[] }>();

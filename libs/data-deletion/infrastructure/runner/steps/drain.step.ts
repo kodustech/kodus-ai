@@ -52,6 +52,8 @@ interface UnsettledAttempt {
 export class DrainStep implements DeletionStep {
     readonly name = 'drain';
 
+    private readonly now: DeletionClock;
+
     constructor(
         @InjectDataSource()
         private readonly dataSource: DataSource,
@@ -59,8 +61,10 @@ export class DrainStep implements DeletionStep {
         private readonly liveness: IExecutorLiveness,
         @Optional()
         @Inject(DELETION_CLOCK)
-        private readonly now: DeletionClock = () => new Date(),
-    ) {}
+        now?: DeletionClock,
+    ) {
+        this.now = now ?? (() => new Date());
+    }
 
     async run(context: DeletionStepContext): Promise<DeletionStepOutcome> {
         const { organizationId } = context;

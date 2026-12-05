@@ -20,12 +20,16 @@ const API = 'https://us.posthog.com';
 export class PostHogPersonsEraser implements IExternalProcessorEraser {
     readonly processor = 'posthog';
 
+    private readonly fetchImpl: FetchLike;
+
     constructor(
         private readonly config: ConfigService,
         @Optional()
         @Inject(FETCH_IMPL)
-        private readonly fetchImpl: FetchLike = defaultFetch,
-    ) {}
+        fetchImpl?: FetchLike,
+    ) {
+        this.fetchImpl = fetchImpl ?? defaultFetch;
+    }
 
     async eraseOrganization(input: {
         organizationId: string;

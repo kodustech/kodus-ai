@@ -57,6 +57,8 @@ interface LockedUser {
 export class EraseUserUseCase {
     private readonly logger = createLogger(EraseUserUseCase.name);
 
+    private readonly options: EraseUserOptions;
+
     constructor(
         @InjectDataSource()
         private readonly dataSource: DataSource,
@@ -64,8 +66,10 @@ export class EraseUserUseCase {
         private readonly scrubber: IUserDataScrubber,
         @Optional()
         @Inject(ERASE_USER_OPTIONS)
-        private readonly options: EraseUserOptions = {},
-    ) {}
+        options?: EraseUserOptions,
+    ) {
+        this.options = options ?? {};
+    }
 
     async execute(input: EraseUserInput): Promise<void> {
         const { userId, organizationId, reason } = input;

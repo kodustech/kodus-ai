@@ -84,13 +84,17 @@ export class BillingCloseStep implements DeletionStep {
 export class BillingPurgeStep implements DeletionStep {
     readonly name = 'billing_purge';
 
+    private readonly now: DeletionClock;
+
     constructor(
         @Inject(BILLING_DELETION_TOKEN)
         private readonly billing: IBillingDeletion,
         @Optional()
         @Inject(DELETION_CLOCK)
-        private readonly now: DeletionClock = () => new Date(),
-    ) {}
+        now?: DeletionClock,
+    ) {
+        this.now = now ?? (() => new Date());
+    }
 
     async run(context: DeletionStepContext): Promise<DeletionStepOutcome> {
         const closedAt = context.steps.billing_close?.finishedAt;

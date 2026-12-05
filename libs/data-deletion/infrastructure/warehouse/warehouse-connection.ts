@@ -50,13 +50,16 @@ export class TypeOrmWarehouseConnection
     private pending?: Promise<WarehouseQueryable>;
     private dataSource?: WarehouseDataSource;
 
+    private readonly factory: DataSourceFactory;
+
     constructor(
         private readonly config: ConfigService,
         @Optional()
         @Inject(WAREHOUSE_DATASOURCE_FACTORY)
-        private readonly factory: DataSourceFactory = (options) =>
-            new DataSource(options),
-    ) {}
+        factory?: DataSourceFactory,
+    ) {
+        this.factory = factory ?? ((options) => new DataSource(options));
+    }
 
     async get(): Promise<WarehouseQueryable | null> {
         const settings = this.config.get<AnalyticsDatabaseConnection>(

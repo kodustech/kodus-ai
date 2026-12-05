@@ -36,6 +36,8 @@ export class VerifyStep implements DeletionStep {
     readonly name = 'verify';
     private readonly logger = createLogger(VerifyStep.name);
 
+    private readonly now: DeletionClock;
+
     constructor(
         @InjectConnection() private readonly mongo: Connection,
         @InjectDataSource()
@@ -45,8 +47,10 @@ export class VerifyStep implements DeletionStep {
         private readonly warehouseStep: WarehouseStep,
         @Optional()
         @Inject(DELETION_CLOCK)
-        private readonly now: DeletionClock = () => new Date(),
-    ) {}
+        now?: DeletionClock,
+    ) {
+        this.now = now ?? (() => new Date());
+    }
 
     async run(context: DeletionStepContext): Promise<DeletionStepOutcome> {
         const purgedAt = new Date(

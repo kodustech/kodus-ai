@@ -1,39 +1,33 @@
 /**
- * INTEGRATION TEST: MongoStep against a real MongoDB (TEST_MONGO_URI), with
+ * INTEGRATION TEST: MongoStep against a real MongoDB (TEST_MONGODB_URI), with
  * the organization's user ids faked. Covers the time-series log collection,
- * whose delete filters on its metaField. Skips when MongoDB is unreachable.
+ * whose delete filters on its metaField. Skips locally without the URI.
  */
 import { randomUUID } from 'node:crypto';
 import mongoose, { Connection } from 'mongoose';
 
+import { resolveMongoTestGate } from '../../../../../test/integration/mongo-test-uri';
 import { MongoStep } from './mongo.step';
 
-const URI = process.env.TEST_MONGO_URI ?? 'mongodb://127.0.0.1:27017';
+const gate = resolveMongoTestGate('kodus_test', false);
 
-(process.env.SKIP_INTEGRATION === 'true' ? describe.skip : describe)(
+(gate.shouldSkip ? describe.skip : describe)(
     'MongoStep (integration, real MongoDB)',
     () => {
         let connection: Connection;
-        let canRun = true;
         const dbName = `deletion_it_${randomUUID().slice(0, 8)}`;
 
         beforeAll(async () => {
-            try {
-                connection = await mongoose
-                    .createConnection(URI, {
-                        dbName,
-                        serverSelectionTimeoutMS: 2_000,
-                    })
-                    .asPromise();
-            } catch (error) {
-                if (process.env.REQUIRE_INTEGRATION === 'true') throw error;
-                canRun = false;
-                return;
-            }
+            connection = await mongoose
+                .createConnection(gate.mongoUri, {
+                    dbName,
+                    serverSelectionTimeoutMS: 2_000,
+                })
+                .asPromise();
             await connection.db.createCollection('observability_logs_ts', {
                 timeseries: { timeField: 'timestamp', metaField: 'metadata' },
             });
-        });
+        }, 30_000);
 
         afterAll(async () => {
             if (connection) {
@@ -74,7 +68,6 @@ const URI = process.env.TEST_MONGO_URI ?? 'mongodb://127.0.0.1:27017';
             connection.collection(collection).countDocuments(filter);
 
         it("deletes the organization's documents everywhere, in batches, and leaves other organizations alone", async () => {
-            if (!canRun) return;
             const org = randomUUID();
             const other = randomUUID();
             const user = randomUUID();
@@ -137,7 +130,6 @@ const URI = process.env.TEST_MONGO_URI ?? 'mongodb://127.0.0.1:27017';
         });
 
         it('resumes after a crash without counting twice', async () => {
-            if (!canRun) return;
             const org = randomUUID();
             await seed(org, randomUUID());
             const step = new MongoStep(connection, {

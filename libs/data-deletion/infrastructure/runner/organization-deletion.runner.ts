@@ -54,7 +54,7 @@ export class OrganizationDeletionRunner {
         private readonly steps: DeletionStep[],
         @Optional()
         @Inject(DELETION_RUNNER_OPTIONS)
-        options: DeletionRunnerOptions = {},
+        options?: DeletionRunnerOptions,
     ) {
         this.owner =
             options?.owner ?? `${os.hostname()}:${process.pid}:${randomUUID()}`;

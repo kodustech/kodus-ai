@@ -40,14 +40,18 @@ export class NotifyStep implements DeletionStep {
     readonly name = 'notify';
     private readonly logger = createLogger(NotifyStep.name);
 
+    private readonly now: DeletionClock;
+
     constructor(
         private readonly repository: OrganizationDeletionRepository,
         private readonly email: EmailService,
         private readonly sentEmails: ResendSentEmails,
         @Optional()
         @Inject(DELETION_CLOCK)
-        private readonly now: DeletionClock = () => new Date(),
-    ) {}
+        now?: DeletionClock,
+    ) {
+        this.now = now ?? (() => new Date());
+    }
 
     async run(context: DeletionStepContext): Promise<DeletionStepOutcome> {
         const recipient = await this.repository.recipient(context.deletionId);
