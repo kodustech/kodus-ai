@@ -9,6 +9,7 @@ import {
     balanceSpecs,
     type BaselineEvidence,
     type Classification,
+    type SuiteDiagnosis,
     BASELINE_MAX_COMMITS_BEHIND,
     classifyFailures,
     errorSignature,
@@ -214,6 +215,17 @@ export const QUEUE_WAIT_MS = 60 * 60_000;
 /** Waiting for a host: queued in the fleet or on its way. */
 export const waitingHost = (state: SuiteShardHost['state']): boolean => state === 'queued' || state === 'starting';
 
+/** Why no host came: the fleet's failure reason when it gave one (a short code such as registration_timeout), else that none came in time. Codes and words only. */
+export function noHostCause(hosts: ReadonlyArray<SuiteShardHost | undefined>, stillWaiting: boolean): { code: string; detail: string } {
+    const failed = hosts.find((h) => h?.state === 'failed');
+    if (failed) {
+        const reason = (failed.failure ?? 'unknown').replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 60) || 'unknown';
+        return { code: `host_failed:${reason}`, detail: `the fleet could not start a host (${reason})` };
+    }
+    if (stillWaiting) return { code: 'host_wait_timeout', detail: `no host was ready within ${Math.round(HOST_WAIT_MS / 60_000)} min` };
+    return { code: 'host_missing', detail: 'the fleet reported no host for the run' };
+}
+
 /**
  * A suite claim on its own perRun host. The fleet reports a host ready once its cell registered, which can be before
  * the cell told the hub its room: the reservation then answers "no capacity, host starting". A refusal for room is a
@@ -404,6 +416,12 @@ interface RunCtx {
     skipped: Set<string>;
     /** Specs stopped at the recipe's spec cap: `not_run` with the cause `spec_timeout`, and no fresh host. */
     specTimedOut: Set<string>;
+    /** Specs a shard left unrun when it hit its time cap: `not_run` with the cause `shard_timeout`. */
+    shardCapped: Set<string>;
+    /** Time spent waiting for hosts, how the last wait ended, and the signature of a refused claim: what `suite.diagnosis` says. */
+    hostWaitMs: number;
+    lastHostWait?: { code: string; detail: string };
+    refusedClaim?: string;
     /** What the PR run was judged against: the baseline it could use (7.1) and how far main was ahead of the merge base (8.2). */
     judged?: { baselineSha?: string; baseDrift: number };
     /** The merge base's baseline, looked up once before a PR run's first pass: fail fast reads it, and so does the classifier. */
@@ -514,6 +532,8 @@ export class SuiteEngine {
             stop: new AbortController(),
             skipped: new Set(),
             specTimedOut: new Set(),
+            shardCapped: new Set(),
+            hostWaitMs: 0,
             coverage: new Map(),
             artifactBytes: 0,
             artifactChain: Promise.resolve(),
@@ -612,6 +632,7 @@ export class SuiteEngine {
         ctx.demandShards = new Set(plan.length === 0 ? [] : ready);
         if (plan.length === 0) {
             for (const p of runs[0].planned) runs[0].missing.set(p, 'infra');
+            await this.recordNoHost(ctx);
         } else if (queue) {
             await this.runQueued(ctx, runs);
         } else {
@@ -727,17 +748,31 @@ export class SuiteEngine {
 
     /** The shards whose host is up; waits until each asked shard is up or failed, or the wait runs out. */
     private async waitForHosts(ctx: RunCtx, asked: readonly number[]): Promise<number[]> {
+        const started = this.d.clock.now();
+        const ready = await this.waitForHostsInner(ctx, asked);
+        ctx.hostWaitMs += Math.max(0, this.d.clock.now() - started);
+        return ready;
+    }
+
+    private async waitForHostsInner(ctx: RunCtx, asked: readonly number[]): Promise<number[]> {
         const { clock } = this.d;
         const hard = ctx.inputs.deadlineAt ?? (ctx.queueUntil ??= clock.now() + QUEUE_WAIT_MS);
         let deadline = Math.min(clock.now() + HOST_WAIT_MS, hard);
         for (;;) {
             const status = await this.d.demand.status();
             const state = (s: number) => status.find((h) => h.shard === s)?.state ?? 'starting';
-            if (ctx.inputs.signal?.aborted) return [];
+            if (ctx.inputs.signal?.aborted) {
+                ctx.lastHostWait = { code: 'cancelled', detail: 'the run was cancelled while it waited for a host' };
+                return [];
+            }
             const waiting = asked.filter((s) => waitingHost(state(s)));
             // Every shard still waiting is in the fleet's queue: the host wait has not begun, so it restarts from now.
             if (waiting.length > 0 && waiting.every((s) => state(s) === 'queued')) deadline = Math.min(Math.max(deadline, clock.now() + HOST_WAIT_MS), hard);
-            if (waiting.length === 0 || clock.now() >= deadline) return asked.filter((s) => state(s) === 'ready');
+            if (waiting.length === 0 || clock.now() >= deadline) {
+                const ready = asked.filter((s) => state(s) === 'ready');
+                if (ready.length === 0) ctx.lastHostWait = noHostCause(asked.map((s) => status.find((h) => h.shard === s)), waiting.length > 0);
+                return ready;
+            }
             await clock.sleep(HOST_POLL_MS);
             await this.keepDemand(ctx);
         }
@@ -880,6 +915,14 @@ export class SuiteEngine {
         }
     }
 
+    /** No host came: the wait that ended and why, on shard 0's blocker and in one log line, so the run carries the cause. A failed write degrades. */
+    private async recordNoHost(ctx: RunCtx): Promise<void> {
+        const cause = ctx.lastHostWait ?? { code: 'host_missing', detail: 'no host came' };
+        this.d.log?.({ msg: 'suite.no_host', suiteRunId: ctx.req.suiteRunId, 'kodus.organization.id': ctx.req.organizationId, code: cause.code, waitedMs: ctx.hostWaitMs });
+        if (this.d.runs.recordShardBlocker === undefined) return;
+        await settled(this.d.runs.recordShardBlocker(ctx.req.organizationId, ctx.req.suiteRunId, 0, { kind: 'host', signature: cause.code, message: cause.detail }), 'suite_shard_blocker');
+    }
+
     /**
      * Names why a shard's claim was refused: one structured line and the blocker on the shard's row, in the same safe projection a Run's
      * boot failure uses (the catalog's kind, signature and title, redacted), never the cell's raw message. A failed write degrades.
@@ -890,6 +933,7 @@ export class SuiteEngine {
         const canaries = [...(ctx.inputs.canaries ?? [])];
         const clean = (text: string) => redactCanaries(redactPatterns(text).text, canaries);
         const blocker = shardBlockerOf(first, clean);
+        ctx.refusedClaim = blocker.signature;
         this.d.log?.({ msg: 'suite.shard_blocked', suiteRunId: ctx.req.suiteRunId, 'kodus.organization.id': ctx.req.organizationId, shard: shard.shard, claimId, kind: blocker.kind, signature: blocker.signature, message: blocker.message });
         if (this.d.runs.recordShardBlocker === undefined) return;
         await settled(this.d.runs.recordShardBlocker(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, blocker), 'suite_shard_blocker', { claimId });
@@ -1181,6 +1225,7 @@ export class SuiteEngine {
             }
             if (out.outcome === 'finished' || out.outcome === 'timeout' || out.outcome === 'cancelled') {
                 for (const s of remaining) missing.set(s, 'not_run');
+                if (out.outcome === 'timeout' && phase === 'shard' && o.timeoutMs >= ctx.inputs.config.shardTimeoutMs) for (const s of remaining) ctx.shardCapped.add(s);
                 return { done: col.done, missing, ...(out.outcome === 'timeout' ? { timedOut: true as const } : {}), ...(out.outcome !== 'finished' && out.survived ? { survived: true as const } : {}) };
             }
             if (out.outcome === 'infra') {
@@ -1574,7 +1619,7 @@ export class SuiteEngine {
             ...(baseline ? { baseline } : {}),
             notRunSpecs,
             ...(ctx.prImageCause ? { notRunCause: notRunCauseOf(ctx.prImageCause) ?? 'unknown' } : {}),
-            ...(ctx.specTimedOut.size + ctx.environmentDown.size > 0 ? { notRunCauseBySpec: { ...Object.fromEntries([...ctx.environmentDown].map((s) => [s, 'environment_down' as const])), ...Object.fromEntries([...ctx.specTimedOut].map((s) => [s, 'spec_timeout' as const])) } } : {}),
+            ...(ctx.specTimedOut.size + ctx.environmentDown.size + ctx.shardCapped.size > 0 ? { notRunCauseBySpec: { ...Object.fromEntries([...ctx.environmentDown].map((s) => [s, 'environment_down' as const])), ...Object.fromEntries([...ctx.shardCapped].map((s) => [s, 'shard_timeout' as const])), ...Object.fromEntries([...ctx.specTimedOut].map((s) => [s, 'spec_timeout' as const])) } } : {}),
         });
         const requested = classification.requestTemplateBuild ? this.d.templates?.requestBuild?.(req.organizationId, req.environmentId) : undefined;
         if (requested) await settled(requested, 'template_build_request');
@@ -1781,9 +1826,40 @@ export class SuiteEngine {
                 }];
             });
         }
+        this.diagnose(ctx, firstPass, classification);
         const state = this.stateOf(ctx, firstPass, classification);
         await this.d.runs.finish(ctx.req.organizationId, ctx.req.suiteRunId, state, new Date(this.d.clock.now()), { ...this.machineOf(ctx), ...(quarantineDecisions ? { quarantineDecisions } : {}), ...(classification ? { classification } : {}), ...(ctx.judged ? { ...(ctx.judged.baselineSha ? { baselineSha: ctx.judged.baselineSha } : {}), baseDrift: ctx.judged.baseDrift } : {}) });
         return { suiteRunId: ctx.req.suiteRunId, state, replayed: false, firstPass, ...(classification ? { classification } : {}) };
+    }
+
+    /**
+     * Why specs did not run, said once at the end: the counts, the shard cap, the missing host and the wait for hosts. It rides on the
+     * classification (the check reads it) and goes out as one `suite.diagnosis` stdout line, whatever the verdict.
+     */
+    private diagnose(ctx: RunCtx, firstPass: readonly FirstPassSpec[], classification: Classification | undefined): void {
+        const specsRan = firstPass.filter((s) => s.status === 'passed' || s.status === 'failed' || s.status === 'skipped').length;
+        const ranNone = specsRan === 0 && firstPass.length > 0;
+        const noHost = ranNone && ctx.lastHostWait && [...ctx.shards.values()].every((sh) => sh.done.size === 0) ? ctx.lastHostWait : undefined;
+        const refused = ranNone && !noHost && ctx.refusedClaim ? { code: `claim_refused:${ctx.refusedClaim}`, detail: `the host's environment could not start (${ctx.refusedClaim})` } : undefined;
+        const cause = noHost ?? refused;
+        const capped = ctx.shardCapped.size > 0;
+        const diagnosis: SuiteDiagnosis = { specsTotal: firstPass.length, specsRan, hostWaitMs: Math.round(ctx.hostWaitMs), ...(capped ? { shardCapMs: ctx.inputs.config.shardTimeoutMs } : {}), ...(cause ? { noHost: cause } : {}) };
+        if (classification && (cause || capped || specsRan < firstPass.length)) classification.diagnosis = diagnosis;
+        this.d.log?.({
+            msg: 'suite.diagnosis',
+            suiteRunId: ctx.req.suiteRunId,
+            'kodus.organization.id': ctx.req.organizationId,
+            mode: ctx.req.mode,
+            specsTotal: diagnosis.specsTotal,
+            specsRan,
+            notRun: firstPass.filter((s) => s.status === 'not_run').length,
+            infra: firstPass.filter((s) => s.status === 'infra').length,
+            hostWaitMs: diagnosis.hostWaitMs,
+            ...(diagnosis.shardCapMs !== undefined ? { shardCapMs: diagnosis.shardCapMs } : {}),
+            ...(cause ? { noHostCode: cause.code } : {}),
+            selectionMode: ctx.inputs.selection?.mode,
+            ...(ctx.inputs.selection?.mode === 'full' && ctx.inputs.selection.reason ? { selectionReason: ctx.inputs.selection.reason } : {}),
+        });
     }
 
     /**

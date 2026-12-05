@@ -653,6 +653,24 @@ exchange data, but neither waits on nor brings down the other:
 The suite's classes (`regression`, `flaky`, `pre_existing`, `unclassified`, specs that did not run) and their cause words are
 shown in the suite's own check and on the Run page's e2e suite tab, not in the Run's verdict.
 
+### 10.2a Why specs did not run
+
+A suite that stops short says so plainly, in the check and in one stdout line, instead of leaving a count of unexplained rows:
+
+- **Shard cap.** Specs a shard left when it hit `suite.timeoutSeconds.shard` (default 25 min) are `not_run` with the cause code
+  `shard_timeout`. The check reads "N of M specs ran" and "The shard hit its X min cap (raise `suite.timeoutSeconds.shard` or add
+  hosts)"; they are not test findings.
+- **No host came.** When no shard host is ready (wait over `HOST_WAIT_MS`, or the fleet failed the host with its reason, such as
+  `registration_timeout`), every spec is `infra` on shard 0 and the engine writes the cause on that shard's blocker
+  (`kind: host`, signature `host_wait_timeout` or `host_failed:<reason>`). A claim the hub refused already carries its own
+  blocker; with no spec run it is named as `claim_refused:<signature>`. The check title is "No host came: no spec ran".
+- **Context.** Time waited for a host (`Waited N min for a host`) and why the whole suite was selected (for example
+  `map_missing`: no coverage map yet) are added when something did not run.
+
+The classification carries `diagnosis` (counts, shard cap, no-host cause, host wait); the report and the check render it. At the end
+of every suite run the engine logs one `suite.diagnosis` JSON line (`specsTotal`, `specsRan`, `notRun`, `infra`, `hostWaitMs`,
+`shardCapMs`, `noHostCode`, `selectionMode`, `selectionReason`), with no spec names and no runner text.
+
 ### 10.3 CI mode
 
 The same engine; a different trigger and publisher: PR side only, report as the 10.1 check, **no Kody verdict, no

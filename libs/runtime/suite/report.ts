@@ -1,5 +1,5 @@
 import type { QuarantineDecision } from './quarantine';
-import type { Classification, ClassifiedTest } from './classifier';
+import type { Classification, ClassifiedTest, SuiteDiagnosis } from './classifier';
 import type { NotRunCause } from './not-run-cause';
 import type { FullReason } from './select';
 import { errorSignature } from './error-signature';
@@ -103,6 +103,8 @@ export interface SuiteReport {
     infraFailures?: { count: number; specs: string[]; errorSignature?: string };
     /** Specs no shard ran, and what kept them from running when the engine knew (a PR image that never came), as a code. Not failures. */
     notRun?: { count: number; cause?: NotRunCause };
+    /** Why specs did not run (the shard cap, no host, the wait for hosts); the check says it plainly. */
+    diagnosis?: SuiteDiagnosis;
     /** The suite block came from the recipe the environment booted, not one committed in the repository: the check says so. */
     source?: 'environment';
     requestedAt: string;
@@ -190,6 +192,7 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
         ...(neutralReason ? { neutralReason } : {}),
         ...(notRunTests.length > 0 ? { notRun: { count: notRunTests.length, ...(notRunCause ? { cause: notRunCause } : {}) } } : {}),
         ...(infraTests.length > 0 ? { infraFailures: { count: infraTests.length, specs: infraSpecs.slice(0, INFRA_SPECS_SHOWN), ...(infraSignature ? { errorSignature: infraSignature } : {}) } } : {}),
+        ...(i.classification?.diagnosis ? { diagnosis: i.classification.diagnosis } : {}),
         requestedAt: i.run.requestedAt,
     };
 }

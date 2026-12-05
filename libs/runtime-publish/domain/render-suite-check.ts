@@ -51,6 +51,19 @@ function selectionLine(r: SuiteReport): string {
     return s.reason ? `Ran the whole suite: ${FULL_REASON_TEXT[s.reason]}.` : 'Ran the whole suite.';
 }
 
+/** Why specs did not run, in plain words: how many ran, what stopped the rest, the wait for a host. Not a test finding. */
+function diagnosisLines(r: SuiteReport): string[] {
+    const d = r.diagnosis;
+    if (!d) return [];
+    const out: string[] = [];
+    if (d.noHost) out.push(`No host came: ${d.noHost.detail}. No spec ran, so nothing here says anything about the code. Re-run the check, or add hosts if this repeats.`);
+    else if (d.specsRan < d.specsTotal) out.push(`${d.specsRan} of ${d.specsTotal} specs ran.`);
+    if (d.shardCapMs !== undefined) out.push(`The shard hit its ${minutes(d.shardCapMs)} cap (raise \`suite.timeoutSeconds.shard\` or add hosts); the specs it did not reach are not failures.`);
+    if (d.hostWaitMs >= 60_000) out.push(`Waited ${minutes(d.hostWaitMs)} for a host.`);
+    if (out.length > 0 && r.selection.mode === 'full' && r.selection.reason) out.push(`Selection: the whole suite, because ${FULL_REASON_TEXT[r.selection.reason]}.`);
+    return out;
+}
+
 function titleOf(r: SuiteReport): string {
     if (r.state === 'running' || r.state === 'requested') return 'Running';
     if (r.unavailable) return 'Could not run';
@@ -61,6 +74,7 @@ function titleOf(r: SuiteReport): string {
     const infra = r.infraFailures?.count ?? 0;
     if (r.state === 'passed' && r.quarantineDecisions?.some(d => d.suppressedTitles.length)) return 'Passed with quarantined failures';
     if (c.regression > 0) return `${plural(c.regression, 'regression')} · ${plural(r.totals.passed, 'spec')} passed`;
+    if (r.diagnosis?.noHost) return 'No host came: no spec ran';
     if (infra > 0 && r.state === 'failed') return `Failed: ${plural(infra, 'infrastructure error')}`;
     const notRun = r.notRun;
     const notRunTitle = notRun ? `${plural(notRun.count, 'spec')} did not run${notRun.cause ? ` (${NOT_RUN_CAUSE_PHRASE[notRun.cause]})` : ''}` : undefined;
@@ -118,6 +132,10 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
     if (r.state === 'failed' && !open && !r.infraFailures && r.classes.regression === 0 && r.totals.passed + r.totals.failed + r.totals.skipped === 0) lines.push('', 'No spec reported a result, so there is nothing to say the change is safe. Re-run this check once the infrastructure is available.');
     if (r.state === 'neutral' && r.neutralReason === 'lenient_gate') lines.push('', 'Not verified: these failures are not proven to come from this pull request, and the gate is lenient, so the check does not fail.');
     if (r.notRun && !open) lines.push('', `${plural(r.notRun.count, 'spec')} did not run${r.notRun.cause ? `: ${NOT_RUN_CAUSE_PHRASE[r.notRun.cause]}` : ''}.`);
+    if (!open) {
+        const why = diagnosisLines(r);
+        if (why.length > 0) lines.push('', ...why);
+    }
     lines.push('', selectionLine(r));
     // The suite ran from the setup file Kody wrote, which the repository does not have yet: said, with where to review it.
     if (r.source === 'environment') lines.push(`Suite settings: the setup file Kody wrote from your CI, not in your repository yet.${links.settings ? ` [Review it and add it](${links.settings})` : ''}`);

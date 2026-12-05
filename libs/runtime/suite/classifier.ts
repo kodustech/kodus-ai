@@ -152,7 +152,24 @@ export interface ClassifiedTest {
     flakyOnMain?: true;
 }
 
+/**
+ * Why specs did not run, in numbers and codes (never the cell's text): kept on the classification so the run and its check say it.
+ * The selection mode and reason ride on the report's own `selection`.
+ */
+export interface SuiteDiagnosis {
+    specsTotal: number;
+    specsRan: number;
+    /** The shard time cap that stopped a shard with specs left, in ms. */
+    shardCapMs?: number;
+    /** No host came: which wait ended and why (a short code and words, e.g. `host_wait_timeout`). */
+    noHost?: { code: string; detail: string };
+    /** How long the first pass waited for hosts, in ms. */
+    hostWaitMs: number;
+}
+
 export interface Classification {
+    /** Why specs did not run, when some did not. */
+    diagnosis?: SuiteDiagnosis;
     tests: ClassifiedTest[];
     massFailure: boolean;
     /** The main re-run could not be had because there is no template: ask for a build for the next run. */

@@ -180,3 +180,26 @@ it('publishes the effective conclusion and highlights a new quarantined failure'
     expect(result.summary).toContain('Newly failing');
     expect(result.summary).toContain('checkout');
 });
+
+describe('the suite check when it says why specs did not run', () => {
+    it('names the shard cap, the count that ran, the wait and the selection, and calls the rest not run', () => {
+        const out = renderSuiteCheckOutput(
+            report({ state: 'neutral', neutralReason: 'lenient_gate', totals: { passed: 22, failed: 2, skipped: 0, notRun: 50 }, selection: { mode: 'full', reason: 'map_missing', total: 74 }, notRun: { count: 50, cause: 'shard_timeout' }, diagnosis: { specsTotal: 74, specsRan: 24, shardCapMs: 25 * 60_000, hostWaitMs: 32 * 60_000 } }),
+            {},
+        );
+        expect(out.summary).toContain('24 of 74 specs ran.');
+        expect(out.summary).toContain('The shard hit its 25 min cap (raise `suite.timeoutSeconds.shard` or add hosts)');
+        expect(out.summary).toContain('Waited 32 min for a host.');
+        expect(out.summary).toContain('because no coverage map is stored for this environment yet');
+        expect(out.summary).toContain('50 specs did not run: the shard hit its time cap before it reached them.');
+    });
+
+    it('says no host came and why, with a title that is not a test finding', () => {
+        const out = renderSuiteCheckOutput(
+            report({ state: 'failed', totals: { passed: 0, failed: 0, skipped: 0, notRun: 74 }, diagnosis: { specsTotal: 74, specsRan: 0, hostWaitMs: 10 * 60_000, noHost: { code: 'host_wait_timeout', detail: 'no host was ready within 10 min' } } }),
+            {},
+        );
+        expect(out.title).toBe('No host came: no spec ran');
+        expect(out.summary).toContain('No host came: no host was ready within 10 min. No spec ran');
+    });
+});

@@ -206,6 +206,30 @@ describe('the first pass of a suite run', () => {
         expect(plan.flatMap((s) => s.specs).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => `${n}.cy.ts`));
     });
 
+    it('says why no host came: the blocker on shard 0 and the diagnosis, with the fleet\'s own failure reason', async () => {
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: MIN } } }, { maxShards: 1 });
+        w.demand.failed.add(0);
+        w.demand.failed.add(62);
+        const lines: Array<Record<string, unknown>> = [];
+        const engine = new SuiteEngine({ env: w.cell, runs: w.runs, stats: w.stats, demand: w.demand, clock: w.clock, log: (l) => lines.push(l) });
+        const out = await engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts']));
+        expect(Object.values(statusOf(out))).toEqual(['infra', 'infra']);
+        const stored = (await w.runs.shards(ORG, 'sr-1')).find((s) => s.shard === 0)?.blocker;
+        expect(stored).toEqual({ kind: 'host', signature: 'host_failed:host_unavailable', message: expect.stringContaining('host_unavailable') });
+        expect(out.classification?.diagnosis).toMatchObject({ specsTotal: 2, specsRan: 0, noHost: { code: 'host_failed:host_unavailable' } });
+        expect(lines.filter((l) => l.msg === 'suite.diagnosis')).toEqual([expect.objectContaining({ specsTotal: 2, specsRan: 0, noHostCode: 'host_failed:host_unavailable' })]);
+    });
+
+    it('names the shard cap in the classification and in one suite.diagnosis line when the shard stopped with specs left', async () => {
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: 90 * MIN } } }, { maxShards: 1 });
+        const lines: Array<Record<string, unknown>> = [];
+        const engine = new SuiteEngine({ env: w.cell, runs: w.runs, stats: w.stats, demand: w.demand, clock: w.clock, log: (l) => lines.push(l) });
+        const out = await engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts']));
+        expect(out.classification?.diagnosis).toMatchObject({ specsTotal: 2, specsRan: 1, shardCapMs: expect.any(Number) });
+        expect(out.classification?.tests.find((t) => t.spec === 'b.cy.ts')).toMatchObject({ reason: 'not_run', causeCode: 'shard_timeout' });
+        expect(lines.filter((l) => l.msg === 'suite.diagnosis')).toEqual([expect.objectContaining({ specsTotal: 2, specsRan: 1, notRun: 1, shardCapMs: expect.any(Number) })]);
+    });
+
     it('a shard whose claim is blocked has its specs as infra when no sibling can take them (and no fresh host to retry them on)', async () => {
         const w = world({ specs: Object.fromEntries(['a', 'b', 'c'].map((n) => [`${n}.cy.ts`, { ms: 4 * MIN }])), blocked: () => true }, { maxShards: 1 });
         const out = await w.engine.run(request(), w.inputs(['a', 'b', 'c'].map((n) => `${n}.cy.ts`)));
