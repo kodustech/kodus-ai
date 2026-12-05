@@ -1,5 +1,5 @@
 import { recipeOutsideRepository } from '@libs/runtime/contracts/runtime-commands';
-import { type BlockerFixView, classifyBlocker, fullEvidenceOf, KODY_FIX_PREFIX } from '@libs/runtime/blockers/catalog';
+import { type BlockerFixView, type BlockerInput, classifyBlockerWithRule, fullEvidenceOf, KODY_FIX_PREFIX } from '@libs/runtime/blockers/catalog';
 import { BLOCKER_KINDS } from '@libs/runtime/contracts/enums';
 import { type Lesson, lessonsFor } from '@libs/runtime/blockers/lessons';
 import { applyRecipeChange } from '@libs/runtime/blockers/recipe-edit';
@@ -8,7 +8,7 @@ import type { EnvironmentLearnAttempt, EnvironmentLearnRecord, EnvironmentSetupR
 import { deniedHostsBlockerInput } from '@libs/runtime/run/boot-failure';
 
 import { type EnvironmentRepository, type RuntimeLessonReader } from '../../domain/ports';
-import { RuntimeBlockerFixView, RuntimeBlockerGroupView, type RuntimeMembershipBlockerGroupView } from './environment-view';
+import type { RuntimeBlockerFixView, RuntimeBlockerGroupView, RuntimeMembershipBlockerGroupView } from '@libs/runtime/contracts/views/environments';
 
 /** The recipe text the setup read, when the worker kept it (never shown as is; only the diff of a fix). */
 // An inferred, authored or submitted recipe is not on the default branch yet: a one-field fix PR waits for the recipe PR.
@@ -32,6 +32,31 @@ const BOOTED_STATES: ReadonlySet<string> = new Set(['no_regressions', 'regressio
 
 const KINDS: ReadonlySet<string> = new Set(BLOCKER_KINDS);
 
+// A hub transport failure can be the entire reason on older Runs, with no kind prefix.
+const HUB_ERROR = /\bhub\s+\/internal\//i;
+const PLATFORM_TITLE = 'Kodus Runtime had a temporary platform error while starting the environment';
+
+function customerBlocker(input: BlockerInput, fullEvidence = false) {
+    const internal = HUB_ERROR.test(input.message) && ['platform', 'unknown'].includes(input.kind);
+    const { blocker: c, rule } = classifyBlockerWithRule(internal
+        ? { kind: 'platform', signature: 'runtime_start_failed', message: PLATFORM_TITLE }
+        : input);
+    const platform = c.kind === 'platform';
+    let evidence = fullEvidence && !platform ? fullEvidenceOf(input, c) : c.evidence;
+    if (platform) {
+        const status = /\banswered ([45]\d{2})\b/.exec(input.message)?.[1];
+        if (internal || rule === 'fallback' || rule === 'setup_signature') c.title = PLATFORM_TITLE;
+        if (!/^[a-z0-9_:.-]{1,100}$/i.test(c.signature) || /cell-[a-f0-9-]{8,}/i.test(c.signature)) c.signature = 'runtime_start_failed';
+        evidence = { lines: status ? [`Runtime service returned HTTP ${status}.`] : [c.title] };
+    }
+    return { ...c, evidence };
+}
+
+export function setupBlockerView(input: EnvironmentSetupRecord['blockers'][number]) {
+    const card = customerBlocker(input);
+    return card.kind === 'platform' ? { ...input, kind: card.kind, signature: card.signature, message: card.title } : input;
+}
+
 /**
  * The blockers a could_not_boot Run's reason names: the orchestrator writes
  * them as `kind:signature`, joined by ", ". A reason that names no known kind
@@ -39,7 +64,10 @@ const KINDS: ReadonlySet<string> = new Set(BLOCKER_KINDS);
  */
 export function runReasonBlockers(reason: string | undefined): Array<{ kind: string; signature: string; message: string }> {
     const text = (reason ?? 'could_not_boot').slice(0, 500);
-    const parts = text.split(', ').map((p) => {
+    if (HUB_ERROR.test(text) && /^(?:platform:|unknown:)?hub\s/i.test(text)) {
+        return [{ kind: 'platform', signature: 'runtime_start_failed', message: text }];
+    }
+    const parts = text.split(/, (?=[a-z_]+:)/).map((p) => {
         const i = p.indexOf(':');
         return i > 0 && KINDS.has(p.slice(0, i)) && p.length > i + 1 ? { kind: p.slice(0, i), signature: p.slice(i + 1), message: text } : undefined;
     });
@@ -62,22 +90,42 @@ export function blockerGroups(
 ) {
     const groups = new Map<string, RuntimeBlockerGroupView & { recipeChanges: Map<string, BlockerFixView['recipeChange']> }>();
     const recipe = { text: recipeText(setup), path: setup?.recipe?.path };
+    const before = (a?: string, b?: string) => !!a && !!b && Date.parse(a) < Date.parse(b);
+    const cleanRuns = runs.filter((r) => BOOTED_STATES.has(r.state) && !r.bootFailure);
+    const setupOkAt = setup?.state === 'active' ? setup.finishedAt ?? setup.updatedAt : undefined;
     const add = (input: { kind: string; signature: string; message: string; bundle?: EnvironmentSetupRecord['failureBundle'] }, at?: string, pr?: number) => {
-        const c = classifyBlocker(input);
+        const c = customerBlocker(input, options.fullEvidence);
+        const platform = c.kind === 'platform';
+        const recovery = [
+            ...(platform || pr === undefined ? [setupOkAt] : []),
+            ...cleanRuns.filter((r) => platform || pr === undefined || r.prNumber === pr).map((r) => r.finishedAt ?? r.updatedAt ?? r.requestedAt),
+        ].filter((t): t is string => c.kind !== 'security_violation' && before(at, t)).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
         const g = groups.get(c.signature) ?? {
             signature: c.signature,
             kind: c.kind,
             title: c.title,
             count: 0,
-            state: 'open' as 'open' | 'fixed',
-            evidence: options.fullEvidence ? fullEvidenceOf(input, c) : c.evidence,
+            state: 'fixed' as 'open' | 'fixed',
+            evidence: c.evidence,
+            ...(!platform && c.kind !== 'security_violation' ? { agentPrompt: [
+                `Diagnose this environment startup failure: ${c.title}`,
+                `Inspect ${recipe.path ?? '.kodus/workspace.yaml'} and the app it starts.`,
+                c.fixes.find((fix) => fix.who === 'dev')?.detail,
+                'Apply the smallest repository or recipe change that addresses the cause and verify that the app starts.',
+            ].filter(Boolean).join('\n') } : {}),
             fixes: c.fixes.map((f) => fixView(f, recipe)),
             recipeChanges: new Map(c.fixes.filter((f) => f.recipeChange).map((f) => [f.id, f.recipeChange])),
         };
         g.count += 1;
-        if (!g.lastAt || (at && at > g.lastAt)) {
+        if (!recovery) {
+            g.state = 'open';
+            delete g.resolvedAt;
+        } else if (g.state === 'fixed' && (!g.resolvedAt || before(g.resolvedAt, recovery))) {
+            g.resolvedAt = recovery;
+        }
+        if (!g.lastAt || before(g.lastAt, at)) {
             g.lastAt = at;
-            if (pr !== undefined) g.lastPr = pr;
+            g.lastPr = pr;
         }
         groups.set(c.signature, g);
     };
@@ -98,23 +146,8 @@ export function blockerGroups(
         target.fixes = [fixView(fix, recipe), ...target.fixes];
         target.recipeChanges.set(fix.id, proven.change);
     }
-    // A Run that booted afterwards on this environment shows that a failure
-    // on Kodus's side (kind platform) is behind it; such a blocker stays in
-    // its Run, not here. A failure of the repository or of one PR is kept: a
-    // later boot of another PR says nothing about it.
-    // Ordered by when each Run was asked for.
-    const bootedAt = runs
-        .filter((x) => BOOTED_STATES.has(x.state))
-        .map((x) => x.requestedAt)
-        .filter((at): at is string => !!at)
-        .sort()
-        .at(-1);
     for (const r of runs.filter((x) => x.state === 'could_not_boot')) {
-        const behind = !!bootedAt && !!r.requestedAt && r.requestedAt < bootedAt;
-        for (const input of runReasonBlockers(r.reason)) {
-            if (behind && input.kind === 'platform') continue;
-            add(input, r.finishedAt ?? r.updatedAt, r.prNumber);
-        }
+        for (const input of runReasonBlockers(r.reason)) add(input, r.finishedAt ?? r.updatedAt ?? r.requestedAt, r.prNumber);
     }
     // A PR boot the egress proxy stopped (D7, 2026-11-18): the hosts the proxy denied the PR and not the base, as the
     // "approve this host" card. Read from the boot failure's deniedHosts (the hub's record), never the PR's output.
@@ -123,21 +156,6 @@ export function blockerGroups(
         if (!hosts?.length || r.state === 'regression') continue;
         const at = r.bootFailure!.at;
         add(deniedHostsBlockerInput(hosts, at), at, r.prNumber);
-    }
-    // A blocker is fixed once something that boots the environment succeeded after its last sighting. One seen by a setup (or on
-    // main) is cleared by the latest setup that finished active. One seen on a pull request's Run (lastPr) is cleared only by a later
-    // Run of that same pull request that booted: a setup of main says nothing about the pull request's own code. A security_violation is never cleared by a success: it is a verdict
-    // about code, not about the environment's boot. Decided from the records the view already reads.
-    const setupOkAt = setup?.state === 'active' ? setup.finishedAt : undefined;
-    const before = (a: string | undefined, b: string | undefined) => !!a && !!b && Date.parse(a) < Date.parse(b);
-    for (const g of groups.values()) {
-        if (g.kind === 'security_violation' || !g.lastAt) continue;
-        const sameRunBootedAt = g.lastPr === undefined ? undefined : runs.filter((x) => x.prNumber === g.lastPr && BOOTED_STATES.has(x.state) && before(g.lastAt, x.requestedAt)).map((x) => x.requestedAt!).sort().at(-1);
-        const clearedAt = [g.lastPr === undefined && before(g.lastAt, setupOkAt) ? setupOkAt : undefined, sameRunBootedAt].filter((x): x is string => !!x).sort().at(-1);
-        if (clearedAt) {
-            g.state = 'fixed';
-            g.resolvedAt = clearedAt;
-        }
     }
     // What worked before comes first (ADR-018); the catalog's order stays among the rest.
     if (memory?.lessons.length) {
@@ -221,12 +239,14 @@ export function membershipBlockerGroups(
         if (members.some((m) => same(m.fullName, need.repo) || same(m.repositoryName, need.repo))) continue;
         const repo = connected.find((r) => same(r.repositoryName, need.repo));
         const evidence = { lines: [`services.needs: - repo: ${need.repo} (alias ${need.alias})`] };
+        const agentPrompt = `Check services.needs in ${setup?.recipe?.path ?? '.kodus/workspace.yaml'} for ${need.repo} (alias ${need.alias}). Correct the repository reference if needed, or explain how to connect and add the dependency to this environment.`;
         groups.push(
             repo
                 ? {
                       signature: `needs_member:${need.repo.toLowerCase()}`,
                       kind: 'other_repo',
                       title: `The recipe needs ${need.repo}, which is not part of this environment`,
+                      agentPrompt,
                       count: 1,
                       ...(setup?.updatedAt ? { lastAt: setup.updatedAt } : {}),
                       state: 'open',
@@ -248,6 +268,7 @@ export function membershipBlockerGroups(
                       signature: `needs_connection:${need.repo.toLowerCase()}`,
                       kind: 'other_repo',
                       title: `The recipe needs ${need.repo}, which is not connected to Kodus`,
+                      agentPrompt,
                       count: 1,
                       ...(setup?.updatedAt ? { lastAt: setup.updatedAt } : {}),
                       state: 'open',

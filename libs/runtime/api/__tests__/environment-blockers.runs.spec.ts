@@ -1,5 +1,6 @@
 import type { RuntimeRunProjection } from '@libs/runtime/run';
 
+import { setupBlockerView } from '../application/use-cases/environment-blockers';
 import { blockerGroups } from '../application/use-cases/environments.use-cases';
 
 const run = (patch: Partial<RuntimeRunProjection>): RuntimeRunProjection =>
@@ -21,12 +22,13 @@ describe("an environment's blockers from its Runs that could not boot", () => {
         expect(g.signature).toBe('the base machine could not boot');
     });
 
-    it('drops a failure on Kodus\'s side once a later Run booted on the environment', () => {
+    it('resolves a failure on Kodus\'s side once a later Run booted on the environment', () => {
         const groups = blockerGroups(null, [
             run({ runId: 'a', reason: 'platform:repo_fetch', requestedAt: '2026-11-17T00:20:09.000Z', finishedAt: '2026-11-17T00:20:28.000Z' }),
             run({ runId: 'b', state: 'regression', requestedAt: '2026-11-17T00:40:45.000Z', finishedAt: '2026-11-17T01:01:00.000Z' }),
         ]);
-        expect(groups).toEqual([]);
+        expect(groups).toHaveLength(1);
+        expect(groups[0].state).toBe('fixed');
     });
 
     it('keeps a failure of the repository or of one PR even after another Run booted', () => {
@@ -93,7 +95,7 @@ describe('a blocker that a later success cleared', () => {
     it('is fixed by a later booted Run of the same pull request only', () => {
         const same = run({ runId: 'b', prNumber: 6, state: 'no_regressions', requestedAt: '2026-11-17T01:00:00.000Z', finishedAt: '2026-11-17T01:10:00.000Z' });
         const other = run({ runId: 'c', prNumber: 7, state: 'no_regressions', requestedAt: '2026-11-17T01:00:00.000Z', finishedAt: '2026-11-17T01:10:00.000Z' });
-        expect(blockerGroups(null, [timedOut, same])[0]).toMatchObject({ state: 'fixed', resolvedAt: '2026-11-17T01:00:00.000Z' });
+        expect(blockerGroups(null, [timedOut, same])[0]).toMatchObject({ state: 'fixed', resolvedAt: '2026-11-17T01:10:00.000Z' });
         expect(blockerGroups(null, [timedOut, other])[0].state).toBe('open');
     });
 
@@ -110,5 +112,47 @@ describe('a blocker that a later success cleared', () => {
         const newer = run({ runId: 'n', prNumber: 8, reason: 'missing_env:API_KEY', requestedAt: '2026-11-17T07:00:00.000Z', finishedAt: '2026-11-17T07:10:00.000Z' });
         const groups = blockerGroups(setup({ blockers: [{ kind: 'resources', signature: 'boot_timeout', message: 'm', at: '2026-11-17T00:10:00.000Z' }, { kind: 'resources', signature: 'boot_timeout', message: 'm', at: '2026-11-17T00:20:00.000Z' }] }), [newer]);
         expect(groups.map((g) => [g.signature, g.state])).toEqual([['API_KEY', 'open'], ['boot_timeout', 'fixed']]);
+    });
+});
+
+describe('customer-facing blocker details', () => {
+    const raw = 'hub /internal/cells/cell-a12be567/acquire answered 400: {"code":"invalid_body", "message":"payload"}';
+
+    it('recognizes legacy hub errors and keeps only the HTTP status as evidence', () => {
+        const [g] = blockerGroups(null, [run({ reason: raw })], undefined, { fullEvidence: true });
+        expect(g).toMatchObject({ kind: 'platform', signature: 'runtime_start_failed', evidence: { lines: ['Runtime service returned HTTP 400.'] } });
+        expect(g.title).toMatch(/temporary platform error/);
+        expect(g.agentPrompt).toBeUndefined();
+        expect(JSON.stringify(g)).not.toMatch(/cell-a12be567|invalid_body|payload|\/internal/);
+    });
+
+    it('also sanitizes the last setup shown by the environment detail route', () => {
+        const blocker = { kind: 'platform', signature: 'setup:boot', message: raw, at: '2026-11-17T00:10:00Z' };
+        expect(setupBlockerView(blocker)).toMatchObject({ signature: 'runtime_start_failed', message: expect.stringContaining('temporary platform error') });
+        expect(blocker.message).toBe(raw);
+    });
+
+    it('retains the blocker in history after another PR boots and reopens it on recurrence', () => {
+        const clean = run({ state: 'no_regressions', prNumber: 2, finishedAt: '2026-11-17T05:00:00Z' });
+        const first = run({ reason: raw });
+        expect(blockerGroups(null, [first, clean])[0].state).toBe('fixed');
+        const again = run({ reason: raw, finishedAt: '2026-11-17T08:00:00Z' });
+        expect(blockerGroups(null, [again, clean, first])[0]).toMatchObject({ state: 'open', count: 2, lastAt: again.finishedAt });
+    });
+
+    it('resolves a previous platform failure after a successful setup', () => {
+        const setup = { state: 'active', finishedAt: '2026-11-18T00:00:00Z' } as Parameters<typeof blockerGroups>[0];
+        expect(blockerGroups(setup, [run({ reason: raw })])[0].state).toBe('fixed');
+    });
+
+    it('preserves an open failure when a later run itself failed to boot one side', () => {
+        const partial = run({ state: 'partly_tested', finishedAt: '2026-11-18T00:00:00Z', bootFailure: { side: 'pr', kind: 'platform', signature: 'cell_lost', title: 'Disconnected', at: '2026-11-17T03:00:00Z', logTail: [] } });
+        expect(blockerGroups(null, [run({ reason: raw }), partial])[0].state).toBe('open');
+    });
+
+    it('includes the failing file and recipe in the agent prompt for repository errors', () => {
+        const [g] = blockerGroups(null, [run({ reason: 'recipe_outdated:openat .kodus/compose.yaml: no such file or directory' })]);
+        expect(g.agentPrompt).toContain('.kodus/compose.yaml');
+        expect(g.agentPrompt).toContain('.kodus/workspace.yaml');
     });
 });

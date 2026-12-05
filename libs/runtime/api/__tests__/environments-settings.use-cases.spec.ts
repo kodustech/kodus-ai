@@ -255,6 +255,7 @@ describe('Runtime environments', () => {
         const groups = await s.blockers.execute({ user: contributor, environmentId: 'env-1' });
         expect(groups).toEqual([
             {
+                agentPrompt: expect.stringContaining('.kodus/workspace.yaml'),
                 signature: 'npm ci: ENOTFOUND registry',
                 kind: 'unknown',
                 title: 'npm ci: ENOTFOUND registry',

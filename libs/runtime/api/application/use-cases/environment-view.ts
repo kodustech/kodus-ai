@@ -42,6 +42,7 @@ import {
     type RuntimeApiConfig,
 } from '../../domain/ports';
 import { environmentRepositoryIds, RuntimeEnvironmentMembers } from '../environment-members.service';
+import { setupBlockerView } from './environment-blockers';
 import { RuntimePoolController } from '../pool-controller.service';
 
 const learnView = (learn: EnvironmentLearnRecord): RuntimeLearnView => {
@@ -441,7 +442,7 @@ export class EnvironmentViewBuilder {
                       setup: {
                           state: ours.state,
                           steps: ours.steps,
-                          blockers: ours.blockers,
+                          blockers: ours.blockers.map(setupBlockerView),
                           requestedAt: ours.requestedAt,
                           updatedAt: ours.updatedAt,
                           // Past the longest a setup may last, or without a saved step for longer than one boot (libs/runtime/health/stuck.ts).
