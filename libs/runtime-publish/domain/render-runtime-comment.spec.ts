@@ -238,7 +238,7 @@ describe('renderReportComment (screen 7)', () => {
         expect(plain).not.toMatch(/<\/?(?:details|summary)\b/i);
         expect(plain).toContain('**Checks run (1)**\n\n|');
         expect(plain).toContain(
-            '| 200 | 200 |\n\n[![Open in Kodus](https://app.kodus.test/images/badges/open-in-kodus.svg)](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)\n\n---',
+            '| 200 | 200 |\n\n[![Open in Kodus](https://app.kodus.test/assets/images/badges/open-in-kodus.svg)](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)\n\n---',
         );
 
         const local = renderReportComment(clean, runtimeLinks('http://localhost:3000', { runId: clean.runId, repositoryId: 'repo-1' }), { collapsible: false });

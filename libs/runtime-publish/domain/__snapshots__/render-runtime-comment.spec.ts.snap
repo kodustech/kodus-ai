@@ -17,7 +17,7 @@ exports[`browser probe paths (ADR-071) renders the demo-shop comment 1`] = `
 | 🔴 Regression | \`GET /\` (reaches \`public/app.js\`) | 4/4 steps | 3/4 steps |
 | 🔴 Regression | \`GET /\` (reaches \`public/index.html\`) | 3/3 steps | 3/3 steps |
 
-[![Open in Kodus](https://app.kodus.test/images/badges/open-in-kodus.svg)](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+[![Open in Kodus](https://app.kodus.test/assets/images/badges/open-in-kodus.svg)](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
 
 ---
 Commit \`a1b2c3d\` · [Open in Kodus](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c) · [Re-run](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c#run-again)"
@@ -44,7 +44,7 @@ exports[`renderReportComment (screen 7) renders findings, what could not be test
 | 🔴 Regression | \`POST /orders\` | 400 | 500 |
 | 🟢 Passed | \`GET /orders\` | 200 | 200 |
 
-[![Open in Kodus](https://app.kodus.test/images/badges/open-in-kodus.svg)](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+[![Open in Kodus](https://app.kodus.test/assets/images/badges/open-in-kodus.svg)](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
 
 ---
 Commit \`a1b2c3d\` · [Open in Kodus](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c) · [Re-run](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c#run-again)"

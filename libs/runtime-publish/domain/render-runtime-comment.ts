@@ -921,7 +921,7 @@ function partlyTestedCheckLine(report: RuntimeRunReport): string {
     return causes.length ? `${head}: ${causes.join(', ')}.` : `${head}.`;
 }
 
-const OPEN_IN_KODUS_BADGE_PATH = '/images/badges/open-in-kodus.svg';
+const OPEN_IN_KODUS_BADGE_PATH = '/assets/images/badges/open-in-kodus.svg';
 
 /** Clickable Markdown badge served from the Kodus dashboard origin (pure Markdown, works on all 5 Git providers). */
 function openInKodusBadge(runUrl: string | undefined): string | undefined {
