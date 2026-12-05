@@ -137,7 +137,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         );
     }
 
-    @ValidateCodeManagementIntegration()
+    @ValidateCodeManagementIntegration({ repositoryArgIndex: 1 })
     async getConfig(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { name: string; id: string },
