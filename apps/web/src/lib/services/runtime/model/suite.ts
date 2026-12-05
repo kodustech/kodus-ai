@@ -318,6 +318,7 @@ const GATE_TEXT = {
 
 const RUNNER_NAME: Record<string, string> = {
     playwright: "Playwright",
+    custom: "Custom",
     cypress: "Cypress",
 };
 

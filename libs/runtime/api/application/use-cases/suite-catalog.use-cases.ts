@@ -5,6 +5,8 @@ import {
     Inject,
     Injectable,
 } from '@nestjs/common';
+import { discoverFlowsFromTree } from '@libs/runtime/suite/flow-discovery';
+import { suiteOfRecipeAt } from '../suite-recipe';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
@@ -21,6 +23,10 @@ import {
 } from '@libs/runtime/contracts/runtime-commands';
 import { sha256, uuidV5From } from '@libs/runtime/contracts/derive-id';
 import {
+    RUNTIME_GIT_PORT,
+    RUNTIME_ENVIRONMENT_SETUP_READER,
+    type RuntimeGitPort,
+    type RuntimeEnvironmentSetupReader,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
     type ProductEnvironmentStore,
 } from '../../domain/ports';
@@ -43,7 +49,46 @@ export class SuiteCatalogUseCases {
         private readonly reader: PgSuiteFlowsStore,
         @Inject(OUTBOX_MESSAGE_REPOSITORY_TOKEN)
         private readonly outbox: Pick<IOutboxMessageRepository, 'create'>,
+        @Inject(RUNTIME_GIT_PORT) private readonly git: RuntimeGitPort,
+        @Inject(RUNTIME_ENVIRONMENT_SETUP_READER)
+        private readonly setups: RuntimeEnvironmentSetupReader,
     ) {}
+    async sync(user: Partial<IUser>, id: string) {
+        const env = await environmentFor(
+            this.environments,
+            this.auth,
+            this.members,
+            user,
+            id,
+            Action.Manage,
+        );
+        const head = await this.git.getDefaultBranchHead(env);
+        if (head.status !== 'ok')
+            throw new BadRequestException('Default branch unavailable');
+        const tree = await this.git.listFilesAtCommit?.({
+            ...env,
+            sha: head.sha,
+        });
+        if (!Array.isArray(tree))
+            throw new BadRequestException('Repository tree unavailable');
+        const setup = await this.setups.get(env.organizationId, id);
+        const suite = await suiteOfRecipeAt(this.git, env, head.sha, setup);
+        const catalog = discoverFlowsFromTree(tree, suite);
+        const mutation = CatalogMutationSchema.safeParse({
+            kind: 'sync',
+            repositoryId: env.repositoryId,
+            sha: head.sha,
+            ...catalog,
+        });
+        if (!mutation.success || !user.uuid)
+            throw new BadRequestException('Discovered catalog exceeds the supported limits');
+        const request = await this.enqueue(user.uuid, env.organizationId, id, randomUUID(), mutation.data);
+        return {
+            ...request,
+            discoveredSpecs: catalog.specs.length,
+            discoveredFlows: catalog.flows.length,
+        };
+    }
     async list(
         user: Partial<IUser>,
         id: string,
@@ -157,18 +202,28 @@ export class SuiteCatalogUseCases {
             if (current.version !== m.expectedVersion)
                 throw new ConflictException('Quarantine version conflict');
         }
+        return this.enqueue(user.uuid, env.organizationId, id, requestId, m);
+    }
+
+    private async enqueue(
+        actor: string,
+        organizationId: string,
+        id: string,
+        requestId: string,
+        mutation: z.infer<typeof CatalogMutationSchema>,
+    ) {
         await this.outbox.create(
             runtimeCommandOutboxMessage(
                 RuntimeCommandName.SuiteCatalogChanged,
                 {
-                    actor: user.uuid,
-                    organizationId: env.organizationId,
+                    actor,
+                    organizationId,
                     environmentId: id,
                     requestId,
-                    mutation: m,
+                    mutation,
                 },
                 uuidV5From(
-                    sha256(JSON.stringify([env.organizationId, id, requestId])),
+                    sha256(JSON.stringify([organizationId, id, requestId])),
                 ),
             ),
         );

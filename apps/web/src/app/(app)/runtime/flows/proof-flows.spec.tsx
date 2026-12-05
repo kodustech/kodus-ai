@@ -1,9 +1,10 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom";
 
+import { suiteCatalogRequest } from "@services/runtime/api";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { suiteCatalogRequest } from "@services/runtime/api";
+
 import { ProofFlows } from "../environments/[environmentId]/_components/proof-flows";
 
 jest.mock("@services/runtime/api", () => ({
@@ -91,4 +92,81 @@ it("shows an unmapped quarantined spec and requests an audited release", async (
             }),
         ),
     );
+});
+
+it("requests repository discovery for the selected environment", async () => {
+    const request = suiteCatalogRequest as jest.Mock;
+    request.mockImplementation(async (_id, _path, method) =>
+        method === "POST"
+            ? { discoveredSpecs: 2, discoveredFlows: 1 }
+            : { items: [], total: 0 },
+    );
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <ProofFlows id="env-sync" manage />
+        </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sync from repo" }));
+    await waitFor(() =>
+        expect(request).toHaveBeenCalledWith("env-sync", "flows/sync", "POST"),
+    );
+});
+
+it("finds specs beyond the first page and offers a custom path", async () => {
+    const request = suiteCatalogRequest as jest.Mock;
+    global.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    };
+    HTMLElement.prototype.scrollIntoView = jest.fn();
+    const member = { repositoryId: "repo", spec: "mapped.spec.ts" };
+    const flow = {
+        flowId: "flow",
+        version: 1,
+        name: "Cart",
+        description: "",
+        health: { totalSpecs: 1, quarantinedCount: 0 },
+        specs: [member],
+    };
+    const tracked = (spec: string) => ({
+        ...member,
+        spec,
+        state: "active",
+        flows: [],
+        version: 0,
+        greenStreak: 0,
+    });
+    request.mockImplementation(async (_id, path) => {
+        if (path.startsWith("flows?")) return { items: [flow], total: 1 };
+        const offset = new URLSearchParams(path.split("?")[1]).get("offset");
+        return {
+            items: [tracked(offset === "0" ? member.spec : "later.spec.ts")],
+            total: 2,
+        };
+    });
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <ProofFlows
+                id="picker"
+                manage
+                repos={[{ repositoryId: "repo", label: "Repo" }]}
+            />
+        </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+    const picker = screen.getByRole("combobox", { name: "Spec path" });
+    fireEvent.click(picker);
+    const option = await screen.findByRole("option", { name: "later.spec.ts" });
+    expect(screen.queryByRole("option", { name: member.spec })).toBeNull();
+    fireEvent.click(option);
+    expect(picker).toHaveTextContent("later.spec.ts");
+    fireEvent.click(picker);
+    fireEvent.change(screen.getByPlaceholderText("Search specs"), {
+        target: { value: "manual.py" },
+    });
+    fireEvent.click(
+        await screen.findByRole("option", { name: "Map 'manual.py'" }),
+    );
+    expect(picker).toHaveTextContent("manual.py");
 });

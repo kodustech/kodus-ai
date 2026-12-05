@@ -52,6 +52,9 @@ type suiteBlock struct {
 
 // cloudFlag finds a flag that needs Cypress Cloud, whose secret a shard is never given.
 func cloudFlag(runner, command string) (string, bool) {
+	if runner == "custom" {
+		return "", false
+	}
 	flags := []string{"--record", "--parallel"}
 	if runner == "cypress" {
 		flags = append(flags, "--key", "--ci-build-id")
@@ -105,8 +108,8 @@ func checkSuite(r *Recipe) error {
 			s.Gate = v
 		}
 	}
-	if s.Runner != "cypress" && s.Runner != "playwright" {
-		return fmt.Errorf("suite.runner: %q is not cypress or playwright", s.Runner)
+	if s.Runner != "cypress" && s.Runner != "playwright" && s.Runner != "custom" {
+		return fmt.Errorf("suite.runner: %q is not cypress, playwright or custom", s.Runner)
 	}
 	if f["shards"] != nil {
 		var v int
@@ -200,6 +203,12 @@ func (s *suiteBlock) validate() error {
 	}
 	if flag, bad := cloudFlag(s.Runner, s.Command); bad {
 		return fmt.Errorf("suite.command: %s needs Cypress Cloud; a shard is given no record key", flag)
+	}
+	if s.Runner == "custom" && s.Results.Junit == "" {
+		return errors.New("suite.results.junit: required for a custom runner")
+	}
+	if s.Runner == "custom" && !containsSpecs(s.Command) {
+		return errors.New("suite.command: a custom command needs {specs}")
 	}
 	if s.Runner == "cypress" && !containsSpecs(s.Command) {
 		return errors.New("suite.command: a cypress command needs {specs}")

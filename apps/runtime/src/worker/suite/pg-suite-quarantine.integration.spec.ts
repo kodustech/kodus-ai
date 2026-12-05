@@ -54,6 +54,25 @@ const database = isolatedDatabase(
             await store.listSpecs({ ...scope, organizationId: 'other' }),
         ).toEqual([]);
     });
+    it('merges concurrent discoveries into a manually edited flow and preserves quarantine', async () => {
+        const repo = {...scope, environmentId: 'sync'};
+        const flow = await store.createFlow(repo, 'Checkout', 'Manual description');
+        await store.setFlowSpecs(repo, flow.flow_id, 0, [{repositoryId: repo.repositoryId, spec: 'manual'}]);
+        await store.observe(repo, 'cart', 'request', {
+            kind:'manual', state:'quarantined', reason:'unstable', actor:'owner', expectedVersion:0, observedAt:1,
+        });
+        const before = (await store.listSpecs(repo)).find(s => s.spec === 'cart');
+        const catalog = {specs:['cart','pay'], flows:[{name:'checkout',specs:['cart']},{name:'Payments',specs:['pay']}]};
+        await Promise.all([store.syncCatalog(repo, catalog), store.syncCatalog(repo, catalog)]);
+        expect((await store.listSpecs(repo)).find(s => s.spec === 'cart')).toEqual(before);
+        const flows = await store.listFlows(repo);
+        expect(flows).toHaveLength(2);
+        expect(flows.find(f => f.name === 'Checkout')).toMatchObject({
+            description:'Manual description', specs:[{spec:'cart'},{spec:'manual'}],
+        });
+        expect(flows.find(f => f.name === 'Payments')).toMatchObject({specs:[{spec:'pay'}]});
+    });
+
     it('ignores obsolete heads, journals independent current-main observations once and releases on the third',async () => {
         const req = {...scope,prNumber:3};
         await pool.query("INSERT INTO runtime.runtime_pr_fences VALUES ('org','repo',3,1,'head')");

@@ -79,7 +79,7 @@ export type { SuiteShardHost };
 
 /** What the engine reads of the recipe's `suite` block (the loader resolves defaults and checks the limits). */
 export interface SuiteConfig {
-    runner: 'cypress' | 'playwright';
+    runner: 'cypress' | 'playwright' | 'custom';
     /** The runner command; `{specs}` is filled with the shard's spec files. */
     command: string;
     cwd?: string;

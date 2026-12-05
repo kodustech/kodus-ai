@@ -15,6 +15,12 @@ const catalog = new SuiteCatalogUseCases(
         flowVersion: async () => 2,
     } as never,
     { create } as never,
+    {
+        getDefaultBranchHead: async () => ({ status: 'ok', sha: 'abc' }),
+        readFileAtCommit: async () => null,
+        listFilesAtCommit: async () => ['tests/cart/test_login.py'],
+    } as never,
+    { get: async () => null } as never,
 );
 const input = {
     repositoryId: 'repo',
@@ -58,4 +64,21 @@ it('reports an already stale version before queuing the change', async () => {
     await expect(
         catalog.change(user, 'env', 'delete', { version: 1 }, input.requestId),
     ).rejects.toMatchObject({ status: 409 });
+});
+
+it('queues discovered specs and flows at the default branch commit', async () => {
+    const result = await catalog.sync(user, 'env');
+    expect(result).toMatchObject({
+        state: 'requested',
+        discoveredSpecs: 1,
+        discoveredFlows: 1,
+    });
+    const path = 'tests/cart/test_login.py';
+    expect(create.mock.lastCall[0].payload.payload.mutation).toEqual({
+        kind: 'sync',
+        repositoryId: 'repo',
+        sha: 'abc',
+        specs: [path],
+        flows: [{ name: 'Cart', specs: [path] }],
+    });
 });

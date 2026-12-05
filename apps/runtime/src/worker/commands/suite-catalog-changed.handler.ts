@@ -20,6 +20,9 @@ export class SuiteCatalogChangedHandler implements CommandHandler {
             m = c.mutation;
         try {
             switch (m.kind) {
+                case 'sync':
+                    await this.store.syncCatalog({...c, repositoryId: m.repositoryId}, m);
+                    break;
                 case 'create':
                     await this.store.createFlow(
                         c,

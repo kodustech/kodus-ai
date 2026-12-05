@@ -127,3 +127,11 @@ describe('suite.fail_fast', () => {
         expect('error' in r ? r.error : '').toContain('fail_fast');
     });
 });
+
+it('requires a placeholder and JUnit output for custom suites', () => {
+    const base = 'runner: custom\ncommand: rspec {specs}\nspecs: "**/*_spec.rb"';
+    const results = '\nresults: { junit: "results/*.xml" }';
+    expect(parseRecipe(suite(base + results)).ok).toBe(true);
+    expect(parseRecipe(suite(base)).ok).toBe(false);
+    expect(parseRecipe(suite(base.replace('{specs}', '') + results)).ok).toBe(false);
+});

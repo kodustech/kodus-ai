@@ -30,8 +30,10 @@ import { useRuntimeEnvironments } from "@services/runtime/queries";
 import { CheckIcon, ChevronsUpDownIcon, PlusIcon } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { cn } from "src/core/utils/components";
+
 import {
     ProofFlows,
+    SyncFromRepo,
     type ProofFlowRepoOption,
 } from "../environments/[environmentId]/_components/proof-flows";
 
@@ -165,13 +167,16 @@ export const ProofFlowsPage = () => {
             <ProofHeader
                 actions={
                     canManage && activeEnv ? (
-                        <Button
-                            variant="primary"
-                            size="md"
-                            onClick={() => setCreateOpen(true)}>
-                            <PlusIcon className="size-4" />
-                            New flow
-                        </Button>
+                        <div className="flex gap-2">
+                            <SyncFromRepo id={activeEnv.environmentId} />
+                            <Button
+                                variant="primary"
+                                size="md"
+                                onClick={() => setCreateOpen(true)}>
+                                <PlusIcon className="size-4" />
+                                New flow
+                            </Button>
+                        </div>
                     ) : undefined
                 }
             />

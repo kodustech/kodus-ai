@@ -579,6 +579,16 @@ const flowDetails = {
     description: z.string().trim().max(2000),
 };
 export const CatalogMutationSchema = z.discriminatedUnion('kind', [
+    z.strictObject({
+        kind: z.literal('sync'),
+        repositoryId: id,
+        sha: z.string().min(1).max(64).optional(),
+        specs: z.array(specIdentity.spec).max(5000),
+        flows: z.array(z.strictObject({
+            name: flowDetails.name, description: flowDetails.description.optional(),
+            specs: z.array(specIdentity.spec).max(5000),
+        })).max(1000),
+    }).refine(m => m.flows.reduce((sum, f) => sum + f.specs.length, 0) <= 5000),
     z.strictObject({ kind: z.literal('create'), ...flowDetails }),
     z.strictObject({
         kind: z.literal('update'),

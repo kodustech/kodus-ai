@@ -163,7 +163,7 @@ function resolvedSize(d: {
 }
 
 /** The suite block (docs/runtime/e2e-suites.md section 3): the repository's own e2e suite, run by the worker. */
-export const SUITE_RUNNERS = ['cypress', 'playwright'] as const;
+export const SUITE_RUNNERS = ['cypress', 'playwright', 'custom'] as const;
 export const SUITE_LIMITS = { commandBytes: 1024, env: 16, artifacts: 8, ignore: 32, unskippable: 32, fullRunFiles: 10_000, shards: 16, maxTimeoutSeconds: 7200 } as const;
 /**
  * The most hosts a suite spreads over. `suite.shards` is the customer's cost ceiling only when the customer committed the
@@ -184,6 +184,7 @@ export const DEFAULT_SUITE_RESULTS_GLOB = 'results/*.xml';
  */
 export const DEFAULT_SUITE_ARTIFACT_DIRS: Readonly<Record<string, readonly string[]>> = {
     cypress: ['cypress/screenshots', 'cypress/videos'],
+    custom: [],
     playwright: ['test-results'],
 };
 /**
@@ -228,7 +229,7 @@ export interface RecipeRole {
 
 const RecipeSuiteSchema = z.strictObject({
     runner: z.enum(SUITE_RUNNERS).describe('The runner the repository uses for its e2e tests.'),
-    command: z.string().describe('The command a shard runs; {specs} is the comma list of spec files the engine fills. Never --record or --parallel: those need Cypress Cloud.'),
+    command: z.string().describe('The shard command. {specs} expands to comma-separated paths for Cypress and space-separated paths for Playwright and custom runners.'),
     cwd: z.string().max(512).optional().describe('Where the command runs, relative to the repository root.'),
     specs: z.string().max(512).describe('Glob of the spec files, relative to cwd.'),
     shards: z.number().int().min(1).max(SUITE_LIMITS.shards).optional().describe('A ceiling on the hosts the suite is spread over.'),
@@ -257,6 +258,15 @@ const RecipeSuiteSchema = z.strictObject({
     retries: z.strictObject({ main: z.number().int().min(1).max(2).optional() }).optional(),
     gate: z.enum(['default', 'strict']).optional().describe('strict: any unclassified failure fails the check.'),
     fail_fast: z.boolean().optional().describe('false: the first pass never stops on a share of red specs in its first batch (default true; it also needs a main baseline). A dead local service still stops it.'),
+}).meta({
+    if: { properties: { runner: { const: 'custom' } } },
+    then: {
+        required: ['results'],
+        properties: {
+            command: { pattern: '\\{specs\\}' },
+            results: { required: ['junit'], properties: { junit: { minLength: 1 } } },
+        },
+    },
 });
 
 export const RecipeSchema = z.strictObject({
@@ -569,6 +579,7 @@ export function recipeNeedsConflict(needs: readonly RecipeNeed[] | undefined, pr
 // A flag that needs Cypress Cloud, whose secret a shard is never given. `--record-video` is not one.
 const CLOUD_FLAGS: Record<(typeof SUITE_RUNNERS)[number], readonly string[]> = {
     cypress: ['--record', '--parallel', '--key', '--ci-build-id'],
+    custom: [],
     playwright: ['--record', '--parallel'],
 };
 
@@ -578,6 +589,8 @@ function suiteRules(s: RecipeSuite): string | undefined {
     for (const flag of CLOUD_FLAGS[s.runner]) {
         if (new RegExp(`(^|\\s)${flag}(?=[=\\s]|$)`).test(s.command)) return `suite.command: ${flag} needs Cypress Cloud; a shard is given no record key`;
     }
+    if (s.runner === 'custom' && !s.results?.junit) return 'suite.results.junit: required for a custom runner';
+    if (s.runner === 'custom' && !s.command.includes('{specs}')) return 'suite.command: a custom command needs {specs}';
     if (s.runner === 'cypress' && !s.command.includes('{specs}')) return 'suite.command: a cypress command needs {specs}';
     if (Object.keys(s.env).length > SUITE_LIMITS.env) return `suite.env: at most ${SUITE_LIMITS.env} entries`;
     const env = recipeEnvironmentError(s.env, 'suite.env');

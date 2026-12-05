@@ -5,7 +5,18 @@ import { RuntimeEmptyState } from "@components/runtime/empty-state";
 import { RuntimeSection } from "@components/runtime/section";
 import { StatusChip } from "@components/runtime/status-chip";
 import { Button } from "@components/ui/button";
+import {
+    Command,
+    CommandInput,
+    CommandItem,
+    CommandList,
+} from "@components/ui/command";
 import { Input } from "@components/ui/input";
+import {
+    Popover,
+    PopoverContent,
+    PopoverTrigger,
+} from "@components/ui/popover";
 import { Skeleton } from "@components/ui/skeleton";
 import {
     Table,
@@ -241,13 +252,49 @@ function FlowFormCard({
     );
 }
 
+export function SyncFromRepo({ id }: { id: string }) {
+    const cache = useQueryClient();
+    const sync = useMutation({
+        mutationFn: () =>
+            suiteCatalogRequest<{
+                discoveredSpecs: number;
+                discoveredFlows: number;
+            }>(id, "flows/sync", "POST"),
+        onSuccess: (data) => {
+            toast({
+                variant: "success",
+                title: `Discovered ${data.discoveredSpecs} specs in ${data.discoveredFlows} flows`,
+            });
+            for (const delay of [0, 1000, 3000, 8000, 15000])
+                setTimeout(() => {
+                    void cache.invalidateQueries({
+                        queryKey: ["proof-flows", id],
+                    });
+                }, delay);
+        },
+        onError: () =>
+            toast({ variant: "danger", title: "Could not sync repository" }),
+    });
+    return (
+        <Button
+            variant="secondary"
+            size="md"
+            loading={sync.isPending}
+            onClick={() => sync.mutate()}>
+            Sync from repo
+        </Button>
+    );
+}
+
 function FlowCard({
+    environmentId,
     flow,
     manage,
     repos,
     change,
     pending,
 }: {
+    environmentId: string;
     flow: ProofFlow;
     manage: boolean;
     repos: ProofFlowRepoOption[];
@@ -261,6 +308,38 @@ function FlowCard({
     useEffect(() => {
         if (!repoId && repos[0]) setRepoId(repos[0].repositoryId);
     }, [repoId, repos]);
+
+    const [pickerOpen, setPickerOpen] = useState(false);
+    const [query, setQuery] = useState("");
+    const tracked = useQuery({
+        queryKey: ["proof-flows", environmentId, "spec-options"],
+        enabled: pickerOpen,
+        queryFn: async () => {
+            const items: ProofSpec[] = [];
+            for (;;) {
+                const page = await suiteCatalogRequest<CatalogPage<ProofSpec>>(
+                    environmentId,
+                    `specs?limit=100&offset=${items.length}`,
+                );
+                items.push(...page.items);
+                if (!page.items.length || items.length >= page.total)
+                    return items;
+            }
+        },
+    });
+    const options = (tracked.data ?? []).filter(
+        (s) =>
+            s.repositoryId === repoId &&
+            !flow.specs.some(
+                (m) => m.repositoryId === repoId && m.spec === s.spec,
+            ) &&
+            s.spec.toLowerCase().includes(query.trim().toLowerCase()),
+    );
+    const pick = (path: string) => {
+        setSpecPath(path);
+        setPickerOpen(false);
+        setQuery("");
+    };
 
     const repoLabel = (id: string) =>
         repos.find((r) => r.repositoryId === id)?.label ?? id;
@@ -459,15 +538,53 @@ function FlowCard({
                             <label className="text-text-secondary text-xs font-medium">
                                 Map spec file from repository
                             </label>
-                            <Input
-                                size="md"
-                                name="spec"
-                                required
-                                placeholder="e.g. cypress/e2e/checkout.cy.ts or tests/checkout.spec.ts"
-                                aria-label="Spec path"
-                                value={specPath}
-                                onChange={(e) => setSpecPath(e.target.value)}
-                            />
+                            <Popover
+                                open={pickerOpen}
+                                onOpenChange={setPickerOpen}>
+                                <PopoverTrigger asChild>
+                                    <Button
+                                        type="button"
+                                        role="combobox"
+                                        aria-label="Spec path"
+                                        aria-expanded={pickerOpen}
+                                        variant="secondary"
+                                        size="md">
+                                        {specPath || "Choose a spec"}
+                                    </Button>
+                                </PopoverTrigger>
+                                <PopoverContent
+                                    className="overflow-hidden p-0"
+                                    align="start">
+                                    <Command shouldFilter={false}>
+                                        <CommandInput
+                                            placeholder="Search specs"
+                                            value={query}
+                                            onValueChange={setQuery}
+                                        />
+                                        <CommandList>
+                                            {options.map((s) => (
+                                                <CommandItem
+                                                    key={s.spec}
+                                                    value={s.spec}
+                                                    onSelect={() =>
+                                                        pick(s.spec)
+                                                    }>
+                                                    {s.spec}
+                                                </CommandItem>
+                                            ))}
+                                            {!options.length &&
+                                                query.trim() && (
+                                                    <CommandItem
+                                                        onSelect={() =>
+                                                            pick(query.trim())
+                                                        }>
+                                                        Map '{query.trim()}'
+                                                    </CommandItem>
+                                                )}
+                                        </CommandList>
+                                    </Command>
+                                </PopoverContent>
+                            </Popover>
                         </div>
                         <Button
                             type="submit"
@@ -883,13 +1000,18 @@ export function ProofFlows({
                 description="Group test specs from your repository into business journeys."
                 aside={
                     manage && !isCreateOpen ? (
-                        <Button
-                            variant="primary"
-                            size="sm"
-                            onClick={() => setCreateOpen(true)}>
-                            <PlusIcon className="size-4" />
-                            New flow
-                        </Button>
+                        <div className="flex gap-2">
+                            {createOpen === undefined && (
+                                <SyncFromRepo id={id} />
+                            )}
+                            <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={() => setCreateOpen(true)}>
+                                <PlusIcon className="size-4" />
+                                New flow
+                            </Button>
+                        </div>
                     ) : undefined
                 }>
                 {manage && isCreateOpen && (
@@ -928,6 +1050,7 @@ export function ProofFlows({
                         {flows.data?.items.map((f) => (
                             <FlowCard
                                 key={f.flowId}
+                                environmentId={id}
                                 flow={f}
                                 manage={manage}
                                 repos={repos}

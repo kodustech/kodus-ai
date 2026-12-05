@@ -308,6 +308,18 @@ export class RuntimeEnvironmentsController {
     ) {
         return this.catalog.list(req.user, id, 'events', query);
     }
+    @Post(':id/suite/flows/sync')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    syncProofFlows(@Req() req: UserRequest, @Param('id') id: string) {
+        return this.catalog.sync(req.user, id);
+    }
+
     @Post(':id/suite/flows')
     @HttpCode(202)
     @CheckPolicies(

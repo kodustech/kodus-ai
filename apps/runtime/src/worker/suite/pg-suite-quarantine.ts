@@ -56,6 +56,29 @@ export class PgSuiteQuarantine {
         );
     }
 
+    async syncCatalog(s: Repository, catalog: { specs: string[]; sha?: string; flows: Array<{ name: string; description?: string; specs: string[] }> }) {
+        await this.transaction(async db => {
+            await db.query('LOCK TABLE runtime.runtime_suite_flows IN SHARE ROW EXCLUSIVE MODE');
+            await db.query(`INSERT INTO runtime.runtime_suite_specs (organization_id,environment_id,repository_id,spec)
+                SELECT $1,$2,$3,spec FROM unnest($4::text[]) spec ORDER BY spec ON CONFLICT DO NOTHING`,
+                [...env(s), s.repositoryId, catalog.specs]);
+            for (const flow of catalog.flows) {
+                const args = [...env(s), flow.name];
+                const existing = await db.query(`SELECT flow_id FROM runtime.runtime_suite_flows WHERE ${scoped}
+                    AND lower(name)=lower($3) ORDER BY flow_id LIMIT 1`, args);
+                const row = existing.rows[0] ?? (await db.query(`INSERT INTO runtime.runtime_suite_flows
+                    (organization_id, environment_id, flow_id, name, description) VALUES ($1,$2,gen_random_uuid(),$3,$4)
+                    RETURNING flow_id`, [...args, flow.description ?? ''])).rows[0];
+                const mappings = await db.query(`INSERT INTO runtime.runtime_suite_flow_specs
+                    (organization_id,environment_id,flow_id,repository_id,spec,mapped_sha)
+                    SELECT $1,$2,$3,$4,spec,$6 FROM unnest($5::text[]) spec ON CONFLICT DO NOTHING`,
+                    [...env(s), row.flow_id, s.repositoryId, flow.specs, catalog.sha ?? null]);
+                if (mappings.rowCount) await db.query(`UPDATE runtime.runtime_suite_flows SET version=version+1,updated_at=now()
+                    WHERE ${scoped} AND flow_id=$3`, [...env(s), row.flow_id]);
+            }
+        });
+    }
+
     async listSpecs(s: Environment) {
         return (
             await this.pool.query(

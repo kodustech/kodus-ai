@@ -65,3 +65,8 @@ describe('the suite block of a recipe as the engine reads it', () => {
         expect(suiteConfigOf(recipe, { origin: 'inferred' })!.config.maxShards).toBe(16);
     });
 });
+
+it('preserves custom commands and their declared JUnit path', () => {
+    const recipe = recipeWith('suite:\n  runner: custom\n  command: rspec {specs}\n  specs: "**/*_spec.rb"\n  results: { junit: out.xml }');
+    expect(suiteConfigOf(recipe)?.config).toMatchObject({runner: 'custom', command: 'rspec {specs}', resultsGlob: 'out.xml'});
+});

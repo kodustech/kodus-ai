@@ -347,3 +347,16 @@ func TestInPlaceRules(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomSuite(t *testing.T) {
+	base := sample + "suite:\n  runner: custom\n  command: rspec --parallel {specs}\n  specs: '**/*_spec.rb'\n"
+	valid := base + "  results: {junit: out.xml}\n"
+	if _, err := Parse([]byte(valid)); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{base, strings.Replace(valid, "{specs}", "", 1)} {
+		if _, err := Parse([]byte(invalid)); err == nil {
+			t.Fatal("accepted invalid custom suite")
+		}
+	}
+}

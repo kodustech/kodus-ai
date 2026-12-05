@@ -1,6 +1,11 @@
 {
     "$comment": "ENV-08: what the cell (apps/runtime-cell/internal/recipe), the worker (libs/runtime/protocol/recipe.ts, held to the cell's verdict) and Runo's parseRecipe say about each recipe. A path is from the repository root. A verdict is accept, or refuse: <text the error contains>. why says what a difference between the two is for. healthTimeoutSeconds, when set, is the wait an accepted recipe resolves to in the cell and the worker (health_timeout, capped at 900 s). healthTimeoutDefault, when true, says the recipe sets no wait of its own (health_timeout: 0 is not set): the cell waits its default and the worker leaves the wait out. unapplied lists the keys an accepted recipe sets that no cell acts on yet (recipe.Unapplied, the worker's recipe.unapplied); absent means none.",
     "recipes": {
+        "libs/runtime/protocol/fixtures/recipes/kody-suite-custom.yaml": {
+            "cell": "accept",
+            "runo": "unvalidated",
+            "why": "Pins worker and cell acceptance of a custom runner with a JUnit report."
+        },
         "libs/runtime/protocol/fixtures/sample-app/.kodus/workspace.yaml": {
             "cell": "accept",
             "runo": "accept"
