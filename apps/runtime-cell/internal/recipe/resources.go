@@ -164,12 +164,14 @@ func (r *Recipe) normalizeResources() error {
 	if !r.Size.IsZero() {
 		if r.Size.Kind == yaml.ScalarNode && r.Size.Tag == "!!str" {
 			switch r.Size.Value {
+			// The product's machine sizes (libs/runtime/contracts/machine-size.ts MACHINE_SIZES, the Agent37 S/M/L shapes):
+			// the worker reads a preset with that table, and the contract test holds both to verdicts.json.
 			case "small":
-				r.resourceSize = &ResourceSize{CPUs: 2, MemoryMB: 4096}
-			case "medium":
 				r.resourceSize = &ResourceSize{CPUs: 4, MemoryMB: 8192}
+			case "medium":
+				r.resourceSize = &ResourceSize{CPUs: 4, MemoryMB: 16384}
 			case "large":
-				r.resourceSize = &ResourceSize{CPUs: 8, MemoryMB: 16384}
+				r.resourceSize = &ResourceSize{CPUs: 4, MemoryMB: 32768}
 			default:
 				return errors.New("size: unknown preset")
 			}

@@ -67,8 +67,8 @@
                 "limits.instance"
             ],
             "size": {
-                "cpus": 8,
-                "memoryMb": 16384
+                "cpus": 4,
+                "memoryMb": 32768
             },
             "egressAllow": [
                 "api.stripe.com"
@@ -192,7 +192,7 @@
             "cell": "accept",
             "size": {
                 "cpus": 4,
-                "memoryMb": 8192
+                "memoryMb": 16384
             },
             "runo": "unvalidated",
             "why": "Pins TS/Go cell parsing only; Runo execution was not rerun. Disk acceptance parses a requirement and does not claim enforcement."
