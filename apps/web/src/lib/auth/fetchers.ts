@@ -75,8 +75,15 @@ export const completeUserInvitation = (payload: {
     return axiosApi.post(authUrl(API_ROUTES.completeUserInvitation), payload);
 };
 
-export const logout = (payload: TODO): Promise<TODO> => {
-    return axiosApi.post(authUrl(API_ROUTES.logout), payload);
+export const logout = (payload: {
+    accessToken: string;
+    refreshToken: string;
+}): Promise<TODO> => {
+    return axiosApi.post(
+        authUrl(API_ROUTES.logout),
+        { refreshToken: payload.refreshToken },
+        { headers: { Authorization: `Bearer ${payload.accessToken}` } },
+    );
 };
 
 export const refreshAccessToken = async (payload: { refreshToken: string }) => {
