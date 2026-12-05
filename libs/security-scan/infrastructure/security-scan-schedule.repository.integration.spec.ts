@@ -87,6 +87,23 @@ const TEST_DB = 'security_scan_schedules_it';
             expect(await model.countDocuments({})).toBe(1);
         });
 
+        it('stores the linked opt-in and keeps its owner across edits and competing first saves', async () => {
+            const results = await Promise.allSettled(['one', 'two'].map((userId) =>
+                schedules.save('org-1', repository, {
+                    ...settings, includeLinkedRepositories: true, createdBy: { userId },
+                }),
+            ));
+            expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+            const original = await schedules.find('org-1', repository);
+            expect(original?.includeLinkedRepositories).toBe(true);
+            await schedules.save('org-1', repository, { ...settings, cadence: 'weekly' });
+            expect(await schedules.find('org-1', repository)).toMatchObject({
+                includeLinkedRepositories: true, createdBy: original!.createdBy,
+            });
+            await schedules.save('org-1', repository, { ...settings, includeLinkedRepositories: false });
+            expect((await schedules.find('org-1', repository))?.includeLinkedRepositories).toBeFalsy();
+        });
+
         it('resumes when told', async () => {
             await schedules.save('org-1', repository, {
                 ...settings,

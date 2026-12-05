@@ -61,6 +61,7 @@ import {
     isNoKnownPriceMessage,
     parseScanLimit,
 } from "../../issues/_components/security-scan/format";
+import { IncludeLinkedRepositories } from "./include-linked-repositories";
 import { useScanModels } from "./use-scan-models";
 
 const ROUTING_MODEL = "__routing";
@@ -454,6 +455,9 @@ const Composer = ({
     const [mode, setMode] = useState<SecurityScanMode>(
         schedule?.mode ?? "incremental",
     );
+    const [includeLinkedRepositories, setIncludeLinkedRepositories] = useState(
+        schedule?.includeLinkedRepositories ?? false,
+    );
     const [modelId, setModelId] = useState(schedule?.modelId ?? ROUTING_MODEL);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string>();
@@ -491,6 +495,7 @@ const Composer = ({
                     ? { maxTokens: limit }
                     : { maxUsd: limit }),
                 mode,
+                includeLinkedRepositories,
                 ...(modelId === ROUTING_MODEL ? {} : { modelId }),
             });
             await onSaved();
@@ -554,6 +559,12 @@ const Composer = ({
                     <SelectItem value="full">the whole repository</SelectItem>
                 </Slot>
             </div>
+
+            <IncludeLinkedRepositories
+                checked={includeLinkedRepositories}
+                disabled={saving}
+                onChange={setIncludeLinkedRepositories}
+            />
 
             <div className={line}>
                 <span>Stop each run at</span>

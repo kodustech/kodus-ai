@@ -3,13 +3,10 @@
 import { useState } from "react";
 import { Button } from "@components/ui/button";
 import { toast } from "@components/ui/toaster/use-toast";
-import {
-    FIX_PROMPT_MAX_ISSUES,
-    getIssuesFixPrompt,
-} from "@services/issues/fetch";
+import { getIssuesFixPrompt } from "@services/issues/fetch";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
-import { ClipboardHelpers } from "src/core/utils/clipboard";
+import { copySelectedText } from "src/core/utils/clipboard";
 
 /**
  * Copies a prompt that hands the given issues to the developer's own coding
@@ -22,10 +19,12 @@ import { ClipboardHelpers } from "src/core/utils/clipboard";
  */
 export const CopyFixPromptButton = ({
     ids,
+    getPrompt = getIssuesFixPrompt,
     label = "Copy fix prompt",
     size = "xs",
 }: {
     ids: string[];
+    getPrompt?: typeof getIssuesFixPrompt;
     label?: string;
     size?: "xs" | "sm";
 }) => {
@@ -36,40 +35,45 @@ export const CopyFixPromptButton = ({
 
     const copy = async () => {
         setState("copying");
-        const request = getIssuesFixPrompt(ids).then((result) => {
-            if (!result.prompt) throw new Error("No issue could be included");
-            return result;
-        });
-
+        let noneAvailable = false;
         try {
+            const request = getPrompt(ids).then((result) => {
+                if (!result.prompt) {
+                    noneAvailable = true;
+                    throw new Error("No readable findings");
+                }
+                return result;
+            });
             if (
                 typeof ClipboardItem !== "undefined" &&
                 navigator.clipboard?.write
             ) {
-                await navigator.clipboard.write([
-                    new ClipboardItem({
-                        "text/plain": request.then(
-                            (r) => new Blob([r.prompt], { type: "text/plain" }),
-                        ),
-                    }),
-                ]);
+                const blob = request.then(
+                    ({ prompt }) => new Blob([prompt], { type: "text/plain" }),
+                );
+                // Start writing during the click and observe both failures even
+                // if the browser denies access before the request finishes.
+                const write = new Promise<void>((resolve) => {
+                    resolve(
+                        navigator.clipboard.write([
+                            new ClipboardItem({ "text/plain": blob }),
+                        ]),
+                    );
+                });
+                await Promise.all([blob, write]);
             } else {
                 const { prompt } = await request;
-                if (!ClipboardHelpers.copyTextToClipboard(prompt)) {
+                if (!copySelectedText(prompt)) {
                     await navigator.clipboard.writeText(prompt);
                 }
             }
 
             const { included, skipped } = await request;
-            const capped = ids.length > FIX_PROMPT_MAX_ISSUES;
             toast({
                 variant: "success",
                 title: `Fix prompt copied (${included.length} ${included.length === 1 ? "issue" : "issues"})`,
                 description: [
                     "Paste it into your coding agent.",
-                    capped
-                        ? `Only the first ${FIX_PROMPT_MAX_ISSUES} are in it.`
-                        : "",
                     skipped.length
                         ? `${skipped.length} left out: unknown, or in a repository you cannot read.`
                         : "",
@@ -83,7 +87,9 @@ export const CopyFixPromptButton = ({
             toast({
                 variant: "danger",
                 title: "We couldn't copy the fix prompt",
-                description: "Try again.",
+                description: noneAvailable
+                    ? "None of these issues are available to copy."
+                    : "Try again.",
             });
             setState("idle");
         }

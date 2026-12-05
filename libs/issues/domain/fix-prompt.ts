@@ -3,7 +3,7 @@ import { fenced } from '@libs/common/utils/markdown-fence';
 import type { IIssue } from './interfaces/issues.interface';
 import { isPlaceholderTest } from './reproduction';
 
-/** The most issues one prompt carries: past that a coding agent loses the thread. */
+/** Maximum number of issues authorized and fetched per API request. */
 export const FIX_PROMPT_MAX_ISSUES = 25;
 /** Bound repository/model text before it reaches a developer's agent. */
 export const FIX_PROMPT_MAX_FIELD_CHARS = 12_000;
@@ -74,7 +74,16 @@ export function buildFixPrompt(issues: FixPromptIssue[]): string {
     ].join('\n\n---\n\n');
 }
 
-function section(issue: FixPromptIssue, n: number): string {
+/** Compact remediation context for copying large selections across requests. */
+export function buildRemediationSections(issues: FixPromptIssue[]): string {
+    return issues.map((issue) => section(issue, 0, true)).join('\n\n---\n\n');
+}
+
+function section(
+    issue: FixPromptIssue,
+    n: number,
+    remediationOnly = false,
+): string {
     let remaining = FIX_PROMPT_MAX_ISSUE_DATA_CHARS;
     const data = (value: unknown) => {
         const text = String(value ?? '');
@@ -141,7 +150,7 @@ function section(issue: FixPromptIssue, n: number): string {
         );
     }
 
-    const path = issue.evidence?.attackPath ?? [];
+    const path = remediationOnly ? [] : (issue.evidence?.attackPath ?? []);
     if (path.length) {
         out.push(
             `How an attacker reaches it:\n${data(
@@ -153,7 +162,7 @@ function section(issue: FixPromptIssue, n: number): string {
         );
     }
 
-    const test = issue.evidence?.reproduction;
+    const test = remediationOnly ? undefined : issue.evidence?.reproduction;
     // A stub the model left (stored before the scan dropped them) is no test.
     if (test?.content && !isPlaceholderTest(test.content, test.command)) {
         // The test and its command are model output written while reading

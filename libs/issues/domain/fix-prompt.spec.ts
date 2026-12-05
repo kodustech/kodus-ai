@@ -1,4 +1,4 @@
-import { buildFixPrompt, FixPromptIssue } from './fix-prompt';
+import { buildRemediationSections, buildFixPrompt, FixPromptIssue } from './fix-prompt';
 
 const scanFinding: FixPromptIssue = {
     uuid: 'issue-1',
@@ -264,4 +264,14 @@ describe('buildFixPrompt: one root cause, several places', () => {
         expect(prompt).toContain('one fix should close all of them');
         expect(prompt).toContain('src/orders/orders.routes.ts:3 Route reaches the order');
     });
+});
+
+it('returns fenced remediation sections without repeating the prompt introduction', () => {
+    const sections = buildRemediationSections([reviewIssue, scanFinding]);
+    expect(sections).toContain('Kody issue issue-1');
+    expect(sections).toContain('Kody issue issue-2');
+    expect(sections).toContain('Scope the query by the caller');
+    expect(sections).not.toContain('Reproduction test path');
+    expect(sections).not.toContain('How an attacker reaches it');
+    expect(sections).not.toContain('Fix these');
 });

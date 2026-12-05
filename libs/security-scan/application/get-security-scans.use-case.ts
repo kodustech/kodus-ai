@@ -77,12 +77,22 @@ export class GetSecurityScansUseCase {
         organizationId: string,
         repositoryIds: string[] | undefined,
         limit = 20,
+        issueRepositoryIds: string[] | null = [],
     ): Promise<SecurityScanRecord[]> {
         await this.scans.failStale(organizationId, STALE_SCAN_AFTER);
-        return this.scans.findRecent(
+        const scope = await this.repositoryScope(organizationId, repositoryIds);
+        const records = await this.scans.findRecent(
             organizationId,
-            await this.repositoryScope(organizationId, repositoryIds),
+            scope,
             Number.isFinite(limit) ? Math.min(Math.max(limit, 1), 100) : 20,
+        );
+        if (!records.some((r) => r.contractReport)) return records;
+        const issues = await this.repositoryScope(
+            organizationId,
+            issueRepositoryIds ?? undefined,
+        );
+        return records.map((record) =>
+            this.visibleReport(record, scope, issues),
         );
     }
 
@@ -90,6 +100,7 @@ export class GetSecurityScansUseCase {
         organizationId: string,
         scanId: string,
         repositoryIds: string[] | undefined,
+        issueRepositoryIds: string[] | null = [],
     ): Promise<SecurityScanRecord> {
         // Not an id a scan could have: as unknown as one that does not exist.
         const scan = isValidObjectId(scanId)
@@ -104,7 +115,45 @@ export class GetSecurityScansUseCase {
         ) {
             throw new NotFoundException('Security scan not found.');
         }
-        return scan;
+        if (!scan.contractReport) return scan;
+        const issues = await this.repositoryScope(
+            organizationId,
+            issueRepositoryIds ?? undefined,
+        );
+        return this.visibleReport(scan, scope, issues);
+    }
+
+    private visibleReport(
+        scan: SecurityScanRecord,
+        scope: ScanRepositoryKey[] | undefined,
+        issues: ScanRepositoryKey[] | undefined,
+    ) {
+        const report = scan.contractReport;
+        if (!report) return scan;
+        const visible = (repo: ScanRepositoryKey) =>
+            [scope, issues].every(
+                (allowed) =>
+                    !allowed ||
+                    allowed.some((key) => this.matchesRepository(key, repo)),
+            );
+        if (!visible(scan.repository)) {
+            const { contractReport: _contractReport, ...rest } = scan;
+            return rest;
+        }
+        const findings = report.findings.filter(
+            (finding) =>
+                visible(finding.publisher.repository) &&
+                visible(finding.subscriber.repository),
+        );
+        return {
+            ...scan,
+            contractReport: {
+                ...report,
+                findings,
+                partial:
+                    report.partial || findings.length < report.findings.length,
+            },
+        };
     }
 
     private matchesRepository(

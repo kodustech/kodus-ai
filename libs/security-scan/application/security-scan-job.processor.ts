@@ -61,6 +61,10 @@ import {
     SecurityScanEngine,
     type SecurityScanModel,
 } from './security-scan-engine';
+import {
+    LinkedRabbitContracts,
+    sameContractRepo,
+} from './linked-rabbit-contracts';
 import { boundedEnvInt } from '../domain/env-limits';
 import {
     consolidateOpenIssues,
@@ -134,6 +138,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         private readonly issuesService: IIssuesService,
         @Inject(KODY_ISSUES_MANAGEMENT_SERVICE_TOKEN)
         private readonly kodyIssuesManagement: IKodyIssuesManagementService,
+        private readonly linkedContracts?: LinkedRabbitContracts,
     ) {}
 
     async process(jobId: string, signal?: AbortSignal): Promise<void> {
@@ -350,6 +355,29 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         );
         onMeter(meter);
 
+        let linked:
+            Awaited<ReturnType<LinkedRabbitContracts['prepare']>> | undefined;
+        if (scan.includeLinkedRepositories) {
+            if (!this.linkedContracts)
+                throw new ScanFailure('Linked contract review is unavailable.');
+            const scope = await this.linkedContracts.scope(scan);
+            if (
+                scope &&
+                !scope.some((key) => sameContractRepo(key, scan.repository))
+            ) {
+                throw new ScanFailure(
+                    'The scan owner no longer has access to the selected repository.',
+                );
+            }
+            if (!scan.contractReport) {
+                linked = await this.linkedContracts.prepare(
+                    scan,
+                    scope,
+                    signal,
+                );
+            }
+        }
+
         const cloneParams = await this.codeManagementService.getCloneParams(
             {
                 repository: {
@@ -433,9 +461,17 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 };
             }
         }
-        if ((commitSha && commitSha !== scan.commitSha) || stalePlan) {
+        const contractReport =
+            linked &&
+            (await this.linkedContracts.compare(scan, sandbox, linked, signal));
+        if (
+            (commitSha && commitSha !== scan.commitSha) ||
+            stalePlan ||
+            contractReport
+        ) {
             await this.ownedUpdate(scan, jobId, {
                 ...(commitSha ? { commitSha } : {}),
+                ...(contractReport && { contractReport }),
                 ...(stalePlan
                     ? {
                           units: [],

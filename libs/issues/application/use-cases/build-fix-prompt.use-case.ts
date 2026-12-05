@@ -16,6 +16,7 @@ import {
 } from '@libs/issues/domain/contracts/issues.service.contract';
 import {
     buildFixPrompt,
+    buildRemediationSections,
     FIX_PROMPT_MAX_ISSUES,
 } from '@libs/issues/domain/fix-prompt';
 import { KodyIssuesManagementService } from '@libs/issues/infrastructure/adapters/service/kodyIssuesManagement.service';
@@ -46,7 +47,10 @@ export class BuildFixPromptUseCase implements IUseCase {
         private readonly kodyIssuesManagementService: KodyIssuesManagementService,
     ) {}
 
-    async execute(ids: string[]): Promise<FixPromptResult> {
+    async execute(
+        ids: string[],
+        remediationSections = false,
+    ): Promise<FixPromptResult> {
         const wanted = [...new Set(ids)].slice(0, FIX_PROMPT_MAX_ISSUES);
         const organizationId = this.request.user.organization.uuid;
         const readable = await this.authorizationService.getRepositoryScope({
@@ -90,7 +94,11 @@ export class BuildFixPromptUseCase implements IUseCase {
         const includedIds = new Set(included);
 
         return {
-            prompt: kept.length ? buildFixPrompt(kept) : '',
+            prompt: remediationSections
+                ? buildRemediationSections(kept)
+                : kept.length
+                  ? buildFixPrompt(kept)
+                  : '',
             included,
             skipped: wanted.filter((id) => !includedIds.has(id)),
         };

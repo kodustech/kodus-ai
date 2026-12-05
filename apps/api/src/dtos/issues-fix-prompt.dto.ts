@@ -1,5 +1,12 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsString } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+    ArrayMaxSize,
+    ArrayMinSize,
+    IsArray,
+    IsBoolean,
+    IsOptional,
+    IsString,
+} from 'class-validator';
 
 import { FIX_PROMPT_MAX_ISSUES } from '@libs/issues/domain/fix-prompt';
 
@@ -15,6 +22,13 @@ export class IssuesFixPromptRequestDto {
     @ArrayMaxSize(FIX_PROMPT_MAX_ISSUES)
     @IsString({ each: true })
     ids: string[];
+
+    @ApiPropertyOptional({
+        description: 'Return remediation sections for a larger selection.',
+    })
+    @IsOptional()
+    @IsBoolean()
+    remediationSections?: boolean;
 }
 
 class IssuesFixPromptDto {
