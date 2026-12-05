@@ -1,9 +1,9 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import {
-    githubReviewHost,
-    HumanReviewLabelsService,
+    reviewProviderHost,
+    HumanReviewReconciliationService,
     type HumanReviewTarget,
-} from '@libs/platform/application/services/human-review-labels.service';
+} from '@libs/platform/application/services/human-review-reconciliation.service';
 import { getObservability } from '@libs/core/observability';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
@@ -92,7 +92,7 @@ export class AutomationCodeReviewService implements Omit<
         private readonly codeReviewHandlerService: CodeReviewHandlerService,
         private readonly distributedLockService: DistributedLockService,
         private readonly enqueueImplementationCheckUseCase: EnqueueImplementationCheckUseCase,
-        private readonly humanReviewLabels?: HumanReviewLabelsService,
+        private readonly humanReviewReconciliation?: HumanReviewReconciliationService,
     ) {}
 
     async setup(payload?: any): Promise<any> {
@@ -267,33 +267,36 @@ export class AutomationCodeReviewService implements Omit<
                 return 'Code review already in progress for this PR';
             }
 
-            const providerHost = githubReviewHost(
-                pullRequest?.prURL ?? pullRequest?.html_url ?? pullRequest?.url,
+            const providerHost = reviewProviderHost(
+                pullRequest?.prURL ??
+                    pullRequest?.html_url ??
+                    pullRequest?.web_url ??
+                    pullRequest?.links?.html?.href ??
+                    pullRequest?.url,
             );
-            const labelTarget =
-                platformType === PlatformType.GITHUB && providerHost
-                    ? {
-                          providerHost,
-                          organizationAndTeamData: {
-                              organizationId: orgId,
-                              teamId: organizationAndTeamData.teamId,
-                              integrationId:
-                                  organizationAndTeamData.integrationId,
-                          },
-                          teamAutomationId,
-                          repository: {
-                              id: repoId,
-                              name: repository.name,
-                              fullName: repository.fullName,
-                          },
-                          prNumber,
-                      }
-                    : undefined;
+            const reviewTarget = providerHost
+                ? {
+                      providerHost,
+                      platform: platformType,
+                      organizationAndTeamData: {
+                          organizationId: orgId,
+                          teamId: organizationAndTeamData.teamId,
+                          integrationId: organizationAndTeamData.integrationId,
+                      },
+                      teamAutomationId,
+                      repository: {
+                          id: repoId,
+                          name: repository.name,
+                          fullName: repository.fullName,
+                      },
+                      prNumber,
+                  }
+                : undefined;
             execution = await this.createAutomationExecution(
                 payload,
                 AutomationStatus.IN_PROGRESS,
                 '',
-                labelTarget,
+                reviewTarget,
             );
 
             if (!execution) {
@@ -373,7 +376,7 @@ export class AutomationCodeReviewService implements Omit<
                 result,
                 payload,
                 lastExecution?.dataExecution,
-                labelTarget,
+                reviewTarget,
             );
             return 'Automation executed successfully';
         } catch (error) {
@@ -521,7 +524,7 @@ export class AutomationCodeReviewService implements Omit<
         payload: any,
         status: AutomationStatus,
         message: string,
-        labelTarget?: HumanReviewTarget,
+        reviewTarget?: HumanReviewTarget,
     ) {
         const {
             organizationAndTeamData,
@@ -539,8 +542,8 @@ export class AutomationCodeReviewService implements Omit<
                         status,
                         dataExecution: {
                             platformType,
-                            ...(labelTarget && {
-                                providerHost: labelTarget.providerHost,
+                            ...(reviewTarget && {
+                                providerHost: reviewTarget.providerHost,
                             }),
                             organizationAndTeamData,
                             pullRequestNumber: pullRequest?.number,
@@ -566,8 +569,11 @@ export class AutomationCodeReviewService implements Omit<
                 );
             }
 
-            if (result?.execution && labelTarget)
-                await this.humanReviewLabels?.refresh(labelTarget, false);
+            if (result?.execution && reviewTarget)
+                await this.humanReviewReconciliation?.refresh(
+                    reviewTarget,
+                    false,
+                );
             return result?.execution;
         } catch (error: any) {
             // Check for unique constraint violation (PostgreSQL error code 23505)
@@ -642,7 +648,7 @@ export class AutomationCodeReviewService implements Omit<
         result: any,
         payload: any,
         lastExecutionData?: Record<string, any>,
-        labelTarget?: HumanReviewTarget,
+        reviewTarget?: HumanReviewTarget,
     ) {
         if (!result) {
             await this.updateAutomationExecution(
@@ -662,7 +668,7 @@ export class AutomationCodeReviewService implements Omit<
             lastExecutionData,
         );
 
-        if (labelTarget) newData.providerHost = labelTarget.providerHost;
+        if (reviewTarget) newData.providerHost = reviewTarget.providerHost;
         const persisted = await this.updateAutomationExecution(
             execution,
             finalStatus,
@@ -672,9 +678,13 @@ export class AutomationCodeReviewService implements Omit<
         );
 
         if (persisted) {
-            if (labelTarget)
-                await this.humanReviewLabels?.refresh(
-                    labelTarget,
+            if (
+                reviewTarget &&
+                (reviewTarget.platform === PlatformType.GITHUB ||
+                    result.pendingHumanReview)
+            )
+                await this.humanReviewReconciliation?.refresh(
+                    reviewTarget,
                     !!(result.humanReview || result.pendingHumanReview),
                 );
             await this.enqueueImplementationCheck(payload, finalStatus, result);

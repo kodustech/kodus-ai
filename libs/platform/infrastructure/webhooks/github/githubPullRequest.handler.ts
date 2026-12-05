@@ -1,7 +1,7 @@
 import {
-    githubReviewHost,
-    HumanReviewLabelsService,
-} from '@libs/platform/application/services/human-review-labels.service';
+    reviewProviderHost,
+    HumanReviewReconciliationService,
+} from '@libs/platform/application/services/human-review-reconciliation.service';
 import { classifyGitHubError } from '@libs/core/workflow/domain/errors/classify-github-error';
 import { reviewCommandAccess } from '@libs/platform/application/services/commenter-access';
 import { isRateLimitError } from '@libs/core/workflow/domain/errors/rate-limit.error';
@@ -74,7 +74,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         private readonly syncAllRepositoriesUseCase: SyncAllRepositoriesUseCase,
         @Optional()
         private readonly enqueueAstGraphUpdateOnMergedUseCase?: EnqueueAstGraphUpdateOnMergedUseCase,
-        private readonly humanReviewLabels?: HumanReviewLabelsService,
+        private readonly humanReviewReconciliation?: HumanReviewReconciliationService,
     ) {}
 
     public canHandle(params: IWebhookEventParams): boolean {
@@ -318,12 +318,12 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 organizationAndTeamData: context?.organizationAndTeamData,
             });
 
-            const providerHost = githubReviewHost(prUrl);
+            const providerHost = reviewProviderHost(prUrl);
             if (
                 providerHost &&
                 ['synchronize', 'reopened', 'closed'].includes(payload.action)
             ) {
-                await this.humanReviewLabels?.refresh(
+                await this.humanReviewReconciliation?.refresh(
                     {
                         providerHost,
                         repository,
@@ -333,6 +333,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                         teamAutomationId: context.teamAutomationId,
                     },
                     payload.action === 'reopened',
+                    true,
                 );
             }
             if (this.enqueueCodeReviewJobUseCase) {

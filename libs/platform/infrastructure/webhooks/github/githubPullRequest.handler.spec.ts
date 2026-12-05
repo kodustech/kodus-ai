@@ -1,4 +1,4 @@
-import { HumanReviewLabelsService } from '@libs/platform/application/services/human-review-labels.service';
+import { HumanReviewReconciliationService } from '@libs/platform/application/services/human-review-reconciliation.service';
 import { EnqueueImplementationCheckUseCase } from '@libs/code-review/application/use-cases/enqueue-implementation-check.use-case';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
@@ -112,7 +112,7 @@ describe('GitHubPullRequestHandler', () => {
             providers: [
                 GitHubPullRequestHandler,
                 {
-                    provide: HumanReviewLabelsService,
+                    provide: HumanReviewReconciliationService,
                     useValue: { refresh: refreshHumanReviewLabel },
                 },
                 {
@@ -191,6 +191,7 @@ describe('GitHubPullRequestHandler', () => {
                 },
             },
             false,
+            true,
         );
         expect(
             refreshHumanReviewLabel.mock.invocationCallOrder[0],

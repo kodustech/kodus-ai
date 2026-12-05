@@ -29,6 +29,7 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { CodeManagementService } from '../../infrastructure/adapters/services/codeManagement.service';
 
 export interface HumanReviewTarget {
+    platform?: PlatformType;
     organizationAndTeamData: OrganizationAndTeamData;
     teamAutomationId: string;
     repository: { id: string; name: string; fullName?: string };
@@ -36,7 +37,7 @@ export interface HumanReviewTarget {
     providerHost: string;
 }
 
-export function githubReviewHost(pullRequestUrl?: string) {
+export function reviewProviderHost(pullRequestUrl?: string) {
     const host =
         pullRequestUrl && URL.canParse(pullRequestUrl)
             ? new URL(pullRequestUrl).host
@@ -49,15 +50,48 @@ const targetKey = (t: HumanReviewTarget) =>
     JSON.stringify([
         t.organizationAndTeamData.organizationId,
         t.organizationAndTeamData.teamId,
-        PlatformType.GITHUB,
+        t.platform ?? PlatformType.GITHUB,
         t.providerHost,
         t.repository.id,
         t.prNumber,
     ]);
 
+type ReconciliationCause =
+    | 'settings_unavailable'
+    | 'paths_unavailable'
+    | 'snapshot_unavailable'
+    | 'findings_unavailable'
+    | 'threads_unavailable';
+class ReconciliationError extends Error {
+    constructor(readonly causeCode: ReconciliationCause) {
+        super(causeCode);
+    }
+}
+function diagnostic(error: unknown, key: string, target?: HumanReviewTarget) {
+    const status = Number((error as { status?: number })?.status);
+    return {
+        key,
+        organizationId: target?.organizationAndTeamData.organizationId,
+        teamId: target?.organizationAndTeamData.teamId,
+        repositoryId: target?.repository.id,
+        prNumber: target?.prNumber,
+        causeCode:
+            error instanceof ReconciliationError
+                ? error.causeCode
+                : Number.isInteger(status) && status >= 400 && status < 600
+                  ? 'provider_http_error'
+                  : 'dependency_error',
+        httpStatus:
+            Number.isInteger(status) && status >= 400 && status < 600
+                ? status
+                : undefined,
+    };
+}
 @Injectable()
-export class HumanReviewLabelsService {
-    private readonly logger = createLogger(HumanReviewLabelsService.name);
+export class HumanReviewReconciliationService {
+    private readonly logger = createLogger(
+        HumanReviewReconciliationService.name,
+    );
 
     constructor(
         private readonly db: DataSource,
@@ -71,25 +105,33 @@ export class HumanReviewLabelsService {
         private readonly pullRequests?: IPullRequestsService,
     ) {}
 
-    async refresh(target: HumanReviewTarget, track: boolean) {
+    async refresh(
+        target: HumanReviewTarget,
+        track: boolean,
+        verifyLifecycle = false,
+    ) {
         const key = targetKey(target);
         try {
             const rows = track
                 ? await this.db.query(
-                      `INSERT INTO ${table}(key,target) VALUES ($1,$2)
-                        ON CONFLICT (key) DO UPDATE SET target=excluded.target, revision=gen_random_uuid(), failures=0, next_check=now()
+                      `INSERT INTO ${table}(key,target,verify_lifecycle) VALUES ($1,$2,$3)
+                        ON CONFLICT (key) DO UPDATE SET verify_lifecycle=${table}.verify_lifecycle OR excluded.verify_lifecycle,pending_checks=0,target=excluded.target, revision=gen_random_uuid(), failures=0, next_check=now()
                         RETURNING key`,
-                      [key, target],
+                      [key, target, verifyLifecycle],
                   )
                 : await this.db.query(
-                      `UPDATE ${table} SET revision=gen_random_uuid(), failures=0, next_check=now() WHERE key=$1 RETURNING key`,
-                      [key],
+                      `UPDATE ${table} SET verify_lifecycle=verify_lifecycle OR $2,pending_checks=0,revision=gen_random_uuid(), failures=0, next_check=now() WHERE key=$1 RETURNING key`,
+                      [key, verifyLifecycle],
                   );
             if (rows.length) await this.reconcile(key);
-        } catch {
+        } catch (error) {
             this.logger.error({
+                metadata: {
+                    ...diagnostic(error, key, target),
+                    operation: 'schedule',
+                },
                 message: 'Could not schedule human review label reconciliation',
-                context: HumanReviewLabelsService.name,
+                context: HumanReviewReconciliationService.name,
             });
         }
     }
@@ -111,7 +153,7 @@ export class HumanReviewLabelsService {
         changedFilesCount?: number,
     ) {
         if (config.reviewSettingsError)
-            throw new Error('Approval settings unavailable');
+            throw new ReconciliationError('settings_unavailable');
         if (config.approvalSettingsMayVaryByDirectory) {
             const files = await this.git.getFilesByPullRequestId(
                 { ...target, headSha, baseSha },
@@ -121,7 +163,7 @@ export class HumanReviewLabelsService {
                 changedFilesCount === undefined ||
                 !hasCompletePrFileList(files, changedFilesCount)
             )
-                throw new Error('Current PR paths unavailable');
+                throw new ReconciliationError('paths_unavailable');
             config = await this.configs.getApprovalLabelConfig(
                 target.organizationAndTeamData,
                 target.repository,
@@ -134,7 +176,7 @@ export class HumanReviewLabelsService {
             );
         }
         if (config.reviewSettingsError)
-            throw new Error('Approval settings unavailable');
+            throw new ReconciliationError('settings_unavailable');
         if (config.humanReviewLabelEnabled !== true) return;
         const name =
             config.humanReviewLabelName ?? 'kody-ready-for-human-review';
@@ -163,70 +205,158 @@ export class HumanReviewLabelsService {
                 rethrow: true,
                 ignoreVerifiedNoChange: true,
                 repositoryInstance: {
-                    platform: PlatformType.GITHUB,
+                    platform: t.platform ?? PlatformType.GITHUB,
                     host: t.providerHost,
                 },
             },
         );
     }
 
+    private async hasUnresolvedFindings(
+        t: HumanReviewTarget,
+        platform: PlatformType,
+        commentIds: string[],
+    ) {
+        const stored = await this.pullRequests?.findByNumberAndRepositoryId(
+            t.prNumber,
+            t.repository.id,
+            t.organizationAndTeamData,
+            {
+                'files.suggestions.comment': 1,
+                'files.suggestions.implementationStatus': 1,
+            },
+        );
+        if (!stored) throw new ReconciliationError('findings_unavailable');
+        const implemented = new Set(
+            stored.files.flatMap((file) =>
+                (file.suggestions ?? [])
+                    .filter(
+                        (suggestion) =>
+                            suggestion.implementationStatus ===
+                                ImplementationStatus.IMPLEMENTED &&
+                            suggestion.comment?.id,
+                    )
+                    .map((suggestion) => String(suggestion.comment.id)),
+            ),
+        );
+        const remaining = commentIds.filter(
+            (id: string) => !implemented.has(id),
+        );
+        const comments = !remaining.length
+            ? []
+            : platform === PlatformType.GITHUB
+              ? await this.git.getPullRequestReviewThreads(t, platform)
+              : await this.git.getPullRequestReviewComments(t, platform);
+        if (!Array.isArray(comments))
+            throw new ReconciliationError('threads_unavailable');
+        return (
+            remaining.length > 0 &&
+            hasOpenFinding(remaining, comments, platform)
+        );
+    }
+
     private async reconcile(key: string) {
         let revision: string | undefined;
+        let target: HumanReviewTarget | undefined;
+        let operation = 'read_tracking';
         try {
             for (let pass = 0; pass < 6; pass++) {
                 const [row]: {
                     target: HumanReviewTarget;
                     managed: string | null;
+                    managed_head: string | null;
+                    verify_lifecycle: boolean;
                     revision: string;
                     dismissed: { execution: string; name: string } | null;
                 }[] = await this.db.query(
-                    `SELECT target,managed,revision,dismissed FROM ${table} WHERE key=$1`,
+                    `SELECT target,managed,managed_head,verify_lifecycle,revision,dismissed FROM ${table} WHERE key=$1`,
                     [key],
                 );
                 if (!row) return;
                 revision = row.revision;
                 const t = row.target;
+                target = t;
+                operation = 'read_execution';
+                const platform = t.platform ?? PlatformType.GITHUB;
+                const github = platform === PlatformType.GITHUB;
                 const latest = await this.latestExecution(t);
                 const trusted =
                     latest?.status === AutomationStatus.SUCCESS &&
-                    latest.dataExecution?.platformType ===
-                        PlatformType.GITHUB &&
+                    latest.dataExecution?.platformType === platform &&
                     latest.dataExecution?.providerHost === t.providerHost;
                 const ready = trusted && latest.dataExecution.humanReview;
                 const pending =
                     trusted && latest.dataExecution.pendingHumanReview;
-                const config = ready
-                    ? await this.configs.getApprovalLabelConfig(
-                          t.organizationAndTeamData,
-                          t.repository,
-                          [],
-                      )
+                if (!github && !pending) {
+                    await this.db.query(
+                        `DELETE FROM ${table} WHERE key=$1 AND revision=$2`,
+                        [key, row.revision],
+                    );
+                    return;
+                }
+                const readSnapshot = async () => {
+                    operation = 'read_snapshot';
+                    const live = await this.git.getPullRequest(
+                        { ...t, includeLabels: true },
+                        platform,
+                    );
+                    if (
+                        !live?.head?.sha ||
+                        (github && !Array.isArray(live.labels)) ||
+                        reviewProviderHost(live.prURL) !== t.providerHost
+                    )
+                        throw new ReconciliationError('snapshot_unavailable');
+                    return live;
+                };
+                const lifecycle = row.verify_lifecycle
+                    ? await readSnapshot()
                     : undefined;
+                if (lifecycle && lifecycle.state !== 'open' && !row.managed) {
+                    await this.db.query(
+                        `DELETE FROM ${table} WHERE key=$1 AND revision=$2`,
+                        [key, row.revision],
+                    );
+                    return;
+                }
+                operation = 'read_settings';
+                const config =
+                    ready &&
+                    github &&
+                    (!lifecycle || lifecycle.state === 'open')
+                        ? await this.configs.getApprovalLabelConfig(
+                              t.organizationAndTeamData,
+                              t.repository,
+                              [],
+                          )
+                        : undefined;
                 if (config?.reviewSettingsError)
-                    throw new Error('Approval settings unavailable');
+                    throw new ReconciliationError('settings_unavailable');
                 if (
                     ready &&
+                    (!lifecycle || lifecycle.state === 'open') &&
                     !row.managed &&
                     !pending &&
                     config.humanReviewLabelEnabled !== true &&
                     !config.approvalSettingsMayVaryByDirectory
                 ) {
                     await this.db.query(
-                        `UPDATE ${table} SET failures=0,next_check=now()+interval '5 minutes' WHERE key=$1 AND revision=$2`,
+                        `UPDATE ${table} SET failures=0,verify_lifecycle=false,next_check=now()+interval '5 minutes' WHERE key=$1 AND revision=$2`,
                         [key, row.revision],
                     );
                     return;
                 }
-                const live = await this.git.getPullRequest(
-                    { ...t, includeLabels: true },
-                    PlatformType.GITHUB,
-                );
+                const live = lifecycle ?? (await readSnapshot());
                 if (
-                    !live?.head?.sha ||
-                    !Array.isArray(live.labels) ||
-                    new URL(live.prURL).host !== t.providerHost
-                )
-                    throw new Error('GitHub PR snapshot unavailable');
+                    latest?.status === AutomationStatus.IN_PROGRESS &&
+                    live.state === 'open' &&
+                    row.managed_head === live.head.sha
+                ) {
+                    await this.db.query(
+                        `UPDATE ${table} SET verify_lifecycle=false,next_check=now()+interval '5 minutes' WHERE key=$1 AND revision=$2`,
+                        [key, row.revision],
+                    );
+                    return;
+                }
                 if (
                     pending &&
                     !row.managed &&
@@ -236,48 +366,16 @@ export class HumanReviewLabelsService {
                     pending.baseSha === live.base?.sha &&
                     approvalPrMetadataKey(live) === pending.metadataKey
                 ) {
-                    const stored =
-                        await this.pullRequests?.findByNumberAndRepositoryId(
-                            t.prNumber,
-                            t.repository.id,
-                            t.organizationAndTeamData,
-                            {
-                                'files.suggestions.comment': 1,
-                                'files.suggestions.implementationStatus': 1,
-                            },
-                        );
-                    if (!stored) throw new Error('Stored findings unavailable');
-                    const implemented = new Set(
-                        stored.files.flatMap((file) =>
-                            (file.suggestions ?? [])
-                                .filter(
-                                    (suggestion) =>
-                                        suggestion.implementationStatus ===
-                                            ImplementationStatus.IMPLEMENTED &&
-                                        suggestion.comment?.id,
-                                )
-                                .map((suggestion) =>
-                                    String(suggestion.comment.id),
-                                ),
-                        ),
-                    );
-                    const remaining = pending.commentIds.filter(
-                        (id: string) => !implemented.has(id),
-                    );
-                    const comments = remaining.length
-                        ? await this.git.getPullRequestReviewThreads(
-                              t,
-                              PlatformType.GITHUB,
-                          )
-                        : [];
-                    if (!Array.isArray(comments))
-                        throw new Error('Review threads unavailable');
+                    operation = 'verify_findings';
                     if (
-                        remaining.length &&
-                        hasOpenFinding(remaining, comments, PlatformType.GITHUB)
+                        await this.hasUnresolvedFindings(
+                            t,
+                            platform,
+                            pending.commentIds,
+                        )
                     ) {
                         await this.db.query(
-                            `UPDATE ${table} SET failures=0,next_check=now()+interval '1 minute' WHERE key=$1 AND revision=$2`,
+                            `UPDATE ${table} SET failures=0,pending_checks=least(pending_checks+1,8),next_check=now()+make_interval(mins=>least(180,1 << least(pending_checks,8))) WHERE key=$1 AND revision=$2`,
                             [key, row.revision],
                         );
                         return;
@@ -289,14 +387,14 @@ export class HumanReviewLabelsService {
                     };
                     const current = await this.git.getPullRequest(
                         { ...t, includeLabels: true },
-                        PlatformType.GITHUB,
+                        platform,
                     );
                     if (
                         current?.state !== 'open' ||
                         current.head?.sha !== pending.headSha ||
                         current.base?.sha !== pending.baseSha ||
-                        githubReviewHost(current.prURL) !== t.providerHost ||
-                        !Array.isArray(current.labels) ||
+                        reviewProviderHost(current.prURL) !== t.providerHost ||
+                        (github && !Array.isArray(current.labels)) ||
                         approvalPrMetadataKey(current) !== pending.metadataKey
                     )
                         continue;
@@ -331,7 +429,7 @@ export class HumanReviewLabelsService {
                         );
                         return true;
                     });
-                    if (promoted && this.checks) {
+                    if (promoted && github && this.checks) {
                         const owner = t.repository.fullName?.split('/')[0];
                         if (owner) {
                             const checkTarget = {
@@ -374,8 +472,9 @@ export class HumanReviewLabelsService {
                       )
                     : undefined;
                 const labels = new Set(
-                    live.labels.map((label) => label.toLowerCase()),
+                    (live.labels ?? []).map((label) => label.toLowerCase()),
                 );
+                operation = 'reconcile_label';
                 const again = await this.db.transaction(async (tx) => {
                     // A webhook, a newer run or another reconciler supersedes this read.
                     const locked = await tx.query(
@@ -410,8 +509,8 @@ export class HumanReviewLabelsService {
                         // response or a crash still leaves a name to clean up.
                         if (!row.managed) {
                             await tx.query(
-                                `UPDATE ${table} SET managed=$2,revision=gen_random_uuid() WHERE key=$1`,
-                                [key, name],
+                                `UPDATE ${table} SET managed=$2,managed_head=$3,revision=gen_random_uuid() WHERE key=$1`,
+                                [key, name, live.head.sha],
                             );
                         } else {
                             const outcome =
@@ -454,7 +553,7 @@ export class HumanReviewLabelsService {
                         ]);
                     else
                         await tx.query(
-                            `UPDATE ${table} SET failures=0,next_check=now()+interval '5 minutes' WHERE key=$1`,
+                            `UPDATE ${table} SET failures=0,verify_lifecycle=false,next_check=now()+interval '5 minutes' WHERE key=$1`,
                             [key],
                         );
                     return false;
@@ -462,32 +561,45 @@ export class HumanReviewLabelsService {
                 if (!again) return;
             }
         } catch (error) {
-            const [rows] = await this.db.query(
-                `UPDATE ${table} SET failures=failures+1, next_check=CASE WHEN failures >= 9 THEN 'infinity'::timestamptz ELSE now()+make_interval(mins=>least(360, (1 << least(failures,9)))) END WHERE key=$1 AND revision=$2 RETURNING failures,target`,
-                [key, revision],
-            );
+            if (!revision) {
+                this.logger.error({
+                    message: 'Could not read human review tracking',
+                    context: HumanReviewReconciliationService.name,
+                    metadata: { ...diagnostic(error, key, target), operation },
+                });
+                return;
+            }
+            const [rows] = await this.db
+                .query(
+                    `UPDATE ${table} SET failures=failures+1, next_check=CASE WHEN failures >= 9 THEN 'infinity'::timestamptz ELSE now()+make_interval(mins=>least(360, (1 << least(failures,9)))) END WHERE key=$1 AND revision=$2 RETURNING failures,target`,
+                    [key, revision],
+                )
+                .catch((scheduleError: unknown) => {
+                    this.logger.error({
+                        message: 'Could not schedule human review retry',
+                        context: HumanReviewReconciliationService.name,
+                        metadata: {
+                            ...diagnostic(scheduleError, key, target),
+                            operation: 'schedule_retry',
+                            originalCause: diagnostic(error, key, target)
+                                .causeCode,
+                        },
+                    });
+                    return [[]];
+                });
             const failed = rows?.[0];
             if (!failed) return;
-            const status = Number(error?.status);
+
             this.logger.warn({
                 message:
                     failed.failures >= 10
                         ? 'Human review reconciliation suspended until the next event'
                         : 'Human review reconciliation scheduled for retry',
-                context: HumanReviewLabelsService.name,
+                context: HumanReviewReconciliationService.name,
                 metadata: {
-                    organizationId:
-                        failed.target.organizationAndTeamData.organizationId,
-                    teamId: failed.target.organizationAndTeamData.teamId,
-                    repositoryId: failed.target.repository.id,
-                    prNumber: failed.target.prNumber,
+                    ...diagnostic(error, key, failed.target),
+                    operation,
                     failures: failed.failures,
-                    httpStatus:
-                        Number.isInteger(status) &&
-                        status >= 400 &&
-                        status < 600
-                            ? status
-                            : undefined,
                 },
             });
         }

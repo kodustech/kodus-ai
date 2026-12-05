@@ -1,4 +1,4 @@
-import { HumanReviewLabelsService } from '@libs/platform/application/services/human-review-labels.service';
+import { HumanReviewReconciliationService } from '@libs/platform/application/services/human-review-reconciliation.service';
 /**
  * INTEGRATION TEST - Simulates the FULL webhook flow:
  *
@@ -184,7 +184,7 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test', false);
                     // REAL handler + use case + repository
                     GitHubPullRequestHandler,
                     {
-                        provide: HumanReviewLabelsService,
+                        provide: HumanReviewReconciliationService,
                         useValue: { refresh: jest.fn() },
                     },
                     SavePullRequestUseCase,

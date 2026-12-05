@@ -425,6 +425,40 @@ try {
         timeline: timeline.shown,
         githubCheckPublished: !!published,
     });
+    const labelEvents = async () =>
+        (
+            await read<{ event: string; label?: { name: string } }[]>(
+                '/issues/' + pr.number + '/timeline?per_page=100',
+            )
+        ).filter(
+            (event) =>
+                ['labeled', 'unlabeled'].includes(event.event) &&
+                event.label?.name === label,
+        ).length;
+    const beforeNoChange = await labelEvents();
+    const { node_id } = await read<{ node_id: string }>('/pulls/' + pr.number);
+    await graphql(
+        'mutation($id:ID!){convertPullRequestToDraft(input:{pullRequestId:$id}){pullRequest{isDraft}}}',
+        { id: node_id },
+    );
+    await graphql(
+        'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}',
+        { id: node_id },
+    );
+    await wait(pr, 'unchanged-head-skip', (state) => {
+        assert.equal(state.sha, initial.sha);
+        assert.ok(state.labels.includes(label));
+        const latest = execution(pr);
+        return (
+            latest?.id !== initialExecution.id && latest?.status === 'skipped'
+        );
+    });
+    assert.equal(
+        await labelEvents(),
+        beforeNoChange,
+        'Unchanged-head review must not publish a second label event',
+    );
+    record('unchanged-head-label-event-count', { count: beforeNoChange });
     await provider.pushFollowupCommit(
         pr,
         { [file]: clean + 'export const minutesPerHour = 60;\n' },
@@ -600,6 +634,37 @@ try {
         autoPr,
         'formal-approval',
         (s) => s.approvals > 0 && !s.labels.includes(label),
+    );
+    const tracking = () =>
+        readExecutionEvidence(
+            `SELECT json_build_object('tracked', EXISTS(SELECT 1 FROM kodus_workflow.human_review_labels WHERE target#>>'{organizationAndTeamData,organizationId}'='${session.organizationId}' AND target#>>'{repository,id}'='${repo.id}' AND target->>'prNumber'='${pr.number}'))`,
+        )?.tracked;
+    await setLabelEnabled(false);
+    await auto.setChecked(false);
+    await save();
+    const setPrState = async (state: 'closed' | 'open') => {
+        const response = await fetch(api + '/pulls/' + pr.number, {
+            headers,
+            method: 'PATCH',
+            body: JSON.stringify({ state }),
+        });
+        assert.ok(
+            response.ok,
+            'Fixture PR state update HTTP ' + response.status,
+        );
+    };
+    assert.equal(tracking(), true);
+    await setPrState('closed');
+    await wait(
+        pr,
+        'closed-label-off-tracking-retired',
+        () => tracking() === false,
+    );
+    await setPrState('open');
+    await wait(
+        pr,
+        'reopened-label-off-tracking-restored',
+        (state) => tracking() === true && !state.labels.includes(label),
     );
 } catch {
     record('stopped', { failed: true });

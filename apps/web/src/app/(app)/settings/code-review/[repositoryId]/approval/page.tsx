@@ -51,6 +51,16 @@ function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
         control,
         name: "humanReviewLabelEnabled.value",
     });
+    useEffect(() => {
+        const name = getValues("humanReviewLabelName.value");
+        if (
+            !enabled &&
+            typeof name === "string" &&
+            (!labelNamePattern.test(name) || name.length > 50)
+        ) {
+            resetField("humanReviewLabelName.value");
+        }
+    }, [enabled, getValues, resetField]);
     return (
         <section className="border-card-lv3/60 bg-card-lv1 space-y-3 rounded-xl border px-5 py-4">
             <h2 className="text-text-primary text-base font-semibold">
@@ -71,22 +81,9 @@ function ReadyLabelSettings({ canEdit }: { canEdit: boolean }) {
                             id="human-review-label-enabled"
                             checked={field.value ?? false}
                             disabled={!github || !canEdit || field.disabled}
-                            onCheckedChange={(value) => {
-                                if (value !== true) {
-                                    const name = getValues(
-                                        "humanReviewLabelName.value",
-                                    );
-                                    if (
-                                        typeof name === "string" &&
-                                        (!labelNamePattern.test(name) ||
-                                            name.length > 50)
-                                    )
-                                        resetField(
-                                            "humanReviewLabelName.value",
-                                        );
-                                }
-                                field.onChange(value === true);
-                            }}
+                            onCheckedChange={(value) =>
+                                field.onChange(value === true)
+                            }
                         />
                         Add a GitHub label
                     </label>

@@ -1,3 +1,5 @@
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { HumanReviewReconciliation2026120500000100 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120500000100-HumanReviewReconciliation';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
@@ -5,7 +7,7 @@ import { Octokit } from '@octokit/rest';
 import { CodeManagementService } from '../../infrastructure/adapters/services/codeManagement.service';
 import { RequestChangesOrApproveStage } from '@libs/code-review/pipeline/stages/finish-process-review.stage';
 import { GithubService } from '../../infrastructure/adapters/services/github/github.service';
-import { HumanReviewLabelsService } from './human-review-labels.service';
+import { HumanReviewReconciliationService } from './human-review-reconciliation.service';
 import { HumanReviewLabelRetries2026120400000200 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120400000200-HumanReviewLabelRetries';
 import { HumanReviewLabels2026120400000100 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120400000100-HumanReviewLabels';
 import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for-human-review';
@@ -55,6 +57,9 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                 await new HumanReviewLabelRetries2026120400000200().up(
                     tx.queryRunner!,
                 );
+                await new HumanReviewReconciliation2026120500000100().up(
+                    tx.queryRunner!,
+                );
             });
         });
         afterAll(async () => {
@@ -67,9 +72,19 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             }
         });
 
-        it.each(['resolved', 'implemented', 'head changed'])(
-            'rechecks prior findings against the same clean review (%s)',
-            async (mode) => {
+        it.each([
+            ['resolved', PlatformType.GITHUB],
+            ['implemented', PlatformType.GITHUB],
+            ['head changed', PlatformType.GITHUB],
+            ...[
+                PlatformType.GITLAB,
+                PlatformType.AZURE_REPOS,
+                PlatformType.FORGEJO,
+                PlatformType.BITBUCKET,
+            ].map((p) => ['resolved', p]),
+        ] as [string, PlatformType][])(
+            'rechecks prior findings against the same clean review (%s, %s)',
+            async (mode, platform) => {
                 // Session-local execution tables keep fixture data isolated, even on a shared test database.
                 const pool = new DataSource({
                     ...db.options,
@@ -84,13 +99,21 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                         'CREATE TEMP TABLE code_review_execution(automation_execution_id uuid,stage_name text,message text)',
                     );
                     const uuid = randomUUID();
-                    const pr = { ...target, prNumber: 42 };
+                    const pr = {
+                        ...target,
+                        platform,
+                        prNumber: 42,
+                        providerHost:
+                            platform === PlatformType.GITHUB
+                                ? 'github.com'
+                                : 'code.example',
+                    };
                     const live = {
                         head: { sha: 'clean' },
                         base: { sha: 'base' },
                         labels: [],
                         state: 'open',
-                        prURL: 'https://github.com/test/sample/pull/42',
+                        prURL: `https://${pr.providerHost}/test/sample/pull/42`,
                     };
                     const pending = {
                         headSha: 'clean',
@@ -104,8 +127,8 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                         [
                             uuid,
                             {
-                                platformType: 'GITHUB',
-                                providerHost: 'github.com',
+                                platformType: platform,
+                                providerHost: pr.providerHost,
                                 pendingHumanReview: pending,
                             },
                         ],
@@ -118,9 +141,12 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     let implemented = false;
                     const git = {
                         getPullRequest: async () => live,
-                        getPullRequestReviewThreads: async () => [
+                        getPullRequestReviewThreads: jest.fn(async () => [
                             { id: '11', isResolved: resolved },
-                        ],
+                        ]),
+                        getPullRequestReviewComments: jest.fn(async () => [
+                            { id: '11', threadId: '11', isResolved: resolved },
+                        ]),
                     };
                     const latest = async () =>
                         (
@@ -129,7 +155,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                                 [uuid],
                             )
                         )[0];
-                    const service = new HumanReviewLabelsService(
+                    const service = new HumanReviewReconciliationService(
                         pool,
                         git as any,
                         { findLatestExecutionByFilters: latest } as any,
@@ -161,6 +187,37 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     expect(
                         (await latest()).dataExecution.humanReview,
                     ).toBeUndefined();
+                    const [scheduled] = await pool.query(
+                        "SELECT key FROM kodus_workflow.human_review_labels WHERE target->>'teamAutomationId'=$1 AND target->>'prNumber'='42' AND target->>'platform'=$2",
+                        [target.teamAutomationId, platform],
+                    );
+                    for (let step = 1; step <= 9; step++) {
+                        const [row] = await pool.query(
+                            'SELECT pending_checks,extract(epoch FROM next_check-now()) AS remaining FROM kodus_workflow.human_review_labels WHERE key=$1',
+                            [scheduled.key],
+                        );
+                        expect(row.pending_checks).toBe(Math.min(step, 8));
+                        expect(Number(row.remaining)).toBeGreaterThan(
+                            59 * Math.min(180, 2 ** (step - 1)),
+                        );
+                        if (step < 9) {
+                            await pool.query(
+                                'UPDATE kodus_workflow.human_review_labels SET next_check=now() WHERE key=$1',
+                                [scheduled.key],
+                            );
+                            await service.retryDue();
+                        }
+                    }
+                    expect(
+                        git.getPullRequestReviewComments,
+                    ).toHaveBeenCalledTimes(
+                        platform === PlatformType.GITHUB ? 0 : 9,
+                    );
+                    expect(
+                        git.getPullRequestReviewThreads,
+                    ).toHaveBeenCalledTimes(
+                        platform === PlatformType.GITHUB ? 9 : 0,
+                    );
                     resolved = mode === 'resolved' || mode === 'head changed';
                     implemented = mode === 'implemented';
                     if (mode === 'head changed') live.head.sha = 'newer';
@@ -198,6 +255,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             let changedFilesCount: number | undefined;
             let userAddsDuringWrite = false;
             let reads = 0;
+            const writes: string[] = [];
             let humanRemoval: string | undefined;
             let pushDuringWrite = false;
             let fail = false;
@@ -208,6 +266,8 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             const fetch = async (url: string, options: RequestInit) => {
                 const path = new URL(url).pathname;
                 let body: unknown;
+                if (options.method === 'POST' || options.method === 'DELETE')
+                    writes.push(options.method + ' ' + path);
                 if (
                     options.method === 'GET' &&
                     path === '/repos/test/sample/pulls/9'
@@ -392,7 +452,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     humanReview: await reviewed(),
                 },
             };
-            const service = new HumanReviewLabelsService(
+            const service = new HumanReviewReconciliationService(
                 db,
                 git,
                 { findLatestExecutionByFilters: async () => latest } as any,
@@ -419,13 +479,17 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             state = 'open';
             await refresh(true);
             expect([...labels]).toEqual(['maintenance', 'ready']);
+            const beforeNoChange = [...writes];
             latest.status = 'in_progress';
             await refresh(false);
             const [tracked] = await db.query(
                 "SELECT managed FROM kodus_workflow.human_review_labels WHERE target->>'teamAutomationId'=$1",
                 [target.teamAutomationId],
             );
-            expect(tracked).toEqual({ managed: null });
+            expect(tracked).toEqual({ managed: 'ready' });
+            latest.status = 'success';
+            await refresh(false);
+            expect(writes).toEqual(beforeNoChange);
             latest.status = 'success';
             head = 'second';
             await refresh(false);
@@ -457,6 +521,16 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
             config.humanReviewLabelEnabled = false;
             await refresh(false);
             expect([...labels]).toEqual(['maintenance']);
+            state = 'closed';
+            await service.refresh(target, false, true);
+            expect(
+                await db.query(
+                    "SELECT key FROM kodus_workflow.human_review_labels WHERE target->>'teamAutomationId'=$1 AND target->>'prNumber'=$2",
+                    [target.teamAutomationId, String(target.prNumber)],
+                ),
+            ).toEqual([]);
+            state = 'open';
+            await service.refresh(target, true, true);
             const disabledReads = reads;
             await refresh(false);
             expect(reads).toBe(disabledReads);

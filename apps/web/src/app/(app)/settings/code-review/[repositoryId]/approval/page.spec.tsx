@@ -3,6 +3,7 @@ import "@testing-library/jest-dom";
 
 import { useState } from "react";
 import { toast } from "@components/ui/toaster/use-toast";
+import { TooltipProvider } from "@components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
     act,
@@ -30,9 +31,20 @@ let scope = {
 jest.mock("@services/permissions/hooks", () => ({
     usePermission: () => canEdit,
 }));
-jest.mock("../../../_hooks", () => ({ useCodeReviewRouteParams: () => scope }));
+jest.mock("../../../_hooks", () => ({
+    useCodeReviewRouteParams: () => scope,
+    useCurrentConfigLevel: () =>
+        scope.directoryId
+            ? "directory"
+            : scope.repositoryId === "global"
+              ? "global"
+              : "repository",
+}));
 jest.mock("src/app/(app)/settings/_components/context", () => ({
     usePlatformConfig: () => ({}),
+    useCodeReviewConfig: () => ({
+        humanReviewLabelEnabled: { value: false, level: "global" },
+    }),
     useFeatureFlags: () => ({ conditionalPrApproval: true }),
 }));
 jest.mock(
@@ -55,9 +67,6 @@ jest.mock("src/core/components/system/gate-cta-link", () => ({
 }));
 jest.mock("../../_components/centralized-config-readonly-alert", () => ({
     CentralizedConfigReadOnlyAlert: () => null,
-}));
-jest.mock("src/app/(app)/settings/code-review/_components/override", () => ({
-    OverrideIndicatorForm: () => null,
 }));
 jest.mock(
     "src/app/(app)/settings/_components/use-code-management-platform",
@@ -93,18 +102,20 @@ function Host({ general = false }: { general?: boolean }) {
         },
     });
     return (
-        <FormProvider {...form}>
-            {onGeneral ? (
-                <>
-                    <EnableCommittableSuggestions />
-                    <button onClick={() => setOnGeneral(false)}>
-                        Approval tab
-                    </button>
-                </>
-            ) : (
-                <Approval />
-            )}
-        </FormProvider>
+        <TooltipProvider>
+            <FormProvider {...form}>
+                {onGeneral ? (
+                    <>
+                        <EnableCommittableSuggestions />
+                        <button onClick={() => setOnGeneral(false)}>
+                            Approval tab
+                        </button>
+                    </>
+                ) : (
+                    <Approval />
+                )}
+            </FormProvider>
+        </TooltipProvider>
     );
 }
 const mount = () =>
@@ -263,3 +274,36 @@ it("accepts a non-GitHub save after visiting General with a disabled registered 
         screen.getByRole("switch", { name: "Automatic PR approval" }),
     ).toBeChecked();
 });
+
+it.each([undefined, "dir"])(
+    "drops the invalid hidden label after reverting to inherited settings at scope %s",
+    async (directoryId) => {
+        scope = { repositoryId: "repo", directoryId };
+        const view = mount();
+        fireEvent.click(
+            await screen.findByRole("checkbox", { name: "Add a GitHub label" }),
+        );
+        fireEvent.change(screen.getByLabelText("Label name"), {
+            target: { value: " invalid" },
+        });
+        expect(await screen.findByRole("alert")).toBeVisible();
+        const undo = view.container.querySelector("svg.lucide-undo-2");
+        expect(undo).not.toBeNull();
+        fireEvent.click(undo!);
+        fireEvent.click(
+            screen.getByRole("switch", { name: "Automatic PR approval" }),
+        );
+        const submit = screen.getByRole("button", { name: "Save settings" });
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+        await waitFor(() => expect(save).toHaveBeenCalled());
+        expect(save.mock.calls[0][0]).not.toHaveProperty(
+            "humanReviewLabelName",
+        );
+        expect(save.mock.calls[0].slice(1)).toEqual([
+            "team",
+            "repo",
+            directoryId,
+        ]);
+    },
+);
