@@ -8,7 +8,6 @@ import { KodyReviewPreview } from "@components/ui/kody-review-preview";
 import { magicModal } from "@components/ui/magic-modal";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { createCodeManagementIntegration } from "@services/codeManagement/fetch";
-import { AxiosError } from "axios";
 import { SaveIcon } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import {
@@ -20,6 +19,7 @@ import {
     DialogTitle,
 } from "src/core/components/ui/dialog";
 import { AuthMode, PlatformType } from "src/core/types";
+import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
 import { z } from "zod";
 
 const tokenFormSchema = z.object({
@@ -70,12 +70,10 @@ export const ForgejoTokenModal = (props: {
         } catch (error) {
             magicModal.unlock();
 
-            if (error instanceof AxiosError && error.status === 400) {
-                form.setError("token", {
-                    type: "custom",
-                    message: "Invalid Token or Host URL",
-                });
-            }
+            form.setError("token", {
+                type: "custom",
+                message: integrationLinkErrorMessage(error),
+            });
         }
     };
 

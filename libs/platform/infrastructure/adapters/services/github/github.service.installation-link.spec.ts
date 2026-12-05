@@ -385,6 +385,8 @@ describe('GitHub installation linking', () => {
             expect(svc.logger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({
                     message: 'GitHub App installation link refused',
+                    // What GitHub said, for whoever reads the warning.
+                    error: denied,
                     metadata: expect.objectContaining({
                         step: 'mint-installation-token',
                         githubStatus: 404,
@@ -547,6 +549,53 @@ describe('GitHub installation linking', () => {
             expect(JSON.stringify(svc.logger.error.mock.calls)).not.toContain(
                 PAT,
             );
+        });
+
+        it('logs what GitHub said for a temporary network failure, not the 503', async () => {
+            const svc = service();
+            // octokit's shape: RequestError(500) -> fetch's TypeError -> the socket error.
+            const reset = Object.assign(new Error('fetch failed'), {
+                status: 500,
+                request: { url: '/user' },
+                cause: Object.assign(new TypeError('fetch failed'), {
+                    cause: Object.assign(new Error('read ECONNRESET'), {
+                        code: 'ECONNRESET',
+                    }),
+                }),
+            });
+            svc.createUserOctokitClient = jest.fn().mockReturnValue({
+                rest: {
+                    users: {
+                        getAuthenticated: jest.fn().mockRejectedValue(reset),
+                    },
+                },
+            });
+
+            const thrown = await svc
+                .createAuthIntegration({
+                    ...base,
+                    authMode: 'token',
+                    token: PAT,
+                })
+                .catch((e: unknown) => e);
+
+            expect(thrown.getStatus()).toBe(503);
+            expect(svc.logger.warn).not.toHaveBeenCalled();
+            expect(svc.logger.error.mock.calls).toEqual([
+                [
+                    {
+                        message: 'Failed to create GitHub integration',
+                        context: 'GithubService',
+                        error: reset,
+                        metadata: {
+                            organizationAndTeamData:
+                                base.organizationAndTeamData,
+                            authMode: 'token',
+                            host: undefined,
+                        },
+                    },
+                ],
+            ]);
         });
 
         it('refuses in words a host Kodus refuses to connect to', async () => {

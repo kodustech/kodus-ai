@@ -1,0 +1,275 @@
+import { AddressInfo } from 'net';
+import * as http from 'http';
+
+import { BadRequestException, HttpException } from '@nestjs/common';
+import axios, { CreateAxiosDefaults } from 'axios';
+
+import { CreateAuthIntegrationStatus } from '@libs/core/domain/enums';
+
+import { AzureReposRequestHelper } from '../azureRepos/azure-repos-request-helper';
+import { AzureReposService } from '../azureRepos/azureRepos.service';
+import { ForgejoService } from '../forgejo.service';
+
+import { writtenError } from './written-log';
+
+// Self-hosted: a git server on the operator's network (here, the test
+// server on 127.0.0.1) is allowed by the address guard.
+jest.mock('@libs/ee/configs/environment', () => ({
+    environment: { API_CLOUD_MODE: false },
+}));
+
+/**
+ * Forgejo and Azure links through their real HTTP clients, against a local
+ * server: only the network is stubbed. Both clients once reported a host
+ * refusal as "no repositories", which mocks of the permission check hid.
+ */
+const TOKEN = 'secret-token-value';
+const ORG = { organizationId: 'org-1', teamId: 't1' };
+
+type Answer = { status: number; body: unknown };
+let answers: Record<string, Answer> = {};
+let base = '';
+let server: http.Server;
+
+beforeAll(async () => {
+    server = http.createServer((req, res) => {
+        const path = (req.url ?? '').split('?')[0];
+        const answer = answers[path] ?? {
+            status: 404,
+            body: { message: 'not found' },
+        };
+        res.writeHead(answer.status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(answer.body));
+    });
+    await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', resolve),
+    );
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+afterEach(() => {
+    answers = {};
+    jest.restoreAllMocks();
+});
+
+/** A port nothing listens on: the connection is refused. */
+const closedPort = async () => {
+    const probe = http.createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const { port } = probe.address() as AddressInfo;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    return `http://127.0.0.1:${port}`;
+};
+
+const logger = () => ({
+    error: jest.fn(),
+    warn: jest.fn(),
+    log: jest.fn(),
+    debug: jest.fn(),
+});
+
+describe('Forgejo link, through the real Forgejo client', () => {
+    const forgejo = () => {
+        const svc: any = Object.create(ForgejoService.prototype);
+        svc.logger = logger();
+        svc.integrationService = {
+            connectionToUpdate: jest.fn().mockResolvedValue(null),
+        };
+        return svc;
+    };
+    const link = (svc: any, host = base) =>
+        svc
+            .createAuthIntegration({
+                token: TOKEN,
+                host,
+                organizationAndTeamData: ORG,
+            })
+            .catch((e: unknown) => e);
+    const metadata = () => ({ organizationAndTeamData: ORG, host: base });
+
+    it('refuses in words a token the host does not accept', async () => {
+        answers['/api/v1/user/repos'] = {
+            status: 401,
+            body: { message: 'token is required' },
+        };
+        const svc = forgejo();
+
+        const thrown = await link(svc);
+
+        const words =
+            'Forgejo did not accept the credentials (401). Check the token and try again.';
+        expect(thrown).toBeInstanceOf(BadRequestException);
+        expect((thrown as HttpException).message).toBe(words);
+        expect(svc.logger.error).not.toHaveBeenCalled();
+        expect(svc.logger.warn.mock.calls).toEqual([
+            [
+                {
+                    message: 'Forgejo integration refused',
+                    context: 'ForgejoService',
+                    error: (thrown as HttpException).cause,
+                    metadata: { ...metadata(), reason: words },
+                },
+            ],
+        ]);
+        // The host's answer is logged, without the token it was sent.
+        const line = writtenError(svc.logger.warn.mock.calls[0][0].error);
+        expect(JSON.parse(line).error.status).toBe(401);
+        expect(line).not.toContain(TOKEN);
+    });
+
+    it('refuses in words a host that refuses the connection', async () => {
+        const host = await closedPort();
+        const svc = forgejo();
+
+        const thrown = await link(svc, host);
+
+        expect(thrown).toBeInstanceOf(BadRequestException);
+        expect((thrown as HttpException).message).toBe(
+            'Kodus could not reach the Forgejo host (ECONNREFUSED). Check the URL and that the host is reachable from Kodus.',
+        );
+    });
+
+    it('leaves a host fault to the exception filter, logged once with the original', async () => {
+        answers['/api/v1/user/repos'] = {
+            status: 500,
+            body: { message: 'boom' },
+        };
+        const svc = forgejo();
+
+        const thrown = await link(svc);
+
+        expect(axios.isAxiosError(thrown)).toBe(true);
+        expect(svc.logger.warn).not.toHaveBeenCalled();
+        expect(svc.logger.error.mock.calls).toEqual([
+            [
+                {
+                    message: 'Failed to create Forgejo integration',
+                    context: 'ForgejoService',
+                    error: thrown,
+                    metadata: metadata(),
+                },
+            ],
+        ]);
+    });
+
+    it('still reports an account with no repositories as NO_REPOSITORIES', async () => {
+        answers['/api/v1/user/repos'] = { status: 200, body: [] };
+        answers['/api/v1/user/orgs'] = { status: 200, body: [] };
+        const svc = forgejo();
+
+        const result = await link(svc);
+
+        expect(result).toEqual({
+            success: false,
+            status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
+        });
+        expect(svc.logger.error).not.toHaveBeenCalled();
+        expect(svc.logger.warn).not.toHaveBeenCalled();
+    });
+});
+
+describe('Azure Repos link, through the real request helper', () => {
+    const AZURE_ORG = 'acme';
+    const azure = () => {
+        // Azure's base URL is fixed to dev.azure.com: point the real axios
+        // instance at the test server instead.
+        const create = axios.create.bind(axios);
+        jest.spyOn(axios, 'create').mockImplementation(
+            (config?: CreateAxiosDefaults) =>
+                create({
+                    ...config,
+                    baseURL: config?.baseURL?.replace(
+                        'https://dev.azure.com',
+                        base,
+                    ),
+                }),
+        );
+        const svc: any = Object.create(AzureReposService.prototype);
+        svc.logger = logger();
+        svc.azureReposRequestHelper = new AzureReposRequestHelper();
+        svc.integrationService = {
+            connectionToUpdate: jest.fn().mockResolvedValue(null),
+        };
+        return svc;
+    };
+    const link = (svc: any) =>
+        svc
+            .createAuthIntegration({
+                authMode: 'token',
+                token: TOKEN,
+                orgUrl: `https://dev.azure.com/${AZURE_ORG}`,
+                orgName: AZURE_ORG,
+                organizationAndTeamData: ORG,
+            })
+            .catch((e: unknown) => e);
+    const metadata = {
+        organizationAndTeamData: ORG,
+        orgUrl: `https://dev.azure.com/${AZURE_ORG}`,
+    };
+
+    it('refuses in words a token Azure DevOps does not accept, without "Failed to list repositories"', async () => {
+        answers[`/${AZURE_ORG}/_apis/projects`] = {
+            status: 401,
+            body: { message: 'TF400813: The user is not authorized.' },
+        };
+        const svc = azure();
+
+        const thrown = await link(svc);
+
+        const words =
+            'Azure Repos did not accept the credentials (401). Check the token and try again.';
+        expect(thrown).toBeInstanceOf(BadRequestException);
+        expect((thrown as HttpException).message).toBe(words);
+        expect(svc.logger.error).not.toHaveBeenCalled();
+        expect(svc.logger.warn.mock.calls).toEqual([
+            [
+                {
+                    message: 'Azure Repos integration refused',
+                    context: 'AzureReposService',
+                    error: (thrown as HttpException).cause,
+                    metadata: { ...metadata, reason: words },
+                },
+            ],
+        ]);
+        // The host's answer is logged, without the token it was sent.
+        const line = writtenError(svc.logger.warn.mock.calls[0][0].error);
+        expect(JSON.parse(line).error.status).toBe(401);
+        expect(line).not.toContain(TOKEN);
+    });
+
+    it('refuses in words an organization Azure DevOps does not know', async () => {
+        const svc = azure();
+
+        const thrown = await link(svc);
+
+        expect(thrown).toBeInstanceOf(BadRequestException);
+        expect((thrown as HttpException).message).toBe(
+            'Azure Repos could not find what the connection points at (404). Check the host, the organization and the installation.',
+        );
+    });
+
+    it('words an organization with no repositories the token can read', async () => {
+        answers[`/${AZURE_ORG}/_apis/projects`] = {
+            status: 200,
+            body: { value: [{ id: 'p1', name: 'Project' }] },
+        };
+        answers[`/${AZURE_ORG}/p1/_apis/git/repositories`] = {
+            status: 200,
+            body: { value: [] },
+        };
+        const svc = azure();
+
+        const thrown = await link(svc);
+
+        expect(thrown).toBeInstanceOf(BadRequestException);
+        expect((thrown as HttpException).message).toBe(
+            'Azure DevOps shows no repositories this token can read in the organization. Check the organization name and that the token has the Code (Read) scope.',
+        );
+        expect(svc.logger.error).not.toHaveBeenCalled();
+    });
+});

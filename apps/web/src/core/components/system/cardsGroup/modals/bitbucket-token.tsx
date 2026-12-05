@@ -19,8 +19,8 @@ import { Input } from "@components/ui/input";
 import { magicModal } from "@components/ui/magic-modal";
 import { Switch } from "@components/ui/switch";
 import { useAsyncAction } from "@hooks/use-async-action";
-import { AxiosError } from "axios";
 import { AuthMode } from "src/core/types";
+import { integrationLinkErrorMessage } from "src/core/utils/extract-error-message";
 
 type Props = {
     onSave: (
@@ -61,9 +61,7 @@ export const BitbucketModal = (props: Props) => {
             } catch (error) {
                 magicModal.unlock();
 
-                if (error instanceof AxiosError && error.status === 400) {
-                    setError({ message: "Invalid Token or Username" });
-                }
+                setError({ message: integrationLinkErrorMessage(error) });
             }
         },
     );
