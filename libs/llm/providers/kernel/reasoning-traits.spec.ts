@@ -109,26 +109,32 @@ describe('planStructuredCall — the whole structured decision, pure', () => {
 });
 
 // #2795 review: platform.minimax.io documents temperature as having no effect
-// on MiniMax-M3 and M3.1-Flash ("always use 1").
+// on MiniMax-M3 and M3.1-Flash ("always use 1"); for the endpoint as a whole
+// it is "Fixed at 1; any value passed has no effect" (#2893, MiniMax-M4).
 describe('MiniMax M3 line temperature', () => {
-    it.each(['MiniMax-M3', 'MiniMax-M3.1-Flash', 'minimax-m3.1-flash-preview'])(
-        'says %s has no temperature to set, in every mode',
-        (model) => {
-            expect(
-                resolveCompatibleReasoningTraits(model)
-                    .temperatureNotModifiable,
-            ).toBe(true);
-            for (const effort of [undefined, 'none', 'high'] as const) {
-                expect(compatibleTemperaturePolicy(model, effort)).toEqual({
-                    kind: 'unsupported',
-                });
-            }
-        },
-    );
+    it.each([
+        'MiniMax-M3',
+        'MiniMax-M3.1-Flash',
+        'minimax-m3.1-flash-preview',
+        'MiniMax-M4',
+    ])('says %s has no temperature to set, in every mode', (model) => {
+        expect(
+            resolveCompatibleReasoningTraits(model).temperatureNotModifiable,
+        ).toBe(true);
+        for (const effort of [undefined, 'none', 'high'] as const) {
+            expect(compatibleTemperaturePolicy(model, effort)).toEqual({
+                kind: 'unsupported',
+            });
+        }
+    });
 
     // #2036: only the 3.1 line always reasons and takes adaptive effort.
     it('gives the 3.1 line adaptive effort and plain M3 none', () => {
-        for (const model of ['MiniMax-M3.1-Flash', 'minimax_m3.2']) {
+        for (const model of [
+            'MiniMax-M3.1-Flash',
+            'minimax_m3.2',
+            'MiniMax-M4',
+        ]) {
             expect(resolveCompatibleReasoningTraits(model)).toMatchObject({
                 alwaysReasons: true,
                 adaptiveEffort: true,
