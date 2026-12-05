@@ -1,18 +1,59 @@
 "use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { RuntimeEmptyState } from "@components/runtime/empty-state";
+import { RuntimeSection } from "@components/runtime/section";
+import { StatusChip } from "@components/runtime/status-chip";
 import { Button } from "@components/ui/button";
 import { Input } from "@components/ui/input";
-import { useEffect, useState } from "react";
-import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
-import { suiteCatalogRequest } from "@services/runtime/api";
+import { Skeleton } from "@components/ui/skeleton";
+import {
+    Table,
+    TableBody,
+    TableCell,
+    TableContainer,
+    TableHead,
+    TableHeader,
+    TableRow,
+} from "@components/ui/table";
+import { toast } from "@components/ui/toaster/use-toast";
 import type {
-    ProofSpec,
-    ProofFlow,
-    SpecEvent,
     CatalogPage,
+    ProofFlow,
+    ProofSpec,
+    SpecEvent,
 } from "@libs/runtime/contracts/views/proof-flows";
+import { suiteCatalogRequest } from "@services/runtime/api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+    ChevronDownIcon,
+    ChevronUpIcon,
+    HistoryIcon,
+    LayersIcon,
+    PlusIcon,
+    ShieldAlertIcon,
+    ShieldCheckIcon,
+    Trash2Icon,
+    XIcon,
+} from "lucide-react";
 
-const size = 25;
-function usePage<T>(id: string, path: string, page: number) {
+const PAGE_SIZE = 25;
+
+export interface ProofFlowRepoOption {
+    repositoryId: string;
+    label: string;
+}
+
+type ChangeFn = (
+    method: "PATCH" | "POST" | "PUT" | "DELETE",
+    path: string,
+    body: object,
+    successMessage?: string,
+) => void;
+
+type SpecFilter = "all" | "quarantined" | "active" | "unmapped";
+
+function useCatalogPage<T>(id: string, path: string, page: number) {
     return useQuery({
         queryKey: ["proof-flows", id, path, page],
         queryFn: () =>
@@ -21,46 +62,52 @@ function usePage<T>(id: string, path: string, page: number) {
                 path +
                     (path.includes("?") ? "&" : "?") +
                     new URLSearchParams({
-                        limit: String(size),
-                        offset: String(page * size),
+                        limit: String(PAGE_SIZE),
+                        offset: String(page * PAGE_SIZE),
                     }),
             ),
     });
 }
-function Pages({
+
+function PaginationBar({
     page,
     total,
-    set,
+    onChange,
 }: {
     page: number;
     total: number;
-    set: (page: number) => void;
+    onChange: (page: number) => void;
 }) {
-    return total > size || page > 0 ? (
-        <nav className="flex gap-3">
-            <Button
-                variant="secondary"
-                size="md"
-                disabled={!page}
-                onClick={() => set(page - 1)}
-            >
-                Previous
-            </Button>
-            <span>Page {page + 1}</span>
-            <Button
-                variant="secondary"
-                size="md"
-                disabled={(page + 1) * size >= total}
-                onClick={() => set(page + 1)}
-            >
-                Next
-            </Button>
+    if (total <= PAGE_SIZE && page === 0) return null;
+    const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    return (
+        <nav className="flex items-center justify-between pt-2 text-xs">
+            <span className="text-text-tertiary">
+                Page {page + 1} of {totalPages} · {total} total
+            </span>
+            <div className="flex items-center gap-2">
+                <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={page === 0}
+                    onClick={() => onChange(page - 1)}>
+                    Previous
+                </Button>
+                <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={(page + 1) * PAGE_SIZE >= total}
+                    onClick={() => onChange(page + 1)}>
+                    Next
+                </Button>
+            </div>
         </nav>
-    ) : null;
+    );
 }
-function History({ id, spec }: { id: string; spec: ProofSpec }) {
-    const [page, set] = useState(0);
-    const events = usePage<SpecEvent>(
+
+function SpecHistoryPanel({ id, spec }: { id: string; spec: ProofSpec }) {
+    const [page, setPage] = useState(0);
+    const events = useCatalogPage<SpecEvent>(
         id,
         "specs/events?" +
             new URLSearchParams({
@@ -69,371 +116,918 @@ function History({ id, spec }: { id: string; spec: ProofSpec }) {
             }),
         page,
     );
+
     return (
-        <div>
-            {events.isError
-                ? "Could not load history"
-                : events.isPending
-                  ? "Loading history…"
-                  : events.data?.total === 0
-                    ? "No events recorded"
-                    : events.data?.items.map((e) => (
-                          <p key={e.eventKey}>
-                              {new Date(e.createdAt).toLocaleString()} ·{" "}
-                              {e.actor} · {e.fromState} → {e.toState} ·{" "}
-                              {e.reason}
-                          </p>
-                      ))}
-            <Pages page={page} total={events.data?.total ?? 0} set={set} />
+        <div className="bg-card-lv2/60 border-card-lv3 mt-3 rounded-lg border p-3 text-xs">
+            <p className="text-text-secondary mb-2 font-medium">
+                Audit history
+            </p>
+            {events.isError ? (
+                <p className="text-danger">Could not load history.</p>
+            ) : events.isPending ? (
+                <p className="text-text-tertiary">Loading history…</p>
+            ) : events.data?.total === 0 ? (
+                <p className="text-text-tertiary">No events recorded yet.</p>
+            ) : (
+                <ul className="divide-card-lv3 divide-y">
+                    {events.data?.items.map((e) => (
+                        <li
+                            key={e.eventKey}
+                            className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5">
+                            <span className="text-text-tertiary tabular-nums">
+                                {new Date(e.createdAt).toLocaleString()}
+                            </span>
+                            <span className="text-text-primary font-medium">
+                                {e.actor}
+                            </span>
+                            <span className="text-text-secondary">
+                                {e.fromState} → {e.toState}
+                            </span>
+                            {e.reason && (
+                                <span className="text-text-tertiary">
+                                    · {e.reason}
+                                </span>
+                            )}
+                        </li>
+                    ))}
+                </ul>
+            )}
+            <PaginationBar
+                page={page}
+                total={events.data?.total ?? 0}
+                onChange={setPage}
+            />
         </div>
     );
 }
-type Change = (
-    method: "PATCH" | "POST" | "PUT" | "DELETE",
-    path: string,
-    body: object,
-) => void;
-function FlowEditor({ flow, change }: { flow?: ProofFlow; change: Change }) {
+
+function FlowFormCard({
+    flow,
+    onSubmit,
+    onCancel,
+    pending,
+}: {
+    flow?: ProofFlow;
+    onSubmit: (name: string, description: string) => void;
+    onCancel?: () => void;
+    pending: boolean;
+}) {
+    const [name, setName] = useState(flow?.name ?? "");
+    const [description, setDescription] = useState(flow?.description ?? "");
+
     return (
         <form
-            className="flex flex-wrap gap-2"
+            className="bg-card-lv2/70 border-card-lv3 flex flex-col gap-3 rounded-xl border p-4"
             onSubmit={(e) => {
                 e.preventDefault();
-                const data = new FormData(e.currentTarget);
-                change(
-                    flow ? "PATCH" : "POST",
-                    flow ? "flows/" + flow.flowId : "flows",
-                    {
-                        name: data.get("name"),
-                        description: data.get("description"),
-                        ...(flow ? { version: flow.version } : {}),
-                    },
-                );
-            }}
-        >
-            <Input
-                size="md"
-                aria-label="Flow name"
-                name="name"
-                placeholder="Flow name"
-                required
-                maxLength={160}
-                defaultValue={flow?.name}
-            />
-            <Input
-                size="md"
-                aria-label="Description"
-                placeholder="Description"
-                name="description"
-                maxLength={2000}
-                defaultValue={flow?.description}
-            />
-            <Button variant="secondary" size="md">
-                {flow ? "Save" : "Create Flow"}
-            </Button>
+                const trimmed = name.trim();
+                if (!trimmed) return;
+                onSubmit(trimmed, description.trim());
+                if (!flow) {
+                    setName("");
+                    setDescription("");
+                }
+            }}>
+            <div className="grid gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                    <label className="text-text-secondary text-xs font-medium">
+                        Flow name
+                    </label>
+                    <Input
+                        size="md"
+                        aria-label="Flow name"
+                        name="name"
+                        placeholder="e.g. Checkout with coupon"
+                        required
+                        maxLength={160}
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                    />
+                </div>
+                <div className="flex flex-col gap-1">
+                    <label className="text-text-secondary text-xs font-medium">
+                        Description (optional)
+                    </label>
+                    <Input
+                        size="md"
+                        aria-label="Description"
+                        name="description"
+                        placeholder="Critical revenue journey covered by E2E specs"
+                        maxLength={2000}
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                    />
+                </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+                {onCancel && (
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={onCancel}>
+                        Cancel
+                    </Button>
+                )}
+                <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    loading={pending}>
+                    {flow ? "Save changes" : "Create flow"}
+                </Button>
+            </div>
         </form>
     );
 }
-function AddSpec({ flow, change }: { flow: ProofFlow; change: Change }) {
-    return (
-        <form
-            className="flex flex-wrap gap-2"
-            onSubmit={(e) => {
-                e.preventDefault();
-                const data = new FormData(e.currentTarget),
-                    repositoryId = String(data.get("repositoryId")).trim(),
-                    spec = String(data.get("spec")).trim();
-                if (
-                    !repositoryId ||
-                    !spec ||
-                    flow.specs.some(
+
+function FlowCard({
+    flow,
+    manage,
+    repos,
+    change,
+    pending,
+}: {
+    flow: ProofFlow;
+    manage: boolean;
+    repos: ProofFlowRepoOption[];
+    change: ChangeFn;
+    pending: boolean;
+}) {
+    const [expanded, setExpanded] = useState(false);
+    const [specPath, setSpecPath] = useState("");
+    const [repoId, setRepoId] = useState(repos[0]?.repositoryId ?? "");
+
+    useEffect(() => {
+        if (!repoId && repos[0]) setRepoId(repos[0].repositoryId);
+    }, [repoId, repos]);
+
+    const repoLabel = (id: string) =>
+        repos.find((r) => r.repositoryId === id)?.label ?? id;
+
+    const healthTone =
+        flow.health.quarantinedCount > 0
+            ? "warning"
+            : flow.health.totalSpecs > 0
+              ? "success"
+              : "neutral";
+    const healthLabel =
+        flow.health.quarantinedCount > 0
+            ? `${flow.health.quarantinedCount} quarantined`
+            : flow.health.totalSpecs > 0
+              ? "Healthy"
+              : "No specs";
+
+    const handleAssignSpec = (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmedSpec = specPath.trim();
+        const targetRepo = repoId.trim();
+        if (!trimmedSpec || !targetRepo) return;
+        if (
+            flow.specs.some(
+                (m) => m.repositoryId === targetRepo && m.spec === trimmedSpec,
+            )
+        ) {
+            toast({
+                variant: "info",
+                title: "Spec already mapped to this flow",
+            });
+            return;
+        }
+        change(
+            "PUT",
+            `flows/${flow.flowId}/specs`,
+            {
+                version: flow.version,
+                specs: [
+                    ...flow.specs.map(({ repositoryId, spec, mappedSha }) => ({
+                        repositoryId,
+                        spec,
+                        ...(mappedSha ? { mappedSha } : {}),
+                    })),
+                    { repositoryId: targetRepo, spec: trimmedSpec },
+                ],
+            },
+            "Spec mapped to flow",
+        );
+        setSpecPath("");
+    };
+
+    const handleRemoveSpec = (targetRepo: string, targetSpec: string) => {
+        change(
+            "PUT",
+            `flows/${flow.flowId}/specs`,
+            {
+                version: flow.version,
+                specs: flow.specs
+                    .filter(
                         (m) =>
-                            m.repositoryId === repositoryId && m.spec === spec,
+                            m.repositoryId !== targetRepo ||
+                            m.spec !== targetSpec,
                     )
-                )
-                    return;
-                change("PUT", "flows/" + flow.flowId + "/specs", {
-                    version: flow.version,
-                    specs: [
-                        ...flow.specs.map(
-                            ({ repositoryId, spec, mappedSha }) => ({
-                                repositoryId,
-                                spec,
-                                ...(mappedSha ? { mappedSha } : {}),
-                            }),
-                        ),
-                        { repositoryId, spec },
-                    ],
-                });
-            }}
-        >
-            <Input
-                size="md"
-                name="repositoryId"
-                required
-                placeholder="Repository ID"
-                aria-label="Repository ID"
-            />
-            <Input
-                size="md"
-                name="spec"
-                required
-                placeholder="Spec path"
-                aria-label="Spec path"
-            />
-            <Button variant="secondary" size="md">
-                Assign spec
-            </Button>
-        </form>
+                    .map(({ repositoryId, spec, mappedSha }) => ({
+                        repositoryId,
+                        spec,
+                        ...(mappedSha ? { mappedSha } : {}),
+                    })),
+            },
+            "Spec removed from flow",
+        );
+    };
+
+    return (
+        <div className="bg-card-lv2/40 border-card-lv3 rounded-xl border p-4 transition-colors">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <strong className="text-text-primary text-sm font-semibold">
+                            {flow.name}
+                        </strong>
+                        <StatusChip tone={healthTone}>{healthLabel}</StatusChip>
+                        <span className="text-text-tertiary text-xs tabular-nums">
+                            {flow.health.totalSpecs}{" "}
+                            {flow.health.totalSpecs === 1 ? "spec" : "specs"}
+                        </span>
+                    </div>
+                    {flow.description && (
+                        <p className="text-text-secondary text-xs">
+                            {flow.description}
+                        </p>
+                    )}
+                    {flow.specs.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1.5">
+                            {flow.specs.map((m) => (
+                                <span
+                                    key={`${m.repositoryId}:${m.spec}`}
+                                    className="bg-card-lv2 text-text-secondary border-card-lv3 inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px]">
+                                    <span>{m.spec}</span>
+                                    {repos.length > 1 && (
+                                        <span className="text-text-tertiary font-sans">
+                                            ({repoLabel(m.repositoryId)})
+                                        </span>
+                                    )}
+                                    {manage && (
+                                        <button
+                                            type="button"
+                                            aria-label={`Remove ${m.spec}`}
+                                            onClick={() =>
+                                                handleRemoveSpec(
+                                                    m.repositoryId,
+                                                    m.spec,
+                                                )
+                                            }
+                                            className="text-text-tertiary hover:text-danger transition-colors">
+                                            <XIcon className="size-3" />
+                                        </button>
+                                    )}
+                                </span>
+                            ))}
+                        </div>
+                    )}
+                </div>
+
+                {manage && (
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setExpanded((v) => !v)}>
+                        {expanded ? "Close" : "Manage"}
+                        {expanded ? (
+                            <ChevronUpIcon className="size-3.5" />
+                        ) : (
+                            <ChevronDownIcon className="size-3.5" />
+                        )}
+                    </Button>
+                )}
+            </div>
+
+            {manage && expanded && (
+                <div className="border-card-lv3 mt-4 flex flex-col gap-4 border-t pt-4">
+                    <FlowFormCard
+                        key={flow.version}
+                        flow={flow}
+                        pending={pending}
+                        onSubmit={(name, description) =>
+                            change(
+                                "PATCH",
+                                `flows/${flow.flowId}`,
+                                { name, description, version: flow.version },
+                                "Flow updated",
+                            )
+                        }
+                    />
+
+                    <form
+                        onSubmit={handleAssignSpec}
+                        className="flex flex-wrap items-end gap-2">
+                        {repos.length > 1 ? (
+                            <div className="flex flex-col gap-1">
+                                <label className="text-text-secondary text-xs font-medium">
+                                    Repository
+                                </label>
+                                <select
+                                    aria-label="Repository"
+                                    value={repoId}
+                                    onChange={(e) => setRepoId(e.target.value)}
+                                    className="bg-card-lv2 text-text-primary ring-card-lv3 h-10 rounded-xl px-3 text-sm ring-1">
+                                    {repos.map((r) => (
+                                        <option
+                                            key={r.repositoryId}
+                                            value={r.repositoryId}>
+                                            {r.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        ) : repos.length === 0 ? (
+                            <div className="flex min-w-44 flex-col gap-1">
+                                <label className="text-text-secondary text-xs font-medium">
+                                    Repository ID
+                                </label>
+                                <Input
+                                    size="md"
+                                    name="repositoryId"
+                                    required
+                                    placeholder="Repository ID"
+                                    aria-label="Repository ID"
+                                    value={repoId}
+                                    onChange={(e) => setRepoId(e.target.value)}
+                                />
+                            </div>
+                        ) : null}
+                        <div className="flex min-w-60 flex-1 flex-col gap-1">
+                            <label className="text-text-secondary text-xs font-medium">
+                                Map spec file from repository
+                            </label>
+                            <Input
+                                size="md"
+                                name="spec"
+                                required
+                                placeholder="e.g. cypress/e2e/checkout.cy.ts or tests/checkout.spec.ts"
+                                aria-label="Spec path"
+                                value={specPath}
+                                onChange={(e) => setSpecPath(e.target.value)}
+                            />
+                        </div>
+                        <Button
+                            type="submit"
+                            variant="secondary"
+                            size="md"
+                            loading={pending}>
+                            <PlusIcon className="size-4" />
+                            Map spec
+                        </Button>
+                    </form>
+
+                    <div className="flex justify-end">
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="text-danger hover:text-danger"
+                            onClick={() => {
+                                if (
+                                    window.confirm(
+                                        `Delete flow "${flow.name}"? Specs and their history are kept.`,
+                                    )
+                                ) {
+                                    change(
+                                        "DELETE",
+                                        `flows/${flow.flowId}`,
+                                        { version: flow.version },
+                                        "Flow deleted",
+                                    );
+                                }
+                            }}>
+                            <Trash2Icon className="size-3.5" />
+                            Delete flow
+                        </Button>
+                    </div>
+                </div>
+            )}
+        </div>
     );
 }
+
 function SpecRow({
     id,
     spec,
     manage,
     flows,
+    repos,
     change,
+    pending,
 }: {
     id: string;
     spec: ProofSpec;
     manage: boolean;
     flows: ProofFlow[];
-    change: Change;
+    repos: ProofFlowRepoOption[];
+    change: ChangeFn;
+    pending: boolean;
 }) {
-    const [history, setHistory] = useState(false);
-    const [audit, setAudit] = useState(false);
+    const [showHistory, setShowHistory] = useState(false);
+    const [showAudit, setShowAudit] = useState(false);
+    const [showFlows, setShowFlows] = useState(false);
+    const [reason, setReason] = useState("");
+
+    const repoLabel =
+        repos.find((r) => r.repositoryId === spec.repositoryId)?.label ??
+        spec.repositoryId;
+    const isQuarantined = spec.state === "quarantined";
+
     return (
-        <tr className="border-t align-top">
-            <td>
-                {spec.spec}
-                <small className="block">{spec.repositoryId}</small>
-            </td>
-            <td>
-                <span className="rounded border px-2">
-                    {spec.state === "active" ? "Active" : "Quarantined"}
-                </span>
-                <p>{spec.lastStatus ?? "Unobserved"}</p>
-                {spec.reason}
-                {spec.state === "quarantined" && (
-                    <p>{spec.greenStreak} / 3 on main</p>
-                )}
-            </td>
-            <td>
-                {spec.flows.map((f) => f.name).join(", ") || "Unmapped"}
-                {manage && (
-                    <details>
-                        <summary>Edit memberships</summary>
-                        {flows.map((f) => {
-                            const included = f.specs.some(
-                                (m) =>
-                                    m.spec === spec.spec &&
-                                    m.repositoryId === spec.repositoryId,
-                            );
-                            const members = f.specs
-                                .filter(
-                                    (m) =>
-                                        m.spec !== spec.spec ||
-                                        m.repositoryId !== spec.repositoryId,
-                                )
-                                .map((m) => ({
-                                    repositoryId: m.repositoryId,
-                                    spec: m.spec,
-                                    ...(m.mappedSha
-                                        ? { mappedSha: m.mappedSha }
-                                        : {}),
-                                }));
-                            return (
-                                <label key={f.flowId} className="block">
-                                    <input
-                                        type="checkbox"
-                                        checked={included}
-                                        onChange={() =>
-                                            change(
-                                                "PUT",
-                                                "flows/" + f.flowId + "/specs",
-                                                {
-                                                    version: f.version,
-                                                    specs: included
-                                                        ? members
-                                                        : [
-                                                              ...members,
-                                                              {
-                                                                  repositoryId:
-                                                                      spec.repositoryId,
-                                                                  spec: spec.spec,
-                                                              },
-                                                          ],
-                                                },
-                                            )
-                                        }
-                                    />{" "}
-                                    {f.name}
-                                </label>
-                            );
-                        })}
-                    </details>
-                )}
-            </td>
-            <td>
-                <Button
-                    variant="secondary"
-                    size="md"
-                    onClick={() => setHistory(!history)}
-                >
-                    History
-                </Button>
-                {history && <History id={id} spec={spec} />}
-                {manage && (
-                    <>
+        <>
+            <TableRow>
+                <TableCell className="max-w-md">
+                    <div className="flex flex-col gap-0.5">
+                        <span className="text-text-primary font-mono text-xs break-all">
+                            {spec.spec}
+                        </span>
+                        <span className="text-text-tertiary text-xs">
+                            {repoLabel}
+                        </span>
+                    </div>
+                </TableCell>
+                <TableCell>
+                    <div className="flex flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <StatusChip
+                                tone={isQuarantined ? "warning" : "success"}>
+                                {isQuarantined ? "Quarantined" : "Active"}
+                            </StatusChip>
+                            {isQuarantined && (
+                                <span className="text-text-secondary text-xs tabular-nums">
+                                    {spec.greenStreak} / 3 on main
+                                </span>
+                            )}
+                        </div>
+                        <span className="text-text-tertiary text-xs">
+                            {spec.reason
+                                ? spec.reason
+                                : spec.lastStatus
+                                  ? `Last run: ${spec.lastStatus}`
+                                  : "Not observed yet"}
+                        </span>
+                    </div>
+                </TableCell>
+                <TableCell>
+                    <div className="flex flex-col gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            {spec.flows.length > 0 ? (
+                                spec.flows.map((f) => (
+                                    <span
+                                        key={f.flowId}
+                                        className="bg-card-lv2 text-text-secondary rounded-md px-2 py-0.5 text-xs">
+                                        {f.name}
+                                    </span>
+                                ))
+                            ) : (
+                                <span className="text-text-tertiary text-xs">
+                                    Unmapped
+                                </span>
+                            )}
+                        </div>
+                        {manage && flows.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => setShowFlows((v) => !v)}
+                                className="text-primary-light w-fit text-xs hover:underline">
+                                {showFlows ? "Done" : "Edit flows"}
+                            </button>
+                        )}
+                        {manage && showFlows && (
+                            <div className="bg-card-lv2 border-card-lv3 mt-1 flex flex-col gap-1.5 rounded-lg border p-2.5">
+                                {flows.map((f) => {
+                                    const included = f.specs.some(
+                                        (m) =>
+                                            m.spec === spec.spec &&
+                                            m.repositoryId ===
+                                                spec.repositoryId,
+                                    );
+                                    const rest = f.specs
+                                        .filter(
+                                            (m) =>
+                                                m.spec !== spec.spec ||
+                                                m.repositoryId !==
+                                                    spec.repositoryId,
+                                        )
+                                        .map((m) => ({
+                                            repositoryId: m.repositoryId,
+                                            spec: m.spec,
+                                            ...(m.mappedSha
+                                                ? { mappedSha: m.mappedSha }
+                                                : {}),
+                                        }));
+                                    return (
+                                        <label
+                                            key={f.flowId}
+                                            className="text-text-primary flex cursor-pointer items-center gap-2 text-xs">
+                                            <input
+                                                type="checkbox"
+                                                checked={included}
+                                                onChange={() =>
+                                                    change(
+                                                        "PUT",
+                                                        `flows/${f.flowId}/specs`,
+                                                        {
+                                                            version: f.version,
+                                                            specs: included
+                                                                ? rest
+                                                                : [
+                                                                      ...rest,
+                                                                      {
+                                                                          repositoryId:
+                                                                              spec.repositoryId,
+                                                                          spec: spec.spec,
+                                                                      },
+                                                                  ],
+                                                        },
+                                                        included
+                                                            ? `Removed from ${f.name}`
+                                                            : `Added to ${f.name}`,
+                                                    )
+                                                }
+                                            />
+                                            <span>{f.name}</span>
+                                        </label>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </div>
+                </TableCell>
+                <TableCell className="text-right">
+                    <div className="flex flex-wrap items-center justify-end gap-2">
                         <Button
-                            variant="secondary"
-                            size="md"
-                            className="ml-3"
-                            onClick={() => setAudit(!audit)}
-                        >
-                            {spec.state === "active" ? "Quarantine" : "Release"}
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setShowHistory((v) => !v)}>
+                            <HistoryIcon className="size-3.5" />
+                            History
                         </Button>
-                        {audit && (
+                        {manage && (
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setShowAudit((v) => !v)}>
+                                {isQuarantined ? "Release" : "Quarantine"}
+                            </Button>
+                        )}
+                    </div>
+                </TableCell>
+            </TableRow>
+
+            {(showAudit || showHistory) && (
+                <TableRow>
+                    <TableCell colSpan={4} className="bg-card-lv2/30 py-3">
+                        {manage && showAudit && (
                             <form
+                                className="flex flex-wrap items-center gap-2"
                                 onSubmit={(e) => {
                                     e.preventDefault();
-                                    change("POST", "specs/quarantine", {
-                                        spec: spec.spec,
-                                        repositoryId: spec.repositoryId,
-                                        state:
-                                            spec.state === "active"
-                                                ? "quarantined"
-                                                : "active",
-                                        expectedVersion: spec.version,
-                                        reason: new FormData(
-                                            e.currentTarget,
-                                        ).get("reason"),
-                                    });
-                                    setAudit(false);
-                                }}
-                            >
-                                <Input
-                                    size="md"
-                                    name="reason"
-                                    aria-label="Reason"
-                                    placeholder="Reason"
-                                    maxLength={500}
-                                    required
-                                />
-                                <Button variant="secondary" size="md">
+                                    const trimmed = reason.trim();
+                                    if (!trimmed) return;
+                                    change(
+                                        "POST",
+                                        "specs/quarantine",
+                                        {
+                                            spec: spec.spec,
+                                            repositoryId: spec.repositoryId,
+                                            state: isQuarantined
+                                                ? "active"
+                                                : "quarantined",
+                                            expectedVersion: spec.version,
+                                            reason: trimmed,
+                                        },
+                                        isQuarantined
+                                            ? "Release requested"
+                                            : "Quarantine requested",
+                                    );
+                                    setReason("");
+                                    setShowAudit(false);
+                                }}>
+                                <div className="min-w-64 flex-1">
+                                    <Input
+                                        size="md"
+                                        name="reason"
+                                        aria-label="Reason"
+                                        placeholder={
+                                            isQuarantined
+                                                ? "Why is this spec safe to release?"
+                                                : "Why should this spec be quarantined?"
+                                        }
+                                        maxLength={500}
+                                        required
+                                        value={reason}
+                                        onChange={(e) =>
+                                            setReason(e.target.value)
+                                        }
+                                    />
+                                </div>
+                                <Button
+                                    type="submit"
+                                    variant="primary"
+                                    size="sm"
+                                    loading={pending}>
                                     Confirm
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setShowAudit(false)}>
+                                    Cancel
                                 </Button>
                             </form>
                         )}
-                    </>
-                )}
-            </td>
-        </tr>
+                        {showHistory && (
+                            <SpecHistoryPanel id={id} spec={spec} />
+                        )}
+                    </TableCell>
+                </TableRow>
+            )}
+        </>
     );
 }
-export function ProofFlows({ id, manage }: { id: string; manage: boolean }) {
-    const [fp, setFp] = useState(0),
-        [sp, setSp] = useState(0);
-    const flows = usePage<ProofFlow>(id, "flows", fp),
-        specs = usePage<ProofSpec>(id, "specs", sp);
+
+export function ProofFlows({
+    id,
+    manage,
+    repos = [],
+    createOpen,
+    onCreateOpenChange,
+}: {
+    id: string;
+    manage: boolean;
+    repos?: ProofFlowRepoOption[];
+    createOpen?: boolean;
+    onCreateOpenChange?: (open: boolean) => void;
+}) {
+    const [flowPage, setFlowPage] = useState(0);
+    const [specPage, setSpecPage] = useState(0);
+    const [specFilter, setSpecFilter] = useState<SpecFilter>("all");
+    const [internalCreateOpen, setInternalCreateOpen] = useState(false);
+
+    const isCreateOpen = createOpen ?? internalCreateOpen;
+    const setCreateOpen = onCreateOpenChange ?? setInternalCreateOpen;
+
+    const flows = useCatalogPage<ProofFlow>(id, "flows", flowPage);
+    const specs = useCatalogPage<ProofSpec>(id, "specs", specPage);
     const cache = useQueryClient();
     const [refreshStarted, setRefreshStarted] = useState(0);
+
     useEffect(() => {
         if (!refreshStarted) return;
-        const timers = [1000, 3000, 8000, 20000].map((delay) =>
+        const timers = [1000, 3000, 8000, 15000].map((delay) =>
             setTimeout(() => {
                 void cache.invalidateQueries({ queryKey: ["proof-flows", id] });
             }, delay),
         );
         return () => timers.forEach(clearTimeout);
     }, [refreshStarted, cache, id]);
+
     const mutation = useMutation({
         mutationFn: (input: {
-            method: Parameters<Change>[0];
+            method: Parameters<ChangeFn>[0];
             path: string;
             body: object;
+            successMessage?: string;
         }) => suiteCatalogRequest(id, input.path, input.method, input.body),
-        onSuccess: () => {
+        onSuccess: (_data, vars) => {
             setRefreshStarted(Date.now());
-            return cache.invalidateQueries({ queryKey: ["proof-flows", id] });
+            void cache.invalidateQueries({ queryKey: ["proof-flows", id] });
+            toast({
+                variant: "success",
+                title: vars.successMessage ?? "Change requested",
+                description: "The worker is applying it now.",
+            });
+        },
+        onError: () => {
+            toast({
+                variant: "danger",
+                title: "Could not submit change",
+                description:
+                    "Another update may have landed first. Refresh and try again.",
+            });
         },
     });
-    const change: Change = (method, path, body) =>
+
+    const change: ChangeFn = (method, path, body, successMessage) =>
         mutation.mutate({
             method,
             path,
             body: { ...body, requestId: crypto.randomUUID() },
+            successMessage,
         });
+
+    const allSpecs = specs.data?.items ?? [];
+    const quarantinedCount = useMemo(
+        () => allSpecs.filter((s) => s.state === "quarantined").length,
+        [allSpecs],
+    );
+    const filteredSpecs = useMemo(() => {
+        if (specFilter === "quarantined")
+            return allSpecs.filter((s) => s.state === "quarantined");
+        if (specFilter === "active")
+            return allSpecs.filter((s) => s.state === "active");
+        if (specFilter === "unmapped")
+            return allSpecs.filter((s) => s.flows.length === 0);
+        return allSpecs;
+    }, [allSpecs, specFilter]);
+
     return (
-        <section className="space-y-4">
-            <h3>Proof Flows</h3>
-            {manage && <FlowEditor change={change} />}
-            {flows.data?.total === 0 && <p>No Flows yet.</p>}
-            {flows.isError && <p role="alert">Could not load Flows.</p>}
-            {flows.data?.items.map((f) => (
-                <div key={f.flowId} className="border-t py-2">
-                    <strong>{f.name}</strong> · {f.health.totalSpecs} specs ·{" "}
-                    {f.health.quarantinedCount} quarantined
-                    <p>{f.description}</p>
-                    {manage && (
-                        <details>
-                            <summary>Edit Flow</summary>
-                            <FlowEditor
-                                key={f.version}
-                                flow={f}
-                                change={change}
-                            />
-                            <AddSpec flow={f} change={change} />
-                            <Button
-                                variant="secondary"
-                                size="md"
-                                onClick={() => {
-                                    if (
-                                        window.confirm("Delete " + f.name + "?")
-                                    )
-                                        change("DELETE", "flows/" + f.flowId, {
-                                            version: f.version,
-                                        });
-                                }}
-                            >
-                                Delete Flow
-                            </Button>
-                        </details>
-                    )}
+        <div className="flex flex-col gap-6">
+            {/* Compact KPI strip */}
+            <div className="grid gap-3 sm:grid-cols-3">
+                <div className="bg-card-lv1 border-card-lv3 flex items-center justify-between rounded-xl border px-4 py-3">
+                    <div>
+                        <p className="text-text-tertiary text-xs">Flows</p>
+                        <p className="text-text-primary text-xl font-semibold tabular-nums">
+                            {flows.data?.total ?? 0}
+                        </p>
+                    </div>
+                    <LayersIcon className="text-text-tertiary size-5" />
                 </div>
-            ))}
-            <Pages page={fp} set={setFp} total={flows.data?.total ?? 0} />
-            <h3>Specs &amp; Quarantine</h3>
-            {specs.data?.total === 0 && <p>No specs recorded.</p>}
-            {specs.isError && <p role="alert">Could not load specs.</p>}
-            <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                    <thead>
-                        <tr>
-                            {["Spec", "Health", "Flows", "Actions"].map((t) => (
-                                <th key={t}>{t}</th>
-                            ))}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {specs.data?.items.map((s) => (
-                            <SpecRow
-                                key={JSON.stringify([s.repositoryId, s.spec])}
-                                id={id}
-                                spec={s}
+                <div className="bg-card-lv1 border-card-lv3 flex items-center justify-between rounded-xl border px-4 py-3">
+                    <div>
+                        <p className="text-text-tertiary text-xs">
+                            Tracked specs
+                        </p>
+                        <p className="text-text-primary text-xl font-semibold tabular-nums">
+                            {specs.data?.total ?? 0}
+                        </p>
+                    </div>
+                    <ShieldCheckIcon className="text-text-tertiary size-5" />
+                </div>
+                <div className="bg-card-lv1 border-card-lv3 flex items-center justify-between rounded-xl border px-4 py-3">
+                    <div>
+                        <p className="text-text-tertiary text-xs">
+                            Quarantined
+                        </p>
+                        <p
+                            className={`text-xl font-semibold tabular-nums ${quarantinedCount > 0 ? "text-warning" : "text-text-primary"}`}>
+                            {quarantinedCount}
+                        </p>
+                    </div>
+                    <ShieldAlertIcon
+                        className={`size-5 ${quarantinedCount > 0 ? "text-warning" : "text-text-tertiary"}`}
+                    />
+                </div>
+            </div>
+
+            {/* Flows section */}
+            <RuntimeSection
+                id="flows-catalog"
+                title="Flows"
+                description="Group standard Cypress or Playwright specs from your repository into business journeys."
+                aside={
+                    manage && !isCreateOpen ? (
+                        <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() => setCreateOpen(true)}>
+                            <PlusIcon className="size-4" />
+                            New flow
+                        </Button>
+                    ) : undefined
+                }>
+                {manage && isCreateOpen && (
+                    <FlowFormCard
+                        pending={mutation.isPending}
+                        onCancel={() => setCreateOpen(false)}
+                        onSubmit={(name, description) => {
+                            change(
+                                "POST",
+                                "flows",
+                                { name, description },
+                                "Flow created",
+                            );
+                            setCreateOpen(false);
+                        }}
+                    />
+                )}
+
+                {flows.isPending ? (
+                    <div className="flex flex-col gap-3">
+                        <Skeleton className="h-16 w-full rounded-xl" />
+                        <Skeleton className="h-16 w-full rounded-xl" />
+                    </div>
+                ) : flows.isError ? (
+                    <p role="alert" className="text-danger text-sm">
+                        Could not load flows.
+                    </p>
+                ) : flows.data?.total === 0 ? (
+                    <RuntimeEmptyState title="No flows yet">
+                        Create a flow (e.g. Checkout, Login, Billing) and map
+                        your existing Cypress or Playwright specs to track
+                        health and quarantine together.
+                    </RuntimeEmptyState>
+                ) : (
+                    <div className="flex flex-col gap-3">
+                        {flows.data?.items.map((f) => (
+                            <FlowCard
+                                key={f.flowId}
+                                flow={f}
                                 manage={manage}
-                                flows={flows.data?.items ?? []}
+                                repos={repos}
                                 change={change}
+                                pending={mutation.isPending}
                             />
                         ))}
-                    </tbody>
-                </table>
-            </div>
-            <Pages page={sp} set={setSp} total={specs.data?.total ?? 0} />
-            {mutation.isError && (
-                <p role="alert">Could not submit the change.</p>
-            )}
-            {mutation.isSuccess && <p role="status">Change requested.</p>}
-        </section>
+                    </div>
+                )}
+
+                <PaginationBar
+                    page={flowPage}
+                    total={flows.data?.total ?? 0}
+                    onChange={setFlowPage}
+                />
+            </RuntimeSection>
+
+            {/* Specs & Quarantine section */}
+            <RuntimeSection
+                id="specs-quarantine"
+                title="Specs & Quarantine"
+                description="Quarantined specs keep running non-blocking on pull requests and release automatically after 3 consecutive clean runs on main."
+                aside={
+                    <div className="flex flex-wrap items-center gap-1">
+                        {(
+                            [
+                                ["all", "All"],
+                                ["quarantined", "Quarantined"],
+                                ["active", "Active"],
+                                ["unmapped", "Unmapped"],
+                            ] as const
+                        ).map(([key, label]) => (
+                            <button
+                                key={key}
+                                type="button"
+                                onClick={() => setSpecFilter(key)}
+                                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                                    specFilter === key
+                                        ? "bg-card-lv3 text-text-primary"
+                                        : "text-text-tertiary hover:text-text-secondary"
+                                }`}>
+                                {label}
+                            </button>
+                        ))}
+                    </div>
+                }>
+                {specs.isPending ? (
+                    <Skeleton className="h-32 w-full rounded-xl" />
+                ) : specs.isError ? (
+                    <p role="alert" className="text-danger text-sm">
+                        Could not load specs.
+                    </p>
+                ) : filteredSpecs.length === 0 ? (
+                    <RuntimeEmptyState
+                        title={
+                            specFilter === "all"
+                                ? "No specs tracked yet"
+                                : `No ${specFilter} specs`
+                        }>
+                        {specFilter === "all"
+                            ? "Specs appear automatically after the first E2E suite run, or when you map a spec file to a flow above."
+                            : "Try switching the filter above."}
+                    </RuntimeEmptyState>
+                ) : (
+                    <TableContainer>
+                        <Table>
+                            <TableHeader>
+                                <TableRow>
+                                    <TableHead>Spec</TableHead>
+                                    <TableHead>Status</TableHead>
+                                    <TableHead>Flows</TableHead>
+                                    <TableHead className="text-right">
+                                        Actions
+                                    </TableHead>
+                                </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                                {filteredSpecs.map((s) => (
+                                    <SpecRow
+                                        key={`${s.repositoryId}:${s.spec}`}
+                                        id={id}
+                                        spec={s}
+                                        manage={manage}
+                                        flows={flows.data?.items ?? []}
+                                        repos={repos}
+                                        change={change}
+                                        pending={mutation.isPending}
+                                    />
+                                ))}
+                            </TableBody>
+                        </Table>
+                    </TableContainer>
+                )}
+
+                <PaginationBar
+                    page={specPage}
+                    total={specs.data?.total ?? 0}
+                    onChange={setSpecPage}
+                />
+            </RuntimeSection>
+        </div>
     );
 }

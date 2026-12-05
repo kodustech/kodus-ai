@@ -68,10 +68,9 @@ it("shows an unmapped quarantined spec and requests an audited release", async (
         await screen.findByText("Empty Flow", { selector: "strong" }),
     ).toBeInTheDocument();
     expect(await screen.findByText("2 / 3 on main")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("History"));
-    expect(
-        await screen.findByText(/owner.*active.*quarantined/),
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    expect(await screen.findByText("owner")).toBeInTheDocument();
+    expect(await screen.findByText(/active → quarantined/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Release" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Reason" }), {
         target: { value: "Verified on main" },
