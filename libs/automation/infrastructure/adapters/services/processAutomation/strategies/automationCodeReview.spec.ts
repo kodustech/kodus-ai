@@ -1,3 +1,5 @@
+import { getMappedPlatform } from '@libs/common/utils/webhooks';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 jest.mock('@libs/core/observability', () => ({
     getObservability: () => ({
         getContext: () => ({ correlationId: 'corr-1' }),
@@ -120,6 +122,56 @@ describe('AutomationCodeReviewService', () => {
             );
         },
     );
+    it.each([
+        [
+            true,
+            'https://dc.example:8443/projects/X/repos/app/pull-requests/42',
+            'dc.example:8443',
+        ],
+        [
+            false,
+            'https://bitbucket.org/x/app/pull-requests/42',
+            'bitbucket.org',
+        ],
+        [true, undefined, undefined],
+        [false, '', undefined],
+        [true, 'relative/path', undefined],
+        [true, 'ftp://dc.example/42', undefined],
+    ] as const)(
+        'maps Bitbucket webhook identity through automation (DC %s, %s)',
+        async (dc, url, host) => {
+            const mapper = getMappedPlatform(PlatformType.BITBUCKET);
+            const pullRequest = mapper.mapPullRequest({
+                payload: {
+                    isDataCenterEvent: dc,
+                    pullrequest: {
+                        id: 42,
+                        prURL: ' ',
+                        links: dc
+                            ? { self: [{ href: url }] }
+                            : { html: { href: url } },
+                    },
+                } as never,
+            });
+            await service.run!(
+                makePayload({
+                    platformType: PlatformType.BITBUCKET,
+                    pullRequest,
+                }),
+            );
+            if (host) {
+                expect(refreshHumanReviewLabel).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        platform: PlatformType.BITBUCKET,
+                        providerHost: host,
+                        prNumber: 42,
+                    }),
+                    false,
+                );
+            } else expect(refreshHumanReviewLabel).not.toHaveBeenCalled();
+        },
+    );
+
     it.each([false, true])(
         'stores the human disposition independently of the GitHub label setting (%s)',
         async (enabled) => {

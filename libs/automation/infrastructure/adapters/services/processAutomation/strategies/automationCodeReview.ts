@@ -269,11 +269,14 @@ export class AutomationCodeReviewService implements Omit<
             }
 
             const providerHost = reviewProviderHost(
-                pullRequest?.prURL ??
-                    pullRequest?.html_url ??
-                    pullRequest?.web_url ??
-                    pullRequest?.links?.html?.href ??
+                [
+                    pullRequest?.prURL,
+                    pullRequest?.html_url,
+                    pullRequest?.web_url,
+                    pullRequest?.links?.html?.href,
                     pullRequest?.url,
+                ].find((url) => typeof url === 'string' && url.trim()),
+                platformType,
             );
             reviewTarget = providerHost
                 ? {

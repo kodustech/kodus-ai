@@ -2,7 +2,8 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { HumanReviewReconciliation2026120500000100 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120500000100-HumanReviewReconciliation';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 import { randomUUID } from 'node:crypto';
-import { DataSource } from 'typeorm';
+import { DataSource, EntitySchema } from 'typeorm';
+import { AutomationExecutionRepository } from '@libs/automation/infrastructure/adapters/repositories/automationExecution.repository';
 import { Octokit } from '@octokit/rest';
 import { CodeManagementService } from '../../infrastructure/adapters/services/codeManagement.service';
 import { RequestChangesOrApproveStage } from '@libs/code-review/pipeline/stages/finish-process-review.stage';
@@ -114,19 +115,36 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                 PlatformType.AZURE_REPOS,
                 PlatformType.FORGEJO,
                 PlatformType.BITBUCKET,
-            ].map((p) => ['resolved', p]),
+            ].flatMap((p) =>
+                ['resolved', 'head changed', 'error', 'new clean'].map(
+                    (mode) => [mode, p],
+                ),
+            ),
         ] as [string, PlatformType][])(
             'rechecks prior findings against the same clean review (%s, %s)',
             async (mode, platform) => {
                 // Session-local execution tables keep fixture data isolated, even on a shared test database.
+                const executions = new EntitySchema({
+                    name: 'automation_execution',
+                    columns: {
+                        uuid: { type: 'uuid', primary: true },
+                        status: { type: String },
+                        dataExecution: { type: 'jsonb' },
+                        createdAt: { type: Date },
+                        repositoryId: { type: String },
+                        pullRequestNumber: { type: Number },
+                        teamAutomation: { type: 'uuid' },
+                    },
+                });
                 const pool = new DataSource({
                     ...db.options,
+                    entities: [executions],
                     extra: { max: 1 },
                 });
                 await pool.initialize();
                 try {
                     await pool.query(
-                        'CREATE TEMP TABLE automation_execution(uuid uuid PRIMARY KEY,status text,"dataExecution" jsonb)',
+                        'CREATE TEMP TABLE automation_execution(uuid uuid PRIMARY KEY,status text,"dataExecution" jsonb,"createdAt" timestamptz DEFAULT clock_timestamp(),"repositoryId" text,"pullRequestNumber" int,"teamAutomation" uuid)',
                     );
                     await pool.query(
                         'CREATE TEMP TABLE code_review_execution(automation_execution_id uuid,stage_name text,message text)',
@@ -156,7 +174,7 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                         commentIds: ['11'],
                     };
                     await pool.query(
-                        "INSERT INTO automation_execution VALUES ($1,'success',$2)",
+                        "INSERT INTO automation_execution VALUES ($1,'success',$2,DEFAULT,$3,$4,$5)",
                         [
                             uuid,
                             {
@@ -164,6 +182,9 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                                 providerHost: pr.providerHost,
                                 pendingHumanReview: pending,
                             },
+                            pr.repository.id,
+                            pr.prNumber,
+                            pr.teamAutomationId,
                         ],
                     );
                     await pool.query(
@@ -191,7 +212,9 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     const service = new HumanReviewReconciliationService(
                         pool,
                         git as any,
-                        { findLatestExecutionByFilters: latest } as any,
+                        new AutomationExecutionRepository(
+                            pool.getRepository(executions) as any,
+                        ) as any,
                         {
                             getApprovalLabelConfig: async () => ({
                                 humanReviewLabelEnabled: false,
@@ -251,16 +274,59 @@ import { readyForHumanReview } from '@libs/code-review/domain/approval/ready-for
                     ).toHaveBeenCalledTimes(
                         platform === PlatformType.GITHUB ? 9 : 0,
                     );
+                    const nextRun = randomUUID();
+                    await pool.query(
+                        "INSERT INTO automation_execution VALUES ($1,'in_progress',$2,DEFAULT,$3,$4,$5)",
+                        [
+                            nextRun,
+                            {
+                                platformType: platform,
+                                providerHost: pr.providerHost,
+                            },
+                            pr.repository.id,
+                            pr.prNumber,
+                            pr.teamAutomationId,
+                        ],
+                    );
+                    await service.refresh(pr, false);
+                    expect(
+                        await pool.query(
+                            'SELECT key FROM kodus_workflow.human_review_labels WHERE key=$1',
+                            [scheduled.key],
+                        ),
+                    ).toHaveLength(1);
+                    const finalStatus =
+                        mode === 'error'
+                            ? 'error'
+                            : mode === 'new clean'
+                              ? 'success'
+                              : 'skipped';
+                    await pool.query(
+                        'UPDATE automation_execution SET status=$2,"dataExecution"="dataExecution" || $3::jsonb WHERE uuid=$1',
+                        [
+                            nextRun,
+                            finalStatus,
+                            {
+                                unchangedReviewedHead:
+                                    finalStatus === 'skipped',
+                            },
+                        ],
+                    );
+                    await service.refresh(pr, false);
                     resolved = mode === 'resolved' || mode === 'head changed';
                     implemented = mode === 'implemented';
                     if (mode === 'head changed') live.head.sha = 'newer';
-                    await service.refresh(pr, false);
+                    await pool.query(
+                        'UPDATE kodus_workflow.human_review_labels SET next_check=now() WHERE key=$1',
+                        [scheduled.key],
+                    );
+                    await service.retryDue();
                     const result = await latest();
                     const [timeline] = await pool.query(
                         'SELECT message FROM code_review_execution WHERE automation_execution_id=$1',
                         [uuid],
                     );
-                    if (mode === 'head changed') {
+                    if (['head changed', 'error', 'new clean'].includes(mode)) {
                         expect(
                             result.dataExecution.humanReview,
                         ).toBeUndefined();

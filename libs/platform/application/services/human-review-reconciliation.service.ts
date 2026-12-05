@@ -37,12 +37,21 @@ export interface HumanReviewTarget {
     providerHost: string;
 }
 
-export function reviewProviderHost(pullRequestUrl?: string) {
-    const host =
-        pullRequestUrl && URL.canParse(pullRequestUrl)
-            ? new URL(pullRequestUrl).host
-            : undefined;
-    return host === 'api.github.com' ? 'github.com' : host;
+export function reviewProviderHost(
+    pullRequestUrl?: string,
+    platform = PlatformType.GITHUB,
+) {
+    if (!pullRequestUrl || !URL.canParse(pullRequestUrl)) return undefined;
+    const url = new URL(pullRequestUrl);
+    if (
+        !['https:', 'http:'].includes(url.protocol) ||
+        url.username ||
+        url.password
+    )
+        return undefined;
+    return platform === PlatformType.GITHUB && url.host === 'api.github.com'
+        ? 'github.com'
+        : url.host;
 }
 
 const table = 'kodus_workflow.human_review_labels';
@@ -289,7 +298,10 @@ export class HumanReviewReconciliationService {
                     trusted && latest.dataExecution.pendingHumanReview;
                 if (!github && !pending) {
                     await this.db.query(
-                        `DELETE FROM ${table} WHERE key=$1 AND revision=$2`,
+                        // A verified no-change skip can reveal the previous pending review again.
+                        latest?.status === AutomationStatus.IN_PROGRESS
+                            ? `UPDATE ${table} SET next_check=now()+interval '5 minutes' WHERE key=$1 AND revision=$2`
+                            : `DELETE FROM ${table} WHERE key=$1 AND revision=$2`,
                         [key, row.revision],
                     );
                     return;
@@ -303,7 +315,8 @@ export class HumanReviewReconciliationService {
                     if (
                         !live?.head?.sha ||
                         (github && !Array.isArray(live.labels)) ||
-                        reviewProviderHost(live.prURL) !== t.providerHost
+                        reviewProviderHost(live.prURL, platform) !==
+                            t.providerHost
                     )
                         throw new ReconciliationError('snapshot_unavailable');
                     return live;
@@ -393,7 +406,8 @@ export class HumanReviewReconciliationService {
                         current?.state !== 'open' ||
                         current.head?.sha !== pending.headSha ||
                         current.base?.sha !== pending.baseSha ||
-                        reviewProviderHost(current.prURL) !== t.providerHost ||
+                        reviewProviderHost(current.prURL, platform) !==
+                            t.providerHost ||
                         (github && !Array.isArray(current.labels)) ||
                         approvalPrMetadataKey(current) !== pending.metadataKey
                     )
