@@ -3,7 +3,7 @@ import type { HostPool } from '@libs/runtime/fleet/pool';
 import type { Demand, FleetStore, HostFailure, HostTrouble, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
 import { expiredRow, type KeptBuildHost, type KeptBuildHostKey, type KeptBuildHostStore } from './template/kept-build-hosts';
-import { PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, type TemplateRow, type TemplateStore } from './template/template-store';
+import { countsTowardStop, PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, RETRIES_STOPPED_PREFIX, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, TEMPLATE_STOP_AFTER_FAILURES, type TemplateRow, type TemplateStore } from './template/template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template/template-watchdog';
 
 // Test doubles of runtime-fleet: the store in memory, a hub that mints and
@@ -291,16 +291,16 @@ export class InMemoryKeptBuildHosts implements KeptBuildHostStore {
 
 /** runtime_env_templates in memory, as PgTemplateStore. */
 /** The fake's PgTemplateStore BACKS_OFF: failed after `failedAfter`, or refused by the provider's account within PROVIDER_BLOCKED_BACKOFF_HOURS; never a watchdog-ended build. */
-const backsOff = (r: { state: string; failure?: string | null; failedAt?: number; cellBase: string }, failedAfter: Date, cellBase: string) =>
+const backsOff = (r: { state: string; failure?: string | null; failedAt?: number; cellBase: string; failures?: number }, failedAfter: Date, cellBase: string) =>
     r.state === 'failed' &&
     r.cellBase === cellBase &&
-    !r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) &&
+    ((r.failures ?? 0) >= TEMPLATE_STOP_AFTER_FAILURES || (!r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) &&
     (((r.failedAt ?? 0) > failedAfter.getTime() && !r.failure?.startsWith(SAVE_FAILED_PREFIX)) ||
         (!!r.failure?.startsWith(SAVE_FAILED_PREFIX) && (r.failedAt ?? 0) > Date.now() - SAVE_FAILED_BACKOFF_MINUTES * 60_000) ||
-        (!!r.failure?.startsWith(PROVIDER_BLOCKED_FAILURE) && (r.failedAt ?? 0) > Date.now() - PROVIDER_BLOCKED_BACKOFF_HOURS * 3_600_000));
+        (!!r.failure?.startsWith(PROVIDER_BLOCKED_FAILURE) && (r.failedAt ?? 0) > Date.now() - PROVIDER_BLOCKED_BACKOFF_HOURS * 3_600_000))));
 
 export class InMemoryTemplateStore implements TemplateStore {
-    readonly rows: Array<TemplateRow & { failure?: string; setupHostId?: string; failedAt?: number; retired?: string; seq?: number; touchedAt?: number; mainSha?: string; mainSeen?: string; behind?: number; gone?: boolean }> = [];
+    readonly rows: Array<TemplateRow & { failure?: string; setupHostId?: string; failedAt?: number; retired?: string; seq?: number; touchedAt?: number; mainSha?: string; mainSeen?: string; behind?: number; gone?: boolean; failures?: number; baseRevision?: string }> = [];
     /** Milliseconds added to every ready template's age (a test's clock). */
     ageMs = 0;
     private at = 0;
@@ -322,7 +322,7 @@ export class InMemoryTemplateStore implements TemplateStore {
         const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
         if (!r) this.rows.push({ ...t, inputKey: t.inputKey ?? t.fingerprint, state: 'building', touchedAt: Date.now() });
         else if (r.state === 'failed' || r.state === 'replaced' || (r.state === 'ready' && r.cellBase !== t.cellBase))
-            Object.assign(r, { state: 'building', gone: false, touchedAt: Date.now(), setupHostId: t.setupHostId, name: t.name, cellBase: t.cellBase, inputKey: t.inputKey ?? t.fingerprint, retired: r.state === 'ready' && r.name !== t.name ? r.name : r.retired });
+            Object.assign(r, { state: 'building', gone: false, failures: r.cellBase === t.cellBase ? (r.failures ?? 0) : 0, touchedAt: Date.now(), setupHostId: t.setupHostId, name: t.name, cellBase: t.cellBase, inputKey: t.inputKey ?? t.fingerprint, retired: r.state === 'ready' && r.name !== t.name ? r.name : r.retired });
         else return false;
         return true;
     }
@@ -331,7 +331,15 @@ export class InMemoryTemplateStore implements TemplateStore {
     }
     async fail(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint'>, reason: string, setupHostId?: string) {
         const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
-        if (r?.state === 'building' && (setupHostId === undefined || r.setupHostId === setupHostId)) Object.assign(r, { state: 'failed', failure: reason, failedAt: Date.now(), seq: ++this.at });
+        if (r?.state !== 'building' || (setupHostId !== undefined && r.setupHostId !== setupHostId)) return;
+        const counted = countsTowardStop(reason);
+        const n = (r.failures ?? 0) + (counted ? 1 : 0);
+        Object.assign(r, { state: 'failed', failures: n, failure: counted && n >= TEMPLATE_STOP_AFTER_FAILURES ? `${RETRIES_STOPPED_PREFIX}:${n}:${reason}` : reason, failedAt: Date.now(), seq: ++this.at });
+        return counted && n >= TEMPLATE_STOP_AFTER_FAILURES ? { stopped: n } : undefined;
+    }
+    async releaseStopped(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint'>, cellBase: string) {
+        const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
+        if (r?.state === 'failed' && r.cellBase === cellBase) Object.assign(r, { failures: 0, failedAt: 0 });
     }
     async stillBuilding(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint'>, setupHostId: string) {
         const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
@@ -396,7 +404,7 @@ export class InMemoryTemplateStore implements TemplateStore {
     async promote(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint'>, mainSha?: string) {
         const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint)!;
         r.state = 'ready';
-        Object.assign(r, { mainSha, mainSeen: mainSha, behind: 0 });
+        Object.assign(r, { mainSha, mainSeen: mainSha, behind: 0, failures: 0 });
         const retired = r.retired;
         delete r.retired;
         this.readyAt.set(r, ++this.at);

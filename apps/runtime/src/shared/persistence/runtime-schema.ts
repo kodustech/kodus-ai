@@ -1486,6 +1486,15 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         name: 'record the workload size for compute billing',
         sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS workload_memory_mb integer;`,
     },
+    {
+        version: 73,
+        name: 'an environment template counts its consecutive failures and records the revision of the cell base it was built from',
+        // consecutive_failures: builds of this fingerprint on this cell base that failed in a row (a new base or a promote resets
+        // it); at TEMPLATE_STOP_AFTER_FAILURES the rebuild pass stops trying (template-store.ts). base_revision: the provider's
+        // revision of the cell base template when the build started, so a base rebuilt under the same name makes the template stale.
+        sql: `ALTER TABLE runtime.runtime_env_templates ADD COLUMN IF NOT EXISTS consecutive_failures integer NOT NULL DEFAULT 0;
+        ALTER TABLE runtime.runtime_env_templates ADD COLUMN IF NOT EXISTS base_revision text;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

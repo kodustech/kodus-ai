@@ -80,6 +80,64 @@ describe('the template rebuild pass', () => {
         await w.pass.tick();
         expect(w.finished).toHaveLength(1);
     });
+    describe('a template that keeps failing', () => {
+        const failOnce = async (w: ReturnType<typeof world>, cellBase = '') => {
+            await w.templates.begin({ ...tpl, cellBase });
+            await w.templates.fail(tpl, 'bake_failed');
+            w.templates.rows[0].failedAt = Date.now() - 31 * 60_000;
+        };
+        it('stops rebuilding after 3 consecutive failures of the same fingerprint and cell base, past the backoff', async () => {
+            const w = world([record()]);
+            await failOnce(w);
+            await failOnce(w);
+            await w.pass.tick();
+            expect(w.finished).toHaveLength(1);
+            await failOnce(w);
+            await w.pass.tick();
+            expect(w.finished).toHaveLength(1);
+            expect(w.templates.rows[0].failure).toMatch(/^retries_stopped:3:bake_failed/);
+        });
+        it('says so when the third failure stops it', async () => {
+            const w = world([record()]);
+            await failOnce(w);
+            await failOnce(w);
+            expect(await w.templates.fail(tpl, 'x')).toBeUndefined();
+            await w.templates.begin(tpl);
+            expect(await w.templates.fail(tpl, 'bake_failed')).toEqual({ stopped: 3 });
+        });
+        it('builds again on a new cell base, and the count starts over there', async () => {
+            const v10 = parseHostPool({ ...pool, hostClass: { ...pool.hostClass, agent37: { size: '4x16', base: 'kodus-cell-v10' } } } as any);
+            const w = world([record()], v10);
+            await failOnce(w, 'kodus-cell-v9');
+            await failOnce(w, 'kodus-cell-v9');
+            await failOnce(w, 'kodus-cell-v9');
+            await w.pass.tick();
+            expect(w.finished).toHaveLength(1);
+            await w.templates.begin({ ...tpl, cellBase: 'kodus-cell-v10' });
+            expect(await w.templates.fail(tpl, 'bake_failed')).toBeUndefined();
+        });
+        it('builds again after an explicit retry', async () => {
+            const w = world([record()]);
+            await failOnce(w);
+            await failOnce(w);
+            await failOnce(w);
+            await w.pass.tick();
+            expect(w.finished).toHaveLength(0);
+            await w.templates.releaseStopped(tpl, '');
+            await w.pass.tick();
+            expect(w.finished).toHaveLength(1);
+        });
+        it('does not count a watchdog-ended build or a save the provider failed', async () => {
+            const w = world([record()]);
+            for (const why of ['save_failed:cancelled', 'provider_blocked:x', 'save_failed:cancelled', 'provider_blocked:x']) {
+                await w.templates.begin(tpl);
+                await w.templates.fail(tpl, why);
+            }
+            w.templates.rows[0].failedAt = Date.now() - 3 * 3_600_000;
+            await w.pass.tick();
+            expect(w.finished).toHaveLength(1);
+        });
+    });
     it('tries again two minutes after a save the provider failed, not after the half hour a broken bake waits', async () => {
         const w = world([record()]);
         await w.templates.begin(tpl);

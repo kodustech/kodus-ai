@@ -134,7 +134,8 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         : null;
     let source: TemplateSource | undefined;
     const fail = async (reason: Exclude<BuildTemplateResult, { ok: true }>['reason'], cause?: string) => {
-        await d.store.fail(key, `${cause ? `${reason}:${cause}` : reason}${source === 'template' || source === 'kept' ? TEMPLATE_SOURCED_FAILURE : ''}`, hostId);
+        const stop = await d.store.fail(key, `${cause ? `${reason}:${cause}` : reason}${source === 'template' || source === 'kept' ? TEMPLATE_SOURCED_FAILURE : ''}`, hostId);
+        if (stop) d.log?.('template.retries_stopped', { environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, cellBase: d.cellBase, consecutiveFailures: stop.stopped, reason, ...(cause ? { cause } : {}), resume: 'new_cell_base_new_fingerprint_or_explicit_retry' });
         return { ok: false as const, reason, ...(cause ? { cause } : {}), ...(source ? { source } : {}) };
     };
     const REAPED = { reaped: true } as const;
