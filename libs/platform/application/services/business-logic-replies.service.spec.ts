@@ -342,7 +342,7 @@ describe('BusinessLogicReplies', () => {
         });
     });
 
-    it('says a task Kody never checked is still open after an acceptance, and keeps it and the thin task in the comment (#2747)', async () => {
+    it('says a task Kody never checked is still open after an acceptance, and keeps it and the thin task in the comment (#2724, #2747)', async () => {
         const notJudged = [
             {
                 tracker: 'Linear',
@@ -380,7 +380,66 @@ describe('BusinessLogicReplies', () => {
         expect(outcome.thinTasks).toEqual(thinTasks);
         expect(result).toMatchObject({
             handled: true,
-            reply: "Got it. I marked “Keyboard reordering” as accepted by @nina and updated the table above. **SAA-97** wasn't checked yet: comment `@kody -v business-logic` to check it.",
+            reply: "Got it. I marked “Keyboard reordering” as accepted by @nina and updated the table above. **SAA-98** has no acceptance criteria Kody could read: add them, then comment `@kody -v business-logic`. **SAA-97** wasn't checked yet: comment `@kody -v business-logic` to check it.",
+        });
+    });
+
+    it('never says nothing is left with only a thin task beside the met one (#2724)', async () => {
+        const { replies } = build(
+            { intent: 'accept', findings: [1] },
+            undefined,
+            {
+                ...run,
+                thinTasks: [{ tracker: 'Linear', id: 'SAA-98' }],
+            },
+        );
+
+        const result = await replies.handle({
+            request,
+            message: 'Keyboard reordering is out of scope',
+            sender: { login: 'nina' },
+        });
+
+        expect(result).toMatchObject({
+            handled: true,
+            reply: 'Got it. I marked “Keyboard reordering” as accepted by @nina and updated the table above. **SAA-98** has no acceptance criteria Kody could read: add them, then comment `@kody -v business-logic`.',
+        });
+    });
+
+    it('still says other requirements block the merge when a task also went unchecked (#2747)', async () => {
+        const [task] = run.tasks;
+        const { replies } = build(
+            { intent: 'accept', findings: [1] },
+            undefined,
+            {
+                ...run,
+                tasks: [
+                    {
+                        ...task,
+                        requirements: [
+                            ...task.requirements,
+                            {
+                                requirement: 'Undo the last move',
+                                state: 'missing',
+                                evidence: [],
+                                confidence: 'high',
+                            },
+                        ],
+                    },
+                ],
+                notJudged: [{ tracker: 'Linear', id: 'SAA-97' }],
+            },
+        );
+
+        const result = await replies.handle({
+            request,
+            message: 'Keyboard reordering is out of scope',
+            sender: { login: 'nina' },
+        });
+
+        expect(result).toMatchObject({
+            handled: true,
+            reply: "Got it. I marked “Keyboard reordering” as accepted by @nina and updated the table above. Other requirements are still listed to merge. **SAA-97** wasn't checked yet: comment `@kody -v business-logic` to check it.",
         });
     });
 

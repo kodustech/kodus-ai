@@ -515,39 +515,35 @@ describe('TriggerBusinessValidationUseCase (deterministic logic)', () => {
     });
 
     describe('execute (local diff)', () => {
-        it('reads a check with a task the model never answered for as incomplete, naming that task (#2747)', async () => {
-            const outcome = {
-                kind: 'validated',
-                checks: [
-                    {
-                        task: { tracker: 'Linear', id: 'KOD-1' },
-                        verdict: {
-                            needsMoreInfo: false,
-                            summary: 'x',
-                            requirements: [
-                                {
-                                    requirement: 'Show the refund status',
-                                    state: 'met',
-                                    evidence: [],
-                                    confidence: 'high',
-                                },
-                            ],
-                            outOfScope: [],
-                        },
-                        passed: true,
-                        readAt: '2026-12-05T00:00:00.000Z',
+        const metOutcome = (extra: object) => ({
+            kind: 'validated',
+            checks: [
+                {
+                    task: { tracker: 'Linear', id: 'KOD-1' },
+                    verdict: {
+                        needsMoreInfo: false,
+                        summary: 'x',
+                        requirements: [
+                            {
+                                requirement: 'Show the refund status',
+                                state: 'met',
+                                evidence: [],
+                                confidence: 'high',
+                            },
+                        ],
+                        outOfScope: [],
                     },
-                ],
-                thinTasks: [],
-                passed: true,
-                unseenFiles: [],
-                notJudged: [
-                    {
-                        task: { tracker: 'Linear', id: 'KOD-2' },
-                        timeout: { model: 'gpt-5.5', seconds: 300 },
-                    },
-                ],
-            };
+                    passed: true,
+                    readAt: '2026-12-05T00:00:00.000Z',
+                },
+            ],
+            thinTasks: [],
+            passed: true,
+            unseenFiles: [],
+            ...extra,
+        });
+
+        const runCli = async (outcome: object) => {
             const cli = new TriggerBusinessValidationUseCase(
                 {
                     getTypeIntegration: jest.fn().mockResolvedValue('github'),
@@ -583,6 +579,20 @@ describe('TriggerBusinessValidationUseCase (deterministic logic)', () => {
                 },
                 input: { diff: '+x', taskId: 'KOD-1' },
             });
+            return result;
+        };
+
+        it('reads a check with a task the model never answered for as incomplete, naming that task (#2747)', async () => {
+            const result = await runCli(
+                metOutcome({
+                    notJudged: [
+                        {
+                            task: { tracker: 'Linear', id: 'KOD-2' },
+                            timeout: { model: 'gpt-5.5', seconds: 300 },
+                        },
+                    ],
+                }),
+            );
 
             expect(result.verdict).toMatchObject({
                 status: 'incomplete',
@@ -592,6 +602,35 @@ describe('TriggerBusinessValidationUseCase (deterministic logic)', () => {
                         tracker: 'Linear',
                         id: 'KOD-2',
                         timeout: { model: 'gpt-5.5', seconds: 300 },
+                    },
+                ],
+            });
+            expect(result.result).toContain('status: incomplete');
+        });
+
+        it('reads a check with a task too thin to check beside it as incomplete, naming that task (#2724)', async () => {
+            const result = await runCli(
+                metOutcome({
+                    thinTasks: [
+                        {
+                            tracker: 'GitHub',
+                            id: '#81',
+                            unreadDocuments: [
+                                'qa.md (over the 3-document limit)',
+                            ],
+                        },
+                    ],
+                }),
+            );
+
+            expect(result.verdict).toMatchObject({
+                status: 'incomplete',
+                passed: false,
+                thinTasks: [
+                    {
+                        tracker: 'GitHub',
+                        id: '#81',
+                        unreadDocuments: ['qa.md (over the 3-document limit)'],
                     },
                 ],
             });

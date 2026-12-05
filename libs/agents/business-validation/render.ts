@@ -21,6 +21,20 @@ export const BUSINESS_LOGIC_COMMENT_MARKER = '<!-- kody-business-logic -->';
 
 export const RERUN_COMMAND = '@kody -v business-logic';
 
+/**
+ * Tasks of a validated run Kody didn't check: too thin to check, or no usable
+ * answer from the model. While any is left the run is not all met, whatever
+ * the checked tasks say (#2724, #2747).
+ */
+export function uncheckedTasks(outcome: BusinessValidationOutcome): Task[] {
+    return outcome.kind === 'validated'
+        ? [
+              ...outcome.thinTasks,
+              ...(outcome.notJudged ?? []).map((n) => n.task),
+          ]
+        : [];
+}
+
 const STATE_LABEL: Record<RequirementVerdict['state'], string> = {
     met: '✅ **MET**',
     partial: '🟡 **PARTIAL**',
@@ -477,7 +491,7 @@ export function renderCliText(outcome: BusinessValidationOutcome): string {
     }
     lines.push(
         '',
-        `status: ${!outcome.passed ? 'issues_found' : outcome.notJudged?.length ? 'incomplete' : 'compliant'} (--format json for the full verdict)`,
+        `status: ${!outcome.passed ? 'issues_found' : uncheckedTasks(outcome).length ? 'incomplete' : 'compliant'} (--format json for the full verdict)`,
     );
     return lines.join('\n');
 }

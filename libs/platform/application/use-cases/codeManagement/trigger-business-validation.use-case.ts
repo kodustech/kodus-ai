@@ -23,10 +23,12 @@ import {
     buildRun,
     toRunTasks,
     toRunNotJudged,
+    toRunThinTask,
 } from '@libs/agents/business-validation/runs/run-mapping';
 import type {
     RunNotJudged,
     RunTask,
+    RunThinTask,
 } from '@libs/agents/business-validation/runs/validation-run.model';
 import { ValidationRunRepository } from '@libs/agents/business-validation/runs/validation-run.repository';
 import {
@@ -81,7 +83,7 @@ export interface CliBusinessVerdict {
     status:
         | 'compliant'
         | 'issues_found'
-        /** Every checked task passed, but the model returned nothing for another. */
+        /** Every checked task passed, but another wasn't checked: too thin or not judged. */
         | 'incomplete'
         | 'skipped'
         | 'task_too_thin'
@@ -93,6 +95,8 @@ export interface CliBusinessVerdict {
     tasks: RunTask[];
     /** Tasks the model failed or ran out of time on: not checked (#2747). */
     notJudged?: RunNotJudged[];
+    /** Tasks beside checked ones with no criteria to check against (#2724). */
+    thinTasks?: RunThinTask[];
 }
 
 /** What a preview carries to be posted later, as it was shown. */
@@ -1000,17 +1004,21 @@ function toCliVerdict(
 ): CliBusinessVerdict {
     switch (outcome.kind) {
         case 'validated': {
-            // A coding agent must not read an unchecked task as compliant (#2747).
+            // A coding agent must not read an unchecked task as compliant
+            // (#2724, #2747).
             const notJudged = (outcome.notJudged ?? []).map(toRunNotJudged);
+            const thinTasks = outcome.thinTasks.map(toRunThinTask);
+            const unchecked = notJudged.length + thinTasks.length;
             return {
                 status: !outcome.passed
                     ? 'issues_found'
-                    : notJudged.length
+                    : unchecked
                       ? 'incomplete'
                       : 'compliant',
-                passed: outcome.passed && !notJudged.length,
+                passed: outcome.passed && !unchecked,
                 tasks,
                 ...(notJudged.length ? { notJudged } : {}),
+                ...(thinTasks.length ? { thinTasks } : {}),
             };
         }
         case 'skipped':

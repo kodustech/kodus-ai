@@ -536,5 +536,9 @@ describe('a task too thin to check, with documents Kody did not read (#2724)', (
         expect(renderCliText(withThin)).toContain(
             '#81 · Signup (GitHub)\n  TOO THIN       no acceptance criteria to check against\n  NOT READ       artifact #4 qa.md (over the 3-document limit)',
         );
+        // Not compliant while a task went unchecked, whatever the others did.
+        expect(renderCliText({ ...withThin, passed: true })).toContain(
+            'status: incomplete (--format json for the full verdict)',
+        );
     });
 });

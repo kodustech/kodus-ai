@@ -424,7 +424,7 @@ export function outcomeFromRun(
     };
 }
 
-function toRunThinTask(task: Task): RunThinTask {
+export function toRunThinTask(task: Task): RunThinTask {
     return {
         tracker: task.tracker,
         id: task.id,
