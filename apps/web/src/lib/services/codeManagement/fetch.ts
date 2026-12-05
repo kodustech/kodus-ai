@@ -4,6 +4,7 @@ import {
     PlatformType,
 } from "src/core/types";
 import { axiosAuthorized } from "src/core/utils/axios";
+import { extractRejectionMessage } from "src/core/utils/extract-error-message";
 
 import {
     clearConnectionIntent,
@@ -88,6 +89,7 @@ export const createOrUpdateRepositoriesInChunks = async (
         success: 0,
         failed: 0,
         errors: [],
+        refusals: [],
     };
 
     for (let i = 0; i < chunks.length; i++) {
@@ -104,6 +106,10 @@ export const createOrUpdateRepositoriesInChunks = async (
         } catch (error) {
             results.failed += chunks[i].length;
             results.errors.push(`Chunk ${i + 1} failed`);
+            const refusal = extractRejectionMessage(error);
+            if (refusal && !results.refusals.includes(refusal)) {
+                results.refusals.push(refusal);
+            }
         }
         onProgress?.(results.success + results.failed, repositories.length);
     }
