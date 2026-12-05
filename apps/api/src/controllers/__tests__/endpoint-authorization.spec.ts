@@ -43,6 +43,9 @@ const INTENTIONALLY_UNGATED = new Set<string>([
     'permissions.controller.ts#getAssignedRepos', // caller's own assigned repos
     'user.controller.ts#show', // caller's own profile
     'user.controller.ts#saveMarketingSurvey', // caller's own marketing survey
+    'user.controller.ts#deleteOwnAccount', // caller's own account; the owner rules are enforced inside the erase transaction
+    'organization-deletion.controller.ts#preview', // caller's own workspace; the gate (owner, or the only active user) is in the use case
+    'organization-deletion.controller.ts#requestOrganizationDeletion', // same gate, plus the typed workspace name
     'auth.controller.ts#logout', // self logout
     'auth.controller.ts#getHelpdeskToken', // helpdesk token for the caller
     'cli-auth.controller.ts#complete', // device-auth completion for the logged-in user

@@ -329,6 +329,22 @@ export class MCPManagerService {
         }
     }
 
+    /**
+     * Deletes everything mcp-manager holds for the organization. Throws on
+     * failure: the deletion runner retries it.
+     */
+    public async deleteOrganization(organizationId: string): Promise<{
+        connections: number;
+        oauthStates: number;
+        integrations: number;
+    }> {
+        return this.axiosMCPManagerService.delete(
+            'mcp/organization',
+            {},
+            { headers: this.getAuthHeaders({ organizationId }) },
+        );
+    }
+
     public async deleteConnectionByIntegrationId(
         organizationAndTeamData: OrganizationAndTeamData,
         integrationId: string,

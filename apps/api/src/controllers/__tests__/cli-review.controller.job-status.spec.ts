@@ -25,6 +25,7 @@ import { CliReviewController } from '../cli/cli-review.controller';
 const SECRET = 'test-secret';
 const jwt = new JwtService();
 const session = {
+    sub: 'user-1',
     email: 'dev@acme.dev',
     role: 'owner',
     status: STATUS.ACTIVE,
@@ -32,6 +33,7 @@ const session = {
 };
 
 describe('CliReviewController.getReviewJob (JWT path)', () => {
+    let currentUserId = session.sub;
     const jobStatus = { execute: jest.fn().mockResolvedValue({ status: 'x' }) };
     const teams: Record<string, any> = {
         'team-1': { uuid: 'team-1', organization: { uuid: 'org-1' } },
@@ -58,7 +60,12 @@ describe('CliReviewController.getReviewJob (JWT path)', () => {
         {
             validateUser: jest.fn(async ({ email }) =>
                 email === session.email
-                    ? { role: session.role, status: session.status }
+                    ? {
+                          uuid: currentUserId,
+                          role: session.role,
+                          status: session.status,
+                          organization: { uuid: 'org-1' },
+                      }
                     : null,
             ),
         } as any,
@@ -71,7 +78,10 @@ describe('CliReviewController.getReviewJob (JWT path)', () => {
     const call = (token: string, teamId?: string) =>
         controller.getReviewJob('job-1', undefined, `Bearer ${token}`, teamId);
 
-    beforeEach(() => jobStatus.execute.mockClear());
+    beforeEach(() => {
+        jobStatus.execute.mockClear();
+        currentUserId = session.sub;
+    });
 
     it('accepts a user session of the organization', async () => {
         await call(jwt.sign(session, { secret: SECRET }));
@@ -93,6 +103,14 @@ describe('CliReviewController.getReviewJob (JWT path)', () => {
         await expect(call(serviceToken)).rejects.toBeInstanceOf(
             UnauthorizedException,
         );
+        expect(jobStatus.execute).not.toHaveBeenCalled();
+    });
+
+    it('rejects a session of a deleted account after the same email signed up again', async () => {
+        currentUserId = 'user-2';
+        await expect(
+            call(jwt.sign(session, { secret: SECRET })),
+        ).rejects.toBeInstanceOf(UnauthorizedException);
         expect(jobStatus.execute).not.toHaveBeenCalled();
     });
 

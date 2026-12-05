@@ -7,6 +7,7 @@ import { Link } from "@components/ui/link";
 import { useConfig } from "@providers/ConfigProvider";
 import {
     ChevronsUpDownIcon,
+    CircleUserIcon,
     FileTextIcon,
     LogOutIcon,
     UserIcon,
@@ -28,7 +29,7 @@ import { VersionInfo } from "./version-info";
 /**
  * The account row at the foot of the sidebar. The workspace switcher and
  * every settings page live in the sidebar itself, so the menu keeps only the
- * account, help and sign-out.
+ * account page, help and sign-out.
  */
 export function UserNav({
     variant = "sidebar",
@@ -79,6 +80,12 @@ export function UserNav({
                 <DropdownMenuLabel className="text-text-primary text-sm font-normal">
                     {email}
                 </DropdownMenuLabel>
+
+                <NextLink href="/account">
+                    <DropdownMenuItem leftIcon={<CircleUserIcon />}>
+                        Account
+                    </DropdownMenuItem>
+                </NextLink>
 
                 <DropdownMenuSeparator />
 

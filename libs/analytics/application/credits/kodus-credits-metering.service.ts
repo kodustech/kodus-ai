@@ -1,3 +1,4 @@
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 /**
  * Metering sweep for "Kodus as the provider".
  *
@@ -21,7 +22,7 @@
  * review pipeline; one path bills them all the same way, and a billing outage
  * costs a retry on the next tick, never a lost charge.
  */
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
 import { OrganizationParametersKey } from '@libs/core/domain/enums';
@@ -90,6 +91,11 @@ export const KODUS_CREDITS_METERING_SERVICE_TOKEN = Symbol.for(
 export class KodusCreditsMeteringService {
     private readonly logger = createLogger(KodusCreditsMeteringService.name);
 
+    /** Skips organizations being deleted. */
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    private readonly deletionGuard?: OrganizationDeletionGuard;
+
     constructor(
         @Inject(KODUS_CREDITS_LEDGER_REPOSITORY_TOKEN)
         private readonly ledger: IKodusCreditsLedgerRepository,
@@ -114,7 +120,7 @@ export class KodusCreditsMeteringService {
             );
             if (hasKodus) out.push(organizationId);
         }
-        return out;
+        return this.deletionGuard ? this.deletionGuard.liveOnly(out) : out;
     }
 
     /** One tick for one org: journal new spans, then debit what is pending. */

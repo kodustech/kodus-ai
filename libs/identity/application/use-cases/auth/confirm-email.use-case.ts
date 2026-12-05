@@ -17,8 +17,10 @@ import {
     USER_SERVICE_TOKEN,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 
+/** Issued by `AuthService.createEmailToken` for one account. */
 interface DecodedPayload {
-    readonly email: string;
+    readonly uuid?: string;
+    readonly email?: string;
 }
 
 @Injectable()
@@ -35,15 +37,17 @@ export class ConfirmEmailUseCase implements IUseCase {
         try {
             const decoded: DecodedPayload =
                 await this.authService.verifyEmailToken(token);
-            if (!decoded?.email) {
+            // Keyed by the account id too: an email freed by a deleted
+            // account can be signed up again, and the old link must not
+            // reach the new account.
+            if (!decoded?.email || !decoded?.uuid) {
                 throw new UnauthorizedException(
-                    'Token does not contain user email',
+                    'Token does not identify a user',
                 );
             }
+            const account = { uuid: decoded.uuid, email: decoded.email };
 
-            const user = await this.usersService.findOne({
-                email: decoded.email,
-            });
+            const user = await this.usersService.findOne(account);
 
             if (!user) {
                 throw new UnauthorizedException('User not found');
@@ -53,10 +57,7 @@ export class ConfirmEmailUseCase implements IUseCase {
                 return { message: 'Email already confirmed' };
             }
 
-            await this.usersService.update(
-                { email: decoded.email },
-                { status: STATUS.ACTIVE },
-            );
+            await this.usersService.update(account, { status: STATUS.ACTIVE });
 
             return { message: 'Email confirmed successfully' };
         } catch (error) {

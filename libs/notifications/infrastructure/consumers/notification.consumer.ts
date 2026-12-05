@@ -1,8 +1,9 @@
 import { createLogger } from '@libs/core/log/logger';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { RabbitSubscribe } from '@golevelup/nestjs-rabbitmq';
 
 import { MessagePayload } from '@libs/core/domain/contracts/message-broker.service.contracts';
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 
 import {
     NotificationDispatcherService,
@@ -16,6 +17,10 @@ import {
 @Injectable()
 export class NotificationConsumer {
     private readonly logger = createLogger(NotificationConsumer.name);
+
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    private readonly deletionGuard?: OrganizationDeletionGuard;
 
     constructor(
         private readonly dispatcher: NotificationDispatcherService,
@@ -37,6 +42,18 @@ export class NotificationConsumer {
         msg: MessagePayload<NotificationMessage>,
     ): Promise<void> {
         const { payload } = msg;
+
+        if (await this.deletionGuard?.isDeleting(payload?.organizationId)) {
+            this.logger.debug({
+                message: 'Dropped a notification of an organization being deleted',
+                context: NotificationConsumer.name,
+                metadata: {
+                    event: payload.event,
+                    deletedOrganizationId: payload.organizationId,
+                },
+            });
+            return;
+        }
 
         this.logger.log({
             message: `Processing notification: ${payload.event}`,

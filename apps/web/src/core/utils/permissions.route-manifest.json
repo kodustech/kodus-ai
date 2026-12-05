@@ -1,5 +1,13 @@
 [
   {
+    "route": "/account",
+    "expected": {
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "route": "/byok",
     "expected": {
       "billing_manager": "deny",

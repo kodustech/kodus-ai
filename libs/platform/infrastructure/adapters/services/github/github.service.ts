@@ -158,6 +158,11 @@ import {
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import {
+    WebhookCleanupResult,
+    classifyCleanupError,
+    cleanupResult,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/webhook-cleanup.type';
+import {
     RepositoryFile,
     RepositoryFileWithContent,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryFile.type';
@@ -9326,10 +9331,16 @@ This is an experimental feature that generates committable changes. Review the d
         ];
     }
 
+    /**
+     * Removes Kodus from GitHub for one connection and reports, per
+     * installation or repository, what happened. An App installation or a
+     * repository hook another active connection (of any organization) uses
+     * is kept; provider errors are classified, never swallowed.
+     */
     async deleteWebhook(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repositories?: Repositories[];
-    }): Promise<void> {
+    }): Promise<WebhookCleanupResult[]> {
         const integration = await this.integrationService.findOne({
             organization: {
                 uuid: params.organizationAndTeamData.organizationId,
@@ -9340,7 +9351,7 @@ This is an experimental feature that generates committable changes. Review the d
         });
 
         if (!integration?.authIntegration?.authDetails) {
-            return;
+            return [];
         }
 
         const { authMode } = integration.authIntegration.authDetails;
@@ -9348,12 +9359,12 @@ This is an experimental feature that generates committable changes. Review the d
         if (authMode === AuthMode.OAUTH) {
             const installationId =
                 integration.authIntegration.authDetails.installationId;
-            const sharedWithAuthIntegrationIds = installationId
-                ? await this.otherLinksOfInstallation(
-                      installationId,
-                      integration.authIntegration.uuid,
-                  )
-                : [];
+            if (!installationId) return [];
+            const sharedWithAuthIntegrationIds =
+                await this.otherLinksOfInstallation(
+                    installationId,
+                    integration.authIntegration.uuid,
+                );
             if (sharedWithAuthIntegrationIds.length) {
                 // Another connection reviews through the same installation:
                 // uninstalling the App would cut it off too.
@@ -9367,117 +9378,170 @@ This is an experimental feature that generates committable changes. Review the d
                         sharedWithAuthIntegrationIds,
                     },
                 });
-            } else if (installationId) {
-                try {
-                    const appOctokit = this.createOctokitInstance();
-                    await appOctokit.apps.deleteInstallation({
-                        installation_id:
-                            integration.authIntegration.authDetails
-                                .installationId,
-                    });
-                } catch (error) {
-                    this.logger.error({
-                        message: 'Error deleting GitHub installation',
-                        context: this.deleteWebhook.name,
-                        error: error,
-                        metadata: {
-                            organizationAndTeamData:
-                                params.organizationAndTeamData,
-                        },
-                    });
-                }
+                return [
+                    cleanupResult(
+                        'installation',
+                        installationId,
+                        'kept_shared',
+                    ),
+                ];
             }
-        } else if (authMode === AuthMode.TOKEN) {
             try {
-                const authDetails = await this.getGithubAuthDetails(
-                    params.organizationAndTeamData,
-                );
-
-                const octokit = await this.instanceOctokit(
-                    params.organizationAndTeamData,
-                );
-
-                const repositories =
-                    params.repositories ??
-                    (await this.findOneByOrganizationAndTeamDataAndConfigKey(
-                        params.organizationAndTeamData,
-                        IntegrationConfigKey.REPOSITORIES,
-                    ));
-
-                if (repositories) {
-                    // Records of the selection (saved or being removed): the
-                    // hook lives under each repository's own owner.
-                    const fallbackOwner = await this.getCorrectOwner(
-                        authDetails,
-                        octokit,
-                    );
-
-                    // The hook URL is shared: a repository another
-                    // connection still lists keeps it.
-                    const listedElsewhere =
-                        await this.integrationConfigService.repositoryIdsListedByOtherConnections(
-                            params.organizationAndTeamData.organizationId,
-                            integration.uuid,
-                        );
-
-                    for (const repo of repositories.filter(
-                        (r) => !listedElsewhere.has(String(r?.id)),
-                    )) {
-                        const owner =
-                            GithubService.recordedOwnerOf(repo) ||
-                            this.trustedOwnerOf(repo, authDetails) ||
-                            fallbackOwner;
-                        try {
-                            const { data: webhooks } =
-                                await octokit.repos.listWebhooks({
-                                    owner: owner,
-                                    repo: repo.name,
-                                });
-
-                            const webhookUrl = this.configService.get<string>(
-                                'API_GITHUB_CODE_MANAGEMENT_WEBHOOK',
-                            );
-
-                            const webhookToDelete = webhooks.find(
-                                (webhook) =>
-                                    webhook.config &&
-                                    webhook.config.url === webhookUrl,
-                            );
-
-                            if (webhookToDelete) {
-                                await octokit.repos.deleteWebhook({
-                                    owner: owner,
-                                    repo: repo.name,
-                                    hook_id: webhookToDelete.id,
-                                });
-                            }
-                        } catch (error) {
-                            this.logger.error({
-                                message: `Error deleting webhook for repository ${repo.name}`,
-                                context: this.deleteWebhook.name,
-                                error: error,
-                                metadata: {
-                                    organizationAndTeamData:
-                                        params.organizationAndTeamData,
-                                    repoId: repo.id,
-                                    owner,
-                                },
-                            });
-                        }
-                    }
-                }
+                const appOctokit = this.createOctokitInstance();
+                await appOctokit.apps.deleteInstallation({
+                    installation_id: installationId,
+                });
+                return [
+                    cleanupResult('installation', installationId, 'removed'),
+                ];
             } catch (error) {
+                const outcome = classifyCleanupError(error);
                 this.logger.error({
-                    message:
-                        'Error authenticating for webhook deletion in TOKEN mode',
+                    message: 'Error deleting GitHub installation',
                     context: this.deleteWebhook.name,
                     error: error,
                     metadata: {
                         organizationAndTeamData: params.organizationAndTeamData,
+                        installationId,
+                        outcome,
                     },
                 });
+                return [
+                    cleanupResult('installation', installationId, outcome, {
+                        detail: error?.message,
+                    }),
+                ];
             }
         }
+
+        if (authMode !== AuthMode.TOKEN) {
+            return [];
+        }
+
+        let octokit: Awaited<ReturnType<GithubService['instanceOctokit']>>;
+        let authDetails: GithubAuthDetail;
+        let repositories: Repositories[];
+        let fallbackOwner: string;
+        try {
+            authDetails = await this.getGithubAuthDetails(
+                params.organizationAndTeamData,
+            );
+            octokit = await this.instanceOctokit(
+                params.organizationAndTeamData,
+            );
+            repositories =
+                params.repositories ??
+                (await this.findOneByOrganizationAndTeamDataAndConfigKey(
+                    params.organizationAndTeamData,
+                    IntegrationConfigKey.REPOSITORIES,
+                ));
+            if (!repositories?.length) return [];
+            // Records of the selection (saved or being removed): the hook
+            // lives under each repository's own owner.
+            fallbackOwner = await this.getCorrectOwner(authDetails, octokit);
+        } catch (error) {
+            const outcome = classifyCleanupError(error);
+            this.logger.error({
+                message:
+                    'Error authenticating for webhook deletion in TOKEN mode',
+                context: this.deleteWebhook.name,
+                error: error,
+                metadata: {
+                    organizationAndTeamData: params.organizationAndTeamData,
+                    outcome,
+                },
+            });
+            return [
+                cleanupResult('connection', integration.uuid, outcome, {
+                    detail: error?.message,
+                }),
+            ];
+        }
+
+        // The hook URL is the same for every organization: a repository
+        // another active connection lists keeps it.
+        const hookedElsewhere =
+            await this.integrationConfigService.repositoryIdsHookedByOtherConnections(
+                {
+                    integrationId: integration.uuid,
+                    platform: PlatformType.GITHUB,
+                    host: (authDetails as { host?: string })?.host,
+                    repositoryIds: repositories.map((repo) => repo?.id),
+                },
+            );
+        const webhookUrl = this.configService.get<string>(
+            'API_GITHUB_CODE_MANAGEMENT_WEBHOOK',
+        );
+
+        const results: WebhookCleanupResult[] = [];
+        for (const repo of repositories) {
+            const label = repo.full_name ?? repo.name;
+            if (hookedElsewhere.has(String(repo?.id))) {
+                results.push(
+                    cleanupResult('repository_hook', repo.id, 'kept_shared', {
+                        label,
+                    }),
+                );
+                continue;
+            }
+            const owner =
+                GithubService.recordedOwnerOf(repo) ||
+                this.trustedOwnerOf(repo, authDetails) ||
+                fallbackOwner;
+            try {
+                const { data: webhooks } = await octokit.repos.listWebhooks({
+                    owner: owner,
+                    repo: repo.name,
+                });
+
+                const webhookToDelete = webhooks.find(
+                    (webhook) =>
+                        webhook.config && webhook.config.url === webhookUrl,
+                );
+
+                if (!webhookToDelete) {
+                    results.push(
+                        cleanupResult(
+                            'repository_hook',
+                            repo.id,
+                            'already_absent',
+                            { label },
+                        ),
+                    );
+                    continue;
+                }
+                await octokit.repos.deleteWebhook({
+                    owner: owner,
+                    repo: repo.name,
+                    hook_id: webhookToDelete.id,
+                });
+                results.push(
+                    cleanupResult('repository_hook', repo.id, 'removed', {
+                        label,
+                    }),
+                );
+            } catch (error) {
+                const outcome = classifyCleanupError(error);
+                this.logger.error({
+                    message: `Error deleting webhook for repository ${repo.name}`,
+                    context: this.deleteWebhook.name,
+                    error: error,
+                    metadata: {
+                        organizationAndTeamData: params.organizationAndTeamData,
+                        repoId: repo.id,
+                        owner,
+                        outcome,
+                    },
+                });
+                results.push(
+                    cleanupResult('repository_hook', repo.id, outcome, {
+                        label,
+                        detail: error?.message,
+                    }),
+                );
+            }
+        }
+        return results;
     }
 
     //#region Get Repository Tree

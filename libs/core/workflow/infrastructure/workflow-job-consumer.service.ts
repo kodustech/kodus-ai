@@ -12,7 +12,12 @@ import {
     RabbitSubscribe,
     MessageHandlerErrorBehavior,
 } from '@golevelup/nestjs-rabbitmq';
-import { BeforeApplicationShutdown, Injectable, Inject } from '@nestjs/common';
+import {
+    BeforeApplicationShutdown,
+    Injectable,
+    Inject,
+    Optional,
+} from '@nestjs/common';
 import { ConsumeMessage } from 'amqplib';
 
 import { IJobProcessorService } from '@libs/core/workflow/domain/contracts/job-processor.service.contract';
@@ -26,6 +31,7 @@ import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
 
 import { ObservabilityService } from '@libs/core/log/observability.service';
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 import { createLogger } from '@libs/core/log/logger';
 import {
     IInboxMessageRepository,
@@ -66,6 +72,11 @@ export abstract class WorkflowJobConsumerBase implements BeforeApplicationShutdo
     // Default ECS protection time in minutes
     private readonly JOB_PROTECTION_MINUTES = 60;
     private activeJobs = 0;
+
+    /** Drops messages of deleting organizations before any claim. */
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    protected deletionGuard?: OrganizationDeletionGuard;
     private protectionSync: Promise<void> = Promise.resolve();
     private protectionSyncQueued = false;
 
@@ -214,6 +225,27 @@ export abstract class WorkflowJobConsumerBase implements BeforeApplicationShutdo
                 },
             });
             throw new Error('Invalid message: missing messageId or jobId');
+        }
+
+        // A message of an organization being deleted is acked and dropped
+        // before the claim: after the purge its job row is gone, and a
+        // redelivery would otherwise fail the claim and land in the DLQ.
+        const organizationId =
+            typeof unwrappedMessage.organizationId === 'string'
+                ? unwrappedMessage.organizationId
+                : undefined;
+        if (await this.deletionGuard?.isDeleting(organizationId)) {
+            this.logger.debug({
+                message: 'Dropped a message of an organization being deleted',
+                context: CONSUMER_CONTEXT,
+                metadata: {
+                    messageId,
+                    jobId: unwrappedMessage.jobId,
+                    deletedOrganizationId: organizationId,
+                    queueName,
+                },
+            });
+            return;
         }
 
         // 1. Atomic claim in Inbox

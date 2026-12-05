@@ -1,6 +1,9 @@
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
-import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import {
+    AccessTokenClaims,
+    verifySessionUser,
+} from '@libs/identity/domain/auth/session-user';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
@@ -590,7 +593,7 @@ export class PullRequestController implements OnApplicationShutdown {
         }
         // Route 2: JWT Bearer token
         else if (bearerToken) {
-            let jwtPayload: any;
+            let jwtPayload: AccessTokenClaims;
             try {
                 jwtPayload = this.jwtService.verify(bearerToken, {
                     secret: this.jwtConfig.secret,
@@ -599,26 +602,25 @@ export class PullRequestController implements OnApplicationShutdown {
                 throw new UnauthorizedException('Invalid or expired JWT token');
             }
 
-            const user = await this.authService.validateUser({
-                email: jwtPayload.email,
-            });
+            if (!jwtPayload.organizationId) {
+                throw new UnauthorizedException('Invalid JWT payload');
+            }
 
-            if (
-                !user ||
-                user.role !== jwtPayload.role ||
-                user.status !== jwtPayload.status ||
-                user.status === STATUS.REMOVED
-            ) {
+            const session = verifySessionUser(
+                jwtPayload,
+                await this.authService.validateUser({
+                    email: jwtPayload.email,
+                }),
+            );
+
+            if (!session.ok || !session.organizationId) {
                 throw new UnauthorizedException(
                     'User account is inactive or removed',
                 );
             }
 
-            organizationId = jwtPayload.organizationId;
-            if (!organizationId) {
-                throw new UnauthorizedException('Invalid JWT payload');
-            }
-            jwtUser = user;
+            organizationId = session.organizationId;
+            jwtUser = session.user;
         } else {
             throw new UnauthorizedException('Team API key or JWT required');
         }

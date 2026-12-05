@@ -1,3 +1,4 @@
+import { WebhookCleanupResult } from '@libs/platform/domain/platformIntegrations/types/codeManagement/webhook-cleanup.type';
 import { Reaction } from '@libs/code-review/domain/codeReviewFeedback/enums/codeReviewCommentReaction.enum';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
@@ -425,9 +426,10 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: { id: string; name: string };
     }): Promise<any | null>;
 
+    /** What removing Kodus did on the provider, per installation or hook. */
     deleteWebhook(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-    }): Promise<void>;
+    }): Promise<WebhookCleanupResult[]>;
 
     isWebhookActive(params: {
         organizationAndTeamData: OrganizationAndTeamData;
