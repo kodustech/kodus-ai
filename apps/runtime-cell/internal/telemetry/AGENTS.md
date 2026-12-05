@@ -44,6 +44,7 @@ Imported by:
 - [`apps/runtime-cell/cmd/reaper`](../../cmd/reaper/AGENTS.md)
 - [`apps/runtime-cell/cmd/resolver`](../../cmd/resolver/AGENTS.md)
 - [`apps/runtime-cell/internal/agent`](../agent/AGENTS.md)
+- [`apps/runtime-cell/internal/drivers/dockergvisor`](../drivers/dockergvisor/AGENTS.md)
 - [`apps/runtime-cell/internal/guest`](../guest/AGENTS.md)
 
 <!-- module-map:end -->

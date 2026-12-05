@@ -78,6 +78,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/protocol`](../../protocol/AGENTS.md)
 - [`apps/runtime-cell/internal/recipe`](../../recipe/AGENTS.md)
 - [`apps/runtime-cell/internal/redact`](../../redact/AGENTS.md)
+- [`apps/runtime-cell/internal/telemetry`](../../telemetry/AGENTS.md)
 
 Imported by:
 
