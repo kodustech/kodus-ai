@@ -146,7 +146,9 @@ export class PgFleetStore implements FleetStore {
     }
 
     async setPoolStatus(poolId: string, status: PoolStatus) {
-        await this.db.query(`UPDATE runtime.runtime_host_pools SET status = status || $2::jsonb, updated_at = now() WHERE pool_id = $1`, [poolId, JSON.stringify(status)]);
+        // The reconcile's view replaces the last one: a reason it no longer gives is dropped, so a pool taking hosts again
+        // does not keep saying why it would not. The failure counters (recordPoolOutcome) are kept.
+        await this.db.query(`UPDATE runtime.runtime_host_pools SET status = (status - 'reason') || $2::jsonb, updated_at = now() WHERE pool_id = $1`, [poolId, JSON.stringify(status)]);
     }
 
     async recordPoolOutcome(poolId: string, outcome: { ok: true } | { ok: false; reason: string }) {

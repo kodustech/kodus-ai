@@ -49,10 +49,15 @@ export class InMemoryFleetStore implements FleetStore {
         return this.pools.get(poolId) ?? null;
     }
     async setPoolStatus(poolId: string, status: PoolStatus) {
+        // As the SQL store: the view's reason replaces the last one, the failure counters stay.
+        const merge = (old: PoolStatus): PoolStatus => {
+            const { reason: _stale, ...rest } = old;
+            return { ...rest, ...status };
+        };
         const bad = this.invalidPools.get(poolId);
-        if (bad) this.invalidPools.set(poolId, { ...bad, ...status });
+        if (bad) this.invalidPools.set(poolId, merge(bad));
         const p = this.pools.get(poolId);
-        if (p) p.status = { ...p.status, ...status };
+        if (p) p.status = merge(p.status);
     }
     async recordPoolOutcome(poolId: string, outcome: { ok: true } | { ok: false; reason: string }) {
         const p = this.pools.get(poolId);

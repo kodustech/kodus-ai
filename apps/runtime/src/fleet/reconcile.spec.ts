@@ -72,6 +72,8 @@ describe('the fleet reconcile pass', () => {
         w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-2', organizationId: 'org-a', environmentId: null, runId: 'r-2' });
         await reconcileOnce(w.deps);
         expect(w.store.pools.get(w.poolId)!.status.scalable).toBe(true);
+        // The closed breaker leaves no stale reason behind: a pool that takes hosts again says no reason why it would not.
+        expect(w.store.pools.get(w.poolId)!.status.reason).toBeUndefined();
         expect(w.started).toHaveLength(1);
     });
 
