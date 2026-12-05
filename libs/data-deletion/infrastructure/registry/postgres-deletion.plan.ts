@@ -73,6 +73,10 @@ export const POSTGRES_DELETION_BEFORE_USERS: ReadonlyArray<PostgresDeletionState
         batch('kodus_workflow.outbox_messages', `job_id IN (${JOBS})`),
         // Attempts cascade from their job.
         batch('kodus_workflow.workflow_jobs', `"organizationId" = $1`),
+        batch(
+            'kodus_workflow.human_review_labels',
+            `target->'organizationAndTeamData'->>'organizationId' = $1::text`,
+        ),
         REPOSITORIES,
         batch(
             'integration_configs',

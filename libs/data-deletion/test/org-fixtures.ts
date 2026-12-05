@@ -236,6 +236,10 @@ export class OrgFixtures {
                 [organizationId],
             );
             await this.db.query(
+                `DELETE FROM kodus_workflow.human_review_labels WHERE target->'organizationAndTeamData'->>'organizationId' = $1`,
+                [organizationId],
+            );
+            await this.db.query(
                 `DELETE FROM kodus_workflow.workflow_jobs WHERE "organizationId" = $1`,
                 [organizationId],
             );

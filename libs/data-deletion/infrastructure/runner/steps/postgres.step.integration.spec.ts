@@ -148,6 +148,26 @@ const fixtures = new OrgFixtures(dataSource);
                     }),
                 ],
             );
+            await q(
+                // Never due, so no reconciliation in a shared database picks it up.
+                `INSERT INTO kodus_workflow.human_review_labels (key, target, next_check) VALUES ($1, $2, 'infinity')`,
+                [
+                    randomUUID(),
+                    JSON.stringify({
+                        organizationAndTeamData: {
+                            organizationId: org.organizationId,
+                            teamId: org.teamId,
+                        },
+                        repository: {
+                            id: '17',
+                            name: 'sample',
+                            fullName: 'acme/sample',
+                        },
+                        prNumber: 1,
+                        providerHost: 'github.com',
+                    }),
+                ],
+            );
             return { org, owner };
         }
 
@@ -176,7 +196,8 @@ const fixtures = new OrgFixtures(dataSource);
                    (SELECT count(*) FROM integrations WHERE organization_id = $1)::int AS integrations,
                    (SELECT count(*) FROM kodus_workflow.workflow_jobs WHERE "organizationId" = $1::text)::int AS jobs,
                    (SELECT count(*) FROM suggestion_embedded WHERE organization_id = $1)::int AS embeds,
-                   (SELECT count(*) FROM context_references WHERE scope->'identifiers'->>'organizationId' = $1::text)::int AS contexts`,
+                   (SELECT count(*) FROM context_references WHERE scope->'identifiers'->>'organizationId' = $1::text)::int AS contexts,
+                   (SELECT count(*) FROM kodus_workflow.human_review_labels WHERE target->'organizationAndTeamData'->>'organizationId' = $1::text)::int AS labels`,
                 [org.organizationId],
             );
             expect(remaining).toEqual([
@@ -188,6 +209,7 @@ const fixtures = new OrgFixtures(dataSource);
                     jobs: 0,
                     embeds: 0,
                     contexts: 0,
+                    labels: 0,
                 },
             ]);
 
@@ -197,6 +219,11 @@ const fixtures = new OrgFixtures(dataSource);
                 [other.org.organizationId],
             );
             expect(otherRows).toBe(1);
+            const [{ n: otherLabels }] = await q(
+                `SELECT count(*)::int AS n FROM kodus_workflow.human_review_labels WHERE target->'organizationAndTeamData'->>'organizationId' = $1::text`,
+                [other.org.organizationId],
+            );
+            expect(otherLabels).toBe(1);
             const [{ n: sharedRows }] = await q(
                 `SELECT count(*)::int AS n FROM repositories r JOIN ast_nodes a ON a.repo_id = r.uuid WHERE r.external_id = $1`,
                 [shared],

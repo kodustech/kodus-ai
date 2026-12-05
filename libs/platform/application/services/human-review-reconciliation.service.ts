@@ -4,7 +4,8 @@ import {
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
 import { isHumanReviewLabelName } from '@libs/code-review/domain/approval/human-review-label-name';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 import { hasCompletePrFileList } from '@libs/code-review/domain/review-files';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 import { hasOpenFinding } from '@libs/code-review/domain/approval/own-change-request';
@@ -102,6 +103,11 @@ export class HumanReviewReconciliationService {
         HumanReviewReconciliationService.name,
     );
 
+    /** Skips organizations being deleted. */
+    @Optional()
+    @Inject(OrganizationDeletionGuard)
+    private readonly deletionGuard?: OrganizationDeletionGuard;
+
     constructor(
         private readonly db: DataSource,
         private readonly git: CodeManagementService,
@@ -150,7 +156,15 @@ export class HumanReviewReconciliationService {
             await this.db.query(
                 `SELECT key,target FROM ${table} WHERE next_check <= now() ORDER BY next_check LIMIT 100`,
             );
-        for (const row of rows) await this.reconcile(row.key, row.target);
+        for (const row of rows) {
+            if (
+                await this.deletionGuard?.isDeleting(
+                    row.target.organizationAndTeamData?.organizationId,
+                )
+            )
+                continue;
+            await this.reconcile(row.key, row.target);
+        }
     }
 
     private async labelName(
