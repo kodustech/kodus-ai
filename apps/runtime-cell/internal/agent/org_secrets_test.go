@@ -168,3 +168,68 @@ func TestAPlaceholderLeakFromTheProxyCompromisesTheClaim(t *testing.T) {
 		t.Fatalf("a step after the leak: %q", code)
 	}
 }
+
+const syntheticClaimToken = "s.syntheticClaimToken0123456789"
+
+// The token the hub minted for the claim reaches the claim's egress push
+// (the injector reads the secrets with it), never the machines, the claim's
+// own record of the acquire or its log, and a claim with no secret keeps none.
+func TestTheHubsClaimTokenReachesThePolicyAndNothingElse(t *testing.T) {
+	h, _ := newSandboxHarness(t, 0)
+	b := h.sandboxBody("org-a")
+	b.Secrets = orgSecretsSample
+	tok := syntheticClaimToken
+	b.SecretsToken = &tok
+	if err := h.handle("sbx-1", protocol.MessageTypeSandboxAcquire, b); err != nil {
+		t.Fatal(err)
+	}
+	h.conn.next(t, isReady)
+	if got := h.egress.last("sbx-1").SecretToken; got.Reveal() != syntheticClaimToken {
+		t.Fatalf("the policy push carries token %q", got)
+	}
+	if c, ok := h.a.claims.Get("sbx-1"); !ok || c.Acquire.SecretsToken != nil {
+		t.Fatal("the claim keeps the token in its acquire record")
+	}
+	r := h.op("sbx-1", protocol.SandboxOp{Op: protocol.SandboxOpKindExec, Command: str(`env | grep -c claimToken || true`), TimeoutMs: i64(5000)})
+	if r.Sandbox == nil || r.Sandbox.Exec == nil || strings.TrimSpace(r.Sandbox.Exec.Stdout) != "0" {
+		t.Fatalf("exec %+v", r.Sandbox)
+	}
+	if strings.Contains(h.logs.String(), syntheticClaimToken) {
+		t.Fatal("the token is in the cell's log")
+	}
+}
+
+func TestAClaimWhoseSecretsAreAllDroppedKeepsNoToken(t *testing.T) {
+	h, _ := newSandboxHarness(t, 0)
+	b := h.sandboxBody("org-a")
+	b.Secrets = []protocol.ClaimAcquireBodySecretsItem{{ID: "path", Name: "PATH", Hosts: []string{"npm.corp.example"}}}
+	tok := syntheticClaimToken
+	b.SecretsToken = &tok
+	if err := h.handle("sbx-1", protocol.MessageTypeSandboxAcquire, b); err != nil {
+		t.Fatal(err)
+	}
+	h.conn.next(t, isReady)
+	if got := h.egress.last("sbx-1").SecretToken; got != "" {
+		t.Fatalf("a claim with no secret carries a token: %q", got)
+	}
+}
+
+// Secrets with no token (an older hub, or a dedicated cell whose injector holds
+// a static identity) still reach the policy; the cell says so in its log, since
+// an injector with no identity of its own will refuse them.
+func TestSecretsWithNoTokenAreSignedAndTheCellSaysItHasNone(t *testing.T) {
+	h, _ := newSandboxHarness(t, 0)
+	b := h.sandboxBody("org-a")
+	b.Secrets = orgSecretsSample
+	if err := h.handle("sbx-1", protocol.MessageTypeSandboxAcquire, b); err != nil {
+		t.Fatal(err)
+	}
+	h.conn.next(t, isReady)
+	last := h.egress.last("sbx-1")
+	if len(last.OrgSecrets) != 2 || last.SecretToken != "" {
+		t.Fatalf("secrets %d token %q", len(last.OrgSecrets), last.SecretToken)
+	}
+	if !strings.Contains(h.logs.String(), "claim.secrets.no_token") {
+		t.Fatal("a claim with secrets and no token did not say so")
+	}
+}

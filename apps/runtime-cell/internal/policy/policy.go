@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"regexp"
 	"slices"
@@ -63,6 +64,9 @@ type ClaimPolicy struct {
 	// Secrets are the org secrets the machines hold as placeholders; their
 	// hosts are on CredentialHosts (secrets.go).
 	Secrets []Secret `json:"secrets,omitempty"`
+	// SecretToken reads those secrets from the store (secrets.go): present
+	// only in the policy the injector gets, and only with Secrets.
+	SecretToken SecretToken `json:"secretToken,omitempty"`
 	// Inspected are the hosts of the inspected tier (inspect.go): over
 	// plain HTTP the proxy checks each request, over TLS the injector does
 	// for the sources on InspectSources. Empty on a policy without them, so
@@ -93,6 +97,19 @@ type ClaimPolicy struct {
 	Phase     Phase     `json:"phase"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	IssuedAt  time.Time `json:"issuedAt"`
+}
+
+// LogValue keeps a policy out of a log line but for who it is: it carries
+// the claim's secret token, and a hundred allowed hosts is not a log field.
+func (p ClaimPolicy) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("claim", p.ClaimID), slog.String("org", p.OrgID), slog.Int("allow", len(p.Allow)))
+}
+
+// WithoutSecretToken is the policy as the proxy and the resolver get it: they
+// hold no credential.
+func (p ClaimPolicy) WithoutSecretToken() ClaimPolicy {
+	p.SecretToken = ""
+	return p
 }
 
 // PinsImage reports whether the claim may pull repo at ref from the mirror:
@@ -182,6 +199,8 @@ type Spec struct {
 	// Secrets are the claim's placeholder secrets; their hosts join the
 	// allowlist and CredentialHosts unless denied.
 	Secrets []Secret
+	// SecretToken reads them from the store; kept only when a secret is.
+	SecretToken SecretToken
 	// Inspect are the inspected tier's rules the cell knows (the Kodus
 	// recommended list, approvals made as inspected); only the ones whose
 	// host ends on the allowlist are signed. InspectSources are the sources
@@ -250,6 +269,9 @@ func Build(spec Spec, denied func(host string) bool) (ClaimPolicy, []string, err
 		return ClaimPolicy{}, nil, err
 	}
 	refused = append(refused, secretsRefused...)
+	if len(p.Secrets) > 0 {
+		p.SecretToken = spec.SecretToken
+	}
 	if err := withInspected(&p, spec.Inspect, spec.InspectSources); err != nil {
 		return ClaimPolicy{}, nil, err
 	}

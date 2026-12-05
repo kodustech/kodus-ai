@@ -56,6 +56,9 @@ type ClaimInfo struct {
 	// OrgSecrets are the claim's secrets with their placeholders: the
 	// policy's Secrets (org_secrets.go). Never a value.
 	OrgSecrets []policy.Secret
+	// SecretToken reads them from the store (the claim's own token, minted by
+	// the hub): it goes to the injector in the policy and nowhere else.
+	SecretToken policy.SecretToken
 	// CellTrusted: the claim's own boot gave its machines the cell CA, so
 	// TLS from them to an inspected host may end at the injector
 	// (policy.ClaimPolicy.InspectSources). A pool machine booted before the

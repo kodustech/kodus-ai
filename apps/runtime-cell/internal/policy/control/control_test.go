@@ -137,3 +137,40 @@ func TestPushNamesTheEndpointThatFailed(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// The claim's secret token goes to the injector alone: the proxy and the
+// resolver hold no credential, so their copy of the signed policy names none.
+func TestTheSecretTokenReachesTheInjectorAndNoOtherComponent(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	stores := map[string]*policy.Store{}
+	var eps []Endpoint
+	for _, name := range RequiredEndpoints {
+		stores[name] = policy.NewStore(nil)
+		srv := httptest.NewServer((&Server{Policies: stores[name], AgentKey: pub}).Handler())
+		defer srv.Close()
+		eps = append(eps, Endpoint{Name: name, URL: srv.URL})
+	}
+	pol, _, err := policy.Build(policy.Spec{
+		ClaimID: "claim-1", OrgID: "org-a", Phase: policy.PhaseTest, Sources: []string{"10.0.0.1"}, Base: []string{"registry.test"},
+		Secrets:     []policy.Secret{{ID: "npm", Placeholder: "kph_abcdefghijklmnopqrstuvwxyz234567", Hosts: []string{"npm.corp.example"}}},
+		SecretToken: "s.syntheticClaimToken0123456789", ExpiresAt: time.Now().Add(time.Hour), IssuedAt: time.Now(),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (Pusher{Endpoints: eps, Key: priv}).Push(context.Background(), pol); err != nil {
+		t.Fatal(err)
+	}
+	for name, store := range stores {
+		got, ok := store.ForClaim("claim-1")
+		if !ok {
+			t.Fatalf("%s holds no policy", name)
+		}
+		if want := name == EndpointInjector; (got.SecretToken != "") != want {
+			t.Errorf("%s: token present %v, want %v", name, got.SecretToken != "", want)
+		}
+		if len(got.Secrets) != 1 || got.Secrets[0].ID != "npm" {
+			t.Errorf("%s lost the secrets: %v", name, got.Secrets)
+		}
+	}
+}

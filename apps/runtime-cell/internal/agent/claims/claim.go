@@ -72,6 +72,10 @@ type Claim struct {
 	// OrgSecrets are the claim's secrets with their placeholders, fixed
 	// before the claim is added to the registry (agent.orgSecretsFor).
 	OrgSecrets []OrgSecret
+	// SecretToken is the OpenBao token the hub minted for this claim, to read
+	// OrgSecrets with: in memory only, taken out of Acquire, sent to the
+	// injector in the claim's policy (agent.takeSecretToken).
+	SecretToken policy.SecretToken
 	// Snapshot is what the claim asked of memory snapshots (sandbox.acquire
 	// prepares, templateKey, resumeFrom), fixed before the claim is added.
 	Snapshot SnapshotPlan

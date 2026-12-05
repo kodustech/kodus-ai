@@ -173,6 +173,7 @@ func PolicySpec(c ClaimInfo, base []string, issuedAt time.Time) (policy.Spec, er
 		// The org's secrets as placeholders: the injector swaps each for its
 		// value on the secret's hosts (a denied host is dropped and reported).
 		Secrets:        c.OrgSecrets,
+		SecretToken:    c.SecretToken,
 		Inspect:        c.ExtraInspect,
 		InspectSources: inspectSources(c),
 		// The image builder (the driver's own source): over TLS it reaches what

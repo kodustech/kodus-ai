@@ -247,16 +247,31 @@ func (c Pusher) now() time.Time {
 }
 
 func (c Pusher) Push(ctx context.Context, p policy.ClaimPolicy) error {
-	s, err := policy.Sign(c.Key, p)
-	if err != nil {
-		return err
-	}
-	body, err := json.Marshal(s)
-	if err != nil {
-		return err
+	// The injector's copy carries the claim's secret token; the others' never
+	// do (they hold no credential, and a component of an older release refuses
+	// a field it does not know).
+	bodyFor := map[bool][]byte{}
+	for _, withToken := range []bool{true, false} {
+		q := p
+		if !withToken {
+			q = p.WithoutSecretToken()
+		} else if p.SecretToken == "" {
+			continue
+		}
+		s, err := policy.Sign(c.Key, q)
+		if err != nil {
+			return err
+		}
+		if bodyFor[withToken], err = json.Marshal(s); err != nil {
+			return err
+		}
 	}
 	reported := map[string]string{}
-	err = c.each(func(ep Endpoint) (*http.Request, error) {
+	err := c.each(func(ep Endpoint) (*http.Request, error) {
+		body := bodyFor[ep.Name == EndpointInjector]
+		if body == nil {
+			body = bodyFor[false]
+		}
 		return http.NewRequestWithContext(ctx, http.MethodPut, ep.URL+"/v1/policy", bytes.NewReader(body))
 	}, func(ep Endpoint, resp *http.Response) {
 		if f := resp.Header.Get(DenyFingerprintHeader); f != "" {

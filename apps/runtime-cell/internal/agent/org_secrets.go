@@ -112,6 +112,19 @@ func (a *Agent) orgSecretsFor(acq protocol.ClaimAcquireBody) ([]claims.OrgSecret
 	return out, dropped, nil
 }
 
+// takeSecretToken moves the hub's token for the claim's secrets out of the
+// acquire (so the claim's record of it, and anything that prints it, never
+// holds the token) and returns it; "" when the hub sent none or one that is
+// not a token's shape.
+func takeSecretToken(acq *protocol.ClaimAcquireBody) policy.SecretToken {
+	raw := acq.SecretsToken
+	acq.SecretsToken = nil
+	if raw == nil || !policy.ValidSecretToken(*raw) {
+		return ""
+	}
+	return policy.SecretToken(*raw)
+}
+
 // needsCellTrust: the claim's machines must trust the cell CA, the one the
 // injector terminates a secret's requests with, and an inspected host's
 // (Config.InspectEgress).

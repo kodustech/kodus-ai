@@ -32,7 +32,7 @@ func sandboxClaim(b protocol.SandboxAcquireBody) protocol.ClaimAcquireBody {
 		OrgID: b.OrgID, EnvironmentID: protocol.SandboxEnvironmentID, ImageID: sandboxImageID,
 		Side: protocol.SidePr, Sha: strings.Repeat("0", 40), Consumer: protocol.ConsumerSandbox,
 		Expose: []protocol.Expose{}, HardExpiresAt: b.HardExpiresAt, LeaseExpiresAt: b.LeaseExpiresAt,
-		EgressAllow: b.EgressAllow, EgressInspect: b.EgressInspect, EgressRecommended: b.EgressRecommended, Size: b.Size, Secrets: b.Secrets,
+		EgressAllow: b.EgressAllow, EgressInspect: b.EgressInspect, EgressRecommended: b.EgressRecommended, Size: b.Size, Secrets: b.Secrets, SecretsToken: b.SecretsToken,
 	}
 }
 
@@ -56,7 +56,7 @@ func (a *Agent) sandboxAcquire(trace context.Context, claimID string, b protocol
 	if layers.Build != nil {
 		// A builder reaches its registry host and nothing else, and holds no
 		// secret whatever the frame said; the cell seals it after the install.
-		acq.EgressAllow, acq.EgressInspect, acq.EgressRecommended, acq.Secrets = []string{layers.Build.Registry}, nil, nil, nil
+		acq.EgressAllow, acq.EgressInspect, acq.EgressRecommended, acq.Secrets, acq.SecretsToken = []string{layers.Build.Registry}, nil, nil, nil, nil
 	}
 	if err := a.acquireWith(trace, claimID, acq, plan, layers); err != nil {
 		if layers.EndBuild != nil {

@@ -1,10 +1,14 @@
 package policy
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,5 +94,89 @@ func TestPlaceholdersAreRandomAndOfTheirOwnForm(t *testing.T) {
 	a, b := placeholder(t), placeholder(t)
 	if a == b || !ValidPlaceholder(a) || !ValidPlaceholder(b) {
 		t.Fatalf("%q %q", a, b)
+	}
+}
+
+const syntheticClaimToken = "s.syntheticClaimToken0123456789"
+
+func TestTheClaimTokenRidesTheSignedPolicyOnlyWithASecretThatSurvives(t *testing.T) {
+	spec := secretSpec(t, Secret{ID: "npm", Placeholder: placeholder(t), Hosts: []string{"npm.corp.example"}})
+	spec.SecretToken = syntheticClaimToken
+	p, _, err := Build(spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.SecretToken != syntheticClaimToken {
+		t.Fatal("the token did not reach the policy")
+	}
+	// Every secret's host denied: no secret, so no token to read one with.
+	spec = secretSpec(t, Secret{ID: "npm", Placeholder: placeholder(t), Hosts: []string{"pastebin.com"}})
+	spec.SecretToken = syntheticClaimToken
+	p, _, err = Build(spec, func(h string) bool { return h == "pastebin.com" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.SecretToken != "" {
+		t.Fatal("a policy with no secret carries a token")
+	}
+	// A sealed policy names nothing, a token included.
+	spec = secretSpec(t, Secret{ID: "npm", Placeholder: placeholder(t), Hosts: []string{"npm.corp.example"}})
+	spec.SecretToken, spec.Sealed = syntheticClaimToken, true
+	if p, _, err = Build(spec, nil); err != nil || p.SecretToken != "" {
+		t.Fatalf("sealed: token %q err %v", p.SecretToken, err)
+	}
+}
+
+func TestAPolicyTokenThatIsMalformedOrWithoutSecretsIsRefused(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	base := func() ClaimPolicy {
+		p, _, err := Build(secretSpec(t, Secret{ID: "npm", Placeholder: placeholder(t), Hosts: []string{"npm.corp.example"}}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for name, mutate := range map[string]func(*ClaimPolicy){
+		"spaces":       func(p *ClaimPolicy) { p.SecretToken = "not a token at all" },
+		"short":        func(p *ClaimPolicy) { p.SecretToken = "s.abc" },
+		"no secrets":   func(p *ClaimPolicy) { p.Secrets, p.CredentialHosts, p.SecretToken = nil, nil, syntheticClaimToken },
+		"quote":        func(p *ClaimPolicy) { p.SecretToken = `s.abcdefghij"x` },
+		"a long value": func(p *ClaimPolicy) { p.SecretToken = SecretToken("s." + strings.Repeat("a", 600)) },
+	} {
+		p := base()
+		mutate(&p)
+		if _, err := Sign(priv, p); err == nil {
+			t.Errorf("%s: a policy with that token was signed", name)
+		}
+	}
+}
+
+func TestTheClaimTokenNeverPrintsAndStillSigns(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	spec := secretSpec(t, Secret{ID: "npm", Placeholder: placeholder(t), Hosts: []string{"npm.corp.example"}})
+	spec.SecretToken = syntheticClaimToken
+	p, _, err := Build(spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logged, nil)).Info("policy", "token", p.SecretToken, "all", p)
+	for _, shown := range []string{fmt.Sprint(p.SecretToken), fmt.Sprintf("%v %+v %#v %s", p.SecretToken, p, p, p.SecretToken), logged.String()} {
+		if strings.Contains(shown, syntheticClaimToken) {
+			t.Fatalf("the token was printed: %q", shown)
+		}
+	}
+	signed, err := Sign(priv, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Verify(pub, signed, time.Now())
+	if err != nil || got.SecretToken != syntheticClaimToken {
+		t.Fatalf("the signed policy lost the token: %v", err)
+	}
+	var withoutToken ClaimPolicy = p
+	withoutToken.SecretToken = ""
+	if raw, _ := json.Marshal(withoutToken); strings.Contains(string(raw), "secretToken") {
+		t.Fatal("a policy with no token names the field: its bytes are what a cell before the field signed")
 	}
 }

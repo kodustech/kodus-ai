@@ -115,6 +115,8 @@ func (a *Agent) acquireWith(tctx context.Context, claimID string, acq protocol.C
 			span.End()
 		}
 	}()
+	// The claim's secrets token is kept apart from its acquire record (and out of every log line).
+	secretToken := takeSecretToken(&acq)
 	// The claim's logger never carries the repo token or a key.
 	c := claims.New(claimID, acq, a.log.With(append([]any{"claim", claimID, "run", run}, telemetry.LogIDs(sctx)...)...), now)
 	// A rejoin keeps the first round's placeholders: these are dropped with c.
@@ -126,6 +128,9 @@ func (a *Agent) acquireWith(tctx context.Context, claimID string, acq protocol.C
 		return nack("internal", "secret placeholders: %v", err)
 	}
 	c.OrgSecrets = secrets
+	if len(secrets) > 0 {
+		c.SecretToken = secretToken
+	}
 	c.Snapshot = plan
 	c.Layers = layers
 	switch err := a.claims.Add(c); {
@@ -158,6 +163,11 @@ func (a *Agent) acquireWith(tctx context.Context, claimID string, acq protocol.C
 	if len(droppedSecrets) > 0 {
 		// By id and reason only: the machines never see these.
 		c.Log.Warn("claim.secrets.dropped", "secrets", droppedSecrets)
+	}
+	if len(secrets) > 0 && c.SecretToken == "" {
+		// The injector reads them with its own static identity when it has one (a dedicated cell); on the shared
+		// store it has none and refuses each of these claim's secret hosts (injector.no_secret code no_claim_token).
+		c.Log.Warn("claim.secrets.no_token", "secrets", len(secrets))
 	}
 	started = true
 	a.goTracked(func(ctx context.Context) {

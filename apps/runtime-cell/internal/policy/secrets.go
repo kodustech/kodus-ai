@@ -3,7 +3,10 @@ package policy
 import (
 	"crypto/rand"
 	"encoding/base32"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,6 +25,28 @@ type Secret struct {
 	// Hosts are the exact hosts the value may go to, each on CredentialHosts.
 	Hosts []string `json:"hosts"`
 }
+
+// SecretToken is the OpenBao token the hub minted for this claim: its policy
+// reads the claim's org alone and it ends with the claim's ceiling. It rides
+// the signed policy to the injector only (control.Pusher), is kept in memory
+// there, and never prints: every formatting verb and the structured logger
+// give a fixed word. Its JSON form is the raw string, which the signature
+// covers.
+type SecretToken string
+
+func (SecretToken) String() string               { return "policy.SecretToken{redacted}" }
+func (t SecretToken) GoString() string           { return t.String() }
+func (t SecretToken) LogValue() slog.Value       { return slog.StringValue(t.String()) }
+func (t SecretToken) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, t.String()) }
+
+// Reveal is the token for the one call that sends it to OpenBao.
+func (t SecretToken) Reveal() string { return string(t) }
+
+var secretTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{8,512}$`)
+
+// ValidSecretToken reports whether s has a token's shape (CLAIM_SECRETS_TOKEN_PATTERN
+// in libs/runtime/protocol/messages.ts).
+func ValidSecretToken(s string) bool { return secretTokenPattern.MatchString(s) }
 
 // PlaceholderPrefix starts every placeholder, so a placeholder is
 // recognizable in any traffic the cell can read.
@@ -114,6 +139,9 @@ func withSecrets(p *ClaimPolicy, secrets []Secret, denied func(string) bool) ([]
 }
 
 func (p ClaimPolicy) validateSecrets() error {
+	if p.SecretToken != "" && (len(p.Secrets) == 0 || !ValidSecretToken(string(p.SecretToken))) {
+		return errors.New("policy: a secret token needs secrets and its own shape")
+	}
 	ids := map[string]bool{}
 	placeholders := map[string]bool{}
 	for _, s := range p.Secrets {
