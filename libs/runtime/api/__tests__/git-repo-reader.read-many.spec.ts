@@ -38,6 +38,22 @@ describe('GitRepoReader.readMany', () => {
         expect(most).toBeGreaterThan(1);
     });
 
+    it('keeps 32 reads in flight, so a batch of 50 takes two round trips of the Git API', async () => {
+        let inFlight = 0;
+        let most = 0;
+        const git = {
+            readFileAtCommit: async ({ path }: { path: string }) => {
+                inFlight++;
+                most = Math.max(most, inFlight);
+                await new Promise((r) => setImmediate(r));
+                inFlight--;
+                return `text of ${path}`;
+            },
+        };
+        await new GitRepoReader(git as any, target).readMany(Array.from({ length: 50 }, (_, i) => `f${i}.ts`), 64);
+        expect(most).toBe(32);
+    });
+
     it('a Git API failure fails the batch, never reads as no file', async () => {
         const reader = new GitRepoReader({ readFileAtCommit: async () => Promise.reject(new Error('HTTP 502')) } as any, target);
         await expect(reader.readMany(['a.ts'], 64)).rejects.toThrow('HTTP 502');

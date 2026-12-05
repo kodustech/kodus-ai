@@ -62,8 +62,8 @@ export const IMPORT_GRAPH_LIMITS = {
     listDirs: 400,
     /** Imports kept per file. */
     importsPerFile: 400,
-    /** Files read between two re-rankings of what to read next. */
-    batch: 40,
+    /** Files read between two re-rankings of what to read next: one readMany call (READ_MANY_MAX). */
+    batch: 50,
     /** Time one call spends reading before it answers with what it read. */
     millis: 15_000,
     /**

@@ -15,10 +15,12 @@ export const GIT_READ_MAX_BYTES = 1024 * 1024;
  * the import graph and the entry finder have a wall clock (IMPORT_GRAPH_LIMITS.millis):
  * a route five hops above the changed file took about 320 reads, so at 8 in flight
  * a read of 600 ms ran out of time before the finder named a route (zero candidates,
- * the planner left to guess); 16 keeps reads of up to 900 ms inside it. Far below
- * the concurrency the Git APIs tolerate from one token.
+ * the planner left to guess). A Vue page of a ~30k-file monorepo took about 800
+ * reads: at 16 in flight (reads of ~250 ms) the walk read 680 and stopped at the
+ * cap; at 32 it named the route in time. Far below the concurrency the Git APIs
+ * tolerate from one token; the number of calls is the same either way.
  */
-export const GIT_READ_MANY_PARALLEL = 16;
+export const GIT_READ_MANY_PARALLEL = 32;
 
 /** Entries of one listed directory, from the paths of the whole tree. */
 function entriesOf(files: readonly string[], dir: string): string[] {

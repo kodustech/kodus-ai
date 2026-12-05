@@ -208,7 +208,7 @@ export default [
         const batch = treeOf(largeRepo(), { batch: true });
         await routesReaching({ base: single, budget: { calls: 10_000 } }, ['src/target.ts']);
         await routesReaching({ base: batch }, ['src/target.ts']);
-        expect({ single: single.calls, batch: batch.calls, sameFiles: [...batch.reads].sort().join() === [...single.reads].sort().join() }).toEqual({ single: 904, batch: 26, sameFiles: true });
+        expect({ single: single.calls, batch: batch.calls, sameFiles: [...batch.reads].sort().join() === [...single.reads].sort().join() }).toEqual({ single: 904, batch: 21, sameFiles: true });
     });
 
     it('makes no more reader calls than its call bound when the reader reads one file a call', async () => {
