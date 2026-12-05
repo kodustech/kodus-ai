@@ -128,8 +128,26 @@ export class DeleteIntegrationUseCase {
         }
 
         try {
-            await this.codeManagementService.deleteWebhook({
-                organizationAndTeamData,
+            const cleanup =
+                (await this.codeManagementService.deleteWebhook({
+                    organizationAndTeamData,
+                })) ?? [];
+            const outcomes = cleanup.reduce<Record<string, number>>(
+                (counts, result) => ({
+                    ...counts,
+                    [result.outcome]: (counts[result.outcome] ?? 0) + 1,
+                }),
+                {},
+            );
+            this.logger.log({
+                message: 'Provider cleanup of a Git connection',
+                context: DeleteIntegrationUseCase.name,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    integrationId: integration.uuid,
+                    outcomes,
+                },
             });
         } catch (error) {
             this.logger.error({

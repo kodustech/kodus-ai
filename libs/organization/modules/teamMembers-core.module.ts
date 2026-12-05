@@ -2,7 +2,7 @@ import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { EmailModule } from '@libs/common/email/email.module';
-import { DeleteUserUseCase } from '@libs/identity/application/use-cases/user/delete.use-case';
+import { DataDeletionCoreModule } from '@libs/data-deletion/modules/data-deletion-core.module';
 import { IntegrationConfigModule } from '@libs/integrations/modules/config.module';
 import { TeamMemberModel } from '../infrastructure/adapters/repositories/schemas/teamMember.model';
 import { ConnectionAccessModule } from '@libs/identity/modules/connection-access.module';
@@ -31,12 +31,12 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
         forwardRef(() => ParametersModule),
         EmailModule,
         forwardRef(() => NotificationModule),
+        DataDeletionCoreModule,
     ],
     providers: [
         CreateOrUpdateTeamMembersUseCase,
         GetTeamMembersUseCase,
         DeleteTeamMembersUseCase,
-        DeleteUserUseCase,
         {
             provide: TEAM_MEMBERS_SERVICE_TOKEN,
             useClass: TeamMemberService,

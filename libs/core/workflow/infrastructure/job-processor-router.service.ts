@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Inject } from '@nestjs/common';
+import { Injectable, Inject, Optional } from '@nestjs/common';
 import { updateActivity } from '@libs/core/infrastructure/activity/activity-registry';
 import { jobFields } from '@libs/core/infrastructure/activity/job-fields';
 import { createLogger } from '@libs/core/log/logger';
@@ -11,6 +11,12 @@ import {
     AST_GRAPH_INCREMENTAL_TIMEOUT_MS,
 } from '@libs/code-review/domain/graph-job-attempt';
 import { runWithTimeout, WorkflowJobTimeoutError } from './run-with-timeout';
+import { resolveExecutorId } from './executor-id';
+import {
+    IWorkflowJobAttemptRecorder,
+    WORKFLOW_JOB_ATTEMPT_RECORDER_TOKEN,
+} from '@libs/core/workflow/domain/contracts/workflow-job-attempt.contract';
+import { OrganizationDeletionGuard } from '@libs/core/infrastructure/organization-deletion/organization-deletion.guard';
 import { IJobProcessorRouter } from '@libs/core/workflow/domain/contracts/job-processor-router.contract';
 import { IJobProcessorService } from '@libs/core/workflow/domain/contracts/job-processor.service.contract';
 import {
@@ -61,6 +67,11 @@ export class JobProcessorRouterService
         private readonly astGraphIncrementalProcessor: AstGraphIncrementalJobProcessor,
         private readonly cliReviewProcessor: CliReviewJobProcessorService,
         private readonly securityScanProcessor: SecurityScanJobProcessor,
+        @Optional()
+        @Inject(WORKFLOW_JOB_ATTEMPT_RECORDER_TOKEN)
+        private readonly attempts?: IWorkflowJobAttemptRecorder,
+        @Optional()
+        private readonly deletionGuard?: OrganizationDeletionGuard,
     ) {}
 
     async process(jobId: string, signal?: AbortSignal): Promise<void> {
@@ -74,6 +85,26 @@ export class JobProcessorRouterService
         // (webhooks, chat, AST, sync); a pipeline refines it with its stage.
         updateActivity({ workflowType: job.workflowType, ...jobFields(job) });
 
+        // A job that reached the router after its organization was fenced
+        // never runs: the deletion is already purging its data.
+        if (await this.deletionGuard?.isDeleting(job.organizationId)) {
+            await this.jobRepository.update(jobId, {
+                status: JobStatus.CANCELLED,
+                completedAt: new Date(),
+                lastError: 'Organization is being deleted',
+            });
+            this.logger.debug({
+                message: `Job ${jobId} cancelled: its organization is being deleted`,
+                context: JobProcessorRouterService.name,
+                metadata: {
+                    jobId,
+                    workflowType: job.workflowType,
+                    deletedOrganizationId: job.organizationId,
+                },
+            });
+            return;
+        }
+
         const processor = this.getProcessor(job.workflowType);
         const timeoutMs = this.getProcessTimeoutMs(job.workflowType);
         const timeoutMessage = `Workflow job ${jobId} timeout after ${timeoutMs}ms`;
@@ -83,15 +114,26 @@ export class JobProcessorRouterService
                 ? randomUUID()
                 : undefined;
 
+        const attemptId = await this.startAttempt(jobId, job);
+
         try {
             return await runWithTimeout(
                 (timeoutSignal) => {
                     const jobSignal = signal
                         ? AbortSignal.any([timeoutSignal, signal])
                         : timeoutSignal;
-                    return graphAttempt
+                    const work = graphAttempt
                         ? processor.process(jobId, jobSignal, graphAttempt)
                         : processor.process(jobId, jobSignal);
+                    // Settled by the processor's own promise, not the race:
+                    // work that ignores the abort signal keeps writing after
+                    // the timeout, and the deletion drain waits for it.
+                    if (attemptId) {
+                        const settle = () =>
+                            this.settleAttempt(attemptId, jobId);
+                        void work.then(settle, settle);
+                    }
+                    return work;
                 },
                 timeoutMs,
                 graphAttempt
@@ -193,6 +235,47 @@ export class JobProcessorRouterService
 
         const processor = this.getProcessor(job.workflowType);
         return await processor.markCompleted(jobId, result);
+    }
+
+    private async startAttempt(
+        jobId: string,
+        job: { workflowType: WorkflowType; organizationId?: string | null },
+    ): Promise<string | undefined> {
+        if (!this.attempts) return undefined;
+        const attemptId = randomUUID();
+        try {
+            await this.attempts.start({
+                uuid: attemptId,
+                jobId,
+                organizationId: job.organizationId ?? null,
+                workflowType: job.workflowType,
+                executorId: await resolveExecutorId(),
+            });
+            return attemptId;
+        } catch (error) {
+            // Never block a job over its bookkeeping; the drain still waits
+            // on the job's own status.
+            this.logger.error({
+                message: `Failed to record an attempt for job ${jobId}`,
+                context: JobProcessorRouterService.name,
+                error,
+                metadata: { jobId, workflowType: job.workflowType },
+            });
+            return undefined;
+        }
+    }
+
+    private async settleAttempt(attemptId: string, jobId: string) {
+        try {
+            await this.attempts?.settle(attemptId);
+        } catch (error) {
+            this.logger.error({
+                message: `Failed to settle attempt ${attemptId} of job ${jobId}`,
+                context: JobProcessorRouterService.name,
+                error,
+                metadata: { attemptId, jobId },
+            });
+        }
     }
 
     private getProcessor(workflowType: WorkflowType): IJobProcessorService {

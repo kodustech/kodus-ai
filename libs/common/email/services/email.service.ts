@@ -16,6 +16,16 @@ import ForgotPasswordEmail, {
 } from '../templates/forgot-password';
 import InviteEmail, { inviteEmailMeta } from '../templates/invite';
 import KodyRulesEmail, { kodyRulesEmailMeta } from '../templates/kody-rules';
+import OrganizationDeletedEmail, {
+    organizationDeletedEmailMeta,
+} from '../templates/organization-deleted';
+import OrganizationDeletionCompletedEmail, {
+    OrganizationDeletionCompletedEmailProps,
+    organizationDeletionCompletedEmailMeta,
+} from '../templates/organization-deletion-completed';
+import OrganizationDeletionStartedEmail, {
+    organizationDeletionStartedEmailMeta,
+} from '../templates/organization-deletion-started';
 import { ResendClientProvider } from './resend.client';
 
 type SendInput = {
@@ -24,6 +34,9 @@ type SendInput = {
     to: string;
     react: React.ReactElement;
     replyTo?: string;
+    /** Resend dedupes sends with the same key for 24 hours. */
+    idempotencyKey?: string;
+    tags?: Array<{ name: string; value: string }>;
 };
 
 const REQUIRED_ENV = 'API_USER_INVITE_BASE_URL';
@@ -175,6 +188,75 @@ export class EmailService {
     }
 
 
+    /** To the requester, once the organization is switched off. */
+    async sendOrganizationDeletionStarted(
+        email: string,
+        organizationName: string,
+        deletionId: string,
+    ): Promise<void> {
+        try {
+            await this.send({
+                ...organizationDeletionStartedEmailMeta({ organizationName }),
+                to: email,
+                react: OrganizationDeletionStartedEmail({ organizationName }),
+                idempotencyKey: `deletion-started:${deletionId}`,
+            });
+        } catch (error) {
+            this.logFailure(
+                undefined,
+                'Error in sendOrganizationDeletionStarted',
+                error,
+                { deletionId },
+            );
+        }
+    }
+
+    /** To every other active member, once the organization is switched off. */
+    async sendOrganizationDeleted(
+        email: string,
+        organizationName: string,
+        deletionId: string,
+    ): Promise<void> {
+        try {
+            await this.send({
+                ...organizationDeletedEmailMeta({ organizationName }),
+                to: email,
+                react: OrganizationDeletedEmail({ organizationName }),
+                idempotencyKey: `deletion-member:${deletionId}:${email.toLowerCase()}`,
+            });
+        } catch (error) {
+            this.logFailure(
+                undefined,
+                'Error in sendOrganizationDeleted',
+                error,
+                { deletionId },
+            );
+        }
+    }
+
+    /**
+     * The completion confirmation. Throws on failure: the deletion runner
+     * retries it and must know whether it went out. Tagged with the deletion
+     * id so a lost response can be found again after Resend's 24-hour
+     * idempotency window.
+     */
+    async sendOrganizationDeletionCompleted(
+        email: string,
+        deletionId: string,
+        props: OrganizationDeletionCompletedEmailProps,
+    ): Promise<{ id: string }> {
+        const data = await this.send({
+            ...organizationDeletionCompletedEmailMeta({
+                organizationName: props.organizationName,
+            }),
+            to: email,
+            react: OrganizationDeletionCompletedEmail(props),
+            idempotencyKey: `deletion-complete:${deletionId}`,
+            tags: [{ name: 'deletionId', value: deletionId }],
+        });
+        return { id: data?.id };
+    }
+
     async createContact(
         input: { email: string; name?: string },
         logger?: SimpleLogger,
@@ -242,13 +324,19 @@ export class EmailService {
 
     private async send(input: SendInput) {
         const client = this.resendClient.getClient();
-        const { data, error } = await client.emails.send({
-            from: formatFromAddress(input.from),
-            to: [input.to],
-            subject: input.subject,
-            react: input.react,
-            ...(input.replyTo ? { replyTo: input.replyTo } : {}),
-        });
+        const { data, error } = await client.emails.send(
+            {
+                from: formatFromAddress(input.from),
+                to: [input.to],
+                subject: input.subject,
+                react: input.react,
+                ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+                ...(input.tags ? { tags: input.tags } : {}),
+            },
+            input.idempotencyKey
+                ? { idempotencyKey: input.idempotencyKey }
+                : undefined,
+        );
 
         if (error) {
             throw new Error(

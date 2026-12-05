@@ -239,6 +239,8 @@ describe('PullRequestController', () => {
         // Default happy-path stubs
         mockJwtService.verify.mockReturnValue(JWT_PAYLOAD);
         mockAuthService.validateUser.mockResolvedValue({
+            uuid: JWT_PAYLOAD.sub,
+            organization: { uuid: ORG_ID },
             email: USER_EMAIL,
             role: JWT_PAYLOAD.role,
             status: STATUS.ACTIVE,
@@ -401,6 +403,8 @@ describe('PullRequestController', () => {
 
         it('throws 401 when user account is inactive', async () => {
             mockAuthService.validateUser.mockResolvedValue({
+                uuid: JWT_PAYLOAD.sub,
+                organization: { uuid: ORG_ID },
                 email: USER_EMAIL,
                 role: JWT_PAYLOAD.role,
                 status: STATUS.REMOVED,
@@ -422,8 +426,33 @@ describe('PullRequestController', () => {
 
         it('throws 401 when user role has changed', async () => {
             mockAuthService.validateUser.mockResolvedValue({
+                uuid: JWT_PAYLOAD.sub,
+                organization: { uuid: ORG_ID },
                 email: USER_EMAIL,
                 role: 'member',
+                status: STATUS.ACTIVE,
+            });
+
+            await expect(
+                controller.getSuggestionsByPullRequest(
+                    PR_URL,
+                    undefined,
+                    undefined,
+                    'json',
+                    undefined,
+                    undefined,
+                    undefined,
+                    BEARER_JWT,
+                ),
+            ).rejects.toThrow(UnauthorizedException);
+        });
+
+        it('throws 401 when the token belongs to a deleted account whose email signed up again', async () => {
+            mockAuthService.validateUser.mockResolvedValue({
+                uuid: 'another-user-uuid',
+                organization: { uuid: ORG_ID },
+                email: USER_EMAIL,
+                role: JWT_PAYLOAD.role,
                 status: STATUS.ACTIVE,
             });
 

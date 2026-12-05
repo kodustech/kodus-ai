@@ -27,6 +27,7 @@ import { Controller, useForm, useWatch } from "react-hook-form";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
 import { publicDomainsSet } from "src/core/utils/email";
 import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
+import { DeleteWorkspaceSection } from "src/features/data-deletion/delete-workspace-section";
 import { z } from "zod";
 
 import { FixedEgressIpCard } from "./_components/fixed-egress-ip-card";
@@ -390,6 +391,8 @@ export const GeneralOrganizationSettingsPage = (props: {
                         initialSetting={props.fixedEgressIp}
                         loadFailed={props.fixedEgressIpLoadFailed}
                     />
+
+                    <DeleteWorkspaceSection />
                 </Page.Content>
             </form>
         </Page.Root>

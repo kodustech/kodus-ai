@@ -50,6 +50,12 @@ import {
 } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import {
+    WebhookCleanupResult,
+    classifyCleanupError,
+    cleanupRepositoryHooks,
+    cleanupResult,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/webhook-cleanup.type';
+import {
     PullRequest,
     PullRequestAuthor,
     PullRequestCodeReviewTime,
@@ -3816,87 +3822,102 @@ export class BitbucketDataCenterService implements Omit<
         }
     }
 
+    /**
+     * Removes the Kodus hook from each listed repository and reports what
+     * happened per repository. A repository another active connection (of
+     * any organization) lists on the same server keeps it.
+     */
     async deleteWebhook(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-    }): Promise<void> {
+    }): Promise<WebhookCleanupResult[]> {
+        const { organizationAndTeamData } = params;
+        let authDetails: Awaited<
+            ReturnType<BitbucketDataCenterService['getAuthDetails']>
+        >;
+        let repositories: Repositories[];
         try {
-            const { organizationAndTeamData } = params;
-            const authDetails = await this.getAuthDetails(
-                organizationAndTeamData,
-            );
-            if (!authDetails) return;
-
-            const axiosClient = this.getAxiosInstance(authDetails);
-
-            const repositories =
+            authDetails = await this.getAuthDetails(organizationAndTeamData);
+            if (!authDetails) return [];
+            repositories =
                 <Repositories[]>(
                     await this.findOneByOrganizationAndTeamDataAndConfigKey(
                         organizationAndTeamData,
                         IntegrationConfigKey.REPOSITORIES,
                     )
                 ) || [];
-
-            const webhookUrl =
-                this.configService.get<string>(
-                    'GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK',
-                ) ?? process.env.GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK;
-
-            if (!webhookUrl) return;
-
-            // The hook URL is shared: a repository another connection still
-            // lists keeps it.
-            const integrationId = (authDetails as { integrationId?: string })
-                .integrationId;
-            const listedElsewhere = integrationId
-                ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
-                      organizationAndTeamData.organizationId,
-                      integrationId,
-                  )
-                : new Set<string>();
-
-            for (const repo of repositories.filter(
-                (r) => !listedElsewhere.has(String(r?.id)),
-            )) {
-                const projectKey = repo.workspaceId;
-                const repoSlug = repo.name;
-
-                try {
-                    // Fetch existing webhooks
-                    const existingHooksRes = await axiosClient.get(
-                        `/projects/${projectKey}/repos/${repoSlug}/webhooks`,
-                    );
-                    const existingHooks = existingHooksRes.data.values || [];
-
-                    // Find our webhook
-                    const hookToDelete = existingHooks.find(
-                        (hook: any) => hook?.url === webhookUrl,
-                    );
-
-                    if (hookToDelete) {
-                        await axiosClient.delete(
-                            `/projects/${projectKey}/repos/${repoSlug}/webhooks/${hookToDelete.id}`,
-                        );
-                        this.logger.log({
-                            message: `Deleted webhook successfully for DC repository ${repoSlug}`,
-                            context: BitbucketDataCenterService.name,
-                        });
-                    }
-                } catch (repoErr) {
-                    this.logger.error({
-                        message: `Error deleting webhook for DC repository ${repoSlug}`,
-                        context: BitbucketDataCenterService.name,
-                        error: repoErr,
-                    });
-                }
-            }
         } catch (error) {
+            const outcome = classifyCleanupError(error);
             this.logger.error({
                 message:
                     'Error authenticating for webhook deletion in Data Center',
                 context: BitbucketDataCenterService.name,
                 error,
+                metadata: { organizationAndTeamData, outcome },
             });
+            return [
+                cleanupResult(
+                    'connection',
+                    organizationAndTeamData.integrationId ?? 'unknown',
+                    outcome,
+                    { detail: error?.message },
+                ),
+            ];
         }
+
+        const webhookUrl =
+            this.configService.get<string>(
+                'GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK',
+            ) ?? process.env.GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK;
+        if (!webhookUrl || !repositories.length) return [];
+
+        const axiosClient = this.getAxiosInstance(authDetails);
+        const integrationId = (authDetails as { integrationId?: string })
+            .integrationId;
+        // The hook URL is the same for every organization: a repository
+        // another active connection lists on this server keeps it.
+        const hookedElsewhere = integrationId
+            ? await this.integrationConfigService.repositoryIdsHookedByOtherConnections(
+                  {
+                      integrationId,
+                      platform: PlatformType.BITBUCKET,
+                      host: (authDetails as { host?: string })?.host,
+                      repositoryIds: repositories.map((repo) => repo?.id),
+                  },
+              )
+            : new Set<string>();
+
+        return cleanupRepositoryHooks({
+            repositories,
+            hookedElsewhere,
+            labelOf: (repo) => `${repo.workspaceId}/${repo.name}`,
+            removeOne: async (repo) => {
+                const projectKey = repo.workspaceId;
+                const repoSlug = repo.name;
+                const existingHooksRes = await axiosClient.get(
+                    `/projects/${projectKey}/repos/${repoSlug}/webhooks`,
+                );
+                const existingHooks = existingHooksRes.data.values || [];
+                const hookToDelete = existingHooks.find(
+                    (hook: { url?: string }) => hook?.url === webhookUrl,
+                );
+                if (!hookToDelete) return 'already_absent';
+                await axiosClient.delete(
+                    `/projects/${projectKey}/repos/${repoSlug}/webhooks/${hookToDelete.id}`,
+                );
+                this.logger.log({
+                    message: `Deleted webhook successfully for DC repository ${repoSlug}`,
+                    context: BitbucketDataCenterService.name,
+                });
+                return 'removed';
+            },
+            onError: (repo, error, outcome) =>
+                this.logger.error({
+                    message: `Error deleting webhook for DC repository ${repo.name}`,
+                    context: BitbucketDataCenterService.name,
+                    error: error as Error,
+                    metadata: { organizationAndTeamData, outcome },
+                }),
+        });
     }
 
     async getChangedFilesSinceLastCommit(params: {

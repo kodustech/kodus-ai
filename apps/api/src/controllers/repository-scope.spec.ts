@@ -310,6 +310,7 @@ describe('repository scope — CLI suggestions with a user JWT', () => {
         const controller = make(PullRequestController, {
             jwtService: {
                 verify: () => ({
+                    sub: user.uuid,
                     email: user.email,
                     role: 'contributor',
                     status: 'active',

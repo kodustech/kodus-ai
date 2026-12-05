@@ -1,3 +1,4 @@
+import { WebhookCleanupResult } from '@libs/platform/domain/platformIntegrations/types/codeManagement/webhook-cleanup.type';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable, forwardRef } from '@nestjs/common';
 
@@ -1654,13 +1655,13 @@ export class CodeManagementService implements ICodeManagementService {
 
     async deleteWebhook(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-    }): Promise<void> {
+    }): Promise<WebhookCleanupResult[]> {
         const routed = await this.route(params);
         const type = routed.type;
         params = routed.params;
 
         if (!type) {
-            return;
+            return [];
         }
 
         const codeManagementService =

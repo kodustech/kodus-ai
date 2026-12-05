@@ -2,7 +2,8 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Test, TestingModule } from '@nestjs/testing';
 
-import { DeleteUserUseCase } from '@libs/identity/application/use-cases/user/delete.use-case';
+import { EraseUserUseCase } from '@libs/data-deletion/application/use-cases/erase-user.use-case';
+import { deletionConflict } from '@libs/data-deletion/domain/deletion-conflict';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
@@ -57,7 +58,7 @@ describe('DeleteTeamMembersUseCase — org.member_removed emit', () => {
             providers: [
                 DeleteTeamMembersUseCase,
                 { provide: TEAM_MEMBERS_SERVICE_TOKEN, useValue: teamMembers },
-                { provide: DeleteUserUseCase, useValue: deleteUser },
+                { provide: EraseUserUseCase, useValue: deleteUser },
                 { provide: NotificationService, useValue: notify },
                 {
                     provide: REQUEST,
@@ -123,7 +124,7 @@ describe('DeleteTeamMembersUseCase — org.member_removed emit', () => {
             providers: [
                 DeleteTeamMembersUseCase,
                 { provide: TEAM_MEMBERS_SERVICE_TOKEN, useValue: teamMembers },
-                { provide: DeleteUserUseCase, useValue: deleteUser },
+                { provide: EraseUserUseCase, useValue: deleteUser },
                 { provide: NotificationService, useValue: notify },
                 {
                     provide: REQUEST,
@@ -151,9 +152,25 @@ describe('DeleteTeamMembersUseCase — org.member_removed emit', () => {
         notify.emit.mockRejectedValueOnce(new Error('outbox down'));
 
         await expect(useCase.execute('tm-1')).resolves.not.toThrow();
-        expect(teamMembers.deleteMembers).toHaveBeenCalled();
-        // Still cascaded to user delete (single-team removal).
-        expect(deleteUser.execute).toHaveBeenCalledWith('user-1');
+        // Single-team removal erases the user, team membership included.
+        expect(deleteUser.execute).toHaveBeenCalledWith({
+            userId: 'user-1',
+            organizationId: 'org-1',
+            reason: 'member_removal',
+        });
+        expect(teamMembers.deleteMembers).not.toHaveBeenCalled();
+    });
+
+    it('removes nothing and notifies no one when the erasure is refused', async () => {
+        deleteUser.execute.mockRejectedValueOnce(
+            deletionConflict('SOLE_OWNER'),
+        );
+
+        await expect(useCase.execute('tm-1')).rejects.toMatchObject({
+            response: { code: 'SOLE_OWNER' },
+        });
+        expect(teamMembers.deleteMembers).not.toHaveBeenCalled();
+        expect(notify.emit).not.toHaveBeenCalled();
     });
 });
 
@@ -183,7 +200,7 @@ describe('DeleteTeamMembersUseCase — self-deletion guard', () => {
             providers: [
                 DeleteTeamMembersUseCase,
                 { provide: TEAM_MEMBERS_SERVICE_TOKEN, useValue: teamMembers },
-                { provide: DeleteUserUseCase, useValue: deleteUser },
+                { provide: EraseUserUseCase, useValue: deleteUser },
                 { provide: NotificationService, useValue: notify },
                 {
                     provide: REQUEST,
@@ -220,13 +237,17 @@ describe('DeleteTeamMembersUseCase — self-deletion guard', () => {
     });
 
     it('still removes a different member', async () => {
-        const { useCase, teamMembers } = await build('user-self');
+        const { useCase, teamMembers, deleteUser } = await build('user-self');
         const target = buildMember('member-2', 'user-2');
         teamMembers.findOne.mockResolvedValue(target);
 
         await useCase.execute('member-2');
 
-        expect(teamMembers.deleteMembers).toHaveBeenCalledWith([target]);
+        expect(deleteUser.execute).toHaveBeenCalledWith({
+            userId: 'user-2',
+            organizationId: 'org-1',
+            reason: 'member_removal',
+        });
     });
 });
 
@@ -274,7 +295,7 @@ describe('DeleteTeamMembersUseCase — organization isolation', () => {
             providers: [
                 DeleteTeamMembersUseCase,
                 { provide: TEAM_MEMBERS_SERVICE_TOKEN, useValue: teamMembers },
-                { provide: DeleteUserUseCase, useValue: deleteUser },
+                { provide: EraseUserUseCase, useValue: deleteUser },
                 { provide: NotificationService, useValue: notify },
                 {
                     provide: REQUEST,
@@ -322,11 +343,15 @@ describe('DeleteTeamMembersUseCase — organization isolation', () => {
     });
 
     it('still removes a member of the caller organization', async () => {
-        const { useCase, teamMembers, deleteUser } = await build();
+        const { useCase, deleteUser } = await build();
 
         await useCase.execute('member-own');
 
-        expect(teamMembers.deleteMembers).toHaveBeenCalledWith([OWN_MEMBER]);
-        expect(deleteUser.execute).toHaveBeenCalledWith('user-own');
+        expect(deleteUser.execute).toHaveBeenCalledWith(
+            expect.objectContaining({
+                userId: 'user-own',
+                reason: 'member_removal',
+            }),
+        );
     });
 });
