@@ -8,17 +8,120 @@ import {
 } from "@components/runtime/empty-state";
 import { ProofHeader } from "@components/runtime/proof-header";
 import { Button } from "@components/ui/button";
+import {
+    Command,
+    CommandEmpty,
+    CommandGroup,
+    CommandInput,
+    CommandItem,
+    CommandList,
+} from "@components/ui/command";
 import { Page } from "@components/ui/page";
+import {
+    Popover,
+    PopoverContent,
+    PopoverTrigger,
+} from "@components/ui/popover";
 import { Skeleton } from "@components/ui/skeleton";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
+import type { RuntimeEnvironment } from "@services/runtime/contracts";
 import { useRuntimeEnvironments } from "@services/runtime/queries";
-import { PlusIcon } from "lucide-react";
+import { CheckIcon, ChevronsUpDownIcon, PlusIcon } from "lucide-react";
 import { useQueryState } from "nuqs";
+import { cn } from "src/core/utils/components";
 import {
     ProofFlows,
     type ProofFlowRepoOption,
 } from "../environments/[environmentId]/_components/proof-flows";
+
+const EnvironmentSelect = ({
+    environments,
+    value,
+    onChange,
+}: {
+    environments: RuntimeEnvironment[];
+    value: string | undefined;
+    onChange: (environmentId: string) => void;
+}) => {
+    const [open, setOpen] = useState(false);
+    const current = environments.find((e) => e.environmentId === value);
+    return (
+        <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+                <button
+                    type="button"
+                    role="combobox"
+                    aria-expanded={open}
+                    aria-label="Environment"
+                    className="border-card-lv3 bg-card-lv1 hover:bg-card-lv2 focus-visible:ring-ring flex h-10 w-80 items-center gap-2 rounded-xl border px-4 text-left text-sm transition-colors focus:outline-none focus-visible:ring-2">
+                    <span className="min-w-0 flex-1 truncate">
+                        {current
+                            ? current.name || current.environmentId
+                            : "Choose an environment"}
+                    </span>
+                    <ChevronsUpDownIcon
+                        className="text-text-tertiary size-4 shrink-0"
+                        aria-hidden
+                    />
+                </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-96 p-0">
+                <Command
+                    filter={(_value, search, keywords) =>
+                        (keywords ?? []).some((k) =>
+                            k.toLowerCase().includes(search.toLowerCase()),
+                        )
+                            ? 1
+                            : 0
+                    }>
+                    <CommandInput placeholder="Search environments…" />
+                    <CommandList>
+                        <CommandEmpty>No environment matches.</CommandEmpty>
+                        <CommandGroup>
+                            {environments.map((env) => {
+                                const label = env.name || env.environmentId;
+                                return (
+                                    <CommandItem
+                                        key={env.environmentId}
+                                        value={env.environmentId}
+                                        keywords={[
+                                            label,
+                                            env.repositoryName ?? "",
+                                        ]}
+                                        onSelect={() => {
+                                            onChange(env.environmentId);
+                                            setOpen(false);
+                                        }}>
+                                        <CheckIcon
+                                            aria-hidden
+                                            className={cn(
+                                                "size-4 shrink-0",
+                                                env.environmentId === value
+                                                    ? "opacity-100"
+                                                    : "opacity-0",
+                                            )}
+                                        />
+                                        <div className="flex min-w-0 flex-1 flex-col">
+                                            <span className="truncate">
+                                                {label}
+                                            </span>
+                                            {env.repositoryName && (
+                                                <span className="text-text-tertiary truncate font-mono text-[11px]">
+                                                    {env.repositoryName}
+                                                </span>
+                                            )}
+                                        </div>
+                                    </CommandItem>
+                                );
+                            })}
+                        </CommandGroup>
+                    </CommandList>
+                </Command>
+            </PopoverContent>
+        </Popover>
+    );
+};
 
 export const ProofFlowsPage = () => {
     const environments = useRuntimeEnvironments();
@@ -102,26 +205,11 @@ export const ProofFlowsPage = () => {
                 ) : (
                     <>
                         <div className="flex flex-wrap items-center gap-3">
-                            <label className="flex items-center gap-2 text-sm">
-                                <span className="text-text-secondary text-xs font-medium">
-                                    Environment
-                                </span>
-                                <select
-                                    aria-label="Environment"
-                                    value={activeEnv?.environmentId ?? ""}
-                                    onChange={(e) =>
-                                        void setSelectedEnv(e.target.value)
-                                    }
-                                    className="bg-card-lv2 text-text-primary ring-card-lv3 rounded-xl px-3 py-2 text-sm ring-1">
-                                    {envList.map((env) => (
-                                        <option
-                                            key={env.environmentId}
-                                            value={env.environmentId}>
-                                            {env.name || env.environmentId}
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
+                            <EnvironmentSelect
+                                environments={envList}
+                                value={activeEnv?.environmentId}
+                                onChange={(id) => void setSelectedEnv(id)}
+                            />
                             {activeEnv?.repositoryName && (
                                 <span className="bg-card-lv2 text-text-secondary rounded-lg px-2.5 py-1 font-mono text-xs">
                                     {activeEnv.repositoryName}
