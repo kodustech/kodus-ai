@@ -11,7 +11,7 @@ const pool = parseHostPool({ kind: 'HostPool', name: 'agent37-perrun', scope: 'k
 const record = (over: Partial<EnvironmentSetupRecord> = {}) => ({ environmentId: 'env-1', organizationId: 'org-1', repositoryId: 'r', key: 'k', state: 'active', steps: [], blockers: [], refSource: 'default_branch', bakeRefsDigest: FP, ...over }) as EnvironmentSetupRecord;
 const tpl = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint: FP, name: 'n', cellBase: '' };
 
-function world(recs: EnvironmentSetupRecord[], onPool = pool, liveSetupHosts?: () => Promise<Set<string> | null>, freshness?: TemplateFreshnessPolicy) {
+function world(recs: EnvironmentSetupRecord[], onPool = pool, liveSetupHosts?: () => Promise<Set<string> | null>, freshness?: TemplateFreshnessPolicy, images?: { get(name: string): Promise<{ name: string; state: 'ready'; revision?: string } | null>; remove(name: string): Promise<void> }) {
     const templates = new InMemoryTemplateStore();
     const finished: EnvironmentSetupRecord[] = [];
     const opts: Array<{ refresh?: string } | undefined> = [];
@@ -23,6 +23,7 @@ function world(recs: EnvironmentSetupRecord[], onPool = pool, liveSetupHosts?: (
         imagePools: async () => [{ poolId: 'p', pool: onPool }],
         liveSetupHosts,
         freshness,
+        images,
         trigger: { onSetupFinished: async (r, o) => void (finished.push(r), opts.push(o)), onMainKept: async (r) => void kept.push(r) },
         now: () => Date.now(),
     });
@@ -136,6 +137,38 @@ describe('the template rebuild pass', () => {
             w.templates.rows[0].failedAt = Date.now() - 3 * 3_600_000;
             await w.pass.tick();
             expect(w.finished).toHaveLength(1);
+        });
+    });
+    describe('a cell base rebuilt under the same name', () => {
+        const base = 'kodus-cell-dev3';
+        const v = parseHostPool({ ...pool, hostClass: { ...pool.hostClass, agent37: { size: '4x16', base } } } as any);
+        const imagesAt = (revision: string | undefined) => ({ get: async (name: string) => ({ name, state: 'ready' as const, revision }), remove: async () => undefined });
+        const readyOn = async (w: ReturnType<typeof world>, baseRevision?: string) => {
+            await w.templates.begin({ ...tpl, cellBase: base, baseRevision });
+            await w.templates.promote(tpl);
+        };
+        it('rebuilds a ready template built from an older revision of the base, with its own reason, no freshness policy needed', async () => {
+            const w = world([record()], v, undefined, undefined, imagesAt('r2'));
+            await readyOn(w, 'r1');
+            await w.pass.tick();
+            expect(w.finished).toHaveLength(1);
+            expect(w.opts[0]).toEqual({ refresh: 'base_revision' });
+        });
+        it('keeps a template built from the current revision', async () => {
+            const w = world([record()], v, undefined, undefined, imagesAt('r1'));
+            await readyOn(w, 'r1');
+            await w.pass.tick();
+            expect(w.finished).toEqual([]);
+        });
+        it('does not guess when either revision is unknown (a row from before, or a provider that does not say)', async () => {
+            const old = world([record()], v, undefined, undefined, imagesAt('r2'));
+            await readyOn(old, undefined);
+            const mute = world([record()], v, undefined, undefined, imagesAt(undefined));
+            await readyOn(mute, 'r1');
+            await old.pass.tick();
+            await mute.pass.tick();
+            expect(old.finished).toEqual([]);
+            expect(mute.finished).toEqual([]);
         });
     });
     it('tries again two minutes after a save the provider failed, not after the half hour a broken bake waits', async () => {
@@ -342,7 +375,7 @@ describe('the template rebuild pass, deleting the snapshots no template serves',
             templates,
             imagePools: async () => [{ poolId: 'p', pool }],
             trigger: { onSetupFinished: async () => undefined, onMainKept: async () => undefined },
-            images: { remove: async (name) => (removed.push(name), remove(name)) },
+            images: { get: async () => null, remove: async (name) => (removed.push(name), remove(name)) },
             metrics: { savedSnapshots: (n) => void saved.push(n) },
             now: () => Date.now(),
             log: (m, f) => void logs.push([m, f]),

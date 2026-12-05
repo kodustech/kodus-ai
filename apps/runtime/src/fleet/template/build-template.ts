@@ -110,7 +110,11 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     // The environment's previous ready template on this base holds the build cache and the image layers of its last
     // setup: starting from it makes the new setup incremental. Another base's template holds another cell and is never
     // a source; a snapshot the provider no longer has is not either.
-    const previous = await d.store.readyName(req.organizationId, req.environmentId, req.poolId, d.cellBase);
+    // The base rebuilt under the same name (a new revision) makes the previous template hold the old cell code too: it is no source either.
+    const baseRevision = (await images.get(d.cellBase).catch(() => null))?.revision;
+    const previousRevision = await d.store.readyBaseRevision(req.organizationId, req.environmentId, req.poolId, d.cellBase);
+    const baseRebuilt = !!baseRevision && !!previousRevision && baseRevision !== previousRevision;
+    const previous = baseRebuilt ? null : await d.store.readyName(req.organizationId, req.environmentId, req.poolId, d.cellBase);
     // A build that started from the template and failed leaves a marker: the next attempt goes cold from the base, so a
     // template that cannot build never blocks rebuilds.
     const lastFailure = await d.store.lastFailure(req.organizationId, req.environmentId, req.poolId, d.cellBase);
@@ -121,7 +125,7 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     const keeping = !!(d.kept && keepCfg && d.provider.stop && d.provider.resume && d.setupHosts.release);
     const keptKey: KeptBuildHostKey = { organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId };
     // The row names the setup host before it exists: the orphan pass spares it while the template builds.
-    const began = await d.store.begin({ ...key, name, cellBase: d.cellBase, setupHostId: hostId, inputKey: req.inputKey ?? req.fingerprint });
+    const began = await d.store.begin({ ...key, name, cellBase: d.cellBase, setupHostId: hostId, inputKey: req.inputKey ?? req.fingerprint, ...(baseRevision ? { baseRevision } : {}) });
     req.begun?.();
     if (!began) return { ok: false, reason: 'already_building' };
     // The environment's own stopped host, if one waits: claimed once, so a build that finds it busy or missing creates a host as before.

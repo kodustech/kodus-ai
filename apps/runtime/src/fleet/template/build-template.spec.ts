@@ -369,6 +369,26 @@ describe('a template build starts from the environment\'s previous ready templat
         expect(r).toEqual({ ok: true, name: templateNameOf('org-kodus', 'env-shop', FP, BASE), reused: false, source: 'template' });
     });
 
+    it('records the cell base revision the build started from, and starts from the base, not the previous template, once the base was rebuilt under the same name', async () => {
+        const w = world();
+        const get = w.provider.images.get.bind(w.provider.images);
+        let rev = 'r1';
+        w.provider.images.get = async (name) => {
+            const i = await get(name);
+            return name === BASE ? { name, state: 'ready', revision: rev } : i;
+        };
+        w.hosts.bake = { ok: true, fingerprint: OLD, ref: 'default_branch' };
+        await buildEnvironmentTemplate({ ...w.req, fingerprint: OLD }, w.deps);
+        expect(w.store.rows[0].baseRevision).toBe('r1');
+        w.hosts.bake = { ok: true, fingerprint: FP, ref: 'default_branch' };
+        w.hosts.from.length = 0;
+        rev = 'r2';
+        const r = await buildEnvironmentTemplate(w.req, w.deps);
+        expect(w.hosts.from).toEqual([BASE]);
+        expect(r).toMatchObject({ ok: true, source: 'base' });
+        expect(w.store.rows.find((x) => x.fingerprint === FP)?.baseRevision).toBe('r2');
+    });
+
     it('starts from the cell base when the environment has no ready template yet', async () => {
         const w = world();
         const r = await buildEnvironmentTemplate(w.req, w.deps);

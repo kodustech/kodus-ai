@@ -83,6 +83,8 @@ export interface SavedImage {
     name: string;
     state: 'saving' | 'ready' | 'failed';
     reason?: string;
+    /** The provider's revision of the image (agent37 `template_revision`): changes when an image is saved again under the same name. Absent when the provider does not say. */
+    revision?: string;
 }
 
 /** Optional: a provider that saves a host as a named image. */

@@ -53,6 +53,8 @@ export interface TemplateRow {
     cellBase: string;
     /** The key the build inputs name (host-providers.md §8.2.2); the fingerprint when absent (a row from before migration 64, or a first build of the key). */
     inputKey?: string;
+    /** The provider's revision of the cell base template when the build started (migration 73); absent for a row from before or a provider that does not say. */
+    baseRevision?: string;
 }
 
 /** The ready template of a key, as the freshness bound reads it (host-providers.md §8.2.2). */
@@ -63,6 +65,8 @@ export interface ReadyTemplate {
     ageMs: number;
     /** Distinct main commits the rebuild pass has seen since `mainSha`. */
     commitsBehind: number;
+    /** The revision of the cell base it was built from; null when unknown. */
+    baseRevision: string | null;
 }
 
 type KeyOf = Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'cellBase'> & { inputKey: string };
@@ -79,6 +83,8 @@ export interface TemplateStore {
     find(organizationId: string, environmentId: string, poolId: string, fingerprint: string): Promise<TemplateRow | null>;
     /** The newest ready template built from `cellBase`, the pool's base now; one of another base is not served. */
     readyName(organizationId: string, environmentId: string, poolId: string, cellBase: string): Promise<string | null>;
+    /** The cell base revision the newest ready template of this environment, pool and base was built from; null when none, or unknown. */
+    readyBaseRevision(organizationId: string, environmentId: string, poolId: string, cellBase: string): Promise<string | null>;
     /**
      * Marks the template building on `setupHostId`, the setup host about to be created (written before it exists). A
      * ready row of another cell base is taken over too: its snapshot is kept as the one to delete once this one is promoted.
@@ -160,11 +166,19 @@ export class PgTemplateStore implements TemplateStore {
         return (r.rows[0]?.snapshot_name as string | undefined) ?? null;
     }
 
+    async readyBaseRevision(organizationId: string, environmentId: string, poolId: string, cellBase: string) {
+        const r = await this.db.query(
+            `SELECT base_revision FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND state = 'ready' AND cell_base = $4 ORDER BY ready_at DESC LIMIT 1`,
+            [organizationId, environmentId, poolId, cellBase],
+        );
+        return (r.rows[0]?.base_revision as string | null | undefined) ?? null;
+    }
+
     async begin(t: Omit<TemplateRow, 'state'> & { setupHostId?: string }) {
         const r = await this.db.query(
-            `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, setup_host_id, cell_base, input_key) VALUES ($1, $2, $3, $4, $5, 'building', $6, $7, $8)
+            `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, setup_host_id, cell_base, input_key, base_revision) VALUES ($1, $2, $3, $4, $5, 'building', $6, $7, $8, $9)
              ON CONFLICT (org_id, environment_id, pool_id, fingerprint) DO UPDATE SET state = 'building', failure = NULL, snapshot_gone_at = NULL, setup_key = NULL, setup_requested_at = NULL, setup_host_id = EXCLUDED.setup_host_id,
-                 snapshot_name = EXCLUDED.snapshot_name, cell_base = EXCLUDED.cell_base, input_key = EXCLUDED.input_key,
+                 snapshot_name = EXCLUDED.snapshot_name, cell_base = EXCLUDED.cell_base, input_key = EXCLUDED.input_key, base_revision = EXCLUDED.base_revision,
                  consecutive_failures = CASE WHEN runtime_env_templates.cell_base IS DISTINCT FROM EXCLUDED.cell_base THEN 0 ELSE runtime_env_templates.consecutive_failures END,
                  retired_snapshot = CASE WHEN runtime_env_templates.state = 'ready' AND runtime_env_templates.snapshot_name <> EXCLUDED.snapshot_name THEN runtime_env_templates.snapshot_name ELSE runtime_env_templates.retired_snapshot END,
                  updated_at = now()
@@ -172,7 +186,7 @@ export class PgTemplateStore implements TemplateStore {
                 OR (runtime_env_templates.state = 'building' AND runtime_env_templates.updated_at < now() - interval '3 hours')
                 OR (runtime_env_templates.state = 'ready' AND runtime_env_templates.cell_base IS DISTINCT FROM EXCLUDED.cell_base)
              RETURNING 1`,
-            [t.organizationId, t.environmentId, t.poolId, t.fingerprint, t.name, t.setupHostId ?? null, t.cellBase, t.inputKey ?? t.fingerprint],
+            [t.organizationId, t.environmentId, t.poolId, t.fingerprint, t.name, t.setupHostId ?? null, t.cellBase, t.inputKey ?? t.fingerprint, t.baseRevision ?? null],
         );
         return (r.rowCount ?? 0) > 0;
     }
@@ -287,13 +301,13 @@ export class PgTemplateStore implements TemplateStore {
 
     async readyOfKey(t: KeyOf) {
         const r = await this.db.query(
-            `SELECT main_sha, main_commits_behind, (extract(epoch FROM (now() - ready_at)) * 1000)::bigint AS age_ms FROM runtime.runtime_env_templates
+            `SELECT main_sha, main_commits_behind, base_revision, (extract(epoch FROM (now() - ready_at)) * 1000)::bigint AS age_ms FROM runtime.runtime_env_templates
               WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND COALESCE(input_key, fingerprint) = $4 AND state = 'ready' AND cell_base = $5 AND ready_at IS NOT NULL
               ORDER BY ready_at DESC LIMIT 1`,
             [t.organizationId, t.environmentId, t.poolId, t.inputKey, t.cellBase],
         );
         const x = r.rows[0];
-        return x ? { mainSha: (x.main_sha as string | null) ?? null, ageMs: Number(x.age_ms), commitsBehind: Number(x.main_commits_behind) } : null;
+        return x ? { mainSha: (x.main_sha as string | null) ?? null, ageMs: Number(x.age_ms), commitsBehind: Number(x.main_commits_behind), baseRevision: (x.base_revision as string | null) ?? null } : null;
     }
 
     async noteMain(t: KeyOf, sha: string) {

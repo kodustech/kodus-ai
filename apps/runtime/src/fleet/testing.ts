@@ -318,11 +318,16 @@ export class InMemoryTemplateStore implements TemplateStore {
         ready.sort((a, b) => (this.readyAt.get(b) ?? 0) - (this.readyAt.get(a) ?? 0));
         return ready[0]?.name ?? null;
     }
+    async readyBaseRevision(o: string, e: string, p: string, cellBase: string) {
+        const ready = this.rows.filter((t) => t.organizationId === o && t.environmentId === e && t.poolId === p && t.state === 'ready' && t.cellBase === cellBase);
+        ready.sort((a, b) => (this.readyAt.get(b) ?? 0) - (this.readyAt.get(a) ?? 0));
+        return ready[0]?.baseRevision ?? null;
+    }
     async begin(t: Omit<TemplateRow, 'state'> & { setupHostId?: string }) {
         const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
         if (!r) this.rows.push({ ...t, inputKey: t.inputKey ?? t.fingerprint, state: 'building', touchedAt: Date.now() });
         else if (r.state === 'failed' || r.state === 'replaced' || (r.state === 'ready' && r.cellBase !== t.cellBase))
-            Object.assign(r, { state: 'building', gone: false, failures: r.cellBase === t.cellBase ? (r.failures ?? 0) : 0, touchedAt: Date.now(), setupHostId: t.setupHostId, name: t.name, cellBase: t.cellBase, inputKey: t.inputKey ?? t.fingerprint, retired: r.state === 'ready' && r.name !== t.name ? r.name : r.retired });
+            Object.assign(r, { state: 'building', gone: false, failures: r.cellBase === t.cellBase ? (r.failures ?? 0) : 0, touchedAt: Date.now(), setupHostId: t.setupHostId, name: t.name, cellBase: t.cellBase, baseRevision: t.baseRevision, inputKey: t.inputKey ?? t.fingerprint, retired: r.state === 'ready' && r.name !== t.name ? r.name : r.retired });
         else return false;
         return true;
     }
@@ -390,7 +395,7 @@ export class InMemoryTemplateStore implements TemplateStore {
     }
     async readyOfKey(t: { organizationId: string; environmentId: string; poolId: string; cellBase: string; inputKey: string }) {
         const r = this.ofKey(t.organizationId, t.environmentId, t.poolId, t.inputKey).filter((x) => x.state === 'ready' && x.cellBase === t.cellBase).sort((a, b) => (this.readyAt.get(b) ?? 0) - (this.readyAt.get(a) ?? 0))[0];
-        return r ? { mainSha: r.mainSha ?? null, ageMs: this.ageMs, commitsBehind: r.behind ?? 0 } : null;
+        return r ? { mainSha: r.mainSha ?? null, ageMs: this.ageMs, commitsBehind: r.behind ?? 0, baseRevision: r.baseRevision ?? null } : null;
     }
     async noteMain(t: { organizationId: string; environmentId: string; poolId: string; cellBase: string; inputKey: string }, sha: string) {
         for (const r of this.ofKey(t.organizationId, t.environmentId, t.poolId, t.inputKey))

@@ -217,8 +217,8 @@ export class Agent37HostProvider implements HostProvider {
             return imageOf({ name: r.name ?? name, status: r.status ?? 'saving' });
         },
         get: async (name): Promise<SavedImage | null> => {
-            const r = await this.call<{ name?: string; status?: string } | null>('GET', `/v1/templates/${encodeURIComponent(name)}`, undefined, { notFound: null });
-            return r ? imageOf({ name: r.name ?? name, status: r.status ?? 'saving' }) : null;
+            const r = await this.call<{ name?: string; status?: string; template_revision?: string | number } | null>('GET', `/v1/templates/${encodeURIComponent(name)}`, undefined, { notFound: null });
+            return r ? { ...imageOf({ name: r.name ?? name, status: r.status ?? 'saving' }), ...(r.template_revision !== undefined && r.template_revision !== null ? { revision: String(r.template_revision) } : {}) } : null;
         },
         remove: async (name): Promise<void> => {
             await this.call('DELETE', `/v1/templates/${encodeURIComponent(name)}`, undefined, { notFound: null });

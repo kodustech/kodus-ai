@@ -38,7 +38,7 @@ export interface TemplateRebuildDeps {
     imagePools(): Promise<Array<{ poolId: string; pool: HostPool }>>;
     trigger: Pick<TemplateBuildTrigger, 'onSetupFinished' | 'onMainKept'>;
     /** The image provider's saved templates. Absent: stranded snapshots are left where they are. */
-    images?: Pick<HostImagePort, 'remove'>;
+    images?: Pick<HostImagePort, 'remove' | 'get'>;
     /** Absent: no metric. */
     metrics?: Pick<FleetMetrics, 'savedSnapshots'>;
     now(): number;
@@ -49,6 +49,8 @@ export class TemplateRebuildPass {
     private running = false;
     /** The count last logged, so `template.snapshots_saved` says each change once, not every minute. */
     private lastSaved: number | null = null;
+    /** The provider's revision of each cell base, read once per pass. */
+    private baseRevisions = new Map<string, string | null>();
     constructor(
         private readonly locks: DistributedLocks,
         private readonly d: TemplateRebuildDeps,
@@ -70,6 +72,7 @@ export class TemplateRebuildPass {
     async run(): Promise<number> {
         const pools = await this.d.imagePools();
         if (pools.length === 0) return 0;
+        this.baseRevisions = new Map();
         await this.reapStaleBuilds(pools);
         // Housekeeping: a store that cannot answer it (a migration mid-rollout) never stops the builds below.
         await this.deleteStranded().catch((e) => this.d.log?.('template.stranded_pass_failed', { error: (e as Error).message }));
@@ -138,23 +141,32 @@ export class TemplateRebuildPass {
      * template of this key is past the freshness bound and no rebuild of it is under way, so it is built again beside the older one,
      * which keeps serving until the new one is promoted. Null: nothing to build. Also counts the main commit the setup shows.
      */
-    private async needsBuild(rec: EnvironmentSetupRecord, pools: Array<{ poolId: string; pool: HostPool }>, now: number): Promise<'new' | 'max_age' | 'max_main_commits' | null> {
+    private async needsBuild(rec: EnvironmentSetupRecord, pools: Array<{ poolId: string; pool: HostPool }>, now: number): Promise<'new' | 'max_age' | 'max_main_commits' | 'base_revision' | null> {
         const fingerprint = bakeFingerprintOf(rec);
         if (!fingerprint) return null;
         const failedAfter = new Date(now - REBUILD_FAILURE_BACKOFF_MS);
-        let stale: 'max_age' | 'max_main_commits' | null = null;
+        let stale: 'max_age' | 'max_main_commits' | 'base_revision' | null = null;
         // A template of the pool's former cell base holds nothing: the pool moved to a new cell, and the template is built again on it.
         for (const p of pools) {
             const cellBase = cellBaseOf(p.pool.hostClass) ?? '';
             if (!(await this.d.templates.holds({ organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, fingerprint, cellBase }, failedAfter))) return 'new';
-            if (!this.d.freshness) continue;
+            if (!this.d.freshness && !this.d.images) continue;
             const key = { organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, cellBase, inputKey: fingerprint };
             const ready = await this.d.templates.readyOfKey(key);
             if (!ready) continue;
-            if (rec.sha) await this.d.templates.noteMain(key, rec.sha);
-            const reason = staleReason(ready, this.d.freshness);
+            if (this.d.freshness && rec.sha) await this.d.templates.noteMain(key, rec.sha);
+            // The base rebuilt under the same name: the template holds the old cell code (dev 2026-12-04, three hand-made `replaced`).
+            const current = await this.baseRevisionOf(cellBase);
+            const reason = current && ready.baseRevision && current !== ready.baseRevision ? 'base_revision' : this.d.freshness ? staleReason(ready, this.d.freshness) : null;
             if (reason && !(await this.d.templates.refreshInFlight(key, failedAfter))) stale ??= reason;
         }
         return stale;
+    }
+
+    /** The provider's revision of the cell base template, or null when unknown (no name, no image port, a read that failed). */
+    private async baseRevisionOf(cellBase: string): Promise<string | null> {
+        if (!cellBase || !this.d.images) return null;
+        if (!this.baseRevisions.has(cellBase)) this.baseRevisions.set(cellBase, (await this.d.images.get(cellBase).catch(() => null))?.revision ?? null);
+        return this.baseRevisions.get(cellBase) ?? null;
     }
 }
