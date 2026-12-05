@@ -40,6 +40,7 @@ import { normalizeEnvelope } from '@libs/llm/structured-output-repair';
 import { contentSimilarity } from './dedup-prompt';
 import { withoutCommentsOrStrings } from './is-usable-fix';
 import { OTHER_LOCATIONS_HEADING } from './kody-rules-merge';
+import { suggestionLocations } from './suggestion-locations';
 
 const logger = createLogger('RepeatCheck');
 
@@ -316,13 +317,23 @@ export function repeatCandidates(
         (earlier) =>
             !taken.has(earlier) &&
             ((!!file && normalizePath(earlier.relevantFile) === file) ||
+                (!!file && listsFile(earlier, file)) ||
                 sharesRule(finding, earlier) ||
                 (code.length >= MIN_CODE_MATCH &&
                     normalizeCode(earlier.existingCode) === code)),
     );
     // An earlier comment past the cap may still come in below, as applied
     // code or close text: an older applied change can be the one reversed.
-    const kept = linked.slice(0, MAX_CANDIDATES);
+    // Comments on the finding's file, or listing it, before the same rule
+    // elsewhere, so the cap never drops the one about this place.
+    const onFile = (earlier: PrDecisionRecord) =>
+        !!file &&
+        (normalizePath(earlier.relevantFile) === file ||
+            listsFile(earlier, file));
+    const kept = [
+        ...linked.filter(onFile),
+        ...linked.filter((earlier) => !onFile(earlier)),
+    ].slice(0, MAX_CANDIDATES);
     kept.forEach((earlier) => taken.add(earlier));
     const names = findingNames(finding);
     const onAppliedCode = comparable
@@ -423,6 +434,26 @@ function locationOf(entry: {
     return `${entry.relevantFile}:${entry.relevantLinesStart}-${entry.relevantLinesEnd ?? entry.relevantLinesStart}`;
 }
 
+/** The places an earlier comment listed under "Also found in": the same
+ *  problem, posted once for all of them. */
+function otherLocationsOf(entry: PrDecisionRecord): string[] {
+    if (!entry.relevantFile) return [];
+    return suggestionLocations(entry)
+        .filter((location) => !location.own)
+        .map((location) =>
+            location.start == null
+                ? location.file
+                : `${location.file}:${location.start}-${location.end ?? location.start}`,
+        );
+}
+
+/** An earlier comment that listed the finding's file among its places. */
+function listsFile(earlier: PrDecisionRecord, file: string): boolean {
+    return otherLocationsOf(earlier).some(
+        (location) => normalizePath(location.replace(/:[^:]*$/, '')) === file,
+    );
+}
+
 export function buildRepeatCheckPrompt(
     items: Array<{
         finding: RepeatCheckFinding;
@@ -435,12 +466,15 @@ export function buildRepeatCheckPrompt(
             [
                 `  <Earlier id="${entry.suggestionId}">`,
                 `  Where: ${locationOf(entry)}`,
+                otherLocationsOf(entry).length
+                    ? `  Also covers: ${otherLocationsOf(entry).join(', ')}`
+                    : '',
                 `  Kind: ${kindOf(entry, ruleTitleByUuid)}`,
                 applied(entry) ? '  Status: the developer applied it' : '',
                 entry.answered
                     ? '  Thread: the developer answered it in its thread'
                     : '',
-                `  Comment: ${clip(entry.suggestionContent || '', MAX_TEXT)}`,
+                `  Comment: ${clip(withoutOtherLocations(entry.suggestionContent) || '', MAX_TEXT)}`,
                 entry.existingCode
                     ? `  Code it pointed at:\n${codeBlock(entry.existingCode)}`
                     : '',
@@ -473,7 +507,7 @@ export function buildRepeatCheckPrompt(
     return `A code review produced new findings on a pull request. Kody already posted comments on this pull request in earlier review rounds. For each finding you get the earlier comments that could be about the same thing.
 
 Give every finding one verdict:
-- same_occurrence: it raises the problem an earlier comment raised, in the same piece of code. Also when that code was edited, reformatted or moved to another file, when the finding words it differently or proposes another fix, and when the developer tried to fix it and the problem is still there. Give that comment's id.
+- same_occurrence: it raises the problem an earlier comment raised, in the same piece of code. An earlier comment's code is every place under its Where and its Also covers: it was posted once for all of them. Also when that code was edited, reformatted or moved to another file, when the finding words it differently or proposes another fix, and when the developer tried to fix it and the problem is still there. Give that comment's id.
 - new_place: the same kind of problem, or the same rule, in a different piece of code: another function, call, component or message, or another file where the earlier code is still in place. Give the comment's id.
 - reverses_earlier: it asks to undo, revert or loosen the change an earlier comment asked for, or to bring back what that change removed or refused, whatever reason it gives: data loss, a crash, a rare case, a stale value. Loosening includes making that change conditional, skipping it in some case ("only when the host is known", "unless the value is missing") or exempting some inputs from it. Give that comment's id. Exception: if that change opened a security hole (an authentication or permission bypass, an injection, secrets or another tenant's data exposed) and the finding shows it, use caused_by_earlier.
 - caused_by_earlier: a new problem that exists because the change an earlier comment asked for was made, and whose fix keeps that change. Give the comment's id.

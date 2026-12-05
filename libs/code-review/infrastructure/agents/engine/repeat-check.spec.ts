@@ -389,6 +389,48 @@ describe('occurrenceKeys', () => {
     });
 });
 
+describe('repeat check: places listed under "Also found in"', () => {
+    const grouped = earlier({
+        suggestionId: 'grouped',
+        relevantFile: 'src/a.ts',
+        label: 'kody_rules',
+        brokenKodyRulesIds: ['rule-x'],
+        suggestionContent:
+            'Validate the input.\n\n**Also found in:**\n- `src/b.ts:76-76`\n',
+    });
+    const finding: RepeatCheckFinding = {
+        label: 'kody_rules',
+        brokenKodyRulesIds: ['rule-x'],
+        relevantFile: 'src/b.ts',
+        relevantLinesStart: 76,
+        relevantLinesEnd: 76,
+        suggestionContent: 'Validate the input.',
+    };
+
+    it('ranks a comment that listed the finding file ahead of the same rule elsewhere', () => {
+        const others = Array.from({ length: 14 }, (_, i) =>
+            earlier({
+                suggestionId: `rule-${i}`,
+                relevantFile: `src/x${i}.ts`,
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-x'],
+            }),
+        );
+        const ids = repeatCandidates(finding, [...others, grouped]).map(
+            (c) => c.suggestionId,
+        );
+        expect(ids[0]).toBe('grouped');
+    });
+
+    it('shows the listed places as part of where the earlier comment is', () => {
+        const prompt = buildRepeatCheckPrompt([
+            { finding, candidates: [grouped] },
+        ]);
+        expect(prompt).toContain('Also covers: src/b.ts:76-76');
+        expect(prompt).not.toContain('- `src/b.ts:76-76`');
+    });
+});
+
 describe('buildRepeatCheckPrompt', () => {
     it('gives the comparison the concrete downstream failure when a short title omits it', () => {
         const prompt = buildRepeatCheckPrompt([
