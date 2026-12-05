@@ -96,6 +96,30 @@ describe('routes that reach a changed file through its importers', () => {
         });
     });
 
+    it('maps a changed Vue component of a shared package to the vue-router route of the page that renders it, not the table\'s other routes', async () => {
+        const files: Record<string, string> = {
+            'packages/commons/package.json': '{ "name": "@acme/commons" }',
+            'packages/commons/profile/sections/logins.vue': '<template><div /></template>\n<script setup lang="ts">\nconst rows = [];\n</script>',
+            'packages/commons/profile/accountPage.vue': "<template><Logins /></template>\n<script setup lang=\"ts\">\nimport Logins from './sections/logins.vue';\n</script>",
+            'dashboard/package.json': '{ "name": "dashboard" }',
+            'dashboard/tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "pages/*": ["src/pages/*"], "layouts/*": ["src/layouts/*"] } } }',
+            'dashboard/src/layouts/main.vue': '<template><router-view /></template>',
+            'dashboard/src/pages/profile/page.vue': "<script setup>\nimport AccountPage from '@acme/commons/profile/accountPage.vue';\n</script>",
+            'dashboard/src/pages/orders/page.vue': '<template><div /></template>',
+            'dashboard/src/router/routes.ts': `import type { RouteRecordRaw } from 'vue-router';
+export default [
+  { path: '/orders', component: () => import('layouts/main.vue'), children: [{ path: '', component: () => import('pages/orders/page.vue') }] },
+  { path: '/profile', component: () => import('layouts/main.vue'), children: [{ path: '', component: () => import('pages/profile/page.vue') }] },
+] satisfies RouteRecordRaw[];`,
+        };
+        // More workspaces than the configs read, every one sorting before the changed file's package.
+        for (let i = 0; i < IMPORT_GRAPH_LIMITS.configReads + 10; i++) files[`apps/a${String(i).padStart(2, '0')}/package.json`] = `{ "name": "a${i}" }`;
+        files['package.json'] = '{ "name": "root", "workspaces": ["apps/*", "packages/*", "dashboard"] }';
+        expect(await routesReaching({ base: treeOf(files) }, ['packages/commons/profile/sections/logins.vue'])).toEqual({
+            'packages/commons/profile/sections/logins.vue': [{ route: 'GET /profile', file: 'dashboard/src/router/routes.ts', hops: 3 }],
+        });
+    });
+
     it('maps a changed helper to the route that imports its yarn workspace package by a bare name', async () => {
         const files = {
             'package.json': '{ "name": "root", "workspaces": ["packages/*"] }',

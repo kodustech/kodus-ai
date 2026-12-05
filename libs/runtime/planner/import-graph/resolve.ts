@@ -7,7 +7,7 @@ import { posix } from 'path';
 // specifier that names no file of the tree resolves to nothing.
 
 /** Extensions tried for a specifier without one, in TypeScript's order. */
-export const CODE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'] as const;
+export const CODE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue'] as const;
 /** `./x.js` in TypeScript ESM names `./x.ts`. */
 const JS_TO_TS: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
 

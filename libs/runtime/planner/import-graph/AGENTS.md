@@ -1,11 +1,13 @@
 # libs/runtime/planner/import-graph
 
-Reverse reachability over a static JS/TS import graph (docs §9.8): a changed file with no route of its own maps to the routes of the files that import it, directly or through others. Part of the test planner's core ([`../AGENTS.md`](../AGENTS.md)); `planTests` calls it for the diff's unmapped files before its first prompt (`ReachedBy`).
+Reverse reachability over a static JS/TS/Vue import graph (docs §9.8): a changed file with no route of its own maps to the routes of the files that import it, directly or through others. Part of the test planner's core ([`../AGENTS.md`](../AGENTS.md)); `planTests` calls it for the diff's unmapped files before its first prompt (`ReachedBy`).
 
 ## Owns
 - The walk: `reach.ts` `routesReaching`, nearest files first, to `IMPORT_GRAPH_LIMITS` reads, reader calls (`calls`, 300), bytes scanned (`scanBytes`, 32 MiB) and time; `ImportGraphCache` keeps what was read per commit for the next round; `importGraphReadsOf` and `importGraphCallsOf` take a budget.
 - Git platform calls: a reader with `readMany` gets each batch of files to read in one call (a cold plan over 900 files: 26 calls instead of 904); a reader of one file a call stops at the call bound, since the installation's rate limit is shared with Kody's code review.
 - Specifier resolution: `resolve.ts` `resolveSpecifier` (relative paths, tsconfig/jsconfig `paths` and `baseUrl` via `aliasesOf` and `parseJsonc`, workspace packages via `packageOf`).
+- Vue: `vue.ts` `scriptOf` (a `.vue` file's imports are its `<script>` blocks') and `vueRouterRoutes` (a vue-router table's routes by the component each record renders, lazy or imported by name, `children` joined to their parent). The walk takes from a table only the route of the page it came from (`GraphNode.routesVia`), and the pages a table renders are read before the files merely near the change.
+- Workspace manifests: those of the packages the changed files sit in are read first, so a monorepo with more workspaces than the bound still resolves imports of the changed package by name.
 - Routes a file declares by convention: `routes.ts` `routesOf` (Next.js app and pages routers, Remix, Nest controllers and GraphQL resolvers, Express/Koa/Hono, Fastify, a router-named receiver as fallback), within `ROUTE_LIMITS`.
 
 - The entry finder: `entry-finder.ts` `findEntries` (called by `reach.ts` `entriesReaching`), which ranks the routes reaching a changed file by whether the route's handler calls the changed function (`changedNamesOf` names the top-level function the changed lines sit in; `followNames` follows those names through the imports, re-exports and calls of each file on the chain; `yes`, `no`, `unknown`), then by hops. It adds the mount prefixes between a router and its app and, for a Firebase `onRequest` export, the emulator path `/<project>/<region>/<export names joined by "-">/<route>` (the project from `.firebaserc`, the group from `export * as <group> from`). Bounded by `ENTRY_FINDER_LIMITS` and by `IMPORT_GRAPH_LIMITS.entryReads` extra reads above the routes found. A parse that fails, a CommonJS export or a name it cannot follow answers `unknown`, never a made-up route.
@@ -31,7 +33,7 @@ Reverse reachability over a static JS/TS import graph (docs §9.8): a changed fi
 
 ## Module map
 
-Files (4, tests apart): `entry-finder.ts`, `reach.ts`, `resolve.ts`, `routes.ts`
+Files (5, tests apart): `entry-finder.ts`, `reach.ts`, `resolve.ts`, `routes.ts`, `vue.ts`
 
 Imports these Runtime modules:
 

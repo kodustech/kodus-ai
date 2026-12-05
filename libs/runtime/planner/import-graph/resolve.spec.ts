@@ -8,6 +8,10 @@ describe('which repository file an import names', () => {
         expect(resolveSpecifier('./orders.service', 'src/orders/orders.controller.ts', ctx(['src/orders/orders.service.ts']))).toBe('src/orders/orders.service.ts');
     });
 
+    it('resolves an import of a Vue component by its file name', () => {
+        expect(resolveSpecifier('./sections/logins.vue', 'src/profile/account.vue', ctx(['src/profile/sections/logins.vue']))).toBe('src/profile/sections/logins.vue');
+    });
+
     it('resolves a directory import to its index file', () => {
         expect(resolveSpecifier('../lib', 'src/app/main.ts', ctx(['src/lib/index.tsx']))).toBe('src/lib/index.tsx');
     });

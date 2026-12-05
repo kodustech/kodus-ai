@@ -5,6 +5,7 @@ import { READ_MANY_MAX, type RepoReader } from '../repo-reader';
 import { type EntryCandidate, ENTRY_FINDER_LIMITS, findEntries } from './entry-finder';
 import { aliasesOf, isWorkspaceDir, packageOf, parseJsonc, workspaceGlobsOf, type PathAliases, type ResolveContext, resolveSpecifier, type WorkspacePackage } from './resolve';
 import { routesOf } from './routes';
+import { scriptOf, vueRouterRoutes } from './vue';
 
 // Reverse reachability over a static JS/TS import graph (docs §9.8): a
 // changed file with no route of its own maps to the routes of the files that
@@ -94,6 +95,8 @@ export interface ReachedRoute {
 interface GraphNode {
     imports: string[];
     routes: string[];
+    /** Routes of a route table (vue-router) by the file each one renders: a changed file reaches only the route of the page that imports it. */
+    routesVia?: Record<string, string[]>;
     /** The file declares a Firebase `onRequest` function. */
     http?: true;
 }
@@ -202,14 +205,14 @@ async function readAll(reader: RepoReader, paths: readonly string[], spend: Spen
     return out;
 }
 
-const CODE_FILE = /\.[cm]?[jt]sx?$/;
+const CODE_FILE = /\.([cm]?[jt]sx?|vue)$/;
 const SKIPPED_DIR = /(^|\/)(node_modules|vendor|dist|build|out|\.next|\.nuxt|\.turbo|\.git|coverage|storybook-static)\//;
 /** Tests, stories and mocks import what they check; they are not a way in from outside. */
 const NOT_A_WAY_IN = /\.(spec|test|stories|story|e2e|cy)\.[cm]?[jt]sx?$|(^|\/)(__tests__|__mocks__|__fixtures__|test|tests|e2e|cypress|playwright|fixtures|mocks?)\//;
 const CONFIG_FILE = /(^|\/)(tsconfig[^/]*\.json|jsconfig\.json|package\.json)$|^pnpm-workspace\.yaml$/;
 /** Workspace manifests read ahead of the other configs, so a large monorepo's packages are not crowded out by its tsconfigs. */
 const WORKSPACE_MANIFEST_READS = 40;
-const ROUTE_LIKE = /(controller|resolver|routes?|router|handler|server|app|main|api|endpoints?|page|layout)\.[cm]?[jt]sx?$|(^|\/)(app|pages|routes|api)\//i;
+const ROUTE_LIKE = /(controller|resolver|routes?|router|handler|server|app|main|api|endpoints?|page|layout)\.([cm]?[jt]sx?|vue)$|(^|\/)(app|pages|routes|api)\//i;
 
 const isGraphFile = (p: string) => CODE_FILE.test(p) && !p.endsWith('.d.ts') && !SKIPPED_DIR.test(p) && !NOT_A_WAY_IN.test(p);
 const dirOf = (p: string) => {
@@ -277,7 +280,7 @@ async function treeOf(reader: RepoReader, changed: string[], deadline: number, s
     return out;
 }
 
-async function contextOf(reader: RepoReader, paths: string[], files: Set<string>, spend: Spend): Promise<ResolveContext> {
+async function contextOf(reader: RepoReader, paths: string[], files: Set<string>, spend: Spend, changed: readonly string[] = []): Promise<ResolveContext> {
     const found = paths.filter((p) => CONFIG_FILE.test(p) && !SKIPPED_DIR.test(p)).sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
     // The declaration of the workspaces (root package.json, pnpm-workspace.yaml) is read first: it says which manifests are packages.
     // A reader of many files at once gets the first configs in one call (the root ones sort first); a config one of them
@@ -295,7 +298,14 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
     const pnpmYaml = await readFirst('pnpm-workspace.yaml');
     const globs = workspaceGlobsOf(rootManifest, pnpmYaml);
     const isWorkspaceManifest = (p: string) => p.endsWith('package.json') && p !== 'package.json' && isWorkspaceDir(dirOf(p), globs);
-    const workspaceFirst = globs.length ? found.filter(isWorkspaceManifest).slice(0, WORKSPACE_MANIFEST_READS) : [];
+    // The packages the changed files sit in come first: the files that import a changed one name its package, and a monorepo
+    // with more workspaces than the bound would otherwise leave it out (alphabetical order put dozens of apps ahead of it).
+    const holdsChange = (p: string) => {
+        const d = dirOf(p);
+        return changed.some((c) => d === '' || c.startsWith(`${d}/`));
+    };
+    const manifests = globs.length ? found.filter(isWorkspaceManifest) : [];
+    const workspaceFirst = [...manifests.filter(holdsChange), ...manifests.filter((p) => !holdsChange(p))].slice(0, WORKSPACE_MANIFEST_READS);
     if (reader.readMany) {
         const missing = workspaceFirst.filter((p) => !prefetched.has(p));
         if (missing.length) for (const [p, t] of await readAll(reader, missing, spend)) prefetched.set(p, t);
@@ -332,7 +342,7 @@ async function commitGraph(reader: RepoReader, changed: string[], spend: Spend):
     const paths = await treeOf(reader, changed, Date.now() + IMPORT_GRAPH_LIMITS.millis, spend);
     if (!paths.length) return undefined;
     const files = new Set(paths);
-    return { paths, files, ctx: await contextOf(reader, paths, files, spend), nodes: new Map() };
+    return { paths, files, ctx: await contextOf(reader, paths, files, spend, changed), nodes: new Map() };
 }
 
 /** The node of a file read, scanned for imports and routes; the scan's bytes are counted, and the event loop gets a turn between files. */
@@ -344,10 +354,21 @@ async function scannedNodeOf(path: string, text: string | null, g: CommitGraph, 
 
 function nodeOf(path: string, text: string | null, g: CommitGraph): GraphNode | null {
     if (text === null) return null;
-    const imports = importsOf(text)
+    const script = scriptOf(path, text);
+    const imports = importsOf(script)
         .map((s) => resolveSpecifier(s, path, g.ctx))
         .filter((f): f is string => f !== undefined && f !== path);
-    return { imports: [...new Set(imports)], routes: routesOf(path, text, g.files), ...(HTTP_FUNCTION.test(text) ? { http: true as const } : {}) };
+    const routesVia: Record<string, string[]> = {};
+    for (const [spec, routes] of vueRouterRoutes(path, text) ?? []) {
+        const file = resolveSpecifier(spec, path, g.ctx);
+        if (file && file !== path) routesVia[file] = [...new Set([...(routesVia[file] ?? []), ...routes])];
+    }
+    return {
+        imports: [...new Set(imports)],
+        routes: routesOf(path, script, g.files),
+        ...(Object.keys(routesVia).length ? { routesVia } : {}),
+        ...(HTTP_FUNCTION.test(script) ? { http: true as const } : {}),
+    };
 }
 
 /** Directory distance: steps up from one directory to their common ancestor, then down to the other. */
@@ -382,6 +403,13 @@ function walk(start: string, nodes: Map<string, GraphNode | null>, rev: Map<stri
         const next: string[] = [];
         for (const f of frontier) {
             for (const importer of (rev.get(f) ?? []).sort()) {
+                // A route table names the route of the page `f` itself: that route, never the table's others.
+                const via = nodes.get(importer)?.routesVia?.[f];
+                if (via) {
+                    for (const route of via) if (!routes.some((r) => r.route === route && r.file === importer)) routes.push({ route, file: importer, hops });
+                    seen.add(importer);
+                    continue;
+                }
                 if (seen.has(importer) || seen.size >= IMPORT_GRAPH_LIMITS.nodes) continue;
                 seen.add(importer);
                 const node = nodes.get(importer);
@@ -606,7 +634,10 @@ async function reach(
             const s = segsOf(d);
             score.set(d, Math.min(...targetDirs.map((t) => distance(s, t))));
         }
-        const rank = (p: string) => score.get(dirOf(p))! - (ROUTE_LIKE.test(p) ? 3 : 0);
+        // The pages a route table renders are the ways in it names: read them before the files merely near the change.
+        const pages = new Set<string>();
+        for (const n of nodes.values()) if (n?.routesVia) for (const f of Object.keys(n.routesVia)) if (!nodes.has(f)) pages.add(f);
+        const rank = (p: string) => score.get(dirOf(p))! - (ROUTE_LIKE.test(p) ? 3 : 0) - (pages.has(p) ? IMPORT_GRAPH_LIMITS.depth + 4 : 0);
         const batch = unread
             .map((p) => [p, rank(p)] as const)
             .sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))
