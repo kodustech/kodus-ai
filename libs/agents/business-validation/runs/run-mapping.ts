@@ -160,7 +160,13 @@ export function sameResult(
     const sameCommit = !!previous.headSha && previous.headSha === next.headSha;
     return (next.tasks ?? []).every((task) => {
         const prior = before.get(`${task.tracker}:${task.id}`);
-        return !!prior && sameTaskVerdict(prior, task, sameCommit);
+        return (
+            !!prior &&
+            sameTaskVerdict(prior, task, sameCommit) &&
+            // What was left unread is part of the result (#2724).
+            JSON.stringify(prior.unreadDocuments ?? []) ===
+                JSON.stringify(task.unreadDocuments ?? [])
+        );
     });
 }
 

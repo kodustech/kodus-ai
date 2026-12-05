@@ -586,12 +586,41 @@ describe('McpTaskTracker.relate: what a found task links to', () => {
 
         const task = await found(s, 'KOD-23');
 
-        expect(task.description).toContain('## Document: Import spec');
+        expect(task.description).toBe(
+            [
+                'Spec in the attached documents.',
+                '## Document: Import spec\n\n- Import reads a CSV',
+                `## Document: Field map\n\n${'x'.repeat(6_000)}… (cut)`,
+            ].join('\n\n'),
+        );
         expect(task.unreadDocuments).toEqual([
             'Edge cases (could not be read)',
             'Field map (only read in part, cut at the size limit)',
             'QA notes (over the 3-document limit)',
         ]);
+    });
+
+    it('counts an empty document as read, not as one it could not read', async () => {
+        const s = session({
+            call: (name) => {
+                if (name === 'get_issue') {
+                    return {
+                        id: 'KOD-24',
+                        title: 'Ticket tags',
+                        description: 'Spec below.',
+                        documents: [{ id: 'doc-empty', title: 'Draft' }],
+                    };
+                }
+                if (name === 'get_document') {
+                    return { id: 'doc-empty', content: '   ' };
+                }
+            },
+        });
+
+        const task = await found(s, 'KOD-24');
+
+        expect(task.description).toBe('Spec below.');
+        expect(task.unreadDocuments).toBeUndefined();
     });
 
     it('names nothing when every document was read', async () => {

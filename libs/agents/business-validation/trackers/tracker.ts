@@ -298,8 +298,12 @@ export abstract class McpTaskTracker implements TaskTracker {
                                     return undefined;
                                 },
                             ));
-                        if (!content?.trim()) {
+                        if (content === undefined) {
                             return { unread: `${name} (could not be read)` };
+                        }
+                        // An empty document was read: nothing in it to check.
+                        if (!content.trim()) {
+                            return {};
                         }
                         return {
                             text: `## Document: ${name}\n\n${clipText(content)}`,

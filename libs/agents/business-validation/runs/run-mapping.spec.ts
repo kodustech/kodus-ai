@@ -153,6 +153,42 @@ describe('toRunTasks: documents not read (#2724)', () => {
     });
 });
 
+describe('sameResult: documents left unread (#2724)', () => {
+    const runWith = (unreadDocuments?: string[]) =>
+        ({
+            outcome: 'validated',
+            passed: true,
+            headSha: 'abc',
+            tasks: [
+                {
+                    tracker: 'GitHub',
+                    id: '#81',
+                    readAt: '2026-12-04T20:00:00.000Z',
+                    passed: true,
+                    requirements: [],
+                    outOfScope: [],
+                    ...(unreadDocuments ? { unreadDocuments } : {}),
+                },
+            ],
+            references: [],
+            unseenFiles: [],
+        }) as any;
+
+    it('is a different result when what was left unread changed', () => {
+        expect(
+            sameResult(
+                runWith(['artifact #4 qa.md (over the 3-document limit)']),
+                runWith(),
+            ),
+        ).toBe(false);
+    });
+
+    it('is the same result when the same documents were left unread', () => {
+        const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+        expect(sameResult(runWith(unread), runWith([...unread]))).toBe(true);
+    });
+});
+
 describe('sameResult (#2423)', () => {
     const run = (
         over: Record<string, unknown> = {},

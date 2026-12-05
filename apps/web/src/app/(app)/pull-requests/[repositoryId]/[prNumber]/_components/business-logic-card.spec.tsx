@@ -34,7 +34,7 @@ describe("BusinessLogicCard · a judge that ran out of time (#2747)", () => {
 
         expect(
             screen.getByText(
-                /deepseek-v4\.1-flash, the Business Rules model, didn't answer within 300 seconds/,
+                "deepseek-v4.1-flash, the Business Rules model, didn't answer within 300 seconds, so this PR wasn't checked against its task. The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.",
             ),
         ).toBeInTheDocument();
         expect(
@@ -53,7 +53,7 @@ describe("BusinessLogicCard · a judge that ran out of time (#2747)", () => {
 
         expect(
             screen.getByText(
-                /pick a faster one in the repository's code review settings/,
+                "gpt-5.5, the model this repository's code review settings use, didn't answer within 300 seconds, so this PR wasn't checked against its task. That model wins over Routing: pick a faster one in the repository's code review settings, then check again.",
             ),
         ).toBeInTheDocument();
     });
@@ -67,8 +67,32 @@ describe("BusinessLogicCard · a judge that ran out of time (#2747)", () => {
         });
 
         expect(
-            screen.getByText(/The Business Rules model didn't answer in time/),
+            screen.getByText(
+                "The Business Rules model didn't answer in time, so this PR wasn't checked against its task. If it happens again, pick a faster Business Rules model in Routing, then check again.",
+            ),
         ).toBeInTheDocument();
+    });
+});
+
+describe("BusinessLogicCard · a re-check that ran out of time", () => {
+    it("says only the re-check didn't run, under the result that stands", () => {
+        renderWith({
+            ...base,
+            status: "met",
+            tasks: [],
+            skippedSince: {
+                checkedAt: new Date().toISOString(),
+                notChecked: "couldnt_judge",
+                notCheckedReason: "judge_timeout",
+                timeout: { model: "deepseek-v4.1-flash", seconds: 300 },
+            },
+        });
+
+        const note = screen.getByText(/so the result above still stands/);
+        expect(note).toHaveTextContent(
+            "deepseek-v4.1-flash, the Business Rules model, didn't answer within 300 seconds, so the re-check didn't run.",
+        );
+        expect(note).not.toHaveTextContent("wasn't checked against its task");
     });
 });
 
@@ -91,7 +115,7 @@ describe("BusinessLogicCard · documents Kody did not read (#2724)", () => {
         expect(screen.getByText("Met, partly read")).toBeInTheDocument();
         expect(
             screen.getByText(
-                /not read, so not checked: artifact #4 qa\.md \(over the 3-document limit\)/,
+                "Coverage incomplete: not read, so not checked: artifact #4 qa.md (over the 3-document limit). Requirements in them may be missing from this PR.",
             ),
         ).toBeInTheDocument();
     });

@@ -179,7 +179,7 @@ function renderTaskSection(check: TaskCheck, context: RenderContext): string {
     if (task.unreadDocuments?.length) {
         lines.push(
             '',
-            `> ⚠️ Coverage incomplete: not read, so not checked: ${task.unreadDocuments.join('; ')}. Requirements in them may be missing from this PR.`,
+            `> ⚠️ Coverage incomplete: not read, so not checked: ${task.unreadDocuments.map(codeSpan).join('; ')}. Requirements in them may be missing from this PR.`,
         );
     }
     if (verdict.scopeMismatch) {
@@ -350,6 +350,21 @@ function cell(text: string): string {
         .replace(/\|/g, '\\|')
         .replace(/\r?\n+/g, ' ')
         .trim();
+}
+
+/**
+ * Untrusted text (a tracker's document title) as one inline code span: no
+ * Markdown, mention or issue link inside it, and no line break to leave it.
+ */
+function codeSpan(text: string): string {
+    const flat = text.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' ');
+    const longest = Math.max(
+        0,
+        ...(flat.match(/`+/g) ?? []).map((run) => run.length),
+    );
+    const fence = '`'.repeat(longest + 1);
+    const pad = flat.startsWith('`') || flat.endsWith('`') ? ' ' : '';
+    return `${fence}${pad}${flat}${pad}${fence}`;
 }
 
 function escapeLinkText(text: string): string {

@@ -67,18 +67,25 @@ const NOT_CHECKED_BY_REASON: Record<string, string> = {
 };
 
 /** A judge that ran out of time, naming the model and the limit (#2747). */
-const timeoutAdvice = ({
-    model,
-    seconds,
-    overridden,
-}: BusinessLogicTimeout) => {
-    if (!model) {
-        return `The model that checks business logic didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. This is usually temporary: check again.`;
-    }
-    if (overridden) {
-        return `${model}, the model this repository's code review settings use, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. That model wins over Routing: pick a faster one in the repository's code review settings, then check again.`;
-    }
-    return `${model}, the Business Rules model, didn't answer within ${seconds} seconds, so this PR wasn't checked against its task. The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.`;
+const timeoutAdvice = (
+    { model, seconds, overridden }: BusinessLogicTimeout,
+    /** A re-check under a result that still stands: only it went unchecked. */
+    recheck = false,
+) => {
+    const who = !model
+        ? "The model that checks business logic"
+        : overridden
+          ? `${model}, the model this repository's code review settings use,`
+          : `${model}, the Business Rules model,`;
+    const what = recheck
+        ? "so the re-check didn't run."
+        : "so this PR wasn't checked against its task.";
+    const next = !model
+        ? "This is usually temporary: check again."
+        : overridden
+          ? "That model wins over Routing: pick a faster one in the repository's code review settings, then check again."
+          : "The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.";
+    return `${who} didn't answer within ${seconds} seconds, ${what} ${next}`;
 };
 
 /** A label for a code, from the record's own keys only (never `toString`). */
@@ -322,7 +329,7 @@ export function BusinessLogicCard({
                     {skipLabel ? ` (${skipLabel})` : ""}, so the result above
                     still stands.
                     {result.skippedSince.timeout
-                        ? ` ${timeoutAdvice(result.skippedSince.timeout)}`
+                        ? ` ${timeoutAdvice(result.skippedSince.timeout, true)}`
                         : ""}
                 </p>
             )}

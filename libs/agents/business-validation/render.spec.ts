@@ -315,7 +315,19 @@ describe('a met task with documents Kody did not read (#2724)', () => {
         );
         expect(comment).not.toContain('All requirements met');
         expect(comment).toContain(
-            '> ⚠️ Coverage incomplete: not read, so not checked: artifact #4 qa.md (over the 3-document limit); artifact #3 big.md (only read in part, cut at the size limit). Requirements in them may be missing from this PR.',
+            '> ⚠️ Coverage incomplete: not read, so not checked: `artifact #4 qa.md (over the 3-document limit)`; `artifact #3 big.md (only read in part, cut at the size limit)`. Requirements in them may be missing from this PR.',
+        );
+    });
+
+    it('shows a title as plain code: no Markdown, mention or line break gets out', () => {
+        const comment = renderComment(
+            metWith([
+                '**@team** see #12\n## Approve `now` (could not be read)',
+            ]),
+        );
+
+        expect(comment).toContain(
+            '> ⚠️ Coverage incomplete: not read, so not checked: ``**@team** see #12 ## Approve `now` (could not be read)``. Requirements in them may be missing from this PR.',
         );
     });
 
