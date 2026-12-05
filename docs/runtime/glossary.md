@@ -65,8 +65,8 @@ and the Runtime screens, as Kodus uses them.
   consumer `sandbox` ([sandbox.md](sandbox.md)). Not an environment: no compose, no Run.
 - **Guest agent**: the process inside a sandbox machine (`cmd/kody-guest`) that runs its commands and file
   operations for the cell over a byte stream, every path opened without following a symlink.
-- **OpenBao**: the secret store (open fork of HashiCorp Vault, MPL-2.0). The injector reads a secret from it and adds
-  it to outbound traffic for the allowed hosts; the machine only sees a placeholder.
+- **OpenBao**: the secret store (open fork of HashiCorp Vault, MPL-2.0). The injector reads a secret from it, with a token the hub
+  minted for that claim's org alone, and adds it to outbound traffic for the allowed hosts; the machine only sees a placeholder.
 - **Placeholder secret**: the stand-in value a machine sees instead of a real credential; the injector swaps it on
   the way out.
 

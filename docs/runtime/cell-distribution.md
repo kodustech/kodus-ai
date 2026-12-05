@@ -193,9 +193,10 @@ Not covered:
     - the upstream image by digest (`openbao/openbao:2.7.2@sha256:5046911075e137e154ce49ab051502f4ec7cf367d484ae4a4dce665d9b90561f`), unmodified, MPL-2.0, as its own service, with `IPC_LOCK`;
     - `docker/openbao/config/` (listener, `postgresql` storage, `static` seal, stdout audit, self-init) and `docker/openbao/policies/`;
     - a one-shot that runs `docker/openbao/create-database.sql` against the Postgres it already runs (role `openbao`, database `kodus_openbao`), and `PG*` + `PGPASSFILE` for OpenBao;
-    - generated once and kept across upgrades: the 32-byte unseal key, the TLS key and certificate (names: the service, and the address cells use), the API's and the injector's AppRole role id and secret id (`scripts/runtime/dev-openbao.sh` does this for dev). The unseal key goes in the customer's own backup, apart from the database: without it the database backup cannot be read;
+    - generated once and kept across upgrades: the 32-byte unseal key, the TLS key and certificate (names: the service, and the address cells use), the API's and the hub's AppRole role id and secret id (`scripts/runtime/dev-openbao.sh` does this for dev). The unseal key goes in the customer's own backup, apart from the database: without it the database backup cannot be read;
     - the API's env: `RUNTIME_OPENBAO_ADDR`, `RUNTIME_OPENBAO_CA_FILE`, `RUNTIME_OPENBAO_ROLE_ID_FILE`, `RUNTIME_OPENBAO_SECRET_ID_FILE` (`RUNTIME_OPENBAO_MOUNT`, default `runtime-kv`);
-    - the injector's flags: `-openbao-addr`, `-openbao-ca`, `-openbao-role-id-file`, `-openbao-secret-id-file`; a single-org cell's injector policy narrowed to `runtime-kv/data/orgs/<organizationId>/secrets/+`;
+    - the hub's env: the same `RUNTIME_OPENBAO_*` with the hub's AppRole files (it mints each claim's token; it reads no secret);
+    - the injector's flags: `-openbao-addr` and `-openbao-ca` (it reads with the token the hub mints per claim); a single-org dedicated cell may add `-openbao-role-id-file` and `-openbao-secret-id-file` for a static AppRole whose policy is narrowed to `runtime-kv/data/orgs/<organizationId>/secrets/+`;
     - a network path from each cell host to OpenBao on 8200 (TLS), and from the API.
 
     Kodus Cloud runs the same service with the `awskms` KMS plugin instead of the static key (no longer built in since OpenBao 2.7.0) and its database on the product RDS.

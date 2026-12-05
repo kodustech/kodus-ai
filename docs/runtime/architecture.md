@@ -76,7 +76,7 @@ The hub and its cells may run different releases. At hello the hub accepts a cel
 | Runtime Postgres `runtime.*` (runs projection, setups, lessons, stream) | runtime-worker | API and product worker through `kodus_runtime_reader` (`scripts/runtime/runtime-reader-grants.sql`) |
 | `runtime_claims`, cell directory | runtime-hub (`hub/hub-store.ts`) | runtime-worker (read-only) |
 | Product Postgres Runtime tables (settings, environments, targets, publications, budgets) | API and product worker (TypeORM) | the same; the hub reads secret references through its own role |
-| OpenBao | API (write-only role) | injector (read-only role) |
+| OpenBao | API (write-only role) | injector (the claim's own token, minted by the hub for one org; the hub's role reads nothing) |
 | Evidence object store | runtime-worker's evidence server | API (signed reads) |
 
 ## Data lifecycle

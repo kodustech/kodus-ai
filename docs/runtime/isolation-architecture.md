@@ -187,7 +187,7 @@ capabilities. What differs is what a topology needs next to it:
   - `kubernetes`: a RuntimeClass, or a KVM node pool.
 - **Offline bundle** for air-gapped installs: every image and kit in one OCI layout, loaded into the customer's
   registry, with the same digests.
-- **OpenBao**: in the installer for every profile, with storage on the Postgres it already ships.
+- **OpenBao**: in the installer for every profile, with storage on the Postgres it already ships. A cell holds no standing identity on it: the hub mints a short-lived token per claim that reads that claim's org alone ([sandbox.md](sandbox.md) "Secrets: OpenBao").
 
 The installer exposes these as **profiles**. The cell refuses to start when its profile's requirements are not met,
 and says which one is missing.

@@ -7,7 +7,7 @@ The per-claim egress policy: the cell agent builds and signs it (ed25519), and t
 - Signing: `Sign`, `Verify` (the exact bytes, unknown fields refused, expiry), `Signed`, `ErrBadSignature`.
 - What the components keep: `Store` (`Put`, `Delete` with a tombstone, `Sweep`, `ForSource`, `ForClaim`, `Claims`), `ErrStale`.
 - Per-host questions: `Allows`, `Injects`, `PinsGo`, `PinsImage`; the inspected tier `inspect.go` `InspectRule.Permits`, `Inspects`, `InspectsFrom`; the image builder `build.go` `FromBuild`, `BuildRefuses`.
-- Org secrets as placeholders: `secrets.go` `Secret`, `NewPlaceholder`, `ValidPlaceholder`, `SecretsFor`, `Placeholders`.
+- Org secrets as placeholders: `secrets.go` `Secret`, `NewPlaceholder`, `ValidPlaceholder`, `SecretsFor`, `Placeholders`; the claim's OpenBao token `SecretToken` (prints as redacted; `ClaimPolicy.SecretToken`, `WithoutSecretToken`, `ValidSecretToken`).
 - The cell's own names: `AppHost`, `MirrorHost`.
 
 ## Does not own
@@ -20,6 +20,7 @@ The per-claim egress policy: the cell agent builds and signs it (ed25519), and t
 - An inspected host lets out only GET and HEAD with no body, under its paths and none of its except paths, with a bounded URI; an opaque URL or empty path is refused, never defaulted. A git push is refused everywhere (S-56, S-57).
 - Only sources whose machines trust the cell CA are inspect sources; from any other, TLS to an inspected host stays SNI passthrough. The image builder reaches only its passthrough hosts unless it trusts the cell CA ([`../../AGENTS.md`](../../AGENTS.md) "Untrusted input").
 - A source belongs to one claim. A re-push replaces a policy only when it is not older; a deleted claim's tombstone keeps a replayed policy out until it would have expired.
+- `SecretToken` is in the injector's copy of a policy only (`control.Pusher`), only with secrets that survived the deny list, never on a sealed policy, and `ClaimPolicy` logs as its ids alone.
 - `Verify` refuses unknown fields: a new field is `omitempty`, and the components that verify it ship before the agent that signs it.
 
 ## Where new code goes

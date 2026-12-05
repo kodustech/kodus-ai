@@ -53,15 +53,32 @@ them to OpenBao; a value never returns to a screen or a log.
   ([static seal](https://openbao.org/docs/configuration/seal/static/)); losing it loses the vault, so it goes in the
   customer's own backup, apart from Postgres. Kodus Cloud: the `awskms` plugin with the AWS KMS key of the deployment.
 - Bootstrap: [self-initialization](https://openbao.org/docs/configuration/self-init/) on the first start
-  (`docker/openbao/config/initialize.hcl`): KV v2 at `runtime-kv`, the two policies, an AppRole per client. No root
-  token survives it and none is ever printed.
+  (`docker/openbao/config/initialize.hcl`): KV v2 at `runtime-kv`, the API's and the hub's policies and AppRoles, and
+  the token role `runtime-claim`. No root token survives it and none is ever printed. A store that was initialized
+  before the per-claim token change runs `scripts/runtime/openbao-claim-tokens-migrate.sh` once (it needs an admin
+  token for that one run).
 - Layout: `runtime-kv/data/orgs/<organizationId>/secrets/<secretId>`, the record
   `{value, hosts, organizationId, secretId}`. The injector refuses any other shape, an org or id that is not the
   path's, a value that would break a header, and a host not in `hosts`.
-- Policies (`docker/openbao/policies/`): the API (`kodus-runtime-api`) has create, update, patch on the data path and
-  delete on the metadata path, and no read or list anywhere: it cannot read a value back. The injector
-  (`kodus-runtime-injector`) has read on the data path only. A dedicated cell (self-hosted, or one org's own cell)
-  narrows the org segment to its own organization id.
+- Who reads (`docker/openbao/policies/`): no standing identity of a cell. The API (`kodus-runtime-api`) has create,
+  update, patch on the data path and delete on the metadata path, and no read or list anywhere: it cannot read a
+  value back. The hub (`kodus-runtime-hub` AppRole) reads no secret either: it may write the policy of one org
+  (`sys/policies/acl/runtime-org-*`), create tokens through the role `runtime-claim`, and revoke or look up a token by
+  its accessor. For each claim that carries secrets the hub mints a token whose only policy is
+  `runtime-org-<organizationId>`: read on `runtime-kv/data/orgs/<organizationId>/secrets/+`. The token role makes it an
+  orphan, not renewable, with no default policy, unlimited uses, and allows no policy outside `runtime-org-*`
+  (`allowed_policies_glob`); the hub sets its TTL to the claim's ceiling (`hardExpiresAt`, the pool's
+  `perRun.maxRunMinutes` for a Run) plus five minutes, never past the role's six hours. OpenBao itself refuses the
+  rest: a token for org A gets 403 on org B's path, on an org whose id merely starts with A's, and on any write, list,
+  mint, renew or policy read (`TestOpenBaoAsShippedHoldsOrgSecretsForTheInjector`, `claim-secret-tokens.integration.spec.ts`).
+  Per-org policies, written by the hub on first use (again after ten minutes, in case the store was rebuilt), because
+  an ACL policy templated on the token cannot name the org: OpenBao templates read the identity entity and its
+  aliases, not the token's metadata ([ACL policy templating](https://openbao.org/docs/concepts/policies/#templated-policies),
+  [token roles](https://openbao.org/docs/api/auth/token/)), and an entity per org with a
+  mount-accessor-bound template is more moving parts for the same guarantee.
+- A dedicated cell (self-hosted, or one org's own cell) may instead keep a static AppRole for its injector, narrowed to
+  its own organization id (`docker/openbao/policies/kodus-runtime-injector-dedicated.hcl.example`; the injector's
+  `-openbao-role-id-file` and `-openbao-secret-id-file`). The shared store has no such AppRole.
 - A customer with its own Vault or OpenBao points the injector at it (`-openbao-addr`, same layout and policy).
 
 How a secret reaches a request, and only that request:
@@ -73,7 +90,13 @@ How a secret reaches a request, and only that request:
    role `kodus_runtime_secrets_reader` may read those columns and nothing else,
    `scripts/runtime/runtime-secrets-reader-grants.sql`, `RUNTIME_PRODUCT_SECRETS_READ_URL`) and sends them in
    `claim.acquire` and `sandbox.acquire` `secrets: [{id, name, hosts}]` (at most 100), only to a cell whose hello
-   names the feature `secrets` (a cell advertises it only when it pushes egress policies). Never to the PR side of a
+   names the feature `secrets` (a cell advertises it only when it pushes egress policies). With them goes
+   `secretsToken`, the token minted for that claim (above), only to a cell whose hello names `secretToken` and only
+   with secrets: a cell without that feature gets the secrets alone (a dedicated cell reads with its static
+   AppRole), and when the hub cannot mint (OpenBao unreachable) the claim starts with no secrets and the hub logs
+   `claim.secrets.token_unminted`. The hub keeps the accessor in memory (never Postgres) and revokes it when the claim
+   leaves its live states (`claim.secrets.token_unrevoked` when that fails: the TTL is the backstop); no token is
+   ever logged. Never to the PR side of a
    fork, nor of a pull request a bot account opened (Dependabot, Renovate, a GitHub App: code nobody in the org
    reviewed; the product reads the author from the Git API and the worker marks the claim `forkPullRequest`, Run and
    suite shards alike, with no maintainer approval asked); to a sandbox only when its caller opens it with `secrets: true` (a review sandbox holds any PR's code).
@@ -81,7 +104,11 @@ How a secret reaches a request, and only that request:
    `policy.NewPlaceholder`), new per claim (`internal/agent/org_secrets.go`). The machine gets the placeholder in the
    env var named after the secret: every compose service's environment (Run sides and setups) and every sandbox
    exec's env. The signed claim policy carries `secrets: [{id, placeholder, hosts}]` (`agent.PolicySpec`);
-   `policy.Build` puts those hosts on the allowlist and on `credentialHosts`. A host the platform denies is dropped,
+   `policy.Build` puts those hosts on the allowlist and on `credentialHosts`. The agent takes `secretsToken` out of the
+   acquire (the claim's record never holds it) and signs it into the policy it pushes to the injector alone
+   (`policy.ClaimPolicy.SecretToken`, a type that prints as redacted; the proxy and the resolver get the policy
+   without it); a policy with no secret left, a sealed one or a malformed token carries none, and the token is gone
+   from the injector with the claim's policy. A host the platform denies is dropped,
    and a secret left with no host is not handed to the claim at all (logged `claim.secrets.dropped`).
    Naming: the env var is the secret's name (`^[A-Z][A-Z0-9_]{0,63}$`; the id is the name in lower case, so two
    secrets of an org never collide). A name the machine's tooling owns (`PATH`, `HOME`, the proxy and TLS variables,
@@ -92,7 +119,9 @@ How a secret reaches a request, and only that request:
 3. A credentialed host goes to the injector, which terminates the machine's TLS with the cell CA, as it already did
    for credentials. The machines of a claim with secrets trust that CA through the files the cell mounts in them
    ("The machine trusts the injector" below). In plaintext it swaps a placeholder of a secret allowed for
-   that host for the value read from OpenBao (no cache), in any header, Authorization Bearer and Basic included, and
+   that host for the value read from OpenBao (no cache) with that claim's token (`injector.WithClaimToken`; it never
+   falls back to a static identity once a claim has a token, and a claim with neither is refused
+   `no_claim_token`), in any header, Authorization Bearer and Basic included, and
    goes on over its own verified TLS to the address the proxy validated. The URI and the body are sent as written.
 4. A placeholder of a secret not allowed for that host, or a real value the machine should never have known, raises
    `credential_exfiltration` and the request stops. A deleted secret, or one whose host was removed, is refused on

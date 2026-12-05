@@ -4,7 +4,7 @@ The policy control protocol between the cell agent and the data-plane components
 
 ## Owns
 - The server side: `control.go` `Server` (`Register`, `Handler`; hooks `Enforceable`, `OnPolicy`, `OnDelete`, `DurableDelete`), `SignRemoval`, the headers (`SignatureHeader`, `SignedAtHeader`, `DenyFingerprintHeader`), `MaxRemovalSkew`.
-- The agent's side: `Pusher` (`Push`, `Remove`) over named endpoints (`ParseEndpoints`, `URL`, `RequiredEndpoints`), `ErrDenyListsDiffer`.
+- The agent's side: `Pusher` (`Push` signs the policy twice when it carries a secret token: with it for the injector, without for the proxy and the resolver; `Remove`) over named endpoints (`ParseEndpoints`, `URL`, `RequiredEndpoints`), `ErrDenyListsDiffer`.
 - Reading back what the egress did for a claim: `denied.go` `DeniedReader` (the proxy's `GET /v1/events` and the resolver's `GET /v1/queries`, one entry per host for the failure bundle), `outbound.go` `OutboundReader` (`GET /v1/connections` and refusals in a window, for a probe round's evidence).
 
 ## Does not own
