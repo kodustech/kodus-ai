@@ -1,4 +1,4 @@
-import type { DataSource, QueryRunner } from 'typeorm';
+import type { DataSource, EntityManager, QueryRunner } from 'typeorm';
 
 /** One statement's rows (RETURNING included) and how many rows it touched. */
 export interface SqlResult {
@@ -7,6 +7,7 @@ export interface SqlResult {
 }
 
 export interface Sql {
+    readonly manager?: EntityManager;
     query(text: string, values?: unknown[]): Promise<SqlResult>;
 }
 
@@ -38,6 +39,6 @@ export class TypeOrmSql implements TransactionalSql {
     }
 
     async transaction<T>(fn: (tx: Sql) => Promise<T>): Promise<T> {
-        return this.source.transaction((manager) => fn({ query: (text, values) => run(manager.queryRunner!, text, values) }));
+        return this.source.transaction((manager) => fn({ manager, query: (text, values) => run(manager.queryRunner!, text, values) }));
     }
 }

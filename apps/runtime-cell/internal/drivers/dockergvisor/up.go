@@ -623,7 +623,36 @@ func (b *projectBoot) announce() error {
 func (b *projectBoot) up() error {
 	d, ctx := b.d, b.ctx
 	b.upAt = d.clock.Now()
+	if b.req.AppEnvironment != nil {
+		env, err := b.req.AppEnvironment(ctx)
+		if err != nil {
+			return errors.New("environment credential unavailable")
+		}
+		var project struct {
+			Services map[string]json.RawMessage `json:"services"`
+		}
+		if err := json.Unmarshal(b.canonical, &project); err != nil || len(project.Services) == 0 {
+			return errors.New("missing credential target services")
+		}
+		overrides := map[string]any{}
+		for k, v := range env {
+			env[k] = strings.ReplaceAll(v, "$", "$$")
+		}
+		for service := range project.Services {
+			if service != b.req.ExcludeRunner {
+				overrides[service] = map[string]any{"environment": env}
+			}
+		}
+		b.project.ProcessOverride, err = json.Marshal(map[string]any{"services": overrides})
+		if err != nil {
+			return errors.New("invalid credential bindings")
+		}
+		defer func() { clear(b.project.ProcessOverride); b.project.ProcessOverride = nil }()
+	}
 	if err := b.composeUp(); err != nil {
+		if b.req.AppEnvironment != nil {
+			return errors.New("credential-bearing services could not start")
+		}
 		return err
 	}
 	b.upped = d.clock.Now()

@@ -1,3 +1,4 @@
+import { BakeBindingsSchema, SuiteBindingsSchema } from './environment-bindings';
 import { z } from 'zod';
 
 import { TraceparentSchema } from './trace-context';
@@ -275,6 +276,7 @@ export type RuntimeEnvironmentTemplateRetryRequested = z.infer<typeof RuntimeEnv
 
 /** The product asks the Runtime to (re)build an environment's image from its recipe. */
 export const RuntimeEnvironmentSetupRequestedSchema = z.strictObject({
+    configuration: BakeBindingsSchema.optional(),
     environmentId: id,
     organizationId: id,
     teamId: id,
@@ -512,6 +514,8 @@ export const RuntimeSuiteRequestedSchema = z
          * One more sealed token per claim beyond the first: the cell revokes a download token once it fetched with it,
          * so each shard, the fresh host and the main host need their own (the product mints them with the command).
          */
+        setupKey: z.string().min(1).max(256).optional(),
+        bindings: SuiteBindingsSchema.optional(),
         moreRepoTokens: z.array(SuiteSealedTokenSchema).max(SUITE_MORE_TOKENS_MAX).optional(),
         /** The files the PR changed against its merge base (renames as both paths), and those it removed: the selection and the spec list read them. Absent: unknown, the whole suite runs. */
         changedFiles: z.array(z.string().min(1).max(512)).max(SUITE_CHANGED_FILES_MAX).optional(),
@@ -558,6 +562,8 @@ export const RuntimeSuiteRetriedSchema = z
         repositoryFullName: RepositoryFullNameSchema.optional(),
         /** Sealed download tokens for the new run's claims, minted by the product with the command (bound to `key`). */
         repoToken: SuiteSealedTokenSchema.optional(),
+        setupKey: z.string().min(1).max(256).optional(),
+        bindings: SuiteBindingsSchema.optional(),
         moreRepoTokens: z.array(SuiteSealedTokenSchema).max(SUITE_MORE_TOKENS_MAX).optional(),
     })
     .refine((m) => (m.scope === 'shard') === (m.shard !== undefined), { message: 'a shard retry names its shard; a failed-specs retry names none', path: ['shard'] });

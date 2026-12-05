@@ -558,6 +558,7 @@ export const PreviewOpenSchema = z
         side: PreviewSideSchema,
         sha,
         sealedRepoToken: SealedTokenSchema,
+        appBindings: z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/), SealedTokenSchema).optional(),
         openedBy: id,
         /** Absent (an API from before the settings): decision 3's defaults, no secrets, no cap. */
         policy: PreviewPolicySchema.optional(),

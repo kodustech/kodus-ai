@@ -53,6 +53,19 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
 
     // Two setups of one environment raced and the older one's record arrived last: the product read it as a setup
     // still running and held the next push back. A save of an older request never replaces the newer one's row.
+    it('keeps an admitted setup readable after a later success, a failed rebuild and a worker restart', async () => {
+        const active = setup({state:'active', imageId:'image-a', configurationRevision:'r1'});
+        await setups.save(active);
+        const later = {...active, key:'second', imageId:'image-b', configurationRevision:'r2'};
+        await setups.save(later);
+        await setups.save({...later,key:'failed',state:'blocked'});
+        const reader = new PgEnvironmentSetupStore(new PgSql(() => pool));
+        expect(await reader.getRevision(active.environmentId,active.organizationId,active.key)).toMatchObject({imageId:'image-a',configurationRevision:'r1'});
+        expect(await reader.getRevision(active.environmentId,active.organizationId,'second')).toMatchObject({imageId:'image-b',configurationRevision:'r2'});
+        expect(await reader.getRevision(active.environmentId,'other',active.key)).toBeNull();
+        expect(await reader.getRevision(active.environmentId,active.organizationId,'failed')).toBeNull();
+    });
+
     it('drops the late save of a setup requested before the one the environment already holds', async () => {
         const older = setup({ requestedAt: '2026-11-12T10:00:00.000Z', key: 'older' });
         const newer = setup({ environmentId: older.environmentId, requestedAt: '2026-11-12T10:03:00.000Z', key: 'newer', state: 'active', finishedAt: '2026-11-12T10:08:00.000Z' });

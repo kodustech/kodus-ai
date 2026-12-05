@@ -1,3 +1,4 @@
+import { EnvironmentBindingInputs } from '../environment-binding-inputs.service';
 import type { KeyObject } from 'crypto';
 
 import {
@@ -7,6 +8,7 @@ import {
     HttpException,
     Inject,
     Injectable,
+    Optional,
     Logger,
     NotFoundException,
     ServiceUnavailableException,
@@ -154,6 +156,7 @@ export class RuntimePreviewsService {
         private readonly setups: RuntimeEnvironmentSetupReader,
         @Inject(RUNTIME_RUN_TARGET_STORE_TOKEN)
         private readonly targets: Pick<RunTargetStore, 'get'>,
+        @Optional() private readonly bindings?: EnvironmentBindingInputs,
     ) {}
 
     /** The deployment offers previews only with its preview domain and the grant key (decision 1). */
@@ -242,6 +245,7 @@ export class RuntimePreviewsService {
                 sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId),
                 openedBy: user.uuid!,
                 policy: this.policyOf(settings, env, fork, author.bot),
+                ...await this.previewBindings(env, previewId, !fork && !author.bot),
             })
             .catch(fromPort);
         // Defense in depth over the worker's own scoping: the answer must be this Run's preview.
@@ -261,6 +265,11 @@ export class RuntimePreviewsService {
         };
     }
 
+    private async previewBindings(env: ProductEnvironment | null, previewId: string, trusted: boolean) {
+        if (!env || env.previewSecrets !== 'run' || !trusted) return {};
+        const app = (await this.bindings?.pin(env, previewTokenBinding(previewId), true))?.app;
+        return app ? {appBindings: app} : {};
+    }
     private async sealedToken(orgTeam: { organizationId: string; teamId: string }, repo: { repositoryId: string; repositoryName: string }, previewId: string): Promise<string> {
         let token: string;
         try {
@@ -282,7 +291,7 @@ export class RuntimePreviewsService {
         } catch {
             throw new ServiceUnavailableException('Kodus could not read the pull request. Try again.');
         }
-        return { fork: head?.fork !== false, bot: head ? botAuthored(head) : false };
+        return { fork: head?.fork !== false || head.headSha !== run.headSha, bot: head ? botAuthored(head) : false };
     }
 
     /** The environment, if it is the caller's to preview: every repository of it in the caller's repo scope. */
@@ -340,6 +349,7 @@ export class RuntimePreviewsService {
                 sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId),
                 openedBy: user.uuid!,
                 policy: this.policyOf(settings, env, false),
+                ...await this.previewBindings(env, previewId, true),
             })
             .catch(fromPort);
         if (view.previewId !== previewId || view.environmentId !== env.environmentId) throw notFound();

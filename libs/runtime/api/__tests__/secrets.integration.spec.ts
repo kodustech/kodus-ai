@@ -1,3 +1,5 @@
+import { CreateRuntimeProductSettings2026103000000001 } from '@libs/core/infrastructure/database/typeorm/migrations/2026103000000001-CreateRuntimeProductSettings';
+import { EnvironmentConfiguration2026120500000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120500000000-EnvironmentConfiguration';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { request as httpsRequest } from 'https';
 import { tmpdir } from 'os';
@@ -68,6 +70,9 @@ const audit = (r: RuntimeSecretRecord, action: RuntimeSecretAuditRecord['action'
         await source.initialize();
         const runner = source.createQueryRunner();
         try {
+            await runner.query("CREATE FUNCTION uuid_generate_v4() RETURNS uuid LANGUAGE sql AS 'SELECT gen_random_uuid()'");
+            await new CreateRuntimeProductSettings2026103000000001().up(runner);
+            await new EnvironmentConfiguration2026120500000000().up(runner);
             await new CreateRuntimeSecrets2026111200000010().up(runner);
         } finally {
             await runner.release();

@@ -1,3 +1,4 @@
+import { ClaimBindingSchema } from '@libs/runtime/contracts/environment-bindings';
 import { BrowserExploreRequestSchema } from '@libs/runtime/contracts/browser-exploration';
 import { MemberCleanupPendingError } from '../../shared/errors';
 import { Body, Controller, Get, HttpCode, HttpException, Inject, NotFoundException, Param, Post, UseGuards, UseInterceptors } from '@nestjs/common';
@@ -60,6 +61,7 @@ const AcquireBody = z.strictObject({
     canaries: z.array(ClaimCanarySchema).max(CANARY_SLOTS.length).optional(),
     identity: ClaimRunIdentitySchema.optional(),
     admission: PhysicalAdmissionTicketSchema.optional(),
+    environmentBindings: z.array(ClaimBindingSchema).min(1).max(128).optional(),
     forkPullRequest: z.boolean().optional(),
     previewSecrets: z.boolean().optional(),
     // The other repositories of a multi-repository environment (claim.acquire repos).
@@ -261,6 +263,7 @@ export class InternalController {
                 cwd: z.string().max(1_024).optional(),
                 timeoutMs: z.number().int().min(1).max(600_000),
                 evidence: EvidenceRequestSchema.optional(),
+                suiteBindings: z.literal(true).optional(),
                 executionScope: z.literal('workload').optional(),
                 repository: z.string().regex(REPOSITORY_ALIAS_PATTERN).optional(),
                 service: z.string().regex(EXEC_SERVICE_PATTERN).optional(),
@@ -268,7 +271,7 @@ export class InternalController {
             body,
         );
         return this.hub
-            .exec(ref(claimId, b), { stepId: b.stepId, command: b.command, cwd: b.cwd, timeoutMs: b.timeoutMs, ...(b.evidence ? { evidence: b.evidence } : {}), ...(b.executionScope ? {executionScope:b.executionScope} : {}), ...(b.repository ? { repository: b.repository } : {}), ...(b.service ? { service: b.service } : {}) })
+            .exec(ref(claimId, b), { ...(b.suiteBindings ? { suiteBindings: true as const } : {}), stepId: b.stepId, command: b.command, cwd: b.cwd, timeoutMs: b.timeoutMs, ...(b.evidence ? { evidence: b.evidence } : {}), ...(b.executionScope ? {executionScope:b.executionScope} : {}), ...(b.repository ? { repository: b.repository } : {}), ...(b.service ? { service: b.service } : {}) })
             .catch(mapped);
     }
 

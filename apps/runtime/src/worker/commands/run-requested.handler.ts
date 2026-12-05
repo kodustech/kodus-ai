@@ -1,3 +1,4 @@
+import { admittedSetup } from '../setup/environment-setup.store';
 import { Logger } from '@nestjs/common';
 
 import {
@@ -99,7 +100,7 @@ export class RunRequestedHandler implements CommandHandler {
             req = { ...req, environment: { ...req.environment, recipe } };
         }
         if (!this.setups) return { req };
-        const setup = await this.setups.get(req.environment.environmentId);
+        const setup = await admittedSetup(this.setups,req.environment.environmentId,req.organizationId,req.environment.setupKey);
         // The setup is the environment's, made from its primary: a member's PR is the primary's setup too.
         const primaryId = req.workspace?.find((r) => r.role === 'primary')?.repositoryId ?? req.repository.id;
         if (!setup || setup.organizationId !== req.organizationId || setup.repositoryId !== primaryId || setup.state !== 'active') {

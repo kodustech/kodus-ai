@@ -24,3 +24,7 @@ path "auth/token/revoke-accessor" {
 path "auth/token/lookup-accessor" {
   capabilities = ["update"]
 }
+
+path "sys/policies/acl/runtime-binding-*" {
+  capabilities = ["create", "update"]
+}

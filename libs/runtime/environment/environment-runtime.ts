@@ -1,3 +1,4 @@
+import type { ClaimBinding } from '@libs/runtime/contracts/environment-bindings';
 import type { BlockerFixView } from '@libs/runtime/blockers/catalog';
 import type { BrowserExploreRequest, BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import type { BlockerKind, CellOwner, ClaimConsumer, ClaimSide, Expose as SharedExpose, VmHealth as SharedVmHealth } from '@libs/runtime/contracts/enums';
@@ -17,6 +18,7 @@ export type Consumer = ClaimConsumer;
 export type Expose = SharedExpose;
 
 export interface AcquireRequest {
+    environmentBindings?: ClaimBinding[];
     organizationId: string;
     environmentId: string;
     runId?: string;
@@ -364,6 +366,7 @@ export interface EnvironmentHealth {
 }
 
 export interface ExecRequest {
+    suiteBindings?: true;
     /** Hub-side execution policy only; never sent in a cell frame. */
     executionScope?: 'workload';
     stepId: string;

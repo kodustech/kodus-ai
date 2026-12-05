@@ -130,11 +130,19 @@ func (r Request) ShellLine() string { return r.Limits.prefix() + r.Command }
 // the command somewhere else (docker exec into a sandbox) and must not
 // outlive the deadline.
 func RunArgv(ctx context.Context, req Request, env []string, argv ...string) Result {
+	return RunArgvInput(ctx, req, env, nil, argv...)
+}
+
+// RunArgvInput supplies sensitive process-launch inputs through a pipe, outside argv.
+func RunArgvInput(ctx context.Context, req Request, env []string, input []byte, argv ...string) Result {
 	if req.TimeoutMs <= 0 {
 		req.TimeoutMs = 60_000
 	}
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec,noctx // G204: the caller's fixed argv, run without a shell; run, not CommandContext, kills the whole tree on ctx or timeout
 	cmd.Env = env
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	return run(ctx, req, cmd)
 }
 

@@ -65,6 +65,9 @@ func (a *Agent) sandboxSnapshotOf(ctx context.Context, c *claims.Claim) (driver.
 // claimSnapshot admits a claim.snapshot: the claim's workload kept as a
 // snapshot for its purpose.
 func (a *Agent) claimSnapshot(tctx context.Context, claimID string, b *protocol.ClaimSnapshotBody) error {
+	if c, ok := a.claims.Get(claimID); ok && len(c.Acquire.EnvironmentBindings) > 0 {
+		return nack("snapshot_refused", "claim has environment credentials")
+	}
 	if a.cfg.Parts.Snapshots == nil {
 		return nack("snapshot_unsupported", "this cell's %s driver keeps no memory snapshot", a.cfg.Driver.Kind())
 	}

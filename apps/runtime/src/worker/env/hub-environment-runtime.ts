@@ -1,3 +1,4 @@
+import { ClaimBindingSchema, type ClaimBinding, type SealedEnvironmentBindings } from '@libs/runtime/contracts/environment-bindings';
 import { DEFAULT_RESET_TIMEOUT_MS } from './ready-check';
 import { BROWSER_ROUND_GRACE_MS } from '@libs/runtime/contracts/evidence';
 import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, BrowserExploreResultSchema, type BrowserExploreRequest, type BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
@@ -227,6 +228,7 @@ export class HubEgressPolicyPusher {
 
 /** What one environment client carries that AcquireRequest does not. The repo token stays sealed here. */
 export interface HubRunContext {
+    bindings?: SealedEnvironmentBindings;
     admissionTicket?: PhysicalAdmissionTicket;
     /**
      * The least isolation every claim of this client asks when the request
@@ -469,6 +471,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
 
     private async sendAcquire(req: AcquireRequest, timeoutMs: number): Promise<Claim | Blocked> {
         // A pair split across hosts holds one ticket per side: the side's own host's.
+        const environmentBindings = this.bindingsOf(req);
         const ticket = this.run.admissionTicket && ticketOfSide(this.run.admissionTicket, req.ref?.side ?? '');
         // A physical admission names the claims of its Run: a base built cold is none of them, so none is asked.
         if (ticket && req.skipBake) return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'skip_bake_unsupported', message: 'a physically admitted Run takes no claim outside its admission' }] };
@@ -502,7 +505,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             const fetch = this.fetchOf(req);
             if ('status' in fetch) return fetch;
             try {
-                const outcome = await this.hub.post<Claim | Blocked>(url, `/internal/cells/${encodeURIComponent(ticket.cellId)}/acquire`, { ...wireOf(req), ...(ticket.size ? { size: ticket.size } : {}), admission: ticket, expose: this.run.expose, ...fetch }, this.run.correlationId, timeoutMs);
+                const outcome = await this.hub.post<Claim | Blocked>(url, `/internal/cells/${encodeURIComponent(ticket.cellId)}/acquire`, { ...wireOf(req), ...(environmentBindings.length ? { environmentBindings } : {}), ...(ticket.size ? { size: ticket.size } : {}), admission: ticket, expose: this.run.expose, ...fetch }, this.run.correlationId, timeoutMs);
                 if ('status' in outcome && outcome.status === 'blocked' && outcome.blockers.some((b) => b.signature === 'admission_ticket_invalid' || b.signature === 'admission_ticket_required')) return capacityBlocked({ refused: 'no_capacity' });
                 return outcome;
             } catch (error) {
@@ -544,7 +547,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         return this.hub.post(
             cell.replicaUrl,
             `/internal/cells/${encodeURIComponent(cell.cellId)}/acquire`,
-            { ...wireOf(req), ...(size ? { size } : {}), expose: this.run.expose, ...fetch },
+            { ...wireOf(req), ...(environmentBindings.length ? { environmentBindings } : {}), ...(size ? { size } : {}), expose: this.run.expose, ...fetch },
             this.run.correlationId,
             timeoutMs,
         );
@@ -557,6 +560,27 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
      * inside the acquire step, for this one call; never returned, stored or
      * logged. A repository without a token blocks the claim before any is opened.
      */
+    private bindingsOf(req: AcquireRequest): ClaimBinding[] {
+        const grants = this.run.bindings;
+        if (!grants || req.forkPullRequest || req.ref.side === 'setup' || (req.consumer !== 'runtime' && req.consumer !== 'suite' && !(req.consumer === 'preview' && req.previewSecrets))) return [];
+        const rows: ClaimBinding[] = [];
+        const add = (consumer: ClaimBinding['consumer'], name: string, sealed: string, target: { service?: string; header?: string; scheme?: string } = {}) => {
+            const ref = JSON.parse(this.secrets.open(sealed, this.run.tokenBinding));
+            if (ref.organizationId !== req.organizationId || ref.environmentId !== req.environmentId || ref.consumer !== consumer || ref.destination !== name)
+                throw new Error('Environment credential binding does not match this claim');
+            if (consumer === 'probe' && (ref.header !== target.header || ref.service !== target.service || ref.scheme !== target.scheme))
+                throw new Error('Credential target does not match this probe');
+            rows.push(ClaimBindingSchema.parse({ consumer, name, ref: ref.ref, version: ref.version, ...target }));
+        };
+        for (const [name, reference] of Object.entries(grants.app ?? {})) add('app', name, reference, req.consumer === 'suite' ? { service: grants.suiteService } : {});
+        if (req.consumer === 'suite') {
+            for (const [name, reference] of Object.entries(grants.suite ?? {})) add('suite', name, reference, { service: grants.suiteService });
+        } else if (req.consumer === 'runtime') {
+            for (const [name, { reference, ...target }] of Object.entries(grants.roles ?? {})) add('probe', name, reference, target);
+        }
+        return rows;
+    }
+
     private fetchOf(req: AcquireRequest): { repo: RepoRef; repoToken: string; repos?: ClaimRepo[] } | Blocked {
         const ws = this.run.workspace;
         if (!ws) {

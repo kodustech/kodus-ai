@@ -34,6 +34,7 @@ export const ORGANIZATION_PURGE_TABLES: ReadonlyArray<readonly [table: string, c
     ['runtime_env_sessions', 'organization_id'],
     ['runtime_env_steps', 'organization_id'],
     ['runtime_env_templates', 'org_id'],
+    ['runtime_environment_serving_revisions', 'organization_id'],
     ['runtime_environment_setups', 'organization_id'],
     ['runtime_kept_build_hosts', 'org_id'],
     ['runtime_kept_check_results', 'org_id'],

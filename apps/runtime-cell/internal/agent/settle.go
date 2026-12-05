@@ -38,7 +38,9 @@ func (a *Agent) bringUp(ctx context.Context, c *claims.Claim, hard time.Time) {
 		a.observeClaims()
 		a.countReady(ctx, c)
 		// Its first round's reset may be a swap (spares.go).
-		a.bootSpare(c)
+		if !c.HasAppBindings() {
+			a.bootSpare(c)
+		}
 		body := a.readyBody(c)
 		c.Log.Info("claim.ready", timingAttrs(body.Timing)...)
 		if err := a.deliver(ctx, c, "claim.ready", body); err != nil {

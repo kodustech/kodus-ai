@@ -135,7 +135,7 @@ export const orgOf = (user: Partial<IUser>) => {
 
 export const validId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 128;
 
-interface EnvironmentSource {
+export interface EnvironmentSource {
     environmentId: string;
     name?: string;
     organizationId: string;
@@ -403,7 +403,7 @@ export class EnvironmentViewBuilder {
             this.buildCacheOf(env, ours),
             this.templateRetryOf(env),
         ]);
-        const storedRecipe = env.submittedRecipe?.content ?? ours?.recipe?.content;
+        const storedRecipe = env.submittedRecipe?.content ?? ours?.recipe?.baseContent ?? ours?.recipe?.content;
         const parsedRecipe = storedRecipe ? parseRecipe(storedRecipe) : undefined;
         const setupBoots = setupBootMetrics(ours?.boots, since);
         const state = effectiveState(env, ours);
@@ -458,7 +458,7 @@ export class EnvironmentViewBuilder {
                                         state: ours.recipe.state,
                                         ...(parsedRecipe?.ok ? { variableNames: Object.keys(parsedRecipe.recipe.env).sort() } : {}),
                                         ...(ours.recipe.digest ? { digest: ours.recipe.digest } : {}),
-                                        ...(ours.recipe.content ? { content: ours.recipe.content } : {}),
+                                        ...(ours.recipe.content ? { content: ours.recipe.baseContent ?? ours.recipe.content } : {}),
                                         ...(ours.recipe.files?.length ? { files: ours.recipe.files.map((f) => ({ path: f.path, content: f.content })) } : {}),
                                         ...(ours.recipe.origin && recipeOutsideRepository(ours.recipe.origin)
                                             ? {

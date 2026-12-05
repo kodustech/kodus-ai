@@ -54,6 +54,7 @@ const (
 	FeatureBakeOutcome           = "bakeOutcome"
 	FeatureBuildManifests        = "buildManifests"
 	FeatureSecretToken           = "secretToken"
+	FeatureEnvironmentBindings   = "environmentBindings"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -107,6 +108,7 @@ var CellFeatures = []string{
 	FeatureBakeOutcome,
 	FeatureBuildManifests,
 	FeatureSecretToken,
+	FeatureEnvironmentBindings,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):

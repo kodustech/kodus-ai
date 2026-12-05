@@ -1,3 +1,4 @@
+import { ClaimBindingSchema } from '@libs/runtime/contracts/environment-bindings';
 import { z } from 'zod';
 import { BrowserExploreRequestSchema, BrowserExploreResultSchema } from '@libs/runtime/contracts/browser-exploration';
 
@@ -453,6 +454,7 @@ export const CELL_FEATURES = [
     // AppRole) gets the secrets without a token. A strict decoder refuses the field, so the hub sends it only to a cell
     // that names this. At the end, like the features before it.
     'secretToken',
+    'environmentBindings',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -1079,6 +1081,8 @@ export const MessageBodySchemas = {
         // The org's secrets by reference (feature secrets): the cell gives
         // each a placeholder in the machines' env, the injector swaps it for
         // the value on the secret's hosts. Never the PR side of a fork.
+        environmentBindings: z.array(ClaimBindingSchema).min(1).max(128).optional(),
+        bindingToken: ClaimSecretsTokenSchema.optional(),
         secrets: z.array(ClaimSecretSchema).min(1).max(MAX_CLAIM_SECRETS).optional(),
         // Feature secretToken: the token the injector reads these secrets with, for this claim only (sent only with secrets).
         secretsToken: ClaimSecretsTokenSchema.optional(),
@@ -1093,6 +1097,9 @@ export const MessageBodySchemas = {
     }).refine((b) => claimSecretsError(b.secrets) === undefined, {
         message: 'each secret once, its id the lower case of its name',
         path: ['secrets'],
+    }).refine((b) => !!b.bindingToken === !!b.environmentBindings?.length && (!b.environmentBindings || b.consumer !== 'setup'), {
+        message: 'environment bindings require claim authority on an execution claim',
+        path: ['environmentBindings'],
     }).refine((b) => b.secretsToken === undefined || (b.secrets?.length ?? 0) > 0, {
         message: 'a secrets token goes with secrets',
         path: ['secretsToken'],
@@ -1220,6 +1227,7 @@ export const MessageBodySchemas = {
     'browser.explore': z.strictObject({ stepId: z.uuid(), request: BrowserExploreRequestSchema }),
     'probe.run': z.strictObject({ stepId: z.uuid(), probe: ProbeSchema, evidence: EvidenceRequestSchema.optional() }),
     'exec': z.strictObject({
+        suiteBindings: z.literal(true).optional(),
         stepId: z.uuid(),
         command: z.string().min(1).max(16_384),
         cwd: z.string().max(1_024).optional(),

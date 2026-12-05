@@ -1,0 +1,239 @@
+import { previousSuiteOverrides } from '../../domain/environment-configuration';
+import { isDeepStrictEqual } from 'node:util';
+import { RuntimeSetupRequester } from '../runtime-setup-requester.service';
+import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
+import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
+import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
+import { environmentRepositoryIds, RuntimeEnvironmentMembers } from '../environment-members.service';
+import type { RuntimeAuthorization } from '../run-access.service';
+import { randomUUID } from 'crypto';
+import {
+    BadRequestException,
+    ConflictException,
+    ForbiddenException,
+    Inject,
+    Injectable,
+    NotFoundException,
+    ServiceUnavailableException,
+} from '@nestjs/common';
+import type { EnvironmentConfiguration, VariableFields } from '@libs/runtime/contracts/views/environment-configuration';
+import { recipeOutsideRepository } from '@libs/runtime/contracts/runtime-commands';
+import { parseRecipe } from '@libs/runtime/protocol/recipe';
+import {
+    accountFields,
+    bakeBindings,
+    ConfigurationConflict,
+    ENVIRONMENT_CONFIGURATION_STORE,
+    invalid,
+    MissingConfigurationEnvironment,
+    validateDestinations,
+    variableFields,
+    type AccountRecord,
+    type BindingCollection,
+    type BindingOwner,
+    type CredentialPointer,
+    type EnvironmentConfigurationStore,
+    type VariableRecord,
+} from '../../domain/environment-configuration';
+import {
+    RUNTIME_ENVIRONMENT_SETUP_READER,
+    RUNTIME_PRODUCT_ENVIRONMENT_STORE,
+    type ProductEnvironmentStore,
+    type RuntimeEnvironmentSetupReader,
+} from '../../domain/ports';
+import {
+    InvalidRuntimeSecretError,
+    RUNTIME_SECRET_STORE,
+    RUNTIME_SECRET_VAULT,
+    RuntimeSecretVaultUnavailableError,
+    validateSecretValue,
+    type RuntimeSecretStore,
+    type RuntimeSecretVaultPort,
+} from '../../domain/secrets';
+
+type Caller = BindingOwner & { actor: string; credentials: boolean; user: Partial<IUser> };
+type Mutation = 'create' | 'edit' | 'rotate' | 'delete';
+function metadata<T extends CredentialPointer>({ secretRef: _ref, secretVersion: _version, ...fields }: T) {
+    return fields;
+}
+
+@Injectable()
+export class EnvironmentConfigurationUseCase {
+    constructor(
+        @Inject(AuthorizationService) private readonly authorization: RuntimeAuthorization,
+        private readonly setupRequester: RuntimeSetupRequester,
+        private readonly members: RuntimeEnvironmentMembers,
+        @Inject(ENVIRONMENT_CONFIGURATION_STORE) private readonly store: EnvironmentConfigurationStore,
+        @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: ProductEnvironmentStore,
+        @Inject(RUNTIME_ENVIRONMENT_SETUP_READER) private readonly setups: RuntimeEnvironmentSetupReader,
+        @Inject(RUNTIME_SECRET_STORE) private readonly shared: RuntimeSecretStore,
+        @Inject(RUNTIME_SECRET_VAULT) private readonly vault: RuntimeSecretVaultPort,
+    ) {}
+    private async authorize(caller: Caller, action: Action) {
+        const env = await this.environments.get(caller.organizationId, caller.environmentId);
+        if (!env) throw new NotFoundException('Environment not found');
+        await this.authorization.ensure({
+            user: caller.user,
+            action,
+            resource: ResourceType.RuntimeEnvironment,
+            repoIds: await environmentRepositoryIds(this.members, env),
+        });
+        return env;
+    }
+    async view(caller: Caller): Promise<EnvironmentConfiguration> {
+        const { organizationId, environmentId } = caller;
+        const environment = await this.authorize(caller, Action.Read);
+        const [bindings, setup, shared] = await Promise.all([
+            this.store.list(caller),
+            this.setups.get(organizationId, environmentId),
+            caller.credentials ? this.shared.list(organizationId) : [],
+        ]);
+        const recipe = setup?.recipe?.content ? setup.recipe : (setup?.serving?.recipe ?? setup?.recipe);
+        const parsed = parseRecipe(
+            recipe?.baseContent ?? recipe?.content ?? environment.submittedRecipe?.content ?? '',
+        );
+        const inheritedVariables: VariableFields[] = [];
+        if (parsed.ok) {
+            for (const [scope, vars] of [
+                ['app', parsed.recipe.env],
+                ['e2e', parsed.recipe.suite?.env],
+            ] as const) {
+                for (const [name, plainValue] of Object.entries(vars ?? {}))
+                    inheritedVariables.push({ name, plainValue, kind: 'plain', scope });
+            }
+        }
+        return {
+            variables: bindings.variables.map(metadata),
+            accounts: bindings.accounts.map(metadata),
+            shared: shared.map(({ name, hosts }) => ({ name, hosts })),
+            inheritedVariables,
+            inheritedRoles: parsed.ok ? (parsed.recipe.roles ?? {}) : {},
+            recipeSource:
+                recipe && !recipeOutsideRepository(recipe.origin)
+                    ? (recipe.path ?? '.kodus/workspace.yaml')
+                    : 'Saved recipe',
+            canManageCredentials: caller.credentials,
+            ...(bindings.setupRevision
+                ? {
+                      setupStatus: {
+                          requested: bindings.setupRevision,
+                          active:
+                              setup?.state === 'active'
+                                  ? setup.configurationRevision
+                                  : setup?.serving?.configurationRevision,
+                          failed: setup?.state === 'blocked' && setup.configurationRevision === bindings.setupRevision,
+                      },
+                  }
+                : {}),
+        };
+    }
+    async change(
+        caller: Caller,
+        collection: BindingCollection,
+        action: Mutation,
+        id: string | undefined,
+        body: Record<string, unknown>,
+    ) {
+        if (!body || typeof body !== 'object' || Array.isArray(body))
+            throw new BadRequestException('A binding is required');
+        const env = await this.authorize(caller, Action.Update);
+        try {
+            return await this.store.change(caller, async (tx) => {
+                const current = id ? tx.bindings[collection].find((row) => row.id === id) : undefined;
+                if (action !== 'create' && !current) throw new NotFoundException('Binding not found');
+                if (
+                    (collection === 'accounts' ||
+                        body.kind === 'secret' ||
+                        (current && 'kind' in current && current.kind === 'secret')) &&
+                    !caller.credentials
+                )
+                    throw new ForbiddenException('Credential management requires an organization owner');
+                if (current && current.version !== body.version)
+                    throw new ConfigurationConflict('This binding changed. Reload before saving.');
+                const nextVersion = (current?.version ?? 0) + 1;
+                const bindingId = current?.id ?? randomUUID();
+                const before = bakeBindings(tx.bindings.variables, '');
+                let variables = tx.bindings.variables;
+                if (action === 'delete') {
+                    if (collection === 'variables') variables = variables.filter((v) => v.id !== id);
+                    if (collection === 'variables' && tx.bindings.accounts.some((a) => a.variableId === id))
+                        throw new ConfigurationConflict('An account still uses this secret');
+                    await tx.remove(collection, bindingId);
+                } else {
+                    const input = action === 'rotate' ? { ...current } : { ...current, ...body };
+                    const fields = collection === 'variables' ? variableFields(input) : accountFields(input);
+                    if (
+                        current &&
+                        (('kind' in current && 'kind' in fields && fields.kind !== current.kind) ||
+                            ('method' in current && 'method' in fields && fields.method !== current.method))
+                    )
+                        return invalid('Create a new binding to change its kind or method');
+                    const owns =
+                        'kind' in fields
+                            ? fields.kind === 'secret'
+                            : fields.method !== 'login_command' && !fields.variableId;
+                    const write = owns && (action === 'rotate' || !current?.secretRef);
+                    if (!write && (action === 'rotate' || body.value !== undefined))
+                        return invalid('Rotate the credential at its source');
+                    const value = write ? validateSecretValue(body.value) : undefined;
+                    const row = {
+                        ...fields,
+                        id: bindingId,
+                        version: nextVersion,
+                        updatedBy: caller.actor,
+                        updatedAt: new Date().toISOString(),
+                        secretRef: write ? randomUUID() : owns ? (current?.secretRef ?? null) : null,
+                        secretVersion: write
+                            ? (current?.secretVersion ?? 0) + 1
+                            : owns
+                              ? (current?.secretVersion ?? null)
+                              : null,
+                    };
+                    const bindings = { ...tx.bindings };
+                    if (collection === 'variables')
+                        bindings.variables = [...bindings.variables.filter((r) => r.id !== id), row as VariableRecord];
+                    else bindings.accounts = [...bindings.accounts.filter((r) => r.id !== id), row as AccountRecord];
+                    validateDestinations(bindings, tx.sharedNames);
+                    variables = bindings.variables;
+                    await tx.save(collection, row);
+                    if (write) {
+                        if (!value || value.length < 8 || value.includes('\t'))
+                            return invalid('Use at least eight printable characters for test credentials');
+                        if (!this.vault.writeEnvironment) throw new RuntimeSecretVaultUnavailableError();
+                        await this.vault.writeEnvironment(
+                            caller.organizationId,
+                            caller.environmentId,
+                            row.secretRef!,
+                            row.secretVersion!,
+                            value!,
+                        );
+                    }
+                }
+                const after = bakeBindings(variables, '');
+                if (!isDeepStrictEqual(before, after)) {
+                    const at = new Date();
+                    const revision = randomUUID();
+                    const command = await this.setupRequester.command(env, caller.user, { key: revision }, at, {
+                        ...after,
+                        revision,
+                    });
+                    await tx.queueSetup(
+                        command,
+                        at,
+                        revision,
+                        previousSuiteOverrides(tx.bindings.variables, variables),
+                    );
+                }
+                await tx.audit(bindingId, nextVersion, action, caller.actor);
+                return { id: bindingId, version: nextVersion };
+            });
+        } catch (e) {
+            if (e instanceof InvalidRuntimeSecretError) throw new BadRequestException(e.message);
+            if (e instanceof ConfigurationConflict) throw new ConflictException(e.message);
+            if (e instanceof MissingConfigurationEnvironment) throw new NotFoundException('Environment not found');
+            if (e instanceof RuntimeSecretVaultUnavailableError)
+                throw new ServiceUnavailableException('Credential store unavailable');
+            throw e;
+        }
+    }
+}

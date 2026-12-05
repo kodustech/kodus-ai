@@ -1,3 +1,4 @@
+import { servingSetup } from '@libs/runtime/run/environment-setup';
 import type { Lesson } from '@libs/runtime/blockers/lessons';
 import { PgLessonReads } from '@libs/runtime/blockers/pg-lesson.store';
 import { MAX_RUN_LIST_LIMIT, type EnvironmentSetupRecord, type RunKey, type RunListFilter, type RunReadOptions, type RunScope, type RuntimeRunProjection } from '@libs/runtime/run';
@@ -215,15 +216,17 @@ export class ProjectionEnvironmentReader implements RuntimeEnvironmentReader {
             [environmentId, organizationId],
         );
         const run = res.rows[0] as { team_id: string | null; repository_id: string | null; image_id: string | null } | undefined;
-        const ready = setup && setup.state === 'active' ? setup : null;
+        const serving = servingSetup(setup);
+        const ready = serving && serving.state === 'active' ? serving : null;
         if (!run && !ready) return null;
         const imageId = ready?.imageId ?? run?.image_id ?? undefined;
-        const expose = setup?.expose;
+        const expose = ready?.expose ?? setup?.expose;
         return {
             environmentId,
             organizationId,
             teamId: run?.team_id ?? '',
             repositoryId: run?.repository_id ?? setup?.repositoryId ?? '',
+            ...(ready?.key ? { setupKey: ready.key, configurationRevision: ready.configurationRevision, servingRecipe: {sha:ready.sha,recipe:ready.recipe} } : {}),
             ...(imageId ? { imageId } : {}),
             ...(expose?.length ? { expose } : {}),
         };

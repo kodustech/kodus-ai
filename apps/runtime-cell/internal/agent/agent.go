@@ -415,6 +415,9 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 			continue
 		}
 		// Only a driver that runs the project's own containers can target one.
+		if feature == protocol.FeatureEnvironmentBindings && (a.cfg.BindingReader == nil || !caps.ExecService) {
+			continue
+		}
 		if feature == protocol.FeatureExecService && !caps.ExecService {
 			continue
 		}

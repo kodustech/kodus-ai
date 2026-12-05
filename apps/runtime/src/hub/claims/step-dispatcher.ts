@@ -320,7 +320,7 @@ export class StepDispatcher {
         const r = await this.sendStep(
             ref,
             'exec',
-            { stepId: req.stepId, command: req.command, cwd: req.cwd, timeoutMs: req.timeoutMs, ...(ev ? { evidence: ev } : {}), ...(req.repository ? { repository: req.repository } : {}), ...(req.service ? { service: req.service } : {}) },
+            { stepId: req.stepId, command: req.command, cwd: req.cwd, timeoutMs: req.timeoutMs, ...(req.suiteBindings ? { suiteBindings: true as const } : {}), ...(ev ? { evidence: ev } : {}), ...(req.repository ? { repository: req.repository } : {}), ...(req.service ? { service: req.service } : {}) },
             req.command,
             req.timeoutMs + 10_000,
             expectedConnection,

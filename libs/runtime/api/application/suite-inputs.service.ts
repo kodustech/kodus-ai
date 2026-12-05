@@ -1,3 +1,4 @@
+import { servingSetup } from '@libs/runtime/run/environment-setup';
 import { Inject, Injectable } from '@nestjs/common';
 
 import { SUITE_MAIN_BEHIND_MAX } from '@libs/runtime/contracts/runtime-commands';
@@ -16,7 +17,7 @@ import {
     type RuntimeRepoTokenIssuer,
 } from '../domain/ports';
 import { sealForRuntime } from './secret-sealer';
-import { suiteOfRecipeAt } from './suite-recipe';
+import { suiteOfRecipeAt, type SuiteSetup } from './suite-recipe';
 
 interface SuiteRepo {
     organizationId: string;
@@ -102,8 +103,8 @@ export class RuntimeSuiteInputs {
      * The suite section of a Run's request: undefined when the environment was never set up (no main commit), or its recipe at that
      * commit declares no suite, so nothing is minted for a suite that cannot run.
      */
-    async forRun(input: { repo: SuiteRepo; environmentId: string; diff: PullRequestDiff; runId: string; headSha: string }): Promise<SuiteRunInputs | undefined> {
-        const setup = await this.setups.get(input.repo.organizationId, input.environmentId);
+    async forRun(input: { repo: SuiteRepo; environmentId: string; diff: PullRequestDiff; runId: string; headSha: string; servingRecipe?: SuiteSetup }): Promise<SuiteRunInputs | undefined> {
+        const setup = input.servingRecipe ?? servingSetup(await this.setups.get(input.repo.organizationId, input.environmentId));
         const mainSha = setup?.sha;
         if (!mainSha) return undefined;
         const suite = await suiteOfRecipeAt(this.git, input.repo, mainSha, setup);

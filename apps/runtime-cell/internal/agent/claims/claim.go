@@ -75,7 +75,10 @@ type Claim struct {
 	// SecretToken is the OpenBao token the hub minted for this claim, to read
 	// OrgSecrets with: in memory only, taken out of Acquire, sent to the
 	// injector in the claim's policy (agent.takeSecretToken).
-	SecretToken policy.SecretToken
+	SecretToken   policy.SecretToken
+	BindingToken  policy.SecretToken
+	BindingReadMu sync.Mutex
+	bindingValues map[string]string
 	// Snapshot is what the claim asked of memory snapshots (sandbox.acquire
 	// prepares, templateKey, resumeFrom), fixed before the claim is added.
 	Snapshot SnapshotPlan
@@ -722,4 +725,32 @@ func (c *Claim) Maintenance() (active bool, epoch int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.maintaining > 0, c.maintenances
+}
+
+func (c *Claim) RememberBinding(ref, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.bindingValues == nil {
+		c.bindingValues = map[string]string{}
+	}
+	c.bindingValues[ref] = value
+}
+
+func (c *Claim) BindingRedactions() []redact.Known {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var known []redact.Known
+	for _, v := range c.bindingValues {
+		known = append(known, redact.Known{Label: "environment", Value: v})
+	}
+	return known
+}
+
+func (c *Claim) HasAppBindings() bool {
+	for _, b := range c.Acquire.EnvironmentBindings {
+		if b.Consumer == "app" {
+			return true
+		}
+	}
+	return false
 }

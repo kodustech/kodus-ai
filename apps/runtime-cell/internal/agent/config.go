@@ -120,7 +120,8 @@ type DeniedEgressSource interface {
 }
 
 type Config struct {
-	CellID string
+	BindingReader BindingReader
+	CellID        string
 	// Host is what a microVM cell found of its KVM host (SMT, KSM, swap,
 	// CPU mitigations, microcode, policy), sent in heartbeats to a hub that
 	// accepts hostHardening; nil: no such report.

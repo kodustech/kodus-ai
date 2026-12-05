@@ -1,9 +1,11 @@
+import { servingSetup } from '@libs/runtime/run/environment-setup';
 import type { EnvironmentSetupProgress, EnvironmentSetupRecord } from '@libs/runtime/run';
 
 export const ENVIRONMENT_SETUP_STORE = Symbol('ENVIRONMENT_SETUP_STORE');
 
 /** The latest setup of each environment (Environment Health reads it; a Run boots with its recipe). */
 export interface EnvironmentSetupStore {
+    getRevision?(environmentId: string, organizationId: string, key: string): Promise<EnvironmentSetupRecord | null>;
     get(environmentId: string): Promise<EnvironmentSetupRecord | null>;
     save(record: EnvironmentSetupRecord): Promise<void>;
     /**
@@ -19,3 +21,12 @@ export interface EnvironmentSetupStore {
 /** The Runtime Postgres store (runtime.runtime_environment_setups), one row per environment (the latest setup). */
 export { PgEnvironmentSetupStore } from '@libs/runtime/run/adapters/pg-environment-setup.store';
 
+
+export async function admittedSetup(store: Pick<EnvironmentSetupStore, 'get' | 'getRevision'>, environmentId: string, organizationId: string, key?: string) {
+    const current = servingSetup(await store.get(environmentId));
+    if (!key) return current?.organizationId === organizationId ? current : null;
+    if (current?.key === key && current.organizationId === organizationId && current.state === 'active') return current;
+    const record = await store.getRevision?.(environmentId,organizationId,key);
+    if (!record || record.organizationId !== organizationId || record.state !== 'active') throw new Error('Pinned environment setup is unavailable');
+    return record;
+}

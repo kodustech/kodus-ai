@@ -247,7 +247,13 @@ import { TypeOrmRuntimeOrganizationPurgeStore } from './infrastructure/typeorm-r
 import { loadOpenBaoSecretVaultConfig, OpenBaoSecretVault, UnconfiguredSecretVault } from './infrastructure/openbao-secret-vault.adapter';
 import { TypeOrmRuntimeSecretStore } from './infrastructure/typeorm-runtime-secrets.store';
 
+import { EnvironmentBindingInputs } from './application/environment-binding-inputs.service';
+import { EnvironmentConfigurationUseCase } from './application/use-cases/environment-configuration.use-case';
+import { ENVIRONMENT_CONFIGURATION_STORE } from './domain/environment-configuration';
+import { TypeOrmEnvironmentConfigurationStore } from './infrastructure/typeorm-environment-configuration.store';
+
 const useCases = [
+    EnvironmentConfigurationUseCase,
     RuntimePreviewsService,
     RuntimePreviewSettingsUseCase,
     ListRuntimeRunsUseCase,
@@ -426,6 +432,7 @@ const useCases = [
         RuntimeSuiteRetrier,
         RuntimeSuiteSelection,
         RuntimeSuiteInputs,
+        EnvironmentBindingInputs,
         RuntimeSuiteRequester,
         RuntimeSuiteCiTrigger,
         {
@@ -445,6 +452,7 @@ const useCases = [
         },
         // The product-side state below (receipts, call counts, budget, audit, publications): the product Postgres.
         { provide: TypeOrmSql, inject: [DataSource], useFactory: (source: DataSource) => new TypeOrmSql(source) },
+        { provide: ENVIRONMENT_CONFIGURATION_STORE, inject: [TypeOrmSql, OUTBOX_MESSAGE_REPOSITORY_TOKEN], useFactory: (sql: TypeOrmSql, outbox: IOutboxMessageRepository) => new TypeOrmEnvironmentConfigurationStore(sql, outbox) },
         { provide: RUNTIME_SECRET_STORE, inject: [TypeOrmSql], useFactory: (sql: TypeOrmSql) => new TypeOrmRuntimeSecretStore(sql) },
         // Every product row of an org's Runtime data, for the org's purge (PurgeRuntimeOrganizationUseCase).
         { provide: RUNTIME_ORGANIZATION_PURGE_STORE, inject: [TypeOrmSql], useFactory: (sql: TypeOrmSql) => new TypeOrmRuntimeOrganizationPurgeStore(sql) },

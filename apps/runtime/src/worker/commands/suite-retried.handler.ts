@@ -50,6 +50,8 @@ export class SuiteRetriedHandler implements CommandHandler {
             requestedAt: r.requestedAt,
             key: r.key,
             repoToken: r.repoToken,
+            ...(r.setupKey ? {setupKey:r.setupKey} : {}),
+            ...(r.bindings ? {bindings:r.bindings} : {}),
             ...(r.moreRepoTokens ? { moreRepoTokens: r.moreRepoTokens } : {}),
             specs,
         };

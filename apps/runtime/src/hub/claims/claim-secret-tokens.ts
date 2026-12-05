@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { readFileSync, statSync } from 'fs';
 import { request as httpsRequest } from 'https';
 
@@ -9,7 +10,7 @@ import { request as httpsRequest } from 'https';
  */
 export interface ClaimSecretTokens {
     /** A token whose policy reads `organizationId`'s secrets and that ends after `ttlSeconds` (revoked earlier by `revoke`). */
-    mint(input: { organizationId: string; claimId: string; ttlSeconds: number }): Promise<string>;
+    mint(input: { organizationId: string; claimId: string; ttlSeconds: number; environment?: { id: string; refs: string[] } }): Promise<string>;
     /** Best effort: ends every token minted for the claim. The TTL is the backstop. */
     revoke(claimId: string): Promise<void>;
 }
@@ -92,15 +93,17 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
         private readonly send: (method: string, path: string, token: string | undefined, body?: unknown) => Promise<BaoResponse> = (m, p, t, b) => this.https(m, p, t, b),
     ) {}
 
-    async mint(input: { organizationId: string; claimId: string; ttlSeconds: number }): Promise<string> {
+    async mint(input: { organizationId: string; claimId: string; ttlSeconds: number; environment?: { id: string; refs: string[] } }): Promise<string> {
         if (!ORG_ID.test(input.organizationId)) throw new ClaimSecretTokenError('org_id_refused');
         const ttl = Math.min(CLAIM_TOKEN_MAX_SECONDS, Math.max(60, Math.floor(input.ttlSeconds)));
-        const policy = `runtime-org-${input.organizationId}`;
-        const written = this.policyWrittenAt.get(input.organizationId);
-        if (written === undefined || this.now() - written > POLICY_TRUST_MS) {
-            const res = await this.authed('PUT', `/v1/sys/policies/acl/${policy}`, { policy: orgReadPolicy(this.config.mount, input.organizationId) });
+        const grant = input.environment;
+        if (grant && (!ORG_ID.test(grant.id) || !ORG_ID.test(input.claimId) || !grant.refs.length || grant.refs.some(ref => !/^[a-f0-9-]{36}-v[1-9][0-9]*$/.test(ref)))) throw new ClaimSecretTokenError('binding_ref_refused');
+        const policy = grant ? `runtime-binding-${createHash('sha256').update(JSON.stringify([input.organizationId, grant.id, [...new Set(grant.refs)].sort()])).digest('hex')}` : `runtime-org-${input.organizationId}`;
+        const written = this.policyWrittenAt.get(policy);
+        if (grant || written === undefined || this.now() - written > POLICY_TRUST_MS) {
+            const res = await this.authed('PUT', `/v1/sys/policies/acl/${policy}`, { policy: grant ? [...new Set(grant.refs)].map(ref => `path "${this.config.mount}/data/runtime/${input.organizationId}/${grant.id}/${ref}" { capabilities = ["read"] }`).join('\n') : orgReadPolicy(this.config.mount, input.organizationId) });
             if (res.status !== 200 && res.status !== 204) throw new ClaimSecretTokenError(`policy_write_${res.status}`);
-            this.policyWrittenAt.set(input.organizationId, this.now());
+            if (!grant) this.policyWrittenAt.set(policy, this.now());
         }
         const res = await this.authed('POST', '/v1/auth/token/create/runtime-claim', {
             policies: [policy],

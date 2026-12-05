@@ -23,7 +23,7 @@ export class SuiteRunStage implements SuiteStage {
 
     async run(req: RuntimeRunRequested, step: SuiteStep, opts: { deadlineAt?: string; cancellationSignal?: () => AbortSignal | undefined; canaries?: readonly Canary[] } = {}): Promise<SuiteStageResult> {
         const s = req.suite;
-        if (!s) return { status: 'off' };
+        if (!s || req.pullRequest.fork) return { status: 'off' };
         const cmd: RuntimeSuiteRequested = {
             suiteRunId: suiteRunIdOfRun(req.organizationId, req.runId),
             organizationId: req.organizationId,
@@ -43,6 +43,8 @@ export class SuiteRunStage implements SuiteStage {
             targetId: req.runId,
             parentRunAttempt: req.attempt,
             repoToken: s.repoToken,
+            ...(req.environment.setupKey ? { setupKey: req.environment.setupKey } : {}),
+            ...(s.bindings ? { bindings: s.bindings } : {}),
             ...(s.moreRepoTokens ? { moreRepoTokens: s.moreRepoTokens } : {}),
             ...(s.changedFiles ? { changedFiles: s.changedFiles } : {}),
             ...(s.removedFiles ? { removedFiles: s.removedFiles } : {}),

@@ -79,4 +79,28 @@ function get(path: string, token: string): Promise<{ status: number; body: strin
         expect((await get(dataPath(A), two)).status).toBe(200);
         await minter.revoke('claim-2');
     });
+    it('each shard receives only its pinned environment version, including across rotation', async () => {
+        const id = 'a0a0a0a0-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+        const envId = 'fixture-environment';
+        const hub = tokens();
+        const store = vault();
+        const path = (v: number) => '/v1/runtime-kv/data/runtime/' + A + '/' + envId + '/' + id + '-v' + v;
+        await store.writeEnvironment(A,envId,id,1,VALUE_A);
+        const first = await hub.mint({organizationId:A,claimId:'old',ttlSeconds:120,environment:{id:envId,refs:[id+'-v1']}});
+        await store.writeEnvironment(A,envId,id,2,VALUE_B);
+        await expect(store.writeEnvironment(A,envId,id,2,VALUE_A)).rejects.toThrow();
+        expect((await get(path(2),first)).status).toBe(403);
+        for (const claimId of ['shard-0','shard-1']) {
+            const token = await hub.mint({organizationId:A,claimId,ttlSeconds:120,environment:{id:envId,refs:[id+'-v2']}});
+            const read = await get(path(2),token);
+            expect(read.status).toBe(200);
+            expect(JSON.parse(read.body).data.data.value === VALUE_B).toBe(true);
+            expect((await get(path(1),token)).status).toBe(403);
+            await hub.revoke(claimId);
+            expect((await get(path(2),token)).status).toBe(403);
+        }
+        expect((await get(path(1),first)).status).toBe(200);
+        await hub.revoke('old');
+    });
+
 });

@@ -166,3 +166,12 @@ describe('the role value never leaves the worker', () => {
         expect(roles.redact(value)).toBe(value);
     });
 });
+
+it('sends only a cell-managed role name and keeps the sealed pointer out of planner descriptors', async () => {
+    const reference = 'sealed:v1:opaque-reference';
+    const roles = new RunRoles(ROLES, { admin: { service:'app', header:'Authorization', scheme:'Bearer', reference } });
+    const {env,execs} = machines();
+    expect(await prepareRole(roles,{env,claimId:'b',probe:adminProbe,stepId:'step'})).toEqual({probe:adminProbe});
+    expect(execs).toHaveLength(0);
+    expect(JSON.stringify(roles.roles)).not.toContain(reference);
+});

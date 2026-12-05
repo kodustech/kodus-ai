@@ -86,6 +86,7 @@ const MAX_OUTPUT = 64 * 1024;
 const STALE_BATCH = 50;
 
 export interface EnvSessionEnvironmentInput {
+    bindings?: import('@libs/runtime/contracts/environment-bindings').SealedEnvironmentBindings;
     correlationId: string;
     organizationId: string;
     fullName: string;

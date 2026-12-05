@@ -28,12 +28,16 @@ jest.mock("@services/permissions/hooks", () => ({
     usePermission: () => true,
     usePermissionOnEvery: () => true,
 }));
+jest.mock("@services/runtime/configuration.query", () => ({
+    useEnvironmentConfiguration: () => ({query: {data: {variables:[], accounts:[], inheritedVariables:[], shared:[], inheritedRoles:{}}}, mutation:{}}),
+}));
 jest.mock("@services/runtime/queries", () => ({
     useRuntimeEnvironment: () => ({
         isLoading: false,
         isError: false,
         data: mockEnvironment.data,
     }),
+    useUpdateEnvironmentRecipe: () => ({mutate: jest.fn(), isPending: false}),
     useEnvironmentBlockers: () => ({
         isLoading: false,
         isError: false,
@@ -159,7 +163,7 @@ describe("Environment page", () => {
         expect(section("Blockers")).not.toBeInTheDocument();
         expect(section("What Kody learned")).not.toBeInTheDocument();
         expect(screen.getByText("machine size form")).toBeInTheDocument();
-        expect(section("Environment variables")).toBeInTheDocument();
+        expect(section("Variables & Secrets")).toBeInTheDocument();
     });
 
     it("shows only Advanced controls on the Advanced tab without duplicating Last setup or showing Machines kept ready on cloud", () => {
@@ -168,7 +172,7 @@ describe("Environment page", () => {
         fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
         expect(fold("Machines kept ready")).not.toBeInTheDocument();
         expect(screen.queryByText("warm pool form")).not.toBeInTheDocument();
-        expect(fold("Last setup")?.closest(".hidden")).toBeInTheDocument();
+        expect(fold("Last setup")?.closest(".hidden")).toBeTruthy();
     });
 
     it("opens Configuration for a machine size link", () => {
@@ -201,12 +205,9 @@ describe("Environment page", () => {
         mockEnvironment.data = env({ setup: setup() });
         mockLessons.data = [{ lessonId: "l1" }];
         render(<EnvironmentDetailPage environmentId="env-1" />);
-        expect(section("Recipe")).toHaveAttribute("id", "recipe");
+        expect(screen.getByText("Build & topology recipe")).toBeVisible();
         fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
-        expect(fold("Simulate on past PRs")).toHaveAttribute(
-            "id",
-            "simulation",
-        );
+        expect(fold("Simulate on past PRs")).toHaveAttribute("id", "simulation");
         expect(section("What Kody learned")).toBeInTheDocument();
     });
 

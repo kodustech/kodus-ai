@@ -1,3 +1,6 @@
+import { servingSetup } from '@libs/runtime/run/environment-setup';
+import { EnvironmentBindingInputs } from './environment-binding-inputs.service';
+import { botAuthored } from './run-request-builder.service';
 import { ConflictException, Inject, Injectable, Optional } from '@nestjs/common';
 
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
@@ -20,19 +23,20 @@ import { suiteOfRecipeAt } from './suite-recipe';
 @Injectable()
 export class RuntimeSuiteRetrier {
     constructor(
-        @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit'>,
+        @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit'> & Partial<Pick<RuntimeGitPort,'getPullRequestHead'>>,
         @Inject(RuntimeSuiteInputs) private readonly inputs: Pick<RuntimeSuiteInputs, 'tokensFor'>,
         @Inject(OUTBOX_MESSAGE_REPOSITORY_TOKEN) private readonly outbox: Pick<IOutboxMessageRepository, 'create'>,
         @Inject(RUNTIME_CLOCK) private readonly now: Clock,
         @Inject(RUNTIME_RUN_TARGET_STORE_TOKEN) private readonly targets: Pick<RunTargetStore, 'get' | 'record'>,
         /** The environment's setup: its booted recipe is the suite's source when the repository has none committed. */
         @Optional() @Inject(RUNTIME_ENVIRONMENT_SETUP_READER) private readonly setups?: Pick<RuntimeEnvironmentSetupReader, 'get'>,
+        @Inject(EnvironmentBindingInputs) private readonly bindings?: EnvironmentBindingInputs,
     ) {}
 
     async retryFailed(input: { user: Partial<IUser>; run: Pick<RuntimeRunProjection, 'runId' | 'organizationId' | 'teamId' | 'repositoryId' | 'repositoryName'> & Partial<Pick<RuntimeRunProjection, 'environmentId'>>; suiteRunId: string; mainSha: string }): Promise<{ suiteRunId: string }> {
         const { run } = input;
         const repo = { organizationId: run.organizationId, teamId: run.teamId, repositoryId: run.repositoryId, repositoryName: run.repositoryName };
-        const setup = run.environmentId ? await this.setups?.get(run.organizationId, run.environmentId) : undefined;
+        const setup = servingSetup(run.environmentId ? await this.setups?.get(run.organizationId, run.environmentId) : undefined);
         const suite = await suiteOfRecipeAt(this.git, repo, input.mainSha, setup);
         if (!suite) throw new ConflictException("This environment's recipe no longer declares an e2e suite, so its failed specs cannot be run again");
         // Where the Run publishes: its target is what the retry's check is written to (the retry is a suite run of its own).
@@ -43,6 +47,9 @@ export class RuntimeSuiteRetrier {
         const key = `suite-retry:${input.suiteRunId}:failed:${at.toISOString().slice(0, 16)}`;
         const retryRunId = uuidV5From(sha256(`suite-retry:${run.organizationId}:${key}`));
         const [repoToken, ...moreRepoTokens] = await this.inputs.tokensFor(repo, suite.shards, key);
+        const head = this.bindings && target.fork === false ? await this.git.getPullRequestHead?.({ ...repo, prNumber: target.pullRequestNumber }) : undefined;
+        const trusted = !!head && head.headSha === target.headSha && !head.fork && !botAuthored(head);
+        const bindings = run.environmentId ? (await this.bindings?.pin({organizationId: run.organizationId, environmentId: run.environmentId},key,trusted,setup?.configurationRevision))?.suite : undefined;
         await this.targets.record({ ...target, runId: retryRunId, attempt: 1 });
         await this.outbox.create(
             runtimeCommandOutboxMessage(
@@ -57,6 +64,8 @@ export class RuntimeSuiteRetrier {
                     ...(target.repositoryFullName ? { repositoryFullName: target.repositoryFullName } : run.repositoryName.includes('/') ? { repositoryFullName: run.repositoryName } : {}),
                     repoToken,
                     moreRepoTokens,
+                    ...(setup?.key ? {setupKey:setup.key} : {}),
+                    ...(bindings ? {bindings} : {}),
                 },
                 retryRunId,
             ),

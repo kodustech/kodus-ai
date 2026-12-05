@@ -165,7 +165,12 @@ func run(log *slog.Logger, args []string) error {
 	}
 
 	git := gitsource.GitHub{APIBase: st.GitAPI, KeepPersonalTokens: st.Dev}
+	bindingReader, err := environmentBindingReader()
+	if err != nil {
+		return err
+	}
 	cfg := agent.Config{
+		BindingReader:        bindingReader,
 		SealWithoutEnforcers: st.Dev && st.Driver == "fake",
 		MaxClaimSteps:        st.MaxClaimSteps,
 		Dev:                  st.Dev,

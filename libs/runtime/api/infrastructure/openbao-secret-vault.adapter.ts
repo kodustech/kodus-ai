@@ -73,6 +73,15 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
         if (res.status !== 200 && res.status !== 204) throw new RuntimeSecretVaultUnavailableError(`write answered ${res.status}`);
     }
 
+    async writeEnvironment(organizationId: string, environmentId: string, ref: string, version: number, value: string) {
+        const secretId = this.segment(ref + '-v' + version);
+        const path = `/v1/${this.config.mount}/data/runtime/${this.segment(organizationId)}/${this.segment(environmentId)}/${secretId}`;
+        const res = await this.authed('POST', path, 'application/json', {
+            options: { cas: 0 }, data: { organizationId, environmentId, secretId, value, expiresAt: '9999-12-31T23:59:59Z' },
+        });
+        if (res.status !== 200) throw new RuntimeSecretVaultUnavailableError('Environment credential write failed');
+    }
+
     async setHosts(organizationId: string, secretId: string, hosts: string[]) {
         const res = await this.authed('PATCH', this.dataPath(organizationId, secretId), 'application/merge-patch+json', { data: { hosts } });
         if (res.status !== 200 && res.status !== 204) throw new RuntimeSecretVaultUnavailableError(`patch answered ${res.status}`);

@@ -1,3 +1,4 @@
+import type { ConfiguredRoles } from '@libs/runtime/contracts/environment-bindings';
 import { type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
 import { parseRecipe, type RecipeRole } from '@libs/runtime/protocol/recipe';
@@ -42,7 +43,15 @@ export class RunRoles {
     private readonly values = new Set<string>();
     private readonly envOf = new Map<string, string>();
 
-    constructor(readonly roles: Record<string, RecipeRole>) {}
+    private readonly cellRoles: Set<string>;
+    readonly roles: Record<string, RecipeRole>;
+    constructor(yaml: Record<string, RecipeRole>, configured: ConfiguredRoles = {}) {
+        this.cellRoles = new Set(Object.keys(configured));
+        this.roles = { ...yaml };
+        for (const [name, { service, header, scheme }] of Object.entries(configured)) {
+            this.roles[name] = { service, header, ...(scheme ? { scheme } : {}), env: 'CELL_MANAGED' };
+        }
+    }
 
     /** Every string of `value`, deeply, with every form of every role value read so far masked. A value with none is returned as it is. */
     redact<T>(value: T): T {
@@ -108,7 +117,7 @@ export class RunRoles {
      * planner explores with are masked too: the machine's shell fills "$ENV" in them, and the output goes back to the model.
      */
     async prime(env: Pick<EnvironmentRuntime, 'exec'>, claimId: string, stepIdOf: (n: number) => string): Promise<void> {
-        for (const [n, [name, role]] of Object.entries(this.roles).entries()) await this.read(env, claimId, name, role, stepIdOf(n));
+        for (const [n, [name, role]] of Object.entries(this.roles).entries()) if (!this.cellRoles.has(name)) await this.read(env, claimId, name, role, stepIdOf(n));
     }
 
     /**
@@ -121,6 +130,11 @@ export class RunRoles {
         const name = spec.role;
         const role = this.roles[name];
         if (!role) return { failure: `role "${name}" is not declared in the recipe` };
+        if (this.cellRoles.has(name)) {
+            if (role.service !== spec.target.service) return { failure: `role "${name}" is restricted to service "${role.service}"` };
+            // The cell resolves this handle after claim and service authorization.
+            return { probe: args.probe };
+        }
         const got = await this.read(args.env, args.claimId, name, role, args.stepId);
         if ('error' in got) return got;
         if ('failure' in got) return got;
@@ -132,7 +146,7 @@ export class RunRoles {
 }
 
 /** The Run's roles, or undefined when the recipe declares none. */
-export const runRolesOf = (roles: Record<string, RecipeRole> | undefined): RunRoles | undefined => (roles && Object.keys(roles).length ? new RunRoles(roles) : undefined);
+export const runRolesOf = (roles: Record<string, RecipeRole> | undefined, configured?: ConfiguredRoles): RunRoles | undefined => (Object.keys(roles ?? {}).length || Object.keys(configured ?? {}).length ? new RunRoles(roles ?? {}, configured) : undefined);
 
 /**
  * The probe as the claim's cell may receive it, whether the Run has roles or not: without them a probe that names one

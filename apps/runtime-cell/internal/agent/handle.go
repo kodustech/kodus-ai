@@ -48,11 +48,20 @@ func (a *Agent) Handle(ctx context.Context, m *protocol.Message) error {
 	case *protocol.ClaimReleaseBody:
 		return a.releaseFrame(claimID)
 	case *protocol.BrowserExploreBody:
+		if c, ok := a.claims.Get(claimID); ok && len(c.Acquire.EnvironmentBindings) > 0 {
+			return nack("credential_scope", "browser exploration cannot isolate credential-bearing evidence")
+		}
 		if err := a.refusedOnSandbox(claimID, m.Envelope.Type); err != nil {
 			return err
 		}
 		return a.browserExploreFrame(tctx, claimID, b)
 	case *protocol.ProbeRunBody:
+		if c, ok := a.claims.Get(claimID); ok && len(c.Acquire.EnvironmentBindings) > 0 {
+			if b.Probe.Spec.Browser != nil || (c.HasAppBindings() && b.Probe.Spec.Shell != nil) {
+				return nack("credential_scope", "this probe cannot isolate application credentials")
+			}
+			b.Evidence = nil
+		}
 		if err := a.refusedOnSandbox(claimID, m.Envelope.Type); err != nil {
 			return err
 		}
@@ -60,6 +69,16 @@ func (a *Agent) Handle(ctx context.Context, m *protocol.Message) error {
 		return a.admitStep(stepAdmission{trace: tctx, kind: m.Envelope.Type, claimID: claimID, stepID: b.StepID, canon: append([]byte("probe.run\x00"), canon...)},
 			func(ctx context.Context, c *claims.Claim) { a.runProbe(ctx, m.Envelope.ID, c, b) })
 	case *protocol.ExecBody:
+		if c, ok := a.claims.Get(claimID); ok && c.HasAppBindings() {
+			if c.Acquire.Consumer != protocol.ConsumerSuite {
+				return nack("credential_scope", "shell access is disabled for credential-bearing services")
+			}
+			for _, binding := range c.Acquire.EnvironmentBindings {
+				if binding.Consumer == "app" && (binding.Service == nil || b.Service == nil || *binding.Service != *b.Service) {
+					return nack("credential_scope", "the suite runs only in its isolated service")
+				}
+			}
+		}
 		if err := a.refusedOnSandbox(claimID, m.Envelope.Type); err != nil {
 			return err
 		}
@@ -79,6 +98,9 @@ func (a *Agent) Handle(ctx context.Context, m *protocol.Message) error {
 			return nack("invalid_body", "service: a command runs in a service or on a repository's code, not both")
 		}
 		canon := "exec\x00" + b.Command + "\x00" + cwd
+		if b.SuiteBindings != nil && *b.SuiteBindings {
+			canon += "\x00suiteBindings"
+		}
 		if repo != "" {
 			canon += "\x00repository:" + repo
 		}
