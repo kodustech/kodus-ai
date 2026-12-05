@@ -13,6 +13,7 @@ import {
     ListEnvironmentStatusesUseCase,
     ListRuntimeEnvironmentsUseCase,
     RequestEnvironmentSetupUseCase,
+    RetryEnvironmentTemplateUseCase,
     UpdateEnvironmentRecipeUseCase,
     UpdateEnvironmentSettingsUseCase,
 } from '@libs/runtime/api/application/use-cases/environments.use-cases';
@@ -55,6 +56,7 @@ export class RuntimeEnvironmentsController {
         private readonly listBlockersUseCase: ListEnvironmentBlockersUseCase,
         private readonly createEnvironmentUseCase: CreateRuntimeEnvironmentUseCase,
         private readonly requestSetupUseCase: RequestEnvironmentSetupUseCase,
+        private readonly retryTemplateUseCase: RetryEnvironmentTemplateUseCase,
         private readonly applyBlockerFixUseCase: ApplyBlockerFixUseCase,
         private readonly proposeInferredRecipeUseCase: ProposeInferredRecipeUseCase,
         private readonly listLessonsUseCase: ListEnvironmentLessonsUseCase,
@@ -180,6 +182,14 @@ export class RuntimeEnvironmentsController {
     @ApiOperation({ summary: 'Set up an environment', description: 'Asks the Runtime, through the outbox, to build the environment again.' })
     requestSetup(@Req() req: UserRequest, @Param('id') id: string) {
         return this.requestSetupUseCase.execute({ user: req.user, environmentId: id });
+    }
+
+    @Post(':id/template/retry')
+    @HttpCode(202)
+    @CheckPolicies(checkPermissions({ action: Action.Update, resource: ResourceType.CodeReviewSettings }))
+    @ApiOperation({ summary: 'Try the environment template again', description: 'Asks the Runtime, through the outbox, to build again a template it stopped rebuilding after repeated failures.' })
+    retryTemplate(@Req() req: UserRequest, @Param('id') id: string) {
+        return this.retryTemplateUseCase.execute({ user: req.user, environmentId: id });
     }
 
     @Patch(':id/settings')

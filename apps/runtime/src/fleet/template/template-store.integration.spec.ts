@@ -1,5 +1,6 @@
 import { Pool } from 'pg';
 
+import { PgCommandStore } from '../../shared/persistence/pg-command-store';
 import { PgTemplateReader } from '@libs/runtime/api/infrastructure/pg-runtime-readers';
 
 import { ensureRuntimeSchema } from '../../shared/persistence/runtime-schema';
@@ -361,5 +362,23 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await store.noteMain(k, 'c'.repeat(40));
         expect(await reader.readyFor('org-v', 'env-v')).toEqual({ mainSha: 'a'.repeat(40), builtAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), commitsBehind: 2 });
         expect(await reader.readyFor('org-other', 'env-v')).toBeNull();
+    });
+    it("an admin's retry releases the stopped template of that org's environment only; the reader names the stop until then", async () => {
+        const store = new PgTemplateStore(pool);
+        const reader = new PgTemplateReader({ query: (sql: string, params?: unknown[]) => pool.query(sql, params as any[]) } as any);
+        const commands = new PgCommandStore(pool);
+        const fp = 'd'.repeat(64);
+        const rowOf = (org: string) => ({ organizationId: org, environmentId: 'env-r', poolId: 'p', fingerprint: fp, name: templateNameOf(org, 'env-r', fp), cellBase: '' });
+        for (const org of ['org-r', 'org-r2']) {
+            for (let i = 0; i < 3; i++) {
+                await store.begin(rowOf(org));
+                await store.fail(rowOf(org), 'bake_failed: cell never registered');
+            }
+        }
+        expect(await reader.stoppedFor('org-r', 'env-r')).toEqual({ failures: 3, reason: 'bake_failed: cell never registered', stoppedAt: expect.stringMatching(/^\d{4}-\d\d-\dT/) });
+        expect(await commands.releaseStoppedTemplates({ organizationId: 'org-r', environmentId: 'env-other' })).toBe(0);
+        expect(await commands.releaseStoppedTemplates({ organizationId: 'org-r', environmentId: 'env-r' })).toBe(1);
+        expect(await reader.stoppedFor('org-r', 'env-r')).toBeNull();
+        expect(await reader.stoppedFor('org-r2', 'env-r')).not.toBeNull();
     });
 });

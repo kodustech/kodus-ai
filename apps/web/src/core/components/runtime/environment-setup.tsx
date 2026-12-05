@@ -51,6 +51,7 @@ import { BootProgress, useElapsed } from "./boot-progress";
 import { liveId } from "./disclosure";
 import { RelativeTime } from "./relative-time";
 import { StatusChip } from "./status-chip";
+import { TemplateRetryNotice } from "./template-retry-notice";
 
 /**
  * POST /runtime/environments/:id/setup — set the environment up (again) from
@@ -209,11 +210,14 @@ export const EnvironmentSetupCard = ({
 
     if (!setup) {
         return (
-            <p className="text-text-secondary text-sm">
-                {isEnvironmentBusy(env)
-                    ? "Waiting for the Runtime to pick up the request…"
-                    : "No setup recorded yet."}
-            </p>
+            <div className="flex flex-col gap-3">
+                <TemplateRetryNotice env={env} />
+                <p className="text-text-secondary text-sm">
+                    {isEnvironmentBusy(env)
+                        ? "Waiting for the Runtime to pick up the request…"
+                        : "No setup recorded yet."}
+                </p>
+            </div>
         );
     }
 
@@ -225,6 +229,7 @@ export const EnvironmentSetupCard = ({
                     {cacheEvicted}
                 </p>
             )}
+            <TemplateRetryNotice env={env} />
             {template && (
                 <p className="text-text-secondary text-sm" data-testid="environment-template">
                     {template}

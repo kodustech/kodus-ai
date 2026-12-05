@@ -127,6 +127,10 @@ export const RUNTIME_PATHS = {
         ),
     ENVIRONMENT_SETUP: (environmentId: string) =>
         pathToApiUrl(`/runtime/environments/${enc(environmentId)}/setup`),
+    ENVIRONMENT_TEMPLATE_RETRY: (environmentId: string) =>
+        pathToApiUrl(
+            `/runtime/environments/${enc(environmentId)}/template/retry`,
+        ),
     ENVIRONMENT_SETTINGS: (environmentId: string) =>
         pathToApiUrl(`/runtime/environments/${enc(environmentId)}/settings`),
     ENVIRONMENT_SUITE: (environmentId: string) =>
@@ -624,6 +628,12 @@ export const proposeInferredRecipe = (environmentId: string) =>
 export const requestEnvironmentSetup = (environmentId: string) =>
     runtimeFetch<RuntimeEnvironment>(
         RUNTIME_PATHS.ENVIRONMENT_SETUP(environmentId),
+        { method: "POST" },
+    );
+
+export const retryEnvironmentTemplate = (environmentId: string) =>
+    runtimeFetch<{ environmentId: string; requestedAt: string }>(
+        RUNTIME_PATHS.ENVIRONMENT_TEMPLATE_RETRY(environmentId),
         { method: "POST" },
     );
 

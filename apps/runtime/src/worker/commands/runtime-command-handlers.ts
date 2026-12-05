@@ -18,6 +18,7 @@ import { ENVIRONMENT_SETUP_STORE, type EnvironmentSetupStore } from '../setup/en
 import { LESSON_STORE, type LessonStore } from '../setup/lesson.store';
 import {
     CellRevokeRequestedHandler,
+    TemplateRetryRequestedHandler,
     CellTokenIssuedHandler,
     CellTokenRevokedHandler,
     type CommandHandler,
@@ -108,6 +109,7 @@ export function runtimeCommandHandlers(deps: CommandHandlerDeps): CommandHandler
         new CellTokenIssuedHandler(commands),
         new CellTokenRevokedHandler(commands),
         new CellRevokeRequestedHandler(commands),
+        new TemplateRetryRequestedHandler(commands),
         new LessonUpdateRequestedHandler(deps.lessons),
         ...(deps.suites ? [new SuiteRequestedHandler(deps.suites)] : []),
         ...(deps.suites && deps.suiteRuns ? [new SuiteRetriedHandler(deps.suiteRuns, deps.suites)] : []),

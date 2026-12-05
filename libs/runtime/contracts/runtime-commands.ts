@@ -29,6 +29,7 @@ export const RuntimeCommandName = {
     StopRequested: 'runtime.stop.requested',
     StopCleared: 'runtime.stop.cleared',
     EnvironmentSetupRequested: 'runtime.environment.setup_requested',
+    EnvironmentTemplateRetryRequested: 'runtime.environment.template_retry_requested',
     EnvironmentPoolRequested: 'runtime.environment.pool_requested',
     CellTokenIssued: 'runtime.cell.registration_token_issued',
     CellTokenRevoked: 'runtime.cell.registration_token_revoked',
@@ -258,6 +259,18 @@ function setupWorkspaceError(m: { repositoryId: string; ref?: { sha: string }; w
     if (m.ref && primary.sha !== m.ref.sha) return "the workspace's primary builds the setup's ref";
     return undefined;
 }
+
+/**
+ * An org admin asks to try again an environment template the Runtime stopped rebuilding after repeated failures
+ * (`retries_stopped`): the Runtime lets the template be built on the next need. Only a template of that org's environment is touched.
+ */
+export const RuntimeEnvironmentTemplateRetryRequestedSchema = z.strictObject({
+    environmentId: id,
+    organizationId: id,
+    requestedBy: actor,
+    requestedAt: z.iso.datetime(),
+});
+export type RuntimeEnvironmentTemplateRetryRequested = z.infer<typeof RuntimeEnvironmentTemplateRetryRequestedSchema>;
 
 /** The product asks the Runtime to (re)build an environment's image from its recipe. */
 export const RuntimeEnvironmentSetupRequestedSchema = z.strictObject({
@@ -591,6 +604,7 @@ export interface RuntimeCommandPayloads {
     'runtime.stop.requested': RuntimeStopRequested;
     'runtime.stop.cleared': RuntimeStopCleared;
     'runtime.environment.setup_requested': RuntimeEnvironmentSetupRequested;
+    'runtime.environment.template_retry_requested': RuntimeEnvironmentTemplateRetryRequested;
     'runtime.environment.pool_requested': RuntimeEnvironmentPoolRequested;
     'runtime.cell.registration_token_issued': RuntimeCellTokenIssued;
     'runtime.cell.registration_token_revoked': RuntimeCellTokenRevoked;
@@ -612,6 +626,7 @@ const SCHEMAS: Record<RuntimeCommandEventName, z.ZodType> = {
     [RuntimeCommandName.StopRequested]: RuntimeStopRequestedSchema,
     [RuntimeCommandName.StopCleared]: RuntimeStopClearedSchema,
     [RuntimeCommandName.EnvironmentSetupRequested]: RuntimeEnvironmentSetupRequestedSchema,
+    [RuntimeCommandName.EnvironmentTemplateRetryRequested]: RuntimeEnvironmentTemplateRetryRequestedSchema,
     [RuntimeCommandName.EnvironmentPoolRequested]: RuntimeEnvironmentPoolRequestedSchema,
     [RuntimeCommandName.CellTokenIssued]: RuntimeCellTokenIssuedSchema,
     [RuntimeCommandName.CellTokenRevoked]: RuntimeCellTokenRevokedSchema,

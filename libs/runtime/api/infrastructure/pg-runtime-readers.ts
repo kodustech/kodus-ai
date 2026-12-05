@@ -167,6 +167,19 @@ export class PgTemplateReader implements RuntimeTemplateReader {
         const r = res.rows[0] as { main_sha: string | null; main_commits_behind: number | string | null; ready_at: string | Date } | undefined;
         return r ? { ...(r.main_sha ? { mainSha: r.main_sha } : {}), builtAt: new Date(r.ready_at).toISOString(), commitsBehind: Number(r.main_commits_behind ?? 0) } : null;
     }
+
+    /** A failed row that reached the limit (`retries_stopped:<n>:<reason>`, count above 0: an explicit retry resets it). The newest of the environment's pools. */
+    async stoppedFor(organizationId: string, environmentId: string): Promise<{ failures: number; reason: string; stoppedAt: string } | null> {
+        const res = await this.db.query(
+            `SELECT consecutive_failures, failure, updated_at FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND state = 'failed' AND consecutive_failures > 0 AND failure LIKE 'retries_stopped:%' ORDER BY updated_at DESC LIMIT 1`,
+            [organizationId, environmentId],
+        );
+        const r = res.rows[0] as { consecutive_failures: number | string; failure: string; updated_at: string | Date } | undefined;
+        if (!r) return null;
+        // `retries_stopped:<n>:<its own failure>`: the reason is what follows the count.
+        const reason = r.failure.split(':').slice(2).join(':');
+        return { failures: Number(r.consecutive_failures), reason, stoppedAt: new Date(r.updated_at).toISOString() };
+    }
 }
 
 /** runtime.runtime_lessons: the org's active lessons, the most recent first. */

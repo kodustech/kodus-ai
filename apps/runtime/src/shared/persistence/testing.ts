@@ -102,6 +102,13 @@ export class InMemoryCommandStore implements CommandStore {
         }
         return n;
     }
+    /** The environments whose stopped templates were released: `org/env` keys, in order (a test double has no template rows). */
+    readonly releasedTemplates: Array<{ organizationId: string; environmentId: string }> = [];
+    stoppedTemplates = 1;
+    async releaseStoppedTemplates(r: { organizationId: string; environmentId: string }) {
+        this.releasedTemplates.push(r);
+        return this.stoppedTemplates;
+    }
     async recordCellToken(t: CellTokenRecord) {
         this.tokens.push(t);
     }

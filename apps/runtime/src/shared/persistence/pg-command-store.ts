@@ -33,6 +33,11 @@ export interface CommandStore {
     isStopped(organizationId: string): Promise<boolean>;
     /** Sets cleared_at on the active stops of the scope requested at or before `clearedAt`; idempotent. */
     clearStop(c: { scope: 'org' | 'global'; organizationId?: string; clearedAt: string }): Promise<number>;
+    /**
+     * Lets the environment's templates that stopped retrying (`retries_stopped:...`, the cell base's third failure) be built on the next need:
+     * the count starts over and the failed row stops backing off. Only that org's environment; returns how many rows.
+     */
+    releaseStoppedTemplates(r: { organizationId: string; environmentId: string }): Promise<number>;
     recordCellToken(t: CellTokenRecord): Promise<void>;
     /** True when an unused token of that org was revoked now. */
     revokeCellToken(r: { tokenHash: string; organizationId: string; revokedAt: string; revokedBy: string }): Promise<boolean>;
@@ -160,6 +165,14 @@ export class PgCommandStore implements CommandStore, CellTokenStore {
             [orgId],
         );
         return (r.rowCount ?? 0) > 0;
+    }
+    async releaseStoppedTemplates(r: { organizationId: string; environmentId: string }) {
+        const res = await this.pool.query(
+            `UPDATE runtime.runtime_env_templates SET consecutive_failures = 0, updated_at = now() - interval '1 day'
+              WHERE org_id = $1 AND environment_id = $2 AND state = 'failed' AND failure LIKE 'retries_stopped:%'`,
+            [r.organizationId, r.environmentId],
+        );
+        return res.rowCount ?? 0;
     }
     async clearStop(c: { scope: 'org' | 'global'; organizationId?: string; clearedAt: string }) {
         // The clear and its tombstone in one statement (a redelivered clear adds no second tombstone).

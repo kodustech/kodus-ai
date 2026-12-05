@@ -71,6 +71,7 @@ import {
     ListRuntimeEnvironmentsUseCase,
     ListEnvironmentStatusesUseCase,
     RequestEnvironmentSetupUseCase,
+    RetryEnvironmentTemplateUseCase,
     UpdateEnvironmentRecipeUseCase,
     UpdateEnvironmentSettingsUseCase,
     RuntimeEnvironmentsReader,
@@ -388,6 +389,7 @@ describe('Runtime controllers over HTTP', () => {
                 UpdateEnvironmentLessonUseCase,
                 CreateRuntimeEnvironmentUseCase,
                 RequestEnvironmentSetupUseCase,
+                RetryEnvironmentTemplateUseCase,
                 UpdateEnvironmentRecipeUseCase,
                 UpdateEnvironmentSettingsUseCase,
                 GetRuntimeSettingsUseCase,
@@ -748,6 +750,13 @@ describe('Runtime controllers over HTTP', () => {
         await as('contributor').post('/runtime/environments/env-1/simulate').send({ prNumber: 3 }).expect(403);
         await as('repo_admin').post('/runtime/environments/env-1/simulate').send({ prNumber: 3 }).expect(404);
         await as('repo_admin').post('/runtime/environments/env-1/simulate').send({ prNumber: 'x' }).expect(400);
+    });
+
+    it('POST /runtime/environments/:id/template/retry: the org admin only, an environment of another org (or none) is 404 and sends nothing', async () => {
+        const before = outbox.events.length;
+        await as('contributor').post('/runtime/environments/env-x/template/retry').send({}).expect(403);
+        await as('owner').post('/runtime/environments/env-x/template/retry').send({}).expect(404);
+        expect(outbox.events.slice(before)).toEqual([]);
     });
 
     it('POST /runtime/stop/clear follows the stop rules', async () => {

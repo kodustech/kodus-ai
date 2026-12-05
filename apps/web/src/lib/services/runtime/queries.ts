@@ -50,6 +50,7 @@ import {
     readRunStreamPage,
     removeEnvironmentRepository,
     requestEnvironmentSetup,
+    retryEnvironmentTemplate,
     rerunRun,
     resumeRuntime,
     resumeSuiteSelection,
@@ -1072,6 +1073,22 @@ export const useRequestEnvironmentSetup = () => {
     const queryClient = useQueryClient();
     return useMutation({
         mutationFn: requestEnvironmentSetup,
+        onSuccess: (_data, environmentId) => {
+            queryClient.invalidateQueries({
+                queryKey: runtimeKeys.environments(),
+            });
+            queryClient.invalidateQueries({
+                queryKey: runtimeKeys.environment(environmentId),
+            });
+        },
+    });
+};
+
+/** Try again a template the Runtime stopped rebuilding: the environment is read again, so the notice goes with the stop. */
+export const useRetryEnvironmentTemplate = () => {
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: retryEnvironmentTemplate,
         onSuccess: (_data, environmentId) => {
             queryClient.invalidateQueries({
                 queryKey: runtimeKeys.environments(),

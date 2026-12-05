@@ -13,6 +13,7 @@ import {
     RuntimeLessonUpdateRequestedSchema,
     RuntimeEnvironmentPoolRequestedSchema,
     RuntimeEnvironmentSetupRequestedSchema,
+    RuntimeEnvironmentTemplateRetryRequestedSchema,
     RuntimeForkApprovedSchema,
     RuntimeStopClearedSchema,
     RuntimeStopRequestedSchema,
@@ -283,6 +284,20 @@ export class CellRevokeRequestedHandler implements CommandHandler {
         const p = RuntimeCellRevokeRequestedSchema.safeParse(body);
         if (!p.success) return invalid('invalid cell revoke', p.error.message);
         await this.commands.revokeCell({ cellId: p.data.cellId, reason: p.data.reason, revokedBy: p.data.requestedBy.userId });
+    }
+}
+
+/** An org admin asked to try again the templates of an environment that stopped retrying: the next need builds them (only that org's environment). */
+export class TemplateRetryRequestedHandler implements CommandHandler {
+    readonly event = RuntimeCommandName.EnvironmentTemplateRetryRequested;
+    private readonly logger = new Logger('TemplateRetryRequested');
+    constructor(private readonly commands: Pick<CommandStore, 'releaseStoppedTemplates'>) {}
+
+    async handle(body: Record<string, unknown>) {
+        const p = RuntimeEnvironmentTemplateRetryRequestedSchema.safeParse(body);
+        if (!p.success) return invalid('invalid template retry', p.error.message);
+        const templates = await this.commands.releaseStoppedTemplates({ organizationId: p.data.organizationId, environmentId: p.data.environmentId });
+        this.logger.log({ msg: 'template.retries_released', organizationId: p.data.organizationId, environmentId: p.data.environmentId, templates });
     }
 }
 

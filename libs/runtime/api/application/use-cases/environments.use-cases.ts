@@ -18,5 +18,6 @@ export { blockerGroups, fixView, memoryFor, membershipBlockerGroups } from './en
 export { ListEnvironmentBlockersUseCase } from './list-environment-blockers.use-case';
 export { CreateRuntimeEnvironmentUseCase } from './create-environment.use-case';
 export { RequestEnvironmentSetupUseCase } from './request-environment-setup.use-case';
+export { RetryEnvironmentTemplateUseCase } from './retry-environment-template.use-case';
 export { UpdateEnvironmentSettingsUseCase } from './update-environment-settings.use-case';
 export { UpdateEnvironmentRecipeUseCase } from './update-environment-recipe.use-case';

@@ -203,6 +203,17 @@ export class EnvironmentViewBuilder {
         return (await this.templates.readyFor(env.organizationId, env.environmentId).catch(() => null)) ?? undefined;
     }
 
+    /** The environment's template that stopped retrying. A read that fails says nothing. */
+    private async templateRetryOf(env: EnvironmentSource): Promise<RuntimeEnvironmentView['templateRetry']> {
+        if (!this.templates) return undefined;
+        try {
+            const stopped = await this.templates.stoppedFor(env.organizationId, env.environmentId);
+            return stopped ? { state: 'stopped', ...stopped } : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
     /**
      * The eviction of the build state the environment's last setup left: on
      * the cell that setup built on, after it finished. A read that fails says
@@ -387,9 +398,10 @@ export class EnvironmentViewBuilder {
             this.templateOf(env),
         ]);
         const latest = mine[0];
-        const [repositories, buildCache] = await Promise.all([
+        const [repositories, buildCache, templateRetry] = await Promise.all([
             this.repositoriesOf(env, ours),
             this.buildCacheOf(env, ours),
+            this.templateRetryOf(env),
         ]);
         const storedRecipe = env.submittedRecipe?.content ?? ours?.recipe?.content;
         const parsedRecipe = storedRecipe ? parseRecipe(storedRecipe) : undefined;
@@ -491,6 +503,7 @@ export class EnvironmentViewBuilder {
             ...(latest?.cellOwner ? { cellOwner: latest.cellOwner } : {}),
             ...(buildCache ? { buildCache } : {}),
             ...(template ? { template } : {}),
+            ...(templateRetry ? { templateRetry } : {}),
             metrics: {
                 ...(attempted.length ? { bootRate7d: booted.length / attempted.length } : {}),
                 ...(readyP50Ms !== undefined ? { readyP50Ms } : {}),

@@ -16,6 +16,7 @@ jest.mock("@services/permissions/hooks", () => ({
 }));
 jest.mock("@services/runtime/queries", () => ({
     useRequestEnvironmentSetup: () => ({ mutate: jest.fn(), isPending: false }),
+    useRetryEnvironmentTemplate: () => ({ mutate: jest.fn(), isPending: false }),
 }));
 
 const at = "2026-11-11T12:00:00Z";

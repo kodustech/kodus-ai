@@ -111,6 +111,11 @@ export interface RuntimeEnvironmentView {
      * Absent: no ready template, or this Runtime does not build them.
      */
     template?: { mainSha?: string; builtAt: string; commitsBehind: number };
+    /**
+     * The environment's template stopped rebuilding by itself after `failures` failures in a row on the same cell base; `reason` is
+     * the last failure's own. An org admin tries again with POST /runtime/environments/:id/template/retry. Absent: not stopped.
+     */
+    templateRetry?: { state: 'stopped'; failures: number; reason: string; stoppedAt: string };
     metrics: {
         bootRate7d?: number;
         readyP50Ms?: number;

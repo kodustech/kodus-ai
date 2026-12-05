@@ -1000,6 +1000,8 @@ export const RUNTIME_BUILD_STATE_EVICTION_READER = Symbol.for('RuntimeApi.BuildS
  */
 export interface RuntimeTemplateReader {
     readyFor(organizationId: string, environmentId: string): Promise<{ mainSha?: string; builtAt: string; commitsBehind: number } | null>;
+    /** The environment's template the Runtime stopped rebuilding after repeated failures (`retries_stopped`): how many failures, the last failure's reason and when. Null when none. */
+    stoppedFor(organizationId: string, environmentId: string): Promise<{ failures: number; reason: string; stoppedAt: string } | null>;
 }
 
 export const RUNTIME_TEMPLATE_READER = Symbol.for('RuntimeApi.TemplateReader');
