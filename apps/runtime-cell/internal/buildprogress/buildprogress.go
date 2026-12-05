@@ -440,6 +440,19 @@ func (t *Tracker) step(id int) *Step {
 	return s
 }
 
+// CacheImportError is the line BuildKit printed for a cache import that failed
+// for another reason than a missing cache (ImportFailed), lowercased; "" for any
+// other outcome. build.cache.report logs it, redacted: without it a Run said
+// only "error" (dev 2026-12-05).
+func (t *Tracker) CacheImportError() string {
+	if t.CacheImport() != ImportFailed {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.importErr
+}
+
 // CacheImport is how the build's cache import ended. A cache that is not there
 // yet (the environment's first build) is ImportNotFound; BuildKit goes on
 // without it either way, so it is a fact about the cache, never a failure.

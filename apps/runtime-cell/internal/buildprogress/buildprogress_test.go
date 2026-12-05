@@ -541,3 +541,28 @@ func TestAStepPrintedAgainAfterItsDoneIsRunningAgain(t *testing.T) {
 		t.Fatal("the step is still running after its last DONE")
 	}
 }
+
+// A cache import that failed for another reason than a missing cache keeps the
+// line that said why: a Run reported "error" with nothing else (dev 2026-12-05),
+// so the cause could not be read.
+func TestACacheImportThatFailedKeepsWhy(t *testing.T) {
+	tr := New()
+	feed(tr, `#3 importing cache manifest from registry.example/cache:s-3
+#3 ERROR: failed to configure registry cache importer: unexpected status from GET request: 401 Unauthorized
+#8 [app 2/2] RUN true
+#8 DONE 0.4s
+`)
+	if got := tr.CacheImport(); got != ImportFailed {
+		t.Fatalf("outcome %v", got)
+	}
+	if why := tr.CacheImportError(); !strings.Contains(why, "401 unauthorized") {
+		t.Fatalf("why %q", why)
+	}
+	miss := New()
+	feed(miss, `#3 importing cache manifest from registry.example/cache:s-3
+#3 ERROR: failed to configure registry cache importer: registry.example/cache:s-3: not found
+`)
+	if why := miss.CacheImportError(); why != "" {
+		t.Fatalf("a missing cache is not an error: %q", why)
+	}
+}

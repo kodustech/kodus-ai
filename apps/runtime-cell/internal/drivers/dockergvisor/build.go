@@ -1069,7 +1069,7 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	}
 	a.ran = withPhases(a.steps.Summary(slowestSteps), a.prep...)
 	a.ran.Cache = cacheReportOf(a.cacheInput, a.run, a.ran, a.steps.CacheImport(), exported)
-	d.logCacheReport(ref, b.Service, a.ran.Cache)
+	d.logCacheReport(ref, b.Service, a.ran.Cache, a.steps.CacheImportError())
 	d.logBuildSteps(ref.MachineID, b.Service, a.ran, a.err)
 	a.daemon = d.logBuilderLog(ref.MachineID, b.Service, out, a.err)
 	a.oom = a.err != nil && !a.overDisk && ctx.Err() == nil && killedAtMemoryLimit(a.err)

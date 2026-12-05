@@ -8,6 +8,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/buildprogress"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/telemetry"
 )
 
 // What the registry build cache did in a build, said to the hub with claim.ready (buildSteps.buildCache).
@@ -123,14 +124,29 @@ func (d *Driver) verifyCacheExport(ctx context.Context, ref driver.MachineRef, s
 }
 
 // logCacheReport says what the build's registry cache did, in one event the hub's numbers can be checked against.
-func (d *Driver) logCacheReport(ref driver.MachineRef, service string, r *buildprogress.CacheReport) {
+func (d *Driver) logCacheReport(ref driver.MachineRef, service string, r *buildprogress.CacheReport, importErr string) {
 	if r == nil {
 		return
 	}
 	attrs := []any{"machine", ref.MachineID, "service", service, "input", r.Input, "imported", r.Imported, "exported", r.Exported}
+	if r.Imported == cacheImportError && importErr != "" {
+		why, _ := telemetry.Scrub(importErr)
+		attrs = append(attrs, "import_err", truncateRunes(why, importErrMax))
+	}
 	if r.Imported == cacheImportError || r.Exported == cacheExportFailed {
 		d.log().Warn("build.cache.report", attrs...)
 		return
 	}
 	d.log().Info("build.cache.report", attrs...)
+}
+
+// importErrMax bounds the import failure line build.cache.report carries.
+const importErrMax = 400
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }
