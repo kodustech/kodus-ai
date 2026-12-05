@@ -211,7 +211,7 @@ function acquiredImagePin(requested: string, base: Claim, pr: Claim): string {
 
 /** What a state transition and a publication touch. */
 type RecordDeps = Pick<RunDeps, 'step' | 'projection' | 'events' | 'metrics' | 'now'>;
-type PublishDeps = Pick<RunDeps, 'step' | 'projection' | 'events' | 'publisher' | 'now'>;
+type PublishDeps = Pick<RunDeps, 'step' | 'projection' | 'events' | 'publisher' | 'now' | 'log'>;
 
 export async function transition(
     deps: RecordDeps,
