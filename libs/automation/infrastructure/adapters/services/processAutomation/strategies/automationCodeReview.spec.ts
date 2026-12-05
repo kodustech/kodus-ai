@@ -76,6 +76,50 @@ describe('AutomationCodeReviewService', () => {
         );
     });
 
+    it.each(['empty result', 'exception', 'prevalidation'])(
+        'reconciles a failed same-head review after persisting %s',
+        async (mode) => {
+            if (mode === 'exception')
+                codeReviewHandlerService.handlePullRequest.mockRejectedValueOnce(
+                    new Error('unavailable'),
+                );
+            if (mode === 'empty result')
+                codeReviewHandlerService.handlePullRequest.mockResolvedValueOnce(
+                    undefined,
+                );
+            await service.run!(
+                makePayload({
+                    platformType: 'GITHUB',
+                    pullRequest: {
+                        number: 42,
+                        prURL: 'https://github.com/test/repo/pull/42',
+                    },
+                    ...(mode === 'prevalidation' && {
+                        validationError: { errorType: 'unverified' },
+                    }),
+                }),
+            );
+            expect(
+                automationExecutionService.updateCodeReview,
+            ).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.objectContaining({ status: 'error' }),
+                expect.any(String),
+                undefined,
+            );
+            expect(refreshHumanReviewLabel).toHaveBeenLastCalledWith(
+                expect.objectContaining({ prNumber: 42, platform: 'GITHUB' }),
+                false,
+            );
+            expect(
+                refreshHumanReviewLabel.mock.invocationCallOrder.at(-1),
+            ).toBeGreaterThan(
+                automationExecutionService.updateCodeReview.mock.invocationCallOrder.at(
+                    -1,
+                )!,
+            );
+        },
+    );
     it.each([false, true])(
         'stores the human disposition independently of the GitHub label setting (%s)',
         async (enabled) => {
