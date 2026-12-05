@@ -47,6 +47,7 @@ import {
     Trash2Icon,
     XIcon,
 } from "lucide-react";
+import { randomId } from "src/core/utils/random-id";
 
 const PAGE_SIZE = 25;
 
@@ -952,7 +953,7 @@ export function ProofFlows({
         mutation.mutate({
             method,
             path,
-            body: { ...body, requestId: crypto.randomUUID() },
+            body: { ...body, requestId: randomId() },
             successMessage,
         });
 
