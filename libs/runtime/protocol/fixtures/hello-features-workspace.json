@@ -64,7 +64,8 @@
         "devCell",
         "bakeOutcome",
         "buildManifests",
-        "secretToken"
+        "secretToken",
+        "environmentBindings"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

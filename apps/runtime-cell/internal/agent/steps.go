@@ -220,7 +220,9 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 	if res.Probe != nil {
 		res.Probe.ImageID = m.Workload.ImageID
 		// What the app did in [t0, t1]; never anything the gate compares.
-		a.evidence.AttachProbe(ctx, evidenceOf(c), b, res.Probe, t0, t1)
+		if len(c.Acquire.EnvironmentBindings) == 0 {
+			a.evidence.AttachProbe(ctx, evidenceOf(c), b, res.Probe, t0, t1)
+		}
 	}
 	a.attachExitedServices(ctx, c, b, res)
 	a.sendStepResult(ctx, c, "probe.run", res)
@@ -235,6 +237,9 @@ func (a *Agent) observe(ctx context.Context, frameID string, c *claims.Claim, b 
 	// uploads nothing), and nothing at all for a hub that does not take the
 	// effects back.
 	fwd := *b
+	if err := a.bindProbe(ctx, c, &fwd); err != nil {
+		return nil, errBinding
+	}
 	fwd.Evidence = nil
 	if a.evidence.Asked(b.Evidence, protocol.EvidenceCaptureDb, protocol.FeatureDBEffects) {
 		fwd.Evidence = &protocol.EvidenceRequest{Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureDb}}
@@ -263,7 +268,14 @@ func (a *Agent) runExec(ctx context.Context, c *claims.Claim, b *protocol.ExecBo
 	defer cancel()
 	workload := c.Machines().Workload
 	start := a.clock.Now()
-	out, err := a.cfg.Transport.Exec(ectx, workload, req)
+	var out kodyexec.Result
+	var err error
+	if b.SuiteBindings != nil && *b.SuiteBindings {
+		err = a.suiteBindingEnv(ectx, c, &req)
+	}
+	if err == nil {
+		out, err = a.cfg.Transport.Exec(ectx, workload, req)
+	}
 	if a.stepCancelled(ctx, c, "exec", b.StepID, err) {
 		return
 	}
@@ -308,7 +320,7 @@ func (a *Agent) runReset(ctx context.Context, c *claims.Claim, b *protocol.Machi
 				err = a.composeUpAgain(ctx, c, workload)
 			}
 		}
-		if err == nil && !a.dataOnly(c) {
+		if err == nil && !c.HasAppBindings() && !a.dataOnly(c) {
 			a.bootSpare(c) // for the next round
 		}
 	}

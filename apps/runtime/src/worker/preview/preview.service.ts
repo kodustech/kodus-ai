@@ -1,3 +1,4 @@
+import { servingSetup } from '@libs/runtime/run/environment-setup';
 import { metrics as otel } from '@opentelemetry/api';
 
 import { claimHeldMinutes } from '@libs/runtime/api/domain/run-cost';
@@ -179,7 +180,7 @@ export class PreviewService {
             const restarts = row.state === 'sleeping' || row.state === 'blocked' || row.state === 'stopped';
             if (restarts && (await this.capReached(row.organizationId, policy.monthlyMachineMinutes))) throw new PreviewError(409, PREVIEW_CAP_CODE, PREVIEW_REASONS.cap);
             // A fresh token for this open and any wake within the next 50 minutes; the org's settings as they are now.
-            await this.deps.store.updatePreview(row.organizationId, row.previewId, { ...policy, sealedRepoToken: req.sealedRepoToken, tokenSealedAt: at, updatedAt: at });
+            await this.deps.store.updatePreview(row.organizationId, row.previewId, { ...policy, appBindings: policy.withoutSecrets ? undefined : req.appBindings, sealedRepoToken: req.sealedRepoToken, tokenSealedAt: at, updatedAt: at });
             if (restarts) await this.startAgain({ ...row, ...policy }, row.state === 'sleeping' ? 'woken' : 'started', req.openedBy);
             return previewView((await this.deps.store.getPreview(req.organizationId, req.previewId)) ?? row);
         }
@@ -200,7 +201,7 @@ export class PreviewService {
             openedBy: req.openedBy,
             ...policy,
             starts: 1,
-            sealedRepoToken: req.sealedRepoToken,
+            appBindings: policy.withoutSecrets ? undefined : req.appBindings, sealedRepoToken: req.sealedRepoToken,
             tokenSealedAt: at,
             createdAt: at,
             updatedAt: at,
@@ -357,7 +358,7 @@ export class PreviewService {
         const moved = await this.deps.store.updatePreview(
             row.organizationId,
             row.previewId,
-            { state: 'stopped', reason: PREVIEW_REASONS.security, wakeRequestedAt: undefined, routedAt: undefined, sealedRepoToken: undefined, updatedAt: at },
+            { state: 'stopped', reason: PREVIEW_REASONS.security, wakeRequestedAt: undefined, routedAt: undefined, appBindings: undefined, sealedRepoToken: undefined, updatedAt: at },
             ['starting', 'ready', 'sleeping', 'blocked'],
         );
         if (!moved) return;
@@ -392,6 +393,7 @@ export class PreviewService {
             fullName: row.repositoryFullName,
             sealedRepoToken: row.sealedRepoToken ?? '',
             tokenBinding: previewTokenBinding(row.previewId),
+            ...(!row.withoutSecrets && !row.forkPullRequest && row.appBindings ? {bindings:{app:row.appBindings}} : {}),
             imageId: setup?.imageId ?? 'latest',
             expose: setup?.expose ?? [],
         });
@@ -406,7 +408,7 @@ export class PreviewService {
 
     /** Boots one claim for the preview and routes it; any outcome but ready leaves it blocked with the reason. */
     private async start(row: PreviewRow, startedAt: number) {
-        const loaded = await this.deps.setups.get(row.environmentId);
+        const loaded = servingSetup(await this.deps.setups.get(row.environmentId));
         const setup = loaded ? structuredClone(loaded) : null;
         if (!setup || setup.organizationId !== row.organizationId || setup.repositoryId !== row.repositoryId) return this.block(row, 'This environment was never set up.');
         if (setup.state !== 'active') return this.block(row, `The environment setup is ${setup.state}; fix it before opening a preview.`);
@@ -529,7 +531,7 @@ export class PreviewService {
         const moved = await this.deps.store.updatePreview(
             row.organizationId,
             row.previewId,
-            { state, reason, wakeRequestedAt: undefined, claimId: undefined, cellId: undefined, target: undefined, leaseExpiresAt: undefined, claimHardExpiresAt: undefined, routedAt: undefined, sealedRepoToken: undefined, updatedAt: at },
+            { state, reason, wakeRequestedAt: undefined, claimId: undefined, cellId: undefined, target: undefined, leaseExpiresAt: undefined, claimHardExpiresAt: undefined, routedAt: undefined, appBindings: undefined, sealedRepoToken: undefined, updatedAt: at },
             ['starting', 'ready', 'sleeping', 'blocked'],
         );
         if (!moved) return false;

@@ -3,6 +3,9 @@ package agent
 import (
 	"context"
 	"errors"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/policy"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
+	"reflect"
 	"slices"
 	"time"
 
@@ -52,6 +55,22 @@ func (a *Agent) acquireWith(tctx context.Context, claimID string, acq protocol.C
 	}
 	if claimID == "" {
 		return nack("invalid_envelope", "claim.acquire without claimId")
+	}
+	var bindingToken string
+	if len(acq.EnvironmentBindings) > 0 || acq.BindingToken != nil {
+		if a.cfg.BindingReader == nil || acq.BindingToken == nil || len(acq.EnvironmentBindings) == 0 || !policy.ValidSecretToken(*acq.BindingToken) {
+			return nack("environment_binding_unavailable", "missing credential authority")
+		}
+		for _, b := range acq.EnvironmentBindings {
+			if b.Consumer == "app" && a.cfg.Driver.Capabilities().AppBindingEnv && !recipe.ControlEnvironmentName(b.Name) && secretNameRefused(b.Name) == "" && acq.Side != protocol.SideSetup && (acq.Consumer == protocol.ConsumerRuntime || acq.Consumer == protocol.ConsumerPreview || (acq.Consumer == protocol.ConsumerSuite && b.Service != nil)) {
+				continue
+			}
+			if (b.Consumer != "probe" || acq.Consumer != protocol.ConsumerRuntime) && (b.Consumer != "suite" || acq.Consumer != protocol.ConsumerSuite) {
+				return nack("environment_binding_unavailable", "unsupported credential consumer")
+			}
+		}
+		bindingToken = *acq.BindingToken
+		acq.BindingToken = nil
 	}
 	hard, err := protocol.ParseTime(acq.HardExpiresAt)
 	if err != nil {
@@ -127,6 +146,7 @@ func (a *Agent) acquireWith(tctx context.Context, claimID string, acq protocol.C
 		}
 		return nack("internal", "secret placeholders: %v", err)
 	}
+	c.BindingToken = policy.SecretToken(bindingToken)
 	c.OrgSecrets = secrets
 	if len(secrets) > 0 {
 		c.SecretToken = secretToken
@@ -190,7 +210,7 @@ func (a *Agent) rejoin(claimID string, acq protocol.ClaimAcquireBody) error {
 		return nack("claim_exists", "%s", claimID)
 	}
 	was := c.Acquire
-	if was.OrgID != acq.OrgID || was.EnvironmentID != acq.EnvironmentID || was.Sha != acq.Sha || was.Side != acq.Side || was.Consumer != acq.Consumer || !sameRepos(was.Repos, acq.Repos) {
+	if was.OrgID != acq.OrgID || was.EnvironmentID != acq.EnvironmentID || was.Sha != acq.Sha || was.Side != acq.Side || was.Consumer != acq.Consumer || !reflect.DeepEqual(was.EnvironmentBindings, acq.EnvironmentBindings) || !sameRepos(was.Repos, acq.Repos) {
 		return nack("claim_exists", "%s", claimID)
 	}
 	switch c.State() {

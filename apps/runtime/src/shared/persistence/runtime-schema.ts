@@ -1522,6 +1522,18 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
             (organization_id, environment_id, repository_id, spec, created_at DESC);
         ALTER TABLE runtime.runtime_suite_runs ADD COLUMN IF NOT EXISTS quarantine_decisions jsonb;`,
     },
+    {
+        version: 75,
+        name: 'environment_serving_revisions',
+        sql: `ALTER TABLE runtime.runtime_previews ADD COLUMN app_bindings jsonb;
+            CREATE TABLE runtime.runtime_environment_serving_revisions (
+                organization_id text NOT NULL, environment_id text NOT NULL, setup_key text NOT NULL,
+                record jsonb NOT NULL, PRIMARY KEY (organization_id, environment_id, setup_key)
+            );
+            INSERT INTO runtime.runtime_environment_serving_revisions
+                SELECT organization_id, environment_id, setup_key, to_jsonb(s)
+                FROM runtime.runtime_environment_setups s WHERE state='active';`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

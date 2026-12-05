@@ -483,7 +483,7 @@ const DURATION_UNIT: Record<string, number> = { ns: 1e-9, us: 1e-6, µs: 1e-6, m
 // is the one source; apps/runtime-cell/internal/recipe/recipe-control-env.json is its byte copy.
 const CONTROL_ENV_PREFIXES: readonly string[] = CONTROL_ENV.prefixes;
 const CONTROL_ENV_NAMES: ReadonlySet<string> = new Set(CONTROL_ENV.names);
-const isControlEnv = (name: string) => {
+export const isControlEnv = (name: string) => {
     const n = name.toUpperCase();
     return CONTROL_ENV_NAMES.has(n) || CONTROL_ENV_PREFIXES.some((p) => n.startsWith(p));
 };
@@ -528,7 +528,7 @@ function zodError(issue: z.core.$ZodIssue): string {
     return `${at || 'recipe'}: ${issue.message}`;
 }
 
-function recipeEnvironmentError(env: Record<string, string>, prefix: string): string | undefined {
+export function recipeEnvironmentError(env: Record<string, string>, prefix: string): string | undefined {
     for (const [k, v] of Object.entries(env)) {
         if (!ENV_NAME.test(k)) return `${prefix}: bad name ${JSON.stringify(k)}`;
         if (isControlEnv(k)) return `${prefix}.${k} changes what runs, not how the app is configured; a recipe never sets it`;

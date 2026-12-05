@@ -1,3 +1,5 @@
+import { servingSetup } from '@libs/runtime/run/environment-setup';
+import { EnvironmentBindingInputs } from './environment-binding-inputs.service';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
@@ -57,6 +59,7 @@ export class RuntimeSuiteRequester {
         @Inject(RUNTIME_PLATFORM_RESOLVER) private readonly platforms: RuntimePlatformResolver,
         @Optional() @Inject(RUNTIME_RELEASE_GATE) private readonly release?: RuntimeReleaseGate,
         @Optional() @Inject(RuntimeSuiteInputs) inputs?: RuntimeSuiteInputs,
+        @Inject(EnvironmentBindingInputs) private readonly bindings?: EnvironmentBindingInputs,
     ) {
         this.inputs = inputs ?? new RuntimeSuiteInputs(git, repoTokens, config, setups);
     }
@@ -75,7 +78,7 @@ export class RuntimeSuiteRequester {
         if (head.draft) return { status: 'skipped', reason: 'draft' };
         if (head.fork) return { status: 'skipped', reason: 'fork' };
         // The main side is the commit the environment's template was built from: the setup's.
-        const setup = await this.setups.get(env.organizationId, env.environmentId);
+        const setup = servingSetup(await this.setups.get(env.organizationId, env.environmentId));
         const mainSha = setup?.sha;
         if (!mainSha) return { status: 'skipped', reason: 'no_setup' };
         // The committed recipe's suite, else the one of the recipe the environment booted (suite-recipe.ts environmentRecipeAt).
@@ -110,6 +113,7 @@ export class RuntimeSuiteRequester {
             fork: false,
         };
         await this.targets.record(target);
+        const bindings = (await this.bindings?.pin(env, suiteRunId, !botAuthored(head), setup?.configurationRevision))?.suite;
         await this.outbox.create(
             runtimeCommandOutboxMessage(
                 RuntimeCommandName.SuiteRequested,
@@ -120,6 +124,7 @@ export class RuntimeSuiteRequester {
                     repositoryId: env.repositoryId,
                     ...(env.repositoryName.includes('/') ? { repositoryFullName: env.repositoryName } : {}),
                     mode: 'ci',
+                    ...(setup?.key ? { setupKey: setup.key } : {}),
                     suiteSource: suite.source,
                     prNumber: input.prNumber,
                     prSha: head.headSha,
@@ -131,6 +136,7 @@ export class RuntimeSuiteRequester {
                     key: suiteRunId,
                     traceparent: traceparentFor(suiteRunId),
                     repoToken: tokens[0],
+                    ...(bindings ? { bindings } : {}),
                     moreRepoTokens: tokens.slice(1),
                     ...(changedFiles ? { changedFiles } : {}),
                     ...(removedFiles ? { removedFiles } : {}),

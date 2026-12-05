@@ -1,9 +1,14 @@
 package driver
 
+import "context"
+
 // UpRequest is one compose Up of a claim's project: everything the boot
 // must honor is a field here, so a driver cannot drop one and still
 // compile. The ctx of Up carries cancellation and the trace only.
 type UpRequest struct {
+	// AppEnvironment resolves claim-bound credentials after image construction, for process launch only.
+	AppEnvironment func(context.Context) (map[string]string, error)
+	ExcludeRunner  string
 	// Ref is the claim's workload machine.
 	Ref MachineRef
 	// Compose is the cell's compose file of the project; ProjectDir the

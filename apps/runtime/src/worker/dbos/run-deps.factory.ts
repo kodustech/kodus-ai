@@ -1,3 +1,4 @@
+import type { SealedEnvironmentBindings } from '@libs/runtime/contracts/environment-bindings';
 import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
 import { randomUUID } from 'crypto';
 import { readFileSync } from 'fs';
@@ -98,6 +99,7 @@ export interface RunDependenciesOptions {
 
 /** What an environment client is built for: one Run, or one setup (no Run). */
 export interface EnvironmentContext {
+    bindings?: SealedEnvironmentBindings;
     admissionTicket?: PhysicalAdmissionTicket;
     correlationId: string;
     organizationId: string;
@@ -153,6 +155,7 @@ export function hubEnvironments(
             sealedRepoToken: ctx.sealedRepoToken,
             ...(ctx.sealedPrRepoToken ? { sealedPrRepoToken: ctx.sealedPrRepoToken } : {}),
             tokenBinding: ctx.tokenBinding,
+            bindings: ctx.bindings,
             imageId: ctx.imageId,
             expose: ctx.expose,
             ...(ctx.workspace ? { workspace: ctx.workspace } : {}),
@@ -239,6 +242,7 @@ export class RunDependenciesFactory implements RunDepsFactory {
             sealedRepoToken: req.repoToken,
             ...(req.prRepoToken ? { sealedPrRepoToken: req.prRepoToken } : {}),
             tokenBinding: req.runId,
+            ...(!req.pullRequest.fork && !req.pullRequest.authorIsBot ? { bindings: { roles: req.configuredRoles, app: req.appCredentials } } : {}),
             imageId: req.environment.imageId,
             expose: req.environment.expose,
             ...(workspace ? { workspace } : {}),
@@ -310,6 +314,7 @@ export class RunDependenciesFactory implements RunDepsFactory {
                     fullName: input.fullName,
                     sealedRepoToken,
                     tokenBinding: input.key,
+                    bindings: input.bindings,
                     imageId: input.imageId,
                     expose: input.expose,
                 });

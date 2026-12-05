@@ -283,6 +283,24 @@ type ClaimAcquireBodyReposItem struct {
 	RepoToken string  `json:"repoToken"`
 }
 
+type ClaimAcquireBodyEnvironmentBindingsItemConsumer string
+
+const (
+	ClaimAcquireBodyEnvironmentBindingsItemConsumerSuite ClaimAcquireBodyEnvironmentBindingsItemConsumer = "suite"
+	ClaimAcquireBodyEnvironmentBindingsItemConsumerProbe ClaimAcquireBodyEnvironmentBindingsItemConsumer = "probe"
+	ClaimAcquireBodyEnvironmentBindingsItemConsumerApp   ClaimAcquireBodyEnvironmentBindingsItemConsumer = "app"
+)
+
+type ClaimAcquireBodyEnvironmentBindingsItem struct {
+	Consumer ClaimAcquireBodyEnvironmentBindingsItemConsumer `json:"consumer"`
+	Name     string                                          `json:"name"`
+	Ref      string                                          `json:"ref"`
+	Version  int64                                           `json:"version"`
+	Header   *string                                         `json:"header,omitempty"`
+	Scheme   *string                                         `json:"scheme,omitempty"`
+	Service  *string                                         `json:"service,omitempty"`
+}
+
 type ClaimAcquireBodySecretsItem struct {
 	ID    string   `json:"id"`
 	Name  string   `json:"name"`
@@ -323,33 +341,35 @@ type ClaimAcquireBodyImageStore struct {
 }
 
 type ClaimAcquireBody struct {
-	OrgID             string                              `json:"orgId"`
-	EnvironmentID     string                              `json:"environmentId"`
-	RunID             *string                             `json:"runId,omitempty"`
-	ImageID           string                              `json:"imageId"`
-	Side              Side                                `json:"side"`
-	Sha               string                              `json:"sha"`
-	Consumer          Consumer                            `json:"consumer"`
-	Repo              RepoRef                             `json:"repo"`
-	RepoToken         string                              `json:"repoToken"`
-	Expose            []Expose                            `json:"expose"`
-	HardExpiresAt     string                              `json:"hardExpiresAt"`
-	LeaseExpiresAt    *string                             `json:"leaseExpiresAt,omitempty"`
-	DiagnosticHold    *bool                               `json:"diagnosticHold,omitempty"`
-	SeedsCache        *bool                               `json:"seedsCache,omitempty"`
-	SkipBake          *bool                               `json:"skipBake,omitempty"`
-	Recipe            *ClaimAcquireBodyRecipe             `json:"recipe,omitempty"`
-	EgressAllow       []string                            `json:"egressAllow,omitempty"`
-	EgressInspect     []ClaimAcquireBodyEgressInspectItem `json:"egressInspect,omitempty"`
-	EgressRecommended *bool                               `json:"egressRecommended,omitempty"`
-	Size              *MachineSize                        `json:"size,omitempty"`
-	Canaries          []ClaimAcquireBodyCanariesItem      `json:"canaries,omitempty"`
-	Identity          *ClaimAcquireBodyIdentity           `json:"identity,omitempty"`
-	Repos             []ClaimAcquireBodyReposItem         `json:"repos,omitempty"`
-	Secrets           []ClaimAcquireBodySecretsItem       `json:"secrets,omitempty"`
-	SecretsToken      *string                             `json:"secretsToken,omitempty"`
-	SharedImages      []ClaimAcquireBodySharedImagesItem  `json:"sharedImages,omitempty"`
-	ImageStore        *ClaimAcquireBodyImageStore         `json:"imageStore,omitempty"`
+	OrgID               string                                    `json:"orgId"`
+	EnvironmentID       string                                    `json:"environmentId"`
+	RunID               *string                                   `json:"runId,omitempty"`
+	ImageID             string                                    `json:"imageId"`
+	Side                Side                                      `json:"side"`
+	Sha                 string                                    `json:"sha"`
+	Consumer            Consumer                                  `json:"consumer"`
+	Repo                RepoRef                                   `json:"repo"`
+	RepoToken           string                                    `json:"repoToken"`
+	Expose              []Expose                                  `json:"expose"`
+	HardExpiresAt       string                                    `json:"hardExpiresAt"`
+	LeaseExpiresAt      *string                                   `json:"leaseExpiresAt,omitempty"`
+	DiagnosticHold      *bool                                     `json:"diagnosticHold,omitempty"`
+	SeedsCache          *bool                                     `json:"seedsCache,omitempty"`
+	SkipBake            *bool                                     `json:"skipBake,omitempty"`
+	Recipe              *ClaimAcquireBodyRecipe                   `json:"recipe,omitempty"`
+	EgressAllow         []string                                  `json:"egressAllow,omitempty"`
+	EgressInspect       []ClaimAcquireBodyEgressInspectItem       `json:"egressInspect,omitempty"`
+	EgressRecommended   *bool                                     `json:"egressRecommended,omitempty"`
+	Size                *MachineSize                              `json:"size,omitempty"`
+	Canaries            []ClaimAcquireBodyCanariesItem            `json:"canaries,omitempty"`
+	Identity            *ClaimAcquireBodyIdentity                 `json:"identity,omitempty"`
+	Repos               []ClaimAcquireBodyReposItem               `json:"repos,omitempty"`
+	EnvironmentBindings []ClaimAcquireBodyEnvironmentBindingsItem `json:"environmentBindings,omitempty"`
+	BindingToken        *string                                   `json:"bindingToken,omitempty"`
+	Secrets             []ClaimAcquireBodySecretsItem             `json:"secrets,omitempty"`
+	SecretsToken        *string                                   `json:"secretsToken,omitempty"`
+	SharedImages        []ClaimAcquireBodySharedImagesItem        `json:"sharedImages,omitempty"`
+	ImageStore          *ClaimAcquireBodyImageStore               `json:"imageStore,omitempty"`
 }
 
 type SandboxAcquireBodyToolLayersItem struct {
@@ -881,14 +901,15 @@ type ProbeRunBody struct {
 }
 
 type ExecBody struct {
-	StepID     string           `json:"stepId"`
-	Command    string           `json:"command"`
-	Cwd        *string          `json:"cwd,omitempty"`
-	TimeoutMs  int64            `json:"timeoutMs"`
-	Stream     *bool            `json:"stream,omitempty"`
-	Evidence   *EvidenceRequest `json:"evidence,omitempty"`
-	Repository *string          `json:"repository,omitempty"`
-	Service    *string          `json:"service,omitempty"`
+	SuiteBindings *bool            `json:"suiteBindings,omitempty"`
+	StepID        string           `json:"stepId"`
+	Command       string           `json:"command"`
+	Cwd           *string          `json:"cwd,omitempty"`
+	TimeoutMs     int64            `json:"timeoutMs"`
+	Stream        *bool            `json:"stream,omitempty"`
+	Evidence      *EvidenceRequest `json:"evidence,omitempty"`
+	Repository    *string          `json:"repository,omitempty"`
+	Service       *string          `json:"service,omitempty"`
 }
 
 type UploadFile struct {

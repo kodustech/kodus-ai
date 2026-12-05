@@ -10,3 +10,8 @@ path "runtime-kv/data/orgs/+/secrets/+" {
 path "runtime-kv/metadata/orgs/+/secrets/+" {
   capabilities = ["delete"]
 }
+
+# Each rotation gets a fresh reference. Claim readers receive only their pinned paths.
+path "runtime-kv/data/runtime/+/+/+" {
+  capabilities = ["create", "update"]
+}

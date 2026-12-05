@@ -215,6 +215,10 @@ chmod 755 "$STATE/egress/egress" "$STATE/injector/injector"
 INJECTOR_RUN=() INJECTOR_OPENBAO=()
 if [ -n "${OPENBAO_ADDR:-}" ]; then
   cp "${OPENBAO_DIR:?set OPENBAO_DIR}/ca.pem" "$STATE/injector/openbao-ca.pem"
+  # The cell agent reads only the immutable environment paths granted to this claim.
+  # Its network namespace may need a separate host-reachable OpenBao address.
+  export RUNTIME_OPENBAO_ADDR="${RUNTIME_OPENBAO_ADDR:-$OPENBAO_ADDR}"
+  export RUNTIME_OPENBAO_CA_FILE="${RUNTIME_OPENBAO_CA_FILE:-$STATE/injector/openbao-ca.pem}"
   INJECTOR_OPENBAO=(-openbao-addr "$OPENBAO_ADDR" -openbao-ca /etc/kodus/injector/openbao-ca.pem)
   if [ -n "${OPENBAO_HOST_IP:-}" ]; then
     h="${OPENBAO_ADDR#*://}"; h="${h%%/*}"; h="${h%%:*}"

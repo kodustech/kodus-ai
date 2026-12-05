@@ -50,6 +50,10 @@ export class TypeOrmRuntimeSecretStore implements RuntimeSecretStore {
 
     async create(record: RuntimeSecretRecord, audit: RuntimeSecretAuditRecord, effect: () => Promise<void>) {
         return this.sql.transaction(async (tx) => {
+            await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['runtime-bindings:' + record.organizationId]);
+            const collision = await tx.query(`SELECT 1 FROM runtime_environment_variables WHERE organization_id=$1 AND name=$2
+                UNION ALL SELECT 1 FROM runtime_environment_auth_accounts WHERE organization_id=$1 AND $2 IN (email_env,password_env,token_env) LIMIT 1`, [record.organizationId,record.name]);
+            if (collision.rows.length) return null;
             const { rows } = await tx.query(
                 `INSERT INTO ${RUNTIME_SECRETS_TABLE} (${COLUMNS})
                  VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::timestamptz, $7::jsonb, $8::timestamptz, $9::timestamptz)

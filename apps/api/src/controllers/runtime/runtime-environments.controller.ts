@@ -1,10 +1,13 @@
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { EnvironmentConfigurationUseCase } from '@libs/runtime/api/application/use-cases/environment-configuration.use-case';
+import { RUNTIME_PRINCIPAL } from '@libs/runtime/api/infrastructure/runtime-reader.guard';
 import { SuiteCatalogUseCases } from '@libs/runtime/api/application/use-cases/suite-catalog.use-cases';
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Query, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Body, Controller, Delete, Get, HttpCode, Param, Patch, Query, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import type { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
-import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
+import { Role, Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import {
@@ -71,7 +74,47 @@ export class RuntimeEnvironmentsController {
         private readonly environmentSuiteUseCase: GetRuntimeEnvironmentSuiteUseCase,
         private readonly resumeSuiteSelectionUseCase: ResumeSuiteSelectionUseCase,
         private readonly catalog: SuiteCatalogUseCases,
+        private readonly configurationUseCase: EnvironmentConfigurationUseCase,
     ) {}
+
+    private configurationCaller(req: UserRequest, environmentId: string) {
+        if ((req as UserRequest & { runtimePrincipal?: { kind: string } })[RUNTIME_PRINCIPAL]?.kind !== 'user') throw new ForbiddenException('Use a dashboard session for environment configuration');
+        return { user: req.user, environmentId, organizationId: req.user.organization.uuid, actor: req.user.uuid, credentials: req.user.role === Role.OWNER && req.user.status === STATUS.ACTIVE };
+    }
+
+    @Get(':id/configuration')
+    @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
+    configuration(@Req() req: UserRequest, @Param('id') id: string) {
+        return this.configurationUseCase.view(this.configurationCaller(req, id));
+    }
+
+    @Delete(':id/configuration/:collection/:bindingId')
+    @CheckPolicies(checkPermissions({ action: Action.Update, resource: ResourceType.RuntimeEnvironment }))
+    deleteBinding(@Req() req: UserRequest, @Param('id') id: string, @Param('collection') collection: string, @Body() body: Record<string, unknown>, @Param('bindingId') bindingId: string) {
+        if (collection !== 'variables' && collection !== 'accounts') throw new BadRequestException('Unknown binding collection');
+        return this.configurationUseCase.change(this.configurationCaller(req, id), collection, 'delete', bindingId, body);
+    }
+
+    @Post(':id/configuration/:collection/:bindingId/rotate')
+    @CheckPolicies(checkPermissions({ action: Action.Update, resource: ResourceType.RuntimeEnvironment }))
+    rotateBinding(@Req() req: UserRequest, @Param('id') id: string, @Param('collection') collection: string, @Body() body: Record<string, unknown>, @Param('bindingId') bindingId: string) {
+        if (collection !== 'variables' && collection !== 'accounts') throw new BadRequestException('Unknown binding collection');
+        return this.configurationUseCase.change(this.configurationCaller(req, id), collection, 'rotate', bindingId, body);
+    }
+
+    @Patch(':id/configuration/:collection/:bindingId')
+    @CheckPolicies(checkPermissions({ action: Action.Update, resource: ResourceType.RuntimeEnvironment }))
+    editBinding(@Req() req: UserRequest, @Param('id') id: string, @Param('collection') collection: string, @Body() body: Record<string, unknown>, @Param('bindingId') bindingId: string) {
+        if (collection !== 'variables' && collection !== 'accounts') throw new BadRequestException('Unknown binding collection');
+        return this.configurationUseCase.change(this.configurationCaller(req, id), collection, 'edit', bindingId, body);
+    }
+
+    @Post(':id/configuration/:collection')
+    @CheckPolicies(checkPermissions({ action: Action.Update, resource: ResourceType.RuntimeEnvironment }))
+    createBinding(@Req() req: UserRequest, @Param('id') id: string, @Param('collection') collection: string, @Body() body: Record<string, unknown>) {
+        if (collection !== 'variables' && collection !== 'accounts') throw new BadRequestException('Unknown binding collection');
+        return this.configurationUseCase.change(this.configurationCaller(req, id), collection, 'create', undefined, body);
+    }
 
     @Get()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))

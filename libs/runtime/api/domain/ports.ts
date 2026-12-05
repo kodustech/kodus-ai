@@ -206,6 +206,9 @@ export interface RuntimeCellTokenReader {
 }
 
 export interface RuntimeEnvironmentRef {
+    servingRecipe?: Pick<EnvironmentSetupRecord, 'sha' | 'recipe'>;
+    setupKey?: string;
+    configurationRevision?: string;
     environmentId: string;
     organizationId: string;
     teamId: string;

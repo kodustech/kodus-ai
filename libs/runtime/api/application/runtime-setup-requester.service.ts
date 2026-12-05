@@ -1,3 +1,5 @@
+import { ENVIRONMENT_CONFIGURATION_STORE, bakeBindings, type EnvironmentConfigurationStore } from '../domain/environment-configuration';
+import type { BakeBindings } from '@libs/runtime/contracts/environment-bindings';
 import { traceparentFor } from '@libs/runtime/telemetry/runtime-telemetry';
 import { HttpException, Inject, Injectable, Optional } from '@nestjs/common';
 
@@ -102,6 +104,7 @@ export class RuntimeSetupRequester {
         // Required by Nest; a requester made without it (the older tests) sets up the primary alone.
         @Inject(RuntimeEnvironmentMembers)
         private readonly members?: RuntimeEnvironmentMembers,
+        @Inject(ENVIRONMENT_CONFIGURATION_STORE) private readonly configuration?: EnvironmentConfigurationStore,
     ) {}
 
     /**
@@ -110,11 +113,22 @@ export class RuntimeSetupRequester {
      */
     async request(env: ProductEnvironment, user: Partial<IUser>, opts: { key?: string; boundKey?: string } = {}): Promise<ProductEnvironment> {
         const at = this.now();
+        const bindings = await this.configuration?.list(env);
+        const configuration = bindings?.setupRevision ? bakeBindings(bindings.variables, bindings.setupRevision) : undefined;
+        const message = await this.command(env, user, opts, at, configuration);
+        await this.outbox.create(message);
+        const requestedAt = at.toISOString();
+        // A template build is not the environment's own setup: its product state stays as it is.
+        if (opts.boundKey) return env;
+        await this.environments.markSetupRequested(env.organizationId, env.environmentId, at);
+        return { ...env, state: 'setup_requested', setupRequestedAt: requestedAt, updatedAt: requestedAt };
+    }
+
+    async command(env: ProductEnvironment, user: Partial<IUser>, opts: { key?: string; boundKey?: string }, at: Date, configuration?: BakeBindings) {
         const requestedAt = at.toISOString();
         const key = opts.key ?? `${env.environmentId}:${requestedAt}`;
         const resolved = await this.resolve(env, key);
-        await this.outbox.create(
-            runtimeCommandOutboxMessage(
+        return runtimeCommandOutboxMessage(
                 RuntimeCommandName.EnvironmentSetupRequested,
                 {
                     environmentId: env.environmentId,
@@ -129,6 +143,7 @@ export class RuntimeSetupRequester {
                     // The setup's trace, named by its key (the product exports no live span to continue).
                     traceparent: traceparentFor(key),
                     ...resolved,
+                    ...(configuration ? { configuration } : {}),
                     // The org admin's diagnostic hold (§11 runbook); the hub and the cell keep it to setup, never a PR.
                     ...(env.diagnosticHold ? { diagnosticHold: true } : {}),
                     // The warm pool the cell keeps once the bake is accepted: what the pool policy wants now
@@ -136,19 +151,7 @@ export class RuntimeSetupRequester {
                     poolSize: this.pool ? this.pool.status(env).size : effectivePoolSize(this.config.pool, env.poolSize),
                 },
                 key,
-            ),
-        );
-        if (resolved.blocker) {
-            this.logger.warn({
-                message: 'Runtime environment setup requested with a blocker',
-                context: RuntimeSetupRequester.name,
-                metadata: { environmentId: env.environmentId, organizationId: env.organizationId, kind: resolved.blocker.kind },
-            });
-        }
-        // A template build is not the environment's own setup: its product state stays as it is.
-        if (opts.boundKey) return env;
-        await this.environments.markSetupRequested(env.organizationId, env.environmentId, at);
-        return { ...env, state: 'setup_requested', setupRequestedAt: requestedAt, updatedAt: requestedAt };
+            );
     }
 
     /** `sealFor`: the setup's idempotency key, which the download token is sealed to. */

@@ -842,6 +842,61 @@
             "additionalProperties": false
           }
         },
+        "environmentBindings": {
+          "minItems": 1,
+          "maxItems": 128,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "consumer": {
+                "type": "string",
+                "enum": [
+                  "suite",
+                  "probe",
+                  "app"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+              },
+              "ref": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "header": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9-]{1,64}$"
+              },
+              "scheme": {
+                "type": "string",
+                "pattern": "^[A-Za-z]{1,16}$"
+              },
+              "service": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$"
+              }
+            },
+            "required": [
+              "consumer",
+              "name",
+              "ref",
+              "version"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "bindingToken": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{8,512}$"
+        },
         "secrets": {
           "minItems": 1,
           "maxItems": 100,
@@ -1991,7 +2046,8 @@
                           }
                         ],
                         "items": false,
-                        "minItems": 2
+                        "minItems": 2,
+                        "maxItems": 2
                       }
                     },
                     "required": [
@@ -2016,7 +2072,8 @@
                           }
                         ],
                         "items": false,
-                        "minItems": 2
+                        "minItems": 2,
+                        "maxItems": 2
                       }
                     },
                     "required": [
@@ -2318,7 +2375,8 @@
                                   }
                                 ],
                                 "items": false,
-                                "minItems": 2
+                                "minItems": 2,
+                                "maxItems": 2
                               }
                             },
                             "required": [
@@ -2343,7 +2401,8 @@
                                   }
                                 ],
                                 "items": false,
-                                "minItems": 2
+                                "minItems": 2,
+                                "maxItems": 2
                               }
                             },
                             "required": [
@@ -2396,7 +2455,8 @@
                                   }
                                 ],
                                 "items": false,
-                                "minItems": 2
+                                "minItems": 2,
+                                "maxItems": 2
                               }
                             },
                             "required": [
@@ -2422,7 +2482,8 @@
                                   }
                                 ],
                                 "items": false,
-                                "minItems": 2
+                                "minItems": 2,
+                                "maxItems": 2
                               }
                             },
                             "required": [
@@ -2751,6 +2812,10 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
+        "suiteBindings": {
+          "type": "boolean",
+          "const": true
+        },
         "stepId": {
           "type": "string",
           "format": "uuid",

@@ -74,6 +74,8 @@ type Capabilities struct {
 	// compose service a request names (kodyexec.Request.Service). The cell
 	// names hello feature execService only then.
 	ExecService bool
+	// AppBindingEnv supports process-only environment bindings after image builds finish.
+	AppBindingEnv bool
 }
 
 // ClaimSize is the memory and CPUs a claim asked for its workload

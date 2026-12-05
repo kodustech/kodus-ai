@@ -1,3 +1,5 @@
+import { admittedSetup } from '../setup/environment-setup.store';
+import type { SealedEnvironmentBindings } from '@libs/runtime/contracts/environment-bindings';
 import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import { type Claim, type RecipeForClaim } from '@libs/runtime/environment';
@@ -42,6 +44,7 @@ export type SuiteStep = <T>(name: string, fn: () => Promise<T>) => Promise<T>;
 
 /** What the environment of one suite run is built from: its claims are of this repository, each with a token of its own. */
 export interface SuiteEnvironmentContext {
+    bindings?: SealedEnvironmentBindings;
     organizationId: string;
     suiteRunId: string;
     /** The command's key, which every token is sealed to. */
@@ -69,7 +72,7 @@ export interface SelectionAlert {
 }
 
 export interface SuiteServiceDeps {
-    setups: Pick<EnvironmentSetupStore, 'get'>;
+    setups: Pick<EnvironmentSetupStore, 'get' | 'getRevision'>;
     environment(ctx: SuiteEnvironmentContext): SuiteEnvironment;
     demand(scope: { organizationId: string; suiteRunId: string }): SuiteHostDemand;
     /** The claims the hub holds for a suite run (`PgRunClaims`): what the run gives back when it ends, beyond the ones the engine knows. */
@@ -189,7 +192,7 @@ export class SuiteService {
         // The baseline request is answered once a workflow holds it, whatever the recipe says: it is not asked for again.
         if (cmd.mode === 'baseline') await this.d.baselineRequests?.markStarted(cmd.organizationId, cmd.environmentId, cmd.mainSha).catch(() => undefined);
         if (cmd.mode === 'shadow') await this.d.shadows?.markStarted(cmd.organizationId, cmd.suiteRunId).catch(() => undefined);
-        const setup = await this.d.setups.get(cmd.environmentId);
+        const setup = await admittedSetup(this.d.setups,cmd.environmentId,cmd.organizationId,cmd.setupKey);
         const content = setup?.organizationId === cmd.organizationId && setup.recipe?.state === 'found' ? setup.recipe.content : undefined;
         const parsed = content ? parseRecipe(content) : undefined;
         const suite = parsed?.ok ? suiteConfigOf(parsed.recipe, { origin: setup?.recipe?.origin }) : undefined;
@@ -214,6 +217,7 @@ export class SuiteService {
             imageId: s.imageId,
             expose: s.expose,
             tokens,
+            ...(cmd.bindings && !cmd.prAuthorIsBot ? { bindings: { suite: cmd.bindings.credentials, app: cmd.bindings.app, suiteService: s.suite.config.service } } : {}),
         }), { recipe: s.recipe, size: s.size });
         const demand = this.d.demand({ organizationId: cmd.organizationId, suiteRunId: cmd.suiteRunId });
         // The product read main's specs from the repository's tree: no listing host (on an environment with no ready template it
@@ -271,7 +275,7 @@ export class SuiteService {
             ...(this.d.log ? { log: this.d.log } : {}),
         });
         const out = await engine.run(cmd, {
-            config: { ...s.suite.config, maxShards: shardsTokensAllow(cmd.mode, tokens.length, s.suite.config.maxShards) },
+            config: { ...s.suite.config, env: { ...s.suite.config.env, ...cmd.bindings?.plain }, ...((Object.keys(cmd.bindings?.credentials ?? {}).length || Object.keys(cmd.bindings?.app ?? {}).length) ? { artifacts: [] } : {}), maxShards: shardsTokensAllow(cmd.mode, tokens.length, s.suite.config.maxShards) },
             specs,
             mainHistory: mainHistoryOf(cmd),
             ...(deadlineAt !== undefined && Number.isFinite(deadlineAt) ? { deadlineAt } : {}),

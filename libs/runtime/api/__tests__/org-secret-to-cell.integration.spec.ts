@@ -1,3 +1,5 @@
+import { CreateRuntimeProductSettings2026103000000001 } from '@libs/core/infrastructure/database/typeorm/migrations/2026103000000001-CreateRuntimeProductSettings';
+import { EnvironmentConfiguration2026120500000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120500000000-EnvironmentConfiguration';
 import { spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
 import { readFileSync } from 'fs';
@@ -71,6 +73,9 @@ const enabled = process.env.SKIP_INTEGRATION !== 'true' && !!pgUrl && !!baoEnv.R
         await source.initialize();
         const runner = source.createQueryRunner();
         try {
+            await runner.query("CREATE FUNCTION uuid_generate_v4() RETURNS uuid LANGUAGE sql AS 'SELECT gen_random_uuid()'");
+            await new CreateRuntimeProductSettings2026103000000001().up(runner);
+            await new EnvironmentConfiguration2026120500000000().up(runner);
             await new CreateRuntimeSecrets2026111200000010().up(runner);
         } finally {
             await runner.release();

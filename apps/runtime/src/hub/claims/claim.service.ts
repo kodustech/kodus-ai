@@ -601,6 +601,12 @@ export class ClaimService {
             this.log('warn', 'claim.tool_layers_unsupported', ids);
             return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'tool_layers_unsupported', message: 'this cell keeps no tool layers' }] };
         }
+        if (req.environmentBindings?.length) {
+            const permitted = (req.consumer === 'suite' || req.consumer === 'runtime' || (req.consumer === 'preview' && req.previewSecrets)) && req.ref.side !== 'setup' && !req.forkPullRequest &&
+                req.environmentBindings.every(b => (b.consumer === 'app' && (req.consumer !== 'suite' || !!b.service)) || (req.consumer === 'suite' ? b.consumer === 'suite' : req.consumer === 'runtime' && b.consumer === 'probe'));
+            if (!permitted || !supports(session, 'environmentBindings') || !this.opts.secretTokens)
+                return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'environment_binding_unavailable', message: 'The claim cannot receive the configured environment credential.' }] };
+        }
         if (req.consumer === 'suite' && !supports(session, 'suite')) {
             // Nothing was sent or recorded: a cell that does not name the feature would refuse the consumer at decode.
             this.log('warn', 'claim.suite_unsupported', ids);
@@ -770,6 +776,10 @@ export class ClaimService {
         try {
             if (req.admission && (!(await this.tickets!.authorizeAcquire(req.admission, req)) || !this.tickets!.consume(req.admission, claimId)))
                 throw new CellUnavailableError('the physical admission ticket is no longer valid');
+            const bindingToken = req.environmentBindings?.length ? await this.opts.secretTokens!.mint({
+                organizationId: req.organizationId, claimId: ids.claimId, ttlSeconds: claimTokenTtlSeconds(new Date(hardExpiresAt), this.now()),
+                environment: { id: req.environmentId, refs: req.environmentBindings.map(b => b.ref + '-v' + b.version) },
+            }) : undefined;
             reply = req.consumer === 'sandbox'
                 ? await this.connections.request(
                       cellId,
@@ -794,6 +804,7 @@ export class ClaimService {
                 'claim.acquire',
                 {
                     orgId: req.organizationId,
+                    ...(bindingToken ? { bindingToken, environmentBindings: req.environmentBindings } : {}),
                     environmentId: req.environmentId,
                     ...(req.runId ? { runId: req.runId } : {}),
                     imageId: req.imageId ?? 'latest',

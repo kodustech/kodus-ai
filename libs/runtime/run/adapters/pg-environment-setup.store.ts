@@ -40,6 +40,11 @@ export class PgEnvironmentSetupReads {
         return res.rows[0] ? SETUP_COLUMNS.read(res.rows[0]) : null;
     }
 
+    async getRevision(environmentId: string, organizationId: string, key: string): Promise<EnvironmentSetupRecord | null> {
+        const res = await this.db.query('SELECT record FROM runtime.runtime_environment_serving_revisions WHERE environment_id=$1 AND organization_id=$2 AND setup_key=$3', [environmentId, organizationId, key]);
+        return res.rows[0] ? SETUP_COLUMNS.read(res.rows[0].record as Record<string,unknown>) : null;
+    }
+
     /** The state of each of these environments of one org, in one query. */
     async states(organizationId: string, environmentIds: string[], timeoutMs?: number): Promise<Map<string, EnvironmentSetupState>> {
         if (!organizationId || environmentIds.length === 0) return new Map();
@@ -67,10 +72,14 @@ export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
         });
         const columns = [...SETUP_FIELDS, 'record'];
         await this.db.query(
-            `INSERT INTO ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} (${columns.join(', ')})
+            `WITH saved AS (INSERT INTO ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} (${columns.join(', ')})
              VALUES (${columns.map((c, i) => (c === 'record' ? `$${i + 1}::jsonb` : `$${i + 1}`)).join(', ')})
              ON CONFLICT (environment_id) DO UPDATE SET ${columns.filter((c) => c !== 'environment_id').map((c) => `${c} = EXCLUDED.${c}`).join(', ')}
-             WHERE ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at IS NULL OR EXCLUDED.requested_at IS NULL OR EXCLUDED.requested_at >= ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at`,
+             WHERE ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at IS NULL OR EXCLUDED.requested_at IS NULL OR EXCLUDED.requested_at >= ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at
+             RETURNING *)
+             INSERT INTO runtime.runtime_environment_serving_revisions
+                 SELECT organization_id, environment_id, setup_key, to_jsonb(saved) FROM saved WHERE state='active'
+                 ON CONFLICT DO NOTHING`,
             [...values, jsonb(split.rest)],
         );
     }

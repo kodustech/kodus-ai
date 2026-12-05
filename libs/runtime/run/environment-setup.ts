@@ -56,6 +56,7 @@ export interface EnvironmentSetupWorkspaceRef {
 }
 
 export interface EnvironmentRecipeRecord {
+    baseContent?: string;
     path: string;
     sha: string;
     state: 'found' | 'absent';
@@ -125,6 +126,9 @@ export interface EnvironmentSetupProgress {
 }
 
 export interface EnvironmentSetupRecord {
+    configurationRevision?: string;
+    /** Immutable boot inputs from the last successful setup while a replacement is pending or blocked. */
+    serving?: Pick<EnvironmentSetupRecord, 'key' | 'configurationRevision' | 'sha' | 'recipe' | 'imageId' | 'expose' | 'machineSize' | 'steps'>;
     environmentId: string;
     organizationId: string;
     repositoryId: string;
@@ -379,4 +383,28 @@ export const setupLearnScopeId = (key: string) => uuidV4ShapeFrom(nulJoinedHex([
 export function setupBootMsOf(steps: readonly Pick<EnvironmentSetupStep, 'name' | 'state' | 'durationMs'>[] | undefined): number | undefined {
     const boot = [...(steps ?? [])].reverse().find((s) => s.name === 'boot' && s.state === 'done' && typeof s.durationMs === 'number' && s.durationMs > 0);
     return boot ? Math.round(boot.durationMs!) : undefined;
+}
+
+export function servingSetup(record: EnvironmentSetupRecord | null | undefined): EnvironmentSetupRecord | null {
+    if (!record) return null;
+    if (record.state === 'active' || !record.serving) return record;
+    const { serving, ...latest } = record;
+    return {
+        ...latest,
+        key: serving.key,
+        configurationRevision: serving.configurationRevision,
+        sha: serving.sha,
+        recipe: serving.recipe,
+        imageId: serving.imageId,
+        expose: serving.expose,
+        machineSize: serving.machineSize,
+        steps: serving.steps,
+        state: 'active',
+    };
+}
+
+export function servingBoot(record: EnvironmentSetupRecord | null) {
+    if (!record || record.state !== 'active') return record?.serving;
+    const { key, configurationRevision, sha, recipe, imageId, expose, machineSize, steps } = record;
+    return { key, configurationRevision, sha, recipe, imageId, expose, machineSize, steps };
 }

@@ -196,6 +196,9 @@ func refine(body any) error {
 			return CheckReadOnlySQL(b.Probe.Spec.SQL.Query)
 		}
 	case *ClaimAcquireBody:
+		if (b.BindingToken != nil) != (len(b.EnvironmentBindings) > 0) || (len(b.EnvironmentBindings) > 0 && b.Consumer == ConsumerSetup) {
+			return fmt.Errorf("environmentBindings: invalid claim authority")
+		}
 		if b.DiagnosticHold != nil && *b.DiagnosticHold && b.Consumer != ConsumerSetup {
 			return fmt.Errorf("diagnosticHold: only a setup claim may ask for a diagnostic hold")
 		}

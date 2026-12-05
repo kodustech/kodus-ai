@@ -1,3 +1,5 @@
+import { servingSetup } from '@libs/runtime/run/environment-setup';
+import { EnvironmentBindingInputs } from './environment-binding-inputs.service';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
@@ -58,6 +60,7 @@ export class RuntimeSuiteBaselineRequests {
         @Optional() @Inject(RUNTIME_RELEASE_GATE) private readonly release?: RuntimeReleaseGate,
         /** The environment's setup: its booted recipe is the suite's source when the repository has none committed. */
         @Optional() @Inject(RUNTIME_ENVIRONMENT_SETUP_READER) private readonly setups?: Pick<RuntimeEnvironmentSetupReader, 'get'>,
+        @Inject(EnvironmentBindingInputs) private readonly bindings?: EnvironmentBindingInputs,
     ) {}
 
     private async mainSpecsOf(repo: { organizationId: string; teamId: string; repositoryId: string; repositoryName: string }, sha: string, suite: { specs: string; cwd?: string }): Promise<{ mainSpecs?: Array<{ path: string; sizeBytes: number }> }> {
@@ -97,7 +100,8 @@ export class RuntimeSuiteBaselineRequests {
                 }
                 const orgTeam = { organizationId: env.organizationId, teamId: env.teamId };
                 const repo = { repositoryId: env.repositoryId, repositoryName: env.repositoryName };
-                const suite = await suiteOfRecipeAt(this.git, { ...orgTeam, ...repo }, p.mainSha, await this.setups?.get(p.organizationId, p.environmentId));
+                const setup = servingSetup(await this.setups?.get(p.organizationId, p.environmentId));
+                const suite = await suiteOfRecipeAt(this.git, { ...orgTeam, ...repo }, p.mainSha, setup);
                 const shards = suite?.baseline ? suite.shards : undefined;
                 if (shards === undefined) {
                     // No suite at that commit: nothing to run, and nothing minted. The table is the Runtime's, so the worker ends the
@@ -118,6 +122,7 @@ export class RuntimeSuiteBaselineRequests {
                 const mainSpecs = await this.mainSpecsOf({ ...orgTeam, ...repo }, p.mainSha, suite!);
                 const tokens: string[] = [];
                 for (let i = 0; i <= shards; i++) tokens.push(sealForRuntime(this.config, await this.repoTokens.issue({ ...orgTeam, ...repo }), p.suiteRunId));
+                const bindings = (await this.bindings?.pin(env, p.suiteRunId, true, setup?.configurationRevision))?.suite;
                 await this.outbox.create(
                     runtimeCommandOutboxMessage(
                         RuntimeCommandName.SuiteRequested,
@@ -128,11 +133,13 @@ export class RuntimeSuiteBaselineRequests {
                             repositoryId: p.repositoryId,
                             ...(env.repositoryName.includes('/') ? { repositoryFullName: env.repositoryName } : {}),
                             mode: 'baseline',
+                            ...(setup?.key ? {setupKey:setup.key} : {}),
                             mainSha: p.mainSha,
                             requestedAt: this.now().toISOString(),
                             key: p.suiteRunId,
                             traceparent: traceparentFor(p.suiteRunId),
                             repoToken: tokens[0],
+                            ...(bindings ? { bindings } : {}),
                             moreRepoTokens: tokens.slice(1),
                             ...mainSpecs,
                         },

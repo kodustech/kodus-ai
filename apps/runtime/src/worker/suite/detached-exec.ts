@@ -39,6 +39,7 @@ export interface DetachedRunInput {
     service?: string;
     /** Plain values the command runs with (the recipe's suite.env). */
     envVars?: Record<string, string>;
+    suiteBindings?: true;
     /** Where the runner writes its result files, relative to `cwd` (`suite.results.junit`): a path pattern. */
     resultsGlob: string;
     /** The shard's cap: past it the command is stopped. */
@@ -94,7 +95,7 @@ export async function runDetached(i: DetachedRunInput): Promise<DetachedOutcome>
     if (!/^[A-Za-z0-9._\/-]+$/.test(dir)) return infra('bad_input');
 
     if (i.signal?.aborted) return { outcome: 'cancelled', resultFiles: [], logTail: '', durationMs: took() };
-    const started = await i.env.exec(i.claimId, { stepId: `${i.key}:start`, command: startScript(dir, cwd, i.command, i.envVars ?? {}), timeoutMs: POLL_TIMEOUT_MS, ...where });
+    const started = await i.env.exec(i.claimId, { stepId: `${i.key}:start`, command: startScript(dir, cwd, i.command, i.envVars ?? {}, i.suiteBindings), ...(i.suiteBindings ? { suiteBindings: true } : {}), timeoutMs: POLL_TIMEOUT_MS, ...where });
     // A cell that cannot run in a named service ran nothing: the shard is infra with its own reason, never a failed spec.
     if ('code' in started && started.code === 'exec_service_unavailable') return infra('service_unsupported');
     if (!answered(started) || started.exitCode !== 0) return infra('start_failed');
@@ -162,7 +163,7 @@ function parseReport(stdout: string): Report | undefined {
  * Starts the command once: the marker file makes a second start (a replay, a retried step) do nothing. The command
  * text goes through a quoted heredoc, so no character of it is read by the shell that writes it.
  */
-function startScript(dir: string, cwd: string, command: string, env: Record<string, string>): string {
+function startScript(dir: string, cwd: string, command: string, env: Record<string, string>, privateRun = false): string {
     const tag = `KODUS_SUITE_${createHash('sha256').update(command).digest('hex').slice(0, 16)}`;
     const exports = Object.entries(env).map(([k, v]) => `export ${k}=${quote(v)}`);
     const body = [...exports, command].join('\n');
@@ -175,7 +176,7 @@ function startScript(dir: string, cwd: string, command: string, env: Record<stri
         `  cat > "$D/cmd.sh" <<'${tag}'`,
         body,
         tag,
-        `  nohup sh -c 'cd "$1" && sh "$2"; echo $? > "$3/exit"' sh ${quote(cwd)} "$D/cmd.sh" "$D" > "$D/log" 2>&1 < /dev/null &`,
+        `  nohup sh -c 'cd "$1" && sh "$2"; echo $? > "$3/exit"' sh ${quote(cwd)} "$D/cmd.sh" "$D" > ${privateRun ? '/dev/null' : '"$D/log"'} 2>&1 < /dev/null &`,
         '  echo $! > "$D/pid"',
         'fi',
     ].join('\n');

@@ -730,7 +730,9 @@ func (c CLI) List(ctx context.Context, labels map[string]string) ([]Container, e
 
 // ComposeProject is a compose project as a command names it.
 type ComposeProject struct {
-	Name string
+	// ProcessOverride is a cell-produced secondary Compose document on stdin, only for up --no-build.
+	ProcessOverride []byte
+	Name            string
 	// Dir is the project directory relative paths resolve in.
 	Dir string
 	// File is the compose file the cell wrote.
@@ -757,7 +759,16 @@ func (c CLI) ComposeConfig(ctx context.Context, p ComposeProject) ([]byte, error
 
 // ComposeUp is up -d --wait with no build and nothing orphaned.
 func (c CLI) ComposeUp(ctx context.Context, p ComposeProject) error {
-	_, err := c.run(ctx, nil, p.project().UpPrebuilt(p.Services...)...)
+	args := p.project().UpPrebuilt(p.Services...)
+	if len(p.ProcessOverride) > 0 {
+		flags := len(p.args())
+		args = slices.Insert(args, flags, "-f", "-")
+		ctx = WithOutput(ctx, func(string) {})
+	}
+	_, err := c.run(ctx, p.ProcessOverride, args...)
+	if err != nil && len(p.ProcessOverride) > 0 {
+		return errors.New("credential-bearing services could not start")
+	}
 	return err
 }
 
@@ -1488,8 +1499,12 @@ func ExecArgs(e ExecSpec, req kodyexec.Request) []string {
 	if e.Dir != "" {
 		args = append(args, "-w", e.Dir)
 	}
-	for _, kv := range e.Env {
-		args = append(args, "-e", kv)
+	if len(req.Secrets) > 0 && len(e.Env) > 0 {
+		args = append(args, "--env-file", "/dev/stdin")
+	} else {
+		for _, kv := range e.Env {
+			args = append(args, "-e", kv)
+		}
 	}
 	return append(args, e.Container, "/bin/sh", "-c", sandboxedLine, strconv.FormatInt(secs, 10), req.ShellLine())
 }
@@ -1506,5 +1521,15 @@ func (c CLI) Exec(ctx context.Context, e ExecSpec, req, host kodyexec.Request) k
 	if bin == "" {
 		bin = "docker"
 	}
-	return kodyexec.RunArgv(ctx, host, MinimalEnv(), append([]string{bin}, ExecArgs(e, req)...)...)
+	var input []byte
+	if len(req.Secrets) > 0 && len(e.Env) > 0 {
+		for _, kv := range e.Env {
+			if strings.ContainsAny(kv, "\r\n\x00") {
+				return kodyexec.Result{ExitCode: 125, Stderr: "invalid credential environment"}
+			}
+		}
+		input = []byte(strings.Join(e.Env, "\n") + "\n")
+		defer clear(input)
+	}
+	return kodyexec.RunArgvInput(ctx, host, MinimalEnv(), input, append([]string{bin}, ExecArgs(e, req)...)...)
 }

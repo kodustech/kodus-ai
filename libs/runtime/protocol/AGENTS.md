@@ -37,7 +37,7 @@ The single source of the hub↔cell protocol (docs §1b, ADR-051) and of the rec
 
 ## Module map
 
-Files (11, tests apart): `egress-catalog.ts`, `envelope.ts`, `index.ts`, `messages.ts`, `recipe-fakes.ts`, `recipe-features.ts`, `recipe.ts`, `sandbox.ts`, `strict-json.ts`, `tool-layer-key.ts`, `yaml-limits.ts`
+Files (12, tests apart): `egress-catalog.ts`, `envelope.ts`, `environment-recipe.ts`, `index.ts`, `messages.ts`, `recipe-fakes.ts`, `recipe-features.ts`, `recipe.ts`, `sandbox.ts`, `strict-json.ts`, `tool-layer-key.ts`, `yaml-limits.ts`
 
 Imports these Runtime modules:
 

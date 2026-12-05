@@ -31,7 +31,7 @@ func (a *Agent) claimKnown(c *claims.Claim) []redact.Known {
 			known = append(known, redact.Known{Label: "observer-sql", Value: value})
 		}
 	}
-	return known
+	return append(known, c.BindingRedactions()...)
 }
 
 // bakeSecrets are the values no shared image of a bake may carry: the setup

@@ -120,7 +120,32 @@ func (a *Agent) bootCompose(ctx context.Context, c *claims.Claim, workload drive
 // get them in their environment (bootCompose), a build those it asked for as
 // BuildKit secrets.
 func (a *Agent) upRequest(c *claims.Claim, workload driver.MachineRef, file []byte, dir string, canaries []driver.Canary, output func(line string)) driver.UpRequest {
+	var appEnv func(context.Context) (map[string]string, error)
+	runner := ""
+	if c.HasAppBindings() {
+		appEnv = func(ctx context.Context) (map[string]string, error) {
+			env := map[string]string{}
+			for _, b := range c.Acquire.EnvironmentBindings {
+				if b.Consumer != "app" {
+					continue
+				}
+				value, err := a.resolveBinding(ctx, c, b)
+				if err != nil {
+					return nil, err
+				}
+				env[b.Name] = value
+			}
+			return env, nil
+		}
+		for _, b := range c.Acquire.EnvironmentBindings {
+			if b.Consumer == "app" && b.Service != nil {
+				runner = *b.Service
+				break
+			}
+		}
+	}
 	return a.storeFields(c, driver.UpRequest{
+		AppEnvironment: appEnv, ExcludeRunner: runner,
 		Ref: workload, Compose: file, ProjectDir: dir, WorkspaceRoot: a.workspaceRoot(c),
 		CellTrust: a.cellTrustFor(c, a.cfg.CellTrust), Canaries: canaries, BuildSecrets: secretEnv(c), Coverage: a.coverageOf(c), Output: output,
 		SharedImages: sharedImagesOf(c.Acquire),

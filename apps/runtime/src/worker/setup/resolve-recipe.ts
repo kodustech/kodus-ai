@@ -1,3 +1,4 @@
+import { configuredRecipe } from '@libs/runtime/protocol/environment-recipe';
 import type { SetupRecipeOrigin } from '@libs/runtime/api/domain/runtime-commands';
 import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { RecipeAuthorLast } from '@libs/runtime/contracts/recipe-author';
@@ -59,7 +60,7 @@ export interface AdoptedRecipe {
 /** A recipe text goes through the same checks whoever wrote it (parseRecipe here, the cell's own on boot). */
 export function checkRecipe(run: SetupRun, content: string): { blocker: Omit<EnvironmentSetupBlocker, 'at'> } | { recipe: RecipeSummary } {
     const { cmd } = run;
-    const parsed = parseRecipeSummary(content);
+    const parsed = parseRecipeSummary(configuredRecipe(content, cmd.configuration));
     if ('error' in parsed) return { blocker: { kind: 'recipe_invalid', signature: 'setup:recipe_invalid', message: parsed.error } };
     const resources = checkReservedRecipeResources(
         parsed.recipe.size,
@@ -82,8 +83,10 @@ export function checkRecipe(run: SetupRun, content: string): { blocker: Omit<Env
 
 /** The recipe the next boot boots: recorded on the setup, its expose list taken. Returns what the recipe step says after its label. */
 export function adoptRecipe(run: SetupRun, a: AdoptedRecipe, parsed: RecipeSummary): string {
-    const { path, content, origin, notes, files, buildFiles, adjusted, authorVersion, replacesInferred } = a;
+    const { path, content: original, origin, notes, files, buildFiles, adjusted, authorVersion, replacesInferred } = a;
+    const content = configuredRecipe(original, run.cmd.configuration);
     const r: EnvironmentRecipeRecord = {
+        ...(original !== content ? { baseContent: original } : {}),
         path,
         sha: run.sha,
         state: 'found',

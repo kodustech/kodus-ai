@@ -33,6 +33,10 @@ export class TemplateRoutingSetupStore implements EnvironmentSetupStore {
     }
 
     /** The record of one template setup by its command key (a redelivered command). */
+    getRevision(environmentId: string, organizationId: string, key: string) {
+        return this.environments.getRevision?.(environmentId,organizationId,key) ?? Promise.resolve(null);
+    }
+
     getTemplate(key: string) {
         return templateKeyOf(key) ? this.templates.get(key) : Promise.resolve(null);
     }

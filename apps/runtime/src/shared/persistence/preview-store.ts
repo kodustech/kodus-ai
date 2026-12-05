@@ -45,6 +45,7 @@ export interface PreviewRow {
     leaseExpiresAt?: string;
     claimHardExpiresAt?: string;
     /** Sealed to previewTokenBinding(previewId); a wake opens it in the acquire only. */
+    appBindings?: Record<string,string>;
     sealedRepoToken?: string;
     tokenSealedAt?: string;
     wakeRequestedAt?: string;
@@ -163,6 +164,7 @@ const COLUMNS: Record<keyof PreviewRow, string> = {
     target: 'target_service',
     leaseExpiresAt: 'lease_expires_at',
     claimHardExpiresAt: 'claim_hard_expires_at',
+    appBindings: 'app_bindings',
     sealedRepoToken: 'sealed_repo_token',
     tokenSealedAt: 'token_sealed_at',
     wakeRequestedAt: 'wake_requested_at',
@@ -209,6 +211,7 @@ function rowOf(x: Record<string, unknown>): PreviewRow {
         target: x.target_service ? { service: String(x.target_service), port: Number(x.target_port) } : undefined,
         leaseExpiresAt: iso(x.lease_expires_at),
         claimHardExpiresAt: iso(x.claim_hard_expires_at),
+        appBindings: (x.app_bindings ?? undefined) as Record<string,string> | undefined,
         sealedRepoToken: opt(x.sealed_repo_token as string | null),
         tokenSealedAt: iso(x.token_sealed_at),
         wakeRequestedAt: iso(x.wake_requested_at),

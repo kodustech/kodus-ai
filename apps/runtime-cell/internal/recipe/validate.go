@@ -79,6 +79,8 @@ func mustControlEnv(b []byte) controlEnvList {
 	return l
 }
 
+func ControlEnvironmentName(name string) bool { return isControlEnv(name) }
+
 func isControlEnv(name string) bool {
 	n := strings.ToUpper(name)
 	if slices.Contains(controlEnv.Names, n) {

@@ -100,7 +100,7 @@ initialize "runtime" {
     data = {
       orphan                  = true
       renewable               = false
-      allowed_policies_glob   = ["runtime-org-*"]
+      allowed_policies_glob   = ["runtime-org-*", "runtime-binding-*"]
       token_no_default_policy = true
       token_type              = "service"
       token_num_uses          = 0

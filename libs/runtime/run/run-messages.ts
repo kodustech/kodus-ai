@@ -1,3 +1,4 @@
+import { ConfiguredRolesSchema, SuiteBindingsSchema } from '@libs/runtime/contracts/environment-bindings';
 import { z } from 'zod';
 
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
@@ -213,6 +214,7 @@ export const RuntimeRunRequestedSchema = z.strictObject({
             .optional(),
     }),
     environment: z.strictObject({
+        setupKey: z.string().min(1).max(256).optional(),
         environmentId: id,
         imageId: id,
         expose: z.array(ExposeSchema).max(32),
@@ -353,6 +355,8 @@ export const RuntimeRunRequestedSchema = z.strictObject({
      * environment template was built from, and the PR's files. Absent: the Run has no suite stage. Never on an external
      * finding's Run, whose plan is closed.
      */
+    configuredRoles: ConfiguredRolesSchema.optional(),
+    appCredentials: z.record(z.string(), sealedToken).optional(),
     suite: z
         .strictObject({
             mainSha: sha,
@@ -360,6 +364,7 @@ export const RuntimeRunRequestedSchema = z.strictObject({
             mergeBase: sha.optional(),
             mainBehind: z.number().int().min(0).max(21).optional(),
             repoToken: sealedToken,
+            bindings: SuiteBindingsSchema.optional(),
             moreRepoTokens: z.array(sealedToken).max(32).optional(),
             changedFiles: z.array(z.string().min(1).max(512)).max(5_000).optional(),
             removedFiles: z.array(z.string().min(1).max(512)).max(5_000).optional(),

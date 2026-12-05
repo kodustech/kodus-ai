@@ -6,7 +6,7 @@ import { Logger } from '@nestjs/common';
 import type { RuntimeEnvironmentSetupRequested } from '@libs/runtime/api/domain/runtime-commands';
 import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { EnvironmentRuntime } from '@libs/runtime/environment';
-import { type ClaimWorkspace, type EnvironmentSetupRecord, lastActiveOf, setupClaimWorkspace } from '@libs/runtime/run';
+import { type ClaimWorkspace, type EnvironmentSetupRecord, lastActiveOf, servingBoot, setupClaimWorkspace } from '@libs/runtime/run';
 import { templateSetupHostOf } from '@libs/runtime/placement/candidate-pools';
 
 import type { RecipeAuthorClient } from '../agent/http-recipe-author';
@@ -182,6 +182,8 @@ export function openSetup(
         blockers: [],
         requestedAt: cmd.requestedAt,
         updatedAt: cmd.requestedAt,
+        ...(cmd.configuration ? { configurationRevision: cmd.configuration.revision } : {}),
+        ...(previous?.organizationId === cmd.organizationId ? { serving: servingBoot(previous) } : {}),
         // The size every boot of this setup asks, and every Run on it after.
         ...(cmd.machineSize ? { machineSize: cmd.machineSize } : {}),
         // What the last good setup took, for the one running to show what to expect.

@@ -582,7 +582,7 @@ export class SuiteEngine {
         const { req, inputs } = ctx;
         // Never more shards than the account can hold awake at once: a plan past it holds the hosts that came and waits for ones
         // that cannot come until it ends (one 32 GB agent37 account fits one host). A smaller plan runs, longer.
-        const headroom = Math.min((await this.d.headroom?.()) ?? Number.MAX_SAFE_INTEGER, (await this.d.demand.maxHosts?.().catch((e: unknown) => degrade('suite_demand', e))) ?? Number.MAX_SAFE_INTEGER);
+        const headroom = Math.min((await this.d.headroom?.()) ?? Number.MAX_SAFE_INTEGER, (await this.d.demand.maxHosts?.().catch((e: unknown) => { degrade('suite_demand', e); return undefined; })) ?? Number.MAX_SAFE_INTEGER);
         // The stored times are the wall time a spec costs a shard, the runner's own start included (stats are learned that way, see `conclude`).
         const timeLeftMs = inputs.deadlineAt !== undefined ? inputs.deadlineAt - clockNow(this.d) : undefined;
         const wanted = shardCount({
@@ -640,6 +640,7 @@ export class SuiteEngine {
      * fails loses the artifacts, never the result. A canary found stops every shard's command and ends the run (13).
      */
     private keepArtifacts(ctx: RunCtx, shard: ShardRun): Promise<void> {
+        if (this.usesCredentials(ctx)) return Promise.resolve();
         const keeper = this.d.artifacts;
         const dirs = ctx.inputs.config.artifacts ?? [];
         const failed = [...shard.done].filter(([, r]) => r.status === 'failed').map(([spec]) => spec);
@@ -1107,8 +1108,12 @@ export class SuiteEngine {
     }
 
     /** Only a baseline collects: a PR run never sets `NODE_V8_COVERAGE` and never runs a spec alone for it. */
+    private usesCredentials(ctx: RunCtx): boolean {
+        return !!(Object.keys(ctx.req.bindings?.credentials ?? {}).length || Object.keys(ctx.req.bindings?.app ?? {}).length);
+    }
+
     private collectsCoverage(ctx: RunCtx): boolean {
-        return ctx.req.mode === 'baseline' && ctx.inputs.coverage === true;
+        return !this.usesCredentials(ctx) && ctx.req.mode === 'baseline' && ctx.inputs.coverage === true;
     }
 
     /**
@@ -1248,6 +1253,7 @@ export class SuiteEngine {
             command: fillSpecs(config, specs),
             ...(config.cwd ? { cwd: config.cwd } : {}),
             envVars: { ...config.env, ...col.env },
+            ...(Object.keys(ctx.req.bindings?.credentials ?? {}).length ? { suiteBindings: true as const } : {}),
             resultsGlob: config.resultsGlob,
             timeoutMs,
             // Only the first pass is cut short by fail fast; the fresh host and the re-runs go on after it.

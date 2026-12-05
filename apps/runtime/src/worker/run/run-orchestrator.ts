@@ -948,9 +948,9 @@ async function startRun(req: RuntimeRunRequested, deps: RunDeps, opts: RunOption
     // A fork's or a bot's diff steers the planner, and what a probe answers reaches the Run's report, which the PR's author
     // reads: such a Run lends no role, so no admin answer from the base side reaches them. Its probes run anonymous.
     const declared = rolesOfRecipe(req.environment.recipe?.content);
-    const withheld = !!declared && Object.keys(declared).length > 0 && unreviewedPullRequest(req);
+    const withheld = (!!declared || !!req.configuredRoles) && unreviewedPullRequest(req);
     if (withheld) deps.log?.info({ msg: 'run.roles.withheld', runId: req.runId, reason: req.pullRequest.fork ? 'fork' : 'bot_author' });
-    const roles = withheld ? undefined : runRolesOf(declared);
+    const roles = withheld ? undefined : runRolesOf(declared, req.configuredRoles);
     return { req, deps, opts, span, startedAt, canaries, ...(roles ? { roles } : {}), ctx: { steps: [] }, tally: newTally(), leases: new RunLeaseHolds(deps.leases) };
 }
 

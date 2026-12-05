@@ -1,3 +1,4 @@
+import { EnvironmentBindingInputs } from './environment-binding-inputs.service';
 import { TRACEPARENT } from '@libs/runtime/contracts/trace-context';
 import { traceparentFor } from '@libs/runtime/telemetry/runtime-telemetry';
 import { randomUUID } from 'crypto';
@@ -122,6 +123,7 @@ export class RuntimeRunRequestBuilder {
         @Optional()
         @Inject(RuntimePullRequestDescriptions)
         private readonly descriptions?: RuntimePullRequestDescriptions,
+        @Inject(EnvironmentBindingInputs) private readonly bindings?: EnvironmentBindingInputs,
     ) {}
 
     /** The tasks the PR links, within a budget: a slow or failing tracker never holds up the Run, it only leaves them out. */
@@ -212,8 +214,11 @@ export class RuntimeRunRequestBuilder {
         const { exercisedThreshold, partlyTestedCheck } = await this.orgJudgementOf(env.organizationId);
         // An external finding's plan is closed: it plays only the probes the product admitted.
         const kept = input.trigger === 'external_finding' ? [] : await this.keptChecksOf(env.organizationId, env.environmentId, own.repositoryId);
-        const suite = await this.suiteOf({ env, own: own.repositoryId, repo, head, diff, runId, trigger: input.trigger });
+        const suite = await this.suiteOf({ env, servingRecipe:environment.servingRecipe, own: own.repositoryId, repo, head, diff, runId, trigger: input.trigger });
+        const grants = await this.bindings?.pin(env, runId, !head.fork && !botAuthored(head) && input.trigger !== 'external_finding', environment.configurationRevision);
         return RuntimeRunRequestedSchema.parse({
+            ...(grants?.roles ? { configuredRoles: grants.roles } : {}),
+            ...(grants?.app ? { appCredentials: grants.app } : {}),
             runId,
             attempt,
             correlationId,
@@ -243,6 +248,7 @@ export class RuntimeRunRequestBuilder {
             environment: {
                 environmentId: env.environmentId,
                 imageId: environment.imageId,
+                ...(environment.setupKey ? { setupKey: environment.setupKey } : {}),
                 expose: environment.expose ?? [],
             },
             ...diffForRun(diff),
@@ -259,7 +265,7 @@ export class RuntimeRunRequestBuilder {
             // The repository's kept checks as they are now (docs/runtime/kept-checks.md §5): a snapshot of this Run.
             ...(kept.length ? { keptChecks: kept } : {}),
             // The repository's own e2e suite as a stage of this Run, when the environment's recipe declares one (docs/runtime/e2e-suites.md §10.2).
-            ...(suite ? { suite } : {}),
+            ...(suite ? { suite: { ...suite, ...(grants?.suite ? { bindings: grants.suite } : {}) } } : {}),
         });
     }
 
@@ -269,6 +275,7 @@ export class RuntimeRunRequestBuilder {
      * closed plan or a simulation.
      */
     private async suiteOf(input: {
+        servingRecipe?: import('./suite-recipe').SuiteSetup;
         env: Pick<ProductEnvironment, 'environmentId' | 'organizationId' | 'teamId' | 'repositoryId'>;
         own: string;
         repo: { repositoryId: string; repositoryName: string };
@@ -286,6 +293,7 @@ export class RuntimeRunRequestBuilder {
             diff: input.diff,
             runId: input.runId,
             headSha: input.head.headSha,
+            ...(input.servingRecipe ? { servingRecipe:input.servingRecipe } : {}),
         });
     }
 

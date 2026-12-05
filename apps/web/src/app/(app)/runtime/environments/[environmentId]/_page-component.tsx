@@ -81,6 +81,7 @@ import { ForkPullRequestsSetting } from "./_components/fork-pull-requests";
 import { EnvironmentLessons } from "./_components/lessons";
 import { MachineSizeSetting } from "./_components/machine-size";
 import { EnvironmentNextStep } from "./_components/next-step";
+import { EnvironmentConfigurationPanels } from "./_components/configuration";
 import { EnvironmentRecipeEditor } from "./_components/recipe-editor";
 import { EnvironmentRepositories } from "./_components/repositories";
 import { WarmPool } from "./_components/warm-pool";
@@ -443,6 +444,9 @@ export const EnvironmentDetailPage = ({
                                             canManage={canManageRuntime}
                                         />
                                     )}
+                                    <EnvironmentConfigurationPanels id={env.environmentId} canEdit={canUpdateEnvironment} />
+                                    <details className="bg-card-lv1 rounded-xl p-4">
+                                        <summary className="cursor-pointer font-medium">Build &amp; topology recipe</summary>
                                     <EnvironmentRecipeEditor
                                         key={
                                             env.recipe?.updatedAt ??
@@ -452,40 +456,7 @@ export const EnvironmentDetailPage = ({
                                         env={env}
                                         canEdit={canUpdateEnvironment}
                                     />
-                                    <RuntimeSection
-                                        title="Environment variables"
-                                        description="Shared variables declared in this environment's recipe.">
-                                        {env.setup?.recipe?.variableNames
-                                            ?.length ? (
-                                            <TableContainer>
-                                                <Table aria-label="Environment variables">
-                                                    <TableBody>
-                                                        {env.setup.recipe.variableNames.map(
-                                                            (name) => (
-                                                                <TableRow
-                                                                    key={name}>
-                                                                    <TableCell className="h-auto px-0 py-2">
-                                                                        <code>
-                                                                            {
-                                                                                name
-                                                                            }
-                                                                        </code>
-                                                                    </TableCell>
-                                                                </TableRow>
-                                                            ),
-                                                        )}
-                                                    </TableBody>
-                                                </Table>
-                                            </TableContainer>
-                                        ) : (
-                                            <p className="text-text-tertiary text-sm">
-                                                {env.setup?.recipe
-                                                    ?.variableNames
-                                                    ? "No shared variables in the recipe."
-                                                    : "The first setup reads the shared variables from the recipe."}
-                                            </p>
-                                        )}
-                                    </RuntimeSection>
+                                    </details>
                                 </div>
                                 {env.machineSize !== undefined && (
                                     <RuntimeSection

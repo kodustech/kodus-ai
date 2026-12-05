@@ -1,3 +1,6 @@
+import { servingSetup } from '@libs/runtime/run/environment-setup';
+import { botAuthored } from './run-request-builder.service';
+import { EnvironmentBindingInputs } from './environment-binding-inputs.service';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
@@ -42,7 +45,7 @@ export class RuntimeSuiteShadowRequests {
     constructor(
         @Inject(RUNTIME_SUITE_SHADOW_READER) private readonly reader: RuntimeSuiteShadowReader,
         @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: Pick<ProductEnvironmentStore, 'get'>,
-        @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit'>,
+        @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit'> & Partial<Pick<RuntimeGitPort,'getPullRequestHead'>>,
         @Inject(RuntimeSuiteInputs) private readonly inputs: Pick<RuntimeSuiteInputs, 'tokensFor'>,
         @Inject(OUTBOX_MESSAGE_REPOSITORY_TOKEN) private readonly outbox: Pick<IOutboxMessageRepository, 'create'>,
         @Inject(RUNTIME_CLOCK) private readonly now: Clock,
@@ -50,6 +53,7 @@ export class RuntimeSuiteShadowRequests {
         @Optional() @Inject(RUNTIME_RELEASE_GATE) private readonly release?: RuntimeReleaseGate,
         /** The environment's setup: its booted recipe is the suite's source when the repository has none committed. */
         @Optional() @Inject(RUNTIME_ENVIRONMENT_SETUP_READER) private readonly setups?: Pick<RuntimeEnvironmentSetupReader, 'get'>,
+        @Inject(EnvironmentBindingInputs) private readonly bindings?: EnvironmentBindingInputs,
     ) {}
 
     /** Never throws: a shadow that cannot be issued is logged and left for the next pass. */
@@ -76,7 +80,8 @@ export class RuntimeSuiteShadowRequests {
                     continue;
                 }
                 const repo = { organizationId: env.organizationId, teamId: env.teamId, repositoryId: env.repositoryId, repositoryName: env.repositoryName };
-                const suite = await suiteOfRecipeAt(this.git, repo, p.mainSha, await this.setups?.get(p.organizationId, p.environmentId));
+                const setup = servingSetup(await this.setups?.get(p.organizationId, p.environmentId));
+                const suite = await suiteOfRecipeAt(this.git, repo, p.mainSha, setup);
                 if (!suite) {
                     // No suite at main any more: nothing to run, nothing minted. Not asked again by this process.
                     this.handled.add(p.shadowRunId);
@@ -84,6 +89,9 @@ export class RuntimeSuiteShadowRequests {
                     continue;
                 }
                 const [repoToken, ...moreRepoTokens] = await this.inputs.tokensFor(repo, suite.shards, p.shadowRunId);
+                const head = this.bindings ? await this.git.getPullRequestHead?.({ ...repo, prNumber: p.prNumber }) : undefined;
+                const trusted = !!head && head.headSha === p.prSha && !head.fork && !botAuthored(head);
+                const bindings = (await this.bindings?.pin(env, p.shadowRunId, trusted, setup?.configurationRevision))?.suite;
                 await this.outbox.create(
                     runtimeCommandOutboxMessage(
                         RuntimeCommandName.SuiteRequested,
@@ -94,6 +102,8 @@ export class RuntimeSuiteShadowRequests {
                             repositoryId: p.repositoryId,
                             ...(env.repositoryName.includes('/') ? { repositoryFullName: env.repositoryName } : {}),
                             mode: 'shadow',
+                            ...(setup?.key ? {setupKey:setup.key} : {}),
+                            ...(!trusted && this.bindings ? { prAuthorIsBot: true } : {}),
                             prNumber: p.prNumber,
                             prSha: p.prSha,
                             mergeBase: p.mergeBase,
@@ -103,6 +113,7 @@ export class RuntimeSuiteShadowRequests {
                             traceparent: traceparentFor(p.shadowRunId),
                             repoToken,
                             moreRepoTokens,
+                            ...(bindings ? { bindings } : {}),
                             ...(p.changedFiles.length ? { changedFiles: p.changedFiles } : {}),
                             ...(p.removedFiles.length ? { removedFiles: p.removedFiles } : {}),
                         },
