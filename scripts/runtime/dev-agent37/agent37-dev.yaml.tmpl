@@ -91,7 +91,9 @@ labels:
 weight: 100
 admission: { allowOrgs: [@@ORGS@@] }
 # An agent37 host registers in 6-35 s; a few hang for 7-10 min. Replace one after 3 min rather than wait 10 (dev 2026-12-04).
-perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120 }
+# One warm host per environment, kept 30 min after its last Run, so back-to-back PR Runs start without waiting for a boot
+# (an agent37 boot from the template took 4.5-12 min on dev, 2026-12-05). The account holds one 32 GB host awake: the warm host is it.
+perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120, warm: { perEnvironment: 1, idleMinutes: 30, maxHosts: 1 } }
 health: { maxConsecutiveFailures: 3 }
 # 4 vCPU / 32 GB ($0.0877/h) + 100 GB disk ($0.09/GB/month)
 price: { usdPerHostHour: 0.10, source: list }
