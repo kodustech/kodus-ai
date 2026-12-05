@@ -146,6 +146,17 @@ export const useMainNavItems = () => {
                 matcher: (path) => path.startsWith("/settings/git"),
             },
             {
+                id: "proof",
+                label: "Proof",
+                icon: ShieldCheckIcon,
+                href: "/runtime/flows",
+                visible: canReadRuntimeEnvironments && kodyRuntime === true,
+                badge: ALPHA_BADGE,
+                matcher: (path) =>
+                    path.startsWith("/runtime/flows") ||
+                    path.startsWith("/runtime/runs"),
+            },
+            {
                 // Shared execution environments powering Proof, Deep scan and
                 // custom agents — a first-order platform resource next to Repositories.
                 id: "environments",
@@ -154,7 +165,9 @@ export const useMainNavItems = () => {
                 href: "/runtime/environments",
                 visible: canReadRuntimeEnvironments && kodyRuntime === true,
                 badge: ALPHA_BADGE,
-                matcher: (path) => path.startsWith("/runtime"),
+                matcher: (path) =>
+                    path.startsWith("/runtime/environments") ||
+                    path.startsWith("/runtime/settings"),
             },
             {
                 // Which model reviews the code and whose key pays for it —

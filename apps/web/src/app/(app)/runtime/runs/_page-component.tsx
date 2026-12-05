@@ -9,7 +9,7 @@ import {
 import { RelativeTime } from "@components/runtime/relative-time";
 import { RepositorySelect } from "@components/runtime/repository-select";
 import { RunCostTotal } from "@components/runtime/run-cost";
-import { RuntimeHeader } from "@components/runtime/runtime-header";
+import { ProofHeader } from "@components/runtime/proof-header";
 import { StatusChip } from "@components/runtime/status-chip";
 import { Button } from "@components/ui/button";
 import { Page } from "@components/ui/page";
@@ -62,7 +62,7 @@ export const RunsPage = () => {
 
     return (
         <Page.Root>
-            <RuntimeHeader />
+            <ProofHeader />
             <Page.Content>
                 <div className="flex flex-wrap items-center gap-3">
                     {repositories.withEnvironment.length > 0 && (

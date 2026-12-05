@@ -177,6 +177,28 @@ const PAGES: Array<{
         permission: { action: Action.Read, resource: ResourceType.Logs },
     },
     {
+        label: "Proof · Flows",
+        release: "kodyRuntime",
+        href: "/runtime/flows",
+        icon: ContainerIcon,
+        keywords: "proof flows e2e specs quarantine cypress playwright",
+        permission: {
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+        },
+    },
+    {
+        label: "Proof · Runs",
+        release: "kodyRuntime",
+        href: "/runtime/runs",
+        icon: ContainerIcon,
+        keywords: "proof runs pull request verification",
+        permission: {
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+        },
+    },
+    {
         label: "Kody Runtime · Environments",
         release: "kodyRuntime",
         href: "/runtime/environments",

@@ -1,6 +1,5 @@
 "use client";
 
-import { ProofFlows } from "./proof-flows";
 import { useEffect, useState } from "react";
 import NextLink from "next/link";
 import { RuntimeSection, RuntimeSubsection } from "@components/runtime/section";
@@ -227,16 +226,8 @@ export const EnvironmentSuiteSection = ({
         return () => clearTimeout(timer);
     }, [awaiting, braked]);
 
-    if (!suite?.recipe) {
-        return (
-            <RuntimeSection
-                id="e2e-suite"
-                title="e2e suite"
-                description="Group your repository's Cypress or Playwright specs into journeys and manage spec quarantine.">
-                <ProofFlows id={environmentId} manage={canManage} />
-            </RuntimeSection>
-        );
-    }
+    // An environment whose recipe declares no suite has nothing to show; a read that failed does not break the page.
+    if (!suite?.recipe) return null;
     const banner = selectionBanner(suite.selection);
     const facts = environmentSuiteFacts(suite);
     const runner = facts[0]?.value ?? "e2e";
@@ -300,7 +291,6 @@ export const EnvironmentSuiteSection = ({
                     canManage={canManage}
                 />
             </RuntimeSubsection>
-            <ProofFlows id={environmentId} manage={canManage}/>
         </RuntimeSection>
     );
 };

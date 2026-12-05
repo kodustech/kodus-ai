@@ -97,11 +97,9 @@ beforeEach(() => {
 });
 
 describe("Settings, e2e suite", () => {
-    it("shows Proof Flows without recipe controls when the recipe declares no suite", () => {
-        show(suite({ recipe: undefined }));
-        expect(screen.getByRole("heading", { name: "Proof Flows" })).toBeInTheDocument();
-        expect(screen.queryByRole("region", { name: "From the recipe" })).not.toBeInTheDocument();
-        expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    it("is not there for an environment whose recipe declares no suite", () => {
+        const { container } = show(suite({ recipe: undefined }));
+        expect(container).toBeEmptyDOMElement();
     });
 
     it("shows what the recipe says as facts, with the way to edit it, and no control for what the recipe owns", () => {
@@ -240,23 +238,4 @@ describe("Settings, e2e suite", () => {
             screen.queryByRole("button", { name: "Save" }),
         ).not.toBeInTheDocument();
     });
-});
-
-it("shows an unmapped quarantined spec and requests an audited release", async () => {
-    const request = suiteCatalogRequest as jest.Mock;
-    request.mockImplementation(async (_id, path, method) => {
-        if (method === "POST") return {state:"requested"};
-        if (path.startsWith("specs/events")) return {total:1,items:[{eventKey:"manual:1",actor:"owner",fromState:"active",toState:"quarantined",reason:"unstable",createdAt:"2026-12-04T00:00:00Z"}]};
-        if (path.startsWith("specs?")) return {total:1,items:[{repositoryId:"repo",spec:"checkout.spec.ts",state:"quarantined",version:4,reason:"unstable",greenStreak:2,lastStatus:"passed",flows:[]}]};
-        return {total:1,items:[{flowId:"flow",name:"Empty Flow",description:"",health:{totalSpecs:0,quarantinedCount:0},specs:[]}]};
-    });
-    show(suite());
-    expect(await screen.findByText("Empty Flow", {selector:"strong"})).toBeInTheDocument();
-    expect(await screen.findByText("2 / 3 on main")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("History"));
-    expect(await screen.findByText(/owner.*active.*quarantined/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button",{name:"Release"}));
-    fireEvent.change(screen.getByRole("textbox",{name:"Reason"}),{target:{value:"Verified on main"}});
-    fireEvent.click(screen.getByRole("button",{name:"Confirm"}));
-    await waitFor(()=>expect(request).toHaveBeenCalledWith("env-1","specs/quarantine","POST",expect.objectContaining({spec:"checkout.spec.ts",repositoryId:"repo",state:"active",expectedVersion:4,requestId:expect.any(String),reason:"Verified on main"})));
 });
