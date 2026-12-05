@@ -255,7 +255,7 @@
         "@ai-sdk/openai-compatible": "^3.0.98",
         "@casl/ability": "^7.1.4",
         "@fastify/cors": "^11.4.3",
-        "@fastify/static": "^9.3.0",
+        "@fastify/static": "^10.1.2",
         "@gitbeaker/requester-utils": "^44.1.10",
         "@gitbeaker/rest": "^44.1.10",
         "@golevelup/nestjs-rabbitmq": "^9.1.2",
