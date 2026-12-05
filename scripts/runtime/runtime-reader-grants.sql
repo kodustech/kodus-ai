@@ -34,6 +34,7 @@ BEGIN
       -- page and the environment's suite settings. Results hold redacted errors cut to the evidence limits, never a secret.
       'runtime_suite_runs', 'runtime_suite_shards', 'runtime_suite_results', 'runtime_suite_baselines', 'runtime_suite_spec_stats',
       -- The shadow check of selection (v57, D14): the product issues the queued shadows and shows what selection missed and whether it is off.
+      'runtime_suite_specs', 'runtime_suite_flows', 'runtime_suite_flow_specs', 'runtime_suite_spec_events', 'runtime_suite_main_observations',
       'runtime_suite_shadows', 'runtime_suite_selection_state'
     ] LOOP
       IF to_regclass(format('runtime.%I', t)) IS NOT NULL THEN

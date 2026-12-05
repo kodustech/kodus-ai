@@ -1495,6 +1495,33 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
         sql: `ALTER TABLE runtime.runtime_env_templates ADD COLUMN IF NOT EXISTS consecutive_failures integer NOT NULL DEFAULT 0;
         ALTER TABLE runtime.runtime_env_templates ADD COLUMN IF NOT EXISTS base_revision text;`,
     },
+    {
+        version: 74,
+        name: 'suite flows, quarantine health and observation journal',
+        // The primary keys support environment-scoped catalog reads. Membership can precede execution.
+        sql: `CREATE TABLE runtime.runtime_suite_specs (
+            organization_id text NOT NULL, environment_id text NOT NULL, repository_id text NOT NULL, spec text NOT NULL,
+            state text NOT NULL DEFAULT 'active' CHECK (state IN ('active','quarantined')), reason text,
+            version bigint NOT NULL DEFAULT 0, green_streak integer NOT NULL DEFAULT 0, verification_sha text,
+            changed_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (organization_id, environment_id, repository_id, spec));
+        CREATE TABLE runtime.runtime_suite_flows (
+            organization_id text NOT NULL, environment_id text NOT NULL, flow_id uuid NOT NULL,
+            name text NOT NULL, description text NOT NULL DEFAULT '', version bigint NOT NULL DEFAULT 0,
+            updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (organization_id, environment_id, flow_id));
+        CREATE TABLE runtime.runtime_suite_flow_specs (
+            organization_id text NOT NULL, environment_id text NOT NULL, flow_id uuid NOT NULL, repository_id text NOT NULL,
+            spec text NOT NULL, mapped_sha text, PRIMARY KEY (organization_id, environment_id, flow_id, repository_id, spec),
+            FOREIGN KEY (organization_id, environment_id, flow_id) REFERENCES runtime.runtime_suite_flows ON DELETE CASCADE,
+            FOREIGN KEY (organization_id, environment_id, repository_id, spec) REFERENCES runtime.runtime_suite_specs);
+        CREATE TABLE runtime.runtime_suite_spec_events (
+            organization_id text NOT NULL, environment_id text NOT NULL, repository_id text NOT NULL, spec text NOT NULL,
+            event_key text NOT NULL, actor text NOT NULL, reason text, from_state text NOT NULL, to_state text NOT NULL,
+            suite_run_id text, sha text, evidence jsonb, created_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id, environment_id, repository_id, spec, event_key));
+        CREATE INDEX suite_spec_events_recent ON runtime.runtime_suite_spec_events
+            (organization_id, environment_id, repository_id, spec, created_at DESC);
+        ALTER TABLE runtime.runtime_suite_runs ADD COLUMN IF NOT EXISTS quarantine_decisions jsonb;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

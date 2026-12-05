@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { SuiteCatalogUseCases } from '@libs/runtime/api/application/use-cases/suite-catalog.use-cases';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Query, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
@@ -28,6 +29,7 @@ import { GetRuntimeEnvironmentSuiteUseCase, ResumeSuiteSelectionUseCase } from '
 
 import { ApiStandardResponses } from '../../docs/api-standard-responses.decorator';
 import {
+    CreateFlowDto, UpdateFlowDto, VersionedFlowDto, SetFlowSpecsDto, ToggleSuiteSpecDto,
     AddEnvironmentRepositoryDto,
     ApplyBlockerFixDto,
     CreateRuntimeEnvironmentDto,
@@ -68,6 +70,7 @@ export class RuntimeEnvironmentsController {
         private readonly listStatusesUseCase: ListEnvironmentStatusesUseCase,
         private readonly environmentSuiteUseCase: GetRuntimeEnvironmentSuiteUseCase,
         private readonly resumeSuiteSelectionUseCase: ResumeSuiteSelectionUseCase,
+        private readonly catalog: SuiteCatalogUseCases,
     ) {}
 
     @Get()
@@ -261,5 +264,132 @@ export class RuntimeEnvironmentsController {
     @ApiOperation({ summary: 'Remove a repository from an environment', description: 'Members only (409 for the primary); asks for a setup without it.' })
     removeRepository(@Req() req: UserRequest, @Param('id') id: string, @Param('repositoryId') repositoryId: string) {
         return this.repositoriesUseCase.remove({ user: req.user, environmentId: id, repositoryId });
+    }
+
+    @Get(':id/suite/flows')
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    listProofFlows(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Query() query: Record<string, unknown>,
+    ) {
+        return this.catalog.list(req.user, id, 'flows', query);
+    }
+    @Get(':id/suite/specs')
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    listSuiteSpecs(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Query() query: Record<string, unknown>,
+    ) {
+        return this.catalog.list(req.user, id, 'specs', query);
+    }
+    @Get(':id/suite/specs/events')
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    listSuiteSpecEvents(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Query() query: Record<string, unknown>,
+    ) {
+        return this.catalog.list(req.user, id, 'events', query);
+    }
+    @Post(':id/suite/flows')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    createProofFlow(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: CreateFlowDto,
+    ) {
+        return this.catalog.change(req.user, id, 'create', { ...body });
+    }
+    @Patch(':id/suite/flows/:flowId')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    updateProofFlow(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: UpdateFlowDto,
+        @Param('flowId') flowId: string,
+    ) {
+        return this.catalog.change(req.user, id, 'update', { ...body }, flowId);
+    }
+    @Delete(':id/suite/flows/:flowId')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    deleteProofFlow(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: VersionedFlowDto,
+        @Param('flowId') flowId: string,
+    ) {
+        return this.catalog.change(req.user, id, 'delete', { ...body }, flowId);
+    }
+    @Put(':id/suite/flows/:flowId/specs')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    setProofFlowSpecs(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: SetFlowSpecsDto,
+        @Param('flowId') flowId: string,
+    ) {
+        return this.catalog.change(
+            req.user,
+            id,
+            'members',
+            { ...body },
+            flowId,
+        );
+    }
+    @Post(':id/suite/specs/quarantine')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    toggleSuiteQuarantine(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: ToggleSuiteSpecDto,
+    ) {
+        return this.catalog.change(req.user, id, 'toggle', { ...body });
     }
 }

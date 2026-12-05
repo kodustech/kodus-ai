@@ -38,6 +38,7 @@ export const RuntimeCommandName = {
     OrganizationPurgeRequested: 'runtime.organization.purge_requested',
     SuiteRequested: 'runtime.suite.requested',
     SuiteRetried: 'runtime.suite.retried',
+    SuiteCatalogChanged: 'runtime.suite.catalog_changed',
     SuiteSelectionChanged: 'runtime.suite.selection_changed',
     SuiteBaselineSkipped: 'runtime.suite.baseline_skipped',
 } as const;
@@ -565,6 +566,63 @@ export type RuntimeSuiteRetried = z.infer<typeof RuntimeSuiteRetriedSchema>;
  * pull request until it is turned on again; `on` also lifts a brake the shadow check set (D14) and starts its window afresh. The selection
  * state is the Runtime's, so the product asks here and never writes it. Control, not work: it never waits behind the suites.
  */
+const specIdentity = {
+    repositoryId: id,
+    spec: z.string().trim().min(1).max(2048),
+};
+const flowVersion = {
+    flowId: z.uuid(),
+    expectedVersion: z.number().int().nonnegative(),
+};
+const flowDetails = {
+    name: z.string().trim().min(1).max(160),
+    description: z.string().trim().max(2000),
+};
+export const CatalogMutationSchema = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('create'), ...flowDetails }),
+    z.strictObject({
+        kind: z.literal('update'),
+        ...flowVersion,
+        ...flowDetails,
+    }),
+    z.strictObject({ kind: z.literal('delete'), ...flowVersion }),
+    z.strictObject({
+        kind: z.literal('members'),
+        ...flowVersion,
+        specs: z
+            .array(
+                z.strictObject({
+                    ...specIdentity,
+                    mappedSha: z.string().min(1).max(64).optional(),
+                }),
+            )
+            .max(1000)
+            .refine(
+                (xs) =>
+                    new Set(
+                        xs.map((x) => JSON.stringify([x.repositoryId, x.spec])),
+                    ).size === xs.length,
+            ),
+    }),
+    z.strictObject({
+        kind: z.literal('toggle'),
+        ...specIdentity,
+        expectedVersion: flowVersion.expectedVersion,
+        state: z.enum(['active', 'quarantined']),
+        reason: z.string().trim().min(1).max(500),
+    }),
+]);
+export const RuntimeSuiteCatalogChangedSchema = z.strictObject({
+    organizationId: id,
+    environmentId: id,
+    actor: id,
+    requestId: z.uuid(),
+    mutation: CatalogMutationSchema,
+});
+export type RuntimeSuiteCatalogChanged = z.infer<
+    typeof RuntimeSuiteCatalogChangedSchema
+>;
+
 export const RuntimeSuiteSelectionChangedSchema = z.strictObject({
     organizationId: id,
     environmentId: id,
@@ -613,6 +671,7 @@ export interface RuntimeCommandPayloads {
     'runtime.organization.purge_requested': RuntimeOrganizationPurgeRequested;
     'runtime.suite.requested': RuntimeSuiteRequested;
     'runtime.suite.retried': RuntimeSuiteRetried;
+    'runtime.suite.catalog_changed': RuntimeSuiteCatalogChanged;
     'runtime.suite.selection_changed': RuntimeSuiteSelectionChanged;
     'runtime.suite.baseline_skipped': RuntimeSuiteBaselineSkipped;
 }
@@ -635,6 +694,7 @@ const SCHEMAS: Record<RuntimeCommandEventName, z.ZodType> = {
     [RuntimeCommandName.OrganizationPurgeRequested]: RuntimeOrganizationPurgeRequestedSchema,
     [RuntimeCommandName.SuiteRequested]: RuntimeSuiteRequestedSchema,
     [RuntimeCommandName.SuiteRetried]: RuntimeSuiteRetriedSchema,
+    [RuntimeCommandName.SuiteCatalogChanged]: RuntimeSuiteCatalogChangedSchema,
     [RuntimeCommandName.SuiteSelectionChanged]: RuntimeSuiteSelectionChangedSchema,
     [RuntimeCommandName.SuiteBaselineSkipped]: RuntimeSuiteBaselineSkippedSchema,
 };

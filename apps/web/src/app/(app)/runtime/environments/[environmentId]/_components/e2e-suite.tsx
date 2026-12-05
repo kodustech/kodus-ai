@@ -1,5 +1,6 @@
 "use client";
 
+import { ProofFlows } from "./proof-flows";
 import { useEffect, useState } from "react";
 import NextLink from "next/link";
 import { RuntimeSection, RuntimeSubsection } from "@components/runtime/section";
@@ -291,6 +292,7 @@ export const EnvironmentSuiteSection = ({
                     canManage={canManage}
                 />
             </RuntimeSubsection>
+            <ProofFlows id={environmentId} manage={canManage}/>
         </RuntimeSection>
     );
 };

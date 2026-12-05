@@ -43,6 +43,8 @@ import { type LiveSuiteRuns, SuiteCanceller } from '../suite/suite-canceller';
 import { SuiteRequestedHandler, type SuiteStarter } from './suite-requested.handler';
 import { SuiteRetriedHandler, type SuiteRetryRuns } from './suite-retried.handler';
 import { SuiteBaselineSkippedHandler, type SuiteBaselineRequestWrites } from './suite-baseline-skipped.handler';
+import { PgSuiteQuarantine } from '../suite/pg-suite-quarantine';
+import { SuiteCatalogChangedHandler } from './suite-catalog-changed.handler';
 import { SuiteSelectionChangedHandler, type SuiteSelectionWrites } from './suite-selection-changed.handler';
 
 /** Every handler the Runtime command consumer routes to, one per event. */
@@ -84,6 +86,7 @@ export interface CommandHandlerDeps {
     /** The suite runs a retry reads: with it and `suites`, `runtime.suite.retried` is handled too. */
     suiteRuns?: SuiteRetryRuns;
     /** The environment's selection state: with it `runtime.suite.selection_changed` is handled. */
+    catalog?: PgSuiteQuarantine;
     suiteSelection?: SuiteSelectionWrites;
     /** The baseline requests: with it `runtime.suite.baseline_skipped` is handled. */
     suiteBaselineRequests?: SuiteBaselineRequestWrites;
@@ -113,6 +116,7 @@ export function runtimeCommandHandlers(deps: CommandHandlerDeps): CommandHandler
         new LessonUpdateRequestedHandler(deps.lessons),
         ...(deps.suites ? [new SuiteRequestedHandler(deps.suites)] : []),
         ...(deps.suites && deps.suiteRuns ? [new SuiteRetriedHandler(deps.suiteRuns, deps.suites)] : []),
+        ...(deps.catalog ? [new SuiteCatalogChangedHandler(deps.catalog)] : []),
         ...(deps.suiteSelection ? [new SuiteSelectionChangedHandler(deps.suiteSelection)] : []),
         ...(deps.suiteBaselineRequests ? [new SuiteBaselineSkippedHandler(deps.suiteBaselineRequests)] : []),
         ...(deps.organizationPurge ? [new OrganizationPurgeRequestedHandler(engine, projection, deps.organizationPurge.store, deps.organizationPurge.releaser, deps.organizationPurge.evidence, deps.organizationPurge.cells ?? null)] : []),
@@ -146,6 +150,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
         SUITE_RUNS,
         SUITE_SELECTION_STATE,
         SUITE_BASELINE_REQUESTS,
+        PgSuiteQuarantine,
     ],
     useFactory: (
         engine: RunEngine,
@@ -168,6 +173,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
         suiteRuns: SuiteRetryRuns & LiveSuiteRuns,
         suiteSelection: SuiteSelectionWrites,
         suiteBaselineRequests: SuiteBaselineRequestWrites,
+        catalog: PgSuiteQuarantine,
     ) => {
         const logger = new Logger('RuntimeCommandConsumer');
         return runtimeCommandHandlers({
@@ -188,6 +194,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
             // The suite workflow is the engine's; a retry reads the runs it left.
             suites: { start: async (cmd) => (engine.startSuite ? engine.startSuite(cmd) : false) },
             suiteRuns,
+            catalog,
             suiteSelection,
             suiteBaselineRequests,
             // A new head or a closed PR cancels the suites of the PR that are for another head, as it cancels its Runs.

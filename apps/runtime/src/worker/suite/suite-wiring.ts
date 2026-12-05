@@ -1,3 +1,4 @@
+import { PgSuiteQuarantine } from './pg-suite-quarantine';
 import { Logger } from '@nestjs/common';
 import type { Pool } from 'pg';
 
@@ -55,6 +56,7 @@ export function buildSuiteService(d: {
         runs: d.runs,
         stats: new PgSuiteSpecStats(d.pool),
         queue: new PgSuiteQueue(d.pool),
+        quarantine: new PgSuiteQuarantine(d.pool),
         mainResults: new PgSuiteMainResults(d.pool),
         baselineCadenceMs: d.baselineCadenceHours * 3_600_000,
         baselines: new PgSuiteBaselines(d.pool),

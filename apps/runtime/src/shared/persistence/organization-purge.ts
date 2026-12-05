@@ -68,6 +68,10 @@ export const ORGANIZATION_PURGE_TABLES: ReadonlyArray<readonly [table: string, c
     ['runtime_suite_shadows', 'organization_id'],
     ['runtime_suite_runs', 'organization_id'],
     ['runtime_suite_shards', 'organization_id'],
+    ['runtime_suite_spec_events', 'organization_id'],
+    ['runtime_suite_flow_specs', 'organization_id'],
+    ['runtime_suite_flows', 'organization_id'],
+    ['runtime_suite_specs', 'organization_id'],
     ['runtime_suite_spec_stats', 'organization_id'],
     // A destroyed host's cell journal and dmesg: the organization's workload output, purged with it.
     // Fleet rows: a host that is not terminated still has a machine at a provider, so it (and its pool) stays until

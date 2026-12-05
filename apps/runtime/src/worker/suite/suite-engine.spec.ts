@@ -1,3 +1,4 @@
+import { cleanMainExecution } from './pg-suite-main-results';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
@@ -566,4 +567,28 @@ describe("a shard's claim while its cell reconnects to the hub", () => {
         await expect(acquireSuiteClaim(env, request, c, 60_000)).rejects.toBeInstanceOf(CellUnavailableError);
         expect(c.now()).toBeLessThanOrEqual(60_000);
     });
+});
+
+it('runs the active specs after quarantined reds and persists the effective verdict', async () => {
+    const paths = Array.from({length:12},(_,i) => String(i).padStart(2,'0')+'.cy.ts');
+    const unstable = paths.slice(0,4);
+    const w = world({specs:Object.fromEntries(paths.map(spec => [spec,{ms:MIN,...(unstable.includes(spec) ? {pr:[{fail:'AssertionError: cart empty'}]} : {})}]))},{maxShards:1,gate:'strict'});
+    const quarantined = new Map(unstable.map(spec => [spec,{spec,version:'1',reason:'manual',expected:[],failing:[]}]));
+    const engine = new SuiteEngine({env:w.cell,runs:w.runs,stats:w.stats,demand:w.demand,clock:w.clock,baselines:w.baselines,
+        quarantine:{registerSpecs:async()=>{},observe:async()=>{},quarantined:async()=>quarantined}});
+    const out = await engine.run(request(),w.inputs(paths,{}));
+    expect(out.firstPass.filter(r => r.status==='passed')).toHaveLength(8);
+    expect(out.state).toBe('passed');
+    const run = await w.runs.get(ORG,'sr-1');
+    expect(run?.quarantineDecisions).toHaveLength(4);
+    expect(run?.quarantineDecisions?.every(d => d.executed && d.newTitles.length > 0)).toBe(true);
+});
+
+it('requires every expected title to pass on its first attempt for recovery', () => {
+    const passed = {title:'cart',status:'passed' as const,attempts:[{status:'passed' as const,ms:1}]};
+    const result = {spec:'pay',status:'passed' as const,durationMs:1,tests:[passed]};
+    expect(cleanMainExecution(result,['cart'])).toBe(true);
+    expect(cleanMainExecution(result,['cart','refund'])).toBe(false);
+    expect(cleanMainExecution(result,[])).toBe(false);
+    expect(cleanMainExecution({...result,tests:[{...passed,attempts:[{status:'failed',ms:1},...passed.attempts]}]},['cart'])).toBe(false);
 });

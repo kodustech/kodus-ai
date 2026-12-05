@@ -1,3 +1,4 @@
+import { suppressibleAssertion } from './quarantine';
 import type { Classification, ClassifiedTest } from './classifier';
 
 // The state a suite run ends in (docs/runtime/e2e-suites.md section 10.1). Pure. The rule it holds: `neutral` never means
@@ -17,6 +18,7 @@ export const SUITE_NEUTRAL_REASONS = ['no_specs_reached', 'lenient_gate', 'not_r
 export type SuiteNeutralReason = (typeof SUITE_NEUTRAL_REASONS)[number];
 
 export interface SuiteVerdictInput {
+    quarantinedSpecs?: ReadonlySet<string>;
     classification: Classification;
     /** The first pass, per spec as it ended. */
     firstPass: ReadonlyArray<{ spec: string; status: string }>;
@@ -43,7 +45,8 @@ const UNPROVEN: ReadonlySet<ClassifiedTest['class']> = new Set(['unclassified', 
 export const isInfraRed = (t: Pick<ClassifiedTest, 'class' | 'reason'>): boolean => t.class === 'unclassified' && t.reason === 'infra';
 
 export function suiteVerdictOf(i: SuiteVerdictInput): SuiteVerdict {
-    const tests = i.classification.tests;
+    const statuses = new Map(i.firstPass.map((r) => [r.spec, r.status]));
+    const tests = i.classification.tests.filter((t) => !i.quarantinedSpecs?.has(t.spec) || !suppressibleAssertion(t, statuses.get(t.spec)));
     const causes: SuiteBlockCause[] = [];
     if (tests.some((t) => t.class === 'regression')) causes.push('regression');
     const infraTests = tests.filter(isInfraRed);

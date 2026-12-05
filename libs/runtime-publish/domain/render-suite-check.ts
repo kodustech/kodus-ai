@@ -59,6 +59,7 @@ function titleOf(r: SuiteReport): string {
     if (r.state === 'errored') return 'Could not finish';
     const c = r.classes;
     const infra = r.infraFailures?.count ?? 0;
+    if (r.state === 'passed' && r.quarantineDecisions?.some(d => d.suppressedTitles.length)) return 'Passed with quarantined failures';
     if (c.regression > 0) return `${plural(c.regression, 'regression')} · ${plural(r.totals.passed, 'spec')} passed`;
     if (infra > 0 && r.state === 'failed') return `Failed: ${plural(infra, 'infrastructure error')}`;
     const notRun = r.notRun;
@@ -96,6 +97,14 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
         if (classRows.some(([, n]) => n > 0)) {
             lines.push('', '| Failed test | Count |', '|---|---|', ...classRows.filter(([, n]) => n > 0).map(([k, n]) => `| ${k} | ${n} |`));
             if (c.preExisting > 0 || c.flaky > 0) lines.push('', 'Pre-existing and flaky failures do not fail this check.');
+        }
+    }
+    if (r.quarantineDecisions?.length && !open) {
+        const executed = r.quarantineDecisions.filter((d) => d.executed).length;
+        const suppressed = r.quarantineDecisions.reduce((n, d) => n + d.suppressedTitles.length, 0);
+        lines.push('', `Quarantined specs executed: ${executed}. Suppressed failures: ${suppressed}. Effective check: ${suiteConclusionOf(r.state, r.neutralReason)}.`);
+        for (const d of r.quarantineDecisions) {
+            for (const title of d.newTitles) lines.push(`- Newly failing in ${codeExcerpt(d.spec)}: ${codeExcerpt(title)}`);
         }
     }
     if (r.infraFailures && !open) {

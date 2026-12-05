@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 
-import { MAIN_HISTORY_RUNS, type MainObservation } from '@libs/runtime/suite';
+import { MAIN_HISTORY_RUNS, type MainObservation, type SpecResult } from '@libs/runtime/suite';
 
 /**
  * runtime.runtime_suite_main_observations (docs/runtime/e2e-suites.md 7.2, lazy baseline): what main said of each spec, one row per
@@ -102,4 +102,10 @@ export class PgSuiteMainResults {
         }
         return out;
     }
+}
+
+export function cleanMainExecution(result: SpecResult | undefined, expected: readonly string[]): boolean {
+    return expected.length > 0 && !!result && result.status === 'passed' && result.tests.length > 0 &&
+        expected.every(title => result.tests.some(t => t.title === title)) &&
+        result.tests.every(t => t.status === 'passed' && t.attempts.length === 1 && t.attempts[0].status === 'passed');
 }

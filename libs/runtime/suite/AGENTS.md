@@ -43,7 +43,7 @@ The pure part of running a repository's own e2e suite (docs/runtime/e2e-suites.m
 
 ## Module map
 
-Files (22, tests apart): `artifacts.ts`, `balance.ts`, `classifier.ts`, `digest.ts`, `error-signature.ts`, `hosts.ts`, `index.ts`, `junit.ts`, `localhost-forward.ts`, `main-history.ts`, `mochawesome.ts`, `not-run-cause.ts`, `order.ts`, `plan.ts`, `queue.ts`, `report.ts`, `repush.ts`, `select.ts`, `shadow.ts`, `spec-list.ts`, `types.ts`, `verdict.ts`
+Files (23, tests apart): `artifacts.ts`, `balance.ts`, `classifier.ts`, `digest.ts`, `error-signature.ts`, `hosts.ts`, `index.ts`, `junit.ts`, `localhost-forward.ts`, `main-history.ts`, `mochawesome.ts`, `not-run-cause.ts`, `order.ts`, `plan.ts`, `quarantine.ts`, `queue.ts`, `report.ts`, `repush.ts`, `select.ts`, `shadow.ts`, `spec-list.ts`, `types.ts`, `verdict.ts`
 
 Imports these Runtime modules:
 

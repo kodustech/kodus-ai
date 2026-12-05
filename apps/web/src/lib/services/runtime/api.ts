@@ -850,3 +850,7 @@ export const updateSandboxCapacity = (settings: {
         method: "PUT",
         body: JSON.stringify(settings),
     });
+
+export function suiteCatalogRequest<T>(environmentId:string,path:string,method:'GET'|'POST'|'PATCH'|'PUT'|'DELETE'='GET',body?:object){
+    return runtimeFetch<T>(RUNTIME_PATHS.ENVIRONMENT_SUITE(environmentId)+'/'+path,{method,...(body?{body:JSON.stringify(body)}:{})});
+}

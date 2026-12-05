@@ -76,3 +76,11 @@ describe('neutralReasonOf', () => {
         expect(neutralReasonOf({ state: 'passed', selectionMode: 'none' })).toBeUndefined();
     });
 });
+
+it.each(['strict','default'] as const)('suppresses only quarantined assertion failures under %s', gate => {
+    const options = {gate,quarantinedSpecs:new Set(['a.cy.ts'])};
+    expect(suiteVerdictOf(input([t('regression'),t('failed_unconfirmed')],options)).state).toBe('passed');
+    expect(suiteVerdictOf(input([t('regression',{},'b')],options)).causes).toEqual(['regression']);
+    expect(suiteVerdictOf(input([t('unclassified',{reason:'infra'})],options)).causes).toEqual(['infra_red']);
+    expect(suiteVerdictOf(input([],{...options,ranCount:0})).causes).toEqual(['nothing_ran']);
+});

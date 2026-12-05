@@ -47,6 +47,14 @@ const run: SuiteRunRecord = {
         expect(await store.get('org-b', run.suiteRunId)).toBeNull();
     });
 
+    it('keeps the effective quarantine snapshot after a duplicate finish', async () => {
+        const quarantineDecisions = [{spec:'pay',version:2,reason:'flaky',executed:true,suppressedTitles:['refund'],newTitles:['refund']}];
+        await store.create(run);
+        await store.finish('org-a',run.suiteRunId,'passed',new Date(),{quarantineDecisions});
+        await store.finish('org-a',run.suiteRunId,'failed',new Date());
+        expect(await store.get('org-a',run.suiteRunId)).toMatchObject({state:'passed',quarantineDecisions});
+    });
+
     it('stores the plan once per shard, and a replan of the same shard replaces its specs', async () => {
         await store.create(run);
         await store.savePlan('org-a', run.suiteRunId, [{ shard: 0, specs: ['a.cy.ts', 'b.cy.ts'] }, { shard: 1, specs: ['c.cy.ts'] }]);

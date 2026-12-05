@@ -90,8 +90,11 @@ const PINNED: Record<string, Record<string, unknown>> = {
 
     it('removes every row of one organization from every table and the children reached through its rows, and nothing of the other', async () => {
         for (const tag of ['a', 'b']) {
-            // A host's pool first: runtime_hosts.pool_id is the schema's one foreign key.
-            for (const [table, column] of [...ORGANIZATION_PURGE_TABLES.filter(([t]) => t === 'runtime_host_pools'), ...ORGANIZATION_PURGE_TABLES.filter(([t]) => t !== 'runtime_host_pools')]) await seed(table, tag, column);
+            const parents = new Set(['runtime_host_pools','runtime_suite_flows','runtime_suite_specs']);
+            const flowId = randomUUID();
+            for (const [table,column] of [...ORGANIZATION_PURGE_TABLES].sort(([a],[b]) => Number(parents.has(b))-Number(parents.has(a)))) {
+                await seed(table,tag,column,{flow_id:flowId});
+            }
             // The children, linked to the org's own run, cell and (terminated) host.
             await seed('runtime_fork_approvals', tag, undefined, { run_id: `run_id-${tag}` });
             await seed('runtime_cell_revocations', tag, undefined, { cell_id: `cell_id-${tag}` });

@@ -139,6 +139,14 @@ export interface RuntimeSuiteRunView {
     mergeBase?: string;
     /** The baseline the failures were judged against (its main commit). */
     baselineSha?: string;
+    quarantineDecisions?: Array<{
+        spec: string;
+        version: number;
+        reason: string | null;
+        executed: boolean;
+        suppressedTitles: string[];
+        newTitles: string[];
+    }>;
     /** Main commits ahead of the PR's merge base; absent when not known. */
     baseDrift?: number;
     /** How the specs were chosen: the whole suite with the reason, or the selection with the changed file to specs map. */

@@ -39,6 +39,7 @@ export const SuiteReportSchema = z.strictObject({
             }),
         )
         .max(ANNOTATIONS_MAX),
+    quarantineDecisions: z.array(z.strictObject({ spec: z.string(), version: z.number().int().nonnegative(), reason: z.string().nullable(), executed: z.boolean(), suppressedTitles: z.array(z.string()), newTitles: z.array(z.string()) })).optional(),
     annotationsOmitted: count,
     unavailable: z.enum(SUITE_UNAVAILABLE_REASONS).optional(),
     neutralReason: z.enum(SUITE_NEUTRAL_REASONS).optional(),

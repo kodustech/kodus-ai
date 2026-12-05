@@ -28,7 +28,7 @@ The response shapes of the product's /runtime routes, types only. The API's use 
 
 ## Module map
 
-Files (8, tests apart): `billing.ts`, `cells.ts`, `environments.ts`, `kept-checks.ts`, `lessons.ts`, `run.ts`, `settings.ts`, `suite.ts`
+Files (9, tests apart): `billing.ts`, `cells.ts`, `environments.ts`, `kept-checks.ts`, `lessons.ts`, `proof-flows.ts`, `run.ts`, `settings.ts`, `suite.ts`
 
 Imports these Runtime modules:
 

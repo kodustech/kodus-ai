@@ -608,6 +608,16 @@ export const RunSuiteTab = ({
                 ))}
             </section>
 
+            {!!suite.quarantineDecisions?.length && (
+                <section aria-label="Quarantine decisions" className="flex flex-col gap-2">
+                    <Heading variant="h2" className="text-base">Quarantine decisions</Heading>
+                    <p>{suite.quarantineDecisions.filter((decision) => decision.executed).length} quarantined specs executed · {suite.quarantineDecisions.reduce((count, decision) => count + decision.suppressedTitles.length, 0)} failures suppressed</p>
+                    {suite.quarantineDecisions.filter((decision) => decision.newTitles.length > 0).map((decision) => (
+                        <p key={decision.spec}>New failures in {decision.spec}: {decision.newTitles.join(", ")}</p>
+                    ))}
+                </section>
+            )}
+
             {groups.length > 0 && (
                 <section
                     aria-label="Failed tests"

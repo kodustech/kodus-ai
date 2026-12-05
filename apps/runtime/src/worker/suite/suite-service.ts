@@ -1,3 +1,4 @@
+import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import { type Claim, type RecipeForClaim } from '@libs/runtime/environment';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
@@ -79,6 +80,7 @@ export interface SuiteServiceDeps {
     stats: Pick<PgSuiteSpecStats, 'read' | 'record'>;
     baselines?: Pick<PgSuiteBaselines, 'record' | 'findAmong'> & Partial<Pick<PgSuiteBaselines, 'newest'>>;
     /** What main said of each spec: kept by baselines and main re-runs, reused by the main re-run, read for the classifier. */
+    quarantine?: Pick<PgSuiteQuarantine, 'observe' | 'quarantined' | 'registerSpecs'>;
     mainResults?: Pick<PgSuiteMainResults, 'record' | 'at' | 'history'>;
     /** The longest main goes without a full suite run (default 24 h); between them a baseline runs only when the suite digest or the coverage map needs it (docs 7.2). */
     baselineCadenceMs?: number;
@@ -259,6 +261,7 @@ export class SuiteService {
             clock,
             ...(this.d.claims ? { claims: this.d.claims } : {}),
             ...(this.d.queue ? { queue: this.d.queue } : {}),
+            ...(this.d.quarantine ? { quarantine: this.d.quarantine } : {}),
             ...(this.d.mainResults ? { mainResults: this.d.mainResults } : {}),
             ...(this.d.baselines ? { baselines: this.d.baselines } : {}),
             ...(this.d.maps ? { maps: this.d.maps } : {}),

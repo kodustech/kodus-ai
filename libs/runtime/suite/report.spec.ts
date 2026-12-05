@@ -144,3 +144,8 @@ describe('specs that never ran in the report', () => {
         expect(buildSuiteReport(input()).notRun).toBeUndefined();
     });
 });
+
+it('preserves the raw regression beside its quarantine decision',() => {
+    const quarantineDecisions = [{spec:'a',version:1,reason:'flaky',executed:true,suppressedTitles:['a works'],newTitles:['a works']}];
+    expect(buildSuiteReport(input({quarantineDecisions,classification:classification(test('a','regression')),results:[row('a','failed')]}))).toMatchObject({quarantineDecisions,classes:{regression:1},totals:{failed:1}});
+});

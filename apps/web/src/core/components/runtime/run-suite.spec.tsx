@@ -415,3 +415,11 @@ describe("the e2e suite tab of a Run", () => {
         ).not.toBeInTheDocument();
     });
 });
+
+it("shows the execution count, suppressed failures and new titles in the stored decision",()=>{
+    render(<RunSuiteTab run={run} suite={{...suite,quarantineDecisions:[{spec:"checkout",version:2,reason:"intermittent",executed:true,suppressedTitles:["payment"],newTitles:["refund"]}]}}/>);
+    const decisions=screen.getByRole("region",{name:"Quarantine decisions"});
+    expect(decisions).toHaveTextContent("1 quarantined specs executed");
+    expect(decisions).toHaveTextContent("1 failures suppressed");
+    expect(decisions).toHaveTextContent("New failures in checkout: refund");
+});

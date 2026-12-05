@@ -11,6 +11,7 @@ import {
     IsNumber,
     IsOptional,
     IsPositive,
+    IsUUID,
     IsString,
     Max,
     MaxLength,
@@ -625,4 +626,33 @@ export class ListRuntimeKeptChecksQueryDto {
     @MaxLength(ID_MAX)
     @ApiPropertyOptional({ description: 'One repository of the environment.' })
     repositoryId?: string;
+}
+
+export class CatalogRequestDto {
+    @IsOptional() @IsUUID() requestId?: string;
+}
+export class CreateFlowDto extends CatalogRequestDto {
+    @IsString() @IsNotEmpty() @MaxLength(160) name!: string;
+    @IsString() @MaxLength(2000) description!: string;
+}
+export class VersionedFlowDto extends CatalogRequestDto {
+    @IsInt() @Min(0) version!: number;
+}
+export class UpdateFlowDto extends CreateFlowDto {
+    @IsInt() @Min(0) version!: number;
+}
+export class SetFlowSpecsDto extends VersionedFlowDto {
+    @IsArray() @ArrayMaxSize(1000) specs!: Array<{
+        repositoryId: string;
+        spec: string;
+        mappedSha?: string;
+    }>;
+}
+export class ToggleSuiteSpecDto {
+    @IsUUID() requestId!: string;
+    @IsString() @IsNotEmpty() repositoryId!: string;
+    @IsString() @IsNotEmpty() spec!: string;
+    @IsIn(['active', 'quarantined']) state!: 'active' | 'quarantined';
+    @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
+    @IsInt() @Min(0) expectedVersion!: number;
 }

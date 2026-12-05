@@ -339,3 +339,9 @@ describe('the specs table and where the time went', () => {
         expect(runSuiteView(stored()).hostTimes).toEqual([]);
     });
 });
+
+it('preserves the terminal quarantine decisions and leaves older runs without a snapshot', () => {
+    const decision = {spec:'checkout',version:3,reason:'intermittent',executed:true,suppressedTitles:['payment'],newTitles:['refund']};
+    expect(runSuiteView(stored({run:{quarantineDecisions:[decision]}})).quarantineDecisions).toEqual([decision]);
+    expect(runSuiteView(stored()).quarantineDecisions).toBeUndefined();
+});

@@ -139,6 +139,7 @@ export function runSuiteView(s: StoredSuiteRun): RuntimeSuiteRunView {
         mainSha: run.mainSha,
         ...(run.mergeBase ? { mergeBase: run.mergeBase } : {}),
         ...(run.baselineSha ? { baselineSha: run.baselineSha } : {}),
+        ...(run.quarantineDecisions ? { quarantineDecisions: run.quarantineDecisions } : {}),
         ...(run.baseDrift !== undefined ? { baseDrift: run.baseDrift } : {}),
         selection,
         specs: { ran: first.size, total: selection.total },

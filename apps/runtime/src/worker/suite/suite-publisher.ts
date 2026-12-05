@@ -102,6 +102,7 @@ export class SuitePublisher {
             ...(suite.cwd ? { cwd: suite.cwd } : {}),
             ...(suite.gate ? { gate: suite.gate } : {}),
             results,
+            ...(run.quarantineDecisions ? { quarantineDecisions: run.quarantineDecisions } : {}),
             ...(run.classification ? { classification: run.classification } : {}),
             // A run that never said how it chose ran the whole suite; no reason is invented for it.
             selection: run.selection ?? { mode: 'full', total },

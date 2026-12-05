@@ -1,4 +1,4 @@
-import type { Classification, SuiteSelectionReport } from '@libs/runtime/suite';
+import type { Classification, QuarantineDecision, SuiteSelectionReport } from '@libs/runtime/suite';
 
 // What the product reads of the e2e suite's tables (docs/runtime/e2e-suites.md section 7): plain records as the Runtime stored them,
 // and the port the use cases read them through. The Runtime owns the tables; the product only reads, with the read-only role.
@@ -21,6 +21,7 @@ export interface StoredSuiteRunRecord {
     selection?: SuiteSelectionReport;
     classification?: Classification;
     baselineSha?: string;
+    quarantineDecisions?: QuarantineDecision[];
     baseDrift?: number;
     firstPassMs?: number;
     rerunMs?: number;

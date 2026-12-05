@@ -213,6 +213,8 @@ import { RuntimeExternalSubmissionModel, RuntimeExternalMessageModel } from './i
 import { TypeOrmExternalFindingsStore } from './infrastructure/typeorm-external-findings.store';
 import { PgSuiteBaselineReader } from './infrastructure/pg-suite-baseline.reader';
 import { PgSuiteShadowReader } from './infrastructure/pg-suite-shadow.reader';
+import { PgSuiteFlowsStore } from './infrastructure/pg-suite-flows.store';
+import { SuiteCatalogUseCases } from './application/use-cases/suite-catalog.use-cases';
 import { PgSuiteReader } from './infrastructure/pg-suite.reader';
 import { RUNTIME_SUITE_READER } from './domain/suite';
 import { RuntimeSuiteRetrier } from './application/suite-retrier.service';
@@ -259,6 +261,7 @@ const useCases = [
     GetRuntimeRunSuiteArtifactUseCase,
     GetRuntimeEnvironmentSuiteUseCase,
     ResumeSuiteSelectionUseCase,
+    SuiteCatalogUseCases,
     ApproveForkRunUseCase,
     ApproveEgressUseCase,
     RevokeEgressUseCase,
@@ -368,6 +371,9 @@ const useCases = [
         { provide: RUNTIME_API_CONFIG, useFactory: () => loadRuntimeApiConfig() },
         { provide: RUNTIME_CLOCK, useValue: () => new Date() },
         // The Run projection, the setups and the lessons: the Runtime Postgres, read-only (RUNTIME_DATABASE_READ_URL).
+        {
+            provide: PgSuiteFlowsStore, inject:[RuntimeReadDb],useFactory:(db:RuntimeReadDb)=>new PgSuiteFlowsStore(db),
+        },
         {
             provide: RuntimeReadDb,
             inject: [RUNTIME_API_CONFIG],

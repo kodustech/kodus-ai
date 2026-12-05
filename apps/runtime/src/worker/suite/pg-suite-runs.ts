@@ -1,3 +1,4 @@
+import type { QuarantineDecision } from '@libs/runtime/suite';
 import type { Pool } from 'pg';
 
 import type { SuiteMode } from '@libs/runtime/contracts/runtime-commands';
@@ -37,6 +38,7 @@ export interface StoredSuiteRun extends SuiteRunRecord {
     suiteDigest?: string;
     finishedAt?: Date;
     /** Whose fault each red test was (docs section 9), written once with the conclusion; absent for a baseline and for a run that ended before it. */
+    quarantineDecisions?: QuarantineDecision[];
     classification?: Classification;
     /** The baseline the run was judged against (its main sha) and how many main commits it was behind (8.2). */
     baselineSha?: string;
@@ -48,6 +50,7 @@ export interface StoredSuiteRun extends SuiteRunRecord {
 
 /** What a run ends with beside its state. */
 export interface SuiteRunEnd {
+    quarantineDecisions?: QuarantineDecision[];
     classification?: Classification;
     baselineSha?: string;
     baseDrift?: number;
@@ -120,6 +123,7 @@ const runOf = (x: Record<string, any>): StoredSuiteRun => ({
     ...(x.suite_digest ? { suiteDigest: x.suite_digest } : {}),
     requestedAt: x.requested_at,
     ...(x.finished_at ? { finishedAt: x.finished_at } : {}),
+    ...(x.quarantine_decisions ? { quarantineDecisions: x.quarantine_decisions } : {}),
     ...(x.classification ? { classification: x.classification } : {}),
     ...(x.selection && Object.keys(x.selection).length ? { selection: x.selection } : {}),
     ...(x.baseline_sha ? { baselineSha: x.baseline_sha } : {}),
@@ -173,8 +177,8 @@ export class PgSuiteRuns {
     /** The first conclusion stays: a run that ended is never moved again. */
     async finish(organizationId: string, suiteRunId: string, state: SuiteRunState, at: Date, end: SuiteRunEnd = {}): Promise<void> {
         await this.pool.query(
-            `UPDATE runtime.runtime_suite_runs SET state = $3, finished_at = $4, classification = $5::jsonb, baseline_sha = $6, base_drift = $7, first_pass_ms = $8, rerun_ms = $9, updated_at = now() WHERE organization_id = $1 AND suite_run_id = $2 AND finished_at IS NULL`,
-            [organizationId, suiteRunId, state, at, end.classification ? JSON.stringify(end.classification) : null, end.baselineSha ?? null, end.baseDrift ?? null, end.firstPassMs ?? null, end.rerunMs ?? null],
+            `UPDATE runtime.runtime_suite_runs SET state = $3, finished_at = $4, classification = $5::jsonb, baseline_sha = $6, base_drift = $7, first_pass_ms = $8, rerun_ms = $9, quarantine_decisions = $10::jsonb, updated_at = now() WHERE organization_id = $1 AND suite_run_id = $2 AND finished_at IS NULL`,
+            [organizationId, suiteRunId, state, at, end.classification ? JSON.stringify(end.classification) : null, end.baselineSha ?? null, end.baseDrift ?? null, end.firstPassMs ?? null, end.rerunMs ?? null, end.quarantineDecisions ? JSON.stringify(end.quarantineDecisions) : null],
         );
     }
 

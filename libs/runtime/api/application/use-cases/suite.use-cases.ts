@@ -108,7 +108,7 @@ export class GetRuntimeRunSuiteArtifactUseCase {
 }
 
 /** The environment as the settings routes check it: another organization's is 404, then the right on every repository of the environment. */
-async function environmentFor(
+export async function environmentFor(
     environments: Pick<ProductEnvironmentStore, 'get'>,
     authorization: RuntimeAuthorization,
     members: RuntimeEnvironmentMembers | undefined,
