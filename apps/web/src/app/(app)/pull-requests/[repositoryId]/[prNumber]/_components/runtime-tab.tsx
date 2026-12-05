@@ -160,9 +160,9 @@ export function PrRuntimeTab({
         findings[0];
 
     return (
-        <div className="mt-4 flex flex-col gap-4">
+        <div className="mt-3 flex flex-col gap-4">
             <div className="border-card-lv3/60 bg-card-lv1 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm">
-                <h2 className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                <h2 className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
                     <StatusChip
                         tone={
                             run.state === "regression"
@@ -173,8 +173,13 @@ export function PrRuntimeTab({
                             ? `${regressions} ${regressions === 1 ? "regression" : "regressions"}`
                             : runStateLabel(run.state)}
                     </StatusChip>
-                    <span className="text-text-secondary text-xs">
+                    <span className="text-text-secondary text-xs font-medium">
                         {testedSummary(runPaths)}
+                    </span>
+                    <span
+                        aria-hidden
+                        className="text-text-tertiary/60 text-xs">
+                        ·
                     </span>
                     <span className="text-text-tertiary font-mono text-xs">
                         {shortSha(run.headSha)}
@@ -182,9 +187,16 @@ export function PrRuntimeTab({
                     {typeof elapsed === "number" &&
                         Number.isFinite(elapsed) &&
                         elapsed >= 0 && (
-                            <span className="text-text-tertiary text-xs">
-                                {formatDurationMs(elapsed)}
-                            </span>
+                            <>
+                                <span
+                                    aria-hidden
+                                    className="text-text-tertiary/60 text-xs">
+                                    ·
+                                </span>
+                                <span className="text-text-tertiary text-xs">
+                                    {formatDurationMs(elapsed)}
+                                </span>
+                            </>
                         )}
                 </h2>
                 <div className="flex items-center gap-2">

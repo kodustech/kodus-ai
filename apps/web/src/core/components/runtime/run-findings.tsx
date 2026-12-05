@@ -30,7 +30,6 @@ import { plainText } from "@services/runtime/model/rich-text";
 import { whatHappened } from "@services/runtime/model/what-happened";
 import {
     AlertTriangleIcon,
-    ArrowRightIcon,
     CheckCircle2Icon,
     CheckIcon,
     ChevronRightIcon,
@@ -195,41 +194,48 @@ const WhereChanged = ({
     codeRef: { label: string; href?: string };
     hunk?: HunkLine[];
 }) => (
-    <section aria-label="Where" className="flex flex-col gap-2">
-        <span className="text-text-secondary text-xs">
-            Changed in{" "}
-            {codeRef.href ? (
-                <a
-                    href={codeRef.href}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    className="text-primary-light font-mono underline-offset-2 hover:underline">
-                    {codeRef.label}
-                </a>
-            ) : (
-                <span className="text-text-primary font-mono">
-                    {codeRef.label}
-                </span>
-            )}
-        </span>
+    <section
+        aria-label="Where"
+        className="border-card-lv3/55 bg-card-lv2/40 overflow-hidden rounded-xl border">
+        <div className="border-card-lv3/45 bg-card-lv2/70 flex items-center justify-between gap-2 border-b px-3.5 py-2 text-xs">
+            <span className="text-text-secondary flex items-center gap-1.5">
+                <span>Changed in</span>
+                {codeRef.href ? (
+                    <a
+                        href={codeRef.href}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        className="text-primary-light font-mono font-medium underline-offset-2 hover:underline">
+                        {codeRef.label}
+                    </a>
+                ) : (
+                    <span className="text-text-primary font-mono font-medium">
+                        {codeRef.label}
+                    </span>
+                )}
+            </span>
+        </div>
         {hunk && (
-            <pre className="bg-card-lv2 overflow-x-auto rounded-lg py-2 font-mono text-xs">
+            <pre className="overflow-x-auto py-2 font-mono text-xs leading-5">
                 {hunk.map((row, i) => (
                     <div
                         key={i}
                         data-hit={row.hit || undefined}
                         className={cn(
-                            "flex gap-3 px-3",
-                            row.kind === "add" && "text-success",
-                            row.kind === "del" && "text-danger",
-                            row.hit && "bg-card-lv3 font-semibold",
+                            "flex gap-3 px-3.5 py-0.5",
+                            row.kind === "add" &&
+                                "bg-success/[0.07] text-success",
+                            row.kind === "del" &&
+                                "bg-danger/[0.08] text-danger",
+                            row.hit &&
+                                "bg-danger/[0.14] font-semibold ring-1 ring-inset ring-danger/25",
                         )}>
                         <span
                             aria-hidden
-                            className="text-text-tertiary w-8 shrink-0 text-right">
+                            className="text-text-tertiary w-8 shrink-0 select-none text-right">
                             {row.line ?? ""}
                         </span>
-                        <span aria-hidden>
+                        <span aria-hidden className="w-3 shrink-0 select-none">
                             {row.kind === "add"
                                 ? "+"
                                 : row.kind === "del"
@@ -279,10 +285,8 @@ const ComparisonAnswer = ({
     return (
         <div
             className={cn(
-                "flex min-w-0 flex-col gap-2 rounded-xl border px-4 py-3.5",
-                highlight && isErr
-                    ? "border-danger/35 bg-danger/[0.04]"
-                    : "border-card-lv3/50 bg-card-lv2/55",
+                "flex min-w-0 flex-col gap-1.5 px-4 py-3.5",
+                highlight && isErr ? "bg-danger/[0.05]" : "bg-card-lv2/35",
             )}>
             <div className="flex items-center justify-between gap-2">
                 <span className="text-text-secondary text-xs font-medium">
@@ -290,12 +294,15 @@ const ComparisonAnswer = ({
                 </span>
                 {attempts.length > 0 && (
                     <span className="text-text-tertiary text-[11px]">
-                        {attempts.length}{" "}
-                        {attempts.length === 1 ? "attempt" : "attempts"}
+                        {attempts.length === 1
+                            ? "1 attempt"
+                            : varied
+                              ? `${attempts.length} attempts`
+                              : `${attempts.length}× consistent`}
                     </span>
                 )}
             </div>
-            <div className="flex flex-wrap items-baseline gap-2.5">
+            <div className="flex flex-wrap items-baseline gap-2">
                 <strong
                     className={cn(
                         "font-mono text-2xl leading-none font-semibold tracking-tight",
@@ -314,8 +321,8 @@ const ComparisonAnswer = ({
                     </span>
                 )}
             </div>
-            {attempts.length > 1 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {varied && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     {attempts.map((round) => (
                         <span
                             key={round.stepId}
@@ -493,11 +500,6 @@ export const FindingCard = ({
         !!finding.markedIntended ||
         finding.intended ||
         finding.matchesExpectation;
-    const baseStatus = findingSideStatus(finding.base);
-    const prStatus = findingSideStatus(finding.pr);
-    const basePassed =
-        baseStatus !== undefined && baseStatus >= 200 && baseStatus < 300;
-    const prFailed = prStatus !== undefined && prStatus >= 400;
     const proof = findingProof(finding);
     const browserLanes =
         finding.lanes && hasBrowserEvidence(finding.lanes)
@@ -578,29 +580,17 @@ export const FindingCard = ({
                 ) : (
                     <section
                         aria-label="Base and pull request comparison"
-                        className="flex flex-col gap-2.5">
-                        <div className="grid gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-stretch">
-                            <ComparisonAnswer
-                                side={finding.base}
-                                label={`Base · ${baseLabel}`}
-                                highlight={false}
-                            />
-                            <ArrowRightIcon
-                                aria-hidden
-                                className="text-text-tertiary hidden size-4 self-center sm:block"
-                            />
-                            <ComparisonAnswer
-                                side={finding.pr}
-                                label="This PR"
-                                highlight={real}
-                            />
-                        </div>
-                        {basePassed && prFailed && (
-                            <p className="text-text-secondary text-xs">
-                                Same request passed on {baseLabel} and failed on
-                                this PR.
-                            </p>
-                        )}
+                        className="border-card-lv3/55 grid overflow-hidden rounded-xl border sm:grid-cols-2 sm:divide-x sm:divide-card-lv3/45">
+                        <ComparisonAnswer
+                            side={finding.base}
+                            label={`Base · ${baseLabel}`}
+                            highlight={false}
+                        />
+                        <ComparisonAnswer
+                            side={finding.pr}
+                            label="This PR"
+                            highlight={real}
+                        />
                     </section>
                 )}
 
@@ -620,16 +610,26 @@ export const FindingCard = ({
                         . Confirm it is intended.
                     </p>
                 )}
-                {story.length > 0 && (
-                    <p className="text-text-secondary text-sm leading-6">
-                        {story.map((sentence, i) => (
-                            <span key={i}>
-                                {i > 0 && " "}
-                                <RichTextView text={sentence} />
-                            </span>
-                        ))}
-                    </p>
-                )}
+                {(() => {
+                    const visibleStory = codeRef
+                        ? story.filter(
+                              (sentence) =>
+                                  !plainText(sentence)
+                                      .trim()
+                                      .startsWith("Changed in "),
+                          )
+                        : story;
+                    return visibleStory.length > 0 ? (
+                        <p className="text-text-secondary text-sm leading-6">
+                            {visibleStory.map((sentence, i) => (
+                                <span key={i}>
+                                    {i > 0 && " "}
+                                    <RichTextView text={sentence} />
+                                </span>
+                            ))}
+                        </p>
+                    ) : null;
+                })()}
                 {leafSentence(finding) && (
                     <div className="flex flex-col gap-2">
                         <p className="text-text-secondary text-sm leading-6">
