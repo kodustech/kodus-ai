@@ -232,8 +232,15 @@ func (d *Driver) buildUnit(ctx context.Context, ref driver.MachineRef, u *buildU
 		return nil
 	}
 	reused := false
+	missReason := ""
+	if selected == nil && fp != "" && !d.peek(ref.MachineID).setup {
+		missReason = BakeMissNoGeneration
+	}
 	if selected != nil && fp != "" {
 		from := selected.Images[fp]
+		if from == "" {
+			missReason = BakeMissFingerprintAbsent
+		}
 		var reuseErr error
 		if from == "" {
 			reuseErr = dockercli.ErrNoSuchImage
@@ -249,7 +256,18 @@ func (d *Driver) buildUnit(ctx context.Context, ref driver.MachineRef, u *buildU
 			reused = true
 		case !errors.Is(err, dockercli.ErrNoSuchImage):
 			return fmt.Errorf("dockergvisor: baked image for %s: %w", b.Service, err)
+		case from != "":
+			missReason = BakeMissImageGone
 		}
+	}
+	if missReason != "" && !reused {
+		held, genID := 0, ""
+		if selected != nil {
+			held, genID = len(selected.Images), selected.ID
+		}
+		// Said once per service, before any other source is tried: why the environment's bake gave this build nothing.
+		d.log().Info("build.bake.miss", "machine", ref.MachineID, "service", b.Service, "reason", missReason, "image", ref.ImageID, "generation", genID, "fingerprint", short(fp), "held", held)
+		u.pulled = append(u.pulled, driver.BootPhase{Name: PhaseBakeMiss + missReason, Ms: 1})
 	}
 	// The PR's own image, which its builder pushed to the store (UpRequest.PRImages): by the hub's
 	// digest, before any other source, since it is this commit's.

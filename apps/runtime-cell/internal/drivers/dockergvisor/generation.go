@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -114,7 +115,31 @@ func (d *Driver) catalogFor(ctx context.Context) (*bakecatalog.Catalog, error) {
 	}
 	d.bakeOwnerID.Store(c.Owner())
 	d.catalog = c
+	if _, ok := c.Adopted(); ok {
+		_ = c.Each(func(g bakecatalog.Generation, current bool) error {
+			d.logGeneration("adopt", g, current)
+			return nil
+		})
+	}
 	return c, nil
+}
+
+// maxLoggedFingerprints bounds the fingerprints one bake.generation.held line names.
+const maxLoggedFingerprints = 12
+
+// logGeneration says what a generation holds: its id, whether it is its environment's current one, how many images and
+// their short fingerprints (never more than maxLoggedFingerprints). The template's seal logs it (stage "seal") and a host made
+// from the template logs it when it adopts the catalog (stage "adopt"), so the two can be compared.
+func (d *Driver) logGeneration(stage string, g bakecatalog.Generation, current bool) {
+	fps := make([]string, 0, len(g.Images))
+	for fp := range g.Images {
+		fps = append(fps, short(fp))
+	}
+	sort.Strings(fps)
+	if len(fps) > maxLoggedFingerprints {
+		fps = fps[:maxLoggedFingerprints]
+	}
+	d.log().Info("bake.generation.held", "stage", stage, "generation", g.ID, "sha", short(g.SHA), "current", current, "images", len(g.Images), "volumes", len(g.Volumes), "fingerprints", fps)
 }
 
 func (d *Driver) holdGeneration(ctx context.Context, ref driver.MachineRef) (bakecatalog.Generation, func(), error) {

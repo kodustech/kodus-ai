@@ -82,6 +82,7 @@ func (d *Driver) KeepBakeImages(ctx context.Context) (driver.BakeImagesKept, err
 	}
 	var older []bakecatalog.Generation
 	if err := c.Each(func(g bakecatalog.Generation, current bool) error {
+		d.logGeneration("seal", g, current)
 		if current {
 			add(g)
 		} else {

@@ -1015,6 +1015,7 @@ A host that does not meet them (or a catalog that fails any check) is never fata
 counts. A generation whose images or volumes are gone is retired at start (`bake.recovery.retired`) instead of
 failing it. At start a Run host from a template logs `bake.catalog.adopted from=<template cell> org=<org> kept=N
 retired=M`, then recovers the bakes of its org as any restarted cell does, and its first claim boots from them.
+A template's seal and this adopt each log `bake.generation.held` per generation (`stage` `seal`|`adopt`, `current`, `images`, short `fingerprints`), and a claim whose build got no baked image logs `build.bake.miss` (`reason` `no_generation`|`fingerprint_absent`|`image_gone`, `generation`, `fingerprint`, `held`) and reports the boot phase `bake miss: <reason>` to the hub (dev 2026-12-06: an adopted template's base side built cold and nothing said why).
 Before it checks them it waits, up to 3 minutes, for docker to list every image the catalog names and the cell's own
 images every boot runs that only the disk can hold (holder, observer, builder, and the registry with that transfer,
 when named by content id `sha256:<hex>`; one named by repository and digest is docker's to pull; `disk.images.waiting

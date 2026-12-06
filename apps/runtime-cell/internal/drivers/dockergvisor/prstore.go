@@ -48,6 +48,14 @@ const (
 	PhasePRImageSkipped = "pr image not taken: "
 )
 
+// PhaseBakeMiss plus a reason is the boot phase of a build the environment's bake gave no image (build.bake.miss).
+const (
+	PhaseBakeMiss             = "bake miss: "
+	BakeMissNoGeneration      = "no_generation"
+	BakeMissFingerprintAbsent = "fingerprint_absent"
+	BakeMissImageGone         = "image_gone"
+)
+
 // prUse is what one machine's builds may do in the store.
 type prUse struct {
 	creds   *driver.StoreCreds
