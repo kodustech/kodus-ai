@@ -10,7 +10,8 @@ import type { HubLog } from '../hub-types';
 // controller drives, and the retirement of that host's cell before the host
 // is destroyed. The routes take only the fleet's CN (FleetAuthGuard).
 
-const TEMPLATE_KEY = /^template:[^/\s]{1,128}\/[^/\s]{1,128}$/;
+// A template build's setup host (template:<org>/<env>), or the host of an environment's own setup that the build adopted (setup:<org>/<hash>, host-providers.md 8.2.4).
+const TEMPLATE_KEY = /^(?:template:[^/\s]{1,128}\/[^/\s]{1,128}|setup:[^/\s:]{1,128}\/[0-9a-f]{32})$/;
 
 export type MintResult =
     | { ok: true; token: string; expiresAt: string }
@@ -19,7 +20,7 @@ export type MintResult =
 export type SealResult =
     // bakeImagesKept, bakeImagesWanted: the ack's counts (feature bakeOutcome): the baked images the saved disk will keep, and the ones the cell's catalog names. Absent from a cell that does not say.
     | { ok: true; cellId: string; bakeImagesKept?: number; bakeImagesWanted?: number }
-    // not_template: the cell is not a template's setup host (its bound key is not template:<org>/<env>); the hub never asks it.
+    // not_template: the cell is not a template build's host (its bound key is not template:<org>/<env> or setup:<org>/<hash>); the hub never asks it.
     | { ok: false; reason: 'no_cell' | 'not_template' | 'not_connected' | 'refused'; code?: string };
 
 export class FleetEnrollment {
@@ -32,7 +33,7 @@ export class FleetEnrollment {
 
     /**
      * Asks the connected cell of a template's setup host to seal itself (cell.seal; docs/runtime/host-providers.md §8.2)
-     * and returns when the cell answered. Only a cell bound to `template:<org>/<env>`: a perRun host or a pooled cell is
+     * and returns when the cell answered. Only a cell bound to `template:<org>/<env>` or `setup:<org>/<hash>`: a Run's host, a suite shard's or a pooled cell is
      * never asked. The cell's connection is this replica's.
      */
     async seal(hostId: string, by: string): Promise<SealResult> {

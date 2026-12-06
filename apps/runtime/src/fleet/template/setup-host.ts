@@ -19,7 +19,7 @@ export type BakeState = { state: 'running' } | { state: 'done'; /** The setup's 
 
 /** How the environment's setup on its template host ended, read from the setup records (never from the host). */
 export interface BakeProbe {
-    read(req: { hostId: string; organizationId: string; environmentId: string }): Promise<BakeState>;
+    read(req: { hostId: string; organizationId: string; environmentId: string; /** The environment's own setup an adopted host ran (host-providers.md 8.2.4). */ setupKey?: string }): Promise<BakeState>;
 }
 
 /** Makes the host's disk safe to save: no identity, no token file, no /tmp, cell stopped. */
@@ -155,7 +155,7 @@ export class SetupHost implements SetupHostPort {
         return { providerId: host.providerId, source };
     }
 
-    async waitForBake(req: { hostId: string; organizationId: string; environmentId: string }) {
+    async waitForBake(req: { hostId: string; organizationId: string; environmentId: string; setupKey?: string }) {
         for (let i = 0; i < this.deps.poll.attempts; i++) {
             const s = await this.deps.probe.read(req);
             if (s.state === 'done') {

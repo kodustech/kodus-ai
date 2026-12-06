@@ -45,6 +45,15 @@ export function bakeFingerprintOf(rec: Pick<EnvironmentSetupRecord, 'bakeRefsDig
     return null;
 }
 
+/** What a finished or running setup record says about its bake: the same for a template's own setup and for an adopted host's. */
+function bakeStateOf(rec: EnvironmentSetupRecord): BakeState {
+    if (rec.state === 'setting_up') return { state: 'running' };
+    if (rec.state === 'blocked') return { state: 'failed', reason: 'bake_failed' };
+    const fingerprint = bakeFingerprintOf(rec);
+    if (!fingerprint) return { state: 'failed', reason: 'bake_failed' };
+    return { state: 'done', ...(rec.imageId ? { baked: true as const } : {}), fingerprint, ref: rec.refSource === 'default_branch' ? 'default_branch' : 'other', ...(rec.sha ? { sha: rec.sha } : {}), ...(rec.cellId ? { cellId: rec.cellId } : {}), ...(cacheNotSaved(rec.bootTiming?.buildSteps?.buildCache) ? { cacheSaved: false as const } : {}) };
+}
+
 export class SetupRecordBakeProbe implements BakeProbe {
     constructor(private readonly setups: SetupRecordReader) {}
 
@@ -52,10 +61,28 @@ export class SetupRecordBakeProbe implements BakeProbe {
         // Only this host's own setup counts: it is read by its exact key, an earlier attempt's record is another row.
         const rec = await this.setups.get(templateSetupCommandKey(req.organizationId, req.environmentId, req.hostId), req.organizationId);
         if (!rec || rec.organizationId !== req.organizationId) return { state: 'running' };
-        if (rec.state === 'setting_up') return { state: 'running' };
-        if (rec.state === 'blocked') return { state: 'failed', reason: 'bake_failed' };
-        const fingerprint = bakeFingerprintOf(rec);
-        if (!fingerprint) return { state: 'failed', reason: 'bake_failed' };
-        return { state: 'done', ...(rec.imageId ? { baked: true as const } : {}), fingerprint, ref: rec.refSource === 'default_branch' ? 'default_branch' : 'other', ...(rec.sha ? { sha: rec.sha } : {}), ...(rec.cellId ? { cellId: rec.cellId } : {}), ...(cacheNotSaved(rec.bootTiming?.buildSteps?.buildCache) ? { cacheSaved: false as const } : {}) };
+        return bakeStateOf(rec);
+    }
+}
+
+/** The read side of the environment's own setup record (runtime.runtime_environment_setups, by environment id): `PgEnvironmentSetupReads` fits. */
+export interface EnvironmentSetupReader {
+    get(environmentId: string): Promise<EnvironmentSetupRecord | null>;
+}
+
+/**
+ * How the environment's own setup ended on a host the template build adopted (host-providers.md §8.2.4): its record is the
+ * environment's record. Only the setup the adoption named (`setupKey`) counts: another key means a newer setup replaced it,
+ * and what that one baked is not what this host holds. The caller still holds the record's cell to the host's own cell.
+ */
+export class EnvironmentRecordBakeProbe implements BakeProbe {
+    constructor(private readonly setups: EnvironmentSetupReader) {}
+
+    async read(req: { hostId: string; organizationId: string; environmentId: string; setupKey?: string }): Promise<BakeState> {
+        if (!req.setupKey) return { state: 'running' };
+        const rec = await this.setups.get(req.environmentId);
+        if (!rec || rec.organizationId !== req.organizationId) return { state: 'running' };
+        if (rec.key !== req.setupKey) return { state: 'failed', reason: 'setup_superseded' };
+        return bakeStateOf(rec);
     }
 }

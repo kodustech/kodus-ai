@@ -1,11 +1,12 @@
 import { randomBytes } from 'crypto';
 
 import { cellBaseOf, IMAGE_PROVIDERS, type HostPool } from '@libs/runtime/fleet/pool';
+import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
-import type { TemplateResolver } from '../per-run-host';
+import type { AdoptionAnswer, SetupHostAdoption, TemplateResolver } from '../per-run-host';
 import { bakeFingerprintOf, templateSetupCommandKey } from './bake-probe';
 import type { BuildTemplateRequest, BuildTemplateResult, SetupHostPort } from './build-template';
 import { refreshFingerprintOf } from './template-freshness';
@@ -47,6 +48,11 @@ export interface TemplateTriggerDeps {
     now?(): number;
     /** Absent: no metric. */
     metrics?: Pick<FleetMetrics, 'templateBuilt'>;
+    /**
+     * Whether the host the environment's own setup ran on (its per-run host, bound `setup:<org>/<hash>`) is still up, so the build may
+     * adopt it (§8.2.4). While it is, the rebuild pass leaves the setup alone instead of booting a second host. Absent: never deferred.
+     */
+    setupHostLive?(rec: EnvironmentSetupRecord): Promise<boolean>;
 }
 
 /** The environment's own recipe declares a suite whose baseline is not turned off (`suite.baseline: false`); a recipe that does not parse declares none. */
@@ -142,9 +148,98 @@ export class TemplateBuildTrigger {
     async onSetupFinished(rec: EnvironmentSetupRecord, opts?: { refresh?: string }): Promise<void> {
         try {
             if (rec.state !== 'active' || rec.refSource !== 'default_branch') return;
+            // The setup's own host is still up: the per-run workflow asks to adopt it (adoptSetupHost) as it ends, and a build booted
+            // here would run the whole setup again on a second host. A refresh has no setup to adopt (a ready template of its key exists).
+            if (!opts?.refresh && (await this.setupHostLive(rec))) {
+                this.d.log?.('template.deferred_to_setup_host', { environmentId: rec.environmentId });
+                return;
+            }
             for (const p of await this.d.imagePoolsOf(rec.organizationId)) await this.start(rec.organizationId, rec.environmentId, p.poolId, p.pool, opts?.refresh);
         } catch (e) {
             this.d.log?.('template.trigger_failed', { environmentId: rec.environmentId, error: (e as Error).message });
+        }
+    }
+
+    /** A host read that fails is no host: a store blip never loses the build. */
+    private async setupHostLive(rec: EnvironmentSetupRecord): Promise<boolean> {
+        try {
+            return (await this.d.setupHostLive?.(rec)) ?? false;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * The per-run host of an environment's own setup is idle: its setup ended (docs/runtime/host-providers.md §8.2.4). When that
+     * setup is the default branch's, ended active, and no template holds its key, the template build takes the host: no second boot,
+     * no second setup. The workflow keeps the host while the row is `building`. Never throws; never starts a build for a setup
+     * that is not the one the host ran (S-52), nor for an org or pool the template step does not admit.
+     */
+    async adoptSetupHost(req: SetupHostAdoption): Promise<AdoptionAnswer> {
+        const key = `${req.organizationId}/${req.environmentId}`;
+        let hold: Hold | undefined;
+        let building = false;
+        const skipped = (reason: string): 'no' => {
+            this.d.log?.('template.adopt_skipped', { environmentId: req.environmentId, poolId: req.poolId, hostId: req.hostId, reason });
+            return 'no';
+        };
+        try {
+            // Decided and taken before the first await, as `start` does: two concurrent decisions cannot both pass.
+            hold = this.take(key, req.environmentId);
+            if (!hold) return skipped('environment_busy');
+            const stored = await this.d.poolOf(req.poolId);
+            if (!stored) return skipped('pool_gone');
+            const pool = stored.pool;
+            const rec = await this.d.environmentSetups.get(req.environmentId);
+            if (!rec) return skipped('no_setup');
+            // Only the setup this host ran: its key names the host's bound key.
+            if (rec.organizationId !== req.organizationId || boundKeyOfSetup(rec.organizationId, rec.key) !== req.boundKey) return skipped('setup_superseded');
+            if (rec.state === 'setting_up') return 'wait';
+            if (rec.state !== 'active') return skipped('setup_blocked');
+            // S-52: only what the default branch's setup baked is a template.
+            if (rec.refSource !== 'default_branch') return skipped('not_default_branch');
+            if (pool.admission && !pool.admission.allowOrgs.includes(req.organizationId)) return skipped('org_not_admitted');
+            const inputKey = bakeFingerprintOf(rec);
+            if (!inputKey) {
+                this.d.log?.('template.skipped', { environmentId: req.environmentId, poolId: req.poolId, reason: 'no_bake_fingerprint' });
+                return 'no';
+            }
+            const cellBase = cellBaseOf(pool.hostClass) ?? '';
+            const found = await this.d.store.find(req.organizationId, req.environmentId, req.poolId, inputKey);
+            if (found?.state === 'ready' && found.cellBase === cellBase) return skipped('template_ready');
+            const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
+            if (await this.d.store.holds({ organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: inputKey, cellBase }, failedAfter)) return skipped('held');
+            let began: boolean | undefined;
+            building = true;
+            hold.state = this.run(hold, key, rec, inputKey, { organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, pool, fingerprint: inputKey, adopt: { hostId: req.hostId, providerId: req.providerId, source: req.source, setupKey: rec.key } }, undefined, (b) => (began = b));
+            await hold.begun;
+            return began === true ? 'adopted' : 'no';
+        } catch (e) {
+            this.d.log?.('template.trigger_failed', { environmentId: req.environmentId, error: (e as Error).message });
+            return 'no';
+        } finally {
+            if (hold && !building) this.release(key, hold);
+        }
+    }
+
+    /**
+     * Runs the build under the environment's key and releases the key on every outcome. `onBegun`: told whether the build's row was
+     * written (`begun`'s argument; a build that calls it with none counts as written), or never (a refusal before the row).
+     */
+    private async run(hold: Hold, key: string, rec: EnvironmentSetupRecord, inputKey: string, req: Omit<BuildTemplateRequest, 'begun'>, refresh: string | undefined, onBegun?: (began: boolean) => void): Promise<void> {
+        const { organizationId, environmentId, poolId } = req;
+        try {
+            const r = await this.d.build({ ...req, begun: (began?: boolean) => { onBegun?.(began !== false); hold.markBegun(); } });
+            // A build another one already holds (already_building, superseded) ended nothing of its own.
+            if (r.ok === true || (r.reason !== 'already_building' && r.reason !== 'superseded')) this.d.metrics?.templateBuilt(r);
+            this.d.log?.('template.built', { environmentId, poolId, ok: r.ok, ...(refresh ? { refresh } : {}), ...(req.adopt ? { adopted: true } : {}), ...(r.source ? { source: r.source } : {}), ...(r.ok === false ? { reason: r.reason, ...(r.cause ? { cause: r.cause } : {}) } : {}) });
+            // A template that turned ready now (not one that was already there) holds a main commit nobody ran the suite on.
+            if (r.ok && !r.reused && rec.sha && wantsBaseline(rec)) await this.requestBaseline({ organizationId, environmentId, repositoryId: rec.repositoryId, mainSha: rec.sha, fingerprint: inputKey });
+        } catch (e) {
+            this.d.metrics?.templateBuilt({ ok: false, reason: 'build_error' });
+            this.d.log?.('template.build_error', { environmentId, poolId, error: (e as Error).message });
+        } finally {
+            this.release(key, hold);
         }
     }
 
@@ -211,21 +306,7 @@ export class TemplateBuildTrigger {
             }
             building = true;
             // An async body: a build that throws synchronously is a rejection like any other. Every outcome ends in the finally.
-            hold.state = (async () => {
-                try {
-                    const r = await this.d.build({ organizationId, environmentId, poolId, pool, fingerprint, ...(refresh ? { inputKey } : {}), begun: hold.markBegun });
-                    // A build another one already holds (already_building, superseded) ended nothing of its own.
-                    if (r.ok === true || (r.reason !== 'already_building' && r.reason !== 'superseded')) this.d.metrics?.templateBuilt(r);
-                    this.d.log?.('template.built', { environmentId, poolId, ok: r.ok, ...(refresh ? { refresh } : {}), ...(r.source ? { source: r.source } : {}), ...(r.ok === false ? { reason: r.reason, ...(r.cause ? { cause: r.cause } : {}) } : {}) });
-                    // A template that turned ready now (not one that was already there) holds a main commit nobody ran the suite on.
-                    if (r.ok && !r.reused && rec.sha && wantsBaseline(rec)) await this.requestBaseline({ organizationId, environmentId, repositoryId: rec.repositoryId, mainSha: rec.sha, fingerprint: inputKey });
-                } catch (e) {
-                    this.d.metrics?.templateBuilt({ ok: false, reason: 'build_error' });
-                    this.d.log?.('template.build_error', { environmentId, poolId, error: (e as Error).message });
-                } finally {
-                    this.release(key, hold);
-                }
-            })();
+            hold.state = this.run(hold, key, rec, inputKey, { organizationId, environmentId, poolId, pool, fingerprint, ...(refresh ? { inputKey } : {}) }, refresh);
         } finally {
             if (!building) this.release(key, hold);
         }

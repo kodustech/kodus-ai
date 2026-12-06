@@ -574,3 +574,110 @@ describe('the environment template step, rebuilding an unchanged key for freshne
     });
 });
 
+
+// docs/runtime/host-providers.md §8.2.4: an environment's own default-branch setup ran on a per-run host; once it ended active the
+// build adopts that host instead of booting a second one: no boot, no second setup, then the same bake check, seal and save.
+describe('a build that adopts the host the environment setup ran on', () => {
+    async function adoptWorld() {
+        const w = world();
+        // The per-run host the setup ran on: the provider made it before the build knew about it.
+        const host = await w.provider.create({ hostId: 'ph-1', clientToken: 'ph-1', cls: pool.hostClass, from: BASE, bootstrap: { hubUrl: 'h', hubCa: 'c', token: 't' }, tags: { installation: 'it', pool: 'agent37-eu-perrun', host: 'ph-1' }, saveable: true });
+        const adopted = new FakeSetupHosts(w.provider);
+        adopted.store = w.store;
+        const deps = { ...w.deps, adoptedHosts: adopted };
+        const req = { ...w.req, adopt: { hostId: 'ph-1', providerId: host.providerId, source: 'base' as const, setupKey: 'env-shop:k' } };
+        return { ...w, adopted, deps, req, providerId: host.providerId };
+    }
+    const name = templateNameOf('org-kodus', 'env-shop', FP, BASE);
+
+    it('boots nothing: the bake is read from, the seal asked of and the snapshot saved from the adopted host, and the row names it as its setup host', async () => {
+        const w = await adoptWorld();
+        const r = await buildEnvironmentTemplate(w.req, w.deps);
+        expect(r).toEqual({ ok: true, name, reused: false, source: 'base' });
+        expect(w.hosts.booted).toEqual([]);
+        expect(w.adopted.booted).toEqual([]);
+        expect(w.adopted.sealed).toEqual(['ph-1']);
+        expect(w.provider.savedImages.get(name)?.state).toBe('ready');
+        expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBe(name);
+        expect(w.store.rows[0].setupHostId).toBe('ph-1');
+    });
+
+    it("never destroys the host: it belongs to the per-run workflow, which tears it down once the row is no longer building", async () => {
+        const w = await adoptWorld();
+        await buildEnvironmentTemplate(w.req, w.deps);
+        const failing = await adoptWorld();
+        failing.adopted.bake = { ok: false, reason: 'bake_failed' };
+        await buildEnvironmentTemplate(failing.req, failing.deps);
+        for (const x of [w, failing]) {
+            expect(x.hosts.destroyed).toEqual([]);
+            expect(x.adopted.destroyed).toEqual([]);
+            expect(x.provider.hosts.get(x.providerId)?.state).not.toBe('gone');
+        }
+    });
+
+    it('tells the caller whether its row was written, so a host is held only for a build that exists', async () => {
+        const w = await adoptWorld();
+        const began: Array<boolean | undefined> = [];
+        await buildEnvironmentTemplate({ ...w.req, begun: (b?: boolean) => void began.push(b) }, w.deps);
+        // The same fingerprint again while a row is building: refused, and said so.
+        const other = await adoptWorld();
+        await other.store.begin({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: FP, name, cellBase: BASE, setupHostId: 'tpl-other' });
+        const refused: Array<boolean | undefined> = [];
+        const r = await buildEnvironmentTemplate({ ...other.req, begun: (b?: boolean) => void refused.push(b) }, other.deps);
+        expect(began).toEqual([true]);
+        expect(refused).toEqual([false]);
+        expect(r).toEqual({ ok: false, reason: 'already_building' });
+    });
+
+    it('keeps the bake rules: another branch or another key saves nothing, and a failed setup leaves no template and a failure the next pass reads', async () => {
+        for (const bake of [{ ok: true as const, fingerprint: FP, ref: 'pull_request' as unknown as 'default_branch' }, { ok: true as const, fingerprint: 'c'.repeat(64), ref: 'default_branch' as const }, { ok: false as const, reason: 'bake_failed' }]) {
+            const w = await adoptWorld();
+            w.adopted.bake = bake;
+            const r = await buildEnvironmentTemplate(w.req, w.deps);
+            expect(r.ok).toBe(false);
+            expect(w.adopted.sealed).toEqual([]);
+            expect(w.provider.savedImages.size).toBe(0);
+            expect(await w.store.readyName('org-kodus', 'env-shop', 'agent37-eu-perrun', BASE)).toBeNull();
+            expect(w.store.rows[0].state).toBe('failed');
+        }
+    });
+
+    it('keeps admission: an org the pool does not admit is refused before anything is read from the host', async () => {
+        const w = await adoptWorld();
+        expect(await buildEnvironmentTemplate({ ...w.req, organizationId: 'org-acme' }, w.deps)).toEqual({ ok: false, reason: 'org_not_admitted' });
+        expect(w.adopted.sealed).toEqual([]);
+        expect(w.store.rows).toEqual([]);
+    });
+
+    it('waits for the seal like any build (a bake still exporting is the seal port\'s to wait for) and keeps the empty-template refusal', async () => {
+        const w = await adoptWorld();
+        w.adopted.bake = { ok: true, baked: true, fingerprint: FP, ref: 'default_branch' };
+        w.adopted.sealCounts = { bakeImagesKept: 0, bakeImagesWanted: 3 };
+        const r = await buildEnvironmentTemplate(w.req, w.deps);
+        expect(r).toEqual({ ok: false, reason: 'template_empty', cause: 'wanted_3', source: 'base' });
+        expect(w.adopted.sealed).toEqual(['ph-1']);
+        expect(w.provider.savedImages.size).toBe(0);
+    });
+
+    it('leaves the replaced snapshot for the stranded pass: the adopted host was made from it and is still running', async () => {
+        const w = await adoptWorld();
+        const old = 'b'.repeat(64);
+        w.adopted.bake = { ok: true, fingerprint: old, ref: 'default_branch' };
+        await buildEnvironmentTemplate({ ...w.req, fingerprint: old }, w.deps);
+        w.adopted.bake = { ok: true, fingerprint: FP, ref: 'default_branch' };
+        await buildEnvironmentTemplate({ ...w.req, adopt: { ...w.req.adopt, hostId: 'ph-2' } }, w.deps);
+        const oldName = templateNameOf('org-kodus', 'env-shop', old, BASE);
+        expect(w.store.rows.find((t) => t.fingerprint === old)?.state).toBe('replaced');
+        expect(w.provider.savedImages.has(oldName)).toBe(true);
+        expect(w.store.rows.find((t) => t.fingerprint === old)?.gone).toBeFalsy();
+        // Never a kept host, whatever the pool asks.
+        expect(await w.store.strandedSnapshots(5)).toEqual([]);
+    });
+
+    it('a template of this key already ready is reused with nothing read from the host', async () => {
+        const w = await adoptWorld();
+        await buildEnvironmentTemplate(w.req, w.deps);
+        expect(await buildEnvironmentTemplate({ ...w.req, adopt: { ...w.req.adopt, hostId: 'ph-9' } }, w.deps)).toEqual({ ok: true, name, reused: true });
+        expect(w.adopted.sealed).toEqual(['ph-1']);
+    });
+});

@@ -54,6 +54,30 @@ export interface TemplateResolver {
     peek?(req: { organizationId: string; environmentId: string | null; poolId: string; provider: string; cellBase?: string }): Promise<string | null>;
 }
 
+/** What a workflow asks of the template build when the environment's own setup it served has ended (docs/runtime/host-providers.md §8.2.4). */
+export interface SetupHostAdoption {
+    organizationId: string;
+    environmentId: string;
+    poolId: string;
+    /** The host's bound key: `setup:<org>/<hash of the setup's key>`; only the setup it names is adopted. */
+    boundKey: string;
+    hostId: string;
+    providerId: string;
+    /** What the host was created from: the environment's ready template, or the pool's cell base. */
+    source: 'template' | 'base';
+}
+
+/**
+ * `adopted`: the template build runs on this host and holds its row `building`; the workflow keeps the host until that row ends.
+ * `wait`: the setup's record has not settled yet (its claim is released a moment before), ask again. `no`: not adopted.
+ */
+export type AdoptionAnswer = 'adopted' | 'wait' | 'no';
+
+/** The template build, as the per-run workflow of an environment setup's host sees it. Never throws. */
+export interface SetupHostAdopter {
+    adopt(req: SetupHostAdoption): Promise<AdoptionAnswer>;
+}
+
 /** The start of a build failure that is the environment's own (its recipe or setup did not bake); any other failure is the platform's. */
 export const ENVIRONMENT_FAILURE = 'bake_failed';
 
@@ -128,6 +152,11 @@ export interface PerRunHostDeps {
     egressHosts?: EgressHostsReader;
     /** Absent: nothing is logged. Used by the best-effort host log capture, which never throws. */
     log?: (msg: string, fields: Record<string, unknown>) => void;
+    /**
+     * The template build that may take the host of an environment's own setup once the setup ended (§8.2.4: one boot of the
+     * environment instead of two). Absent (a pool with no template support): a setup host ends as any per-run host does.
+     */
+    adopter?: SetupHostAdopter;
 }
 
 export type PerRunOutcome = { outcome: 'served' | 'expired' } | { outcome: 'failed'; failure: HostFailure };
@@ -166,7 +195,10 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             // The environment's own template, else the class's cell base (the Run then builds its environment cold).
             const templateReq = { organizationId: input.organizationId, environmentId: input.environmentId, poolId, provider: pool.provider, cellBase: cellBaseOf(pool.hostClass) ?? '' };
             const warm = isWarmKey(boundKey);
-            let template = await d.step('template', () => (warm ? (d.warmTemplates ?? d.templates) : d.templates).resolve(templateReq), FLEET_STEP_RETRY);
+            // A setup host that may be adopted reads the template without the trigger: a build started here would boot a second host for the setup this one runs.
+            const adoptable = !!d.adopter && NEEDS_TEMPLATE.has(pool.provider) && isSetupKey(boundKey);
+            const reader: Pick<TemplateResolver, 'resolve'> = warm ? (d.warmTemplates ?? d.templates) : adoptable && d.templates.peek ? { resolve: (r) => d.templates.peek!(r) } : d.templates;
+            let template = await d.step('template', () => reader.resolve(templateReq), FLEET_STEP_RETRY);
             // A warm host exists only for a ready template: no template (a rebuild took it) means no host, and no build is started for it.
             if (warm && !template) throw new WarmNotNeeded();
             // A Run asked while its environment's template is being built waits for it instead of building cold on a second host.
@@ -211,7 +243,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 if (!(await waitRegistered(cur, providerId, provider, pool, replacedRunningAt, dd, t))) throw new HostFailed('registration_timeout');
             }
             await dd.step('pool.ok', () => dd.store.recordPoolOutcome(poolId, { ok: true }), FLEET_STEP_RETRY);
-            outcome = warm ? await keepWarm(cur, pool, provider, providerId, template!, templateReq, dd, t) : await serve(cur, pool, provider, providerId, startedAt, dd, t);
+            outcome = warm ? await keepWarm(cur, pool, provider, providerId, template!, templateReq, dd, t) : await serve(cur, pool, provider, providerId, startedAt, dd, t, adoptable ? { source: template ? 'template' : 'base' } : undefined);
         } catch (e) {
             if (e instanceof RunNoLongerAsks) {
                 outcome = { outcome: 'served' };
@@ -235,6 +267,11 @@ const REPLACEMENT_HOST_SUFFIX = '-r1';
 const REPLACEMENT_SUFFIX = '@r1';
 
 const withSuffix = (d: PerRunHostDeps, suffix: string): PerRunHostDeps => ({ ...d, step: (name, fn, retry) => d.step(`${name}${suffix}`, fn, retry) });
+
+/** An environment's own setup's bound key (`setup:<org>/<hash>`): the host a template build may adopt. */
+const isSetupKey = (boundKey: string) => boundKey.startsWith('setup:');
+/** How long a setup host asks the template build to adopt it while the setup's record has not settled: its claim is released a moment before the record is saved. */
+export const ADOPT_WAIT_MS = 10 * 60_000;
 
 /** A Run's bound key (`run:<org>/<run>`); a suite shard's host never waits for a template (e2e-suites.md section 5). */
 const RUN_BOUND_PREFIX = 'run:';
@@ -561,10 +598,18 @@ async function waitRegistered(cur: PerRunHostInput, providerId: string, provider
     }
 }
 
-async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvider, providerId: string, startedAt: number, d: PerRunHostDeps, t: PerRunTiming): Promise<PerRunOutcome> {
+/**
+ * `adopt`: the host ran an environment's own setup (§8.2.4). When nothing asks for it any more, the template build is offered the
+ * host; while the build holds its row `building` the host stays (past the Run ceiling, and with the cell gone: the seal stops it),
+ * and the teardown below ends it once the row ends, whatever the build's outcome.
+ */
+async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvider, providerId: string, startedAt: number, d: PerRunHostDeps, t: PerRunTiming, adopt?: { source: 'template' | 'base' }): Promise<PerRunOutcome> {
     const until = startedAt + pool.perRun.maxRunMinutes * 60_000;
     const ttl = hostTtlSecondsOf(pool.hostClass);
     let lastExtend = startedAt;
+    let waitingSince: number | undefined;
+    // The build took the host once: it is never offered again, whatever follows (its row ends, and the host ends with it).
+    let adopted = false;
     for (let i = 0; ; i++) {
         const s = await d.step(
             `serve:${i}`,
@@ -582,10 +627,32 @@ async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvi
                 }
                 // Read only when something would keep the host: a claim a finished consumer never released.
                 const ended = !asked && claims > 0 && (await d.store.consumerEnded(input.hostId, input.boundKey, t.endedGraceMs));
-                return { asked, claims, pushes, released, ended, cell: await d.store.hostCell(input.hostId), now: d.now() };
+                // Only a host a build adopted is held on a row: read once the setup is over, never for a Run's host.
+                const building = adopt && !asked && claims === 0 ? await d.store.templateBuildOnHost(input.hostId) : false;
+                return { asked, claims, pushes, released, ended, building, cell: await d.store.hostCell(input.hostId), now: d.now() };
             },
             FLEET_STEP_RETRY,
         );
+        // The template build holds the host: it seals the cell and saves the disk from here. Nothing below ends or fails it until the row ends.
+        if (s.building) {
+            if (provider.extend && s.now - lastExtend >= t.extendEveryMs) {
+                await d.step(`extend:${i}`, () => provider.extend!(providerId, ttl), FLEET_STEP_RETRY);
+                lastExtend = s.now;
+            }
+            await d.sleep(t.serveCheckMs);
+            continue;
+        }
+        if (adopt && !adopted && !s.asked && s.claims === 0 && s.pushes === 0) {
+            waitingSince ??= s.now;
+            if (s.now - waitingSince <= ADOPT_WAIT_MS) {
+                const answer = await d.step(`adopt:${i}`, () => d.adopter!.adopt({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId: input.poolId, boundKey: input.boundKey, hostId: input.hostId, providerId, source: adopt.source }), FLEET_STEP_RETRY);
+                if (answer === 'adopted' || answer === 'wait') {
+                    adopted = answer === 'adopted';
+                    await d.sleep(t.serveCheckMs);
+                    continue;
+                }
+            }
+        }
         if (!s.asked && s.claims === 0 && s.pushes === 0) {
             if (s.released) {
                 const abandoned = await d.step('host.push_abandoned', () => d.store.abandonPrPushesOnHost(input.hostId, PUSH_RELEASED_REASON), FLEET_STEP_RETRY);

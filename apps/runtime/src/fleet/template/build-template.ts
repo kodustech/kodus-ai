@@ -41,7 +41,7 @@ export interface SetupHostPort {
      */
     boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef; onWaitingForRoom?: () => Promise<void> }): Promise<{ providerId: string; source: TemplateSource }>;
     /** Waits for the environment's setup on that host; what it baked, and on which ref. */
-    waitForBake(req: { hostId: string; organizationId: string; environmentId: string }): Promise<{ ok: true; /** The setup's bake was accepted: a template of it must hold images. */ baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; /** false: the build's cache export did not land (the setup record's timing.buildSteps.buildCache). */ cacheSaved?: false } | { ok: false; reason: string }>;
+    waitForBake(req: { hostId: string; organizationId: string; environmentId: string; /** Set for an adopted host: the environment's own setup it ran, whose record is read (8.2.4). */ setupKey?: string }): Promise<{ ok: true; /** The setup's bake was accepted: a template of it must hold images. */ baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; /** false: the build's cache export did not land (the setup record's timing.buildSteps.buildCache). */ cacheSaved?: false } | { ok: false; reason: string }>;
     /** Stops the cell and removes its identity, the token file and /tmp, so the saved disk holds none. */
     seal(hostId: string): Promise<SealCounts | void>;
     destroy(hostId: string): Promise<void>;
@@ -58,6 +58,11 @@ export interface BuildTemplateDeps {
     setupHosts: SetupHostPort;
     /** The saved snapshot of the cell release and kit setup hosts start from (kodus-cell-<release>-<kit>). */
     cellBase: string;
+    /**
+     * The port a build that adopts a host (`BuildTemplateRequest.adopt`, §8.2.4) reads the bake from and seals through: the same
+     * as `setupHosts` except that the bake is read from the environment's own setup record. Absent: `setupHosts`.
+     */
+    adoptedHosts?: Pick<SetupHostPort, 'waitForBake' | 'seal'>;
     /** Kept build hosts (§8.2.3): with it, a pool whose `perRun.keepBuildHost` is set keeps the host of a good build stopped. Absent: every setup host is destroyed. */
     kept?: KeptBuildHostStore;
     /** Said, not silent: a previous snapshot that could not be deleted. */
@@ -74,8 +79,18 @@ export interface BuildTemplateRequest {
     fingerprint: string;
     /** The key the template's bake must report (host-providers.md §8.2.2); the fingerprint when absent. */
     inputKey?: string;
-    /** Called once the row's `begin` has been decided (the template row is `building`, or another build holds it): what a Run host waits on to see the build (template-trigger.ts). */
-    begun?: () => void;
+    /**
+     * Called once the row's `begin` has been decided (the template row is `building`, or another build holds it): what a Run host waits
+     * on to see the build (template-trigger.ts). `began`: false when another build holds the row (a caller that holds a host for the build asks).
+     */
+    begun?: (began?: boolean) => void;
+    /**
+     * The environment's own default-branch setup already ran on this host (a per-run host, bound `setup:<org>/<hash>`, §8.2.4), and it
+     * ended active: the build takes the host instead of booting one. No boot, no destroy (the per-run workflow owns the host and
+     * ends it once this row is no longer `building`), no kept host, and the replaced snapshot is left to the stranded pass because the
+     * host was made from it and still runs. `source`: what the host was created from, as a boot would say.
+     */
+    adopt?: { hostId: string; providerId: string; source: TemplateSource; /** The environment's own setup the host ran (its command key): the only record whose bake counts. */ setupKey: string };
 }
 
 /** `source`: what the setup host was created from; absent when no host was made (reused, refused, or the boot itself threw). */
@@ -109,6 +124,7 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     const name = templateNameOf(req.organizationId, req.environmentId, req.fingerprint, d.cellBase);
     const key = { organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint };
     // Ready on another cell base is not this template: its disk holds the old cell (template-store.ts).
+    const adopted = req.adopt;
     const found = await d.store.find(req.organizationId, req.environmentId, req.poolId, req.fingerprint);
     if (found?.state === 'ready' && found.cellBase === d.cellBase) return { ok: true, name: found.name, reused: true };
     // The environment's previous ready template on this base holds the build cache and the image layers of its last
@@ -123,19 +139,20 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     )?.revision;
     const previousRevision = await d.store.readyBaseRevision(req.organizationId, req.environmentId, req.poolId, d.cellBase);
     const baseRebuilt = !!baseRevision && !!previousRevision && baseRevision !== previousRevision;
-    const previous = baseRebuilt ? null : await d.store.readyName(req.organizationId, req.environmentId, req.poolId, d.cellBase);
+    const previous = baseRebuilt || adopted ? null : await d.store.readyName(req.organizationId, req.environmentId, req.poolId, d.cellBase);
     // A build that started from the template and failed leaves a marker: the next attempt goes cold from the base, so a
     // template that cannot build never blocks rebuilds.
-    const lastFailure = await d.store.lastFailure(req.organizationId, req.environmentId, req.poolId, d.cellBase);
+    const lastFailure = adopted ? null : await d.store.lastFailure(req.organizationId, req.environmentId, req.poolId, d.cellBase);
     const from = previous && previous !== name && !lastFailure?.endsWith(TEMPLATE_SOURCED_FAILURE) && (await images.get(previous))?.state === 'ready' ? previous : undefined;
     // One host per attempt: the hub enrolls a host id once, so a retry of the same template needs its own.
-    const hostId = `tpl-${randomBytes(12).toString('hex')}`;
+    const hostId = adopted?.hostId ?? `tpl-${randomBytes(12).toString('hex')}`;
     const keepCfg = req.pool.perRun.keepBuildHost;
-    const keeping = !!(d.kept && keepCfg && d.provider.stop && d.provider.resume && d.setupHosts.release);
+    // An adopted host is never kept: it is not this build's to stop (and a setup host's disk is not the kept host's).
+    const keeping = !adopted && !!(d.kept && keepCfg && d.provider.stop && d.provider.resume && d.setupHosts.release);
     const keptKey: KeptBuildHostKey = { organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId };
     // The row names the setup host before it exists: the orphan pass spares it while the template builds.
     const began = await d.store.begin({ ...key, name, cellBase: d.cellBase, setupHostId: hostId, inputKey: req.inputKey ?? req.fingerprint, ...(baseRevision ? { baseRevision } : {}) });
-    req.begun?.();
+    req.begun?.(!!began);
     if (!began) return { ok: false, reason: 'already_building' };
     // The environment's own stopped host, if one waits: claimed once, so a build that finds it busy or missing creates a host as before.
     // A store that cannot be read means no kept host: the build creates one, as before, and says why.
@@ -145,7 +162,7 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
               return null;
           })
         : null;
-    let source: TemplateSource | undefined;
+    let source: TemplateSource | undefined = adopted?.source;
     const fail = async (reason: Exclude<BuildTemplateResult, { ok: true }>['reason'], cause?: string) => {
         const stop = await d.store.fail(key, `${cause ? `${reason}:${cause}` : reason}${source === 'template' || source === 'kept' ? TEMPLATE_SOURCED_FAILURE : ''}`, hostId);
         if (stop) d.log?.('template.retries_stopped', { environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, cellBase: d.cellBase, consecutiveFailures: stop.stopped, reason, ...(cause ? { cause } : {}), resume: 'new_cell_base_new_fingerprint_or_explicit_retry' });
@@ -175,7 +192,7 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     // A host is kept only after its seal: a sealed disk holds no identity, so the resume enrolls it with the new bootstrap (docs 8.2.3).
     let sealed = false;
     try {
-        const booted = await d.setupHosts.boot({ hostId, organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, base: d.cellBase, ...(from ? { from } : {}), ...(taken ? { kept: { providerId: taken.providerId, hostTag: taken.hostTag } } : {}), onWaitingForRoom: () => d.store.touch(key, hostId) });
+        const booted = adopted ? { providerId: adopted.providerId, source: adopted.source } : await d.setupHosts.boot({ hostId, organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, base: d.cellBase, ...(from ? { from } : {}), ...(taken ? { kept: { providerId: taken.providerId, hostTag: taken.hostTag } } : {}), onWaitingForRoom: () => d.store.touch(key, hostId) });
         providerId = booted.providerId;
         source = booted.source;
         result = await build(providerId);
@@ -192,7 +209,7 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     } finally {
         // A good build's host is kept stopped when the pool asks for it; any other host (a failed build, a full pool, a stop that failed) is destroyed.
         const retained = keeping && sealed && result?.ok === true && !!providerId && (await keepHost(providerId));
-        if (!retained) {
+        if (!retained && !adopted) {
             await d.setupHosts.destroy(hostId).finally(async () => {
                 // A host released for keeping is no longer the port's to find; the provider is asked for it by id. The row of a host taken or resumed goes with it.
                 if (keeping && providerId)
@@ -205,6 +222,11 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     // A delete that fails leaves the row unmarked: the rebuild pass deletes it later (TemplateStore.strandedSnapshots). A name another
     // pool still serves stays: a template name carries no pool.
     for (const older of retired) {
+        // An adopted host was made from the snapshot it replaces and still runs: the stranded pass deletes it later, once the host is gone.
+        if (adopted) {
+            d.log?.('template.retire_deferred', { environmentId: req.environmentId, poolId: req.poolId });
+            break;
+        }
         if (await d.store.nameInUse(older).catch(() => true)) continue;
         await images
             .remove(older)
@@ -240,7 +262,8 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     }
 
     async function build(providerId: string): Promise<BuildTemplateResult> {
-        const bake = await untilReaped(d.setupHosts.waitForBake({ hostId, organizationId: req.organizationId, environmentId: req.environmentId }));
+        const hosts = adopted ? (d.adoptedHosts ?? d.setupHosts) : d.setupHosts;
+        const bake = await untilReaped(hosts.waitForBake({ hostId, organizationId: req.organizationId, environmentId: req.environmentId, ...(adopted ? { setupKey: adopted.setupKey } : {}) }));
         // The watchdog ended this build (dev 2026-11-28: the pool moved to a new cell base) or another build took the row: stop
         // waiting now, write nothing and save nothing (the row and the snapshot name are the next build's), and free the environment.
         if ('reaped' in bake) return SUPERSEDED;
@@ -250,7 +273,7 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         if (!(await d.store.stillBuilding(key, hostId))) return SUPERSEDED;
         let counts: SealCounts | void;
         try {
-            counts = await d.setupHosts.seal(hostId);
+            counts = await hosts.seal(hostId);
         } catch (e) {
             // The cell's bake ended with no image (cell.seal nack bake_failed_<reason>): nothing is saved or promoted, and the row says why.
             const why = e instanceof Error ? /^bake_failed_([a-z_]{1,40})$/.exec(e.message)?.[1] : undefined;

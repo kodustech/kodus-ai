@@ -7,6 +7,8 @@ import { join } from 'path';
 
 import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
 
+import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
+
 import { bakeFingerprintOf } from './bake-probe';
 import { ENVIRONMENT_KEY_MARGIN_MS, environmentKeyBoundMs, RequestingSetupHost, TemplateBuildTrigger, TriggeringTemplateResolver } from './template-trigger';
 
@@ -591,5 +593,187 @@ describe('the template build outcomes the trigger counts', () => {
             await new Promise((resolve) => setImmediate(resolve));
         }
         expect(built).toEqual([{ ok: false, reason: 'provider_blocked' }, { ok: true }]);
+    });
+});
+
+// docs/runtime/host-providers.md §8.2.4: the environment's own default-branch setup ran on a per-run host; the template build
+// adopts that host (no second boot) when the setup ended active and nothing holds its key.
+describe('adopting the host an environment setup ran on', () => {
+    const SETUP_KEY = 'env-1:2026-12-06T14:28:00.000Z';
+    const boundKey = boundKeyOfSetup('org-1', SETUP_KEY);
+    const ask = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', boundKey, hostId: 'ph-1', providerId: 'prov-1', source: 'template' as const };
+    const adoptable = (over: Partial<EnvironmentSetupRecord> = {}) => record({ key: SETUP_KEY, ...over });
+    const ROW = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint: FP };
+    const settle = () => new Promise((r) => setImmediate(r));
+
+    function adoptWorld(rec: EnvironmentSetupRecord | null = adoptable(), over: { pool?: typeof pool; build?: (req: any) => Promise<any>; setupHostLive?: (r: EnvironmentSetupRecord) => Promise<boolean> } = {}) {
+        const store = new InMemoryTemplateStore();
+        const builds: any[] = [];
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        const asked: any[] = [];
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const trigger = new TemplateBuildTrigger({
+            store,
+            environmentSetups: { get: async () => rec },
+            poolOf: async (poolId) => ({ poolId, pool: over.pool ?? pool }),
+            imagePoolsOf: async () => [{ poolId: 'p', pool: over.pool ?? pool }],
+            build:
+                over.build ??
+                (async (req) => {
+                    builds.push(req);
+                    req.begun?.(true);
+                    await gate;
+                    return { ok: true, name: 'n', reused: false, source: req.adopt?.source };
+                }),
+            baselines: { request: async (r) => void asked.push(r) },
+            ...(over.setupHostLive ? { setupHostLive: over.setupHostLive } : {}),
+            log: (m, f) => void logs.push([m, f]),
+        });
+        return { store, trigger, builds, logs, asked, release };
+    }
+
+    it('starts a build on the host that ran the setup, with that setup named, and answers adopted once its row is written, not when the build ends', async () => {
+        const w = adoptWorld();
+        expect(await w.trigger.adoptSetupHost(ask)).toBe('adopted');
+        expect(w.builds).toEqual([expect.objectContaining({ organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint: FP, adopt: { hostId: 'ph-1', providerId: 'prov-1', source: 'template', setupKey: SETUP_KEY } })]);
+        expect(w.trigger.heldKeys()).toBe(1);
+        w.release();
+        await settle();
+        expect(w.trigger.heldKeys()).toBe(0);
+    });
+
+    it('waits while the setup is still setting up: the claim is released a moment before its record settles', async () => {
+        const w = adoptWorld(adoptable({ state: 'setting_up' }));
+        expect(await w.trigger.adoptSetupHost(ask)).toBe('wait');
+        expect(w.builds).toEqual([]);
+    });
+
+    it('takes nothing from a failed setup: no template, no row, and the reason said in the log (the setup record keeps the blocker)', async () => {
+        const w = adoptWorld(adoptable({ state: 'blocked' }));
+        expect(await w.trigger.adoptSetupHost(ask)).toBe('no');
+        expect(w.builds).toEqual([]);
+        expect(w.store.rows).toEqual([]);
+        expect(w.logs).toContainEqual(['template.adopt_skipped', expect.objectContaining({ environmentId: 'env-1', reason: 'setup_blocked' })]);
+    });
+
+    it('S-52: never adopts a setup that is not the default branch, one that is another setup than the host ran, or another org', async () => {
+        const cases: Array<[string, EnvironmentSetupRecord | null]> = [
+            ['not_default_branch', adoptable({ refSource: 'dev_override' })],
+            ['setup_superseded', adoptable({ key: 'env-1:2026-12-06T15:00:00.000Z' })],
+            ['setup_superseded', adoptable({ organizationId: 'org-2' })],
+            ['no_setup', null],
+        ];
+        for (const [reason, rec] of cases) {
+            const w = adoptWorld(rec);
+            expect(await w.trigger.adoptSetupHost(ask)).toBe('no');
+            expect(w.builds).toEqual([]);
+            expect(w.logs).toContainEqual(['template.adopt_skipped', expect.objectContaining({ reason })]);
+        }
+    });
+
+    it('says why a setup with no bake to key builds nothing, as a Run demand does', async () => {
+        const w = adoptWorld(adoptable({ bakeRefsDigest: undefined }));
+        expect(await w.trigger.adoptSetupHost(ask)).toBe('no');
+        expect(w.logs).toContainEqual(['template.skipped', expect.objectContaining({ reason: 'no_bake_fingerprint' })]);
+    });
+
+    it('keeps admission: a pool that does not admit the org adopts nothing', async () => {
+        const closed = parseHostPool({ kind: 'HostPool', name: 'agent37-perrun', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', admission: { allowOrgs: ['org-kodus'] }, hostClass: { kind: 'HostClass', name: 'c', provider: 'agent37', agent37: { size: '4x16' } } });
+        const w = adoptWorld(adoptable(), { pool: closed });
+        expect(await w.trigger.adoptSetupHost(ask)).toBe('no');
+        expect(w.builds).toEqual([]);
+        expect(w.logs).toContainEqual(['template.adopt_skipped', expect.objectContaining({ reason: 'org_not_admitted' })]);
+    });
+
+    it('adopts nothing when a template of the key is ready on the pool, or building, or its build failed lately: the same holds as the rebuild pass', async () => {
+        const ready = adoptWorld();
+        await ready.store.begin({ ...ROW, name: 'n', cellBase: '' });
+        await ready.store.promote(ROW);
+        const building = adoptWorld();
+        await building.store.begin({ ...ROW, name: 'n', cellBase: '', setupHostId: 'tpl-other' });
+        const failed = adoptWorld();
+        await failed.store.begin({ ...ROW, name: 'n', cellBase: '', setupHostId: 'tpl-old' });
+        await failed.store.fail(ROW, 'bake_failed', 'tpl-old');
+        for (const w of [ready, building, failed]) {
+            expect(await w.trigger.adoptSetupHost(ask)).toBe('no');
+            expect(w.builds).toEqual([]);
+        }
+    });
+
+    it('one build per environment at a time: a build this process already runs for the environment keeps the key, and the host is not adopted', async () => {
+        const w = adoptWorld();
+        await w.trigger.onDemand(demand);
+        expect(w.builds).toHaveLength(1);
+        expect(await w.trigger.adoptSetupHost(ask)).toBe('no');
+        expect(w.builds).toHaveLength(1);
+        w.release();
+    });
+
+    it('answers no when the build refused its row (another replica holds it) or ended before writing one', async () => {
+        const refused = adoptWorld(adoptable(), { build: async (req) => (req.begun?.(false), { ok: false, reason: 'already_building' }) });
+        const early = adoptWorld(adoptable(), { build: async () => ({ ok: false, reason: 'org_not_admitted' }) });
+        expect(await refused.trigger.adoptSetupHost(ask)).toBe('no');
+        expect(await early.trigger.adoptSetupHost(ask)).toBe('no');
+        await settle();
+        expect(refused.trigger.heldKeys() + early.trigger.heldKeys()).toBe(0);
+    });
+
+    it('a build that throws frees the key and says so, as any build does', async () => {
+        const w = adoptWorld(adoptable(), { build: async (req) => (req.begun?.(true), Promise.reject(new Error('boom'))) });
+        expect(await w.trigger.adoptSetupHost(ask)).toBe('adopted');
+        await settle();
+        expect(w.trigger.heldKeys()).toBe(0);
+        expect(w.logs.map(([m]) => m)).toContain('template.build_error');
+    });
+
+    it('asks for the main commit baseline once the adopted template is ready, as a booted build does', async () => {
+        const SUITE = 'suite:\n  runner: cypress\n  command: npx cypress run --spec "{specs}"\n  specs: "cypress/e2e/**/*.cy.ts"\n';
+        const w = adoptWorld(adoptable({ sha: 'd'.repeat(40), repositoryId: 'repo-9', recipe: { path: '.kodus/workspace.yaml', sha: 'd'.repeat(40), state: 'found', content: `version: 1\n${SUITE}` } }));
+        await w.trigger.adoptSetupHost(ask);
+        w.release();
+        await settle();
+        expect(w.asked).toEqual([{ organizationId: 'org-1', environmentId: 'env-1', repositoryId: 'repo-9', mainSha: 'd'.repeat(40), fingerprint: FP }]);
+        expect(w.logs).toContainEqual(['template.built', expect.objectContaining({ ok: true, adopted: true, source: 'template' })]);
+    });
+
+    it('never throws into the workflow: a failing read answers no', async () => {
+        const trigger = new TemplateBuildTrigger({
+            store: new InMemoryTemplateStore(),
+            environmentSetups: { get: async () => Promise.reject(new Error('db down')) },
+            poolOf: async (poolId) => ({ poolId, pool }),
+            imagePoolsOf: async () => [],
+            build: async () => ({ ok: true, name: 'n', reused: false }),
+        });
+        expect(await trigger.adoptSetupHost(ask)).toBe('no');
+        expect(trigger.heldKeys()).toBe(0);
+    });
+
+    // The rebuild pass reads the same active setup a minute after it ended; it must not boot a second host for the key the adopted host is about to hold.
+    describe('the rebuild pass leaves a setup whose own host is still up', () => {
+        it('does not build while the setup host is alive, and builds as before once it is gone or when nothing says', async () => {
+            const alive = adoptWorld(adoptable(), { setupHostLive: async () => true });
+            const gone = adoptWorld(adoptable(), { setupHostLive: async () => false });
+            const unaware = adoptWorld(adoptable());
+            for (const w of [alive, gone, unaware]) await w.trigger.onSetupFinished(adoptable());
+            expect([alive.builds.length, gone.builds.length, unaware.builds.length]).toEqual([0, 1, 1]);
+            expect(alive.logs).toContainEqual(['template.deferred_to_setup_host', expect.objectContaining({ environmentId: 'env-1' })]);
+            gone.release();
+            unaware.release();
+        });
+        it('still builds a freshness refresh beside a ready template: that build has no setup to adopt', async () => {
+            const w = adoptWorld(adoptable(), { setupHostLive: async () => true });
+            await w.store.begin({ ...ROW, name: 'n', cellBase: '' });
+            await w.store.promote(ROW);
+            await w.trigger.onSetupFinished(adoptable(), { refresh: 'max_age' });
+            expect(w.builds).toHaveLength(1);
+            w.release();
+        });
+        it('treats a host read that fails as no host: the build is never lost for a store blip', async () => {
+            const w = adoptWorld(adoptable(), { setupHostLive: async () => Promise.reject(new Error('db down')) });
+            await w.trigger.onSetupFinished(adoptable());
+            expect(w.builds).toHaveLength(1);
+            w.release();
+        });
     });
 });

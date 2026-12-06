@@ -134,6 +134,14 @@ export class InMemoryFleetStore implements FleetStore {
     async liveClaimsOnHost(hostId: string) {
         return this.claims.get(hostId) ?? 0;
     }
+    /** Hosts a template build holds (its row is `building` with the host as its setup host); a test says so. */
+    readonly buildingOnHost = new Set<string>();
+    async templateBuildOnHost(hostId: string) {
+        return this.buildingOnHost.has(hostId);
+    }
+    async hostLiveForBoundKey(boundKey: string) {
+        return [...this.hosts.values()].some((h) => h.boundKey === boundKey && ['requested', 'provisioning', 'bootstrapping', 'ready'].includes(h.state));
+    }
     async prPushesOnHost(hostId: string) {
         return this.pushes.get(hostId) ?? 0;
     }

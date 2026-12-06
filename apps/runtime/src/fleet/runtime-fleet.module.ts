@@ -18,7 +18,9 @@ import type { TemplateResolver } from './per-run-host';
 import { Agent37HostProvider } from './providers/agent37/agent37-provider';
 import { ProviderRegistry } from './providers/registry';
 import { PgTemplateSetupStore } from '@libs/runtime/run/adapters/pg-template-setup.store';
-import { SetupRecordBakeProbe } from './template/bake-probe';
+import { PgEnvironmentSetupReads } from '@libs/runtime/run/adapters/pg-environment-setup.store';
+import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
+import { EnvironmentRecordBakeProbe, SetupRecordBakeProbe } from './template/bake-probe';
 import { SetupHost, type HostSealer } from './template/setup-host';
 import { HubHostSealer } from './template/hub-host-sealer';
 import { buildEnvironmentTemplate } from './template/build-template';
@@ -104,21 +106,21 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             const allImagePools = async () => (await store.controlledPools()).pools.filter((p) => p.pool.provider === imageProvider.kind && p.pool.lifecycle === 'perRun').map((p) => ({ poolId: p.poolId, pool: p.pool }));
             const imagePoolsOf = async (organizationId: string) => (await allImagePools()).filter((p) => !p.pool.admission || p.pool.admission.allowOrgs.includes(organizationId));
             const poll = { sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), attempts: 360, intervalMs: 10_000 };
-            const setupHosts = new RequestingSetupHost(
-                new SetupHost({
-                    provider: imageProvider,
-                    hub,
-                    probe: new SetupRecordBakeProbe(templateSetups),
-                    sealer: this.sealer ?? new HubHostSealer({ hub, poll: { sleep: poll.sleep, attempts: 40, intervalMs: 3_000 } }),
-                    poolOf: async (poolId) => (await store.pool(poolId))?.pool,
-                    installation: c.installation,
-                    bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa },
-                    poll,
-                    log,
-                    egressHosts,
-                }),
-                this.requester,
-            );
+            const setupHostDeps = {
+                provider: imageProvider,
+                hub,
+                probe: new SetupRecordBakeProbe(templateSetups),
+                sealer: this.sealer ?? new HubHostSealer({ hub, poll: { sleep: poll.sleep, attempts: 40, intervalMs: 3_000 } }),
+                poolOf: async (poolId: string) => (await store.pool(poolId))?.pool,
+                installation: c.installation,
+                bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa },
+                poll,
+                log,
+                egressHosts,
+            };
+            const setupHosts = new RequestingSetupHost(new SetupHost(setupHostDeps), this.requester);
+            // A host the environment's own setup ran on (docs/runtime/host-providers.md section 8.2.4): its bake is read from the environment's record, not a template setup's.
+            const adoptedHosts = new SetupHost({ ...setupHostDeps, probe: new EnvironmentRecordBakeProbe(new PgEnvironmentSetupReads(this.pool)) });
             const trigger = fleetTemplateTrigger(this.pool, {
                 store: templateStore,
                 // Only the image provider's pools: a pool of another provider builds no template here.
@@ -127,7 +129,9 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                     return p && p.pool.provider === imageProvider.kind ? { poolId, pool: p.pool } : null;
                 },
                 imagePoolsOf,
-                build: (req) => buildEnvironmentTemplate(req, { store: templateStore, kept: keptHosts, provider: imageProvider, setupHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
+                // The rebuild pass leaves a setup whose own per-run host is still up: its workflow offers the host to the build as it ends.
+                setupHostLive: (rec) => store.hostLiveForBoundKey(boundKeyOfSetup(rec.organizationId, rec.key)),
+                build: (req) => buildEnvironmentTemplate(req, { store: templateStore, kept: keptHosts, provider: imageProvider, setupHosts, adoptedHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
                 log,
                 metrics: this.metrics,
             });
@@ -167,6 +171,8 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             egressHosts,
             metrics: this.metrics,
             log: (msg, fields) => this.logger.write('warn', msg, fields),
+            // An environment setup's host is adopted by its template build, where templates are built (§8.2.4); elsewhere it ends as any per-run host.
+            ...(this.templateTrigger ? { adopter: { adopt: (req) => this.templateTrigger!.adoptSetupHost(req) } } : {}),
         });
         await this.engine.launch();
         const engine = this.engine;

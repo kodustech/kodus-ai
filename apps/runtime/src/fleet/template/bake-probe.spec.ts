@@ -1,6 +1,6 @@
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
-import { bakeFingerprintOf, SetupRecordBakeProbe, templateSetupCommandKey } from './bake-probe';
+import { bakeFingerprintOf, EnvironmentRecordBakeProbe, SetupRecordBakeProbe, templateSetupCommandKey } from './bake-probe';
 
 const FP = 'b'.repeat(64);
 const req = { hostId: 'tpl-x', organizationId: 'org-1', environmentId: 'env-1' };
@@ -95,6 +95,36 @@ describe('the template key of a setup of one repository', () => {
     it("reports the commit the template setup booted, so the template records the main commit it holds", async () => {
         const r = rec({ bakeRefsDigest: undefined, imageId: 'latest', sha: 'a'.repeat(40), buildInputsDigest: I, recipe: recipe(R), cellId: 'c' });
         expect(await probe(r).read(req)).toMatchObject({ state: 'done', sha: 'a'.repeat(40), fingerprint: bakeFingerprintOf(one) });
+    });
+});
+
+// docs/runtime/host-providers.md §8.2.4: the setup that ran on an adopted host is the environment's own, so its record is the
+// environment's record (runtime_environment_setups, by environment id), and only the setup the adoption named counts.
+describe("reading how an adopted host's setup ended (the environment's own record)", () => {
+    const KEY = 'env-1:2026-12-06T14:28:00.000Z';
+    const adopted = { hostId: 'ph-1', organizationId: 'org-1', environmentId: 'env-1', setupKey: KEY };
+    const env = (over: Partial<EnvironmentSetupRecord> = {}) => rec({ key: KEY, cellId: 'cell-ph-1', ...over });
+    const envProbe = (r: EnvironmentSetupRecord | null) => new EnvironmentRecordBakeProbe({ get: async (id) => (r && r.environmentId === id ? r : null) });
+
+    it('is done with the same facts a template setup gives: key, ref, commit, cell, baked', async () => {
+        expect(await envProbe(env({ bakeRefsDigest: `sha256:${FP}`, imageId: 'baked', sha: 'a'.repeat(40) })).read(adopted)).toEqual({ state: 'done', baked: true, fingerprint: FP, ref: 'default_branch', sha: 'a'.repeat(40), cellId: 'cell-ph-1' });
+    });
+    it('is running while the setup is still setting up, or there is no record', async () => {
+        expect(await envProbe(env({ state: 'setting_up' })).read(adopted)).toEqual({ state: 'running' });
+        expect(await envProbe(null).read(adopted)).toEqual({ state: 'running' });
+    });
+    it("is failed, never done, when the record is another setup's: a newer setup replaced the one the host ran", async () => {
+        expect(await envProbe(env({ key: 'env-1:2026-12-06T15:00:00.000Z' })).read(adopted)).toEqual({ state: 'failed', reason: 'setup_superseded' });
+    });
+    it('is failed when the setup is blocked, and ignores another org', async () => {
+        expect(await envProbe(env({ state: 'blocked' })).read(adopted)).toEqual({ state: 'failed', reason: 'bake_failed' });
+        expect(await envProbe(env({ organizationId: 'org-2' })).read(adopted)).toEqual({ state: 'running' });
+    });
+    it('reports another ref when the setup did not boot the default branch', async () => {
+        expect(await envProbe(env({ refSource: 'dev_override' })).read(adopted)).toMatchObject({ state: 'done', ref: 'other' });
+    });
+    it('is running for a request that names no setup: it never guesses which setup is meant', async () => {
+        expect(await envProbe(env()).read({ ...adopted, setupKey: undefined })).toEqual({ state: 'running' });
     });
 });
 

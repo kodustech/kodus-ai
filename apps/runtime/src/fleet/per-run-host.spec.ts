@@ -1091,3 +1091,176 @@ describe('the perRun host workflow', () => {
         });
     });
 });
+
+// docs/runtime/host-providers.md §8.2.4: the host an environment's own setup ran on is offered to the template build once its
+// setup has ended, instead of being destroyed and rebuilt on a second host.
+describe('the perRun host of an environment setup, with a template build that may adopt it', () => {
+    const SETUP_KEY = 'setup:org-a/0123456789abcdef0123456789abcdef';
+    const MIN = 60_000;
+
+    function adoptWorld(opts: { answers?: Array<'adopted' | 'wait' | 'no'>; template?: string | null; boundKey?: string; adopter?: boolean } = {}) {
+        const w = world({ provider: 'agent37', base: 'kodus-cell-r1', boundKey: opts.boundKey ?? SETUP_KEY, template: opts.template });
+        const asked: any[] = [];
+        const answers = [...(opts.answers ?? ['adopted'])];
+        // What the build does to the world: its row is `building` from the answer `adopted` until `endBuildAt`.
+        const build = { endsAt: Infinity, sealsAt: Infinity };
+        if (opts.adopter !== false)
+            w.deps.adopter = {
+                adopt: async (req) => {
+                    asked.push({ ...req, at: w.clock.t });
+                    const a = answers.length > 1 ? answers.shift()! : answers[0];
+                    if (a === 'adopted') w.store.buildingOnHost.add(req.hostId);
+                    return a;
+                },
+            };
+        const providerAt: Array<{ at: number; state: string; cell: boolean }> = [];
+        const sleep = w.deps.sleep;
+        w.deps.sleep = async (ms) => {
+            await sleep(ms);
+            if (w.clock.t >= build.sealsAt) w.store.connected.delete(w.hostId);
+            if (w.clock.t >= build.endsAt) w.store.buildingOnHost.delete(w.hostId);
+            providerAt.push({ at: w.clock.t, state: [...w.provider.hosts.values()][0]?.state ?? 'none', cell: w.store.connected.has(w.hostId) });
+        };
+        return { ...w, asked, build, providerAt };
+    }
+
+    it('offers the host once its setup has ended (no demand, no claim), keeps it while the build holds its row, then retires and destroys it', async () => {
+        const w = adoptWorld();
+        const t0 = w.clock.t;
+        w.runEndsAt(t0 + 20 * MIN);
+        w.build.sealsAt = t0 + 30 * MIN;
+        w.build.endsAt = t0 + 50 * MIN;
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.asked).toEqual([expect.objectContaining({ hostId: w.hostId, poolId: w.poolId, boundKey: SETUP_KEY, organizationId: 'org-a', environmentId: 'env-1', providerId: expect.any(String), source: 'template' })]);
+        // Up through the build, with the cell sealed away from minute 30 and no failure for it (a sealed cell is not a lost host).
+        const during = w.providerAt.filter((p) => p.at > t0 + 21 * MIN && p.at < t0 + 49 * MIN);
+        expect(during.length).toBeGreaterThan(0);
+        expect(during.every((p) => p.state === 'running')).toBe(true);
+        expect(during.some((p) => !p.cell)).toBe(true);
+        expect(w.hub.retired).toEqual([w.hostId]);
+        expect(w.store.events.map((e) => e.to)).not.toContain('failed');
+        expect(w.store.events.map((e) => e.to).slice(-2)).toEqual(['terminating', 'terminated']);
+        expect([...w.provider.hosts.values()].every((h) => h.state === 'gone')).toBe(true);
+    });
+
+    it('holds the host past the Run ceiling while the build runs: a seal and a save of a large disk outlast maxRunMinutes', async () => {
+        const w = adoptWorld();
+        const t0 = w.clock.t;
+        w.runEndsAt(t0 + 100 * MIN);
+        w.build.endsAt = t0 + 170 * MIN;
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        const held = w.providerAt.filter((p) => p.at > t0 + 125 * MIN && p.at < t0 + 165 * MIN);
+        expect(held.length).toBeGreaterThan(0);
+        expect(held.every((p) => p.state === 'running')).toBe(true);
+        expect(w.hub.retired).toEqual([w.hostId]);
+    });
+
+    it('says what the host was made from: the cell base when no template was ready', async () => {
+        const w = adoptWorld({ template: null });
+        w.runEndsAt(w.clock.t + 5 * MIN);
+        w.build.endsAt = w.clock.t + 10 * MIN;
+        await runPerRunHost(w.input, w.deps);
+        expect(w.asked).toEqual([expect.objectContaining({ source: 'base' })]);
+        expect([...w.provider.hosts.values()][0].from).toBe('kodus-cell-r1');
+    });
+
+    it('ends the host as before when the build does not take it', async () => {
+        const w = adoptWorld({ answers: ['no'] });
+        w.runEndsAt(w.clock.t + 5 * MIN);
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.asked).toHaveLength(1);
+        expect(w.hub.retired).toEqual([w.hostId]);
+        expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+    });
+
+    it('asks again while the setup record has not settled, and takes the answer that follows; it gives up after ten minutes', async () => {
+        const settles = adoptWorld({ answers: ['wait', 'wait', 'adopted'] });
+        settles.runEndsAt(settles.clock.t + 5 * MIN);
+        settles.build.endsAt = settles.clock.t + 12 * MIN;
+        await runPerRunHost(settles.input, settles.deps);
+        expect(settles.asked.map(() => 1)).toHaveLength(3);
+        expect(settles.hub.retired).toEqual([settles.hostId]);
+
+        const never = adoptWorld({ answers: ['wait'] });
+        const t0 = never.clock.t;
+        never.runEndsAt(t0 + 5 * MIN);
+        expect(await runPerRunHost(never.input, never.deps)).toEqual({ outcome: 'served' });
+        const last = never.asked[never.asked.length - 1];
+        expect(last.at - never.asked[0].at).toBeLessThanOrEqual(10 * MIN + 30_000);
+        expect(never.store.hosts.get(never.hostId)!.state).toBe('terminated');
+    });
+
+    it('does not offer a host something still uses: a live claim or a demand that is still asked for', async () => {
+        const w = adoptWorld({ answers: ['no'] });
+        const t0 = w.clock.t;
+        w.runEndsAt(t0 + 10 * MIN);
+        // A repair boot holds a claim from minute 12 to 20: the offer comes only after it.
+        const sleep = w.deps.sleep;
+        w.deps.sleep = async (ms) => {
+            await sleep(ms);
+            w.store.claims.set(w.hostId, w.clock.t >= t0 + 12 * MIN && w.clock.t < t0 + 20 * MIN ? 1 : 0);
+        };
+        await runPerRunHost(w.input, w.deps);
+        expect(w.asked.length).toBeGreaterThan(0);
+        expect(w.asked.every((a) => a.at < t0 + 12 * MIN || a.at >= t0 + 20 * MIN)).toBe(true);
+    });
+
+    it("offers only an environment setup's host: a Run's, a suite shard's, and a host with no adopter are never offered", async () => {
+        for (const boundKey of ['run:org-a/r-1', 'suite:org-a/sr-1/0']) {
+            const w = adoptWorld({ boundKey });
+            w.runEndsAt(w.clock.t + 5 * MIN);
+            await runPerRunHost(w.input, w.deps);
+            expect(w.asked).toEqual([]);
+        }
+        const without = adoptWorld({ adopter: false });
+        without.runEndsAt(without.clock.t + 5 * MIN);
+        expect(await runPerRunHost(without.input, without.deps)).toEqual({ outcome: 'served' });
+        expect(without.store.hosts.get(without.hostId)!.state).toBe('terminated');
+    });
+
+    it("never starts a template build to make a setup host: it reads the template without the trigger", async () => {
+        const w = adoptWorld();
+        const calls: string[] = [];
+        w.deps.templates = { resolve: async () => (calls.push('resolve'), null), peek: async () => (calls.push('peek'), 'kodus-env-a1-b2-c3') };
+        w.runEndsAt(w.clock.t + 5 * MIN);
+        w.build.endsAt = w.clock.t + 10 * MIN;
+        await runPerRunHost(w.input, w.deps);
+        expect(calls).toEqual(['peek']);
+        expect([...w.provider.hosts.values()][0].from).toBe('kodus-env-a1-b2-c3');
+    });
+
+    it('a host that fails before its setup ends is not offered and is destroyed as any failed host', async () => {
+        const w = adoptWorld({ answers: ['adopted'] });
+        const t0 = w.clock.t;
+        w.runEndsAt(t0 + 60 * MIN);
+        const sleep = w.deps.sleep;
+        // The cell goes away while the setup still asks for the host.
+        w.deps.sleep = async (ms) => {
+            await sleep(ms);
+            if (w.clock.t >= t0 + 30 * MIN) w.store.connected.delete(w.hostId);
+        };
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'host_lost' });
+        expect(w.asked).toEqual([]);
+        expect(w.hub.retired).toEqual([w.hostId]);
+    });
+
+    it('a process that dies while the host is held resumes holding it, asks once, and ends it when the row ends', async () => {
+        const w = adoptWorld();
+        const t0 = w.clock.t;
+        w.runEndsAt(t0 + 5 * MIN);
+        w.build.endsAt = t0 + 30 * MIN;
+        await runPerRunHost(w.input, w.deps);
+        const total = w.steps.ran.length;
+        for (const crashAt of [Math.floor(total / 2), total - 12, total - 6]) {
+            const v = adoptWorld();
+            v.runEndsAt(v.clock.t + 5 * MIN);
+            v.build.endsAt = v.clock.t + 30 * MIN;
+            v.steps.crashAfter = crashAt;
+            void runPerRunHost(v.input, v.deps);
+            await v.steps.crashed;
+            expect(await runPerRunHost(v.input, v.deps)).toEqual({ outcome: 'served' });
+            expect(v.asked).toHaveLength(1);
+            expect(v.store.hosts.get(v.hostId)!.state).toBe('terminated');
+        }
+    });
+});

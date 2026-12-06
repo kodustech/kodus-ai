@@ -103,6 +103,13 @@ export interface FleetStore {
     /** Live claims on the host's cell. */
     liveClaimsOnHost(hostId: string): Promise<number>;
     /**
+     * Whether a template build holds the host (§8.2.4): a `building` row of `runtime_env_templates` names it as its setup host. The
+     * host's per-run workflow keeps it up while this is true; the row ends (ready, failed, or the watchdog's) and the workflow ends the host.
+     */
+    templateBuildOnHost(hostId: string): Promise<boolean>;
+    /** Whether a host bound to this key is still up and could serve (not terminating, terminated or failed): an environment setup's own host. */
+    hostLiveForBoundKey(boundKey: string): Promise<boolean>;
+    /**
      * PR image pushes still running from the host's cell: a pending PR image whose builder claim on this host was released after
      * its boot, within the hub's push hold (PR_IMAGE_PUSH_HOLD_MS). The cell pushes after the release, so a host destroyed then
      * ends the push and every suite shard waiting for that image.
@@ -272,6 +279,16 @@ export class PgFleetStore implements FleetStore {
             [hostId, [...LIVE_CLAIM_STATES]],
         );
         return Number(r.rows[0]?.n ?? 0);
+    }
+
+    async templateBuildOnHost(hostId: string) {
+        const r = await this.db.query(`SELECT EXISTS (SELECT 1 FROM runtime.runtime_env_templates WHERE setup_host_id = $1 AND state = 'building') AS building`, [hostId]);
+        return r.rows[0]?.building === true;
+    }
+
+    async hostLiveForBoundKey(boundKey: string) {
+        const r = await this.db.query(`SELECT EXISTS (SELECT 1 FROM runtime.runtime_hosts WHERE bound_key = $1 AND state IN ('requested', 'provisioning', 'bootstrapping', 'ready')) AS live`, [boundKey]);
+        return r.rows[0]?.live === true;
     }
 
     async prPushesOnHost(hostId: string) {
