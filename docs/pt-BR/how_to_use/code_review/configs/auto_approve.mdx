@@ -22,7 +22,7 @@ Quando uma revisão está limpa, a Kody envia uma aprovação de review ao seu p
 
 ## Ative a aprovação automática
 
-Abra **Code review → General**, ative **Automatic PR approval** e clique em **Save settings**. Em workspaces com políticas de aprovação, o PR também precisa atender a uma política ativa.
+Abra **Code review → Approval**, ative **Automatic PR approval** e clique em **Save settings**. Em workspaces com políticas de aprovação, o PR também precisa atender a uma política ativa.
 
 ## Políticas de aprovação
 
@@ -36,7 +36,7 @@ As políticas suportam escopo Global, Repository e Directory. Elas valem para o 
 
 Use este exemplo quando quiser que a Kody aprove PRs sem pendências que só mexem em arquivos de `docs/`.
 
-1. Em **Code review → General**, encontre **Approval policies** e clique em **Add policy**.
+1. Em **Code review → Approval**, encontre **Approval policies** e clique em **Add policy**.
 2. Dê o nome `Documentation only`. Em **Add condition**, escolha **Changed files**. Em **Included files**, clique em **Add files**, digite `docs/**` e pressione Enter.
 3. Clique em **Apply** e ative a nova política. Ative **Automatic PR approval** e clique em **Save settings**.
 

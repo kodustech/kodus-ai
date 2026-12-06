@@ -15,7 +15,10 @@ import {
 import { createLogger } from '@libs/core/log/logger';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import type { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
-import { IAutomationExecutionRepository } from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
+import {
+    type LatestExecutionOptions,
+    IAutomationExecutionRepository,
+} from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
 import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
 import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -852,7 +855,7 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
 
     async findLatestExecutionByFilters(
         filters?: Partial<any>,
-        options?: { rethrow?: boolean },
+        options?: LatestExecutionOptions,
     ): Promise<AutomationExecutionEntity | null> {
         try {
             const queryBuilder =
@@ -862,6 +865,23 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
 
             let result: AutomationExecutionModel | null = null;
 
+            if (options?.ignoreVerifiedNoChange)
+                queryBuilder.andWhere(
+                    `NOT (automation_execution.status='skipped' AND COALESCE(automation_execution."dataExecution"->>'unchangedReviewedHead','false')='true')`,
+                );
+            if (options?.repositoryInstance) {
+                // Unknown historical identities still supersede an older clean
+                // run, but never establish readiness on their own.
+                queryBuilder.andWhere(
+                    `(automation_execution."dataExecution"->>'providerHost' IS NULL OR
+                    (automation_execution."dataExecution"->>'platformType' = :instancePlatform AND
+                     automation_execution."dataExecution"->>'providerHost' = :instanceHost))`,
+                    {
+                        instancePlatform: options.repositoryInstance.platform,
+                        instanceHost: options.repositoryInstance.host,
+                    },
+                );
+            }
             if (filters) {
                 Object.keys(filters).forEach((key) => {
                     const value =

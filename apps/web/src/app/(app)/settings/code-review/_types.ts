@@ -94,6 +94,8 @@ export type CodeReviewGlobalConfig = {
     approvalRiskActive?: boolean;
     approvalRiskInstructions?: string;
     approvalSensitivePaths?: string[];
+    humanReviewLabelEnabled?: boolean;
+    humanReviewLabelName?: string;
     kodusConfigFileOverridesWebPreferences: boolean;
     isRequestChangesActive: boolean;
     kodyRulesGeneratorEnabled?: boolean;

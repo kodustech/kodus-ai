@@ -1,6 +1,10 @@
 import type { CodeLocation, RequirementState } from '../judge/validation.types';
 import { location } from '../render';
-import { notChecked, type NotCheckedReason } from './run-classification';
+import {
+    metTask,
+    notChecked,
+    type NotCheckedReason,
+} from './run-classification';
 import type {
     RunNotJudged,
     RunTask,
@@ -151,7 +155,7 @@ export function pullRequestView({
     );
     return {
         ...base,
-        status: latest.passed ? 'met' : 'gaps',
+        status: metTask(latest) ? 'met' : 'gaps',
         tasks: latest.tasks.map((t) => ({
             ...taskRef(t),
             ...(t.unreadDocuments?.length
