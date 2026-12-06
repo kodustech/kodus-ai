@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"hash/crc32"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -283,15 +284,17 @@ func TestCaptureRejectsIncompleteNetworkMeasurements(t *testing.T) {
 // A HAR entry the cell refuses says which check it failed, never its URL or
 // values: Playwright writes status -1 and time -1 for a request that never got
 // an answer, and the cell log must tell that apart from a malformed entry.
+// The entry is the app's own: an unanswered public third party is left out
+// (TestAnAbortedPublicThirdPartyHAREntryIsLeftOut).
 func TestARefusedHAREntryNamesTheCheckItFailed(t *testing.T) {
 	var doc map[string]any
 	_ = json.Unmarshal(harJSON(), &doc)
-	row := doc["log"].(map[string]any)["entries"].([]any)[1].(map[string]any)
+	row := doc["log"].(map[string]any)["entries"].([]any)[0].(map[string]any)
 	row["response"].(map[string]any)["status"], row["time"] = -1, -1
 	raw, _ := json.Marshal(doc)
 	r := &fakeRunner{stream: tarOf(t, entry{"result.json", resultJSON(t, "x")}, entry{"har.json", raw}, entry{"screenshot-0.png", pngOf(t, 10, 10, white)})}
 	_, err := newCapture(r, nil).Run(context.Background(), Request{Probe: ordersProbe(), Spec: RunSpec{Port: 3000}, T0: t0})
-	if err == nil || !strings.Contains(err.Error(), "invalid HAR entry (status -1)") || strings.Contains(err.Error(), "cdn.example.com") {
+	if err == nil || !strings.Contains(err.Error(), "invalid HAR entry (status -1)") || strings.Contains(err.Error(), "orders") || strings.Contains(err.Error(), secret) {
 		t.Fatalf("err %v", err)
 	}
 }
@@ -358,6 +361,62 @@ func TestAWebSocketToTheAppsOwnOriginIsAllowedAndNotMeasured(t *testing.T) {
 		}
 		if !bytes.Contains(har, []byte(`"url":"ws://app.kody.internal:3000/_next/webpack-hmr"`)) || bytes.Contains(har, []byte(secret)) || bytes.Contains(har, []byte("frame-")) {
 			t.Fatalf("answered=%v: har %s", answered, har)
+		}
+	}
+}
+
+// A dashboard that loads a CDN script and a tag manager: the runner aborts those (network-guard.mjs), and Playwright
+// writes them in the HAR with no answer. They are no measurement of the app: left out of the exported HAR, they no
+// longer cost the round its HAR. A request of the app that did not answer still does.
+func TestAnAbortedPublicThirdPartyHAREntryIsLeftOut(t *testing.T) {
+	var doc map[string]any
+	_ = json.Unmarshal(harJSON(), &doc)
+	log := doc["log"].(map[string]any)
+	for _, u := range []string{"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js", "https://www.googletagmanager.com/gtm.js?id=x"} {
+		log["entries"] = append(log["entries"].([]any), map[string]any{"startedDateTime": t0.Format(time.RFC3339Nano), "time": -1, "request": map[string]any{"method": "GET", "url": u}, "response": map[string]any{"status": -1}})
+	}
+	har, _ := json.Marshal(doc)
+	r := &fakeRunner{stream: tarOf(t, entry{"result.json", resultJSON(t, "x")}, entry{"har.json", har}, entry{"screenshot-0.png", pngOf(t, 10, 10, white)})}
+	out, err := newCapture(r, nil).Run(context.Background(), Request{Probe: ordersProbe(), Spec: RunSpec{Port: 3000}, T0: t0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []byte
+	for _, a := range out.Artifacts {
+		if a.Type == protocol.EvidenceUploadTypeHar {
+			kept = a.Body
+		}
+	}
+	if kept == nil || strings.Contains(string(kept), "unpkg.com") || strings.Contains(string(kept), "googletagmanager") {
+		t.Fatalf("HAR %q dropped %v", kept, out.Dropped)
+	}
+	for _, n := range out.Browser.Network {
+		if strings.Contains(n.URL, "unpkg") || strings.Contains(n.URL, "googletagmanager") {
+			t.Fatalf("network kept %s", n.URL)
+		}
+	}
+	for _, own := range []string{"http://app.kody.internal:3000/api", "http://127.0.0.1:9099/x"} {
+		_ = json.Unmarshal(harJSON(), &doc)
+		log := doc["log"].(map[string]any)
+		log["entries"] = append(log["entries"].([]any), map[string]any{"startedDateTime": t0.Format(time.RFC3339Nano), "time": -1, "request": map[string]any{"method": "GET", "url": own}, "response": map[string]any{"status": -1}})
+		har, _ := json.Marshal(doc)
+		var c Capture = newCapture(nil, nil)
+		if err := c.har(Request{Spec: RunSpec{Port: 3000}, T0: t0}, har, &Outcome{Browser: &protocol.BrowserResult{}}, true); err == nil {
+			t.Fatalf("%s: an unanswered request that may be the app's was accepted", own)
+		}
+	}
+}
+
+func TestPublicThirdParty(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://unpkg.com/x": true, "https://www.googletagmanager.com/gtm.js": true, "http://connect.facebook.net/sdk.js": true,
+		"http://app.kody.internal:3000/": false, "http://app.kody.internal:9999/": false, "http://127.0.0.1:9099/": false,
+		"http://localhost:5001/": false, "http://cypress:8080/": false, "http://[::1]:9099/": false, "http://svc.local/": false,
+		"http://10.0.0.7/": false, "ws://cdn.example.com/": false, "https://u:p@cdn.example.com/": false,
+	} {
+		u, _ := url.Parse(raw)
+		if got := publicThirdParty(u, AppHost); got != want {
+			t.Errorf("%s: got %v", raw, got)
 		}
 	}
 }

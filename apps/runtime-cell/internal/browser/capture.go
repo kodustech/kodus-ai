@@ -443,6 +443,16 @@ func (c Capture) har(req Request, raw []byte, out *Outcome, harvest bool) error 
 		out.Dropped = append(out.Dropped, "har: invalid measurement")
 		return errors.New("browser: invalid HAR measurement")
 	}
+	// A public third-party request the runner aborted (network-guard.mjs) has no answer and is no
+	// measurement of the app: left out of the HAR rather than costing the round its HAR.
+	kept := doc.Log.Entries[:0]
+	for _, e := range doc.Log.Entries {
+		if pu, err := url.Parse(e.Request.URL); err == nil && publicThirdParty(pu, AppHost) && harEntryProblem(nil, e.Request.URL, e.Request.Method, e.Response.Status, e.Time, nil) != "" {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	doc.Log.Entries = kept
 	for i := range doc.Log.Entries {
 		e := &doc.Log.Entries[i]
 		if u, ok := appSocketURL(e.Request.URL, req.Spec.Port); ok && validNetworkMethod(e.Request.Method) {
@@ -536,6 +546,21 @@ func appSocketURL(raw string, port int) (string, bool) {
 	}
 	u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", false
 	return u.String(), true
+}
+
+// privateSuffix: names that resolve inside a network, never on the public internet (network-guard.mjs keeps the same list).
+var privateSuffix = map[string]bool{"internal": true, "local": true, "localhost": true, "test": true, "lan": true, "home": true, "arpa": true, "corp": true, "intranet": true, "localdomain": true}
+
+var publicTLD = regexp.MustCompile(`^[a-z]{2,63}$`)
+
+// publicThirdParty is network-guard.mjs's rule: an http(s) dotted name under a public suffix, not an IP literal, not
+// the app's host, no credentials. The runner aborts such a request without ending the round (a CDN, a tag manager).
+func publicThirdParty(u *url.URL, appHost string) bool {
+	host := strings.ToLower(u.Hostname())
+	if (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || host == strings.ToLower(appHost) || strings.Contains(host, ":") || !strings.Contains(host, ".") {
+		return false
+	}
+	return publicTLD.MatchString(host[strings.LastIndex(host, ".")+1:]) && !privateSuffix[host[strings.LastIndex(host, ".")+1:]]
 }
 
 func safeURL(raw string) (string, error) {

@@ -226,3 +226,26 @@ test('a step error that escapes the step player still returns a failed result wi
     assert.equal(out.result.networkComplete, true);
     assert.ok(out.files.some(([name]) => name === 'screenshot-0.png') && out.files.some(([name]) => name === 'video.webm') && out.files.some(([name]) => name === 'trace.zip'));
 });
+
+// A dashboard whose index.html loads a CDN script and a tag manager: those requests are aborted, the round still plays
+// its steps and returns its screenshot, and the log names each blocked host once (never the path or query).
+test('a page loading public third-party scripts still completes its round', async () => {
+    const f=fakePlaywright(),results=[],lines=[];
+    f.page.goto=async()=>{for(const url of['https://unpkg.com/leaflet.js','https://www.googletagmanager.com/gtm.js?id=secret','https://unpkg.com/geoman.js'])await f.context.routeHandler({
+        request:()=>({url:()=>url,frame:()=>({page:()=>f.page})}),
+        fetch:async()=>{results.push('fetch');throw new Error('no upstream for a third party');},
+        fulfill:async()=>results.push('fulfill'),abort:async()=>results.push('abort'),
+    });};
+    const out=await execute(f,input('lean'),{log:(event,extra)=>lines.push([event,extra])});
+    assert.deepEqual(results,['abort','abort','abort']);assert.ok(out.result.steps.length>0);assert.ok(out.result.steps.every(s=>s.ok));
+    assert.deepEqual(lines.filter(([e])=>e==='network.blocked').map(([,x])=>x.host),['unpkg.com','www.googletagmanager.com']);
+});
+
+// The aborted third-party request never answers: kept in the network list it left the round incomplete, and the cell
+// drops an incomplete round whole. It is no measurement of the app, so the list leaves it out; the app's own stay.
+test('an aborted public third-party request is not a network measurement', async () => {
+    const out = await execute(fakePlaywright({ requests: [{ url: 'https://unpkg.com/leaflet.js', failed: true }, { status: 200 }, { url: 'https://www.googletagmanager.com/gtm.js', failed: true }] }));
+    assert.equal(out.result.networkComplete, true); assert.deepEqual(out.result.network.map((r) => r.url), ['http://app.kody.internal:3000/asset.js']);
+    const own = await execute(fakePlaywright({ requests: [{ url: 'http://127.0.0.1:9099/x', failed: true }] }));
+    assert.equal(own.result.networkComplete, false);
+});

@@ -54,3 +54,15 @@ test('finish has a bounded deadline for an unresolved route and never allows pro
  const route=f.handle();while(!resolveBody)await Promise.resolve();const finished=f.guard.finish();expire();await assert.rejects(finished,/browser network policy refused/);assert.equal(cleared,true);
  resolveBody(Buffer.from('late'));await route;assert.ok(!f.calls.includes('fulfill'));
 });
+
+// A page that loads a CDN script, a tag manager or a pixel (a public host, never the app's): the request is aborted, so
+// nothing leaves the claim, but the round goes on. Ending it lost every round of such an app before its first step.
+for(const url of['https://unpkg.com/leaflet@1.9.4/dist/leaflet.js','https://www.googletagmanager.com/gtm.js?id=x','http://connect.facebook.net/en_US/sdk.js'])test(`a public third-party request (${new URL(url).host}) is aborted without a denial`,async()=>{
+ const blocked=[];const f=await fixture({},{onBlocked:host=>blocked.push(host)});await f.handle({url});f.guard.check();
+ assert.equal(f.denials(),0);assert.ok(f.calls.includes('abort'));assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));assert.deepEqual(blocked,[new URL(url).host]);
+ await f.handle();f.guard.check();assert.ok(f.calls.includes('fulfill'));
+});
+// What could be the app's own backend stays terminal: an aborted call to it would make both sides look alike.
+for(const url of['http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts','http://localhost:5001/','http://10.0.0.7/','http://cypress:8080/','http://api.kody.internal/','http://other.kody.internal:3000/','http://[::1]:9099/','http://svc.local/'])test(`a request to ${url} is still terminal`,async()=>{
+ const f=await fixture();await f.handle({url});assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);
+});

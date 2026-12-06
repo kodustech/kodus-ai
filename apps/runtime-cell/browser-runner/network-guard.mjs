@@ -11,7 +11,20 @@ export function sameOriginSocket(raw,app){
     let url;try{url=new URL(raw);}catch{return false;}
     return url.protocol===SOCKET_SCHEME[app.protocol]&&url.host===app.host&&!url.username&&!url.password;
 }
-export async function installNetworkGuard(context,{origin,remaining,onDenied=()=>{},setTimer=setTimeout,clearTimer=clearTimeout}){
+// Names that resolve inside a network, never on the public internet: a host under one may be the app's own backend.
+const PRIVATE_SUFFIX=new Set(['internal','local','localhost','test','lan','home','arpa','corp','intranet','localdomain']);
+/**
+ * A public third-party host (a CDN, a tag manager, a pixel): a dotted name under a public suffix, not an IP literal,
+ * not the app's own host. Its request is aborted and the round goes on: nothing leaves the claim either way, and a
+ * page is measured as it renders without the internet. Anything else may be the app's own backend, so it ends the round.
+ */
+export function publicThirdParty(url,app){
+    const host=url.hostname.toLowerCase();
+    if(host===app.hostname.toLowerCase()||host.startsWith('[')||!host.includes('.')||url.username||url.password)return false;
+    const tld=host.slice(host.lastIndexOf('.')+1);
+    return /^[a-z]{2,63}$/.test(tld)&&!PRIVATE_SUFFIX.has(tld);
+}
+export async function installNetworkGuard(context,{origin,remaining,onDenied=()=>{},onBlocked=()=>{},setTimer=setTimeout,clearTimer=clearTimeout}){
     const app=new URL(origin);
     if(app.protocol!=='http:'||app.origin!==origin)throw new NetworkPolicyError();
     let owned,denied=false,fenced=false;const pending=new Set();
@@ -30,6 +43,7 @@ export async function installNetworkGuard(context,{origin,remaining,onDenied=()=
         let response;
         try{
             const req=route.request(),url=new URL(req.url());
+            if(!denied&&!fenced&&owned&&req.frame().page()===owned&&(url.protocol==='http:'||url.protocol==='https:')&&publicThirdParty(url,app)){onBlocked(url.host);await abort(route);return;}
             if(denied||fenced||!owned||req.frame().page()!==owned||url.protocol!=='http:'||url.origin!==app.origin){deny();await abort(route);return;}
             if((req.postDataBuffer?.()?.length??0)>1024*1024){deny();await abort(route);return;}
             response=await route.fetch({maxRedirects:0,timeout:Math.max(1,Math.min(UPSTREAM_TIMEOUT_MS,remaining()))});

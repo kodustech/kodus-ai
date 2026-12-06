@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { checkJob, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
-import {installNetworkGuard,NetworkPolicyError,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
+import {installNetworkGuard,NetworkPolicyError,publicThirdParty,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
 const MAX_LINES = 500;
@@ -32,7 +32,8 @@ function closeOutSteps(job, played, nowMs, hardError) {
 const failureText = (e) => `runner failed: ${String(e?.message ?? e).slice(0, MAX_TEXT - 16)}`;
 
 /** Both modes measure requests directly; a response is complete only after its body finishes. */
-function observeNetwork(context, now) {
+function observeNetwork(context, now, origin) {
+    const app = new URL(origin);
     const records = [];
     const requests = new WeakMap();
     let truncated = false;
@@ -43,6 +44,8 @@ function observeNetwork(context, now) {
         if (stopped) return;
         const method = request.method();
         const url = request.url();
+        // A public third-party host is aborted by the guard (network-guard.mjs): no measurement of the app.
+        try { if (publicThirdParty(new URL(url), app)) return; } catch { /* an unparsable URL is measured, and refused, as before */ }
         if (records.length >= MAX_NETWORK || method.length > 16 || url.length > 2_048) { truncated = true; return; }
         const record = { method, url, at: now(), complete: false };
         activityAt = record.at; pending++;
@@ -146,10 +149,13 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         });
         if (ended) { await context.close(); context = undefined; active(); }
         active();
-        const observed = observeNetwork(context, now);
+        const observed = observeNetwork(context, now, job.origin);
         finishNetwork = observed.finish;
         if (job.clock) { await context.clock.setFixedTime(new Date(job.clock)); active(); }
-        networkGuard=await installNetworkGuard(context,{origin:job.origin,remaining:()=>job.timeoutMs-now(),onDenied:rejectDenied});
+        // A public third-party host the page asked for (CDN, tag manager) was aborted: named once, host only.
+        const blockedHosts=new Set();
+        const onBlocked=host=>{if(blockedHosts.size<32&&!blockedHosts.has(host)){blockedHosts.add(host);log('network.blocked',{host:host.slice(0,253)});}};
+        networkGuard=await installNetworkGuard(context,{origin:job.origin,remaining:()=>job.timeoutMs-now(),onDenied:rejectDenied,onBlocked});
         active();
         if (full) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
         const page = await context.newPage(); active();networkGuard.bindPage(page);
