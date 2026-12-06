@@ -25,6 +25,13 @@ describe('the suite commands', () => {
         expect(RuntimeSuiteRequestedSchema.safeParse({ ...run, parentRunAttempt: 0 }).success).toBe(false);
     });
 
+    it('accepts an explicit full baseline only for all specs on main', () => {
+        const baseline = { suiteRunId: pr.suiteRunId, organizationId: 'org-a', environmentId: 'env-1', repositoryId: 'repo-1', mode: 'baseline', mainSha: B, requestedAt, key: 'k', fullBaseline: true };
+        expect(RuntimeSuiteRequestedSchema.safeParse(baseline).success).toBe(true);
+        expect(RuntimeSuiteRequestedSchema.safeParse({ ...baseline, specs: ['one.cy.ts'] }).success).toBe(false);
+        expect(RuntimeSuiteRequestedSchema.safeParse({ ...pr, fullBaseline: true }).success).toBe(false);
+    });
+
     it('a baseline names the main commit alone, and a PR suite names its PR, head and merge base', () => {
         expect(RuntimeSuiteRequestedSchema.safeParse({ suiteRunId: pr.suiteRunId, organizationId: 'org-a', environmentId: 'env-1', repositoryId: 'repo-1', mode: 'baseline', mainSha: B, requestedAt, key: 'k' }).success).toBe(true);
         expect(RuntimeSuiteRequestedSchema.safeParse({ ...pr, mode: 'baseline' }).success).toBe(false);

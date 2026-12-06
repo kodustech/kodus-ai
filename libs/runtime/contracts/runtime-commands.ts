@@ -492,6 +492,8 @@ export const RuntimeSuiteRequestedSchema = z
         /** `owner/name`, which the claim's download needs; the setup command carries it the same way. */
         repositoryFullName: RepositoryFullNameSchema.optional(),
         mode: z.enum(SUITE_MODES),
+        /** Operator re-measurement of the complete active main suite, independent of automatic cadence. */
+        fullBaseline: z.literal(true).optional(),
         prNumber: z.number().int().min(1).optional(),
         prSha: sha.optional(),
         /** The PR's author is a bot account: its PR-side shards get no org secret and no approved egress host, as a fork's (RuntimeRunRequested.pullRequest.authorIsBot). */
@@ -538,6 +540,7 @@ export const RuntimeSuiteRequestedSchema = z
         suiteSource: z.enum(['repository', 'environment']).optional(),
     })
     .superRefine((m, ctx) => {
+        if (m.fullBaseline && (m.mode !== 'baseline' || m.specs !== undefined)) ctx.addIssue({ code: 'custom', message: 'a full baseline runs every spec on main', path: ['fullBaseline'] });
         const pr = [m.prNumber, m.prSha, m.mergeBase];
         if (m.mode === 'baseline') {
             if (pr.some((v) => v !== undefined)) ctx.addIssue({ code: 'custom', message: 'a baseline names the main commit alone', path: ['mode'] });

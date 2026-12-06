@@ -190,7 +190,7 @@ export class SuiteService {
 
     private async start(cmd: RuntimeSuiteRequested): Promise<Started | Extract<SuiteServiceResult, { status: 'off' }>> {
         // The baseline request is answered once a workflow holds it, whatever the recipe says: it is not asked for again.
-        if (cmd.mode === 'baseline') await this.d.baselineRequests?.markStarted(cmd.organizationId, cmd.environmentId, cmd.mainSha).catch(() => undefined);
+        if (cmd.mode === 'baseline' && !cmd.fullBaseline) await this.d.baselineRequests?.markStarted(cmd.organizationId, cmd.environmentId, cmd.mainSha).catch(() => undefined);
         if (cmd.mode === 'shadow') await this.d.shadows?.markStarted(cmd.organizationId, cmd.suiteRunId).catch(() => undefined);
         const setup = await admittedSetup(this.d.setups,cmd.environmentId,cmd.organizationId,cmd.setupKey);
         const content = setup?.organizationId === cmd.organizationId && setup.recipe?.state === 'found' ? setup.recipe.content : undefined;
@@ -237,7 +237,7 @@ export class SuiteService {
         const whole = specListOf(cmd.mode === 'baseline' ? { glob: common.glob, listed: listing.specs, ...(common.cwd ? { cwd: common.cwd } : {}) } : common);
         const digest = suiteDigestOf(s.suite.config, whole.map((x) => x.path));
         // Lazy baseline (docs 7.2): main runs the whole suite only when the suite, its coverage map or the cadence needs it.
-        if (cmd.mode === 'baseline' && !held && !(await this.baselineIsDue(cmd, digest))) {
+        if (cmd.mode === 'baseline' && !cmd.fullBaseline && !held && !(await this.baselineIsDue(cmd, digest))) {
             await demand.end().catch(() => undefined);
             await this.d.baselineRequests?.markLazy?.(cmd.organizationId, cmd.environmentId, cmd.mainSha).catch(() => undefined);
             return { status: 'off', reason: 'baseline_lazy' };

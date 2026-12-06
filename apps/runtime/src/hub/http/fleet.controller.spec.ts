@@ -93,6 +93,22 @@ describe('the hub fleet routes', () => {
         expect(await status(controller.mint({ socket: undefined }, body))).toBe(409);
     });
 
+    it('binds an ordinary suite shard once, only with open demand for the warm environment', async () => {
+        const { controller, store } = setup();
+        const from = 'warm:org-a/env-a/012345abcdef';
+        const to = 'suite:org-a/s-1/0';
+        const { token } = await controller.mint({}, { ...body, boundKey: from });
+        await store.redeemFleetAndRegister(token, () => ({ cellId: 'cell-f', organizationId: null, owner: 'kodus', topology: 'fleet', status: 'connected', certificateSerial: 'aa', certificateExpiresAt: new Date().toISOString() }));
+        const bind = (target: string) => status(controller.bind({}, body.hostId, { from, to: target }));
+        for (const shard of [61, 62, 63]) expect(await bind(`suite:org-a/s-1/${shard}`)).toBe(400);
+        expect(await bind(to)).toBe(409);
+        store.openSuiteDemand.set(to, { poolId: body.poolId, organizationId: 'org-a', environmentId: 'env-b' });
+        expect(await bind(to)).toBe(409);
+        store.openSuiteDemand.set(to, { poolId: body.poolId, organizationId: 'org-a', environmentId: 'env-a' });
+        expect(await bind(to)).toBe(200);
+        expect(await bind(to)).toBe(409);
+    });
+
     it("retires a host's cell, and a host that never registered has none", async () => {
         const { controller, store } = setup();
         const { token } = await controller.mint({ socket: undefined }, body);

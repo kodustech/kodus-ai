@@ -21,6 +21,7 @@ import {
     RUNTIME_REPO_TOKEN_ISSUER,
     RUNTIME_SUITE_BASELINE_READER,
     type Clock,
+    type PendingSuiteBaseline,
     type ProductEnvironmentStore,
     type RuntimeApiConfig,
     type RuntimeGitPort,
@@ -75,11 +76,11 @@ export class RuntimeSuiteBaselineRequests {
         }
     }
 
-    /** Never throws: a request that cannot be issued is logged and left for the next pass. */
-    async run(): Promise<{ pending: number; requested: number; skipped: number; failed: number }> {
+    /** Scheduled passes read queued requests. An operator can remeasure the current serving commit by supplying a fresh request ID and its exact scope. */
+    async run(explicit?: PendingSuiteBaseline): Promise<{ pending: number; requested: number; skipped: number; failed: number }> {
         let pending;
         try {
-            pending = await this.reader.pending(PASS_LIMIT);
+            pending = explicit ? [explicit] : await this.reader.pending(PASS_LIMIT);
         } catch (error) {
             this.logger.error({ message: 'Runtime suite baselines: pending read failed', context: RuntimeSuiteBaselineRequests.name, error: error instanceof Error ? error : undefined });
             return { pending: 0, requested: 0, skipped: 0, failed: 1 };
@@ -101,8 +102,16 @@ export class RuntimeSuiteBaselineRequests {
                 const orgTeam = { organizationId: env.organizationId, teamId: env.teamId };
                 const repo = { repositoryId: env.repositoryId, repositoryName: env.repositoryName };
                 const setup = servingSetup(await this.setups?.get(p.organizationId, p.environmentId));
+                if (explicit && (setup?.state !== 'active' || setup.sha !== p.mainSha || env.repositoryId !== p.repositoryId)) {
+                    skipped++;
+                    continue;
+                }
                 const suite = await suiteOfRecipeAt(this.git, { ...orgTeam, ...repo }, p.mainSha, setup);
                 const shards = suite?.baseline ? suite.shards : undefined;
+                if (shards === undefined && explicit) {
+                    skipped++;
+                    continue;
+                }
                 if (shards === undefined) {
                     // No suite at that commit: nothing to run, and nothing minted. The table is the Runtime's, so the worker ends the
                     // request (`skipped`, with the reason the environment page shows); this process does not ask again meanwhile.
@@ -133,6 +142,7 @@ export class RuntimeSuiteBaselineRequests {
                             repositoryId: p.repositoryId,
                             ...(env.repositoryName.includes('/') ? { repositoryFullName: env.repositoryName } : {}),
                             mode: 'baseline',
+                            ...(explicit ? { fullBaseline: true as const } : {}),
                             ...(setup?.key ? {setupKey:setup.key} : {}),
                             mainSha: p.mainSha,
                             requestedAt: this.now().toISOString(),

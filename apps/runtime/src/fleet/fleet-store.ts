@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 
 import type { Pool } from 'pg';
 
+import { FIRST_PASS_SUITE_KEY_PATTERN } from '@libs/runtime/fleet/warm-host';
 import { PR_IMAGE_PUSH_HOLD_MS } from '@libs/runtime/fleet/image-store';
 import { HostPoolSchema, type HostPool } from '@libs/runtime/fleet/pool';
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
@@ -187,9 +188,9 @@ export class PgFleetStore implements FleetStore {
     async recentEnvironments(poolId: string, withinMs: number) {
         const r = await this.db.query(
             `SELECT DISTINCT organization_id, environment_id FROM runtime.runtime_pool_demand
-              WHERE pool_id = $1 AND environment_id IS NOT NULL AND bound_key LIKE 'run:%' AND since > now() - ($2::double precision * interval '1 millisecond')
+              WHERE pool_id = $1 AND environment_id IS NOT NULL AND (bound_key LIKE 'run:%' OR bound_key ~ $3) AND since > now() - ($2::double precision * interval '1 millisecond')
               ORDER BY organization_id, environment_id LIMIT 200`,
-            [poolId, withinMs],
+            [poolId, withinMs, FIRST_PASS_SUITE_KEY_PATTERN],
         );
         return r.rows.map((x) => ({ organizationId: x.organization_id as string, environmentId: x.environment_id as string }));
     }

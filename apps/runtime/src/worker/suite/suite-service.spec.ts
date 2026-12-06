@@ -244,6 +244,13 @@ describe('running a suite as a workflow', () => {
             expect(await w.runs.get(ORG, 'sr-2')).toBeNull();
         });
 
+        it('executes an explicit full baseline with fresh results while the automatic cadence remains fresh', async () => {
+            const w = world();
+            await w.service.run(baseline(), passthrough);
+            expect(await w.service.run(baseline({ ...second, fullBaseline: true }), passthrough)).toMatchObject({ status: 'ran' });
+            expect(await w.service.run(baseline({ ...second, key: 'sr-3', suiteRunId: 'sr-3' }), passthrough)).toEqual({ status: 'off', reason: 'baseline_lazy' });
+        });
+
         // The suite changed under the stored baseline (a spec was added on main): selection and stored results are stale, so the commit runs in full.
         it('runs a full baseline when the suite digest changed', async () => {
             const w = world();

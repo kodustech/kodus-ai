@@ -86,6 +86,18 @@ describe('warm hosts: the reconcile pass', () => {
         expect(runStarts(w)).toEqual([]);
     });
 
+    it('binds only the matching environment’s first-pass suite demand and replenishes its standby', async () => {
+        const w = world();
+        const warm = readyWarm(w);
+        for (const [boundKey, environmentId] of [['suite:org-a/elsewhere/0', 'env-2'], ['suite:org-a/s/62', 'env-1'], ['suite:org-a/s/0', 'env-1']]) {
+            w.store.addDemand({ poolId: w.poolId, boundKey, organizationId: 'org-a', environmentId, runId: null });
+        }
+        await reconcileOnce(w.rd);
+        expect(w.hub.bound).toEqual([{ hostId: warm.hostId, from: warm.boundKey, to: 'suite:org-a/s/0' }]);
+        await reconcileOnce(w.rd);
+        expect(warmStarts(w).some(s => s.environmentId === 'env-1')).toBe(true);
+    });
+
     it('binds a ready warm host to the Run that asks, and makes no host for it', async () => {
         const w = world();
         const warm = readyWarm(w);
@@ -350,7 +362,10 @@ describe('warm keys', () => {
         expect(mayBindWarm(k, 'run:org-b/r-1/pr')).toBe(false);
         // A cold confirmation must not start from the template's images and caches.
         expect(mayBindWarm(k, 'run:org-a/r-1/cold')).toBe(false);
-        expect(mayBindWarm(k, 'suite:org-a/sr/0')).toBe(false);
+        expect(mayBindWarm(k, 'suite:org-a/sr/0')).toBe(true);
+        expect(mayBindWarm(k, 'suite:org-a/sr/15')).toBe(true);
+        expect(mayBindWarm(k, 'suite:org-b/sr/0')).toBe(false);
+        for (const shard of ['16', '61', '62', '63', '00', 'cold']) expect(mayBindWarm(k, `suite:org-a/sr/${shard}`)).toBe(false);
         expect(mayBindWarm(k, 'template:org-a/env-1')).toBe(false);
         expect(mayBindWarm('run:org-a/r-1', 'run:org-a/r-2')).toBe(false);
     });

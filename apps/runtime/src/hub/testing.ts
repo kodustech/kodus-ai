@@ -24,6 +24,7 @@ export class InMemoryHubStore implements HubStore {
     private readonly managedSerials = new Map<string, string>();
     readonly ledger: CellTokenLedger;
     readonly fleetLedger: FleetTokenLedger;
+    readonly openSuiteDemand = new Map<string, { poolId: string; organizationId: string; environmentId: string }>();
     readonly hostPools = new Map<string, { provider: string; lifecycle: string }>();
     readonly revokedCells: string[] = [];
 
@@ -261,6 +262,11 @@ export class InMemoryHubStore implements HubStore {
     async rebindHostCell(hostId: string, from: string, to: string) {
         const c = [...this.cells.values()].find((x) => x.hostId === hostId && x.topology === 'fleet');
         if (!c || c.boundKey !== from || c.status !== 'connected') return null;
+        if (to.startsWith('suite:')) {
+            const demand = this.openSuiteDemand.get(to);
+            const [org, env] = from.slice('warm:'.length).split('/');
+            if (!demand || demand.poolId !== c.poolId || demand.organizationId !== org || demand.environmentId !== env) return null;
+        }
         c.boundKey = to;
         return c.cellId;
     }

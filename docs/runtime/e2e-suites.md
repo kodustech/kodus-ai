@@ -470,7 +470,7 @@ says is kept.
   (`SuiteService.baselineIsDue`, pure rule `baselineDue`): **due** when there is no complete baseline yet (`first`), the suite
   digest changed (`digest_changed`: a spec added, the command changed), selection is on and the coverage map is missing,
   of another digest or past D12's 3 days (`map_missing`, `map_digest`, `map_stale`), or the last full run is older than
-  `RUNTIME_SUITE_BASELINE_CADENCE_HOURS` (default 24, `cadence`). Otherwise the request ends `skipped` with reason `lazy`
+  `RUNTIME_SUITE_BASELINE_CADENCE_HOURS` (default 24, `cadence`). An explicit operator full baseline validates the active setup and reruns all specs on its main commit. It has its own run ID and leaves queued automatic requests alone. Otherwise the request ends `skipped` with reason `lazy`
   (shown on the environment page) and nothing runs. `suite.baseline: false` still turns it off.
 - **What main said, per spec.** `runtime_suite_main_observations` (migration 66), append-only, one row per spec per run:
   (environment, main sha, suite digest, spec, status, error signature, tests, source `baseline | rerun`). A baseline writes every spec; the

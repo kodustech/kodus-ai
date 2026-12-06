@@ -72,6 +72,19 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         await database.drop();
     });
 
+    it('rebinds an unused fleet cell only to an open suite shard in its pool and environment', async () => {
+        const id = cellId();
+        const host = `host-${id}`;
+        const to = `suite:org-a/${id}/0`;
+        const from = 'warm:org-a/env-a/012345abcdef';
+        await pool.query("INSERT INTO runtime.runtime_cells (cell_id,owner,topology,status,host_id,pool_id,bound_key) VALUES ($1,'kodus','fleet','connected',$2,'p1',$3)", [id, host, from]);
+        await pool.query("INSERT INTO runtime.runtime_pool_demand (pool_id,bound_key,organization_id,environment_id,expires_at) VALUES ('p1',$1,'org-a','env-b',now()+interval '1 minute')", [to]);
+        expect(await store.rebindHostCell(host, from, to)).toBeNull();
+        await pool.query("UPDATE runtime.runtime_pool_demand SET environment_id='env-a' WHERE bound_key=$1", [to]);
+        expect(await store.rebindHostCell(host, from, to)).toBe(id);
+        expect(await store.rebindHostCell(host, from, to)).toBeNull();
+    });
+
     it('applies each migration once, also when it runs again', async () => {
         expect(await ensureRuntimeSchema(pool)).toEqual([]);
         const versions = (await pool.query('SELECT version FROM runtime.schema_migrations ORDER BY version')).rows.map((r) => r.version);

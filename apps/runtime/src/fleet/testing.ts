@@ -1,3 +1,4 @@
+import { FIRST_PASS_SUITE_KEY_PATTERN } from '@libs/runtime/fleet/warm-host';
 import type { HostPool } from '@libs/runtime/fleet/pool';
 
 import type { Demand, FleetStore, HostFailure, HostTrouble, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
@@ -75,7 +76,7 @@ export class InMemoryFleetStore implements FleetStore {
     async recentEnvironments(poolId: string, withinMs: number) {
         const seen = new Map<string, { organizationId: string; environmentId: string }>();
         for (const d of this.demand.values()) {
-            if (d.poolId === poolId && d.environmentId && d.boundKey.startsWith('run:') && d.since > this.clock.now() - withinMs) seen.set(`${d.organizationId}/${d.environmentId}`, { organizationId: d.organizationId, environmentId: d.environmentId });
+            if (d.poolId === poolId && d.environmentId && (d.boundKey.startsWith('run:') || new RegExp(FIRST_PASS_SUITE_KEY_PATTERN).test(d.boundKey)) && d.since > this.clock.now() - withinMs) seen.set(`${d.organizationId}/${d.environmentId}`, { organizationId: d.organizationId, environmentId: d.environmentId });
         }
         return [...seen.values()];
     }

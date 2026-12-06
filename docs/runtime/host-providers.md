@@ -551,12 +551,12 @@ perRun:
   while the Run asks or holds a claim, then retire and destroy). It never serves another organization or environment: the
   key names both and the hub checks the organization again. It never carries a Run's state: nothing ran on it before the
   bind, and it is destroyed, never returned, after the Run.
-- **Who gets one.** Only organizations and environments whose Runs asked this pool within `idleMinutes`
+- **Who gets one.** Only organizations and environments whose Runs or first-pass suite shards asked this pool within `idleMinutes`
   (`runtime_pool_demand.since`), and only from a template that is ready: the fleet reads the template store without the
   resolver that starts a build, so a warm host never triggers one (the first Run still triggers it and waits as in section
   8.2). A side of a pair split across hosts (`run:<org>/<run>/base` or `/pr`: a pair too big for one host, or a pool with
   `perRun.ownHostPerSide`) is served like a Run's own key, one warm host per side, so `perEnvironment: 2` starts both
-  sides warm. A cold base (`/cold`) and suite shards are not: a cold confirmation must not start from the template's caches.
+  sides warm. An ordinary first-pass suite shard (indices 0–15) can bind an unused host of its environment. The hub verifies its open demand in that pool and environment before rebinding. A cold base (`/cold`), spec listing (61), fresh-host retry (62) and main confirmation (63) keep dedicated hosts.
 - **Top-up and cost.** On a reconcile pass that made no host for a Run, the pool is topped up to `perEnvironment` per
   environment and `maxHosts` for the pool. The pool's breaker and quota gates apply first (a pool that is not scalable gets
   none), a warm host's failure counts in the breaker, and the top-up leaves the provider's start budget for Runs
