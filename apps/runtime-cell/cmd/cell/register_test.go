@@ -518,43 +518,43 @@ func TestBakeAdoptOrgNeedsAFleetHostAndAHubGivenKey(t *testing.T) {
 		}
 	}
 	key("run:org-1/run-9\n")
-	if got := bakeAdoptOrg(unit, cert, "kodus"); got != "" {
+	if got, _ := bakeAdoptScope(unit, cert, "kodus"); got != "" {
 		t.Fatalf("a host without the seal unit adopted for %q", got)
 	}
 	if err := os.WriteFile(unit, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := bakeAdoptOrg(unit, cert, "kodus"); got != "org-1" {
+	if got, _ := bakeAdoptScope(unit, cert, "kodus"); got != "org-1" {
 		t.Fatalf("a fleet host serving a Run: org %q", got)
 	}
-	if got := bakeAdoptOrg(unit, cert, "customer"); got != "" {
+	if got, _ := bakeAdoptScope(unit, cert, "customer"); got != "" {
 		t.Fatalf("a customer cell adopted for %q", got)
 	}
 	key("template:org-2/env-1\n")
-	if got := bakeAdoptOrg(unit, cert, "kodus"); got != "org-2" {
+	if got, _ := bakeAdoptScope(unit, cert, "kodus"); got != "org-2" {
 		t.Fatalf("a template host: org %q", got)
 	}
 	// A suite shard's host (the spec listing, a shard, the fresh and main re-run hosts) starts from the template too: without
 	// the catalog every shard built the environment cold.
 	// An environment's own setup on a perRun host starts from the environment's template like a Run host does.
 	key("setup:org-4/0123456789abcdef0123456789abcdef\n")
-	if got := bakeAdoptOrg(unit, cert, "kodus"); got != "org-4" {
+	if got, _ := bakeAdoptScope(unit, cert, "kodus"); got != "org-4" {
 		t.Fatalf("a setup host: org %q", got)
 	}
 	key("suite:org-3/suite-run-1/2\n")
-	if got := bakeAdoptOrg(unit, cert, "kodus"); got != "org-3" {
+	if got, _ := bakeAdoptScope(unit, cert, "kodus"); got != "org-3" {
 		t.Fatalf("a suite shard host: org %q", got)
 	}
 	for _, bad := range []string{"", "org-1/run", "run:/run", "run:org-1/a/b", "x:org-1/run", "run:org 1/run", "suite:org-1/run", "suite:org-1/run/x", "suite:/run/1", "suite:org-1/run/1/2", "template:org-1/env/1", "setup:org-1/a/b", "setup:/abc"} {
 		key(bad)
-		if got := bakeAdoptOrg(unit, cert, "kodus"); got != "" {
+		if got, _ := bakeAdoptScope(unit, cert, "kodus"); got != "" {
 			t.Fatalf("key %q adopted for %q", bad, got)
 		}
 	}
 	if err := os.Remove(boundKeyFile(cert)); err != nil {
 		t.Fatal(err)
 	}
-	if got := bakeAdoptOrg(unit, cert, "kodus"); got != "" {
+	if got, _ := bakeAdoptScope(unit, cert, "kodus"); got != "" {
 		t.Fatalf("no key file adopted for %q", got)
 	}
 }
@@ -578,7 +578,7 @@ func TestFleetBoundKeyAcceptsOneSideOfARun(t *testing.T) {
 		if err := os.WriteFile(boundKeyFile(cert), []byte(key), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got := bakeAdoptOrg(unit, cert, "kodus"); got != want {
+		if got, _ := bakeAdoptScope(unit, cert, "kodus"); got != want {
 			t.Fatalf("key %q: org %q, want %q", key, got, want)
 		}
 	}
@@ -687,6 +687,15 @@ func TestAWarmKeyIsNoBoundKey(t *testing.T) {
 	}
 	if err := os.WriteFile(boundKeyFile(cert), []byte("warm:org-2/env-1/0123456789ab\n"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if org, env := bakeAdoptScope(unit, cert, "kodus"); org != "org-2" || env != "env-1" {
+		t.Fatalf("warm scope = (%q, %q)", org, env)
+	}
+	if org, env := bakeAdoptScope(unit, cert, "customer"); org != "" || env != "" {
+		t.Fatal("customer cell adopted a fleet catalog")
+	}
+	if org, env := bakeAdoptScope(unit+".missing", cert, "kodus"); org != "" || env != "" {
+		t.Fatal("host without seal unit adopted a fleet catalog")
 	}
 	// A warm host may run its workload outside gVisor; its key is still no bound key (no template host).
 	if got := fleetHostBoundKey(unit, cert, "kodus"); got != "" {

@@ -311,3 +311,73 @@ func TestAnUncertainCommitIsKeptInMemory(t *testing.T) {
 		t.Fatal("a potential commit was rolled back in memory")
 	}
 }
+
+func TestWarmCatalogRequiresVerifiedEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name, org, env string
+		verified, want bool
+	}{
+		{"same environment", "org-a", "env-1", true, true},
+		{"different environment", "org-a", "env-2", true, false},
+		{"different organization", "org-b", "env-1", true, false},
+		{"unverified", "org-a", "env-1", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := open(t, dir, nil)
+			if err := src.Publish(gen("g1", "env-1")); err != nil {
+				t.Fatal(err)
+			}
+			if err := src.Close(); err != nil {
+				t.Fatal(err)
+			}
+			cfg := adoptConfig(dir, tc.org)
+			cfg.Adopt.Environment = tc.env
+			if !tc.verified {
+				cfg.Adopt = nil
+			}
+			var reason string
+			cfg.Quarantined = func(q Quarantine) { reason = q.Reason }
+			c, err := Open(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if _, ok := c.Adopted(); ok != tc.want || (tc.want && reason != "") || (!tc.want && reason != "foreign_cell") {
+				t.Fatalf("adopted=%v reason=%q", ok, reason)
+			}
+		})
+	}
+}
+
+func TestWarmCatalogQuarantinesMixedEnvironments(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		dir := t.TempDir()
+		src := open(t, dir, nil)
+		for _, g := range []Generation{gen("mine", "env-1"), gen("other", "env-2")} {
+			if err := src.Publish(g); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if retired {
+			src.Retire("other")
+		}
+		if err := src.Close(); err != nil {
+			t.Fatal(err)
+		}
+		cfg := adoptConfig(dir, "org-a")
+		cfg.Adopt.Environment = "env-1"
+		var reason string
+		cfg.Quarantined = func(q Quarantine) { reason = q.Reason }
+		c, err := Open(context.Background(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := c.Adopted(); ok || reason != "foreign_cell" {
+			t.Fatalf("retired=%v adopted=%v reason=%q", retired, ok, reason)
+		}
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

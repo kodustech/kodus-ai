@@ -132,6 +132,8 @@ type Adoption struct {
 	// Org is the only org whose generations are kept; the rest are retired
 	// for their artifacts to be removed, never used.
 	Org string
+	// Environment, when present, requires a catalog entirely from that environment.
+	Environment string
 	// Valid returns the validator of the generations the owner cell made
 	// (the driver's: its names embed the owner's id), or nil when owner is
 	// not a cell id the driver would have named artifacts after.
@@ -300,6 +302,8 @@ func Open(ctx context.Context, cfg Config) (*Catalog, error) {
 	switch {
 	case read.Driver != cfg.Driver:
 		return quarantine("foreign_driver", &read)
+	case cfg.Adopt != nil && cfg.Adopt.Environment != "" && !read.matchesEnvironment(cfg.Adopt.Org, cfg.Adopt.Environment):
+		return quarantine("foreign_cell", &read)
 	case read.Cell != cfg.Cell:
 		if cfg.Adopt == nil || cfg.Adopt.Valid == nil || cfg.Adopt.Org == "" {
 			return quarantine("foreign_cell", &read)
@@ -319,6 +323,22 @@ func Open(ctx context.Context, cfg Config) (*Catalog, error) {
 		c.state = read
 	}
 	return c, nil
+}
+
+// An empty catalog cannot prove its scope. Retired artifacts count too:
+// adopting the catalog also authorizes the driver to remove them.
+func (s state) matchesEnvironment(org, env string) bool {
+	if org == "" || len(s.Generations) == 0 {
+		return false
+	}
+	for _, generations := range []map[string]Generation{s.Generations, s.Retired} {
+		for _, g := range generations {
+			if g.Org != org || g.Environment != env {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // adopt keeps the generations of org and retires the rest, for the driver to

@@ -556,7 +556,7 @@ var fleetBoundKey = regexp.MustCompile(`^(?:(?:run|template|setup):([^/\s:]{1,12
 // fleetWarmKey matches a warm host's key, warm:<org>/<env>/<id>: made ahead from
 // one environment's template and only ever rebound to a Run of that org
 // (libs/runtime/fleet/warm-host.ts), so the VM serves that org alone too.
-var fleetWarmKey = regexp.MustCompile(`^warm:[^/\s:]{1,128}/[^/\s]{1,128}/[a-f0-9]{12}$`)
+var fleetWarmKey = regexp.MustCompile(`^warm:([^/\s:]{1,128})/([^/\s]{1,128})/[a-f0-9]{12}$`)
 
 // fleetHostBoundKey is the hub-given key a fleet host is bound to, or "":
 // only a fleet host (its seal unit is installed), enrolled by a fleet token
@@ -629,21 +629,22 @@ func workloadRuntime(asked, sealUnit, cert, owner string) (string, error) {
 	return asked, nil
 }
 
-// bakeAdoptOrg is the org whose bake a host made from a template may adopt,
-// or "" (nothing is adopted). Only a fleet host (its seal unit is installed,
-// which nothing but cell-host.sh install --fleet-bootstrap does), enrolled by
-// a fleet token (owner kodus), whose hub-given bound key names an org.
-func bakeAdoptOrg(sealUnit, cert, owner string) string {
-	m := fleetBoundKey.FindStringSubmatch(fleetHostBoundKey(sealUnit, cert, owner))
-	if m == nil {
-		return ""
+// A warm host knows its environment before its first claim. Other fleet keys
+// identify the organization only. Both come from the Hub's enrollment response.
+func bakeAdoptScope(sealUnit, cert, owner string) (org, environment string) {
+	key := fleetHostKey(sealUnit, cert, owner)
+	if m := fleetWarmKey.FindStringSubmatch(key); m != nil {
+		return m[1], m[2]
 	}
-	for _, org := range m[1:] {
-		if org != "" {
-			return org
+	m := fleetBoundKey.FindStringSubmatch(key)
+	if m != nil {
+		for _, org := range m[1:] {
+			if org != "" {
+				return org, ""
+			}
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // enrolledOwner is the owner cell register wrote, or kodus (a managed cell,

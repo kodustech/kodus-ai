@@ -160,6 +160,8 @@ type Config struct {
 	// disk (another cell id), keeping that org's generations and retiring the
 	// rest. Empty (every other cell): a catalog of another cell is set aside.
 	BakeAdoptOrg string
+	// BakeAdoptEnvironment further restricts catalog adoption on a warm host.
+	BakeAdoptEnvironment string
 	// Runtime is the gVisor backend's OCI runtime ("runsc" when empty): its
 	// machines' and the cell's helper containers on a claim.
 	Runtime string

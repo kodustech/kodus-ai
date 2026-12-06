@@ -98,7 +98,7 @@ func (d *Driver) catalogFor(ctx context.Context) (*bakecatalog.Catalog, error) {
 		},
 	}
 	if org := d.cfg.BakeAdoptOrg; org != "" {
-		cfg.Adopt = &bakecatalog.Adoption{Org: org, Valid: func(owner string) func(bakecatalog.Generation) bool {
+		cfg.Adopt = &bakecatalog.Adoption{Org: org, Environment: d.cfg.BakeAdoptEnvironment, Valid: func(owner string) func(bakecatalog.Generation) bool {
 			if _, ok := bakeRepo(owner, org, "env"); !ok || owner == d.cfg.CellID {
 				return nil
 			}
