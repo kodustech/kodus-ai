@@ -49,6 +49,13 @@ type memDocker struct {
 	extractLie   bool
 	extracted    int
 	extractCalls int
+	// nativeErr is what PullRegistryImage fails with; nativeDownloaded are the layer ids its output
+	// reports downloaded; nativeWrongID makes the pulled image's id not the digest asked for; nativePulls
+	// records each pull as the daemon was asked for it.
+	nativeErr        error
+	nativeDownloaded []string
+	nativeWrongID    bool
+	nativePulls      []dockercli.RegistryPull
 	// buildErr, when set, is what every RunBuild fails with.
 	buildErr error
 	// buildOutput is what every RunBuild prints, line by line, to the
@@ -863,6 +870,30 @@ func (m *memDocker) ContainerLogs(_ context.Context, name string, _ int) ([]byte
 		return nil, fmt.Errorf("no such container: %s", name)
 	}
 	return []byte(m.registryLog), nil
+}
+
+// PullRegistryImage is the daemon's own pull by digest: it holds the ref under its digest as its id.
+func (m *memDocker) PullRegistryImage(_ context.Context, p dockercli.RegistryPull) (dockercli.PullReport, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nativePulls = append(m.nativePulls, p)
+	if m.nativeErr != nil {
+		return dockercli.PullReport{}, m.nativeErr
+	}
+	m.images[p.Ref] = true
+	if m.imageIDs == nil {
+		m.imageIDs = map[string]string{}
+	}
+	_, digest, _ := strings.Cut(p.Ref, "@")
+	if m.nativeWrongID {
+		digest = "sha256:" + strings.Repeat("0", 64)
+	}
+	m.imageIDs[p.Ref] = digest
+	rep := dockercli.PullReport{Downloaded: map[string]bool{}}
+	for _, id := range m.nativeDownloaded {
+		rep.Downloaded[id] = true
+	}
+	return rep, nil
 }
 
 // diffIDOf is the diff id of a layer whose plain bytes are content.

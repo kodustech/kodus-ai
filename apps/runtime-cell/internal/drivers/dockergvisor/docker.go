@@ -39,6 +39,10 @@ type buildPort interface {
 	// SaveImage writes a baked image for the org's registry (share.go).
 	SaveImage(ctx context.Context, ref, tarball string) error
 	TagImage(ctx context.Context, src, dst string) error
+	// PullRegistryImage pulls an image by digest through the daemon itself, with the claim's token
+	// handed over for that pull only. On the containerd store the daemon fetches only the blobs its
+	// content store lacks (prstore.go, the native pull).
+	PullRegistryImage(ctx context.Context, p dockercli.RegistryPull) (dockercli.PullReport, error)
 	// ImageStoreKind says which image store the daemon keeps its images in; a PR image pull takes
 	// the layers the host holds from the host only on the classic store (prstore.go).
 	ImageStoreKind(ctx context.Context) (dockercli.StoreKind, error)

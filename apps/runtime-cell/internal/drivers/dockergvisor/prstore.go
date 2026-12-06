@@ -155,6 +155,25 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 	store, serr := d.d.ImageStoreKind(hctx)
 	hcancel()
 	skip := ""
+	key := remotecache.ImageKey{Org: org, Env: env, Fingerprint: fp, Repo: repo.Name}
+	// The containerd store pulls natively: dockerd fetches only the blobs its content store lacks, by
+	// compressed digest. Anything that goes wrong there leaves the archive pull below, which is the
+	// whole image as before; only a store serving other bytes than the hub's digest ends it.
+	if serr == nil && store == dockercli.StoreContainerd {
+		res, why, nerr := d.pullNative(pctx, reg, key, repo.Name, digest, tag, pr, filepath.Dir(tarball))
+		switch {
+		case nerr == nil:
+			log.Info("build.pr_image.pulled", "digest", digest, "path", "native", "blobs", res.downloaded, "bytes", res.fetchedBytes, "measured", true, "layers", res.layers,
+				"hostLayers", res.skipped, "hostBytes", res.skippedBytes, "store", string(store), "skippedLayers", res.skipped, "skippedBytes", res.skippedBytes, "rejectedLayers", 0, "skip", "",
+				"ms", time.Since(began).Milliseconds())
+			return true, ""
+		case errors.Is(nerr, remotecache.ErrDigestMismatch):
+			log.Warn("build.pr_image.failed", "digest", digest, "ms", time.Since(began).Milliseconds(), "alarm", true, "err", nerr)
+			return false, "digest_mismatch"
+		}
+		skip = why
+		log.Warn("build.pr_image.native_failed", "why", why, "err", nerr)
+	}
 	if herr == nil {
 		set := make(map[string]struct{}, len(index))
 		for id := range index {
@@ -166,7 +185,9 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 			skip, store = "store_unknown", "unknown"
 			log.Warn("build.pr_image.store_failed", "err", serr)
 		case store != dockercli.StoreClassic:
-			skip = "store_not_classic"
+			if skip == "" {
+				skip = "store_not_classic"
+			}
 		default:
 			skip = ""
 			opts = append(opts, remotecache.WithHostLayerSource(func(ctx context.Context, want []string, dir string) (map[string]string, error) {
@@ -181,7 +202,7 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 		skip = "hostlayers_failed"
 		log.Warn("build.pr_image.hostlayers_failed", "err", herr)
 	}
-	st, err := reg.PullImage(pctx, remotecache.ImageKey{Org: org, Env: env, Fingerprint: fp, Repo: repo.Name}, digest, tarball, tag, opts...)
+	st, err := reg.PullImage(pctx, key, digest, tarball, tag, opts...)
 	why := "pull"
 	if err == nil {
 		if err = d.d.LoadImage(ctx, dockercli.ImageLoad{Tarball: tarball, Tag: tag, MaxBytes: d.maxImageBytes()}); err != nil {
@@ -197,9 +218,95 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 	}
 	// bytes is what crossed the network; skippedBytes is the compressed size of the layers the host
 	// supplied instead (zero with skip set: the reason none was).
-	log.Info("build.pr_image.pulled", "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes, "measured", st.Measured, "layers", st.Layers, "hostLayers", st.HostLayers, "hostBytes", st.HostBytes,
+	log.Info("build.pr_image.pulled", "digest", digest, "path", "archive", "blobs", st.Blobs, "bytes", st.Bytes, "measured", st.Measured, "layers", st.Layers, "hostLayers", st.HostLayers, "hostBytes", st.HostBytes,
 		"store", string(store), "skippedLayers", st.Skipped, "skippedBytes", st.SkippedBytes, "rejectedLayers", st.Rejected, "skip", skip, "ms", time.Since(began).Milliseconds())
 	return true, ""
+}
+
+// nativeResult is what a native pull moved and skipped, from the layers its manifest names and the
+// layers the daemon's own output says it downloaded.
+type nativeResult struct {
+	layers, downloaded, skipped int
+	fetchedBytes, skippedBytes  int64
+}
+
+// pullNative has the daemon pull the PR image by digest (docs/runtime/shared-image-store.md section
+// 17.2). The cell reads the manifest first, checked against the hub's digest, so a store serving other
+// bytes is refused before the daemon is asked (ErrDigestMismatch); the daemon then checks each blob it
+// fetches against that manifest. It gets the claim's token for this pull only (a config directory that
+// is removed with the pull). The image it holds must have the digest as its id, which on the containerd
+// store is the manifest's digest; it is then named as the build's own tag and the store's name is
+// dropped. The second result is the fixed reason for a failure that leaves the archive pull to run.
+func (d *Driver) pullNative(ctx context.Context, reg *remotecache.Registry, key remotecache.ImageKey, repoName, digest, tag string, pr *prUse, tmp string) (nativeResult, string, error) {
+	var res nativeResult
+	layers, err := reg.ImageLayers(ctx, key, digest)
+	if err != nil {
+		return res, "native_manifest", err
+	}
+	host := pullHostOf(pr.creds.Current().Endpoint)
+	if host == "" {
+		return res, "native_endpoint", errors.New("the store's endpoint is not one the daemon can pull from")
+	}
+	endpoint, err := d.d.DaemonEndpoint(ctx)
+	if err != nil {
+		return res, "native_failed", err
+	}
+	ref := host + "/" + repoName + "@" + digest
+	// The store's name is dropped whatever happens: the build's own tag is the only name that stays.
+	defer func() { _ = d.d.RemoveImage(context.WithoutCancel(ctx), ref) }()
+	rep, err := d.d.PullRegistryImage(ctx, dockercli.RegistryPull{Ref: ref, Host: host, Token: pr.creds.Token(), Endpoint: endpoint, TempDir: tmp})
+	if err != nil {
+		return res, "native_failed", err
+	}
+	if id, err := d.d.ImageID(ctx, ref); err != nil || id != digest {
+		return res, "native_id_mismatch", errors.New("the pulled image is not the hub's digest")
+	}
+	if err := d.d.TagImage(ctx, ref, tag); err != nil {
+		return res, "native_failed", err
+	}
+	// The store's name goes before the pull is called taken, and the build's tag must survive it.
+	if err := d.d.RemoveImage(ctx, ref); err != nil {
+		return res, "native_failed", err
+	}
+	if ok, err := d.d.ImagePresent(ctx, tag); err != nil || !ok {
+		return res, "native_failed", errors.New("the build's tag did not survive dropping the store's name")
+	}
+	res.layers = len(layers)
+	counted := map[string]bool{}
+	for _, l := range layers {
+		if counted[l.Digest] {
+			continue
+		}
+		counted[l.Digest] = true
+		if id := strings.TrimPrefix(l.Digest, "sha256:"); len(id) >= 12 && rep.Downloaded[id[:12]] {
+			res.downloaded++
+			res.fetchedBytes += l.Size
+		} else {
+			res.skipped++
+			res.skippedBytes += l.Size
+		}
+	}
+	return res, "", nil
+}
+
+// pullHostOf is the registry host (host[:port]) a daemon pulls from for a grant's endpoint: https
+// anywhere, plain http only on loopback (what dockerd takes without an insecure-registry setting), and
+// only a registry at the root of its host, as a docker reference can name no path before the repository.
+// Empty: not one the daemon can pull from.
+func pullHostOf(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+		return ""
+	}
+	switch u.Scheme {
+	case "https":
+		return u.Host
+	case "http":
+		if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || ip != nil && ip.IsLoopback() {
+			return u.Host
+		}
+	}
+	return ""
 }
 
 // logPRMiss says that a build was offered PR images and none has its fingerprint. Only what feeds the fingerprint and is not a

@@ -156,11 +156,23 @@ func (d *Driver) savePush(ctx context.Context, reg imageShare, key remotecache.I
 	tm.ExtractMs = lap()
 	// A zstd layer (reused from the zstd BuildKit cache, saved as stored) becomes gzip before the scan,
 	// which cannot read zstd, and for the shards, which load gzip or plain only.
-	if err := d.convertZstd(ctx, dir, work); err != nil {
-		return "", none, err
+	// On the containerd store docker save writes each layer as the daemon stores it, and a daemon
+	// pulling this image skips the blobs it holds by that digest: a zstd layer is pushed as it is and
+	// scanned through the host's decoder. A store the cell cannot read is treated as classic, whose
+	// load takes gzip or plain only: the zstd layer is rewritten as gzip.
+	var dec remotecache.ZstdDecoder
+	if kind, kerr := d.d.ImageStoreKind(ctx); kerr == nil && kind == dockercli.StoreContainerd {
+		if dec, kerr = zstdDecoder(); kerr != nil {
+			dec = nil
+		}
+	}
+	if dec == nil {
+		if err := d.convertZstd(ctx, dir, work); err != nil {
+			return "", none, err
+		}
 	}
 	if err := work(func() error {
-		return remotecache.CheckImageSecrets(dir, func(r io.Reader) (bool, error) { return redact.ReaderContains(r, secrets) })
+		return remotecache.CheckImageSecretsWith(ctx, dir, func(r io.Reader) (bool, error) { return redact.ReaderContains(r, secrets) }, dec)
 	}); err != nil {
 		return "", none, err
 	}

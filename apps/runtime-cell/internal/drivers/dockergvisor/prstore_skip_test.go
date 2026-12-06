@@ -105,11 +105,13 @@ func TestAPullMovesNoBytesForALayerTheHostHolds(t *testing.T) {
 	}
 }
 
-// A host on the containerd image store is refused the skip: its load needs the compressed blobs, so
-// the pull is the whole one, taken as before, and the log says why nothing was skipped.
-func TestAPullOnTheContainerdStoreSkipsNothingAndSaysWhy(t *testing.T) {
+// A host on the containerd image store never takes the classic path (plain layers from the host):
+// its native pull is tried (prstore_native_test.go), and when that fails the whole archive pull runs,
+// taken as before, with the log saying why nothing was skipped.
+func TestAPullOnTheContainerdStoreWhoseNativePullFailsIsTheWholeOneAndSaysWhy(t *testing.T) {
 	s := newSkipFixture(t)
 	s.docker.hostStore = dockercli.StoreContainerd
+	s.docker.nativeErr = errors.New("dockerd cannot reach the store")
 	phases, logs := s.boot(t)
 	if len(s.docker.builds) != 0 || !phaseNamed(phases, PhasePullPRImage) {
 		t.Fatalf("builds %d, phases %v, log %s", len(s.docker.builds), phases, logs)
@@ -117,7 +119,7 @@ func TestAPullOnTheContainerdStoreSkipsNothingAndSaysWhy(t *testing.T) {
 	if s.docker.extractCalls != 0 || s.gzipBlobGets() != 1 {
 		t.Fatalf("extract calls %d, layer blobs fetched %d", s.docker.extractCalls, s.gzipBlobGets())
 	}
-	for _, want := range []string{`"store":"containerd"`, `"skippedLayers":0`, `"skip":"store_not_classic"`, `"hostLayers":1`} {
+	for _, want := range []string{`"store":"containerd"`, `"skippedLayers":0`, `"skip":"native_failed"`, `"path":"archive"`, `"hostLayers":1`} {
 		if !strings.Contains(logs, want) {
 			t.Fatalf("the pulled line lacks %s: %s", want, logs)
 		}

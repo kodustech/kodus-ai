@@ -489,3 +489,57 @@ not: `store_not_classic`, `store_unknown`, `hostlayers_failed`). A live Run prov
 Not proven live: the real `docker save` layout of the daemons on the dev pool (the extractor takes
 `blobs/sha256/<diff id>`, Docker 25 and later, and `<id>/layer.tar`, earlier), the real `docker load` of
 a mixed archive, and the time `docker save` of the base image takes against the 8.7 GB network pull.
+
+### 17.2 The containerd store: the daemon pulls natively (06/12)
+
+The dev hosts run Docker's containerd image store (`docker info`: `overlayfs|[["driver-type","io.containerd.snapshotter.v1"]]`),
+so 17.1 does nothing there. On that store design (a) is the right one, and the credential concern in 17.1 does
+not hold, so it is built.
+
+Credential. Registry credentials reach dockerd per request, from the client: the Engine API takes them as the
+`X-Registry-Auth` header ("Authentication for registries is handled client side"), and the docker CLI fills
+it from its config. dockerd keeps nothing. Its containerd image service sends a `registrytoken` as
+`Authorization: Bearer <token>` on every request to that registry (`daemon/containerd/resolver.go`,
+`bearerAuthorizer`), which is what the store's hub token is. Checked live on a containerd-store daemon: a
+config directory holding only `{"auths":{"<host>":{"registrytoken":"..."}}}`, given as `docker --config <dir>
+pull`, made dockerd send `Authorization: Bearer <token>` on the manifest and blob requests. So the cell hands
+the claim's token to the one pull through a config directory made for it (mode 0700, only that registry's token),
+removed when the pull returns. It is in no argv, log, error or persistent file, and the grant and its scope are
+unchanged.
+
+Do the digests match? Yes for what the cell pushes today, in the common case, and the push is changed for the
+rest. `docker save` on the containerd store writes each layer as the daemon stores it. `PushImage` pushes those
+bytes unchanged: a gzip layer is left alone (`CompressImageLayers` only touches plain layers, which the
+containerd store does not write), and the manifest's layer digests are the daemon's own blob digests. Measured
+here: an image built on a base the host holds was saved, pushed with the cell's code and pulled by digest from a
+registry; the registry served the manifest and no blob (not even the config), because the host held every blob
+under the same compressed digest. What did not match was a zstd layer: `ConvertZstdLayers` rewrote it as gzip,
+a different digest, which would make every layer built from the zstd BuildKit cache move again. So on a
+containerd host the zstd layer is now pushed as stored and scanned through the host's zstd decoder
+(`CheckImageSecretsWith`), not rewritten. A classic-store host, or one whose store cannot be read, keeps the
+conversion (its load takes gzip or plain only). What can still miss: a base the host got another way (a layer
+the daemon recompressed on import has another digest), which the log shows as downloaded layers.
+
+What is built. For a containerd host `takePR` reads the manifest itself (`ImageLayers`: GET by the hub's digest,
+checked against it, no blob read; a store serving other bytes is `digest_mismatch`, an alarm, before the daemon is
+asked), has the daemon pull `host/repo@digest` (`PullRegistryImage`), checks that the image it holds has the digest as its
+id (on this store the id is the manifest digest), tags it as the build's own name, removes the store's name and
+checks the tag is still there. The daemon verifies each blob it fetches against the manifest. Any failure in
+that path (an endpoint the daemon cannot pull from, a pull error, a wrong id) leaves the archive pull of 17.1 to
+run, the whole image as before; if that fails too, the claim builds.
+
+Log. `build.pr_image.pulled` has `path` (`native` or `archive`), `store`, `skippedLayers`, `skippedBytes` (the
+manifest's compressed bytes of the layers the daemon did not print as downloaded), `blobs` and `bytes` (the layers it
+did download), and `skip` (empty on success, else `native_failed`, `native_manifest`, `native_endpoint`,
+`native_id_mismatch`, `store_not_classic`, `store_unknown`, `hostlayers_failed`). The split between skipped and
+downloaded comes from the daemon's pull output (`<12 hex>: Pulling fs layer|Download complete|Pull complete`), not
+from a count of bytes on the wire.
+
+Live checks. On a dev Run host: (1) `build.pr_image.pulled` with `path:"native"`, `bytes` near the PR's own layers
+and `skippedBytes` near the base's; (2) "pull pr image" time against the 444 s and the 287 s rebuild; (3) after
+the pull, `docker image ls` lists the build's tag and no `host/repo@digest` name, and no `pullcfg-*` directory is
+left under the cell's `share` work directory; (4) the daemon's `docker pull` output of a first shard shows which
+layers it downloaded: if all of the base's do, the host's blobs and the pushed ones differ (check
+`build.pr_image.zstd_converted` is gone from the pusher's log and compare the layer digests of the host's
+`docker save` with the store's manifest); (5) the store's access log for the claim's token shows only the
+claim's own repository.

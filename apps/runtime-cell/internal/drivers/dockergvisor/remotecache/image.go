@@ -174,6 +174,14 @@ var ErrUnscannedLayer = errors.New("remotecache: a layer the cell cannot read fo
 // ErrSecretInImage, a zstd layer ErrUnscannedLayer; a read error is returned.
 // The tar is read as bytes: file contents, names and headers alike.
 func CheckImageSecrets(dir string, found func(io.Reader) (bool, error)) error {
+	return CheckImageSecretsWith(context.Background(), dir, found, nil)
+}
+
+// CheckImageSecretsWith is CheckImageSecrets that reads a zstd layer through dec, as it is, so the
+// layer can be pushed as the daemon stores it (its digest is then the one the host holds, which a pull
+// by the daemon skips by). Without a decoder a zstd layer is ErrUnscannedLayer; a decoder that fails
+// is the read error. Nothing in dir is rewritten.
+func CheckImageSecretsWith(ctx context.Context, dir string, found func(io.Reader) (bool, error), dec ZstdDecoder) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return fmt.Errorf("remotecache: %w", err)
@@ -184,14 +192,14 @@ func CheckImageSecrets(dir string, found func(io.Reader) (bool, error)) error {
 		return err
 	}
 	for _, p := range append([]string{saved.Config}, saved.Layers...) {
-		if err := checkBlob(root, p, found); err != nil {
+		if err := checkBlob(ctx, root, p, found, dec); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkBlob(root *os.Root, p string, found func(io.Reader) (bool, error)) error {
+func checkBlob(ctx context.Context, root *os.Root, p string, found func(io.Reader) (bool, error), dec ZstdDecoder) error {
 	f, err := openRegular(root, p)
 	if err != nil {
 		return fmt.Errorf("remotecache: blob %q: %w", p, err)
@@ -202,7 +210,16 @@ func checkBlob(root *os.Root, p string, found func(io.Reader) (bool, error)) err
 	r := io.MultiReader(bytes.NewReader(head[:n]), f)
 	switch {
 	case n == 4 && bytes.Equal(head, []byte{0x28, 0xb5, 0x2f, 0xfd}):
-		return fmt.Errorf("%w: %s", ErrUnscannedLayer, p)
+		if dec == nil {
+			return fmt.Errorf("%w: %s", ErrUnscannedLayer, p)
+		}
+		pr, pw := io.Pipe()
+		dctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		src := r
+		go func() { pw.CloseWithError(dec(dctx, src, pw)) }()
+		defer func() { _ = pr.Close() }()
+		r = pr
 	case n >= 2 && head[0] == 0x1f && head[1] == 0x8b:
 		zr, err := gzip.NewReader(r)
 		if err != nil {
@@ -241,6 +258,73 @@ func layerMediaType(root *os.Root, p string) (string, error) {
 	}
 }
 
+// readManifest GETs the image manifest at digest from repo, refuses bytes that do not hash to it
+// (ErrDigestMismatch) or that are not a baked image within the byte bound, and returns them with
+// the parsed manifest. A manifest the store does not have is ErrNotFound.
+func (r *Registry) readManifest(ctx context.Context, repo, digest string) ([]byte, manifest, error) {
+	var m manifest
+	resp, err := r.request(ctx, http.MethodGet, "/v2/"+repo+"/manifests/"+digest, nil, 0, map[string]string{"Accept": ManifestMediaType})
+	if err != nil {
+		return nil, m, fmt.Errorf("remotecache: manifest: %w", err)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		drain(resp)
+		return nil, m, ErrNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		drain(resp)
+		return nil, m, statusErr("manifest", resp)
+	}
+	body, err := readBounded(resp.Body, maxManifestBytes)
+	drain(resp)
+	if err != nil {
+		return nil, m, fmt.Errorf("remotecache: manifest: %w", err)
+	}
+	if digestOf(body) != digest {
+		return nil, m, ErrDigestMismatch
+	}
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, m, fmt.Errorf("remotecache: manifest: %w", err)
+	}
+	if m.SchemaVersion != 2 || m.MediaType != ManifestMediaType || m.Config.MediaType != ImageConfigMediaType || len(m.Layers) > maxImageLayers {
+		return nil, m, errors.New("remotecache: the manifest is not a baked image")
+	}
+	var total int64
+	for _, d := range append([]descriptor{m.Config}, m.Layers...) {
+		if !digestRE.MatchString(d.Digest) || d.Size < 0 {
+			return nil, m, errors.New("remotecache: the manifest names a blob that is not sha256")
+		}
+		if total += d.Size; total > r.maxBytes {
+			return nil, m, fmt.Errorf("remotecache: the image passes %d bytes", r.maxBytes)
+		}
+	}
+	return body, m, nil
+}
+
+// ImageLayer is a layer of a baked image as its manifest names it: the compressed blob's digest and size.
+type ImageLayer struct {
+	Digest string
+	Size   int64
+}
+
+// ImageLayers reads the manifest at digest from k's repository (checked against the digest, as
+// PullImage does) and returns its layers, reading no blob. It is what a pull made by the daemon itself
+// is measured against: the daemon fetches the manifest's blobs it does not hold, checking each.
+func (r *Registry) ImageLayers(ctx context.Context, k ImageKey, digest string) ([]ImageLayer, error) {
+	if !k.valid() || !digestRE.MatchString(digest) {
+		return nil, errors.New("remotecache: a read needs an image key and a sha256 digest")
+	}
+	_, m, err := r.readManifest(ctx, k.Repository(r.prefix), digest)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ImageLayer, len(m.Layers))
+	for i, l := range m.Layers {
+		out[i] = ImageLayer{Digest: l.Digest, Size: l.Size}
+	}
+	return out, nil
+}
+
 // PullImage pulls the image at digest from k's repository into tarball, a
 // `docker load` archive whose one name is tag (the name the pulling cell
 // gives its generation, which dockercli.LoadImage then checks). The
@@ -256,41 +340,9 @@ func (r *Registry) PullImage(ctx context.Context, k ImageKey, digest, tarball, t
 		return st, errors.New("remotecache: a pull needs an image key, a sha256 digest and a name")
 	}
 	repo := k.Repository(r.prefix)
-	resp, err := r.request(ctx, http.MethodGet, "/v2/"+repo+"/manifests/"+digest, nil, 0, map[string]string{"Accept": ManifestMediaType})
+	body, m, err := r.readManifest(ctx, repo, digest)
 	if err != nil {
-		return st, fmt.Errorf("remotecache: manifest: %w", err)
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		drain(resp)
-		return st, ErrNotFound
-	}
-	if resp.StatusCode != http.StatusOK {
-		drain(resp)
-		return st, statusErr("manifest", resp)
-	}
-	body, err := readBounded(resp.Body, maxManifestBytes)
-	drain(resp)
-	if err != nil {
-		return st, fmt.Errorf("remotecache: manifest: %w", err)
-	}
-	if digestOf(body) != digest {
-		return st, ErrDigestMismatch
-	}
-	var m manifest
-	if err := json.Unmarshal(body, &m); err != nil {
-		return st, fmt.Errorf("remotecache: manifest: %w", err)
-	}
-	if m.SchemaVersion != 2 || m.MediaType != ManifestMediaType || m.Config.MediaType != ImageConfigMediaType || len(m.Layers) > maxImageLayers {
-		return st, errors.New("remotecache: the manifest is not a baked image")
-	}
-	var total int64
-	for _, d := range append([]descriptor{m.Config}, m.Layers...) {
-		if !digestRE.MatchString(d.Digest) || d.Size < 0 {
-			return st, errors.New("remotecache: the manifest names a blob that is not sha256")
-		}
-		if total += d.Size; total > r.maxBytes {
-			return st, fmt.Errorf("remotecache: the image passes %d bytes", r.maxBytes)
-		}
+		return st, err
 	}
 	var diffIDs []string
 	if po.host != nil {
