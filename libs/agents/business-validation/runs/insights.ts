@@ -3,6 +3,7 @@ import {
     authorsByPr,
     gapFate,
     latestPerPr,
+    metTask,
     standingPerPr,
     NOT_IDENTIFIED,
     notChecked,
@@ -121,8 +122,7 @@ export function summarizeStatus(
             ...(validated.length
                 ? {
                       metRate:
-                          validated.filter((r) => r.passed).length /
-                          validated.length,
+                          validated.filter(metTask).length / validated.length,
                   }
                 : {}),
             ...agreement(prRuns),
@@ -244,7 +244,7 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
         return {
             checked,
             metRate: checked.length
-                ? checked.filter((r) => r.passed).length / checked.length
+                ? checked.filter(metTask).length / checked.length
                 : undefined,
             notInTaskRate: checked.length
                 ? checked.filter((r) =>
@@ -331,7 +331,7 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
         },
         notInTask,
         pullRequests: all.checked.length,
-        met: all.checked.filter((r) => r.passed).length,
+        met: all.checked.filter(metTask).length,
         ...(all.metRate !== undefined ? { metRate: all.metRate } : {}),
         ...(all.notInTaskRate !== undefined
             ? { notInTaskRate: all.notInTaskRate }
@@ -343,7 +343,7 @@ export function summarizeIntent(runs: ValidationRunRecord[]): IntentCockpit {
             .map(([author, group]) => ({
                 author,
                 pullRequests: group.length,
-                metRate: group.filter((r) => r.passed).length / group.length,
+                metRate: group.filter(metTask).length / group.length,
             }))
             .sort((a, b) => b.pullRequests - a.pullRequests),
         ...(all.checked.length
