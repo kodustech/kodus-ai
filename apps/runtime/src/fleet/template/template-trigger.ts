@@ -154,9 +154,32 @@ export class TemplateBuildTrigger {
                 this.d.log?.('template.deferred_to_setup_host', { environmentId: rec.environmentId });
                 return;
             }
-            for (const p of await this.d.imagePoolsOf(rec.organizationId)) await this.start(rec.organizationId, rec.environmentId, p.poolId, p.pool, opts?.refresh);
+            await this.startAll(rec, opts?.refresh);
         } catch (e) {
             this.d.log?.('template.trigger_failed', { environmentId: rec.environmentId, error: (e as Error).message });
+        }
+    }
+
+    /** A build for the setup's environment on every admitted image pool (each start is its own guard: held key, ready template, failure backoff). */
+    private async startAll(rec: EnvironmentSetupRecord, refresh?: string, except?: string): Promise<void> {
+        for (const p of await this.d.imagePoolsOf(rec.organizationId)) if (p.poolId !== except) await this.start(rec.organizationId, rec.environmentId, p.poolId, p.pool, refresh);
+    }
+
+    /**
+     * The host of an environment's own setup is gone and was not adopted (it expired, failed, was abandoned, nobody asked within
+     * ADOPT_WAIT_MS, the pool is not adoptable): the build the setup's end deferred to that host starts the old way, for the admitted
+     * image pools (§8.2.4). Only for the setup the host ran: a newer setup decides for itself. Idempotent with an adoption and with
+     * the rebuild pass: `start` skips a held key, a ready or building template and a lately failed build. Never throws.
+     */
+    async setupHostEnded(req: Omit<SetupHostAdoption, 'providerId' | 'source'>): Promise<void> {
+        try {
+            const rec = await this.d.environmentSetups.get(req.environmentId);
+            if (!rec || rec.organizationId !== req.organizationId || boundKeyOfSetup(rec.organizationId, rec.key) !== req.boundKey) return;
+            if (rec.state !== 'active' || rec.refSource !== 'default_branch') return;
+            this.d.log?.('template.setup_host_ended', { environmentId: req.environmentId, poolId: req.poolId, hostId: req.hostId });
+            await this.startAll(rec);
+        } catch (e) {
+            this.d.log?.('template.trigger_failed', { environmentId: req.environmentId, error: (e as Error).message });
         }
     }
 
@@ -211,7 +234,8 @@ export class TemplateBuildTrigger {
             if (await this.d.store.holds({ organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: inputKey, cellBase }, failedAfter)) return skipped('held');
             let began: boolean | undefined;
             building = true;
-            hold.state = this.run(hold, key, rec, inputKey, { organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, pool, fingerprint: inputKey, adopt: { hostId: req.hostId, providerId: req.providerId, source: req.source, setupKey: rec.key } }, undefined, (b) => (began = b));
+            // The other admitted image pools build the old way once this one ends (the environment's key is one per process, so not before).
+            hold.state = this.run(hold, key, rec, inputKey, { organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, pool, fingerprint: inputKey, adopt: { hostId: req.hostId, providerId: req.providerId, source: req.source, setupKey: rec.key } }, undefined, (b) => (began = b), () => this.startAll(rec, undefined, req.poolId));
             await hold.begun;
             return began === true ? 'adopted' : 'no';
         } catch (e) {
@@ -226,7 +250,7 @@ export class TemplateBuildTrigger {
      * Runs the build under the environment's key and releases the key on every outcome. `onBegun`: told whether the build's row was
      * written (`begun`'s argument; a build that calls it with none counts as written), or never (a refusal before the row).
      */
-    private async run(hold: Hold, key: string, rec: EnvironmentSetupRecord, inputKey: string, req: Omit<BuildTemplateRequest, 'begun'>, refresh: string | undefined, onBegun?: (began: boolean) => void): Promise<void> {
+    private async run(hold: Hold, key: string, rec: EnvironmentSetupRecord, inputKey: string, req: Omit<BuildTemplateRequest, 'begun'>, refresh: string | undefined, onBegun?: (began: boolean) => void, after?: () => Promise<void>): Promise<void> {
         const { organizationId, environmentId, poolId } = req;
         try {
             const r = await this.d.build({ ...req, begun: (began?: boolean) => { onBegun?.(began !== false); hold.markBegun(); } });
@@ -241,6 +265,8 @@ export class TemplateBuildTrigger {
         } finally {
             this.release(key, hold);
         }
+        // Once the key is free: the work the build's end leaves to do (the other pools of an adopted setup). Never throws.
+        if (after) await after().catch((e) => this.d.log?.('template.trigger_failed', { environmentId, error: (e as Error).message }));
     }
 
     /**

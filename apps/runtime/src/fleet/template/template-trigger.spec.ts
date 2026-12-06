@@ -777,3 +777,72 @@ describe('adopting the host an environment setup ran on', () => {
         });
     });
 });
+
+describe('a setup host that ends without being adopted, and the pools of one setup', () => {
+    const SETUP_KEY = 'env-1:2026-12-06T14:28:00.000Z';
+    const boundKey = boundKeyOfSetup('org-1', SETUP_KEY);
+    const ended = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', boundKey, hostId: 'ph-1' };
+    const ask = { ...ended, providerId: 'prov-1', source: 'template' as const };
+    const settle = () => new Promise((r) => setImmediate(r));
+
+    function poolsWorld(opts: { pools?: string[]; live?: boolean; rec?: EnvironmentSetupRecord } = {}) {
+        const store = new InMemoryTemplateStore();
+        const builds: any[] = [];
+        const rec = opts.rec ?? record({ key: SETUP_KEY });
+        const pools = (opts.pools ?? ['p', 'q']).map((poolId) => ({ poolId, pool }));
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const trigger = new TemplateBuildTrigger({
+            store,
+            environmentSetups: { get: async () => rec },
+            poolOf: async (poolId) => pools.find((p) => p.poolId === poolId) ?? null,
+            imagePoolsOf: async () => pools,
+            setupHostLive: async () => opts.live ?? false,
+            build: async (req) => {
+                builds.push(req);
+                req.begun?.(true);
+                await gate;
+                return { ok: true, name: 'n', reused: false };
+            },
+        });
+        return { trigger, builds, release };
+    }
+
+    it('starts the build the old way, even while a host of the setup is still up (it is going away); the environment key is one per process, so the other pools follow as they do after onSetupFinished', async () => {
+        const w = poolsWorld({ live: true });
+        await w.trigger.setupHostEnded(ended);
+        expect(w.builds.map((b) => [b.poolId, b.adopt])).toEqual([['p', undefined]]);
+        w.release();
+        await settle();
+        expect(w.trigger.heldKeys()).toBe(0);
+    });
+
+    it("builds nothing for a host of another setup: a newer setup's own finish decides", async () => {
+        const w = poolsWorld({ rec: record({ key: 'env-1:2026-12-06T15:00:00.000Z' }) });
+        await w.trigger.setupHostEnded(ended);
+        expect(w.builds).toEqual([]);
+    });
+
+    it('is idempotent with an adoption that happened: no second build for the same setup and pool while the adopted one runs', async () => {
+        const w = poolsWorld({ pools: ['p'] });
+        expect(await w.trigger.adoptSetupHost(ask)).toBe('adopted');
+        await w.trigger.setupHostEnded(ended);
+        expect(w.builds).toHaveLength(1);
+        expect(w.builds[0].adopt).toBeDefined();
+    });
+
+    it('after adopting for the setup host pool, builds the other admitted image pools once the adopted build ends', async () => {
+        const w = poolsWorld();
+        expect(await w.trigger.adoptSetupHost(ask)).toBe('adopted');
+        expect(w.builds.map((b) => b.poolId)).toEqual(['p']);
+        w.release();
+        await settle();
+        await settle();
+        expect(w.builds.map((b) => [b.poolId, !!b.adopt])).toEqual([['p', true], ['q', false]]);
+    });
+
+    it('never throws, whatever the store does', async () => {
+        const trigger = new TemplateBuildTrigger({ store: new InMemoryTemplateStore(), environmentSetups: { get: async () => Promise.reject(new Error('db down')) }, poolOf: async () => null, imagePoolsOf: async () => [], build: async () => ({ ok: true, name: 'n', reused: false }) });
+        await expect(trigger.setupHostEnded(ended)).resolves.toBeUndefined();
+    });
+});

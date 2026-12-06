@@ -76,6 +76,11 @@ export type AdoptionAnswer = 'adopted' | 'wait' | 'no';
 /** The template build, as the per-run workflow of an environment setup's host sees it. Never throws. */
 export interface SetupHostAdopter {
     adopt(req: SetupHostAdoption): Promise<AdoptionAnswer>;
+    /**
+     * The setup's host is gone and no build adopted it (it ended for any reason: nothing adopted it, the offer timed out, it
+     * expired or failed, the pool is not adoptable): the build starts the old way, for the admitted image pools. Never throws.
+     */
+    ended(req: Omit<SetupHostAdoption, 'providerId' | 'source'>): Promise<void>;
 }
 
 /** The start of a build failure that is the environment's own (its recipe or setup did not bake); any other failure is the platform's. */
@@ -189,6 +194,8 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
     let dd: PerRunHostDeps = d;
     let outcome: PerRunOutcome;
     let failure: HostFailure | undefined;
+    // Set once a template build took the host (serve): the build then owns the template, and nothing is started after the host.
+    const adoption: { source: 'template' | 'base'; adopted: boolean } = { source: 'base', adopted: false };
     try {
         try {
             if (!provider) throw new HostFailed('provider_unavailable');
@@ -243,7 +250,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 if (!(await waitRegistered(cur, providerId, provider, pool, replacedRunningAt, dd, t))) throw new HostFailed('registration_timeout');
             }
             await dd.step('pool.ok', () => dd.store.recordPoolOutcome(poolId, { ok: true }), FLEET_STEP_RETRY);
-            outcome = warm ? await keepWarm(cur, pool, provider, providerId, template!, templateReq, dd, t) : await serve(cur, pool, provider, providerId, startedAt, dd, t, adoptable ? { source: template ? 'template' : 'base' } : undefined);
+            outcome = warm ? await keepWarm(cur, pool, provider, providerId, template!, templateReq, dd, t) : await serve(cur, pool, provider, providerId, startedAt, dd, t, adoptable ? Object.assign(adoption, { source: template ? 'template' : 'base' }) : undefined);
         } catch (e) {
             if (e instanceof RunNoLongerAsks) {
                 outcome = { outcome: 'served' };
@@ -257,7 +264,18 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
         }
     } finally {
         // Whatever happened above, including a failure record that did not go through.
-        await teardown(cur.hostId, providerId, provider, dd, failure);
+        try {
+            await teardown(cur.hostId, providerId, provider, dd, failure);
+        } finally {
+            // An environment setup's host that no build adopted: its deferred template build starts now, the old way (§8.2.4). After the
+            // teardown, so the build finds the host's room; never fails the workflow.
+            if (d.adopter && isSetupKey(boundKey) && !adoption.adopted) {
+                const { organizationId, poolId: pid } = input;
+                await d
+                    .step('adopt.ended', () => d.adopter!.ended({ organizationId, environmentId: input.environmentId ?? '', poolId: pid, boundKey, hostId }), FLEET_STEP_RETRY)
+                    .catch((e) => d.log?.('fleet.host.adopt_ended_failed', { hostId, error: (e as Error).message }));
+            }
+        }
     }
     return outcome;
 }
@@ -603,13 +621,12 @@ async function waitRegistered(cur: PerRunHostInput, providerId: string, provider
  * host; while the build holds its row `building` the host stays (past the Run ceiling, and with the cell gone: the seal stops it),
  * and the teardown below ends it once the row ends, whatever the build's outcome.
  */
-async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvider, providerId: string, startedAt: number, d: PerRunHostDeps, t: PerRunTiming, adopt?: { source: 'template' | 'base' }): Promise<PerRunOutcome> {
+async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvider, providerId: string, startedAt: number, d: PerRunHostDeps, t: PerRunTiming, adopt?: { source: 'template' | 'base'; adopted: boolean }): Promise<PerRunOutcome> {
     const until = startedAt + pool.perRun.maxRunMinutes * 60_000;
     const ttl = hostTtlSecondsOf(pool.hostClass);
     let lastExtend = startedAt;
     let waitingSince: number | undefined;
     // The build took the host once: it is never offered again, whatever follows (its row ends, and the host ends with it).
-    let adopted = false;
     for (let i = 0; ; i++) {
         const s = await d.step(
             `serve:${i}`,
@@ -642,12 +659,12 @@ async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvi
             await d.sleep(t.serveCheckMs);
             continue;
         }
-        if (adopt && !adopted && !s.asked && s.claims === 0 && s.pushes === 0) {
+        if (adopt && !adopt.adopted && !s.asked && s.claims === 0 && s.pushes === 0) {
             waitingSince ??= s.now;
             if (s.now - waitingSince <= ADOPT_WAIT_MS) {
                 const answer = await d.step(`adopt:${i}`, () => d.adopter!.adopt({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId: input.poolId, boundKey: input.boundKey, hostId: input.hostId, providerId, source: adopt.source }), FLEET_STEP_RETRY);
                 if (answer === 'adopted' || answer === 'wait') {
-                    adopted = answer === 'adopted';
+                    adopt.adopted = answer === 'adopted';
                     await d.sleep(t.serveCheckMs);
                     continue;
                 }

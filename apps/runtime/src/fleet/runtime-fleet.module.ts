@@ -130,7 +130,8 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                 },
                 imagePoolsOf,
                 // The rebuild pass leaves a setup whose own per-run host is still up: its workflow offers the host to the build as it ends.
-                setupHostLive: (rec) => store.hostLiveForBoundKey(boundKeyOfSetup(rec.organizationId, rec.key)),
+                // Only a host the build can adopt (the image provider's): a setup host of any other pool ends with its setup and builds nothing.
+                setupHostLive: (rec) => store.hostLiveForBoundKey(boundKeyOfSetup(rec.organizationId, rec.key), imageProvider.kind),
                 build: (req) => buildEnvironmentTemplate(req, { store: templateStore, kept: keptHosts, provider: imageProvider, setupHosts, adoptedHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
                 log,
                 metrics: this.metrics,
@@ -172,7 +173,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             metrics: this.metrics,
             log: (msg, fields) => this.logger.write('warn', msg, fields),
             // An environment setup's host is adopted by its template build, where templates are built (§8.2.4); elsewhere it ends as any per-run host.
-            ...(this.templateTrigger ? { adopter: { adopt: (req) => this.templateTrigger!.adoptSetupHost(req) } } : {}),
+            ...(this.templateTrigger ? { adopter: { adopt: (req) => this.templateTrigger!.adoptSetupHost(req), ended: (req) => this.templateTrigger!.setupHostEnded(req) } } : {}),
         });
         await this.engine.launch();
         const engine = this.engine;

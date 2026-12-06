@@ -925,6 +925,15 @@ changes is what the fleet does with its host when the setup ends.
    - `no`: the host ends as before. The reason is logged (`template.adopt_skipped`: `setup_blocked`, `setup_superseded`,
      `not_default_branch`, `org_not_admitted`, `template_ready`, `held`, `environment_busy`, `no_setup`, `pool_gone`;
      `template.skipped` `no_bake_fingerprint`).
+   - **No adoption, no loss of the template.** The setup's end defers the rebuild pass's build (`onSetupFinished`, `template.deferred_to_setup_host`)
+     only while a host of the image provider is still up for the setup's key. When that host ends without being adopted (expired at
+     `maxRunMinutes`, failed or lost, abandoned, `ADOPT_WAIT_MS` gone, or answer `no`), the workflow, after its teardown, tells the build
+     (`SetupHostAdopter.ended`, step `adopt.ended`, `TemplateBuildTrigger.setupHostEnded`; log `template.setup_host_ended`), which starts
+     the build the old way: a `template:<org>/<env>` host and a second setup, for the setup that host ran and only if it is still the
+     environment's current default-branch setup. The same guards apply (held key, ready or building template, failure backoff), so it
+     never doubles an adoption. A setup host of a pool of another provider is never waited for: its setup's end builds as before.
+   - **Other pools.** The environment's build key is one per process, so after an adopted build ends the setup's other admitted image
+     pools are started (`startAll`, the pool of the adopted host excepted); the rebuild pass covers what is still missing.
    - `adopted`: the build wrote its `building` row naming this host as its setup host. While that row is `building` the workflow
      keeps the host: past `maxRunMinutes` (a seal and a 100 GB save outlast it), with its dead-man TTL extended, and with its cell
      gone without failing it (the seal stops the cell on purpose). Once the row ends (ready, failed, or ended by the watchdog) the

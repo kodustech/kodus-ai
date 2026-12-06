@@ -107,8 +107,11 @@ export interface FleetStore {
      * host's per-run workflow keeps it up while this is true; the row ends (ready, failed, or the watchdog's) and the workflow ends the host.
      */
     templateBuildOnHost(hostId: string): Promise<boolean>;
-    /** Whether a host bound to this key is still up and could serve (not terminating, terminated or failed): an environment setup's own host. */
-    hostLiveForBoundKey(boundKey: string): Promise<boolean>;
+    /**
+     * Whether a host bound to this key is still up and could serve (not terminating, terminated or failed): an environment setup's own host.
+     * `provider`: only a host of that provider counts (a setup host of a pool the build cannot adopt is never waited for).
+     */
+    hostLiveForBoundKey(boundKey: string, provider?: string): Promise<boolean>;
     /**
      * PR image pushes still running from the host's cell: a pending PR image whose builder claim on this host was released after
      * its boot, within the hub's push hold (PR_IMAGE_PUSH_HOLD_MS). The cell pushes after the release, so a host destroyed then
@@ -286,8 +289,8 @@ export class PgFleetStore implements FleetStore {
         return r.rows[0]?.building === true;
     }
 
-    async hostLiveForBoundKey(boundKey: string) {
-        const r = await this.db.query(`SELECT EXISTS (SELECT 1 FROM runtime.runtime_hosts WHERE bound_key = $1 AND state IN ('requested', 'provisioning', 'bootstrapping', 'ready')) AS live`, [boundKey]);
+    async hostLiveForBoundKey(boundKey: string, provider?: string) {
+        const r = await this.db.query(`SELECT EXISTS (SELECT 1 FROM runtime.runtime_hosts WHERE bound_key = $1 AND ($2::text IS NULL OR provider = $2) AND state IN ('requested', 'provisioning', 'bootstrapping', 'ready')) AS live`, [boundKey, provider ?? null]);
         return r.rows[0]?.live === true;
     }
 

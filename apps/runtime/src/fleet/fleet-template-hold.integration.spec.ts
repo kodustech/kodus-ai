@@ -44,6 +44,8 @@ const SETUP_KEY = 'setup:org-a/0123456789abcdef0123456789abcdef';
         expect(await store.hostLiveForBoundKey(SETUP_KEY)).toBe(false);
         await store.insertHost({ hostId: 'ph-1', poolId: 'p', provider: 'agent37', boundKey: SETUP_KEY, organizationId: 'org-a' });
         expect(await store.hostLiveForBoundKey(SETUP_KEY)).toBe(true);
+        expect(await store.hostLiveForBoundKey(SETUP_KEY, 'agent37')).toBe(true);
+        expect(await store.hostLiveForBoundKey(SETUP_KEY, 'aws')).toBe(false);
         await store.moveHost('ph-1', 'ready', 'registered');
         expect(await store.hostLiveForBoundKey(SETUP_KEY)).toBe(true);
         expect(await store.hostLiveForBoundKey('setup:org-a/ffffffffffffffffffffffffffffffff')).toBe(false);

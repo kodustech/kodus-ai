@@ -139,8 +139,8 @@ export class InMemoryFleetStore implements FleetStore {
     async templateBuildOnHost(hostId: string) {
         return this.buildingOnHost.has(hostId);
     }
-    async hostLiveForBoundKey(boundKey: string) {
-        return [...this.hosts.values()].some((h) => h.boundKey === boundKey && ['requested', 'provisioning', 'bootstrapping', 'ready'].includes(h.state));
+    async hostLiveForBoundKey(boundKey: string, provider?: string) {
+        return [...this.hosts.values()].some((h) => h.boundKey === boundKey && (!provider || h.provider === provider) && ['requested', 'provisioning', 'bootstrapping', 'ready'].includes(h.state));
     }
     async prPushesOnHost(hostId: string) {
         return this.pushes.get(hostId) ?? 0;

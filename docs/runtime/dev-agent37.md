@@ -106,7 +106,7 @@ The Runtime planner calls the product LLM gateway on `kodus-api`, which uses the
 3. The environment's template builds after the setup (`select state from runtime.runtime_env_templates order by updated_at desc limit 1` in `kodus_runtime` shows `building`, then `ready`). You do not have to wait for it: a Run asked meanwhile waits for the template, within its own deadline, and its page says "waiting for the environment to be prepared". If the build ends `failed`, the Run ends `could_not_boot` with a blocker that says the environment's setup failed; fix the setup and run it again.
 4. Comment `@kody runtime` on a pull request of that repository.
 
-The worker and fleet restart with the stack (step 5 above), and the dev stack's `RUNTIME_RELEASE_VERSION` defaults to `development`. A shared or long-lived stack with Runs in flight needs a new `RUNTIME_RELEASE_VERSION` for this release (new durable steps: `uncovered:unreachable`, `template.build:<n>`, `clock.after_template`, `template.after`, `adopt:<n>`, `extend:<n>`; `run-path.md` section 5), or it must be deployed with no Run in flight.
+The worker and fleet restart with the stack (step 5 above), and the dev stack's `RUNTIME_RELEASE_VERSION` defaults to `development`. A shared or long-lived stack with Runs in flight needs a new `RUNTIME_RELEASE_VERSION` for this release (new durable steps: `uncovered:unreachable`, `template.build:<n>`, `clock.after_template`, `template.after`, `adopt:<n>`, `adopt.ended`, `extend:<n>`; `run-path.md` section 5), or it must be deployed with no Run in flight.
 
 ## Manual steps
 

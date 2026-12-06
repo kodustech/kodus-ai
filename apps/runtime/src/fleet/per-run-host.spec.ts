@@ -1101,6 +1101,7 @@ describe('the perRun host of an environment setup, with a template build that ma
     function adoptWorld(opts: { answers?: Array<'adopted' | 'wait' | 'no'>; template?: string | null; boundKey?: string; adopter?: boolean } = {}) {
         const w = world({ provider: 'agent37', base: 'kodus-cell-r1', boundKey: opts.boundKey ?? SETUP_KEY, template: opts.template });
         const asked: any[] = [];
+        const ended: any[] = [];
         const answers = [...(opts.answers ?? ['adopted'])];
         // What the build does to the world: its row is `building` from the answer `adopted` until `endBuildAt`.
         const build = { endsAt: Infinity, sealsAt: Infinity };
@@ -1112,6 +1113,7 @@ describe('the perRun host of an environment setup, with a template build that ma
                     if (a === 'adopted') w.store.buildingOnHost.add(req.hostId);
                     return a;
                 },
+                ended: async (req) => void ended.push({ ...req, at: w.clock.t, retiredWhenCalled: [...w.hub.retired] }),
             };
         const providerAt: Array<{ at: number; state: string; cell: boolean }> = [];
         const sleep = w.deps.sleep;
@@ -1121,7 +1123,7 @@ describe('the perRun host of an environment setup, with a template build that ma
             if (w.clock.t >= build.endsAt) w.store.buildingOnHost.delete(w.hostId);
             providerAt.push({ at: w.clock.t, state: [...w.provider.hosts.values()][0]?.state ?? 'none', cell: w.store.connected.has(w.hostId) });
         };
-        return { ...w, asked, build, providerAt };
+        return { ...w, asked, ended, build, providerAt };
     }
 
     it('offers the host once its setup has ended (no demand, no claim), keeps it while the build holds its row, then retires and destroys it', async () => {
@@ -1205,12 +1207,51 @@ describe('the perRun host of an environment setup, with a template build that ma
         expect(w.asked.every((a) => a.at < t0 + 12 * MIN || a.at >= t0 + 20 * MIN)).toBe(true);
     });
 
+    it('tells the template build when the host ends without having been adopted, after the host is gone, so it can build the old way', async () => {
+        for (const answers of [['no'], ['wait']] as Array<Array<'no' | 'wait'>>) {
+            const w = adoptWorld({ answers });
+            w.runEndsAt(w.clock.t + 5 * MIN);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect(w.ended).toEqual([expect.objectContaining({ hostId: w.hostId, poolId: w.poolId, boundKey: SETUP_KEY, organizationId: 'org-a', environmentId: 'env-1', retiredWhenCalled: [w.hostId] })]);
+        }
+    });
+
+    it('tells it when the host fails or expires before any offer, and never when the build adopted the host', async () => {
+        const lost = adoptWorld({ answers: ['adopted'] });
+        const t0 = lost.clock.t;
+        lost.runEndsAt(t0 + 60 * MIN);
+        const sleep = lost.deps.sleep;
+        lost.deps.sleep = async (ms) => {
+            await sleep(ms);
+            if (lost.clock.t >= t0 + 30 * MIN) lost.store.connected.delete(lost.hostId);
+        };
+        expect(await runPerRunHost(lost.input, lost.deps)).toEqual({ outcome: 'failed', failure: 'host_lost' });
+        expect(lost.ended).toHaveLength(1);
+
+        const adopted = adoptWorld();
+        adopted.runEndsAt(adopted.clock.t + 5 * MIN);
+        adopted.build.endsAt = adopted.clock.t + 10 * MIN;
+        await runPerRunHost(adopted.input, adopted.deps);
+        expect(adopted.ended).toEqual([]);
+    });
+
+    it('a template build that throws never keeps the host: the teardown has run and the workflow ends served', async () => {
+        const w = adoptWorld({ answers: ['no'] });
+        w.runEndsAt(w.clock.t + 5 * MIN);
+        w.deps.adopter!.ended = async () => {
+            throw new Error('boom');
+        };
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+        expect(w.store.hosts.get(w.hostId)!.state).toBe('terminated');
+    });
+
     it("offers only an environment setup's host: a Run's, a suite shard's, and a host with no adopter are never offered", async () => {
         for (const boundKey of ['run:org-a/r-1', 'suite:org-a/sr-1/0']) {
             const w = adoptWorld({ boundKey });
             w.runEndsAt(w.clock.t + 5 * MIN);
             await runPerRunHost(w.input, w.deps);
             expect(w.asked).toEqual([]);
+            expect(w.ended).toEqual([]);
         }
         const without = adoptWorld({ adopter: false });
         without.runEndsAt(without.clock.t + 5 * MIN);
