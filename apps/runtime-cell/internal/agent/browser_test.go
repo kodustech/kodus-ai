@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -238,6 +239,32 @@ func TestBrowserTargetPicksTheRequestedHTTPExpose(t *testing.T) {
 		if got, ok := pick(&bad); ok {
 			t.Fatalf("%+v was served as %+v", bad, got)
 		}
+	}
+}
+
+// The runner learns which http services the claim exposes, so a page's loopback port can mean one of them.
+func TestBrowserProbeHandsTheRunnerTheClaimsHTTPExposes(t *testing.T) {
+	runner := &stubRunner{}
+	h := newHarness(t, func(c *Config) { c.Browser = runner })
+	runner.t0 = h.clk.Now()
+	h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBrowser}})
+	h.ready("claim-1", func(b *protocol.ClaimAcquireBody) {
+		withApp(b)
+		b.Expose = append(b.Expose,
+			protocol.Expose{Service: "api", Port: 4000, Kind: protocol.ExposeKindHTTP},
+			protocol.Expose{Service: "db", Port: 5432, Kind: protocol.ExposeKindMysql})
+	})
+	body := browserProbeRun(&protocol.EvidenceRequest{Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureBrowser}})
+	if err := h.handle("claim-1", protocol.MessageTypeProbeRun, body); err != nil {
+		t.Fatal(err)
+	}
+	h.conn.next(t, isResult(step1))
+	runner.mu.Lock()
+	spec := runner.spec
+	runner.mu.Unlock()
+	want := []browser.ServicePort{{Service: "app", Port: 3000}, {Service: "api", Port: 4000}}
+	if !reflect.DeepEqual(spec.Exposed, want) {
+		t.Fatalf("exposed %+v", spec.Exposed)
 	}
 }
 

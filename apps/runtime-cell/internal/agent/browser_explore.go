@@ -36,7 +36,7 @@ func (a *Agent) runBrowserExplore(ctx context.Context, c *claims.Claim, b *proto
 	result := protocol.BrowserExploreResult{Status: protocol.BrowserExploreStatusUnavailable, Candidates: []protocol.BrowserExploreCandidate{}}
 	if target, ok := browserTarget(c, b.Request.Target); ok {
 		diagnostic.reason = ""
-		value, err := (browser.Explorer{Runner: a.cfg.BrowserExplore, Redactor: redactorOf(c), Redactions: &redactions}).Run(ctx, browser.RunSpec{ClaimID: c.ID, Workload: m.Workload.MachineID, Service: target.Service, Port: int(target.Port)}, b.Request)
+		value, err := (browser.Explorer{Runner: a.cfg.BrowserExplore, Redactor: redactorOf(c), Redactions: &redactions}).Run(ctx, browserSpec(c, m.Workload.MachineID, target), b.Request)
 		if a.stepCancelled(ctx, c, "browser.explore", b.StepID, ctx.Err()) {
 			return
 		}

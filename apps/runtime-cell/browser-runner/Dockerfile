@@ -50,7 +50,7 @@ WORKDIR /runner
 COPY package.json package-lock.json ./
 COPY --from=dependencies /runner/node_modules/ ./node_modules/
 COPY tar.mjs steps.mjs run-job.mjs runner.mjs network-guard.mjs ./
-COPY agent-browser-client.mjs explore-job.mjs runner-job.mjs agent-browser.json ./
+COPY agent-browser-client.mjs explore-job.mjs runner-job.mjs service-routes.mjs agent-browser.json ./
 
 # Keep package copyright files and browser licenses. Record actual APT versions
 # rather than implying that a pinned base also freezes the security repository.

@@ -7,6 +7,18 @@ test('explore dispatch accepts only its distinct typed job and derives its deadl
  const parsed=impl.parseRunnerJob(input());assert.equal(parsed.mode,'explore');assert.equal(parsed.timeoutMs,1000);assert.deepEqual(parsed.request,input().request);
  for(const changed of [{...input(),provider:'external'},{...input(),origin:'http://evil.example'},{...input(),mode:'chat'},{...input(),request:{...input().request,model:'x'}}]) assert.throws(()=>impl.parseRunnerJob(changed));
 });
+const network={services:{api:'api.svc.kody.internal'},loopback:{8080:{service:'api',port:3000}}};
+test('explore dispatch carries the claim\'s services, checked, and none is the empty network',()=>{
+ assert.deepEqual(impl.parseRunnerJob(input()).network,{services:{},loopback:{}});
+ assert.deepEqual(impl.parseRunnerJob({...input(),network}).network,network);
+ for(const bad of[{services:{api:'api.example.com'}},{services:{}, loopback:{8080:{service:'ghost',port:1}}},null,[],{extra:1}])assert.throws(()=>impl.parseRunnerJob({...input(),network:bad}),/service network/);
+});
+test('replay dispatch carries the claim\'s services, checked',()=>{
+ const job={steps:[{goto:'/'}],origin:'http://app.kody.internal:3000',viewport:{width:640,height:480},timeoutMs:1000};
+ assert.deepEqual(impl.parseRunnerJob({...job,network}).job.network,network);
+ assert.deepEqual(impl.parseRunnerJob(job).job.network,{services:{},loopback:{}});
+ assert.throws(()=>impl.parseRunnerJob({...job,network:{services:{api:'x'}}}),/service network/);
+});
 test('legacy replay dispatch remains its old closed browser job',()=>{
  assert.equal(typeof impl.parseRunnerJob,'function');
  const job={steps:[{goto:'/'}],origin:'http://app.kody.internal:3000',viewport:{width:640,height:480},timeoutMs:1000};

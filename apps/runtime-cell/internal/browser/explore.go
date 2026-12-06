@@ -59,8 +59,9 @@ func (e Explorer) Run(ctx context.Context, spec RunSpec, req protocol.BrowserExp
 	body, err := json.Marshal(struct {
 		Mode    string                         `json:"mode"`
 		Origin  string                         `json:"origin"`
+		Network *Network                       `json:"network,omitempty"`
 		Request protocol.BrowserExploreRequest `json:"request"`
-	}{"explore", origin, req})
+	}{"explore", origin, claimNetwork(e.Runner, spec), req})
 	if err != nil {
 		return empty, err
 	}

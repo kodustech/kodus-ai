@@ -7,7 +7,10 @@
 // The page may only reach the app's service: Chromium resolves no other name
 // (--host-resolver-rules); a request to its own machine (127.0.0.1, localhost)
 // or the app's host on another port is fetched from that service at that port,
-// a public third-party host is aborted, anything else ends the round; service
+// as is a compose service of the claim (http://api:8080) or a loopback port the
+// claim's compose file publishes for another service (the job's `network`,
+// service-routes.mjs); a public third-party host is aborted, anything else
+// (a name the claim has no service for, https, credentials) ends the round; service
 // workers and downloads are off. The container network is the outer
 // lock (the cell's egress refuses this container as a source).
 
@@ -46,7 +49,7 @@ async function main() {
     hard.unref();
     try {
         if (dispatch.mode === 'explore') {
-            const result = await runExplore(dispatch.request, { origin: dispatch.origin, chromium });
+            const result = await runExplore(dispatch.request, { origin: dispatch.origin, network: dispatch.network, chromium });
             await writeOut([...tarEntry('exploration.json', Buffer.from(JSON.stringify(result))), TAR_END]);
             log('exploration.done', { status: result.status, actionsCompleted: result.actionsCompleted, cliCalls: result.cliCalls });
             return;

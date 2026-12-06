@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {checkJob,JobError,kindOf} from './steps.mjs';
 import {AgentBrowserClient} from './agent-browser-client.mjs';
 import {installNetworkGuard} from './network-guard.mjs';
+import {checkNetwork} from './service-routes.mjs';
 // The content part (what the page displays after the steps) has its own
 // bound; the CLI may need a larger stdout bound to return it whole.
 const CONTENT_CHARS=8000,CONTENT_BYTES=1<<20;
@@ -30,10 +31,11 @@ const cssString=value=>value.replace(/[\0-\x1f\x7f"\\]/g,c=>'\\'+c.codePointAt(0
 async function endpoint(){const response=await fetch('http://127.0.0.1:9222/json/version',{signal:AbortSignal.timeout(1000)});if(!response.ok)stop('unavailable');return (await response.json()).webSocketDebuggerUrl;}
 async function scope(browser){const session=await browser.newBrowserCDPSession();try{const {browserContextIds}=await session.send('Target.getBrowserContexts');const {targetInfos}=await session.send('Target.getTargets');return {contexts:browserContextIds,targets:targetInfos.filter(t=>t.type==='page')};}finally{await session.detach().catch(()=>{});}}
 async function boundedCleanup(action){let timer;try{await Promise.race([Promise.resolve().then(action).catch(()=>{}),new Promise(resolve=>{timer=setTimeout(resolve,1000);timer.unref?.();})]);}finally{clearTimeout(timer);}}
-export async function runExplore(raw,{origin,chromium,clientFactory=options=>new AgentBrowserClient(options),getEndpoint=endpoint,now=()=>performance.now(),workRoot='/tmp',setTimer=setTimeout,clearTimer=clearTimeout}={}){
+export async function runExplore(raw,{origin,network:given,chromium,clientFactory=options=>new AgentBrowserClient(options),getEndpoint=endpoint,now=()=>performance.now(),workRoot='/tmp',setTimer=setTimeout,clearTimer=clearTimeout}={}){
     const request=checkExploreRequest(raw);
     const app=new URL(origin);
     if(app.protocol!=='http:'||app.hostname!=='app.kody.internal'||app.username||app.password||app.pathname!=='/'||app.search||app.hash)throw new JobError('invalid exploration origin');
+    const network=checkNetwork(given);
     const started=now(),result={status:'failed',snapshot:'',candidates:[],content:{text:'',truncated:false},actionsCompleted:0,durationMs:0,cliCalls:0,truncated:false};
     const controller=new AbortController();let browser,context,page,client,work,networkGuard,ended=false,denied=false;
     const remaining=()=>Math.max(1,request.timeoutMs-(now()-started));
@@ -52,7 +54,7 @@ export async function runExplore(raw,{origin,chromium,clientFactory=options=>new
         if(ended){await boundedCleanup(()=>browser.close());browser=undefined;active();}active();
         context=await browser.newContext({viewport:request.viewport,serviceWorkers:'block',acceptDownloads:false});
         if(ended){await boundedCleanup(()=>context.close());context=undefined;active();}active();
-        networkGuard=await installNetworkGuard(context,{origin:app.origin,remaining,onDenied:deny});active();
+        networkGuard=await installNetworkGuard(context,{origin:app.origin,network,remaining,onDenied:deny});active();
         page=await context.newPage();active();networkGuard.bindPage(page);
         const initial=await closedWorld();expected={target:initial.targets[0].targetId,context:initial.contexts[0]};
         // Ask Chromium's standard CSS parser directly. Playwright's CSS

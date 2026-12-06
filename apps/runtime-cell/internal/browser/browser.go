@@ -72,6 +72,9 @@ type RunSpec struct {
 	Workload string
 	Service  string
 	Port     int
+	// Exposed are the claim's http exposes (service and port): what a page's loopback port can mean beyond the
+	// target (NetworkFor).
+	Exposed  []ServicePort
 	Deadline time.Duration
 }
 
@@ -215,14 +218,16 @@ type job struct {
 	Origin    string                        `json:"origin"`
 	TimeoutMs int64                         `json:"timeoutMs"`
 	Clock     *string                       `json:"clock,omitempty"`
+	// Network is the claim's other services, when the runner's driver knows them (network.go).
+	Network *Network `json:"network,omitempty"`
 }
 
 // Job is the runner's stdin for a probe whose app listens on port.
 func Job(p protocol.BrowserProbe, port int) ([]byte, error) {
-	return jobFor(p, port, protocol.EvidenceLevelFull)
+	return jobFor(p, port, protocol.EvidenceLevelFull, nil)
 }
 
-func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel) ([]byte, error) {
+func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel, network *Network) ([]byte, error) {
 	return json.Marshal(job{
 		Evidence:  evidence,
 		Steps:     p.Steps,
@@ -230,5 +235,6 @@ func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel) 
 		Origin:    appScheme + "://" + AppHost + ":" + strconv.Itoa(port),
 		TimeoutMs: Session(p).Milliseconds(),
 		Clock:     p.Clock,
+		Network:   network,
 	})
 }

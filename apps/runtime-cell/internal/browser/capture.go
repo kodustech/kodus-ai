@@ -228,7 +228,7 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	if err := Check(req.Probe); err != nil {
 		return nil, err
 	}
-	body, err := jobFor(req.Probe, req.Spec.Port, mode)
+	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Runner, req.Spec))
 	if err != nil {
 		return nil, err
 	}

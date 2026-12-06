@@ -1,6 +1,7 @@
 // Shared observer network policy. A denial is not an application measurement.
 // Install before creating/navigating the owned page; bind it before any action.
 import {JobError} from './steps.mjs';
+import {checkNetwork,loopbackRoute,routedService} from './service-routes.mjs';
 export class NetworkPolicyError extends JobError {
     constructor(){super('browser network policy refused');}
 }
@@ -30,15 +31,21 @@ const LOOPBACK=new Set(['127.0.0.1','localhost','[::1]']);
  * host, so a page calling its own machine (127.0.0.1, localhost: the Firebase emulators, a dev API) or the app's host
  * on another port means the app's service at that port: fetched from it, answered inside the claim.
  */
-export function serviceURL(url,app){
+export function serviceURL(url,app,network={services:{},loopback:{}}){
     if(url.protocol!=='http:'||url.username||url.password)return null;
-    const host=url.hostname.toLowerCase();
-    if(host!==app.hostname.toLowerCase()&&!LOOPBACK.has(host))return null;
-    return `http://${app.hostname}${url.port?':'+url.port:''}${url.pathname}${url.search}`;
+    const host=url.hostname.toLowerCase(),tail=`${url.pathname}${url.search}`,own=`http://${app.hostname}${url.port?':'+url.port:''}${tail}`;
+    if(host===app.hostname.toLowerCase())return own;
+    if(LOOPBACK.has(host)){
+        const route=loopbackRoute(network,url.port||'80');
+        return route?`http://${network.services[route.service]}${route.port===80?'':':'+route.port}${tail}`:own;
+    }
+    const reachable=routedService(network,host);
+    return reachable?`http://${reachable}${url.port?':'+url.port:''}${tail}`:null;
 }
-export async function installNetworkGuard(context,{origin,remaining,onDenied=()=>{},onBlocked=()=>{},setTimer=setTimeout,clearTimer=clearTimeout}){
+export async function installNetworkGuard(context,{origin,remaining,network:given,onDenied=()=>{},onBlocked=()=>{},setTimer=setTimeout,clearTimer=clearTimeout}){
     const app=new URL(origin);
     if(app.protocol!=='http:'||app.origin!==origin)throw new NetworkPolicyError();
+    let network;try{network=checkNetwork(given);}catch{throw new NetworkPolicyError();}
     let owned,denied=false,fenced=false;const pending=new Set();
     const deny=()=>{if(!denied){denied=true;onDenied();}};
     const check=()=>{if(denied)throw new NetworkPolicyError();};
@@ -55,8 +62,9 @@ export async function installNetworkGuard(context,{origin,remaining,onDenied=()=
         let response;
         try{
             const req=route.request(),url=new URL(req.url());
-            if(!denied&&!fenced&&owned&&req.frame().page()===owned&&(url.protocol==='http:'||url.protocol==='https:')&&publicThirdParty(url,app)){onBlocked(url.host);await abort(route);return;}
-            const target=serviceURL(url,app);
+            const target=serviceURL(url,app,network);
+            // A name the claim has a service for is the claim's, never a third party.
+            if(!target&&!denied&&!fenced&&owned&&req.frame().page()===owned&&(url.protocol==='http:'||url.protocol==='https:')&&publicThirdParty(url,app)){onBlocked(url.host);await abort(route);return;}
             if(denied||fenced||!owned||req.frame().page()!==owned||!target){deny();await abort(route);return;}
             if((req.postDataBuffer?.()?.length??0)>1024*1024){deny();await abort(route);return;}
             response=await route.fetch({...(target===req.url()?{}:{url:target}),maxRedirects:0,timeout:Math.max(1,Math.min(UPSTREAM_TIMEOUT_MS,remaining()))});

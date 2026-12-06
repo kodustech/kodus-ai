@@ -3,6 +3,7 @@ package dockergvisor
 import (
 	"time"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
@@ -41,6 +42,11 @@ type machineState struct {
 	// services are the compose services of its last Up and their fixed
 	// addresses on the claim network (Targets).
 	services map[string]string
+	// published are the host ports the checkout's compose file publishes on a
+	// developer's machine, with the service and container port each reaches,
+	// read before the Up dropped the bindings. A browser page that calls
+	// 127.0.0.1:<port> means that service (browser.NetworkFor).
+	published map[int]compose.HostBinding
 	// exec is where its exec steps run, its public service's container;
 	// nil when the last Up named none (Exec).
 	exec *execTarget

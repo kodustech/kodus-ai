@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/browser"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 )
 
@@ -79,6 +82,66 @@ func TestBrowserRunnerStartsAnIsolatedContainerPerRound(t *testing.T) {
 	// Removed after the round, whatever ended it.
 	if last := (*calls)[len(*calls)-1].args; last[0] != "rm" || last[1] != "-f" || !strings.HasPrefix(last[2], "kodus-browser-claim-1-") {
 		t.Fatalf("last call %v", last)
+	}
+}
+
+// Every service of the claim gets a name in the runner, one --add-host each at the service's fixed address, so a page
+// that calls http://db:5432 or localhost:<published port> is fetched from that service and nothing else resolves.
+func TestBrowserRunnerNamesEveryServiceOfTheClaim(t *testing.T) {
+	d, calls, exec := browserDriver(t)
+	d.mu.Lock()
+	d.machineLocked("kodus-claim-1-workload").services["Bad_Name"] = "10.213.5.12"
+	d.machineLocked("kodus-claim-1-workload").services["api"] = "10.213.5.13"
+	d.mu.Unlock()
+	r := BrowserRunner{Driver: d, Image: browserImage, Exec: exec}
+	if err := r.Run(context.Background(), browser.RunSpec{ClaimID: "claim-1", Workload: "kodus-claim-1-workload", Service: "app", Port: 3000, Deadline: time.Minute}, nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	run := strings.Join((*calls)[0].args, " ")
+	for _, want := range []string{
+		"--add-host app.kody.internal:10.213.5.10", "--add-host app.svc.kody.internal:10.213.5.10",
+		"--add-host db.svc.kody.internal:10.213.5.11", "--add-host api.svc.kody.internal:10.213.5.13",
+	} {
+		if !strings.Contains(run, want) {
+			t.Fatalf("runner argv lacks %q: %s", want, run)
+		}
+	}
+	if strings.Contains(run, "Bad_Name") || strings.Contains(run, "bad_name") || strings.Contains(run, "10.213.5.12") {
+		t.Fatalf("a service name the runner refuses was named: %s", run)
+	}
+}
+
+// The driver tells the browser package what it knows: the services that are up and the host ports the checkout's
+// compose file published (read before the Up dropped them).
+func TestBrowserRunnerListsTheClaimsServicesAndPublishedPorts(t *testing.T) {
+	d, _, _ := browserDriver(t)
+	d.mu.Lock()
+	d.machineLocked("kodus-claim-1-workload").published = map[int]compose.HostBinding{8080: {Service: "db", Port: 5432}}
+	d.mu.Unlock()
+	known, ok := (BrowserRunner{Driver: d, Image: browserImage}).Services(browser.RunSpec{ClaimID: "claim-1", Workload: "kodus-claim-1-workload", Service: "app", Port: 3000})
+	if !ok {
+		t.Fatal("no services")
+	}
+	if want := []string{"app", "db"}; !slices.Equal(slices.Sorted(slices.Values(known.Names)), want) {
+		t.Fatalf("names %v", known.Names)
+	}
+	if got := known.Published[8080]; got != (browser.ServicePort{Service: "db", Port: 5432}) {
+		t.Fatalf("published %v", known.Published)
+	}
+	if _, ok := (BrowserRunner{Driver: d, Image: browserImage}).Services(browser.RunSpec{ClaimID: "claim-1", Workload: "kodus-nobody", Service: "app"}); ok {
+		t.Fatal("a machine that is not up has services")
+	}
+}
+
+// What the boot records is read from the compose file the agent gave Up, the one that still has the checkout's ports
+// (the sandbox drops them from what compose runs); a file that does not parse names nothing.
+func TestPublishedPortsReadsTheFileTheAgentGaveUp(t *testing.T) {
+	got := publishedPorts([]byte("services:\n  api:\n    ports: [\"8080:3000\"]\n  web:\n    ports: [\"3000\"]\n"))
+	if want := (map[int]compose.HostBinding{8080: {Service: "api", Port: 3000}}); !maps.Equal(got, want) {
+		t.Fatalf("got %v", got)
+	}
+	if got := publishedPorts([]byte("services: [unclosed")); got != nil {
+		t.Fatalf("an unreadable file named %v", got)
 	}
 }
 

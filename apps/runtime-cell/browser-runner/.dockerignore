@@ -10,4 +10,5 @@
 !agent-browser-client.mjs
 !explore-job.mjs
 !runner-job.mjs
+!service-routes.mjs
 !agent-browser.json

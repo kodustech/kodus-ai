@@ -723,6 +723,7 @@ func (b *projectBoot) record() error {
 	d.mu.Lock()
 	m := d.machineLocked(ref.MachineID)
 	m.services, m.exec, m.targets, m.repoExec = services, nil, targets, repoExec
+	m.published = publishedPorts(b.composeFile)
 	m.built = maps.Clone(b.opts.Built)
 	if ok {
 		m.exec = &at
@@ -743,6 +744,7 @@ func (b *projectBoot) record() error {
 func (b *projectBoot) recordSpare() error {
 	sp := b.sp
 	sp.services, sp.targets, sp.repoExec, sp.sources = map[string]string{}, map[string]execTarget{}, map[string]execTarget{}, nil
+	sp.published = publishedPorts(b.composeFile)
 	containers := map[string]dockercli.Container{}
 	for i := range b.cs {
 		c := &b.cs[i]

@@ -6,6 +6,7 @@ Reads a checkout's docker compose project and adapts it to run on a cell, as dat
 - Loading: `project.go` `Load` (a recipe's files laid over each other in order, or the first of `DefaultFiles`; `ErrNoComposeFile`), `FromYAML`, `SingleService`; `overlay.go` the compose merge rules with `!reset` and `!override`; `NamedVolumes`, `ServiceNames`.
 - Profiles: `profiles.go` `ActivateProfiles` keeps what compose would start and refuses a dependency left behind.
 - Side-by-side adaptations: `adapt.go` `PublishOnLoopback`, `DropContainerNames`, `AddLabels` (refuses the reserved prefix), `AddEnvironment` (the recipe's value wins, `$` escaped), `NameBuiltImagesAfterProject`, `MakeExternalVolumesPrivate`, `MakeExternalNetworksPrivate`.
+- `hostports.go` `HostBindings`: the host ports the checkout's compose file publishes (service and container port each reaches), read before the Up drops them; the browser runner maps a page's `127.0.0.1:<port>` to that service. Only certain bindings: a `${NAME:-8080}` takes its default (the cell passes no environment), a host port two services publish, an unset variable, udp and a mismatched range are dropped.
 - A recipe's fake services: `fakes.go` `AddRecipeFakes` (validated whole before it applies, `FakeComposeError`).
 - A Run's V8 coverage env: `node_coverage.go` `AddNodeCoverage` (services whose image name is Node's and that build nothing; the agent, before the Up), `AddBuiltNodeCoverage` (built services whose image config runs Node, `IsNodeImageConfig`: `NODE_VERSION`, or a command starting with node, npm, npx, pnpm, yarn or tsx; the driver, after the build), `PreloadSource`.
 
@@ -29,7 +30,7 @@ Reads a checkout's docker compose project and adapts it to run on a cell, as dat
 
 ## Module map
 
-Files (6, tests apart): `adapt.go`, `fakes.go`, `node_coverage.go`, `overlay.go`, `profiles.go`, `project.go`
+Files (7, tests apart): `adapt.go`, `fakes.go`, `hostports.go`, `node_coverage.go`, `overlay.go`, `profiles.go`, `project.go`
 
 Imports these Runtime modules:
 

@@ -155,7 +155,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         // A public third-party host the page asked for (CDN, tag manager) was aborted: named once, host only.
         const blockedHosts=new Set();
         const onBlocked=host=>{if(blockedHosts.size<32&&!blockedHosts.has(host)){blockedHosts.add(host);log('network.blocked',{host:host.slice(0,253)});}};
-        networkGuard=await installNetworkGuard(context,{origin:job.origin,remaining:()=>job.timeoutMs-now(),onDenied:rejectDenied,onBlocked});
+        networkGuard=await installNetworkGuard(context,{origin:job.origin,network:job.network,remaining:()=>job.timeoutMs-now(),onDenied:rejectDenied,onBlocked});
         active();
         if (full) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
         const page = await context.newPage(); active();networkGuard.bindPage(page);

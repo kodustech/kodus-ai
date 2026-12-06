@@ -81,3 +81,53 @@ test('a loopback request from another page, or past the fence, is still terminal
 for(const url of['http://10.0.0.7/','http://cypress:8080/','http://api.kody.internal/','http://other.kody.internal:3000/','http://svc.local/','https://127.0.0.1:9099/','https://app.kody.internal:3000/','http://user:pw@127.0.0.1:9099/','http://user:pw@app.kody.internal:3000/','http://foo.localhost:3000/'])test(`a request to ${url} is still terminal`,async()=>{
  const f=await fixture();await f.handle({url});assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));
 });
+
+// A page under test reaches every service of its own environment as it does on a developer machine: its own machine
+// (127.0.0.1) at the port that service publishes, or the compose service's name. The claim's services are a closed map
+// the cell sends in the job; a name outside it is a real backend this claim does not have, and stays terminal.
+const network={services:{api:'api.svc.kody.internal',web:'web.svc.kody.internal',db_1:'db_1.svc.kody.internal','api.dev':'api.dev.svc.kody.internal'},loopback:{8080:{service:'api',port:3000},9099:{service:'web',port:9099}}};
+const fetched=f=>f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch');
+for(const [url,target]of[
+ ['http://localhost:8080/v1/users?x=1','http://api.svc.kody.internal:3000/v1/users?x=1'],
+ ['http://127.0.0.1:8080/health','http://api.svc.kody.internal:3000/health'],
+ ['http://[::1]:9099/emulator/v1','http://web.svc.kody.internal:9099/emulator/v1'],
+ ['http://api:8080/v1/users','http://api.svc.kody.internal:8080/v1/users'],
+ ['http://API:8080/v1/users','http://api.svc.kody.internal:8080/v1/users'],
+ ['http://api/v1','http://api.svc.kody.internal/v1'],
+ ['http://db_1:5432/x','http://db_1.svc.kody.internal:5432/x'],
+ ['http://api.dev:80/x','http://api.dev.svc.kody.internal/x'],
+])test(`with the claim's services, ${url} is fetched from ${target}`,async()=>{
+ const f=await fixture({},{network});await f.handle({url});f.guard.check();
+ assert.equal(f.denials(),0);assert.deepEqual(fetched(f),[['fetch',{url:target,maxRedirects:0,timeout:3000}]]);assert.ok(f.calls.includes('fulfill'));
+});
+test('a loopback port no service publishes still reaches the target service',async()=>{
+ const f=await fixture({},{network});await f.handle({url:'http://localhost:5001/fn'});f.guard.check();
+ assert.deepEqual(fetched(f),[['fetch',{url:'http://app.kody.internal:5001/fn',maxRedirects:0,timeout:3000}]]);
+});
+test('the app\'s own host does not move with the loopback map',async()=>{
+ const f=await fixture({},{network});await f.handle({url:'http://app.kody.internal:8080/x'});f.guard.check();
+ assert.deepEqual(fetched(f),[['fetch',{maxRedirects:0,timeout:3000}]]);
+});
+test('a service name is routed, not aborted as a public third party',async()=>{
+ const blocked=[];const f=await fixture({},{network,onBlocked:h=>blocked.push(h)});await f.handle({url:'http://api.dev/x'});f.guard.check();
+ assert.deepEqual(blocked,[]);assert.equal(fetched(f).length,1);
+});
+test('a public third party is still aborted without a denial when the claim has services',async()=>{
+ const blocked=[];const f=await fixture({},{network,onBlocked:h=>blocked.push(h)});await f.handle({url:'https://www.googletagmanager.com/gtm.js'});f.guard.check();
+ assert.equal(f.denials(),0);assert.deepEqual(blocked,['www.googletagmanager.com']);assert.equal(fetched(f).length,0);
+});
+// Not in the closed map, or not plain http without credentials: terminal, an aborted call to a real backend would make both sides look alike.
+for(const url of['http://cypress:8080/','http://ghost/','http://api.svc.kody.internal:3000/','http://web.svc.kody.internal/','https://api:8080/','https://localhost:8080/','http://user:pw@api:8080/','http://user:pw@localhost:8080/','http://apix:8080/','http://10.0.0.7:8080/'])test(`with the claim's services, ${url} is still terminal`,async()=>{
+ const f=await fixture({},{network});await f.handle({url});assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);assert.equal(fetched(f).length,0);
+});
+test('a service call from another page, or past the fence, is terminal',async()=>{
+ const f=await fixture({},{network});await f.handle({url:'http://api:8080/',owner:{}});assert.throws(()=>f.guard.check());assert.equal(fetched(f).length,0);
+ const g=await fixture({},{network});await g.guard.finish();await g.handle({url:'http://api:8080/'});assert.equal(fetched(g).length,0);
+});
+test('without a network a service name is as foreign as before',async()=>{
+ const f=await fixture();await f.handle({url:'http://api:8080/'});assert.throws(()=>f.guard.check());assert.equal(fetched(f).length,0);
+});
+test('a network the guard is given is checked: a reachable name outside the cell\'s suffix refuses the install',async()=>{
+ const context=new EventEmitter();context.routeWebSocket=async()=>{};context.route=async()=>{};
+ await assert.rejects(impl.installNetworkGuard(context,{origin,remaining:()=>5000,network:{services:{api:'api.example.com'}}}),/browser network policy refused/);
+});

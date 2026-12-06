@@ -4,7 +4,7 @@ import { test } from 'node:test';
 const impl = await import('./explore-job.mjs').catch(()=>({}));
 const req = () => ({steps:[{goto:'/'},{fill:['#name','--config evil']}],viewport:{width:640,height:480},timeoutMs:3000});
 const origin='http://app.kody.internal:3000';
-function fake({failure,deny,redirect=false,frames=1,targets=1,huge=false,content='- main\n  - status\n    - StaticText "Order for widget placed"',contentError}={}){
+function fake({failure,deny,via,redirect=false,frames=1,targets=1,huge=false,content='- main\n  - status\n    - StaticText "Order for widget placed"',contentError}={}){
  const calls=[];const page={frames:()=>Array.from({length:frames},()=>({})),locator:()=>({count:async()=>0}),close:async()=>calls.push(['page.close'])};
  const context=new EventEmitter();let route;
  context.route=async(_pattern,handler)=>{route=handler;calls.push(['route'])};context.routeWebSocket=async()=>calls.push(['websocket.guard']);
@@ -16,9 +16,9 @@ function fake({failure,deny,redirect=false,frames=1,targets=1,huge=false,content
   calls.push(['cli',tokens]);requestCount++;
   if(tokens[0]==='close')return {};
   if(failure&&requestCount===failure){const e=new Error('PRIVATE stderr');e.status='timeout';throw e}
-  if(tokens[0]==='open'&&(deny||redirect)){
+  if(tokens[0]==='open'&&(deny||redirect||via)){
    const response={status:()=>redirect?302:200,headers:()=>({}),dispose:async()=>calls.push(['response.dispose'])};
-   await route({request:()=>({url:()=>deny?'http://other.kody.internal:3000/leak':origin+'/',frame:()=>({page:()=>page})}),abort:async()=>calls.push(['abort']),fetch:async()=>{calls.push(['fetch']);return response},fulfill:async()=>calls.push(['fulfill'])});
+   await route({request:()=>({url:()=>via??(deny?'http://other.kody.internal:3000/leak':origin+'/'),frame:()=>({page:()=>page})}),abort:async()=>calls.push(['abort']),fetch:async options=>{calls.push(['fetch']);calls.push(['fetch.url',options?.url]);return response},fulfill:async()=>calls.push(['fulfill'])});
   }
   if(tokens[0]==='snapshot'&&tokens.includes('-i'))return {snapshot:huge?'x'.repeat(9000):'- textbox Name [ref=e1]',refs:{e1:{role:'textbox',name:'Name'}}};
   if(tokens[0]==='snapshot'){if(contentError)throw contentError;return {snapshot:content,refs:{e1:{role:'textbox',name:'Name'}}};}
@@ -47,6 +47,24 @@ test('first denial ends the job without navigation recovery, remaining actions o
  const f=fake({deny:true});const result=await run(f);
  assert.equal(result.status,'blocked');assert.equal(result.actionsCompleted,0);assert.deepEqual(result.candidates,[]);
  assert.equal(f.calls.filter(x=>x[0]==='cli'&&x[1][0]!=='close').length,1);assert.ok(!f.calls.some(x=>x[0]==='fetch'));
+});
+// Exploration reaches the claim's services the way a replay does: the page's API by loopback port or by service name.
+const services={api:'api.svc.kody.internal'},network={services,loopback:{8080:{service:'api',port:3000}}};
+for(const [via,target]of[['http://localhost:8080/v1/me','http://api.svc.kody.internal:3000/v1/me'],['http://api:8080/v1/me','http://api.svc.kody.internal:8080/v1/me']])test(`exploration fetches ${via} from the claim's service`,async()=>{
+ const f=fake({via});const result=await run(f,req(),{network});
+ assert.equal(result.status,'observed');assert.deepEqual(f.calls.find(x=>x[0]==='fetch.url'),['fetch.url',target]);assert.ok(f.calls.some(x=>x[0]==='fulfill'));
+});
+for(const via of['http://ghost:8080/v1/me','http://other.kody.internal:8080/v1/me','https://api:8080/v1/me'])test(`exploration still ends on ${via}, a host the claim has no service for`,async()=>{
+ const f=fake({via});const result=await run(f,req(),{network});
+ assert.equal(result.status,'blocked');assert.ok(!f.calls.some(x=>x[0]==='fetch'));
+});
+test('exploration refuses a network that is not the closed map before any browser starts',async()=>{
+ const f=fake();await assert.rejects(run(f,req(),{network:{services:{api:'api.example.com'}}}),/invalid service network/);
+ assert.ok(!f.calls.some(x=>x[0]==='launch'));
+});
+test('exploration passes the claim\'s services to Chromium\'s resolver untouched: only the app host is excluded',async()=>{
+ const f=fake();await run(f,req(),{network});
+ assert.ok(f.calls.find(x=>x[0]==='launch')[1].args.includes('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE app.kody.internal'));
 });
 test('redirect is unsupported, aborts the job and disposes the fetched response',async()=>{
  const f=fake({redirect:true});const result=await run(f);

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
@@ -83,6 +84,7 @@ type spareState struct {
 	// takes over.
 	sources                              []string
 	services                             map[string]string
+	published                            map[int]compose.HostBinding
 	exec                                 *execTarget
 	targets, repoExec                    map[string]execTarget
 	restoredData, seedAtInit, seedInData bool
@@ -243,7 +245,7 @@ func (d *Driver) TakeSpare(ctx context.Context, ref driver.MachineRef) (sources 
 	d.mu.Lock()
 	m = d.machineLocked(ref.MachineID)
 	m.project, m.block = sp.project, sp.block
-	m.services, m.exec, m.targets, m.repoExec = sp.services, sp.exec, sp.targets, sp.repoExec
+	m.services, m.published, m.exec, m.targets, m.repoExec = sp.services, sp.published, sp.exec, sp.targets, sp.repoExec
 	m.restoredData, m.seedAtInit, m.seedInData = sp.restoredData, sp.seedAtInit, sp.seedInData
 	m.reset, m.draining = nil, drained
 	timing := driver.BootTiming{Kind: "reset", At: at, TotalMs: total, DownMs: killMs, Phases: []driver.BootPhase{{Name: "swap to the warm spare", Ms: total}}}

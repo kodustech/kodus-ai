@@ -6,6 +6,7 @@ Browser probes (ADR-071) in the cell's browser runner: a Kodus image, pinned by 
 - `browser.go` `Check`: the closed list (S-31) before any container starts: one kind per step, paths on the app, no internal selector engine, a plain key name, no role. `Job`, `Session` (bounded by `MaxSession`, so the video is too), `AppHost`.
 - `capture.go` `Capture.Run`: one round: the runner, the tar stream held to the design's bounds, the HAR and trace scanned and refused or trimmed when they carry a credential, the console and network clipped to fit a `step.result` frame, the baseline screenshots read by signed GET without redirects.
 - `explore.go` `Explorer.Run`, `CheckExploreRequest`: the same isolated runner for exploration; it returns no probe result, coverage or artifacts, and its observations never enter the replay gate.
+- `network.go` `NetworkFor`, `PickServices`, `ServiceHost`, `ServiceLister`: the job's closed map of the claim's services, so a page reaches every service of its own environment as on a developer's machine. A service is named `<service>.svc.kody.internal` in the runner (the driver writes one `--add-host` per service `PickServices` picks; the page never sees that name). A loopback port P means, in order: the service whose compose `ports:` publishes host port P (container port it maps to), the one exposed http service listening on P, else the target service at P (the runner's fallback, so not listed). A port two exposed services share, a service that is not up and a port outside 1-65535 are not routed. At most 64 services and 64 loopback routes, lowest ports first. `Requests` (the route log) still counts only the target's host:port: a `RequestLogEntry` has no service, so other services' routes would be read as the target's; their calls stay in the network list and the HAR.
 - `pixeldiff.go` `Diff`, `PixelDiff.Ratio`, `EncodePNG`, `DefaultTolerance`.
 - The ports it is given: `Runner` (`ErrJobRefused` is the runner's exit 2) and `Redactor`.
 
@@ -16,7 +17,7 @@ Browser probes (ADR-071) in the cell's browser runner: a Kodus image, pinned by 
 
 ## Rules and limits
 - Images and video cannot be redacted: the runner only ever sees the environment's seed data.
-- Nothing here takes page script from the probe: the steps are checked against the closed list here and again in the runner (`browser-runner/steps.mjs`). A change to the list is a change to both.
+- Nothing here takes page script from the probe: the steps are checked against the closed list here and again in the runner (`browser-runner/steps.mjs`). A change to the list is a change to both. The same goes for the service map (`network.go` and `browser-runner/service-routes.mjs`): a name that is not in the closed map, https, a credentialed URL and a WebSocket to another service stay terminal in the guard.
 - Every artifact has a bound: screenshot dimensions and decode memory before a diff, a trace's uncompressed size (a zip bomb stops there), the result within one frame.
 
 ## Where new code goes
@@ -29,7 +30,7 @@ Browser probes (ADR-071) in the cell's browser runner: a Kodus image, pinned by 
 
 ## Module map
 
-Files (4, tests apart): `browser.go`, `capture.go`, `explore.go`, `pixeldiff.go`
+Files (5, tests apart): `browser.go`, `capture.go`, `explore.go`, `network.go`, `pixeldiff.go`
 
 Imports these Runtime modules:
 

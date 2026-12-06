@@ -29,3 +29,23 @@ test('browser payload is explicitly limited and package installation stays in a 
     assert.match(file, /npm ci .*--ignore-scripts/);
     assert.match(final, /USER 10001:10001/);
 });
+
+// A module the runner imports that the image does not carry fails at start, in every round of every customer.
+test('every module the runner imports is in the build context and copied into the image', async () => {
+    const dockerfile = await readFile(new URL('./Dockerfile', import.meta.url), 'utf8');
+    const ignore = (await readFile(new URL('./.dockerignore', import.meta.url), 'utf8')).split('\n');
+    const copied = new Set(dockerfile.split('\n').filter((line) => /^COPY [^-]/.test(line)).flatMap((line) => line.split(/\s+/).slice(1, -1)));
+    const seen = new Set(), queue = ['runner.mjs'];
+    while (queue.length) {
+        const name = queue.pop();
+        if (seen.has(name)) continue;
+        seen.add(name);
+        const source = await readFile(new URL(`./${name}`, import.meta.url), 'utf8');
+        for (const match of source.matchAll(/from\s*['"]\.\/([a-z0-9-]+\.mjs)['"]/g)) queue.push(match[1]);
+    }
+    assert.ok(seen.has('service-routes.mjs'), 'the walk reaches the service routes');
+    for (const name of seen) {
+        assert.ok(ignore.includes(`!${name}`), `${name} is not in .dockerignore's allow list`);
+        assert.ok(copied.has(name), `${name} is not copied into the image`);
+    }
+});

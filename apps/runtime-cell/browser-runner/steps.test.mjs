@@ -16,6 +16,15 @@ test('the job is the closed list: anything else is refused', () => {
     assert.throws(() => checkJob({ ...job([{ goto: '/' }]), timeoutMs: 120_000 }), JobError);
 });
 
+test('the job carries the claim\'s services as a checked closed map, the empty one when it sends none', () => {
+    const network = { services: { api: 'api.svc.kody.internal' }, loopback: { 8080: { service: 'api', port: 3000 } } };
+    assert.deepEqual(checkJob(job([{ goto: '/' }])).network, { services: {}, loopback: {} });
+    assert.deepEqual(checkJob({ ...job([{ goto: '/' }]), network }).network, network);
+    for (const bad of [{ services: { api: 'api.example.com' } }, { services: {}, loopback: { 80: { service: 'x', port: 1 } } }, [], 'x', null]) {
+        assert.throws(() => checkJob({ ...job([{ goto: '/' }]), network: bad }), JobError, JSON.stringify(bad));
+    }
+});
+
 function fakePage(texts) {
     const calls = [];
     const locator = (sel) => ({

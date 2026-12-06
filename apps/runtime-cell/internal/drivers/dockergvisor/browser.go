@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/browser"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
@@ -62,6 +65,32 @@ const browserUser = "10001:10001"
 // exitJobRefused is the runner's exit status for a job outside the closed list.
 const exitJobRefused = 2
 
+var _ browser.ServiceLister = BrowserRunner{}
+
+// publishedPorts are the host ports the compose file publishes, as the checkout wrote it (nil when it cannot be read:
+// nothing is invented).
+func publishedPorts(composeFile []byte) map[int]compose.HostBinding {
+	p, err := compose.FromYAML(composeFile)
+	if err != nil {
+		return nil
+	}
+	return p.HostBindings()
+}
+
+// Services is the browser package's view of the claim's services: the ones up in the machine and the host ports its
+// compose file published. A machine that is not up has none.
+func (r BrowserRunner) Services(spec browser.RunSpec) (browser.ClaimServices, bool) {
+	m := r.Driver.peek(spec.Workload)
+	if len(m.services) == 0 {
+		return browser.ClaimServices{}, false
+	}
+	known := browser.ClaimServices{Names: slices.Collect(maps.Keys(m.services)), Published: make(map[int]browser.ServicePort, len(m.published))}
+	for host, to := range m.published {
+		known.Published[host] = browser.ServicePort{Service: to.Service, Port: to.Port}
+	}
+	return known, true
+}
+
 func (r BrowserRunner) Run(ctx context.Context, spec browser.RunSpec, job []byte, out io.Writer) error {
 	if err := driver.ValidateClaimID(spec.ClaimID); err != nil {
 		return err
@@ -70,7 +99,8 @@ func (r BrowserRunner) Run(ctx context.Context, spec browser.RunSpec, job []byte
 		return err
 	}
 	d := r.Driver
-	ip, ok := d.peek(spec.Workload).services[spec.Service]
+	state := d.peek(spec.Workload)
+	ip, ok := state.services[spec.Service]
 	if !ok {
 		return fmt.Errorf("dockergvisor: service %s is not up in %s", spec.Service, spec.Workload)
 	}
@@ -95,7 +125,7 @@ func (r BrowserRunner) Run(ctx context.Context, spec browser.RunSpec, job []byte
 	name := "kodus-browser-" + strings.ToLower(spec.ClaimID) + "-" + fmt.Sprint(now().UnixNano())
 	args := browserArgs(browserOpts{
 		CgroupParent: parent, Name: name, Image: r.Image, Runtime: d.cfg.Runtime, Network: network, Resolv: resolv,
-		Host: browser.AppHost, IP: ip, Memory: orDefault(r.Memory, "1g"), CPUs: orDefault(r.CPUs, "1"),
+		Host: browser.AppHost, IP: ip, Services: serviceHosts(state.services, spec.Service), Memory: orDefault(r.Memory, "1g"), CPUs: orDefault(r.CPUs, "1"),
 		Labels: toLabels(map[string]string{
 			driver.TagCell: d.cfg.CellID, driver.TagClaim: spec.ClaimID, driver.TagRole: "browser",
 			// The sweep removes it past this, whatever happened to the cell.
@@ -138,6 +168,19 @@ type browserOpts struct {
 	CgroupParent                                                  string
 	Name, Image, Runtime, Network, Resolv, Host, IP, Memory, CPUs string
 	Labels                                                        map[string]string
+	// Services are the claim's other service hosts to name in the runner (browser.ServiceHost), by name to address.
+	Services map[string]string
+}
+
+// serviceHosts are the services the runner can name, the same ones the job lists (browser.PickServices), with their
+// fixed addresses.
+func serviceHosts(services map[string]string, target string) map[string]string {
+	names := slices.Collect(maps.Keys(services))
+	out := map[string]string{}
+	for _, name := range browser.PickServices(names, target) {
+		out[browser.ServiceHost(name)] = services[name]
+	}
+	return out
 }
 
 // browserArgs is the docker argv of one runner container.
@@ -146,11 +189,16 @@ func browserArgs(o browserOpts) []string {
 		"run", "--rm", "-i", "--name", o.Name,
 		"--network", o.Network,
 		"--add-host", o.Host + ":" + o.IP,
+	}
+	for _, host := range slices.Sorted(maps.Keys(o.Services)) {
+		args = append(args, "--add-host", host+":"+o.Services[host])
+	}
+	args = append(args,
 		"--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
 		"--user", browserUser, "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
 		"--pids-limit", "512", "--memory", o.Memory, "--memory-swap", o.Memory, "--cpus", o.CPUs,
 		"--log-driver", "none",
-	}
+	)
 	if o.Runtime != "" {
 		args = append(args, "--runtime", o.Runtime)
 	}

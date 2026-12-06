@@ -41,6 +41,18 @@ func browserTarget(c *claims.Claim, want *protocol.ProbeTarget) (protocol.Expose
 	return protocol.Expose{}, false
 }
 
+// browserSpec is the runner container's spec for a page on target: the claim, its workload, the target service and
+// port, and the claim's http exposes (what a page's loopback port can mean beyond the target).
+func browserSpec(c *claims.Claim, workload string, target protocol.Expose) browser.RunSpec {
+	spec := browser.RunSpec{ClaimID: c.ID, Workload: workload, Service: target.Service, Port: int(target.Port)}
+	for _, e := range c.Acquire.Expose {
+		if e.Kind == protocol.ExposeKindHTTP {
+			spec.Exposed = append(spec.Exposed, browser.ServicePort{Service: e.Service, Port: int(e.Port)})
+		}
+	}
+	return spec
+}
+
 func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.ProbeRunBody) {
 	m := c.Machines()
 	res := &protocol.StepResultBody{StepID: b.StepID, Executor: protocol.ExecutorObserver, ImageID: m.Workload.ImageID, VMHealth: protocol.VMHealthOk}
@@ -56,7 +68,7 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 	out, err := capture.Run(ctx, browser.Request{
 		Evidence: b.Probe.Evidence,
 		Probe:    *b.Probe.Spec.Browser,
-		Spec:     browser.RunSpec{ClaimID: c.ID, Workload: m.Workload.MachineID, Service: target.Service, Port: int(target.Port)},
+		Spec:     browserSpec(c, m.Workload.MachineID, target),
 		Baseline: b.Evidence.Baseline,
 		T0:       t0,
 	})

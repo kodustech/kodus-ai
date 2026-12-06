@@ -4,6 +4,8 @@
 // file does not know is refused, not guessed. The cell checks the job before
 // it starts the container (internal/browser); the runner checks it again.
 
+import { checkNetwork } from './service-routes.mjs';
+
 export const STEP_KINDS = ['goto', 'click', 'fill', 'select', 'press', 'waitFor', 'expectText', 'getAttribute', 'screenshot'];
 
 export const MAX_STEPS = 100;
@@ -85,7 +87,7 @@ export function checkJob(job) {
     if (url.protocol !== 'http:' || url.origin !== origin) throw new JobError('origin is http://host:port');
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 60_000) throw new JobError('timeoutMs in [1000, 60000]');
     if (clock !== undefined && (typeof clock !== 'string' || Number.isNaN(Date.parse(clock)))) throw new JobError('clock is a date-time');
-    return { steps, viewport, origin, timeoutMs, clock, evidence };
+    return { steps, viewport, origin, timeoutMs, clock, evidence, network: checkNetwork(job.network) };
 }
 
 const clip = (s) => (s.length > VALUE_MAX ? s.slice(0, VALUE_MAX) : s);
