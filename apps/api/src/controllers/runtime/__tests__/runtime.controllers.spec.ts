@@ -16,6 +16,9 @@ import { PermissionsAbilityFactory } from '@libs/identity/infrastructure/adapter
 import { PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { TEAM_CLI_KEY_SERVICE_TOKEN } from '@libs/organization/domain/team-cli-key/contracts/team-cli-key.service.contract';
 import { TEAM_SERVICE_TOKEN } from '@libs/organization/domain/team/contracts/team.service.contract';
+import { ENVIRONMENT_CONFIGURATION_STORE } from '@libs/runtime/api/domain/environment-configuration';
+import { SuiteCatalogUseCases } from '@libs/runtime/api/application/use-cases/suite-catalog.use-cases';
+import { EnvironmentConfigurationUseCase } from '@libs/runtime/api/application/use-cases/environment-configuration.use-case';
 import { RuntimeEnvironmentMembers } from '@libs/runtime/api/application/environment-members.service';
 import { EnvironmentRepositoriesUseCase } from '@libs/runtime/api/application/use-cases/environment-repositories.use-cases';
 import { ListPullRequestRunsUseCase } from '@libs/runtime/api/application/use-cases/pull-request-runs.use-case';
@@ -377,6 +380,9 @@ describe('Runtime controllers over HTTP', () => {
                 { provide: RUNTIME_FINDING_INTENT_STORE, useValue: new InMemoryFindingIntent() },
                 { provide: RuntimeRunEnqueuer, useValue: { enqueue: async () => undefined } },
                 { provide: RuntimeRunRequestBuilder, useValue: { build: async () => { throw new Error('not in these tests'); } } },
+                { provide: ENVIRONMENT_CONFIGURATION_STORE, useValue: { list: async () => ({ variables: [], accounts: [] }), change: async () => { throw new Error('not in these tests'); } } },
+                { provide: SuiteCatalogUseCases, useValue: {} },
+                { provide: EnvironmentConfigurationUseCase, useValue: {} },
                 RuntimeSetupRequester,
                 RuntimeEnvironmentsReader,
                 ListRuntimeEnvironmentsUseCase,
