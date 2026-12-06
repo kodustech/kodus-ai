@@ -77,4 +77,15 @@ describe('cancelling one suite run', () => {
         expect(await w.canceller.cancelRun({ organizationId: 'org-a', suiteRunId: 'base-1' })).toBe(false);
         expect(w.cancelled).toEqual(['base-1']);
     });
+
+    it('closes the row before stopping the workflow, so a suite that finishes on its own cancel still reports it was live', async () => {
+        let ended = false;
+        const canceller = new SuiteCanceller(
+            { livePullRequestRuns: async () => [] },
+            // The engine's cleanup on the cancel writes finished_at, as a real stop can before the canceller's next write.
+            { cancelSuite: async () => void (ended = true) },
+            { endRun: async () => !ended },
+        );
+        expect(await canceller.cancelRun({ organizationId: 'org-a', suiteRunId: 'base-1' })).toBe(true);
+    });
 });

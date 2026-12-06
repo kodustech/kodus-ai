@@ -33,11 +33,15 @@ export class SuiteCanceller {
      * Cancels one suite run by id, of any mode (a baseline has no PR, so only this reaches it): the workflow is stopped, which
      * makes the engine release its claims and end its demand, and the row is closed cancelled. Both are tried, neither waits on
      * the other: a row ended by hand still has its workflow stopped, and a workflow that cannot be reached still has its row closed.
-     * True when the row was live.
+     * The row first: the engine's cleanup on the cancel can write the run's end itself, which would read as "was not live".
+     * True when the row was live. Not yet called by any command or route: an operator ends a baseline through the row (below).
      */
     async cancelRun(input: { organizationId: string; suiteRunId: string }): Promise<boolean> {
-        await this.workflows.cancelSuite(input.suiteRunId).catch(() => undefined);
-        return (await this.ender?.endRun(input.organizationId, input.suiteRunId)) ?? false;
+        try {
+            return (await this.ender?.endRun(input.organizationId, input.suiteRunId)) ?? false;
+        } finally {
+            await this.workflows.cancelSuite(input.suiteRunId).catch(() => undefined);
+        }
     }
 
     /** How many suites were cancelled. */
