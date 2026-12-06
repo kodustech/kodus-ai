@@ -102,7 +102,7 @@ describe('canaries', () => {
 });
 
 describe('lease renewal of a Run', () => {
-    const req = { runId: 'r1', correlationId: 'c', organizationId: 'o', repoToken: 'sealed', repository: { name: 'shop' }, environment: { imageId: 'img', expose: [] } } as any;
+    const req = { runId: 'r1', correlationId: 'c', organizationId: 'o', repoToken: 'sealed', repository: { name: 'shop' }, pullRequest: { number: 1, fork: false, authorIsBot: false }, environment: { imageId: 'img', expose: [] } } as any;
 
     it('refuses an injected production environment without renewal for Runs and setups', () => {
         const f = new RunDependenciesFactory(options({ allowUnrenewedClaims: false }));
