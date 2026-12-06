@@ -1,0 +1,149 @@
+import { type FullReason, NOT_RUN_CAUSE_PHRASE, INFRA_SPECS_SHOWN, type SuiteCheckConclusion, type SuiteReport, type SuiteUnavailableReason, suiteConclusionOf } from '@libs/runtime/suite';
+
+import type { PublishEnvironment } from './publish-environment';
+import { codeExcerpt, type RuntimeLinks } from './render-runtime-comment';
+
+// The suite's own check (docs/runtime/e2e-suites.md section 10.1): `Kody Proof e2e`, beside the Run's `Kody Proof`. Every
+// sentence is the product's, written from the structured report; nothing of the Runtime's own text reaches the PR except the
+// bounded error of an annotation.
+
+export const KODY_RUNTIME_E2E_CHECK_NAME = 'Kody Proof e2e';
+
+/** One check per environment the PR runs in, named with it, as the Run's check is. */
+export const suiteCheckNameOf = (env: PublishEnvironment): string => (env.key && env.name ? `${KODY_RUNTIME_E2E_CHECK_NAME} (${env.name})` : KODY_RUNTIME_E2E_CHECK_NAME);
+
+const FULL_REASON_TEXT: Record<FullReason, string> = {
+    manifest: 'a dependency manifest changed',
+    lockfile: 'a lockfile changed',
+    config: 'a runner, build or compose configuration changed',
+    shared_routing: 'shared routing or setup code changed',
+    uncovered_file: 'a changed file is covered by no spec, so nothing is skipped on a guess',
+    map_missing: 'no coverage map is stored for this environment yet',
+    changes_unknown: 'the files this pull request changes could not be read',
+    map_stale: 'the stored coverage map is too old to trust',
+    map_digest: 'the suite changed since the coverage map was made',
+    noise_file: 'a changed file is exercised by most specs',
+    ready_for_review: 'the pull request is ready for review',
+    baseline: 'this is the baseline on main',
+};
+
+const UNAVAILABLE_TEXT: Record<SuiteUnavailableReason, string> = {
+    template_missing: 'There is no ready environment template yet, so the suite cannot be listed or run. A build is requested; push again once it is ready.',
+    no_host: 'No host could be started for the suite. Push again, or run it again from the Run page.',
+    list_failed: 'The spec files of the suite could not be listed.',
+    no_repository: 'The repository of this suite run is not known to the Runtime.',
+    no_specs: 'The recipe names no spec file this run can execute.',
+};
+
+/**
+ * What the author does after an infrastructure failure. One constant, so the check and the docs say the same thing. Kody has
+ * no re-run command of its own, so it names GitHub's native check Re-run (the Checks tab of the pull request).
+ */
+export const SUITE_INFRA_RERUN_INSTRUCTION = "Re-run this check with GitHub's Re-run button on the check once the infrastructure error is gone.";
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
+
+function selectionLine(r: SuiteReport): string {
+    const s = r.selection;
+    if (s.mode === 'selected') return `Ran ${s.selected ?? 0} of ${s.total} specs the change can reach.`;
+    if (s.mode === 'none') return 'No spec is reached by this change: none ran.';
+    return s.reason ? `Ran the whole suite: ${FULL_REASON_TEXT[s.reason]}.` : 'Ran the whole suite.';
+}
+
+/** Why specs did not run, in plain words: how many ran, what stopped the rest, the wait for a host. Not a test finding. */
+function diagnosisLines(r: SuiteReport): string[] {
+    const d = r.diagnosis;
+    if (!d) return [];
+    const out: string[] = [];
+    if (d.noHost) out.push(`No host came: ${d.noHost.detail}. No spec ran, so nothing here says anything about the code. Re-run the check, or add hosts if this repeats.`);
+    else if (d.specsRan < d.specsTotal) out.push(`${d.specsRan} of ${d.specsTotal} specs ran.`);
+    if (d.shardCapMs !== undefined) out.push(`The shard hit its ${minutes(d.shardCapMs)} cap (raise \`suite.timeoutSeconds.shard\` or add hosts); the specs it did not reach are not failures.`);
+    if (d.hostWaitMs >= 60_000) out.push(`Waited ${minutes(d.hostWaitMs)} for a host.`);
+    if (out.length > 0 && r.selection.mode === 'full' && r.selection.reason) out.push(`Selection: the whole suite, because ${FULL_REASON_TEXT[r.selection.reason]}.`);
+    return out;
+}
+
+function titleOf(r: SuiteReport): string {
+    if (r.state === 'running' || r.state === 'requested') return 'Running';
+    if (r.unavailable) return 'Could not run';
+    if (r.state === 'timed_out') return 'Timed out';
+    if (r.state === 'cancelled') return 'Cancelled';
+    if (r.state === 'errored') return 'Could not finish';
+    const c = r.classes;
+    const infra = r.infraFailures?.count ?? 0;
+    if (r.state === 'passed' && r.quarantineDecisions?.some(d => d.suppressedTitles.length)) return 'Passed with quarantined failures';
+    if (c.regression > 0) return `${plural(c.regression, 'regression')} · ${plural(r.totals.passed, 'spec')} passed`;
+    if (r.diagnosis?.noHost) return 'No host came: no spec ran';
+    if (infra > 0 && r.state === 'failed') return `Failed: ${plural(infra, 'infrastructure error')}`;
+    const notRun = r.notRun;
+    const notRunTitle = notRun ? `${plural(notRun.count, 'spec')} did not run${notRun.cause ? ` (${NOT_RUN_CAUSE_PHRASE[notRun.cause]})` : ''}` : undefined;
+    if (r.state === 'neutral' && r.neutralReason === 'lenient_gate') {
+        if (c.unclassified > 0) return `Not verified: ${plural(c.unclassified, 'failure')} not classified${notRun ? ` · ${plural(notRun.count, 'spec')} did not run` : ''}`;
+        return notRunTitle ?? 'Not verified: not everything could be run';
+    }
+    if (c.unclassified > 0) return `${plural(c.unclassified, 'failure')} not classified`;
+    if (r.state === 'failed' && r.totals.passed + r.totals.failed + r.totals.skipped === 0) return 'Failed: no spec ran';
+    if (r.state === 'failed') return `${plural(r.totals.failed, 'spec')} failed`;
+    if (r.state === 'neutral') return 'Not everything could be run';
+    return `No regressions · ${plural(r.totals.passed, 'spec')} passed`;
+}
+
+export interface SuiteCheckOutput {
+    title: string;
+    summary: string;
+    /** Absent while the suite runs. */
+    conclusion?: SuiteCheckConclusion;
+}
+
+export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): SuiteCheckOutput {
+    const open = r.state === 'running' || r.state === 'requested';
+    const lines: string[] = [];
+    if (open) {
+        lines.push('Kody is running the end-to-end suite of this repository.');
+    } else if (r.unavailable) {
+        lines.push(UNAVAILABLE_TEXT[r.unavailable]);
+    } else {
+        lines.push('| | Specs |', '|---|---|', `| Passed | ${r.totals.passed} |`, `| Failed | ${r.totals.failed} |`, `| Skipped | ${r.totals.skipped} |`);
+        if (r.totals.notRun > 0) lines.push(`| Not run | ${r.totals.notRun} |`);
+        const c = r.classes;
+        const classRows: Array<[string, number]> = [['Regression', c.regression], ['Pre-existing', c.preExisting], ['Flaky', c.flaky], ['Unclassified', c.unclassified], ['Infrastructure', c.infra]];
+        if (classRows.some(([, n]) => n > 0)) {
+            lines.push('', '| Failed test | Count |', '|---|---|', ...classRows.filter(([, n]) => n > 0).map(([k, n]) => `| ${k} | ${n} |`));
+            if (c.preExisting > 0 || c.flaky > 0) lines.push('', 'Pre-existing and flaky failures do not fail this check.');
+        }
+    }
+    if (r.quarantineDecisions?.length && !open) {
+        const executed = r.quarantineDecisions.filter((d) => d.executed).length;
+        const suppressed = r.quarantineDecisions.reduce((n, d) => n + d.suppressedTitles.length, 0);
+        lines.push('', `Quarantined specs executed: ${executed}. Suppressed failures: ${suppressed}. Effective check: ${suiteConclusionOf(r.state, r.neutralReason)}.`);
+        for (const d of r.quarantineDecisions) {
+            for (const title of d.newTitles) lines.push(`- Newly failing in ${codeExcerpt(d.spec)}: ${codeExcerpt(title)}`);
+        }
+    }
+    if (r.infraFailures && !open) {
+        const f = r.infraFailures;
+        lines.push('', `${plural(f.count, 'test')} failed on infrastructure, not on the code under test. This fails the check whatever the gate.`);
+        // Spec paths and the error line come from the PR's own code: the same sanitizing as the comment.
+        lines.push(...f.specs.slice(0, INFRA_SPECS_SHOWN).map((s) => `- ${codeExcerpt(s)}`));
+        if (f.errorSignature) lines.push('', `Error: ${codeExcerpt(f.errorSignature)}`);
+        lines.push('', SUITE_INFRA_RERUN_INSTRUCTION);
+    }
+    if (r.state === 'failed' && !open && !r.infraFailures && r.classes.regression === 0 && r.totals.passed + r.totals.failed + r.totals.skipped === 0) lines.push('', 'No spec reported a result, so there is nothing to say the change is safe. Re-run this check once the infrastructure is available.');
+    if (r.state === 'neutral' && r.neutralReason === 'lenient_gate') lines.push('', 'Not verified: these failures are not proven to come from this pull request, and the gate is lenient, so the check does not fail.');
+    if (r.notRun && !open) lines.push('', `${plural(r.notRun.count, 'spec')} did not run${r.notRun.cause ? `: ${NOT_RUN_CAUSE_PHRASE[r.notRun.cause]}` : ''}.`);
+    if (!open) {
+        const why = diagnosisLines(r);
+        if (why.length > 0) lines.push('', ...why);
+    }
+    lines.push('', selectionLine(r));
+    // The suite ran from the setup file Kody wrote, which the repository does not have yet: said, with where to review it.
+    if (r.source === 'environment') lines.push(`Suite settings: the setup file Kody wrote from your CI, not in your repository yet.${links.settings ? ` [Review it and add it](${links.settings})` : ''}`);
+    if (r.baseline) lines.push(`Baseline: \`${r.baseline.sha.slice(0, 7)}\` on main.`);
+    if (r.baseDrift) lines.push(`main has moved ${plural(r.baseDrift, 'commit')} since this branch started: update the branch to confirm.`);
+    if (r.baseDrift && r.selection.reachUnknown) lines.push(`Which specs this change reaches is not known (${FULL_REASON_TEXT[r.selection.reachUnknown]}), so a failing spec cannot be confirmed as a regression until the branch is up to date.`);
+    if (r.durationMs !== undefined && !open) lines.push(`Time to result: ${minutes(r.durationMs)}.`);
+    if (r.annotationsOmitted > 0) lines.push(`${r.annotationsOmitted} more failures are not annotated.`);
+    if (links.run) lines.push('', `[Open the Run](${links.run})`);
+    return { title: titleOf(r), summary: lines.join('\n'), ...(open ? {} : { conclusion: suiteConclusionOf(r.state, r.neutralReason) }) };
+}

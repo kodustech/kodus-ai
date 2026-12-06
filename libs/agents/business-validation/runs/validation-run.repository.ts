@@ -291,7 +291,7 @@ export class ValidationRunRepository {
                         // never wrote there.
                         ...(onPr ? ON_THE_PR : {}),
                         createdAt: { $lt: standing.createdAt },
-                    },
+                    } as Record<string, unknown>,
                     { createdAt: 1, tasks: 1 },
                 )
                 .sort({ createdAt: -1 })

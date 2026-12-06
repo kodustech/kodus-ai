@@ -1,0 +1,248 @@
+import { parseHostPool } from '@libs/runtime/fleet/pool';
+import { FakeHostProvider } from '@libs/runtime/fleet/testing';
+
+import { fleetHostId } from './fleet-store';
+import type { PerRunHostInput } from './per-run-host';
+import { reconcileOnce, type ReconcileDeps } from './reconcile';
+import { FakeClock, InMemoryFleetStore } from './testing';
+
+const perRun = parseHostPool({
+    kind: 'HostPool',
+    name: 'agent37-eu-perrun',
+    scope: 'kodus',
+    provider: 'fake',
+    lifecycle: 'perRun',
+    hostClass: { kind: 'HostClass', name: 'fake', provider: 'fake' },
+    health: { maxConsecutiveFailures: 3 },
+});
+
+function world() {
+    const clock = new FakeClock();
+    const store = new InMemoryFleetStore(clock);
+    const poolId = store.addPool(perRun);
+    const provider = new FakeHostProvider({ installation: 'it', startState: 'running' });
+    const started: PerRunHostInput[] = [];
+    const deps: ReconcileDeps = {
+        store,
+        // As the workflow does first: the host row, so a later pass sees the host on its way.
+        start: async (input) => {
+            started.push(input);
+            await store.insertHost({ hostId: input.hostId, poolId: input.poolId, provider: 'fake', boundKey: input.boundKey, organizationId: input.organizationId });
+        },
+        providerFor: (k) => (k === 'fake' ? provider : undefined),
+        installation: 'it',
+        now: clock.now,
+        log: () => undefined,
+    };
+    return { clock, store, poolId, provider, started, deps };
+}
+
+describe('the fleet reconcile pass', () => {
+    it('starts one host workflow per waiting Run, once, whichever replica sees the demand first', async () => {
+        const w = world();
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-1', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        await reconcileOnce(w.deps);
+        await reconcileOnce(w.deps);
+        expect(w.started).toEqual([{ hostId: fleetHostId(w.poolId, 'run:org-a/r-1'), poolId: w.poolId, boundKey: 'run:org-a/r-1', organizationId: 'org-a', environmentId: 'env-1' }]);
+        expect(w.store.pools.get(w.poolId)!.status.scalable).toBe(true);
+    });
+
+    it("a suite run's shards each start a host of their own at once, and a shard whose demand failed does not hold the others back", async () => {
+        const w = world();
+        for (const shard of [0, 1, 2]) w.store.addDemand({ poolId: w.poolId, boundKey: `suite:org-a/sr-1/${shard}`, organizationId: 'org-a', environmentId: 'env-1', runId: 'sr-1' });
+        await w.store.failDemand(w.poolId, 'suite:org-a/sr-1/1', 'registration_timeout');
+        await reconcileOnce(w.deps);
+        await reconcileOnce(w.deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual(['suite:org-a/sr-1/0', 'suite:org-a/sr-1/2']);
+        expect(new Set(w.started.map((s) => s.hostId)).size).toBe(2);
+        expect(w.started.every((s) => s.environmentId === 'env-1')).toBe(true);
+    });
+
+    it('a pool whose last hosts failed in a row stops taking Runs until its cooldown ends, then tries one again', async () => {
+        const w = world();
+        for (let i = 0; i < 3; i++) await w.store.recordPoolOutcome(w.poolId, { ok: false, reason: 'registration_timeout' });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-2', organizationId: 'org-a', environmentId: null, runId: 'r-2' });
+        const seen: Array<Array<{ scalable: boolean; reason?: string }>> = [];
+        await reconcileOnce({ ...w.deps, metrics: { poolStatuses: (s) => void seen.push([...s]) } });
+        expect(w.store.pools.get(w.poolId)!.status).toMatchObject({ scalable: false, reason: 'breaker_open' });
+        // What the pool-status gauge reports: an alert says which pools take no host and why.
+        expect(seen).toEqual([[expect.objectContaining({ scalable: false, reason: 'breaker_open' })]]);
+        expect(w.started).toEqual([]);
+        w.clock.t += 5 * 60_000 + 1;
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-2', organizationId: 'org-a', environmentId: null, runId: 'r-2' });
+        await reconcileOnce(w.deps);
+        expect(w.store.pools.get(w.poolId)!.status.scalable).toBe(true);
+        // The closed breaker leaves no stale reason behind: a pool that takes hosts again says no reason why it would not.
+        expect(w.store.pools.get(w.poolId)!.status.reason).toBeUndefined();
+        expect(w.started).toHaveLength(1);
+    });
+
+    it("destroys a provider host of this installation that no live host row names, keeps the ones that do, and never touches another installation's", async () => {
+        const w = world();
+        const tags = (host: string) => ({ installation: 'it', pool: w.poolId, host });
+        const orphan = await w.provider.create({ hostId: 'host-lost', clientToken: 'host-lost', cls: perRun.hostClass, bootstrap: { hubUrl: 'h', hubCa: 'c', token: 't' }, tags: tags('host-lost') });
+        const live = await w.provider.create({ hostId: 'host-live', clientToken: 'host-live', cls: perRun.hostClass, bootstrap: { hubUrl: 'h', hubCa: 'c', token: 't' }, tags: tags('host-live') });
+        await w.store.insertHost({ hostId: 'host-live', poolId: w.poolId, provider: 'fake', boundKey: 'run:org-a/r-3', organizationId: 'org-a' });
+        const foreign = w.provider.addForeign();
+        const r = await reconcileOnce(w.deps, { orphans: true });
+        expect(r.destroyed).toEqual([orphan.providerId]);
+        expect(await w.provider.get(orphan.providerId)).toBeNull();
+        expect(await w.provider.get(live.providerId)).not.toBeNull();
+        expect(await w.provider.get(foreign)).not.toBeNull();
+    });
+
+    it("never destroys a template's setup host while its template builds, and destroys it as an orphan once nothing builds on it", async () => {
+        const w = world();
+        const building = new Set(['tpl-building']);
+        w.deps.templateSetupHosts = async () => [...building];
+        const tags = { installation: 'it', pool: w.poolId, host: 'tpl-building' };
+        const setupHost = await w.provider.create({ hostId: 'tpl-building', clientToken: 'tpl-building', cls: perRun.hostClass, bootstrap: { hubUrl: 'h', hubCa: 'c', token: 't' }, tags });
+        expect((await reconcileOnce(w.deps, { orphans: true })).destroyed).toEqual([]);
+        expect(await w.provider.get(setupHost.providerId)).not.toBeNull();
+        building.clear();
+        expect((await reconcileOnce(w.deps, { orphans: true })).destroyed).toEqual([setupHost.providerId]);
+    });
+
+    it('never destroys a host whose row and machine a workflow on another replica makes while the orphan pass runs', async () => {
+        const w = world();
+        const tags = { installation: 'it', pool: w.poolId, host: 'host-new' };
+        // A per-host workflow writes its row, then creates the machine, right after the pass's first read.
+        let made = false;
+        const make = async () => {
+            if (made) return;
+            made = true;
+            await w.store.insertHost({ hostId: 'host-new', poolId: w.poolId, provider: 'fake', boundKey: 'run:org-a/r-5', organizationId: 'org-a' });
+            await w.provider.create({ hostId: 'host-new', clientToken: 'host-new', cls: perRun.hostClass, bootstrap: { hubUrl: 'h', hubCa: 'c', token: 't' }, tags });
+        };
+        const liveHosts = w.store.liveHosts.bind(w.store);
+        w.store.liveHosts = async (poolId?: string) => {
+            const rows = await liveHosts(poolId);
+            await make();
+            return rows;
+        };
+        const list = w.provider.list.bind(w.provider);
+        w.provider.list = async (t) => {
+            await make();
+            return list(t);
+        };
+        const r = await reconcileOnce(w.deps, { orphans: true });
+        expect(made).toBe(true);
+        expect(r.destroyed).toEqual([]);
+        expect([...w.provider.hosts.values()].filter((h) => h.tags.host === 'host-new' && h.state !== 'gone')).toHaveLength(1);
+    });
+
+    it('a pool whose spec this fleet cannot read (its provider removed) is written unscalable, so placement stops sending it Runs', async () => {
+        const w = world();
+        w.store.invalidPools.set('retired-provider-dev', { scalable: true, hostClass: { memoryMb: 16384, cpus: 8 } });
+        await reconcileOnce(w.deps);
+        expect(w.store.invalidPools.get('retired-provider-dev')).toMatchObject({ scalable: false, reason: 'invalid_spec' });
+        expect(w.started).toEqual([]);
+    });
+
+    it('logs an unreadable pool spec once, not on every pass, and again if it breaks after reading fine', async () => {
+        const w = world();
+        const logs: string[] = [];
+        const deps = { ...w.deps, log: (m: string, f: Record<string, unknown>) => void logs.push(`${m}:${f.poolId}`) };
+        w.store.invalidPools.set('retired-provider-dev', { scalable: false, reason: 'invalid_spec' });
+        await reconcileOnce(deps);
+        await reconcileOnce(deps);
+        expect(logs.filter((l) => l === 'fleet.pool.invalid_spec:retired-provider-dev')).toHaveLength(1);
+        w.store.invalidPools.delete('retired-provider-dev');
+        await reconcileOnce(deps);
+        w.store.invalidPools.set('retired-provider-dev', { scalable: false, reason: 'invalid_spec' });
+        await reconcileOnce(deps);
+        expect(logs.filter((l) => l === 'fleet.pool.invalid_spec:retired-provider-dev')).toHaveLength(2);
+    });
+
+    it("an agent37 pool takes no Run until its cell base is a ready saved image, so placement moves Runs on instead of failing them", async () => {
+        const w = world();
+        const perRunPool = (base?: string) => parseHostPool({ ...perRun, name: base ? 'agent37-based' : 'agent37-baseless', provider: 'agent37', hostClass: { kind: 'HostClass', name: 'agent37-large-cell', provider: 'agent37', agent37: { size: '4x16', ...(base ? { base } : {}) } } });
+        const based = w.store.addPool(perRunPool('kodus-cell-r42-gvisor'));
+        const baseless = w.store.addPool(perRunPool());
+        const deps = { ...w.deps, providerFor: (k: string) => (k === 'fake' || k === 'agent37' ? w.provider : undefined) };
+        for (const poolId of [based, baseless]) w.store.addDemand({ poolId, boundKey: `run:org-a/${poolId}`, organizationId: 'org-a', environmentId: 'env-1', runId: poolId });
+        await reconcileOnce(deps);
+        expect(w.store.pools.get(based)!.status).toMatchObject({ scalable: false, reason: 'base_missing' });
+        expect(w.store.pools.get(baseless)!.status).toMatchObject({ scalable: false, reason: 'base_missing' });
+        expect(w.started).toEqual([]);
+        w.provider.savedImages.set('kodus-cell-r42-gvisor', { name: 'kodus-cell-r42-gvisor', state: 'ready' });
+        await reconcileOnce(deps);
+        expect(w.store.pools.get(based)!.status.scalable).toBe(true);
+        expect(w.started.map((s) => s.poolId)).toEqual([based]);
+    });
+
+    // A full account is named once per change, with what fills it, so an operator sees it without a query on the provider.
+    it('logs fleet.pool.account_full once per change with the account figures and the awake instances, and again after it cleared', async () => {
+        const w = world();
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        const deps = { ...w.deps, log: (m: string, f: Record<string, unknown>) => void logs.push([m, f]) };
+        const account = { usedGb: 40, limitGb: 40, needGb: 32, pastDue: false, awakeCount: 1, awake: [{ providerId: 'p1', name: 'other-app', status: 'running', memoryGb: 40 }] };
+        let full = true;
+        w.provider.quotas = async () => ({ canStart: !full, activeHosts: full ? 1 : 0, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true, ...(full ? { account } : {}) });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-1', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        const lines = () => logs.filter(([m]) => m === 'fleet.pool.account_full');
+        await reconcileOnce(deps);
+        await reconcileOnce(deps);
+        await reconcileOnce(deps);
+        expect(lines()).toEqual([['fleet.pool.account_full', { poolId: w.poolId, ...account }]]);
+        // The account changed (another awake instance): logged again.
+        const changed = { ...account, awakeCount: 2, awake: [...account.awake, { providerId: 'p2', name: 'x', status: 'starting', memoryGb: 1 }] };
+        w.provider.quotas = async () => ({ canStart: false, activeHosts: 2, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true, account: changed });
+        await reconcileOnce(deps);
+        expect(lines()).toHaveLength(2);
+        // Room again, then full again: the second fill is a new line.
+        full = false;
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 0, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        await reconcileOnce(deps);
+        full = true;
+        w.provider.quotas = async () => ({ canStart: false, activeHosts: 1, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true, account });
+        await reconcileOnce(deps);
+        expect(lines()).toHaveLength(3);
+    });
+
+    // The account holds so many hosts awake at once (agent37: memory under its limit). The pass starts only what fits, a Run's
+    // host before a suite shard's, and a full account is a queue: the pool stays scalable and the rest waits, open.
+    it("starts only the hosts the account has room for, a Run's before a suite's shards, and a full account leaves the rest waiting", async () => {
+        const w = world();
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        const deps = { ...w.deps, log: (m: string, f: Record<string, unknown>) => void logs.push([m, f]) };
+        let account = { canStart: true, activeHosts: 0, maxActiveHosts: 1 as number | null };
+        w.provider.quotas = async () => ({ ...account, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        for (const shard of [0, 1, 2]) w.store.addDemand({ poolId: w.poolId, boundKey: `suite:org-a/sr-1/${shard}`, organizationId: 'org-a', environmentId: 'env-1', runId: 'sr-1' });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-1', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+
+        await reconcileOnce(deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1']);
+        // The ceiling a suite plans its shards under.
+        expect(w.store.pools.get(w.poolId)!.status).toMatchObject({ scalable: true, maxHosts: 1 });
+        expect(logs).toContainEqual(['fleet.pool.waiting_for_room', { poolId: w.poolId, waiting: 3, started: 1 }]);
+
+        // The Run's host is awake: the account is full, nothing more starts, and placement still sends the pool Runs.
+        account = { canStart: false, activeHosts: 1, maxActiveHosts: 1 };
+        await reconcileOnce(deps);
+        expect(w.started).toHaveLength(1);
+        expect(w.store.pools.get(w.poolId)!.status).toMatchObject({ scalable: true });
+
+        // The Run's host ended: the oldest shard takes the room.
+        account = { canStart: true, activeHosts: 0, maxActiveHosts: 1 };
+        await reconcileOnce(deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1', 'suite:org-a/sr-1/0']);
+    });
+
+    it('with room for several, starts that many in one pass and no more', async () => {
+        const w = world();
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 1, maxActiveHosts: 3, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        for (const r of [1, 2, 3, 4]) w.store.addDemand({ poolId: w.poolId, boundKey: `run:org-a/r-${r}`, organizationId: 'org-a', environmentId: 'env-1', runId: `r-${r}` });
+        await reconcileOnce(w.deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1', 'run:org-a/r-2']);
+    });
+
+    it('leaves a pooled pool alone: its loop is not built', async () => {
+        const w = world();
+        const pooledId = w.store.addPool(parseHostPool({ ...perRun, name: 'aws-later', lifecycle: 'pooled', capacity: { min: 0, max: 2, warm: 1 } }));
+        w.store.addDemand({ poolId: pooledId, boundKey: 'run:org-a/r-4', organizationId: 'org-a', environmentId: null, runId: 'r-4' });
+        await reconcileOnce(w.deps);
+        expect(w.started).toEqual([]);
+        expect(w.store.pools.get(pooledId)!.status).toMatchObject({ scalable: false, reason: 'lifecycle_not_built' });
+    });
+});

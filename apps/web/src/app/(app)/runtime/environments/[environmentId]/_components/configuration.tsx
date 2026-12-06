@@ -1,0 +1,866 @@
+"use client";
+
+import { useState, type FormEvent, type ReactNode } from "react";
+import { RuntimeSection } from "@components/runtime/section";
+import { StatusChip } from "@components/runtime/status-chip";
+import { Button } from "@components/ui/button";
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogTitle,
+} from "@components/ui/dialog";
+import { Input } from "@components/ui/input";
+import { Skeleton } from "@components/ui/skeleton";
+import {
+    Table,
+    TableBody,
+    TableCell,
+    TableContainer,
+    TableHead,
+    TableHeader,
+    TableRow,
+} from "@components/ui/table";
+import { toast } from "@components/ui/toaster/use-toast";
+import type {
+    AccountFields,
+    BindingMetadata,
+    VariableFields,
+} from "@libs/runtime/contracts/views/environment-configuration";
+import { useEnvironmentConfiguration } from "@services/runtime/configuration.query";
+import { KeyRoundIcon, PlusIcon, UserCheckIcon } from "lucide-react";
+
+type Variable = VariableFields & Partial<BindingMetadata>;
+type Account = AccountFields & Partial<BindingMetadata>;
+type Editor = {
+    collection: "variables" | "accounts";
+    operation: "add" | "edit" | "delete" | "rotate";
+    row?: Variable | Account;
+    inherited?: string;
+};
+
+const scopeNames = { app: "App", e2e: "Flows", both: "App & Flows" } as const;
+const methods = {
+    email_password: "Email & Password",
+    header_token: "Header / Token",
+    login_command: "Login command",
+} as const;
+
+const SELECT_CLASS =
+    "border-card-lv3/60 bg-card-lv2 text-text-primary focus:border-primary-light/60 h-9 w-full rounded-lg border px-3 text-xs outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60";
+
+function applies(scope: string, kind: string) {
+    if (scope === "e2e" || kind === "secret") return "Next Run";
+    return "Requires setup";
+}
+
+function Grid({
+    headings,
+    children,
+}: {
+    headings: string[];
+    children: ReactNode;
+}) {
+    return (
+        <TableContainer>
+            <Table>
+                <TableHeader>
+                    <TableRow>
+                        {headings.map((h, i) => (
+                            <TableHead
+                                key={h}
+                                className={
+                                    i === headings.length - 1
+                                        ? "text-right"
+                                        : undefined
+                                }>
+                                {h}
+                            </TableHead>
+                        ))}
+                    </TableRow>
+                </TableHeader>
+                <TableBody>{children}</TableBody>
+            </Table>
+        </TableContainer>
+    );
+}
+
+export function EnvironmentConfigurationPanels({
+    id,
+    canEdit,
+}: {
+    id: string;
+    canEdit: boolean;
+}) {
+    const { query, save, isPending } = useEnvironmentConfiguration(id);
+    const [editor, setEditor] = useState<Editor>();
+    const data = query.data;
+
+    if (!data) {
+        return (
+            <RuntimeSection title="Variables & Secrets">
+                {query.isError ? (
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger/5 px-4 py-3 text-xs">
+                        <span className="text-text-secondary">
+                            Could not load environment configuration.
+                        </span>
+                        <Button
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => query.refetch()}>
+                            Retry loading configuration
+                        </Button>
+                    </div>
+                ) : (
+                    <div className="flex flex-col gap-2" aria-busy="true">
+                        <span className="sr-only">Loading configuration…</span>
+                        <Skeleton className="h-9 w-full rounded-lg" />
+                        <Skeleton className="h-9 w-full rounded-lg" />
+                    </div>
+                )}
+            </RuntimeSection>
+        );
+    }
+
+    const owner = canEdit && data.canManageCredentials;
+
+    const actions = (
+        collection: Editor["collection"],
+        row: Variable | Account,
+        secret: boolean,
+        inherited?: string,
+    ) => {
+        if (!canEdit || ((secret || collection === "accounts") && !owner))
+            return null;
+        const ops = [
+            "edit",
+            ...(row.id && secret ? (["rotate"] as const) : []),
+            ...(row.id ? (["delete"] as const) : []),
+        ] as const;
+        return (
+            <div className="flex items-center justify-end gap-1">
+                {ops.map((operation) => {
+                    const label =
+                        operation === "rotate"
+                            ? "kind" in row
+                                ? "Rotate secret"
+                                : row.method === "email_password"
+                                  ? "Rotate password"
+                                  : "Rotate token"
+                            : operation === "delete"
+                              ? "Delete"
+                              : "Edit";
+                    return (
+                        <button
+                            key={operation}
+                            type="button"
+                            onClick={() =>
+                                setEditor({
+                                    collection,
+                                    operation,
+                                    row,
+                                    inherited,
+                                })
+                            }
+                            className={
+                                operation === "delete"
+                                    ? "text-text-tertiary hover:bg-danger/10 hover:text-danger cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors"
+                                    : "text-text-secondary hover:bg-card-lv2 hover:text-text-primary cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors"
+                            }>
+                            {label}
+                        </button>
+                    );
+                })}
+            </div>
+        );
+    };
+
+    const addButton = (collection: Editor["collection"], label: string) => (
+        <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => setEditor({ collection, operation: "add" })}>
+            <PlusIcon aria-hidden className="size-3.5" />
+            {label}
+        </Button>
+    );
+
+    const inherited = data.inheritedVariables.filter(
+        (v) =>
+            !data.variables.some(
+                (r) =>
+                    r.name === v.name &&
+                    (r.scope === v.scope || r.scope === "both"),
+            ),
+    );
+    const variables = [...data.variables, ...inherited] as Variable[];
+    const inheritedRoleEntries = Object.entries(data.inheritedRoles).filter(
+        ([role]) => !data.accounts.some((r) => r.role === role),
+    );
+    const hasVariables = variables.length > 0 || data.shared.length > 0;
+    const hasAccounts =
+        data.accounts.length > 0 || inheritedRoleEntries.length > 0;
+
+    return (
+        <>
+            <RuntimeSection
+                title="Variables & Secrets"
+                aside={canEdit && addButton("variables", "Add variable")}>
+                {hasVariables ? (
+                    <Grid
+                        headings={[
+                            "Name",
+                            "Value",
+                            "Scope",
+                            "Source",
+                            "Applies",
+                            "Actions",
+                        ]}>
+                        {variables.map((row) => (
+                            <TableRow key={row.id ?? row.scope + row.name}>
+                                <TableCell>
+                                    <code className="text-text-primary font-mono text-xs font-medium">
+                                        {row.name}
+                                    </code>
+                                </TableCell>
+                                <TableCell>
+                                    {row.kind === "secret" ? (
+                                        <StatusChip tone="neutral">
+                                            Value set
+                                        </StatusChip>
+                                    ) : (
+                                        <span className="text-text-secondary block max-w-48 truncate font-mono text-xs">
+                                            {row.plainValue}
+                                        </span>
+                                    )}
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-secondary text-xs">
+                                        {scopeNames[row.scope]}
+                                    </span>
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-tertiary text-xs">
+                                        {row.id
+                                            ? "Environment"
+                                            : `Recipe · ${data.recipeSource}`}
+                                    </span>
+                                </TableCell>
+                                <TableCell>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-text-secondary text-xs">
+                                            {applies(row.scope, row.kind)}
+                                        </span>
+                                        {row.id &&
+                                            row.kind === "plain" &&
+                                            row.scope !== "e2e" &&
+                                            data.setupStatus && (
+                                                <StatusChip
+                                                    tone={
+                                                        data.setupStatus.failed
+                                                            ? "danger"
+                                                            : "neutral"
+                                                    }>
+                                                    {data.setupStatus.active ===
+                                                    data.setupStatus.requested
+                                                        ? "Active"
+                                                        : data.setupStatus
+                                                                .failed
+                                                          ? "Setup failed · previous revision active"
+                                                          : "Pending setup"}
+                                                </StatusChip>
+                                            )}
+                                    </div>
+                                </TableCell>
+                                <TableCell>
+                                    {actions(
+                                        "variables",
+                                        row,
+                                        row.kind === "secret",
+                                        data.inheritedVariables
+                                            .filter(
+                                                (v) =>
+                                                    v.name === row.name &&
+                                                    (row.scope === "both" ||
+                                                        row.scope === v.scope),
+                                            )
+                                            .map(
+                                                (v) =>
+                                                    `${scopeNames[v.scope]} = ${v.plainValue}`,
+                                            )
+                                            .join(", "),
+                                    )}
+                                </TableCell>
+                            </TableRow>
+                        ))}
+                        {data.shared.map((row) => (
+                            <TableRow key={row.name}>
+                                <TableCell>
+                                    <code className="text-text-primary font-mono text-xs font-medium">
+                                        {row.name}
+                                    </code>
+                                </TableCell>
+                                <TableCell>
+                                    <StatusChip tone="neutral">
+                                        Value set
+                                    </StatusChip>
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-secondary text-xs">
+                                        HTTPS · {row.hosts.join(", ")}
+                                    </span>
+                                </TableCell>
+                                <TableCell>
+                                    <StatusChip tone="neutral">
+                                        Org shared
+                                    </StatusChip>
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-secondary text-xs">
+                                        Next Run
+                                    </span>
+                                </TableCell>
+                                <TableCell />
+                            </TableRow>
+                        ))}
+                    </Grid>
+                ) : (
+                    <div className="border-card-lv3/50 bg-card-lv2/30 flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed px-5 py-6 text-center">
+                        <KeyRoundIcon
+                            aria-hidden
+                            className="text-text-tertiary size-5"
+                        />
+                        <p className="text-text-primary text-sm font-medium">
+                            No variables or secrets configured
+                        </p>
+                        <p className="text-text-secondary max-w-md text-xs">
+                            Add plain environment variables or sealed secrets
+                            scoped to your app, Flows, or both without editing
+                            YAML.
+                        </p>
+                    </div>
+                )}
+            </RuntimeSection>
+
+            <RuntimeSection
+                title="Test Accounts & Auth"
+                aside={owner && addButton("accounts", "Add account")}>
+                {hasAccounts ? (
+                    <Grid
+                        headings={[
+                            "Role",
+                            "Method",
+                            "Target / mapping",
+                            "Consumers",
+                            "Status",
+                            "Actions",
+                        ]}>
+                        {data.accounts.map((row) => (
+                            <TableRow key={row.id}>
+                                <TableCell>
+                                    <code className="text-text-primary font-mono text-xs font-semibold">
+                                        {row.role}
+                                    </code>
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-secondary text-xs">
+                                        {methods[row.method]}
+                                    </span>
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-secondary block max-w-64 truncate font-mono text-xs">
+                                        {[
+                                            row.service,
+                                            row.header,
+                                            row.emailEnv,
+                                            row.passwordEnv,
+                                            row.tokenEnv,
+                                            row.loginUrl,
+                                        ]
+                                            .filter(Boolean)
+                                            .join(" · ") || "—"}
+                                    </span>
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-secondary text-xs">
+                                        {row.method === "header_token"
+                                            ? row.tokenEnv
+                                                ? "Probes, Flows"
+                                                : "Probes"
+                                            : "Flows"}
+                                    </span>
+                                </TableCell>
+                                <TableCell>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        {(row.emailEnv ||
+                                            row.passwordEnv ||
+                                            row.tokenEnv) && (
+                                            <StatusChip tone="success">
+                                                Flows ready
+                                            </StatusChip>
+                                        )}
+                                        {row.method === "header_token" && (
+                                            <StatusChip tone="success">
+                                                Probes ready
+                                            </StatusChip>
+                                        )}
+                                        {row.method === "login_command" && (
+                                            <StatusChip tone="neutral">
+                                                Recorded
+                                            </StatusChip>
+                                        )}
+                                        {row.method === "email_password" &&
+                                            !row.emailEnv &&
+                                            !row.passwordEnv && (
+                                                <StatusChip tone="neutral">
+                                                    Saved
+                                                </StatusChip>
+                                            )}
+                                    </div>
+                                </TableCell>
+                                <TableCell>
+                                    {actions(
+                                        "accounts",
+                                        row,
+                                        row.method !== "login_command" &&
+                                            !row.variableId,
+                                    )}
+                                </TableCell>
+                            </TableRow>
+                        ))}
+                        {inheritedRoleEntries.map(([role, r]) => (
+                            <TableRow key={role}>
+                                <TableCell>
+                                    <code className="text-text-primary font-mono text-xs font-semibold">
+                                        {role}
+                                    </code>
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-secondary text-xs">
+                                        Header / Token
+                                    </span>
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-secondary font-mono text-xs">
+                                        {r.service} · {r.header} · {r.env}
+                                    </span>
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-secondary text-xs">
+                                        Probes
+                                    </span>
+                                </TableCell>
+                                <TableCell>
+                                    <span className="text-text-tertiary text-xs">
+                                        Recipe · {data.recipeSource}
+                                    </span>
+                                </TableCell>
+                                <TableCell />
+                            </TableRow>
+                        ))}
+                    </Grid>
+                ) : (
+                    <div className="border-card-lv3/50 bg-card-lv2/30 flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed px-5 py-6 text-center">
+                        <UserCheckIcon
+                            aria-hidden
+                            className="text-text-tertiary size-5"
+                        />
+                        <p className="text-text-primary text-sm font-medium">
+                            No test accounts configured
+                        </p>
+                        <p className="text-text-secondary max-w-md text-xs">
+                            Bind named test identities like{" "}
+                            <code className="font-mono">admin</code> or{" "}
+                            <code className="font-mono">member</code> so Flows
+                            and probes can authenticate without putting
+                            credentials in Git.
+                        </p>
+                    </div>
+                )}
+            </RuntimeSection>
+
+            {editor && (
+                <BindingDialog
+                    editor={editor}
+                    secrets={data.variables.filter((v) => v.kind === "secret")}
+                    owner={owner}
+                    busy={isPending}
+                    close={() => setEditor(undefined)}
+                    save={async (body) => {
+                        const { operation, collection, row } = editor;
+                        const path =
+                            "/" +
+                            collection +
+                            (row?.id ? "/" + row.id : "") +
+                            (operation === "rotate" ? "/rotate" : "");
+                        const method =
+                            operation === "delete"
+                                ? "DELETE"
+                                : operation === "edit" && row?.id
+                                  ? "PATCH"
+                                  : "POST";
+                        try {
+                            await save({
+                                path,
+                                method,
+                                body: { ...body, version: row?.version },
+                            });
+                            setEditor(undefined);
+                            toast({
+                                variant: "success",
+                                title: "Configuration saved",
+                            });
+                        } catch {
+                            toast({
+                                variant: "danger",
+                                title: "Couldn’t save configuration",
+                                description:
+                                    "Check the fields and reload if the binding has changed.",
+                            });
+                        }
+                    }}
+                />
+            )}
+        </>
+    );
+}
+
+function BindingDialog({
+    editor,
+    secrets,
+    owner,
+    busy,
+    close,
+    save,
+}: {
+    editor: Editor;
+    secrets: Variable[];
+    owner: boolean;
+    busy: boolean;
+    close(): void;
+    save(body: object): Promise<void>;
+}) {
+    const { row, collection, operation } = editor;
+    const variable = row && "kind" in row ? row : undefined;
+    const account = row && "method" in row ? row : undefined;
+    const [variableId, setVariableId] = useState(account?.variableId ?? "");
+    const [kind, setKind] = useState(variable?.kind ?? "plain");
+    const [scope, setScope] = useState(variable?.scope ?? "e2e");
+    const [method, setMethod] = useState(account?.method ?? "email_password");
+    const identity =
+        variable?.name ??
+        account?.role ??
+        (collection === "variables" ? "variable" : "test account");
+    const editing = operation === "add" || operation === "edit";
+
+    const field = (
+        name: string,
+        label: string,
+        value?: string | null,
+        required = false,
+        type = "text",
+        placeholder?: string,
+    ) => (
+        <label className="grid gap-1.5 text-xs">
+            <span className="text-text-secondary font-medium">{label}</span>
+            <Input
+                name={name}
+                defaultValue={value ?? ""}
+                type={type}
+                required={required}
+                placeholder={placeholder}
+                autoComplete={type === "password" ? "new-password" : "off"}
+            />
+        </label>
+    );
+
+    const submit = (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        const body = Object.fromEntries(new FormData(event.currentTarget));
+        if (editing)
+            Object.assign(
+                body,
+                collection === "variables" ? { kind, scope } : { method },
+            );
+        save(body).catch(() => undefined);
+    };
+
+    const impactText =
+        collection === "variables"
+            ? scope === "both" && kind === "plain"
+                ? "App and Flows switch together after setup succeeds."
+                : `${scopeNames[scope]} · takes effect on ${applies(scope, kind).toLowerCase()}.`
+            : method === "header_token"
+              ? "Probes and mapped Flows use this identity."
+              : "Mapped Flows receive this test account on the next Run.";
+
+    return (
+        <Dialog
+            open
+            onOpenChange={(open) => {
+                if (!open && !busy) close();
+            }}>
+            <DialogContent className="max-h-[85vh] overflow-auto sm:max-w-lg">
+                <DialogTitle>
+                    {operation[0].toUpperCase() + operation.slice(1)} {identity}
+                </DialogTitle>
+                <DialogDescription className="border-card-lv3/50 bg-card-lv2/55 rounded-lg border px-3 py-2 text-xs">
+                    {impactText}
+                    {operation === "delete" && editor.inherited
+                        ? ` Removing this override restores ${editor.inherited}.`
+                        : ""}
+                </DialogDescription>
+                <form className="grid gap-3.5 pt-1" onSubmit={submit}>
+                    {editing && collection === "variables" && (
+                        <>
+                            {field(
+                                "name",
+                                "Name",
+                                variable?.name,
+                                true,
+                                "text",
+                                "e.g. E2E_BASE_URL",
+                            )}
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <label className="grid gap-1.5 text-xs">
+                                    <span className="text-text-secondary font-medium">
+                                        Kind
+                                    </span>
+                                    <select
+                                        aria-label="Kind"
+                                        value={kind}
+                                        disabled={!!row?.id}
+                                        onChange={(e) =>
+                                            setKind(
+                                                e.target.value as typeof kind,
+                                            )
+                                        }
+                                        className={SELECT_CLASS}>
+                                        <option value="plain">Plain</option>
+                                        {owner && (
+                                            <option value="secret">
+                                                Secret (write-only)
+                                            </option>
+                                        )}
+                                    </select>
+                                </label>
+                                <label className="grid gap-1.5 text-xs">
+                                    <span className="text-text-secondary font-medium">
+                                        Scope
+                                    </span>
+                                    <select
+                                        aria-label="Scope"
+                                        value={scope}
+                                        onChange={(e) =>
+                                            setScope(
+                                                e.target.value as typeof scope,
+                                            )
+                                        }
+                                        className={SELECT_CLASS}>
+                                        {Object.entries(scopeNames).map(
+                                            ([k, label]) => (
+                                                <option key={k} value={k}>
+                                                    {label}
+                                                </option>
+                                            ),
+                                        )}
+                                    </select>
+                                </label>
+                            </div>
+                            {kind === "plain" &&
+                                field(
+                                    "plainValue",
+                                    "Value",
+                                    variable?.plainValue,
+                                )}
+                        </>
+                    )}
+                    {editing && collection === "accounts" && (
+                        <>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                {field(
+                                    "role",
+                                    "Role",
+                                    account?.role,
+                                    true,
+                                    "text",
+                                    "admin",
+                                )}
+                                <label className="grid gap-1.5 text-xs">
+                                    <span className="text-text-secondary font-medium">
+                                        Method
+                                    </span>
+                                    <select
+                                        aria-label="Method"
+                                        value={method}
+                                        disabled={!!row?.id}
+                                        onChange={(e) =>
+                                            setMethod(
+                                                e.target.value as typeof method,
+                                            )
+                                        }
+                                        className={SELECT_CLASS}>
+                                        {Object.entries(methods).map(
+                                            ([k, label]) => (
+                                                <option key={k} value={k}>
+                                                    {label}
+                                                </option>
+                                            ),
+                                        )}
+                                    </select>
+                                </label>
+                            </div>
+                            {method === "email_password" && (
+                                <>
+                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                        {field(
+                                            "loginUrl",
+                                            "Login URL",
+                                            account?.loginUrl,
+                                            true,
+                                            "text",
+                                            "/login",
+                                        )}
+                                        {field(
+                                            "email",
+                                            "Email",
+                                            account?.email,
+                                            true,
+                                            "email",
+                                            "qa@company.com",
+                                        )}
+                                    </div>
+                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                        {field(
+                                            "emailEnv",
+                                            "Flow email env var",
+                                            account?.emailEnv,
+                                            false,
+                                            "text",
+                                            "E2E_ADMIN_EMAIL",
+                                        )}
+                                        {field(
+                                            "passwordEnv",
+                                            "Flow password env var",
+                                            account?.passwordEnv,
+                                            false,
+                                            "text",
+                                            "E2E_ADMIN_PASSWORD",
+                                        )}
+                                    </div>
+                                </>
+                            )}
+                            {method === "header_token" && (
+                                <>
+                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                        {field(
+                                            "header",
+                                            "Header",
+                                            account?.header,
+                                            true,
+                                            "text",
+                                            "Authorization",
+                                        )}
+                                        {field(
+                                            "service",
+                                            "Target service",
+                                            account?.service,
+                                            true,
+                                            "text",
+                                            "api",
+                                        )}
+                                    </div>
+                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                        {field(
+                                            "scheme",
+                                            "Scheme",
+                                            account?.scheme,
+                                            false,
+                                            "text",
+                                            "Bearer",
+                                        )}
+                                        {field(
+                                            "tokenEnv",
+                                            "Flow token env var",
+                                            account?.tokenEnv,
+                                            false,
+                                            "text",
+                                            "E2E_ADMIN_TOKEN",
+                                        )}
+                                    </div>
+                                </>
+                            )}
+                            {method !== "login_command" &&
+                                secrets.length > 0 && (
+                                    <label className="grid gap-1.5 text-xs">
+                                        <span className="text-text-secondary font-medium">
+                                            Credential source
+                                        </span>
+                                        <select
+                                            name="variableId"
+                                            value={variableId}
+                                            onChange={(e) =>
+                                                setVariableId(e.target.value)
+                                            }
+                                            className={SELECT_CLASS}>
+                                            <option value="">
+                                                Dedicated account credential
+                                            </option>
+                                            {secrets.map((v) => (
+                                                <option key={v.id} value={v.id}>
+                                                    Reuse secret: {v.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                )}
+                            {method === "login_command" &&
+                                field(
+                                    "loginCommand",
+                                    "Login command",
+                                    account?.loginCommand,
+                                    true,
+                                )}
+                        </>
+                    )}
+                    {(operation === "rotate" ||
+                        (editing &&
+                            (collection === "variables"
+                                ? !row?.id && kind === "secret"
+                                : method !== "login_command" &&
+                                  !variableId &&
+                                  (!row?.id || account?.variableId)))) &&
+                        field(
+                            "value",
+                            collection === "variables"
+                                ? "Secret value"
+                                : method === "header_token"
+                                  ? "Token"
+                                  : "Password",
+                            null,
+                            true,
+                            "password",
+                        )}
+                    <DialogFooter className="pt-2">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={close}
+                            disabled={busy}>
+                            Cancel
+                        </Button>
+                        <Button
+                            type="submit"
+                            size="sm"
+                            variant="primary"
+                            disabled={busy}>
+                            {operation === "delete" ? "Delete" : "Save"}
+                        </Button>
+                    </DialogFooter>
+                </form>
+            </DialogContent>
+        </Dialog>
+    );
+}

@@ -1,0 +1,128 @@
+// Shared observer network policy. A denial is not an application measurement.
+// Install before creating/navigating the owned page; bind it before any action.
+import {JobError} from './steps.mjs';
+import {checkNetwork,loopbackRoute,routedService} from './service-routes.mjs';
+/**
+ * Why a round was denied, as a closed category: the message and the category never carry the URL, query, header or body of the
+ * page (the app's data). foreign_host: a host that is not a claim service; service_https: https to the app's own host or
+ * machine (the claim serves http); credentialed_url; foreign_page: a request of a page or popup the round does not own;
+ * websocket: to another origin; redirect; oversized: a header, body or post past its bound; upstream_failed: the service
+ * failed or timed out; late_request: after the round's fence; login_redirect: the app redirected the page itself to a login
+ * route (read from the path of the Location alone); network_other: none of these.
+ */
+export const NETWORK_DENIAL_CATEGORIES=['foreign_host','service_https','credentialed_url','foreign_page','websocket','redirect','oversized','upstream_failed','late_request','login_redirect','network_other'];
+export class NetworkPolicyError extends JobError {
+    constructor(category){super('browser network policy refused');this.category=NETWORK_DENIAL_CATEGORIES.includes(category)?category:'network_other';}
+}
+/** The runner's exit status for a denial: 20 plus the category's place in the list (the cell maps it back, drivers/dockergvisor/browser.go). */
+export const networkDenialExit=error=>error instanceof NetworkPolicyError?20+NETWORK_DENIAL_CATEGORIES.indexOf(error.category):undefined;
+const LOGIN_PATH=/(^|\/)(log-?in|sign-?in|sso|auth)(\/|$)/i;
+/** A page (navigation) the app redirected to a login route: judged by the Location's path alone, which is never kept. */
+function redirectsToLogin(req,headers,base){
+    if(!req.isNavigationRequest?.()||!headers.location)return false;
+    try{return LOGIN_PATH.test(new URL(headers.location,base).pathname);}catch{return false;}
+}
+/**
+ * A page that ended on a login wall, as a single-page app shows it (its router, no HTTP redirect): the final URL's path is a
+ * login route, or a password input is visible. Only the verdict leaves: neither the URL nor any text is read out.
+ */
+export async function onLoginWall(page){
+    try{if(LOGIN_PATH.test(new URL(page.url()).pathname))return true;}catch{/* no readable URL: the password input decides */}
+    try{return await page.locator('input[type=password]').first().isVisible();}catch{return false;}
+}
+/** Why a request that is not the app's service was denied. Reads the URL's parts, keeps none. */
+function denialOfRequest(url,app,network,{fenced,denied,owned,ownPage}){
+    if(fenced||denied)return 'late_request';
+    if(!owned||!ownPage)return 'foreign_page';
+    if(url.username||url.password)return 'credentialed_url';
+    const host=url.hostname.toLowerCase();
+    return url.protocol==='https:'&&(host===app.hostname.toLowerCase()||['127.0.0.1','localhost','[::1]'].includes(host)||routedService(network,host)!==undefined)?'service_https':'foreign_host';
+}
+/** How long one request of the page may take upstream: past it the guard denies the round. */
+export const UPSTREAM_TIMEOUT_MS=3000;
+const SOCKET_SCHEME={'http:':'ws:','https:':'wss:'};
+export function sameOriginSocket(raw,app){
+    let url;try{url=new URL(raw);}catch{return false;}
+    return url.protocol===SOCKET_SCHEME[app.protocol]&&url.host===app.host&&!url.username&&!url.password;
+}
+// Names that resolve inside a network, never on the public internet: a host under one may be the app's own backend.
+const PRIVATE_SUFFIX=new Set(['internal','local','localhost','test','lan','home','arpa','corp','intranet','localdomain']);
+/**
+ * A public third-party host (a CDN, a tag manager, a pixel): a dotted name under a public suffix, not an IP literal,
+ * not the app's own host. Its request is aborted and the round goes on: nothing leaves the claim either way, and a
+ * page is measured as it renders without the internet. Anything else may be the app's own backend, so it ends the round.
+ */
+export function publicThirdParty(url,app){
+    const host=url.hostname.toLowerCase();
+    if(host===app.hostname.toLowerCase()||host.startsWith('[')||!host.includes('.')||url.username||url.password)return false;
+    const tld=host.slice(host.lastIndexOf('.')+1);
+    return /^[a-z]{2,63}$/.test(tld)&&!PRIVATE_SUFFIX.has(tld);
+}
+const LOOPBACK=new Set(['127.0.0.1','localhost','[::1]']);
+/**
+ * Where a request to the app's own service is fetched, or null for any other. In the claim each service is its own
+ * host, so a page calling its own machine (127.0.0.1, localhost: the Firebase emulators, a dev API) or the app's host
+ * on another port means the app's service at that port: fetched from it, answered inside the claim.
+ */
+export function serviceURL(url,app,network={services:{},loopback:{}}){
+    if(url.protocol!=='http:'||url.username||url.password)return null;
+    const host=url.hostname.toLowerCase(),tail=`${url.pathname}${url.search}`,own=`http://${app.hostname}${url.port?':'+url.port:''}${tail}`;
+    if(host===app.hostname.toLowerCase())return own;
+    if(LOOPBACK.has(host)){
+        const route=loopbackRoute(network,url.port||'80');
+        return route?`http://${network.services[route.service]}${route.port===80?'':':'+route.port}${tail}`:own;
+    }
+    const reachable=routedService(network,host);
+    return reachable?`http://${reachable}${url.port?':'+url.port:''}${tail}`:null;
+}
+export async function installNetworkGuard(context,{origin,remaining,network:given,onDenied=()=>{},onBlocked=()=>{},setTimer=setTimeout,clearTimer=clearTimeout}){
+    const app=new URL(origin);
+    if(app.protocol!=='http:'||app.origin!==origin)throw new NetworkPolicyError();
+    let network;try{network=checkNetwork(given);}catch{throw new NetworkPolicyError();}
+    let owned,denied=false,why,fenced=false;const pending=new Set();
+    const deny=category=>{if(!denied){denied=true;why=category;onDenied(category);}};
+    const check=()=>{if(denied)throw new NetworkPolicyError(why);};
+    const abort=async route=>{try{await route.abort('blockedbyclient');}catch{}};
+    // A WebSocket to the app's own origin (ws for http, wss for https, same
+    // host and port) reaches the app, as a dev server's reload channel does;
+    // its frames are passed through, never measured or compared. Any other
+    // socket, or one before the page is bound or after the fence, is terminal.
+    await context.routeWebSocket('**/*',async socket=>{
+        if(!denied&&!fenced&&owned&&sameOriginSocket(socket.url?.(),app)){try{socket.connectToServer();return;}catch{}}
+        deny(fenced?'late_request':'websocket');try{await socket.close();}catch{}
+    });
+    const handle=async route=>{
+        let response;
+        try{
+            const req=route.request(),url=new URL(req.url());
+            const target=serviceURL(url,app,network);
+            // A name the claim has a service for is the claim's, never a third party.
+            if(!target&&!denied&&!fenced&&owned&&req.frame().page()===owned&&(url.protocol==='http:'||url.protocol==='https:')&&publicThirdParty(url,app)){onBlocked(url.host);await abort(route);return;}
+            if(denied||fenced||!owned||req.frame().page()!==owned||!target){deny(denialOfRequest(url,app,network,{fenced,denied,owned,ownPage:req.frame().page()===owned}));await abort(route);return;}
+            if((req.postDataBuffer?.()?.length??0)>1024*1024){deny('oversized');await abort(route);return;}
+            response=await route.fetch({...(target===req.url()?{}:{url:target}),maxRedirects:0,timeout:Math.max(1,Math.min(UPSTREAM_TIMEOUT_MS,remaining()))});
+            const headers=response.headers(),headerBytes=Object.entries(headers).reduce((n,[k,v])=>n+k.length+String(v).length,0);
+            if(response.status()>=300&&response.status()<400){deny(redirectsToLogin(req,headers,req.url())?'login_redirect':'redirect');await abort(route);return;}
+            if(headerBytes>32768||Number(headers['content-length']??0)>8*1024*1024){deny('oversized');await abort(route);return;}
+            // APIRequestContext buffers before these checks. The container's
+            // memory ceiling and outer deadline remain the hard body bounds.
+            if(response.body&&(await response.body()).length>8*1024*1024){deny('oversized');await abort(route);return;}
+            if(denied){await abort(route);return;}
+            await route.fulfill({response});
+        }catch{deny('upstream_failed');await abort(route);}
+        finally{if(response)await response.dispose().catch(()=>{});}
+    };
+    await context.route('**/*',route=>{const task=handle(route);pending.add(task);task.then(()=>pending.delete(task),()=>{pending.delete(task);deny('upstream_failed');});return task;});
+    return {check,async finish(){
+        // Fence before waiting: queued callbacks can never start new upstreams.
+        // A result is returned only after all admitted callbacks settled.
+        fenced=true;check();if(!pending.size)return;
+        let timer;const timeout=new Promise(resolve=>{timer=setTimer(()=>{deny('upstream_failed');resolve();},1000);});
+        try{while(pending.size&&!denied)await Promise.race([Promise.allSettled([...pending]),timeout]);check();}
+        finally{clearTimer(timer);}
+    },bindPage(page){
+        if(owned||!page){deny('foreign_page');check();}
+        check();owned=page;
+        context.on('page',other=>{if(other!==owned){deny('foreign_page');Promise.resolve().then(()=>other.close()).catch(()=>{});}});
+    }};
+}

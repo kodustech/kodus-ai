@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useDebounce } from "@hooks/use-debounce";
+
 import { seedSelectedModels } from "./seed-models";
 
 export const useTokenUsageFilters = (models: string[]) => {
@@ -47,8 +48,12 @@ export const useTokenUsageFilters = (models: string[]) => {
     // aggregation and can swap which models exist. Without this the dropdown
     // claims "N selected" against models that aren't in the list anymore.
     const modelsKey = models.join("|");
+    const availableModels = useRef(models);
     useEffect(() => {
+        const previousModels = availableModels.current;
+        availableModels.current = models;
         setSelectedModels((prev) => {
+            if (prev.length === previousModels.length) return models;
             const stillPresent = prev.filter((m) => models.includes(m));
             return stillPresent.length === 0 ? models : stillPresent;
         });
@@ -66,6 +71,14 @@ export const useTokenUsageFilters = (models: string[]) => {
     const debouncedDeveloper = useDebounce(developer, 500);
 
     const selectedRepositoryId = searchParams.get("repositoryId") ?? "";
+
+    const usageScope = searchParams.get("scope") === "all" ? "all" : "byok";
+    const handleUsageScopeChange = (scope: string) => {
+        const params = new URLSearchParams(searchParams.toString());
+        if (scope === "all") params.set("scope", "all");
+        else params.delete("scope");
+        navigate(`${pathname}?${params.toString()}`);
+    };
 
     const handleRepositoryChange = (repositoryId: string) => {
         const params = new URLSearchParams(searchParams.toString());
@@ -139,8 +152,7 @@ export const useTokenUsageFilters = (models: string[]) => {
     useEffect(() => {
         const params = new URLSearchParams(searchParams.toString());
         const isSubset =
-            selectedModels.length > 0 &&
-            selectedModels.length < models.length;
+            selectedModels.length > 0 && selectedModels.length < models.length;
         if (isSubset) {
             params.set("models", selectedModelsKey);
         } else {
@@ -175,6 +187,8 @@ export const useTokenUsageFilters = (models: string[]) => {
     };
 
     return {
+        usageScope,
+        handleUsageScopeChange,
         currentFilter,
         isPending,
         selectedModels,

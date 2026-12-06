@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';import {test} from 'node:test';import {EventEmitter} from 'node:events';
+const impl=await import('./network-guard.mjs').catch(()=>({}));
+const origin='http://app.kody.internal:3000';
+async function fixture(overrides={},options={}){
+ assert.equal(typeof impl.installNetworkGuard,'function','shared guard is not implemented');
+ const calls=[],context=new EventEmitter(),page={};let route,ws,denials=0;
+ context.routeWebSocket=async(_,fn)=>{ws=fn;calls.push('ws.guard')};context.route=async(_,fn)=>{route=fn;calls.push('http.guard')};
+ const guard=await impl.installNetworkGuard(context,{origin,remaining:()=>5000,onDenied:()=>{denials++},...options});guard.bindPage(page);
+ const response={status:()=>200,headers:()=>({}),body:async()=>Buffer.from('ok'),dispose:async()=>calls.push('dispose'),...overrides};
+ const handle=async({url=origin+'/',owner=page,post=null,navigation=false}={})=>route({request:()=>({url:()=>url,frame:()=>({page:()=>owner}),postDataBuffer:()=>post,isNavigationRequest:()=>navigation}),abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);return response},fulfill:async()=>calls.push('fulfill')});
+ return {guard,calls,handle,ws,context,page,denials:()=>denials};
+}
+test('allowed HTTP uses one zero-redirect fetch and disposes response',async()=>{
+ const f=await fixture();await f.handle();f.guard.check();assert.deepEqual(f.calls,['ws.guard','http.guard',['fetch',{maxRedirects:0,timeout:3000}],'fulfill','dispose']);
+});
+for(const [name,response]of[['redirect',{status:()=>302}],['large headers',{headers:()=>({'x-large':'x'.repeat(32769)})}],['large body',{body:async()=>Buffer.alloc(8*1024*1024+1)}]])test(`refuses ${name}, disposes response and retains a terminal denial`,async()=>{
+ const f=await fixture(response);await f.handle();assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);assert.ok(f.calls.includes('abort'));assert.ok(f.calls.includes('dispose'));assert.ok(!f.calls.includes('fulfill'));await f.handle();assert.equal(f.denials(),1);assert.equal(f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch').length,1);
+});
+test('foreign host/page and oversized post are denied before any upstream',async()=>{
+ for(const request of[{url:'http://other.kody.internal:3000/'},{owner:{}},{post:Buffer.alloc(1024*1024+1)}]){const f=await fixture();await f.handle(request);assert.throws(()=>f.guard.check());assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));}
+});
+const socket=(f,url)=>({url:()=>url,connectToServer:()=>{f.calls.push(['ws.connect',url]);return {}},close:async()=>f.calls.push('ws.close')});
+// demo-nextjs#2: the dev server's reload channel is a WebSocket to the app itself; refusing it lost every round.
+test('a WebSocket to the app\'s own origin reaches the app and is not a denial',async()=>{
+ const f=await fixture();await f.ws(socket(f,'ws://app.kody.internal:3000/_next/webpack-hmr?id=1'));f.guard.check();
+ assert.equal(f.denials(),0);assert.deepEqual(f.calls.filter(c=>Array.isArray(c)),[['ws.connect','ws://app.kody.internal:3000/_next/webpack-hmr?id=1']]);assert.ok(!f.calls.includes('ws.close'));
+});
+for(const url of['ws://app.kody.internal:9999/','ws://other.kody.internal:3000/','wss://app.kody.internal:3000/','wss://cdn.example.com/socket','ws://user:pw@app.kody.internal:3000/','not a url'])test(`a WebSocket to ${url} is terminal and never reaches a server`,async()=>{
+ const f=await fixture();await f.ws(socket(f,url));assert.throws(()=>f.guard.check(),/^Error: browser network policy refused$/);
+ assert.equal(f.denials(),1);assert.ok(f.calls.includes('ws.close'));assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='ws.connect'));
+});
+test('a same-origin WebSocket before the page is bound, or after a denial, is refused',async()=>{
+ assert.equal(typeof impl.installNetworkGuard,'function');
+ const context=new EventEmitter();let ws;context.routeWebSocket=async(_,fn)=>{ws=fn};context.route=async()=>{};
+ const calls=[];const guard=await impl.installNetworkGuard(context,{origin,remaining:()=>5000});
+ await ws({url:()=>origin.replace('http','ws')+'/',connectToServer:()=>calls.push('connect'),close:async()=>calls.push('close')});
+ assert.throws(()=>guard.check());assert.deepEqual(calls,['close']);
+});
+test('WebSocket and popup are terminal and cannot disclose URL in an error',async()=>{
+ const f=await fixture();f.ws({url:()=>'ws://app.kody.internal:9999/',close:()=>f.calls.push('ws.close')});assert.throws(()=>f.guard.check(),/^Error: browser network policy refused$/);assert.equal(f.denials(),1);
+ const popup={close:async()=>f.calls.push('popup.close')};f.context.emit('page',popup);await Promise.resolve();assert.ok(f.calls.includes('popup.close'));assert.equal(f.denials(),1);
+});
+
+test('finish fences future callbacks and waits for an in-flight refusal before allowing proof',async()=>{
+ let rejectBody;const f=await fixture({body:()=>new Promise((_,reject)=>{rejectBody=reject})});
+ const pending=f.handle();while(!rejectBody)await Promise.resolve();
+ assert.equal(typeof f.guard.finish,'function');const finished=f.guard.finish();rejectBody(new Error('fixture body failure'));
+ await assert.rejects(finished,/browser network policy refused/);await pending;
+ const before=f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch').length;await f.handle();assert.equal(f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch').length,before);
+});
+
+test('finish has a bounded deadline for an unresolved route and never allows proof',async()=>{
+ let expire,resolveBody,cleared=false;const f=await fixture({body:()=>new Promise(resolve=>{resolveBody=resolve})},{setTimer:fn=>{expire=fn;return 1},clearTimer:()=>{cleared=true}});
+ const route=f.handle();while(!resolveBody)await Promise.resolve();const finished=f.guard.finish();expire();await assert.rejects(finished,/browser network policy refused/);assert.equal(cleared,true);
+ resolveBody(Buffer.from('late'));await route;assert.ok(!f.calls.includes('fulfill'));
+});
+
+// A page that loads a CDN script, a tag manager or a pixel (a public host, never the app's): the request is aborted, so
+// nothing leaves the claim, but the round goes on. Ending it lost every round of such an app before its first step.
+for(const url of['https://unpkg.com/leaflet@1.9.4/dist/leaflet.js','https://www.googletagmanager.com/gtm.js?id=x','http://connect.facebook.net/en_US/sdk.js'])test(`a public third-party request (${new URL(url).host}) is aborted without a denial`,async()=>{
+ const blocked=[];const f=await fixture({},{onBlocked:host=>blocked.push(host)});await f.handle({url});f.guard.check();
+ assert.equal(f.denials(),0);assert.ok(f.calls.includes('abort'));assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));assert.deepEqual(blocked,[new URL(url).host]);
+ await f.handle();f.guard.check();assert.ok(f.calls.includes('fulfill'));
+});
+// The Firebase emulators, a dev API on another port: the page calls its own machine by loopback, or the app's host on
+// another port. Each is the app's own service at that port, so it is fetched there and answered inside the claim.
+for(const [url,target]of[
+ ['http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake','http://app.kody.internal:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake'],
+ ['http://localhost:5001/proj/us-central1/api','http://app.kody.internal:5001/proj/us-central1/api'],
+ ['http://[::1]:9093/google.firestore.v1.Firestore/Listen/channel','http://app.kody.internal:9093/google.firestore.v1.Firestore/Listen/channel'],
+ ['http://app.kody.internal:9099/emulator/v1/projects/p/config','http://app.kody.internal:9099/emulator/v1/projects/p/config'],
+ ['http://LOCALHOST/','http://app.kody.internal/'],
+])test(`a request to ${url} is fetched from the app's service at ${new URL(target).host}`,async()=>{
+ const f=await fixture();await f.handle({url});f.guard.check();
+ assert.equal(f.denials(),0);assert.deepEqual(f.calls.filter(c=>Array.isArray(c)),[['fetch',{...(target===url?{}:{url:target}),maxRedirects:0,timeout:3000}]]);assert.ok(f.calls.includes('fulfill'));
+});
+test('a loopback request from another page, or past the fence, is still terminal',async()=>{
+ const f=await fixture();await f.handle({url:'http://127.0.0.1:9099/',owner:{}});assert.throws(()=>f.guard.check());assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));
+});
+// What could be another service's backend stays terminal: an aborted call to it would make both sides look alike.
+for(const url of['http://10.0.0.7/','http://cypress:8080/','http://api.kody.internal/','http://other.kody.internal:3000/','http://svc.local/','https://127.0.0.1:9099/','https://app.kody.internal:3000/','http://user:pw@127.0.0.1:9099/','http://user:pw@app.kody.internal:3000/','http://foo.localhost:3000/'])test(`a request to ${url} is still terminal`,async()=>{
+ const f=await fixture();await f.handle({url});assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));
+});
+
+// A page under test reaches every service of its own environment as it does on a developer machine: its own machine
+// (127.0.0.1) at the port that service publishes, or the compose service's name. The claim's services are a closed map
+// the cell sends in the job; a name outside it is a real backend this claim does not have, and stays terminal.
+const network={services:{api:'api.svc.kody.internal',web:'web.svc.kody.internal',db_1:'db_1.svc.kody.internal','api.dev':'api.dev.svc.kody.internal'},loopback:{8080:{service:'api',port:3000},9099:{service:'web',port:9099}}};
+const fetched=f=>f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch');
+for(const [url,target]of[
+ ['http://localhost:8080/v1/users?x=1','http://api.svc.kody.internal:3000/v1/users?x=1'],
+ ['http://127.0.0.1:8080/health','http://api.svc.kody.internal:3000/health'],
+ ['http://[::1]:9099/emulator/v1','http://web.svc.kody.internal:9099/emulator/v1'],
+ ['http://api:8080/v1/users','http://api.svc.kody.internal:8080/v1/users'],
+ ['http://API:8080/v1/users','http://api.svc.kody.internal:8080/v1/users'],
+ ['http://api/v1','http://api.svc.kody.internal/v1'],
+ ['http://db_1:5432/x','http://db_1.svc.kody.internal:5432/x'],
+ ['http://api.dev:80/x','http://api.dev.svc.kody.internal/x'],
+])test(`with the claim's services, ${url} is fetched from ${target}`,async()=>{
+ const f=await fixture({},{network});await f.handle({url});f.guard.check();
+ assert.equal(f.denials(),0);assert.deepEqual(fetched(f),[['fetch',{url:target,maxRedirects:0,timeout:3000}]]);assert.ok(f.calls.includes('fulfill'));
+});
+test('a loopback port no service publishes still reaches the target service',async()=>{
+ const f=await fixture({},{network});await f.handle({url:'http://localhost:5001/fn'});f.guard.check();
+ assert.deepEqual(fetched(f),[['fetch',{url:'http://app.kody.internal:5001/fn',maxRedirects:0,timeout:3000}]]);
+});
+test('the app\'s own host does not move with the loopback map',async()=>{
+ const f=await fixture({},{network});await f.handle({url:'http://app.kody.internal:8080/x'});f.guard.check();
+ assert.deepEqual(fetched(f),[['fetch',{maxRedirects:0,timeout:3000}]]);
+});
+test('a service name is routed, not aborted as a public third party',async()=>{
+ const blocked=[];const f=await fixture({},{network,onBlocked:h=>blocked.push(h)});await f.handle({url:'http://api.dev/x'});f.guard.check();
+ assert.deepEqual(blocked,[]);assert.equal(fetched(f).length,1);
+});
+test('a public third party is still aborted without a denial when the claim has services',async()=>{
+ const blocked=[];const f=await fixture({},{network,onBlocked:h=>blocked.push(h)});await f.handle({url:'https://www.googletagmanager.com/gtm.js'});f.guard.check();
+ assert.equal(f.denials(),0);assert.deepEqual(blocked,['www.googletagmanager.com']);assert.equal(fetched(f).length,0);
+});
+// Not in the closed map, or not plain http without credentials: terminal, an aborted call to a real backend would make both sides look alike.
+for(const url of['http://cypress:8080/','http://ghost/','http://api.svc.kody.internal:3000/','http://web.svc.kody.internal/','https://api:8080/','https://localhost:8080/','http://user:pw@api:8080/','http://user:pw@localhost:8080/','http://apix:8080/','http://10.0.0.7:8080/'])test(`with the claim's services, ${url} is still terminal`,async()=>{
+ const f=await fixture({},{network});await f.handle({url});assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);assert.equal(fetched(f).length,0);
+});
+test('a service call from another page, or past the fence, is terminal',async()=>{
+ const f=await fixture({},{network});await f.handle({url:'http://api:8080/',owner:{}});assert.throws(()=>f.guard.check());assert.equal(fetched(f).length,0);
+ const g=await fixture({},{network});await g.guard.finish();await g.handle({url:'http://api:8080/'});assert.equal(fetched(g).length,0);
+});
+test('without a network a service name is as foreign as before',async()=>{
+ const f=await fixture();await f.handle({url:'http://api:8080/'});assert.throws(()=>f.guard.check());assert.equal(fetched(f).length,0);
+});
+test('a network the guard is given is checked: a reachable name outside the cell\'s suffix refuses the install',async()=>{
+ const context=new EventEmitter();context.routeWebSocket=async()=>{};context.route=async()=>{};
+ await assert.rejects(impl.installNetworkGuard(context,{origin,remaining:()=>5000,network:{services:{api:'api.example.com'}}}),/browser network policy refused/);
+});
+
+// A denial names its reason as a closed category and never carries the URL, query, header or body of the page.
+const categoryOf=guard=>{try{guard.check();}catch(e){return e;}return undefined;};
+for(const [name,request,category]of[
+ ['a host that is not a claim service',{url:'http://other.kody.internal:3000/x?q=PRIVATE_QUERY'},'foreign_host'],
+ ['https to the app\'s own host',{url:'https://app.kody.internal/'},'service_https'],
+ ['https to the page\'s own machine',{url:'https://127.0.0.1:3000/'},'service_https'],
+ ['a credentialed URL',{url:'http://user:PRIVATE_PW@app.kody.internal:3000/'},'credentialed_url'],
+ ['a request of a foreign page',{owner:{}},'foreign_page'],
+ ['an oversized post',{post:Buffer.alloc(1024*1024+1)},'oversized'],
+])test(`a denial for ${name} carries category ${category} and nothing of the request`,async()=>{
+ const seen=[],f=await fixture({}, {onDenied:c=>seen.push(c)});await f.handle(request);
+ const error=categoryOf(f.guard);assert.ok(error,'no denial');assert.equal(error.category,category);assert.deepEqual(seen,[category]);
+ assert.equal(error.message,'browser network policy refused');assert.ok(!JSON.stringify({m:error.message,s:error.stack?.split('\n')[0],c:error.category}).includes('PRIVATE'));
+});
+for(const [name,response,category]of[['a redirect',{status:()=>302},'redirect'],['large headers',{headers:()=>({'x-large':'x'.repeat(32769)})},'oversized'],['a large body',{body:async()=>Buffer.alloc(8*1024*1024+1)},'oversized']])test(`${name} upstream is category ${category}`,async()=>{
+ const f=await fixture(response);await f.handle();assert.equal(categoryOf(f.guard).category,category);
+});
+test('an upstream that fails or times out is upstream_failed',async()=>{
+ const f=await fixture({body:async()=>{throw new Error('PRIVATE_UPSTREAM')}});await f.handle();const error=categoryOf(f.guard);assert.equal(error.category,'upstream_failed');assert.ok(!error.message.includes('PRIVATE'));
+});
+test('the first denial names the round; later ones never change it',async()=>{
+ const seen=[],f=await fixture({},{onDenied:c=>seen.push(c)});await f.handle({url:'http://other.kody.internal:3000/'});await f.handle({owner:{}});
+ assert.equal(categoryOf(f.guard).category,'foreign_host');assert.deepEqual(seen,['foreign_host']);
+});
+test('a WebSocket to another origin is category websocket, a popup foreign_page',async()=>{
+ let f=await fixture();await f.ws(socket(f,'wss://cdn.example.com/socket'));assert.equal(categoryOf(f.guard).category,'websocket');
+ f=await fixture();f.context.emit('page',{close:async()=>{}});assert.equal(categoryOf(f.guard).category,'foreign_page');
+});
+test('a request after the fence is late_request',async()=>{
+ const f=await fixture();await f.guard.finish();await f.handle();assert.equal(categoryOf(f.guard).category,'late_request');
+});
+test('the categories are closed and each has one runner exit code, apart from the job refusal (2) and the deadline (3)',()=>{
+ assert.ok(impl.NETWORK_DENIAL_CATEGORIES.includes('network_other'));
+ const codes=impl.NETWORK_DENIAL_CATEGORIES.map(c=>impl.networkDenialExit(new impl.NetworkPolicyError(c)));
+ assert.equal(new Set(codes).size,codes.length);for(const c of codes)assert.ok(c>=20&&c<=39,String(c));
+ assert.equal(new impl.NetworkPolicyError('not-a-category').category,'network_other');
+ assert.equal(new impl.NetworkPolicyError().category,'network_other');
+ assert.equal(impl.networkDenialExit(new Error('x')),undefined);
+});
+
+// A page the app redirects to a login route says so (login_redirect), by the path of the Location alone: never the query, the host or the URL.
+for(const [name,location,navigation,category]of[
+ ['a navigation redirected to /login','/login?next=/orders%3Ftoken%3DPRIVATE_QUERY',true,'login_redirect'],
+ ['a navigation redirected to a sign-in path of an identity provider','https://idp.example.invalid/realms/x/protocol/openid-connect/auth?client_id=PRIVATE_QUERY',true,'login_redirect'],
+ ['a navigation redirected to /users/sign_in','/users/sign-in',true,'login_redirect'],
+ ['a navigation redirected to another page','/orders/42',true,'redirect'],
+ ['a navigation redirected with no Location','',true,'redirect'],
+ ['a fetch redirected to /login (the page may be signed in; its API refused it)','/login',false,'redirect'],
+ ['a navigation to /blog redirected to /catalog (no login word in the path)','/catalog',true,'redirect'],
+])test(`${name} is category ${category}`,async()=>{
+ const f=await fixture({status:()=>302,headers:()=>location?{location}:{}});
+ await f.handle({navigation});const error=categoryOf(f.guard);assert.equal(error.category,category);assert.ok(!JSON.stringify([error.message,error.category,error.stack?.split('\n')[0]]).includes('PRIVATE'));
+});
+test('the login category is one of the closed list, with an exit code of its own',()=>{
+ assert.ok(impl.NETWORK_DENIAL_CATEGORIES.includes('login_redirect'));
+});

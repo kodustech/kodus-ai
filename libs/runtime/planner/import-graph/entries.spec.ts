@@ -1,0 +1,342 @@
+import type { RepoReader } from '../repo-reader';
+import { entriesReaching } from './reach';
+
+const treeOf = (files: Record<string, string>): RepoReader => ({
+    list: async (dir) => {
+        const prefix = dir ? `${dir}/` : '';
+        const out = new Set<string>();
+        for (const f of Object.keys(files)) if (f.startsWith(prefix)) out.add(f.slice(prefix.length).includes('/') ? `${f.slice(prefix.length).split('/')[0]}/` : f.slice(prefix.length));
+        return [...out].sort();
+    },
+    read: async (path) => files[path] ?? null,
+    paths: async () => Object.keys(files),
+});
+
+const BAG_BEFORE = `export function toBagItem(product: { name: string; description?: string }) {
+    return { name: product.name, description: product.description ?? '' };
+}
+export function bagLabel(name: string) {
+    return name.toUpperCase();
+}
+`;
+const BAG_AFTER = BAG_BEFORE.replace("product.description ?? ''", 'product.description');
+
+// A shop's functions codebase: two routes behind one app, served by one onRequest export that the codebase index groups.
+const SHOP = {
+    '.firebaserc': '{ "projects": { "default": "shop-dev" } }',
+    'functions/order/src/api/utils/bag.ts': BAG_BEFORE,
+    'functions/order/src/api/controllers/orders.ts': [
+        "import { toBagItem } from '../utils/bag';",
+        'export const createOrder = (req, res) => {',
+        '    res.json({ items: req.body.products.map(toBagItem) });',
+        '};',
+        'export const listOrders = (req, res) => {',
+        '    res.json([]);',
+        '};',
+    ].join('\n'),
+    'functions/order/src/api/routes.ts': [
+        "import { Router } from 'express';",
+        "import { createOrder, listOrders } from './controllers/orders';",
+        'const router = Router();',
+        "router.get('/orders', listOrders);",
+        "router.post('/orders', createOrder);",
+        'export default router;',
+    ].join('\n'),
+    'functions/order/src/api/app.ts': ["import express from 'express';", "import router from './routes';", 'const app = express();', "app.use('/v1', router);", 'export default app;'].join('\n'),
+    'functions/order/src/codebases/core.ts': ["import { onRequest } from 'firebase-functions/v2/https';", "import app from '../api/app';", 'export const checkout = onRequest(app);'].join('\n'),
+    'functions/order/src/index.ts': "export * as order from './codebases/core';",
+};
+
+const lines = (text: string, needle: string) => [text.split('\n').findIndex((l) => l.includes(needle)) + 1];
+
+describe('entries reaching a changed function', () => {
+    it('ranks the route whose handler calls the changed function first, and serves it at the emulator URL of its export', async () => {
+        const target = 'functions/order/src/api/utils/bag.ts';
+        const { entries } = await entriesReaching({ base: treeOf(SHOP), head: treeOf({ ...SHOP, [target]: BAG_AFTER }) }, [target], [target], () => lines(BAG_AFTER, 'product.description'));
+        expect(entries[target].map((e) => [e.route, e.calls])).toEqual([
+            ['POST /v1/orders', 'yes'],
+            ['GET /v1/orders', 'no'],
+        ]);
+        expect(entries[target][0]).toMatchObject({
+            declared: 'POST /orders',
+            file: 'functions/order/src/api/routes.ts',
+            function: { exportName: 'order-checkout', region: 'us-central1' },
+            urlPath: '/shop-dev/us-central1/order-checkout/v1/orders',
+            chain: [target, 'functions/order/src/api/controllers/orders.ts', 'functions/order/src/api/routes.ts', 'functions/order/src/api/app.ts', 'functions/order/src/codebases/core.ts'],
+        });
+    });
+
+    it('keeps the file-level order when the changed lines sit in no function', async () => {
+        const target = 'functions/order/src/api/utils/bag.ts';
+        const { entries } = await entriesReaching({ base: treeOf(SHOP) }, [target], [target], () => []);
+        expect(entries[target].map((e) => e.calls)).toEqual(['unknown', 'unknown']);
+    });
+
+    it('does not rank a route whose handler calls another function of the same file', async () => {
+        const target = 'functions/order/src/api/utils/bag.ts';
+        const label = BAG_AFTER.replace('name.toUpperCase()', 'name.toLowerCase()');
+        const { entries } = await entriesReaching({ base: treeOf(SHOP), head: treeOf({ ...SHOP, [target]: label }) }, [target], [target], () => lines(label, 'toLowerCase'));
+        expect(entries[target].map((e) => e.calls)).toEqual(['no', 'no']);
+    });
+
+    it('reads the region of the onRequest options and falls back to the project placeholder', async () => {
+        const files = {
+            ...SHOP,
+            '.firebaserc': '{}',
+            'functions/order/src/codebases/core.ts': ["import { onRequest } from 'firebase-functions/v2/https';", "import app from '../api/app';", "export const checkout = onRequest({ region: 'southamerica-east1' }, app);"].join('\n'),
+        };
+        const target = 'functions/order/src/api/utils/bag.ts';
+        const { entries } = await entriesReaching({ base: treeOf(files) }, [target], [target], () => []);
+        expect(entries[target][0].urlPath).toBe('/<project>/southamerica-east1/order-checkout/v1/orders');
+    });
+
+    it('answers a route with no function when no onRequest export serves the app', async () => {
+        const files = { ...SHOP, 'functions/order/src/codebases/core.ts': "import app from '../api/app';\nexport const checkout = app;" };
+        const target = 'functions/order/src/api/utils/bag.ts';
+        const { entries } = await entriesReaching({ base: treeOf(files) }, [target], [target], () => []);
+        expect(entries[target][0]).not.toHaveProperty('urlPath');
+        expect(entries[target][0].route).toBe('GET /orders');
+    });
+
+    it('ends on a cycle of imports', async () => {
+        const files = {
+            'src/a.ts': "import { b } from './b';\nexport const a = () => b();",
+            'src/b.ts': "import { a } from './a';\nexport const b = () => a();",
+            'src/routes.ts': "import { Router } from 'express';\nimport { a } from './a';\nconst router = Router();\nrouter.get('/a', a);",
+        };
+        const { entries } = await entriesReaching({ base: treeOf(files) }, ['src/a.ts'], ['src/a.ts'], () => [2]);
+        expect(entries['src/a.ts'].map((e) => [e.route, e.calls])).toEqual([['GET /a', 'yes']]);
+    });
+
+    it('answers nothing for a file no route imports', async () => {
+        const files = { 'src/a.ts': 'export const a = 1;' };
+        expect((await entriesReaching({ base: treeOf(files) }, ['src/a.ts'], ['src/a.ts'])).entries).toEqual({});
+    });
+
+    describe('a change inside one function of a shared helper module', () => {
+        // The helper module holds several functions. Stock checks import it and call validateOrderStock; order creation reaches
+        // generateRegularProductFromStore through utils/order.ts. Stock checks sit one hop nearer than order creation.
+        const BODY = (container: string) => [
+            `${container} {`,
+            '    generateRegularProductFromStore(item) {',
+            '        return { id: item.id, price: item.price };',
+            '    },',
+            '    generateOrderProductsFromStore(items) {',
+            '        return items.map((i) => BagUtils.generateRegularProductFromStore(i));',
+            '    },',
+            '    validateOrderStock(items) {',
+            '        return items.every((i) => i.quantity > 0);',
+            '    },',
+            '}',
+        ];
+        const bagDefault = (price: string) => ["const BagUtils = {", ...BODY('').slice(1, -1).map((l) => l).map((l) => l.replace('item.price', price)), '};', 'export default BagUtils;'].join('\n');
+        const ORDER_UTIL = ["import BagUtils from './bag';", 'export function generateOrderWithCorrectPrices(order) {', '    return { ...order, products: BagUtils.generateOrderProductsFromStore(order.products) };', '}'].join('\n');
+        const STOCK_SERVICE = ["import BagUtils from '../utils/bag';", 'export const checkStock = (req, res) => {', '    res.json({ ok: BagUtils.validateOrderStock(req.body.items) });', '};'].join('\n');
+        const ORDER_CONTROLLER = ["import { generateOrderWithCorrectPrices } from '../utils/order';", 'export const createOrder = (req, res) => {', '    res.json(generateOrderWithCorrectPrices(req.body));', '};'].join('\n');
+        const shop = (bag: string, overrides: Record<string, string> = {}) => ({
+            'src/utils/bag.ts': bag,
+            'src/utils/order.ts': ORDER_UTIL,
+            'src/stock/routes.ts': ["import { Router } from 'express';", "import { checkStock } from './service';", 'const router = Router();', "router.post('/stock-checks', checkStock);", 'export default router;'].join('\n'),
+            'src/stock/service.ts': STOCK_SERVICE,
+            'src/orders/routes.ts': ["import { Router } from 'express';", "import { createOrder } from './controller';", 'const router = Router();', "router.post('/orders', createOrder);", 'export default router;'].join('\n'),
+            'src/orders/controller.ts': ORDER_CONTROLLER,
+            ...overrides,
+        });
+        const target = 'src/utils/bag.ts';
+        const run = async (before: string, after: string, overrides: Record<string, string> = {}, line = 'price') => {
+            const head = shop(after, overrides);
+            return entriesReaching({ base: treeOf(shop(before, overrides)), head: treeOf(head) }, [target], [target], () => lines(after, line));
+        };
+        const calls = (list: { route: string; calls: string }[]) => list.map((e) => [e.route, e.calls]);
+
+        it('maps to the routes whose chain calls that function, not every route that imports the helper (default-export object)', async () => {
+            const { entries, routes } = await run(bagDefault('item.price'), bagDefault('item.price * 2'), {}, 'price * 2');
+            expect(calls(entries[target])).toEqual([
+                ['POST /orders', 'yes'],
+                ['POST /stock-checks', 'no'],
+            ]);
+            expect(entries[target][0].chain).toEqual([target, 'src/utils/order.ts', 'src/orders/controller.ts', 'src/orders/routes.ts']);
+            // The graph's own file-level routes list the symbol-reaching route first too.
+            expect(routes[target].map((r) => r.route)).toEqual(['POST /orders', 'POST /stock-checks']);
+        });
+
+        it('counts a call through a namespace import (Utils.fn())', async () => {
+            const ns = (price: string) => ['export function generateRegularProductFromStore(item) {', `    return { price: ${price} };`, '}', 'export function generateOrderProductsFromStore(items) {', '    return items.map(generateRegularProductFromStore);', '}', 'export function validateOrderStock(items) {', '    return items.length > 0;', '}'].join('\n');
+            const overrides = {
+                'src/utils/order.ts': ["import * as BagUtils from './bag';", 'export function generateOrderWithCorrectPrices(order) {', '    return BagUtils.generateOrderProductsFromStore(order.products);', '}'].join('\n'),
+                'src/stock/service.ts': ["import * as BagUtils from '../utils/bag';", 'export const checkStock = (req, res) => {', '    res.json({ ok: BagUtils.validateOrderStock(req.body.items) });', '};'].join('\n'),
+            };
+            const { entries } = await run(ns('item.price'), ns('item.price * 2'), overrides, 'price * 2');
+            expect(calls(entries[target])).toEqual([
+                ['POST /orders', 'yes'],
+                ['POST /stock-checks', 'no'],
+            ]);
+        });
+
+        it('counts a call through a class of static helpers and through its injected instance', async () => {
+            const cls = (price: string) => ['export class BagUtils {', '    static generateRegularProductFromStore(item) {', `        return { price: ${price} };`, '    }', '    static generateOrderProductsFromStore(items) {', '        return items.map((i) => BagUtils.generateRegularProductFromStore(i));', '    }', '    static validateOrderStock(items) {', '        return items.length > 0;', '    }', '}'].join('\n');
+            const overrides = {
+                'src/utils/order.ts': ["import { BagUtils } from './bag';", 'export function generateOrderWithCorrectPrices(order) {', '    return BagUtils.generateOrderProductsFromStore(order.products);', '}'].join('\n'),
+                'src/stock/service.ts': ["import { BagUtils } from '../utils/bag';", 'export const checkStock = (req, res) => {', '    res.json({ ok: BagUtils.validateOrderStock(req.body.items) });', '};'].join('\n'),
+            };
+            const { entries } = await run(cls('item.price'), cls('item.price * 2'), overrides, 'price * 2');
+            expect(calls(entries[target])).toEqual([
+                ['POST /orders', 'yes'],
+                ['POST /stock-checks', 'no'],
+            ]);
+        });
+
+        it('keeps a route that hands the whole helper object around, since any member can be called through it', async () => {
+            const overrides = { 'src/stock/service.ts': ["import BagUtils from '../utils/bag';", 'const run = (utils, items) => utils.validateOrderStock(items);', 'export const checkStock = (req, res) => {', '    res.json({ ok: run(BagUtils, req.body.items) });', '};'].join('\n') };
+            const { entries } = await run(bagDefault('item.price'), bagDefault('item.price * 2'), overrides, 'price * 2');
+            expect(calls(entries[target])).toEqual([
+                ['POST /stock-checks', 'yes'],
+                ['POST /orders', 'yes'],
+            ]);
+        });
+
+        it('keeps every importing route when the change sits at module top level', async () => {
+            const top = (init: string) => [`${init}`, bagDefault('item.price')].join('\n');
+            const { entries } = await run(top('registerDefaults();'), top('registerDefaults(true);'), {}, 'registerDefaults(true)');
+            expect(calls(entries[target])).toEqual([
+                ['POST /stock-checks', 'unknown'],
+                ['POST /orders', 'unknown'],
+            ]);
+        });
+
+        it('falls back to the file-level answer when the module is CommonJS', async () => {
+            const cjs = (price: string) => [`function generateRegularProductFromStore(item) { return { price: ${price} }; }`, 'function validateOrderStock(items) { return items.length > 0; }', 'module.exports = { generateRegularProductFromStore, validateOrderStock };'].join('\n');
+            const { entries } = await run(cjs('item.price'), cjs('item.price * 2'), {}, 'price * 2');
+            expect(entries[target].map((e) => e.calls)).not.toContain('no');
+            expect(entries[target].length).toBeGreaterThan(0);
+        });
+    });
+
+    describe('a container re-exported through a barrel', () => {
+        const U = (body: string) => ['const Utils = {', '    fn() {', `        return ${body};`, '    },', '    other() {', '        return 2;', '    },', '};', 'export default Utils;'].join('\n');
+        const route = (imp: string, call: string, path: string) => [`import ${imp} from './barrel';`, "import express from 'express';", 'const app = express();', `app.get('${path}', (q, s) => s.send(${call}));`, 'export default app;'].join('\n');
+        const target = 'src/u.ts';
+        const barrels: Record<string, { barrel: string; imp: string; call: (member: string) => string }> = {
+            'named re-export': { barrel: "import Utils from './u';\nexport { Utils };", imp: '{ Utils }', call: (m) => `Utils.${m}()` },
+            'default re-export': { barrel: "import Utils from './u';\nexport default Utils;", imp: 'Utils', call: (m) => `Utils.${m}()` },
+            'aliased re-export': { barrel: "import Utils from './u';\nexport { Utils as U };", imp: '{ U }', call: (m) => `U.${m}()` },
+            'namespace re-export': { barrel: "import * as ns from './u';\nexport { ns };", imp: '{ ns }', call: (m) => `ns.${m}()` },
+        };
+        const run = async (barrel: string, imp: string, call: (m: string) => string) => {
+            const files = (body: string) => ({ [target]: U(body), 'src/barrel.ts': barrel, 'src/r.ts': route(imp, call('fn'), '/a'), 'src/r2.ts': route(imp, call('other'), '/b') });
+            const head = files('1 + 1');
+            const { entries } = await entriesReaching({ base: treeOf(files('1')), head: treeOf(head) }, [target], [target], () => lines(head[target], '1 + 1'));
+            return Object.fromEntries(entries[target].map((e) => [e.route, e.calls]));
+        };
+
+        for (const [name, { barrel, imp, call }] of Object.entries(barrels)) {
+            it(`keeps the route that calls the changed member through a ${name}`, async () => {
+                const got = await run(barrel, imp, call);
+                expect(got['GET /a']).toBe('yes');
+                // A namespace re-export is passed on whole: conservative, so only the other forms narrow.
+                if (!name.startsWith('namespace')) expect(got['GET /b']).not.toBe('yes');
+            });
+        }
+        it('narrows the member through a named re-export', async () => {
+            const { barrel, imp, call } = barrels['named re-export'];
+            expect((await run(barrel, imp, call))['GET /b']).toBe('no');
+        });
+    });
+
+    describe('a helper with two importers, one that never calls the changed member (every importer path counts)', () => {
+        const bag = (price: string) =>
+            [
+                'const BagUtils = {',
+                '    changed(item) {',
+                `        return { price: ${price} };`,
+                '    },',
+                '    other() {',
+                '        return 1;',
+                '    },',
+                '    orderItems(items) {',
+                '        return items.map((i) => BagUtils.changed(i));',
+                '    },',
+                '};',
+                'export default BagUtils;',
+            ].join('\n');
+        const router = (imports: string, lines: string[]) => ["import { Router } from 'express';", imports, 'const router = Router();', ...lines, 'export default router;'].join('\n');
+        const getRoutes = Array.from({ length: 12 }, (_, k) => `router.get('/orders/${String(k).padStart(2, '0')}', summarizeOrder);`);
+        const shop = (price: string) => ({
+            'src/utils/bag.ts': bag(price),
+            // sorts first among the importers and only uses another member
+            'src/services/order.ts': ["import BagUtils from '../utils/bag';", 'export const summarize = () => BagUtils.other();'].join('\n'),
+            'src/utils/order.ts': ["import BagUtils from './bag';", 'export const createItems = (items) => BagUtils.orderItems(items);'].join('\n'),
+            'src/controllers/order.ts': [
+                "import { summarize } from '../services/order';",
+                "import * as OrderUtils from '../utils/order';",
+                'export const summarizeOrder = (req, res) => res.json(summarize());',
+                'export const createOrder = (req, res) => res.json(OrderUtils.createItems(req.body.items));',
+            ].join('\n'),
+            'src/routes/order.ts': router("import { summarizeOrder, createOrder } from '../controllers/order';", [...getRoutes, "router.post('/orders', createOrder);"]),
+            'src/routes/legacy.ts': router("import { summarize } from '../services/order';", ["router.get('/legacy', (q, s) => s.json(summarize()));"]),
+        });
+        const target = 'src/utils/bag.ts';
+        const run = () => {
+            const head = shop('item.price * 2');
+            return entriesReaching({ base: treeOf(shop('item.price')), head: treeOf(head) }, [target], [target], () => lines(head[target], 'price * 2'));
+        };
+
+        it('answers yes for the route that reaches the change through the second importer, and lists it first', async () => {
+            const { entries } = await run();
+            expect(entries[target][0]).toMatchObject({ route: 'POST /orders', calls: 'yes' });
+            expect(entries[target][0].chain).toEqual([target, 'src/utils/order.ts', 'src/controllers/order.ts', 'src/routes/order.ts']);
+        });
+
+        it('answers no for routes reached only through the importer that does not call the changed member', async () => {
+            const { entries } = await run();
+            const rest = entries[target].slice(1);
+            expect(rest.length).toBeGreaterThan(0);
+            expect(rest.every((e) => e.calls === 'no')).toBe(true);
+        });
+
+        it('answers unknown, never no, when there are too many importer paths to check', async () => {
+            const LAYERS = 4;
+            const WIDTH = 3;
+            const files: Record<string, string> = { 'src/utils/bag.ts': bag('item.price') };
+            const name = (l: number, w: number) => `src/l${l}/f${w}.ts`;
+            for (let l = 1; l <= LAYERS; l++) {
+                for (let w = 0; w < WIDTH; w++) {
+                    const below = l === 1 ? [['src/utils/bag.ts', 'BagUtils']] : Array.from({ length: WIDTH }, (_, k) => [name(l - 1, k), `d${k}`]);
+                    const spec = (f: string) => f.replace('src/', '../').replace(/\.ts$/, '');
+                    files[name(l, w)] = [...below.map(([f, id]) => `import ${id} from '${l === 1 ? '../utils/bag' : `../l${l - 1}/${f.split('/').pop()!.replace('.ts', '')}`}';`), `export default { v: 1, n: [${below.map(([, id]) => (l === 1 ? `${id}.other` : id)).join(', ')}] };`].join('\n');
+                    void spec;
+                }
+            }
+            files['src/routes/top.ts'] = router(Array.from({ length: WIDTH }, (_, k) => `import t${k} from '../l${LAYERS}/f${k}';`).join('\n'), ['router.get("/top", (q, s) => s.json([t0, t1, t2]));']);
+            const head = { ...files, 'src/utils/bag.ts': bag('item.price * 2') };
+            const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf(head) }, [target], [target], () => lines(head[target], 'price * 2'));
+            expect(entries[target].map((e) => [e.route, e.calls])).toEqual([['GET /top', 'unknown']]);
+        });
+    });
+
+    describe('a file the reader cut at its byte limit (its exports sit past the cut)', () => {
+        const target = 'src/utils/bag.ts';
+        const bag = (price: string) => ['const BagUtils = {', '    changed(item) {', `        return { price: ${price} };`, '    },', '};', 'export default BagUtils;'].join('\n');
+        // a 500 KB module (past the 384 KB read limit): the helper that calls the changed member is declared first, the object that exports it last
+        const bigUtils = [
+            "import BagUtils from './bag';",
+            'const buildItems = (items) => items.map((i) => BagUtils.changed(i));',
+            `const filler = '${'x'.repeat(500 * 1024)}';`,
+            'const OrderUtils = { createItems: (items) => buildItems(items), other: () => filler };',
+            'export default OrderUtils;',
+        ].join('\n');
+        const shop = (price: string) => ({
+            [target]: bag(price),
+            'src/utils/order.ts': bigUtils,
+            'src/controllers/order.ts': ["import OrderUtils from '../utils/order';", 'export const createOrder = (req, res) => res.json(OrderUtils.createItems(req.body.items));'].join('\n'),
+            'src/routes/order.ts': ["import { Router } from 'express';", "import { createOrder } from '../controllers/order';", 'const router = Router();', "router.post('/orders', createOrder);", 'export default router;'].join('\n'),
+        });
+        const cutAt = (files: Record<string, string>): RepoReader => ({ ...treeOf(files), read: async (path, max) => (path in files ? files[path].slice(0, max) : null) });
+
+        it('answers unknown, never no, for a route that goes through it', async () => {
+            const head = shop('item.price * 2');
+            const { entries } = await entriesReaching({ base: cutAt(shop('item.price')), head: cutAt(head) }, [target], [target], () => lines(head[target], 'price * 2'));
+            expect(entries[target].map((e) => [e.route, e.calls])).toEqual([['POST /orders', 'unknown']]);
+        });
+    });
+});

@@ -1,0 +1,159 @@
+package agent
+
+import (
+	"context"
+	"errors"
+
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/browser"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/observer"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
+)
+
+// Browser probes (ADR-071): played in the cell's browser runner, a
+// container of its own on the claim network, never in the VM and never by
+// the observer machine (it cannot start containers). Like the observer's,
+// the result is the cell's word on the step, executor and image, and the
+// verdict reads it; the artifacts (screenshots, video, trace, HAR, pixel
+// diffs) go to the evidence store with the round's grants.
+
+// playsBrowser: a browser probe this cell plays itself. It needs a runner
+// and the browser capture, which the hub sends only to a cell that names
+// the feature and the cell reads only from a hub that accepts it. Anything
+// else goes to the observer, which refuses it (browser_unavailable).
+func (a *Agent) playsBrowser(b *protocol.ProbeRunBody) bool {
+	return b.Probe.Spec.Browser != nil && a.cfg.Browser != nil && a.evidence.Asked(b.Evidence, protocol.EvidenceCaptureBrowser, protocol.FeatureBrowser)
+}
+
+// browserTarget is the exposed http service the page loads. A probe or an
+// exploration that names a target gets that expose, only when it is an http
+// one with the same service and port; one that names none gets the first http
+// expose of the claim.
+func browserTarget(c *claims.Claim, want *protocol.ProbeTarget) (protocol.Expose, bool) {
+	for _, e := range c.Acquire.Expose {
+		if e.Kind != protocol.ExposeKindHTTP {
+			continue
+		}
+		if want == nil || (e.Service == want.Service && int64(e.Port) == want.Port) {
+			return e, true
+		}
+	}
+	return protocol.Expose{}, false
+}
+
+// browserSpec is the runner container's spec for a page on target: the claim, its workload, the target service and
+// port, and the claim's http exposes (what a page's loopback port can mean beyond the target).
+func browserSpec(c *claims.Claim, workload string, target protocol.Expose) browser.RunSpec {
+	spec := browser.RunSpec{ClaimID: c.ID, Workload: workload, Service: target.Service, Port: int(target.Port)}
+	for _, e := range c.Acquire.Expose {
+		if e.Kind == protocol.ExposeKindHTTP {
+			spec.Exposed = append(spec.Exposed, browser.ServicePort{Service: e.Service, Port: int(e.Port)})
+		}
+	}
+	return spec
+}
+
+// browserRefusalOf is the closed category a round that could not play carries to the hub: the network rule the page broke,
+// the cell's refusal of the steps, the session limit, or why the runner did not give a result. Never the error's text.
+func browserRefusalOf(err error) protocol.StepResultBodyBrowserRefusal {
+	var network *browser.NetworkRefusedError
+	var runner *browser.RunnerError
+	var refused *observer.ProbeRefusedError
+	switch {
+	case errors.As(err, &network):
+		return network.Category
+	case errors.Is(err, context.DeadlineExceeded):
+		return protocol.StepResultBodyBrowserRefusalDeadline
+	case errors.As(err, &runner):
+		switch runner.Kind {
+		case browser.RunnerCrashed:
+			return protocol.StepResultBodyBrowserRefusalRunnerCrashed
+		case browser.RunnerDeadline:
+			return protocol.StepResultBodyBrowserRefusalDeadline
+		}
+		return protocol.StepResultBodyBrowserRefusalRunnerUnavailable
+	case errors.As(err, &refused), errors.Is(err, browser.ErrJobRefused):
+		return protocol.StepResultBodyBrowserRefusalProbeRefused
+	}
+	return protocol.StepResultBodyBrowserRefusalRunnerUnavailable
+}
+
+// refuseBrowser names why the round could not play, to a hub that accepts the field (feature browserRefusal); an older
+// hub gets the bare result it always got.
+func (a *Agent) refuseBrowser(res *protocol.StepResultBody, category protocol.StepResultBodyBrowserRefusal) {
+	if a.hubAccepts(protocol.FeatureBrowserRefusal) {
+		res.BrowserRefusal = &category
+	}
+}
+
+func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.ProbeRunBody) {
+	m := c.Machines()
+	res := &protocol.StepResultBody{StepID: b.StepID, Executor: protocol.ExecutorObserver, ImageID: m.Workload.ImageID, VMHealth: protocol.VMHealthOk}
+	target, ok := browserTarget(c, b.Probe.Spec.Browser.Target)
+	if !ok {
+		// Refused like an observer refusal: no probe field, inconclusive.
+		c.Log.Info("probe.refused", "step", b.StepID, "reason", "target_not_exposed: the claim exposes no such http service")
+		a.refuseBrowser(res, protocol.StepResultBodyBrowserRefusalTargetNotExposed)
+		a.sendStepResult(ctx, c, "probe.run", res)
+		return
+	}
+	capture := browser.Capture{Runner: a.cfg.Browser, Redactor: redactorOf(c), Baseline: a.cfg.EvidenceHTTP}
+	t0 := a.clock.Now()
+	out, err := capture.Run(ctx, browser.Request{
+		Evidence: b.Probe.Evidence,
+		Probe:    *b.Probe.Spec.Browser,
+		Spec:     browserSpec(c, m.Workload.MachineID, target),
+		Baseline: b.Evidence.Baseline,
+		T0:       t0,
+	})
+	t1 := a.clock.Now()
+	if a.stepCancelled(ctx, c, "probe.run", b.StepID, err) {
+		return
+	}
+	if err != nil {
+		var refused *observer.ProbeRefusedError
+		var network *browser.NetworkRefusedError
+		switch {
+		case errors.As(err, &network):
+			// The page broke the network policy: only the category is logged and sent, never what it asked for.
+			c.Log.Info("probe.refused", "step", b.StepID, "reason", "network_policy", "category", string(network.Category))
+		case errors.As(err, &refused):
+			c.Log.Info("probe.refused", "step", b.StepID, "reason", refused.Error())
+		default:
+			// The runner itself failed (it did not start, it crashed): the
+			// round is inconclusive, never a finding about the app.
+			c.Log.Warn("browser.unavailable", "step", b.StepID, "err", err)
+		}
+		a.refuseBrowser(res, browserRefusalOf(err))
+		a.sendStepResult(ctx, c, "probe.run", res)
+		return
+	}
+	if out.RunnerFailed {
+		c.Log.Warn("browser.runner.partial", "step", b.StepID, "browser", out.BrowserVersion)
+	} else if out.BrowserVersion != "" {
+		c.Log.Info("browser.version", "step", b.StepID, "browser", out.BrowserVersion)
+	}
+	for _, d := range out.Dropped {
+		c.Log.Info("browser.artifact.dropped", "step", b.StepID, "why", d)
+	}
+	p := &protocol.ProbeResult{
+		StepID: b.StepID, Executor: "observer", ImageID: m.Workload.ImageID, Transport: protocol.ProbeResultTransportOk,
+		Browser: out.Browser, Requests: out.Requests, DurationMs: max(t1.Sub(t0).Milliseconds(), 0),
+	}
+	// The back-end lanes of the same window (service logs, outbound calls).
+	a.evidence.AttachProbe(ctx, evidenceOf(c), b, p, t0, t1)
+	var refs []protocol.EvidenceRef
+	for _, art := range out.Artifacts {
+		if ref := a.evidence.Upload(ctx, evidenceOf(c), b.Evidence, art.Type, art.ContentType, art.Body, art.Truncated, art.Redactions); ref != nil {
+			refs = append(refs, *ref)
+		}
+	}
+	if len(refs) > 0 {
+		if p.Evidence == nil {
+			p.Evidence = &protocol.ProbeEvidence{T0: protocol.FormatTime(t0), WindowMs: max(t1.Sub(t0).Milliseconds(), 0)}
+		}
+		p.Evidence.Refs = append(p.Evidence.Refs, refs...)
+	}
+	res.Probe = p
+	a.sendStepResult(ctx, c, "probe.run", res)
+}

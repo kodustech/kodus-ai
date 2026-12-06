@@ -98,10 +98,10 @@ overrides:
 
 minimumReleaseAgeExclude:
   - e2b@2.30.4 || 2.30.5 || 2.45.0 || 2.46.1
-  - posthog-node@5.38.2 || 5.38.3 || 5.38.4 || 5.47.7 || 5.50.0 || 5.51.4 || 6.2.3 || 6.3.0
+  - posthog-node@5.38.2 || 5.38.3 || 5.38.4 || 5.47.7 || 5.50.0 || 5.51.4 || 6.2.3 || 6.3.0 || 6.5.2
   - '@langchain/openai@1.5.2 || 1.5.3'
-  - '@ai-sdk/gateway@3.0.134 || 4.0.11 || 4.0.54 || 4.0.59 || 4.0.160'
-  - '@anthropic-ai/sdk@0.104.2 || 0.118.0 || 0.122.0 || 1.16.0'
+  - '@ai-sdk/gateway@3.0.134 || 4.0.11 || 4.0.54 || 4.0.59 || 4.0.160 || 4.0.162'
+  - '@anthropic-ai/sdk@0.104.2 || 0.118.0 || 0.122.0 || 1.16.0 || 1.17.0'
   - '@nestjs/typeorm@11.0.2'
   - '@sentry/core@10.60.0 || 11.22.0'
   - '@sentry/nestjs@10.60.0 || 11.22.0'
@@ -110,15 +110,15 @@ minimumReleaseAgeExclude:
   - '@sentry/opentelemetry@10.60.0 || 11.22.0'
   - '@sentry/profiling-node@10.60.0'
   - '@sentry/server-utils@10.60.0 || 11.22.0'
-  - ai@6.0.209 || 7.0.14 || 7.0.68 || 7.0.73 || 7.0.187
+  - ai@6.0.209 || 7.0.14 || 7.0.68 || 7.0.73 || 7.0.187 || 7.1.0
   - '@morphllm/morphsdk@0.2.183'
-  - '@posthog/core@1.37.0 || 1.37.1 || 1.46.4 || 1.48.8 || 1.49.1 || 1.69.8 || 1.69.9'
+  - '@posthog/core@1.37.0 || 1.37.1 || 1.46.4 || 1.48.8 || 1.49.1 || 1.69.8 || 1.69.9 || 1.71.4'
   - '@posthog/types@1.391.0 || 1.400.0 || 1.405.1'
   - '@types/ramda@0.32.0'
   - uuid@14.0.1 || 14.0.2
-  - '@ai-sdk/amazon-bedrock@4.0.120 || 4.0.121 || 5.0.10 || 5.0.58 || 5.0.60 || 5.0.152'
-  - '@ai-sdk/google-vertex@4.0.148 || 4.0.149 || 5.0.10 || 5.0.56 || 5.0.60 || 5.0.68 || 5.0.151'
-  - '@ai-sdk/openai@3.0.74 || 4.0.7 || 4.0.43 || 4.0.45 || 4.0.127'
+  - '@ai-sdk/amazon-bedrock@4.0.120 || 4.0.121 || 5.0.10 || 5.0.58 || 5.0.60 || 5.0.152 || 5.0.154'
+  - '@ai-sdk/google-vertex@4.0.148 || 4.0.149 || 5.0.10 || 5.0.56 || 5.0.60 || 5.0.68 || 5.0.151 || 5.0.154'
+  - '@ai-sdk/openai@3.0.74 || 4.0.7 || 4.0.43 || 4.0.45 || 4.0.127 || 4.0.129'
   - smol-toml@1.7.0
   - ts-loader@9.6.2
   - '@langchain/anthropic@1.5.1'
@@ -130,11 +130,11 @@ minimumReleaseAgeExclude:
   - react-email@6.6.4 || 6.6.6 || 6.11.18
   - '@langfuse/langchain@5.6.0 || 5.7.0'
   - '@langfuse/otel@5.6.0 || 5.7.0 || 5.11.0 || 6.2.0'
-  - '@ai-sdk/anthropic@3.0.86 || 3.0.91 || 4.0.7 || 4.0.113'
-  - '@ai-sdk/provider-utils@4.0.34 || 5.0.5 || 5.0.87'
+  - '@ai-sdk/anthropic@3.0.86 || 3.0.91 || 4.0.7 || 4.0.113 || 4.0.114'
+  - '@ai-sdk/provider-utils@4.0.34 || 5.0.5 || 5.0.87 || 5.0.88'
   - '@ai-sdk/provider@3.0.13 || 4.0.2 || 4.0.40'
-  - '@ai-sdk/google@4.0.8 || 4.0.45 || 4.0.49 || 4.0.56 || 4.0.130'
-  - '@ai-sdk/openai-compatible@3.0.5 || 3.0.34 || 3.0.98'
+  - '@ai-sdk/google@4.0.8 || 4.0.45 || 4.0.49 || 4.0.56 || 4.0.130 || 4.0.132'
+  - '@ai-sdk/openai-compatible@3.0.5 || 3.0.34 || 3.0.98 || 3.0.99'
   - '@opentelemetry/context-async-hooks@2.9.0'
   - '@opentelemetry/core@2.9.0'
   - '@opentelemetry/resources@2.9.0'
@@ -146,7 +146,7 @@ minimumReleaseAgeExclude:
   - resend@6.17.0
   - '@stoplight/spectral-cli@6.16.3'
   - nanoid@6.0.1
-  - '@ai-sdk/azure@4.0.44 || 4.0.46 || 4.0.135'
+  - '@ai-sdk/azure@4.0.44 || 4.0.46 || 4.0.135 || 4.0.137'
   - '@swc/core-darwin-arm64@1.16.1'
   - '@swc/core-darwin-x64@1.16.1'
   - '@swc/core-linux-arm-gnueabihf@1.16.1'
@@ -189,7 +189,7 @@ minimumReleaseAgeExclude:
   - '@sentry/cli-win32-arm64@3.7.0'
   - '@sentry/cli-win32-i686@3.7.0'
   - '@sentry/cli-win32-x64@3.7.0'
-  - '@sentry/cli@3.7.0'
+  - '@sentry/cli@3.7.0 || 4.0.1'
   - '@testing-library/react@16.3.3'
   - babel-jest@30.5.0
   - babel-plugin-jest-hoist@30.5.0
@@ -224,7 +224,8 @@ minimumReleaseAgeExclude:
   - openai@7.8.0 || 7.67.0
   - pretty-format@30.5.0
   - webpack@5.110.1
-  - '@ai-sdk/deepseek@3.0.93'
+  - '@ai-sdk/deepseek@3.0.93 || 3.0.94'
   - '@casl/ability@7.1.4'
   - '@sentry/bundler-plugins@11.22.0'
   - '@sentry/server-runtime-injection@11.22.0'
+  - mongodb@7.10.0

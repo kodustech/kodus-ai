@@ -27,6 +27,7 @@ import {
     BookOpenIcon,
     Building2Icon,
     ChartColumnIcon,
+    ContainerIcon,
     CreditCardIcon,
     FolderGit2Icon,
     FolderIcon,
@@ -48,6 +49,8 @@ import {
     TerminalIcon,
     TriangleAlertIcon,
 } from "lucide-react";
+import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
+import { FEATURE_FLAGS, isReleasedTo } from "src/core/config/feature-flags";
 import { useAuth } from "src/core/providers/auth.provider";
 import { usePermissions } from "src/core/providers/permissions.provider";
 import {
@@ -73,6 +76,8 @@ const PAGES: Array<{
     icon: ComponentType<{ className?: string }>;
     keywords: string;
     gate?: GatedFeatureKey;
+    /** Listed only to an org the catalog feature is released to. */
+    release?: keyof typeof FEATURE_FLAGS;
     /** RBAC for the destination. A plan `gate` decides whether the feature is
      *  SOLD to this organization; this decides whether this ROLE may open it.
      *  Without it the palette offered pages the navbar had already hidden. */
@@ -150,17 +155,17 @@ const PAGES: Array<{
         keywords: "spend limit alerts monthly cap credits top up balance",
     },
     {
-        label: "Subscription",
+        label: "Billing",
         href: "/settings/subscription",
         icon: CreditCardIcon,
         keywords: "billing plan licenses seats",
         permission: { action: Action.Read, resource: ResourceType.Billing },
     },
     {
-        label: "Token usage",
+        label: "Usage",
         href: "/token-usage",
         icon: ChartColumnIcon,
-        keywords: "cost spend tokens",
+        keywords: "token usage cost spend tokens machines runtime",
         permission: { action: Action.Read, resource: ResourceType.TokenUsage },
     },
     {
@@ -170,6 +175,51 @@ const PAGES: Array<{
         keywords: "audit history",
         gate: "activityLogs",
         permission: { action: Action.Read, resource: ResourceType.Logs },
+    },
+    {
+        label: "Proof · Flows",
+        release: "kodyRuntime",
+        href: "/runtime/flows",
+        icon: ContainerIcon,
+        keywords: "proof flows e2e specs quarantine cypress playwright",
+        permission: {
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+        },
+    },
+    {
+        label: "Proof · Runs",
+        release: "kodyRuntime",
+        href: "/runtime/runs",
+        icon: ContainerIcon,
+        keywords: "proof runs pull request verification",
+        permission: {
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+        },
+    },
+    {
+        label: "Kody Runtime · Environments",
+        release: "kodyRuntime",
+        href: "/runtime/environments",
+        icon: ContainerIcon,
+        keywords:
+            "runtime environment health blockers boot image pool egress hosts cells",
+        permission: {
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+        },
+    },
+    {
+        label: "Kody Runtime · Settings",
+        release: "kodyRuntime",
+        href: "/runtime/settings",
+        icon: ContainerIcon,
+        keywords: "runtime pilot token budget stop who can ask",
+        permission: {
+            action: Action.Read,
+            resource: ResourceType.CodeReviewSettings,
+        },
     },
     {
         label: "Organization · General",
@@ -373,19 +423,21 @@ export const CommandPalette = ({
     // Without this the palette was a way around the navbar's own filtering.
     const permissions = usePermissions();
     const { organizationId } = useAuth();
+    const featureFlags = useFeatureFlags();
     const visiblePages = useMemo(
         () =>
             PAGES.filter(
                 (page) =>
-                    !page.permission ||
-                    hasPermission({
-                        permissions,
-                        organizationId: organizationId!,
-                        action: page.permission.action,
-                        resource: page.permission.resource,
-                    }),
+                    isReleasedTo(page.release, featureFlags) &&
+                    (!page.permission ||
+                        hasPermission({
+                            permissions,
+                            organizationId: organizationId!,
+                            action: page.permission.action,
+                            resource: page.permission.resource,
+                        })),
             ),
-        [permissions, organizationId],
+        [permissions, organizationId, featureFlags],
     );
 
     // MCP plugins (Jira, Linear, …): each opens its own page. Empty when the

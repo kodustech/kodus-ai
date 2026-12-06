@@ -1,0 +1,51 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`browser probe paths (ADR-071) renders the demo-shop comment 1`] = `
+"### 🔴 Kody Proof · 2 regressions
+
+> Booted in 1m 48s · 2 checks · 2 regressions
+
+**Findings**
+
+- **Regression** \`GET /\` (reaches \`public/app.js\`): browser steps 4/4 passed on main, 3/4 on this PR; step 4 \`expectText #orders\` fails on this PR; 1.3% of the screen changed. [Screenshots and video](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+- **Regression** \`GET /\` (reaches \`public/index.html\`): browser steps 3/3 passed on main, 3/3 on this PR; step 2 \`getAttribute #place\` differs. [Screenshots and video](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+
+**Checks run (2)**
+
+| Status | Check | main | This PR |
+|---|---|---|---|
+| 🔴 Regression | \`GET /\` (reaches \`public/app.js\`) | 4/4 steps | 3/4 steps |
+| 🔴 Regression | \`GET /\` (reaches \`public/index.html\`) | 3/3 steps | 3/3 steps |
+
+[![Open in Kodus](https://app.kodus.test/assets/images/badges/open-in-kodus.svg)](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+
+---
+Commit \`a1b2c3d\` · [Open in Kodus](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c) · [Re-run](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c#run-again)"
+`;
+
+exports[`renderReportComment (screen 7) renders findings, what could not be tested, checks and the footer 1`] = `
+"### 🔴 Kody Proof · 1 regression
+
+> Booted in 1m 48s · 2 checks · 1 regression
+
+**Findings**
+
+- Confirmed 1 review suggestion: \`POST /orders\`.
+- **Regression** \`POST /orders\`: 400 on main, 500 on this PR. [Command and output](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+
+**Could not test**
+
+- \`POST /payments\`: missing \`STRIPE_TEST_KEY\`. [Add it](https://app.kodus.test/settings/code-review/repo-1/kody-runtime)
+
+**Checks run (2)**
+
+| Status | Check | main | This PR |
+|---|---|---|---|
+| 🔴 Regression | \`POST /orders\` | 400 | 500 |
+| 🟢 Passed | \`GET /orders\` | 200 | 200 |
+
+[![Open in Kodus](https://app.kodus.test/assets/images/badges/open-in-kodus.svg)](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c)
+
+---
+Commit \`a1b2c3d\` · [Open in Kodus](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c) · [Re-run](https://app.kodus.test/runtime/runs/0b9f4c1e-8d2a-4f6b-9a3c-1e2d3f4a5b6c#run-again)"
+`;
