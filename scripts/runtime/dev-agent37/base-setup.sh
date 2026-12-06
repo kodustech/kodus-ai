@@ -102,11 +102,13 @@ CPUS_MAX=${CPUS_MAX:-8}
 # The build-state eviction floor (default 20 GiB, ~29% of the work dir) evicted the warm state a fresh host was booted
 # with; 8 GiB stays above the cell's own disk floor (-disk-min-free-gb 5).
 BUILD_STATE_MIN_FREE_GB=${BUILD_STATE_MIN_FREE_GB:-8}
+# -browser-explore: the planner gets browser_explore on the base side (the cell reports browserExplore v1). Without it a
+# PR that changes a single-page app's screen has no way to read the page before it writes a probe, and is declined.
 for f in "$CELL_ENV" /opt/kodus-cell/releases/*/cell.env; do
   [ -f "$f" ] || continue
   for flag in "-gvisor-build-state" "-gvisor-build-state-views-dir $VIEWS" "-gvisor-workload-runtime runc" \
     "-gvisor-template-build-runtime runc" "-docker-data-root $DATA_ROOT" "-gvisor-cpus-max $CPUS_MAX" \
-    "-gvisor-build-state-min-free-gb $BUILD_STATE_MIN_FREE_GB"; do
+    "-gvisor-build-state-min-free-gb $BUILD_STATE_MIN_FREE_GB" "-browser-explore"; do
     grep -q -- " ${flag%% *}\( \|\"\)" "$f" || sed -i "/^CELL_ARGS=\"/s|\"\$| $flag\"|" "$f"
   done
 done
