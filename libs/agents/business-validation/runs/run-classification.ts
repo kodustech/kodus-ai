@@ -177,3 +177,19 @@ export function gapFate(r: RequirementVerdict): GapFate | undefined {
     }
     return r.state === 'missing' || r.state === 'partial' ? 'open' : undefined;
 }
+
+/**
+ * Whether a checked run met its task: it passed and left no requirement
+ * open. A pass can still carry a PARTIAL (it never fails the merge, see
+ * `taskPasses`), or a MISSING on a "part of" PR; the PR is then not met, so
+ * it is never counted as met and as having open gaps at once (#2763).
+ */
+export function metTask(run: ValidationRunRecord): boolean {
+    return (
+        run.outcome === 'validated' &&
+        !!run.passed &&
+        !run.tasks.some((t) =>
+            (t.requirements ?? []).some((r) => gapFate(r) === 'open'),
+        )
+    );
+}

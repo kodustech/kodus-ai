@@ -679,3 +679,55 @@ describe('a preview posted from the settings page (review of #2900)', () => {
         expect(pullRequestsIn(runs, 'not_met').total).toBe(0);
     });
 });
+
+describe('a pass that leaves a requirement open (QA retest of #2763)', () => {
+    // A PARTIAL never fails the check (`taskPasses`), so the run passes.
+    const partialPass = (over: Partial<ValidationRunRecord> = {}) =>
+        run({
+            pullRequestNumber: 85,
+            passed: true,
+            tasks: [
+                task([
+                    requirement({ requirement: 'Retry', state: 'met' }),
+                    requirement({ requirement: 'Log', state: 'met' }),
+                    requirement({ requirement: 'Backoff', state: 'partial' }),
+                ]),
+            ],
+            ...over,
+        });
+
+    it('is not "Met" on the PR card', () => {
+        expect(
+            pullRequestView({ latest: partialPass(), checks: 1 })?.status,
+        ).toBe('gaps');
+    });
+
+    it('is counted once in the Cockpit: not met, with the gap still open', () => {
+        const runs = [partialPass()];
+
+        expect(summarizeIntent(runs).met).toBe(0);
+        expect(pullRequestsIn(runs, 'met').total).toBe(0);
+        expect(pullRequestsIn(runs, 'not_met').pullRequests[0].details).toEqual(
+            [{ state: 'partial', text: 'Backoff' }],
+        );
+        expect(pullRequestsIn(runs, 'gaps_open').total).toBe(1);
+        expect(summarizeStatus(runs).stats.metRate).toBe(0);
+    });
+
+    it('is met once a reviewer waives the open requirement', () => {
+        const waived = partialPass({
+            tasks: [
+                task([
+                    requirement({ state: 'met' }),
+                    requirement({ state: 'partial', accepted }),
+                ]),
+            ],
+        });
+
+        expect(pullRequestView({ latest: waived, checks: 1 })?.status).toBe(
+            'met',
+        );
+        expect(pullRequestsIn([waived], 'met').total).toBe(1);
+        expect(pullRequestsIn([waived], 'gaps_open').total).toBe(0);
+    });
+});
