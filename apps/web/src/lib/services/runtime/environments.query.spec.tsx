@@ -10,6 +10,11 @@ import {
 } from "./api";
 import { useRuntimeEnvironments, useRuntimeRun } from "./queries";
 
+// queries.ts reads the selected team from this provider, whose next/cache import needs a Request jsdom lacks.
+jest.mock("src/core/providers/selected-team-context", () => ({
+    useSelectedTeamId: () => ({ teamId: "team-1" }),
+}));
+
 jest.mock("./api", () => ({
     listRuntimeEnvironments: jest.fn(),
     listRuntimeEnvironmentStatuses: jest.fn(),

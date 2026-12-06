@@ -7,6 +7,11 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { useCreateCellRegistrationToken } from "./queries";
 import { useCreateRuntimeSecret } from "./secrets";
 
+// queries.ts reads the selected team from this provider, whose next/cache import needs a Request jsdom lacks.
+jest.mock("src/core/providers/selected-team-context", () => ({
+    useSelectedTeamId: () => ({ teamId: "team-1" }),
+}));
+
 jest.mock("@services/fetch", () => ({ typedFetch: jest.fn() }));
 jest.mock("src/core/utils/helpers", () => ({
     pathToApiUrl: (path: string) => `/api/proxy${path}`,
