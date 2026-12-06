@@ -18,7 +18,7 @@ const catalog = new SuiteCatalogUseCases(
     {
         getDefaultBranchHead: async () => ({ status: 'ok', sha: 'abc' }),
         readFileAtCommit: async () => null,
-        listFilesAtCommit: async () => ['tests/cart/test_login.py'],
+        listFilesAtCommit: async () => ['tests/e2e/cart/test_login.py', 'tests/unit/test_cart.py'],
     } as never,
     { get: async () => null } as never,
 );
@@ -73,7 +73,7 @@ it('queues discovered specs and flows at the default branch commit', async () =>
         discoveredSpecs: 1,
         discoveredFlows: 1,
     });
-    const path = 'tests/cart/test_login.py';
+    const path = 'tests/e2e/cart/test_login.py';
     expect(create.mock.lastCall[0].payload.payload.mutation).toEqual({
         kind: 'sync',
         repositoryId: 'repo',
