@@ -20,13 +20,18 @@ const ACCESS_PROBLEM = { unsupported_auth: 'pat_connection', no_installation: 'r
 export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
     constructor(
         @Inject(CodeManagementService)
-        private readonly codeManagement: Pick<CodeManagementService, 'getTypeIntegration'>,
+        private readonly codeManagement: Pick<CodeManagementService, 'connectionIdFor' | 'getTypeIntegration'>,
         @Inject(GithubService)
         private readonly github: Pick<GithubService, 'issueRepositoryDownloadToken'>,
     ) {}
 
     async issue(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<string> {
-        const organizationAndTeamData = { organizationId: input.organizationId, teamId: input.teamId };
+        const workspace = { organizationId: input.organizationId, teamId: input.teamId };
+        const integrationId = await this.codeManagement.connectionIdFor(workspace, {
+            id: input.repositoryId, fullName: input.repositoryName,
+        });
+        if (!integrationId) throw new ServiceUnavailableException('No unambiguous Git connection for this repository');
+        const organizationAndTeamData = { ...workspace, integrationId };
         const platform = await this.codeManagement.getTypeIntegration(organizationAndTeamData);
         if (platform !== PlatformType.GITHUB) {
             throw new ServiceUnavailableException(

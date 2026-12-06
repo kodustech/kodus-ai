@@ -610,7 +610,7 @@ describe('Runtime PR trigger (PR 2)', () => {
     describe('a @kody runtime the Git connection cannot serve is answered with what the admin must fix', () => {
         const comment = (patch: Partial<RuntimePullRequestObserved> = {}) => event({ event: 'comment', commenter: { id: '42', login: 'maria' }, commentId: 'c-1', ...patch });
         const patIssuer = () =>
-            new CodeManagementRepoTokenIssuer({ getTypeIntegration: async () => PlatformType.GITHUB } as any, {
+            new CodeManagementRepoTokenIssuer({ connectionIdFor: async () => 'conn', getTypeIntegration: async () => PlatformType.GITHUB } as any, {
                 issueRepositoryDownloadToken: async () => {
                     throw new RepositoryDownloadTokenError('unsupported_auth', 'A repository download token needs a GitHub App installation');
                 },
