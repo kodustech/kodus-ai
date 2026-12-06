@@ -225,9 +225,10 @@ describe('GitHub connections in one workspace', () => {
         expect(svc.addAccessToken).not.toHaveBeenCalled();
     });
 
-    it('creates a new token connection when asked to', async () => {
+    const tokenService = (logins: string[]) => {
         const svc: any = Object.create(GithubService.prototype);
         svc.createUserOctokitClient = jest.fn().mockReturnValue({
+            paginate: jest.fn().mockResolvedValue(logins.map(login => ({ login }))),
             rest: {
                 users: {
                     getAuthenticated: jest
@@ -251,14 +252,34 @@ describe('GitHub connections in one workspace', () => {
         svc.addAccessToken = jest.fn().mockResolvedValue({ uuid: 'new-pat' });
         svc.updateAuthIntegration = jest.fn();
 
+        return svc;
+    };
+
+    it.each([
+        [[], undefined, 'someone', 'user'],
+        [['first', 'Second'], undefined, 'first', 'organization'],
+        [['first', 'Second'], 'second', 'Second', 'organization'],
+    ] as const)('creates a separate token connection for the resolved account', async (orgs, organizationLogin, org, accountType) => {
+        const svc = tokenService([...orgs]);
         const result = await svc.authenticateWithToken({
             token: 'ghp_x',
+            organizationLogin,
             newConnection: true,
             organizationAndTeamData: { organizationId: ORG, teamId: 't1' },
         });
 
         expect(svc.integrationService.findOne).not.toHaveBeenCalled();
         expect(result.integrationId).toBe('new-pat');
+        expect(svc.checkRepositoryPermissions).toHaveBeenCalledWith(expect.objectContaining({
+            org, authDetails: expect.objectContaining({ org, accountType }),
+        }));
+    });
+
+    it('rejects an organization absent from the token before writing a connection', async () => {
+        const svc = tokenService(['first']);
+        await expect(svc.authenticateWithToken({ token: 'test', organizationLogin: 'unknown' }))
+            .rejects.toThrow(BadRequestException);
+        expect(svc.addAccessToken).not.toHaveBeenCalled();
     });
 });
 
