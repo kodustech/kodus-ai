@@ -55,6 +55,21 @@ describe('the live setup host on agent37 (docs/runtime/host-providers.md §8.2)'
         expect(w.minted[0].boundKey).toBe(boundKeyOfTemplate('org-kodus', 'env-shop'));
     });
 
+    it.each([undefined, 'previous-template'])('adopts the host after a lost create response (from %s)', async (from) => {
+        const w = world();
+        const accepted = w.provider.create.bind(w.provider);
+        const create = jest.spyOn(w.provider, 'create').mockImplementation(async (req) => {
+            await accepted(req);
+            throw new ProviderError('transient', 'timeout');
+        });
+        const lookup = jest.spyOn(w.provider, 'findByHost');
+        const r = await w.host.boot({ hostId: 'tpl-1', ...w.req, base: 'base', from });
+        expect(w.provider.hosts.get(r.providerId)?.from).toBe(from ?? 'base');
+        expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ installation: 'it', host: 'tpl-1' }));
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(r.source).toBe(from ? 'template' : 'base');
+    });
+
     it('falls back to the cell base, with a client token of its own, when the host cannot be created from the template', async () => {
         const w = world();
         const create = w.provider.create.bind(w.provider);

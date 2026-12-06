@@ -1,5 +1,5 @@
 import type { BootstrapPayload, HostProvider } from '@libs/runtime/fleet/host-provider';
-import { ProviderError } from '@libs/runtime/fleet/provider-error';
+import { isProviderError, ProviderError } from '@libs/runtime/fleet/provider-error';
 import { hasProviderNetwork, type HostPool } from '@libs/runtime/fleet/pool';
 import { boundKeyOfTemplate } from '@libs/runtime/placement/candidate-pools';
 
@@ -111,17 +111,30 @@ export class SetupHost implements SetupHostPort {
             return { providerId: req.kept.providerId, source: 'kept' as const };
         }
         const egressHosts = hasProviderNetwork(pool.hostClass) && d.egressHosts ? await d.egressHosts.hostsFor(req.organizationId, req.environmentId) : undefined;
-        const create = (from: string, clientToken: string) =>
-            d.provider.create({
-                hostId: req.hostId,
-                clientToken,
-                cls: pool.hostClass,
-                from,
-                bootstrap: { ...d.bootstrap, token: minted.token },
-                tags: { installation: d.installation, pool: req.poolId, host: req.hostId },
-                saveable: true,
-                ...(egressHosts ? { egressHosts } : {}),
-            });
+        const tags = { installation: d.installation, pool: req.poolId, host: req.hostId };
+        const create = async (from: string, clientToken: string) => {
+            try {
+                return await d.provider.create({
+                    hostId: req.hostId,
+                    clientToken,
+                    cls: pool.hostClass,
+                    from,
+                    bootstrap: { ...d.bootstrap, token: minted.token },
+                    tags,
+                    saveable: true,
+                    ...(egressHosts ? { egressHosts } : {}),
+                });
+            } catch (error) {
+                if (isProviderError(error) && error.retryable && d.provider.findByHost) {
+                    const existing = await d.provider.findByHost(tags).catch(() => null);
+                    if (existing) {
+                        d.log?.('template.host_adopted', { hostId: req.hostId, providerId: existing.providerId });
+                        return existing;
+                    }
+                }
+                throw error;
+            }
+        };
         let source: 'template' | 'base' = 'base';
         let host: Awaited<ReturnType<typeof create>>;
         if (req.from) {
