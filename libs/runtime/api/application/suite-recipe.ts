@@ -50,9 +50,8 @@ export async function suiteDeclarationAt(
 }
 
 /**
- * The suite block at `sha` and where it came from. The first committed recipe decides. If it is valid but omits the suite,
- * an explicitly submitted recipe booted at that commit may provide it. Without a committed recipe, any
- * environment recipe booted at that commit may declare the suite.
+ * The suite block at `sha` and where it came from. An explicitly submitted suite booted at this commit overrides the repository.
+ * Otherwise the first committed recipe decides, and only a missing committed recipe allows an inferred or authored suite.
  */
 export async function suiteSourceAt(
     git: Pick<RuntimeGitPort, 'readFileAtCommit'>,
@@ -60,17 +59,19 @@ export async function suiteSourceAt(
     sha: string,
     setup?: SuiteSetup,
 ): Promise<{ suite: RecipeSuite; source: SuiteSource } | undefined> {
+    const active = environmentRecipeAt(setup, sha);
+    const parsedActive = active ? parseRecipe(active) : undefined;
+    const environmentSuite = parsedActive?.ok && parsedActive.recipe.suite
+        ? { suite: parsedActive.recipe.suite, source: 'environment' as const }
+        : undefined;
+    if (setup?.recipe?.origin === 'submitted' && environmentSuite) return environmentSuite;
+
     for (const path of RUNTIME_RECIPE_PATHS) {
         const content = await git.readFileAtCommit({ ...repo, path, sha, maxBytes: RUNTIME_RECIPE_MAX_BYTES });
         if (content === null || content === 'unsupported_platform') continue;
         const parsed = parseRecipe(content);
-        if (parsed.ok === false) return undefined;
-        if (parsed.recipe.suite) return { suite: parsed.recipe.suite, source: 'repository' };
-        if (setup?.recipe?.origin !== 'submitted') return undefined;
-        break;
+        if (!parsed.ok || !parsed.recipe.suite) return undefined;
+        return { suite: parsed.recipe.suite, source: 'repository' };
     }
-    const active = environmentRecipeAt(setup, sha);
-    if (!active) return undefined;
-    const parsed = parseRecipe(active);
-    return parsed.ok && parsed.recipe.suite ? { suite: parsed.recipe.suite, source: 'environment' } : undefined;
+    return environmentSuite;
 }

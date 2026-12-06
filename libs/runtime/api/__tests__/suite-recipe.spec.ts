@@ -40,6 +40,12 @@ describe('the shard ceiling of a suite (the customer commits it, an environment 
         expect(await suiteOfRecipeAt(git, REPO, 'b'.repeat(40), setupOf('submitted'))).toBeUndefined();
     });
 
+    it('uses an explicitly submitted suite even when a repository recipe targets a different schema', async () => {
+        const git = { readFileAtCommit: async () => 'version: 1\nsetup: [pnpm install]\n' };
+        expect(await suiteOfRecipeAt(git, REPO, SHA, setupOf('submitted'))).toMatchObject({ source: 'environment' });
+        expect(await suiteOfRecipeAt(committedRecipe, REPO, SHA, setupOf('submitted'))).toMatchObject({ source: 'environment' });
+    });
+
     it.each(['authored', 'inferred'] as const)(
         'is the limit of the suite when the recipe is the one the environment booted (%s), whatever shards it says',
         async (origin) => {
