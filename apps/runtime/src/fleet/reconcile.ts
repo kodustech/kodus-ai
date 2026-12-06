@@ -112,8 +112,9 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             left--;
         }
         if (waiting > 0) d.log('fleet.pool.waiting_for_room', { poolId: p.poolId, waiting, started: made });
-        // Runs first: warm hosts are made only on a pass that made none for a Run and left none waiting.
-        if (warmEnabled(p, d)) await topUpWarm(p, warm, made === 0 && waiting === 0, out, d);
+        // Runs first: warm hosts are made only on a pass that made none for a Run, left none waiting, and has room left.
+        // A full account (an environment template build, another installation) would refuse every warm create, every pass.
+        if (warmEnabled(p, d)) await topUpWarm(p, warm, made === 0 && waiting === 0 && left > 0, out, d);
     }
     // Read only after every pool was judged: a pass cut short says nothing rather than half the fleet.
     d.metrics?.poolStatuses(statuses);
@@ -244,7 +245,7 @@ async function takeWarm(p: StoredPool, demand: Demand, warm: WarmRow[], d: Recon
 /**
  * Makes warm hosts up to `warm.perEnvironment` for each organization and environment whose Runs asked this pool within
  * the idle window, from a ready template only (nothing here starts a build), up to `warm.maxHosts` in the pool. Skipped when the
- * pool made a host for a Run on this pass, or the provider's start budget is near its limit. The pool's breaker and
+ * pool made a host for a Run on this pass, the account has no room for another host, or the provider's start budget is near its limit. The pool's breaker and
  * quota gates already ran (a pool that is not scalable never gets here), and a warm host's failure counts in the breaker.
  */
 async function topUpWarm(p: StoredPool, warm: WarmRow[], idlePass: boolean, out: ReconcileResult, d: ReconcileDeps) {

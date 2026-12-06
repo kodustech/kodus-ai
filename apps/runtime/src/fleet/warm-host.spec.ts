@@ -204,6 +204,22 @@ describe('warm hosts: the reconcile pass', () => {
         expect(warmStarts(w)).toHaveLength(1);
     });
 
+    it('makes none while the account has no room for another host, so a full account is not asked to create one every pass', async () => {
+        const w = world();
+        run(w, 'r-1');
+        await reconcileOnce(w.rd);
+        const quotas = jest.spyOn(w.provider, 'quotas');
+        const answer = (room: { canStart: boolean; activeHosts: number; maxActiveHosts: number | null }) => ({ ...room, classAvailable: true, startsRemaining: { minute: 12, hour: 60, day: 200 } });
+        // The account is full (agent37: an environment template build holds the memory).
+        quotas.mockResolvedValue(answer({ canStart: false, activeHosts: 1, maxActiveHosts: 1 }));
+        await reconcileOnce(w.rd);
+        await reconcileOnce(w.rd);
+        expect(warmStarts(w)).toEqual([]);
+        quotas.mockResolvedValue(answer({ canStart: true, activeHosts: 0, maxActiveHosts: 1 }));
+        await reconcileOnce(w.rd);
+        expect(warmStarts(w)).toHaveLength(1);
+    });
+
     it('makes none while the pool breaker is open (a warm host is a host like any other)', async () => {
         const w = world();
         run(w, 'r-1');
