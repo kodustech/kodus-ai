@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
 import { LoginError, maskerOf, scrubHar, signIn } from './login.mjs';
-import {installNetworkGuard,NetworkPolicyError,publicThirdParty,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
+import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
 const MAX_LINES = 500;
@@ -191,6 +191,12 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         if (loginFailure) throw loginFailure;
         steps = await playSteps({ steps: job.steps, origin: job.origin, page, shoot, now, deadline: job.timeoutMs, checkActive:active, out: played });
         active();
+        // Steps failed and the page is a login wall: nothing of the app was tested, on either side. After the test user's login
+        // that is a login failure; otherwise the round is refused like a redirect to a login route (never a result to compare).
+        if (steps.some((s) => !s.ok) && await onLoginWall(page)) {
+            if (job.login) throw new LoginError('still_on_login');
+            throw new NetworkPolicyError('login_redirect');
+        }
         await observed.drain(job.timeoutMs, sleep);
         active();
         network = finishNetwork(); finishNetwork = undefined;

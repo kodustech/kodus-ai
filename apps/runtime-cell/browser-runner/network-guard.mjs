@@ -22,6 +22,14 @@ function redirectsToLogin(req,headers,base){
     if(!req.isNavigationRequest?.()||!headers.location)return false;
     try{return LOGIN_PATH.test(new URL(headers.location,base).pathname);}catch{return false;}
 }
+/**
+ * A page that ended on a login wall, as a single-page app shows it (its router, no HTTP redirect): the final URL's path is a
+ * login route, or a password input is visible. Only the verdict leaves: neither the URL nor any text is read out.
+ */
+export async function onLoginWall(page){
+    try{if(LOGIN_PATH.test(new URL(page.url()).pathname))return true;}catch{/* no readable URL: the password input decides */}
+    try{return await page.locator('input[type=password]').first().isVisible();}catch{return false;}
+}
 /** Why a request that is not the app's service was denied. Reads the URL's parts, keeps none. */
 function denialOfRequest(url,app,network,{fenced,denied,owned,ownPage}){
     if(fenced||denied)return 'late_request';

@@ -52,9 +52,9 @@ export const BROWSER_REFUSAL_WORDS: Record<BrowserRefusal, { what: string; fix: 
         count: 'the page kept calling after the probe ended',
     },
     login_redirect: {
-        what: 'The app redirected the page to a login route, so the probe needs a signed-in session',
+        what: 'The app redirected the page to a login route (or its own router showed a login screen), so the probe needs a signed-in session',
         fix: 'Browser probes cannot sign in yet: seed the environment so the page opens without a login (a development sign-in bypass), or test a public page.',
-        count: 'the app redirected it to a login',
+        count: 'the app sent it to a login',
     },
     network_other: {
         what: 'The browser network policy stopped the page for a reason not listed here',
