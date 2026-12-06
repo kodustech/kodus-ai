@@ -139,6 +139,28 @@ describe("report facts in plain words", () => {
         );
     });
 
+    it("says why a browser probe could not play and what to do, from the category the cell named", () => {
+        const reason = untestedReason(
+            {
+                entryPoint: "GET /orders",
+                reason: "inconclusive",
+                inconclusiveCause: "browser_not_played",
+                browserRefusal: "foreign_host",
+            },
+            "env-1",
+        );
+        const text = plainText(reason.detail);
+        expect(text).toContain(
+            "The page called a service that is not part of this environment",
+        );
+        expect(text).toContain("Add that service to the recipe");
+        expect(text).not.toContain("answered differently between attempts");
+        expect(reason.action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Open the environment",
+        });
+    });
+
     it("says which service and port to expose, with the exact recipe line, and links to the environment", () => {
         const { detail, action } = untestedReason(
             {

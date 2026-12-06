@@ -1,4 +1,6 @@
+import { BROWSER_REFUSALS } from '@libs/runtime/contracts/enums';
 import { decideRunVerdict, RuntimeRunReportSchema } from '@libs/runtime/run';
+import { BROWSER_REFUSAL_WORDS } from '@libs/runtime/run/run-report';
 import { renderCheckOutput, renderReportComment } from '@libs/runtime-publish/domain/render-runtime-comment';
 
 import { bootBlockerOf, buildReport, noProbeCauseOf, uncoveredByBoot, uncoveredOf, unreachableTargetOf } from './report';
@@ -301,5 +303,53 @@ describe('the planner intent in the report', () => {
 
     it('is absent when the plan had none', () => {
         expect('changeIntent' in buildReport(args)).toBe(false);
+    });
+});
+
+// Behavior: a browser probe the cell could not play says why in the report (a closed category the cell named), never "inconclusive" alone.
+describe('a browser probe that could not play', () => {
+    const lost = (entryPoint: string, browserRefusal?: string, verdict = 'inconclusive') => ({ ...probe(entryPoint, verdict), ...(browserRefusal ? { browserRefusal } : {}) });
+    const req = { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' as const };
+    const reportOf = (probes: any[], entryPoints: string[]) => {
+        const outcome = decideRunVerdict({ entryPoints, probes });
+        const built = buildReport({ req, state: outcome.verdictState, verdictState: outcome.verdictState, probes, steps: [], uncovered: outcome.uncoveredEntryPoints });
+        return { ...built, uncovered: uncoveredOf(probes, entryPoints) };
+    };
+
+    it('names the category on the uncovered entry point, only when the probe was inconclusive', () => {
+        expect(uncoveredOf([lost('GET /orders', 'foreign_host')], ['GET /orders'])).toEqual([{ entryPoint: 'GET /orders', reason: 'inconclusive', inconclusiveCause: 'browser_not_played', browserRefusal: 'foreign_host' }]);
+        expect(uncoveredOf([lost('GET /orders')], ['GET /orders'])).toEqual([{ entryPoint: 'GET /orders', reason: 'inconclusive' }]);
+        // A category on a probe that settled otherwise says nothing: the verdict is not inconclusive.
+        expect(uncoveredOf([lost('GET /orders', 'foreign_host', 'unverified')], ['GET /orders'])).toEqual([{ entryPoint: 'GET /orders', reason: 'unverified' }]);
+    });
+
+    it.each(BROWSER_REFUSALS)('says %s in words with what to do, in the comment and the check, and validates against the schema', (category) => {
+        const report = reportOf([lost('GET /orders', category)], ['GET /orders']);
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        const comment = renderReportComment(report, {});
+        expect(comment).toContain(BROWSER_REFUSAL_WORDS[category].what);
+        expect(comment).toContain(BROWSER_REFUSAL_WORDS[category].fix);
+        expect(comment).not.toContain('could not establish a reliable comparison');
+        expect(renderCheckOutput(report, {}).summary).toContain(BROWSER_REFUSAL_WORDS[category].count);
+    });
+
+    it('says the plain sentences a developer needs for the common causes', () => {
+        const say = (category: string) => renderReportComment(reportOf([lost('GET /orders', category)], ['GET /orders']), {});
+        expect(say('foreign_host')).toContain('The page called a service that is not part of this environment');
+        expect(say('service_https')).toContain('The page needs https');
+        expect(say('runner_unavailable')).toContain('The browser runner was unavailable on the host');
+        expect(say('login_redirect')).toContain('redirected the page to a login route');
+    });
+
+    it('groups entry points that share a cause and keeps different causes apart', () => {
+        const report = reportOf([lost('GET /a', 'foreign_host'), lost('GET /b', 'foreign_host'), lost('GET /c', 'redirect')], ['GET /a', 'GET /b', 'GET /c']);
+        const comment = renderReportComment(report, {});
+        expect(comment).toContain('`GET /a` and `GET /b`');
+        expect(comment).toContain(BROWSER_REFUSAL_WORDS.redirect.what);
+    });
+
+    it('never carries a URL: the report has the category only', () => {
+        const report = reportOf([lost('GET /orders', 'foreign_host')], ['GET /orders']);
+        expect(JSON.stringify(report.uncovered)).not.toMatch(/https?:/);
     });
 });

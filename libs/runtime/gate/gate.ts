@@ -2,7 +2,7 @@
 // text as an instruction: it only compares normalized fields of Steps that the
 // observer produced on the pinned image.
 
-import type { FindingKind as SharedFindingKind, ProbeSide, Verdict as SharedVerdict } from '@libs/runtime/contracts/enums';
+import type { BrowserRefusal, FindingKind as SharedFindingKind, ProbeSide, Verdict as SharedVerdict } from '@libs/runtime/contracts/enums';
 import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 
 import type { IntendedChange } from './intended-change';
@@ -47,6 +47,8 @@ export interface GateStep {
     given?: string;
     /** A service the cell found exited when this round got no answer (name, exit code, end of its already redacted log). */
     exited?: { name: string; exitCode: number; logTail: string[] };
+    /** A browser round the cell could not play, and why (a closed category the cell named, never the page's URL). Shown only: no verdict reads it. */
+    browserRefusal?: BrowserRefusal;
     /** The round got past its machine.reset: a round whose reset failed never asked whether the app answered. */
     afterReset?: boolean;
     /** The round got no answer because the cell could not be reached (cell_unavailable): the platform's fault, never the app not answering. */

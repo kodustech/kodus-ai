@@ -5,7 +5,7 @@ import type { BlockerKind, CellOwner, ClaimConsumer, ClaimSide, Expose as Shared
 import type { EvidenceRef, Probe, ProbeResult } from '@libs/runtime/probe';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
-import type { BootPhases, BuildSteps, CellFeature, ClaimCanary, ExitedService, ClaimRunIdentity, EvidenceRequest, ExercisedRequest, ExercisedResult, FailureBundle } from '@libs/runtime/protocol';
+import type { BootPhases, BrowserRefusal, BuildSteps, CellFeature, ClaimCanary, ExitedService, ClaimRunIdentity, EvidenceRequest, ExercisedRequest, ExercisedResult, FailureBundle } from '@libs/runtime/protocol';
 
 // The one door every consumer uses to get "this app up at this SHA"
 // (docs §5, ADR-002). The control plane never talks to a cloud or a machine:
@@ -326,7 +326,8 @@ export type EnvError =
     | { code: 'vm_unhealthy'; stepId: string; vmHealth: Exclude<VmHealth, 'ok'>; services?: ExitedService[] }
     | { code: 'cell_unavailable'; cellId: string }
     | { code: 'timeout'; afterMs: number }
-    | { code: 'transport_lost'; stepId: string; services?: ExitedService[] }
+    /** browserRefusal: why a browser probe round could not play, when the cell said (feature browserRefusal): a closed category, never the page's URL. */
+    | { code: 'transport_lost'; stepId: string; services?: ExitedService[]; browserRefusal?: BrowserRefusal }
     /** The cell saw the claim's code exfiltrate (blocked security_violation): the claim runs nothing more. */
     | { code: 'security_violation'; claimId: string; signature: string }
     /** The claim's cell cannot take files (it answered the upload not_implemented or not_supported): nothing was written. */

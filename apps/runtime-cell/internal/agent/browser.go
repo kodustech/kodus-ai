@@ -53,6 +53,39 @@ func browserSpec(c *claims.Claim, workload string, target protocol.Expose) brows
 	return spec
 }
 
+// browserRefusalOf is the closed category a round that could not play carries to the hub: the network rule the page broke,
+// the cell's refusal of the steps, the session limit, or why the runner did not give a result. Never the error's text.
+func browserRefusalOf(err error) protocol.StepResultBodyBrowserRefusal {
+	var network *browser.NetworkRefusedError
+	var runner *browser.RunnerError
+	var refused *observer.ProbeRefusedError
+	switch {
+	case errors.As(err, &network):
+		return network.Category
+	case errors.Is(err, context.DeadlineExceeded):
+		return protocol.StepResultBodyBrowserRefusalDeadline
+	case errors.As(err, &runner):
+		switch runner.Kind {
+		case browser.RunnerCrashed:
+			return protocol.StepResultBodyBrowserRefusalRunnerCrashed
+		case browser.RunnerDeadline:
+			return protocol.StepResultBodyBrowserRefusalDeadline
+		}
+		return protocol.StepResultBodyBrowserRefusalRunnerUnavailable
+	case errors.As(err, &refused), errors.Is(err, browser.ErrJobRefused):
+		return protocol.StepResultBodyBrowserRefusalProbeRefused
+	}
+	return protocol.StepResultBodyBrowserRefusalRunnerUnavailable
+}
+
+// refuseBrowser names why the round could not play, to a hub that accepts the field (feature browserRefusal); an older
+// hub gets the bare result it always got.
+func (a *Agent) refuseBrowser(res *protocol.StepResultBody, category protocol.StepResultBodyBrowserRefusal) {
+	if a.hubAccepts(protocol.FeatureBrowserRefusal) {
+		res.BrowserRefusal = &category
+	}
+}
+
 func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.ProbeRunBody) {
 	m := c.Machines()
 	res := &protocol.StepResultBody{StepID: b.StepID, Executor: protocol.ExecutorObserver, ImageID: m.Workload.ImageID, VMHealth: protocol.VMHealthOk}
@@ -60,6 +93,7 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 	if !ok {
 		// Refused like an observer refusal: no probe field, inconclusive.
 		c.Log.Info("probe.refused", "step", b.StepID, "reason", "target_not_exposed: the claim exposes no such http service")
+		a.refuseBrowser(res, protocol.StepResultBodyBrowserRefusalTargetNotExposed)
 		a.sendStepResult(ctx, c, "probe.run", res)
 		return
 	}
@@ -78,13 +112,19 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 	}
 	if err != nil {
 		var refused *observer.ProbeRefusedError
-		if errors.As(err, &refused) {
+		var network *browser.NetworkRefusedError
+		switch {
+		case errors.As(err, &network):
+			// The page broke the network policy: only the category is logged and sent, never what it asked for.
+			c.Log.Info("probe.refused", "step", b.StepID, "reason", "network_policy", "category", string(network.Category))
+		case errors.As(err, &refused):
 			c.Log.Info("probe.refused", "step", b.StepID, "reason", refused.Error())
-		} else {
+		default:
 			// The runner itself failed (it did not start, it crashed): the
 			// round is inconclusive, never a finding about the app.
 			c.Log.Warn("browser.unavailable", "step", b.StepID, "err", err)
 		}
+		a.refuseBrowser(res, browserRefusalOf(err))
 		a.sendStepResult(ctx, c, "probe.run", res)
 		return
 	}

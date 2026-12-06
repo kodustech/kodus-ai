@@ -20,6 +20,17 @@ describe('diagnoseRun', () => {
         expect(d.fix).toContain('probe-roles');
     });
 
+    it('explains a partly tested Run whose browser probes could not play, with the cause the cell named and its fix', () => {
+        const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'browser_not_played', browserRefusal: 'foreign_host' }] }));
+        expect(d.cause).toBe('browser_not_played');
+        expect(d.causeText).toContain('not part of this environment');
+        expect(d.fix).toContain('recipe');
+        expect(ReportDiagnosisSchema.safeParse(d).success).toBe(true);
+        // A login wall and a browser cause together: the login wall (the developer's own fix) stays first.
+        const both = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'browser_not_played', browserRefusal: 'redirect' }, { reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }] }));
+        expect(both.cause).toBe('not_authenticated');
+    });
+
     it('explains a partly tested Run with no named cause', () => {
         expect(diagnoseRun(base({ state: 'partly_tested' })).cause).toBe('partly_tested');
     });

@@ -10,9 +10,9 @@ import {
     type SkipReason,
     type Uncovered,
 } from '@libs/runtime/run';
-import { exposeNeedSentence, VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
+import { type BrowserRefusal, exposeNeedSentence, VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
-import { type BootBlockerCause, type NoProbeCause, NO_PROBE_CAUSE_WORDS } from '@libs/runtime/run/run-report';
+import { BROWSER_REFUSAL_WORDS, type BootBlockerCause, type NoProbeCause, NO_PROBE_CAUSE_WORDS } from '@libs/runtime/run/run-report';
 import { isProvedRegression } from '@libs/runtime/run/side-outcome';
 import { exercisedFact, exercisedShortfall, exercisedThresholdPercent } from '@libs/runtime/run/exercised-lines';
 
@@ -334,7 +334,9 @@ const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
         ? NO_PROBE_CAUSE_WORDS[u.noProbeCause]
         : u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated'
           ? 'the probe could not authenticate (main and this PR both refused it with 401 or 403); add a role for these routes in the setup file'
-          : UNCOVERED_LABEL[u.reason];
+          : u.reason === 'inconclusive' && u.inconclusiveCause === 'browser_not_played' && u.browserRefusal
+            ? `the browser probe could not play: ${BROWSER_REFUSAL_WORDS[u.browserRefusal].what.replace(/^The /, 'the ')}. ${BROWSER_REFUSAL_WORDS[u.browserRefusal].fix}`
+            : UNCOVERED_LABEL[u.reason];
 
 /** "main" and "this PR" for the side whose first round was set aside as cold. */
 function coldStartLine(p: RuntimeRunReport['paths'][number], cell: (s: string) => string): string | undefined {
@@ -801,7 +803,7 @@ function couldNotTest(report: RuntimeRunReport, links: RuntimeLinks): string[] {
 // ---------------------------------------------------------------------------
 
 /** Why an entry point could not be cleared. Blockers have their own section. */
-type UncoveredGroup = 'target_not_exposed' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'unverified' | 'not_reached' | 'pre_existing';
+type UncoveredGroup = 'target_not_exposed' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'browser_not_played' | 'unverified' | 'not_reached' | 'pre_existing';
 
 const UNMAPPED_PREFIX = 'unmapped:';
 /** The entry point the extractor adds for a cut diff (entry-points/extract.ts). */
@@ -815,6 +817,7 @@ function uncoveredGroupOf(u: Uncovered): UncoveredGroup | undefined {
     if (u.reason === 'no_probe' && u.noProbeCause === 'target_not_exposed' && u.unreachableTarget) return 'target_not_exposed';
     if (u.reason === 'no_probe') return u.entryPoint.startsWith(UNMAPPED_PREFIX) ? 'unmapped_file' : 'no_probe';
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated') return 'not_authenticated';
+    if (u.reason === 'inconclusive' && u.inconclusiveCause === 'browser_not_played' && u.browserRefusal) return 'browser_not_played';
     return u.reason;
 }
 
@@ -845,12 +848,14 @@ const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: 
         `Kody could not establish a reliable comparison for ${list}. Check the Run details before trying again.`,
     not_authenticated: (list, many) =>
         `The probe${many ? 's' : ''} for ${list} could not authenticate: main and this PR both refused ${many ? 'them' : 'it'} with 401 or 403, so the changed code never ran and nothing was compared. Add a role for ${many ? 'these routes' : 'this route'} in the setup file (the header the route reads and the variable that holds its value), or describe the credential in the repository's runtime notes, then run again.`,
+    // Worded per category by browserNotPlayedReasons: the entry points alone do not say why the browser could not play.
+    browser_not_played: (list, many) => `The browser probe${many ? 's' : ''} for ${list} could not play. Check the Run details before trying again.`,
     unverified: (list, many) => `${list} ${many ? 'were' : 'was'} reported as tested without a probe to back it, so ${many ? 'they do' : 'it does'} not count.`,
     not_reached: (list, many, links) =>
         `The Run stopped before it tested ${list}. ${link('Run again', links.run && `${links.run}#run-again`)} to test ${many ? 'them' : 'it'}.`,
 };
 
-const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'unverified', 'not_reached', 'pre_existing'];
+const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'browser_not_played', 'unverified', 'not_reached', 'pre_existing'];
 
 function groupedUncovered(report: RuntimeRunReport): Map<UncoveredGroup, string[]> {
     const groups = new Map<UncoveredGroup, string[]>();
@@ -876,6 +881,24 @@ function exposeReasons(report: RuntimeRunReport, links: RuntimeLinks): string[] 
     return [...byTarget.values()].map((t) => `${exposeNeedSentence(t)} to \`services.expose\` of the recipe to test ${listOf(t.entryPoints)}. ${link('Expose it in the environment settings', links.settings)}.`);
 }
 
+/** The entry points of the browser probes that could not play, by the category the cell named. */
+function browserNotPlayedBy(report: RuntimeRunReport): Map<BrowserRefusal, string[]> {
+    const by = new Map<BrowserRefusal, string[]>();
+    for (const u of report.uncovered) {
+        if (uncoveredGroupOf(u) !== 'browser_not_played' || !u.browserRefusal) continue;
+        by.set(u.browserRefusal, [...(by.get(u.browserRefusal) ?? []), u.entryPoint]);
+    }
+    return by;
+}
+
+/** One sentence per category: why the browser could not play the page, and what to do. Fixed text (BROWSER_REFUSAL_WORDS); entry points only in code spans. */
+function browserNotPlayedReasons(report: RuntimeRunReport): string[] {
+    return [...browserNotPlayedBy(report)].map(([category, entryPoints]) => {
+        const words = BROWSER_REFUSAL_WORDS[category];
+        return `The browser probe${entryPoints.length > 1 ? 's' : ''} for ${listOf(entryPoints)} could not play. ${words.what}. ${words.fix}`;
+    });
+}
+
 /** The cause of a group of entry points without a probe, when they all share one (target_not_exposed has its own sentence). */
 function sharedNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): NoProbeCause | undefined {
     const causes = new Set(report.uncovered.filter((u) => entryPoints.includes(u.entryPoint) && u.reason === 'no_probe').map((u) => u.noProbeCause));
@@ -897,6 +920,7 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
     const groups = groupedUncovered(report);
     const reasons = GROUP_ORDER.filter((g) => groups.has(g)).flatMap((g) => {
         if (g === 'target_not_exposed') return exposeReasons(report, links);
+        if (g === 'browser_not_played') return browserNotPlayedReasons(report);
         const entryPoints = groups.get(g)!;
         const cause = g === 'no_probe' || g === 'unmapped_file' ? sharedNoProbeCause(report, entryPoints) : undefined;
         // The planner's own cause (a closed set) when every entry point of the group has the same one.
@@ -927,6 +951,7 @@ const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
     no_probe: (n) => `${n} not reached by any request`,
     inconclusive: (n) => `${n} inconclusive`,
     not_authenticated: (n) => `${n} not authenticated`,
+    browser_not_played: (n) => `${n} browser ${n === 1 ? 'probe' : 'probes'} could not play`,
     unverified: (n) => `${n} not verified`,
     not_reached: (n) => `${n} not reached before the Run stopped`,
 };
@@ -938,7 +963,9 @@ function partlyTestedCheckLine(report: RuntimeRunReport): string {
     const groups = groupedUncovered(report);
     const blocked = report.uncovered.filter((u) => u.reason === 'blocker').length;
     const causes = [
-        ...GROUP_ORDER.filter((g) => groups.has(g)).map((g) => GROUP_COUNT[g](groups.get(g)!.length)),
+        ...GROUP_ORDER.filter((g) => groups.has(g)).flatMap((g) =>
+            g === 'browser_not_played' ? [...browserNotPlayedBy(report)].map(([category, list]) => `${GROUP_COUNT[g](list.length)} (${BROWSER_REFUSAL_WORDS[category].count})`) : [GROUP_COUNT[g](groups.get(g)!.length)],
+        ),
         ...(blocked ? [`${blocked} blocked by the environment`] : []),
     ];
     const shortfall = exercisedShortfallOf(report);

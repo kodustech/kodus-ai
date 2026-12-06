@@ -1,4 +1,4 @@
-import { type BlockerKind, type CheckConclusion as SharedCheckConclusion, DEFAULT_PARTLY_TESTED_CHECK, type FindingIntent, type FindingKind, type PartlyTestedCheck, type TimeoutCause, type Verdict } from '@libs/runtime/contracts/enums';
+import { type BlockerKind, type BrowserRefusal, type CheckConclusion as SharedCheckConclusion, DEFAULT_PARTLY_TESTED_CHECK, type FindingIntent, type FindingKind, type PartlyTestedCheck, type TimeoutCause, type Verdict } from '@libs/runtime/contracts/enums';
 
 import { type ExercisedSummary, exercisedShortfall } from './exercised-lines';
 import type { LeafChangeSet } from './leaf-changes';
@@ -142,6 +142,8 @@ export interface ProbeVerdict {
     differingFields?: string[];
     /** The first rounds after a reset the gate set aside because the app was cold (gate.ts setAsideColdRound). Shown only. */
     coldStart?: Array<{ side: 'base' | 'pr'; round: number }>;
+    /** Why a browser round of this probe could not play, when the cell named it (a closed category, never the page's URL). Shown only: no verdict reads it. */
+    browserRefusal?: BrowserRefusal;
     /**
      * The field extraction the verdict compared with (gate/stability.ts NORMALIZER_VERSION)
      * and the stability policy it started from, history included, as one snapshot (ADR-050).

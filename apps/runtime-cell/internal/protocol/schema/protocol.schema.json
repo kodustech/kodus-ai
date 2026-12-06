@@ -4374,6 +4374,27 @@
           ],
           "additionalProperties": false
         },
+        "browserRefusal": {
+          "type": "string",
+          "enum": [
+            "foreign_host",
+            "service_https",
+            "credentialed_url",
+            "foreign_page",
+            "websocket",
+            "redirect",
+            "oversized",
+            "upstream_failed",
+            "late_request",
+            "login_redirect",
+            "network_other",
+            "target_not_exposed",
+            "probe_refused",
+            "runner_unavailable",
+            "runner_crashed",
+            "deadline"
+          ]
+        },
         "sandbox": {
           "type": "object",
           "properties": {

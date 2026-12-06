@@ -255,6 +255,11 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	// Unblock a runner still writing past the archive's end.
 	_ = pr.CloseWithError(errors.New("browser: stream closed"))
 	runErr := <-ran
+	// The page broke the network policy: the category is what the hub says, so it goes on as it is.
+	var network *NetworkRefusedError
+	if errors.As(runErr, &network) {
+		return nil, network
+	}
 	if errors.Is(runErr, ErrJobRefused) {
 		return nil, refuse("invalid_probe", "the browser runner refused the steps")
 	}

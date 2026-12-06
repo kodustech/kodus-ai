@@ -1,3 +1,5 @@
+import { BROWSER_REFUSAL_WORDS } from "@libs/runtime/run/browser-refusal-words";
+
 import type { ProbeVerdict, RuntimeRun, RunUncovered } from "../contracts";
 import { blockerKindLabel, RUN_PATH_OUTCOME_META, type Tone } from "../labels";
 import { baseVersionLabel } from "./base-version";
@@ -105,6 +107,21 @@ export const untestedReason = (
                 "Not tested: the probe could not authenticate (both versions refused it with 401 or 403). Add a role for these routes in the setup file.",
             ],
         };
+    if (
+        uncovered.reason === "inconclusive" &&
+        uncovered.inconclusiveCause === "browser_not_played" &&
+        uncovered.browserRefusal
+    ) {
+        // The same sentences the PR comment says (libs/runtime/run/browser-refusal-words.ts); the category is a closed word.
+        const words = BROWSER_REFUSAL_WORDS[uncovered.browserRefusal];
+        return {
+            detail: [`Not tested: ${words.what}. ${words.fix}`],
+            action: {
+                href: environmentHref(environmentId),
+                label: "Open the environment",
+            },
+        };
+    }
     const target = uncovered.unreachableTarget;
     if (uncovered.reason === "no_probe" && uncovered.noProbeCause === "target_not_exposed" && target)
         // The same sentence the PR comment says (libs/runtime/contracts/enums.ts exposeNeedSentence); service and port are checked fields.

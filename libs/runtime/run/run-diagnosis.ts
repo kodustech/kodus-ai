@@ -1,3 +1,6 @@
+import type { BrowserRefusal } from '@libs/runtime/contracts/enums';
+
+import { BROWSER_REFUSAL_WORDS } from './browser-refusal-words';
 import type { RunBuildCache } from './run-projection';
 import type { RunState } from './run-state';
 
@@ -15,6 +18,7 @@ export const DIAGNOSIS_CAUSES = [
     'tested',
     'partly_tested',
     'not_authenticated',
+    'browser_not_played',
     'pr_egress_denied',
     'nothing_to_test',
     'capacity_timeout',
@@ -72,7 +76,7 @@ export interface RunDiagnosisInput {
     bootTiming?: Partial<Record<'base' | 'pr', { buildMs?: number }>>;
     buildCache?: Array<Pick<RunBuildCache, 'side' | 'imported' | 'exported'>>;
     coldBuild?: { side: 'base' | 'pr' };
-    uncovered?: Array<{ reason: string; inconclusiveCause?: string }>;
+    uncovered?: Array<{ reason: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal }>;
     bootFailure?: { signature: string; title: string; errorLine?: string };
     timeoutCause?: 'capacity' | 'approval_expired' | 'ran_too_long';
     errorCause?: string;
@@ -147,6 +151,11 @@ const coreOf = (i: RunDiagnosisInput): Core => {
         case 'partly_tested': {
             if (i.uncovered?.some((u) => u.inconclusiveCause === 'not_authenticated'))
                 return { verdict: 'Partly tested', cause: 'not_authenticated', causeText: 'checks reached a login wall on both versions, so they proved nothing', fix: 'Declare a `roles:` block in the recipe so probes can sign in (docs/runtime/probe-roles.md), then run again.' };
+            const notPlayed = i.uncovered?.find((u) => u.inconclusiveCause === 'browser_not_played' && u.browserRefusal);
+            if (notPlayed?.browserRefusal) {
+                const words = BROWSER_REFUSAL_WORDS[notPlayed.browserRefusal];
+                return { verdict: 'Partly tested', cause: 'browser_not_played', causeText: `the browser could not play a check: ${words.what.charAt(0).toLowerCase()}${words.what.slice(1)}`, fix: words.fix };
+            }
             if (i.prEgressDenied) return { verdict: 'Partly tested', cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
             return { verdict: 'Partly tested', cause: 'partly_tested', causeText: 'some entry points had no check or no conclusive result', fix: "Open the Run's uncovered list: each entry says why and what to add." };
         }

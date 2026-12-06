@@ -249,3 +249,17 @@ test('an aborted public third-party request is not a network measurement', async
     const own = await execute(fakePlaywright({ requests: [{ url: 'http://127.0.0.1:9099/x', failed: true }] }));
     assert.equal(own.result.networkComplete, false);
 });
+
+// The denial that ends a round reaches the caller with its closed category (and nothing of the request): the runner's exit status carries it to the cell.
+test('a denied round rejects with the denial category and never the URL', async () => {
+    const f = fakePlaywright();
+    f.page.goto = async () => {
+        const request = { url: () => 'http://api.other.kody.internal:9/pay?token=PRIVATE_QUERY', frame: () => ({ page: () => f.page }), postDataBuffer: () => null };
+        await f.context.routeHandler({ request: () => request, abort: async () => {}, fetch: async () => { throw new Error('no upstream'); }, fulfill: async () => {} });
+    };
+    await assert.rejects(execute(f), (error) => {
+        assert.equal(error.category, 'foreign_host');
+        assert.ok(!`${error.message}${error.stack?.split('\n')[0]}`.includes('PRIVATE'));
+        return true;
+    });
+});

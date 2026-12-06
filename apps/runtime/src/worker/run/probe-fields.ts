@@ -1,6 +1,7 @@
 import type { GateStep, StatedIntentCheck } from '@libs/runtime/gate';
 import { expectedHolds, normalizeFields } from '@libs/runtime/gate/probe-fields';
 import type { EnvError, ProbeOutcome } from '@libs/runtime/environment';
+import type { BrowserRefusal } from '@libs/runtime/contracts/enums';
 import type { Probe } from '@libs/runtime/probe';
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 
@@ -12,6 +13,14 @@ import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 function exitedOf(result: EnvError): Pick<GateStep, 'exited'> {
     const first = 'services' in result ? result.services?.[0] : undefined;
     return first ? { exited: { name: first.name, exitCode: first.exitCode, logTail: first.logTail.slice(-10) } } : {};
+}
+
+/**
+ * Why the probe's browser rounds could not play, from the category the cell named on a lost round: the PR side's first, else the
+ * base's (the PR's is what the developer can change). Undefined when no round carries one (an older cell, or a probe that played).
+ */
+export function browserRefusalOf(steps: readonly GateStep[]): BrowserRefusal | undefined {
+    return steps.find((s) => s.side === 'pr' && s.browserRefusal)?.browserRefusal ?? steps.find((s) => s.browserRefusal)?.browserRefusal;
 }
 
 export function toGateStep(args: {
@@ -67,6 +76,7 @@ export function toGateStep(args: {
             expectedHolds: false,
             ...(round === 1 ? { warmup: true } : {}),
             ...exitedOf(result),
+            ...(result.code === 'transport_lost' && result.browserRefusal ? { browserRefusal: result.browserRefusal } : {}),
             ...(args.afterReset ? { afterReset: true } : {}),
             ...(result.code === 'cell_unavailable' ? { cellFault: true } : {}),
             ...(args.readyStatus !== undefined ? { readyStatus: args.readyStatus } : {}),

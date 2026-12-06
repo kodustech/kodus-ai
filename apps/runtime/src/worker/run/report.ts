@@ -324,7 +324,9 @@ export function uncoveredOf(
         const cause = refusedOnly ? ('validation_only' as const) : unreachable ? ('target_not_exposed' as const) : declined;
         // The gate's own refusal reason (a closed string it writes), never the planner's text: 401 or 403 on every round of both sides.
         const unauthenticated = reason === 'inconclusive' && !!probe && probe.reason.startsWith(`${HANDLER_NOT_REACHED} (status 40`) && /^\(status 40[13]\)/.test(probe.reason.slice(HANDLER_NOT_REACHED.length + 1));
-        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const } : {}), ...(blocker ? { blocker } : {}) };
+        // The cell's own word for a browser round it could not play (a closed category, never the page's URL).
+        const notPlayed = reason === 'inconclusive' && !unauthenticated ? probe?.browserRefusal : undefined;
+        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(blocker ? { blocker } : {}) };
     });
 }
 

@@ -1328,6 +1328,27 @@ type BrowserExploreResult struct {
 	Truncated        bool                         `json:"truncated"`
 }
 
+type StepResultBodyBrowserRefusal string
+
+const (
+	StepResultBodyBrowserRefusalForeignHost       StepResultBodyBrowserRefusal = "foreign_host"
+	StepResultBodyBrowserRefusalServiceHttps      StepResultBodyBrowserRefusal = "service_https"
+	StepResultBodyBrowserRefusalCredentialedURL   StepResultBodyBrowserRefusal = "credentialed_url"
+	StepResultBodyBrowserRefusalForeignPage       StepResultBodyBrowserRefusal = "foreign_page"
+	StepResultBodyBrowserRefusalWebsocket         StepResultBodyBrowserRefusal = "websocket"
+	StepResultBodyBrowserRefusalRedirect          StepResultBodyBrowserRefusal = "redirect"
+	StepResultBodyBrowserRefusalOversized         StepResultBodyBrowserRefusal = "oversized"
+	StepResultBodyBrowserRefusalUpstreamFailed    StepResultBodyBrowserRefusal = "upstream_failed"
+	StepResultBodyBrowserRefusalLateRequest       StepResultBodyBrowserRefusal = "late_request"
+	StepResultBodyBrowserRefusalLoginRedirect     StepResultBodyBrowserRefusal = "login_redirect"
+	StepResultBodyBrowserRefusalNetworkOther      StepResultBodyBrowserRefusal = "network_other"
+	StepResultBodyBrowserRefusalTargetNotExposed  StepResultBodyBrowserRefusal = "target_not_exposed"
+	StepResultBodyBrowserRefusalProbeRefused      StepResultBodyBrowserRefusal = "probe_refused"
+	StepResultBodyBrowserRefusalRunnerUnavailable StepResultBodyBrowserRefusal = "runner_unavailable"
+	StepResultBodyBrowserRefusalRunnerCrashed     StepResultBodyBrowserRefusal = "runner_crashed"
+	StepResultBodyBrowserRefusalDeadline          StepResultBodyBrowserRefusal = "deadline"
+)
+
 type StepResultBodySnapshot struct {
 	ID      string                   `json:"id"`
 	Purpose ClaimSnapshotBodyPurpose `json:"purpose"`
@@ -1373,19 +1394,20 @@ type StepResultBodyExercised struct {
 }
 
 type StepResultBody struct {
-	StepID             string                       `json:"stepId"`
-	Executor           Executor                     `json:"executor"`
-	ImageID            string                       `json:"imageId"`
-	VMHealth           VMHealth                     `json:"vmHealth"`
-	Exec               *ExecResult                  `json:"exec,omitempty"`
-	Probe              *ProbeResult                 `json:"probe,omitempty"`
-	Services           []StepResultBodyServicesItem `json:"services,omitempty"`
-	BrowserExploration *BrowserExploreResult        `json:"browserExploration,omitempty"`
-	Sandbox            *SandboxResult               `json:"sandbox,omitempty"`
-	Snapshot           *StepResultBodySnapshot      `json:"snapshot,omitempty"`
-	Exercised          *StepResultBodyExercised     `json:"exercised,omitempty"`
-	Redactions         *int64                       `json:"redactions,omitempty"`
-	DurationMs         *int64                       `json:"durationMs,omitempty"`
+	StepID             string                        `json:"stepId"`
+	Executor           Executor                      `json:"executor"`
+	ImageID            string                        `json:"imageId"`
+	VMHealth           VMHealth                      `json:"vmHealth"`
+	Exec               *ExecResult                   `json:"exec,omitempty"`
+	Probe              *ProbeResult                  `json:"probe,omitempty"`
+	Services           []StepResultBodyServicesItem  `json:"services,omitempty"`
+	BrowserExploration *BrowserExploreResult         `json:"browserExploration,omitempty"`
+	BrowserRefusal     *StepResultBodyBrowserRefusal `json:"browserRefusal,omitempty"`
+	Sandbox            *SandboxResult                `json:"sandbox,omitempty"`
+	Snapshot           *StepResultBodySnapshot       `json:"snapshot,omitempty"`
+	Exercised          *StepResultBodyExercised      `json:"exercised,omitempty"`
+	Redactions         *int64                        `json:"redactions,omitempty"`
+	DurationMs         *int64                        `json:"durationMs,omitempty"`
 }
 
 type StepStreamBody struct {

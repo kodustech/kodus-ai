@@ -10,6 +10,8 @@ import {
     CLAIM_CONSUMERS,
     ExposeSchema,
     VM_HEALTH,
+    BROWSER_REFUSALS,
+    type BrowserRefusal,
 } from '@libs/runtime/contracts/enums';
 import { AUTHORED_FILES_LIMITS, AUTHORED_FILES_MODES, AuthoredFilesSchema } from '@libs/runtime/contracts/authored-files';
 import { MACHINE_SIZE_LIMITS, type MachineSize, MachineSizeSchema } from '@libs/runtime/contracts/machine-size';
@@ -455,6 +457,10 @@ export const CELL_FEATURES = [
     // that names this. At the end, like the features before it.
     'secretToken',
     'environmentBindings',
+    // step.result browserRefusal (cell to hub): why a browser probe round could not play (a closed category, never the
+    // page's URL), so the Run report says why instead of "inconclusive". Sent only to a hub whose hello ack accepts it: an
+    // older hub's strict decoder refuses the field. At the end, like the features before it.
+    'browserRefusal',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -531,7 +537,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */
@@ -811,6 +817,9 @@ export const ExitedServiceSchema = z.strictObject({
     logTail: z.array(z.string().max(LOG_LINE_MAX)).max(100),
 });
 export type ExitedService = z.infer<typeof ExitedServiceSchema>;
+
+export const BrowserRefusalSchema = z.enum(BROWSER_REFUSALS);
+export type { BrowserRefusal };
 
 export const FailureBundleSchema = z.strictObject({
     services: z
@@ -1308,6 +1317,8 @@ export const MessageBodySchemas = {
         // feature serviceStates: the services that exited, on a probe that got no HTTP answer.
         services: z.array(ExitedServiceSchema).max(32).optional(),
         browserExploration: BrowserExploreResultSchema.optional(),
+        // feature browserRefusal: why a browser probe round could not play, on a result with no probe (observer, nothing else).
+        browserRefusal: BrowserRefusalSchema.optional(),
         // A sandbox.op's result, as the guest agent gave it (executor vm, nothing else).
         sandbox: SandboxResultSchema.optional(),
         // claim.snapshot's: the snapshot the cell made (executor vm, nothing else).
@@ -1325,6 +1336,7 @@ export const MessageBodySchemas = {
         if (b.snapshot && (b.exec || b.probe || b.browserExploration || b.sandbox || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'a snapshot result is an exclusive vm result', path: ['snapshot'] });
         if (b.exercised && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'an exercised result is an exclusive vm result', path: ['exercised'] });
         if (b.browserExploration && (b.exec || b.probe || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'browser exploration is an exclusive observer result', path: ['browserExploration'] });
+        if (b.browserRefusal && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.exercised || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'a browser refusal is an exclusive observer result', path: ['browserRefusal'] });
         // A probe result comes from the observer, an exec result from the VM,
         // never both: a result that says otherwise is refused, not guessed.
         if (b.probe && b.exec) ctx.addIssue({ code: 'custom', message: 'a step result carries a probe or an exec result, not both', path: ['exec'] });

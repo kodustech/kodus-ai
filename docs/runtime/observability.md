@@ -813,8 +813,8 @@ Every event the cell binaries log (`log().Info(`, `Warn(`, `Error(`), by compone
 | `bake.done` | `internal/agent/image_policy.go:173` |
 | `bake.failed` | `internal/agent/image_policy.go:163` |
 | `bake.refused` | `internal/agent/image_policy.go:88`, `internal/agent/image_policy.go:122` |
-| `browser.artifact.dropped` | `internal/agent/browser.go:75` |
-| `browser.unavailable` | `internal/agent/browser.go:69` |
+| `browser.artifact.dropped` | `internal/agent/browser.go:125` |
+| `browser.unavailable` | `internal/agent/browser.go:113` |
 | `bundle.denied_egress` | `cmd/cell/main.go:502` |
 | `bundle.diagnose` | `internal/agent/bundle.go:45` |
 | `cell.revoked` | `internal/agent/handle.go:105` |
@@ -874,7 +874,7 @@ Every event the cell binaries log (`log().Info(`, `Warn(`, `Error(`), by compone
 | `pool.refused` | `internal/agent/image_policy.go:183` |
 | `pool.target` | `internal/agent/pool/pool.go:130` |
 | `pool.target.clamped` | `internal/agent/pool/pool.go:115` |
-| `probe.refused` | `internal/agent/steps.go:237`, `internal/agent/browser.go:45`, `internal/agent/browser.go:65` |
+| `probe.refused` | `internal/agent/steps.go:253`, `internal/agent/browser.go:83`, `internal/agent/browser.go:107`, `internal/agent/browser.go:109` |
 | `resource.cleanup_pending` | `internal/agent/release.go:71` |
 | `step.cancel` | `internal/agent/handle.go:94` |
 | `step.cancelled` | `internal/agent/steps.go:118` |

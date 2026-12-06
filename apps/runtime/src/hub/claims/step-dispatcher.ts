@@ -248,7 +248,7 @@ export class StepDispatcher {
         // OOM or a crash on the machine reaches the gate as vmHealth, not as a lost transport.
         const vmHealth = r.body.vmHealth;
         const services = r.body.services;
-        if (!r.body.probe) return vmHealth === 'ok' ? { code: 'transport_lost', stepId, ...(services ? { services } : {}) } : { code: 'vm_unhealthy', stepId, vmHealth, ...(services ? { services } : {}) };
+        if (!r.body.probe) return vmHealth === 'ok' ? { code: 'transport_lost', stepId, ...(services ? { services } : {}), ...(r.body.browserRefusal ? { browserRefusal: r.body.browserRefusal } : {}) } : { code: 'vm_unhealthy', stepId, vmHealth, ...(services ? { services } : {}) };
         return { ...r.body.probe, vmHealth, ...(services ? { services } : {}) };
     }
 

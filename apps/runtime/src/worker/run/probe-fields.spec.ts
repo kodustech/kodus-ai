@@ -121,6 +121,13 @@ describe('browser probes: the closed outcomes (ADR-071)', () => {
         expect(normalizeFields(browserProbe(['pixels']), browserResult({ pixels: false }))).not.toHaveProperty('pixels.1');
     });
 
+    it('a round the cell could not play keeps the category it named on its gate step, and a lost round without one has none', () => {
+        const probe = browserProbe(['pixels']);
+        const named = toGateStep({ probe, side: 'pr', round: 1, stepId: 's', result: { code: 'transport_lost', stepId: 's', browserRefusal: 'service_https' } });
+        expect(named).toMatchObject({ transport: 'lost', browserRefusal: 'service_https' });
+        expect(toGateStep({ probe, side: 'pr', round: 1, stepId: 's', result: { code: 'transport_lost', stepId: 's' } })).not.toHaveProperty('browserRefusal');
+    });
+
     it('a failing step is its outcome and why, and the probe expected holds only when every step passed', () => {
         const failed = toGateStep({ probe: browserProbe(['pixels']), side: 'pr', round: 1, stepId: 's', result: { ...browserResult({ ok: false, text: 'No orders yet' }), vmHealth: 'ok' } });
         expect(failed.fields.steps).toBe('ok,ok,fail:mismatch,ok');

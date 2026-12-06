@@ -153,6 +153,11 @@ describe('step dispatch diagnostics', () => {
         expect(await f.probe()).toEqual({ code: 'vm_unhealthy', stepId: f.req.stepId, vmHealth: 'unreachable', services });
     });
 
+    it('a browser probe the cell could not play keeps the category it named, on a healthy machine', async () => {
+        const f = fixture({ stepId: 'x', executor: 'observer', imageId: 'image-fixture', vmHealth: 'ok', browserRefusal: 'foreign_host' });
+        expect(await f.probe()).toEqual({ code: 'transport_lost', stepId: f.req.stepId, browserRefusal: 'foreign_host' });
+    });
+
     it('an exec the cell answers not_implemented stays a lost transport', async () => {
         const f = fixture({ refused: 'not_implemented' });
         expect(await f.exec()).toMatchObject({ code: 'transport_lost' });

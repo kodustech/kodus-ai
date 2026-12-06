@@ -144,10 +144,41 @@ func (r BrowserRunner) Run(ctx context.Context, spec browser.RunSpec, job []byte
 	if rmErr := r.remove(cleanup, name); rmErr != nil && err == nil && ctx.Err() == nil {
 		d.log().Warn("browser.remove.failed", "container", name, "err", rmErr)
 	}
-	if code, ok := dockercli.ExitCode(err); ok && code == exitJobRefused {
-		return browser.ErrJobRefused
+	return browserExit(ctx, err)
+}
+
+// exitRunnerDeadline is the runner's exit status past its own process deadline; 125 to 127 are docker's own (it could not
+// create, run or find the command).
+const (
+	exitRunnerDeadline = 3
+	exitDockerFirst    = 125
+	exitDockerLast     = 127
+)
+
+// browserExit says why the runner's container ended, from its exit status alone: the page's network denial (one status per
+// category), the steps refused, the runner's deadline, docker not starting it, or the runner dying. Any other error (the
+// context ended, docker is not there) is returned as it is; a client killed because the round's context ended says that
+// (context.DeadlineExceeded is the session limit).
+func browserExit(ctx context.Context, err error) error {
+	code, ok := dockercli.ExitCode(err)
+	if !ok {
+		return err
 	}
-	return err
+	if code < 0 && ctx.Err() != nil {
+		return fmt.Errorf("%w: %v", ctx.Err(), err)
+	}
+	if category, ok := browser.NetworkDenialFromExit(code); ok {
+		return &browser.NetworkRefusedError{Category: category}
+	}
+	switch {
+	case code == exitJobRefused:
+		return browser.ErrJobRefused
+	case code == exitRunnerDeadline:
+		return &browser.RunnerError{Kind: browser.RunnerDeadline, Err: err}
+	case code >= exitDockerFirst && code <= exitDockerLast:
+		return &browser.RunnerError{Kind: browser.RunnerUnavailable, Err: err}
+	}
+	return &browser.RunnerError{Kind: browser.RunnerCrashed, Err: err}
 }
 
 func (r BrowserRunner) remove(ctx context.Context, name string) error {

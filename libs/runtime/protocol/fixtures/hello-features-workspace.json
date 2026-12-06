@@ -65,7 +65,8 @@
         "bakeOutcome",
         "buildManifests",
         "secretToken",
-        "environmentBindings"
+        "environmentBindings",
+        "browserRefusal"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

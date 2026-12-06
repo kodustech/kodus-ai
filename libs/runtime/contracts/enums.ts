@@ -89,6 +89,47 @@ export type FindingIntent = (typeof FINDING_INTENTS)[number];
 export const VM_HEALTH = ['ok', 'oom', 'crashed', 'unreachable'] as const;
 export type VmHealth = (typeof VM_HEALTH)[number];
 
+/**
+ * Why a browser probe round could not play (step.result browserRefusal, feature `browserRefusal`): a closed set of words, never
+ * the page's URL, query, header or body (the app's data). The first eleven are the runner's network denials
+ * (apps/runtime-cell/browser-runner/network-guard.mjs NETWORK_DENIAL_CATEGORIES); the rest are the cell's.
+ * - foreign_host: the page called a host that is not a service of the claim.
+ * - service_https: the page called its own service over https (the claim serves http).
+ * - credentialed_url: a URL with a user or password.
+ * - foreign_page: a popup, another page or another frame outside the round's page.
+ * - websocket: a WebSocket to another origin.
+ * - redirect: a service answered with a redirect.
+ * - oversized: a request or answer past its bound (header, body, post).
+ * - upstream_failed: the service failed or timed out on a request.
+ * - late_request: a request after the round was already closed.
+ * - login_redirect: the app redirected the page itself to a login route (a path with login, sign-in, sso or auth in it).
+ * - network_other: a denial none of the above names.
+ * - target_not_exposed: the claim exposes no http service for the probe's target.
+ * - probe_refused: the cell refused the probe's steps before the browser started.
+ * - runner_unavailable: the browser runner did not start on the host.
+ * - runner_crashed: the browser runner started and died (a crash, a memory kill, its own deadline).
+ * - deadline: the round ran past its session limit.
+ */
+export const BROWSER_REFUSALS = [
+    'foreign_host',
+    'service_https',
+    'credentialed_url',
+    'foreign_page',
+    'websocket',
+    'redirect',
+    'oversized',
+    'upstream_failed',
+    'late_request',
+    'login_redirect',
+    'network_other',
+    'target_not_exposed',
+    'probe_refused',
+    'runner_unavailable',
+    'runner_crashed',
+    'deadline',
+] as const;
+export type BrowserRefusal = (typeof BROWSER_REFUSALS)[number];
+
 /** The two sides a probe compares. */
 export const PROBE_SIDES = ['base', 'pr'] as const;
 export type ProbeSide = (typeof PROBE_SIDES)[number];

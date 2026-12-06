@@ -19,6 +19,7 @@ import { chromium } from 'playwright-core';
 import { JobError } from './steps.mjs';
 import { TAR_END, tarEntry } from './tar.mjs';
 import { runJob } from './run-job.mjs';
+import { networkDenialExit } from './network-guard.mjs';
 import { runExplore } from './explore-job.mjs';
 import { parseRunnerJob, runnerDeadlineMs } from './runner-job.mjs';
 
@@ -64,7 +65,9 @@ async function main() {
 }
 
 main().catch((e) => {
-    // A refused job is the probe's fault (exit 2); anything else the runner's (exit 1).
-    log(e instanceof JobError ? 'job.refused' : 'runner.failed', { err: String(e?.message ?? e).slice(0, 500) });
-    process.exit(e instanceof JobError ? 2 : 1);
+    // A refused job is the probe's fault (exit 2); anything else the runner's (exit 1). A network denial names its
+    // category by its exit status (networkDenialExit), never by the URL: the cell maps the status back.
+    const denial = networkDenialExit(e);
+    log(e instanceof JobError ? 'job.refused' : 'runner.failed', { err: String(e?.message ?? e).slice(0, 500), ...(denial ? { category: e.category } : {}) });
+    process.exit(denial ?? (e instanceof JobError ? 2 : 1));
 });

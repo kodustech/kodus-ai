@@ -55,6 +55,7 @@ const (
 	FeatureBuildManifests        = "buildManifests"
 	FeatureSecretToken           = "secretToken"
 	FeatureEnvironmentBindings   = "environmentBindings"
+	FeatureBrowserRefusal        = "browserRefusal"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -109,6 +110,7 @@ var CellFeatures = []string{
 	FeatureBuildManifests,
 	FeatureSecretToken,
 	FeatureEnvironmentBindings,
+	FeatureBrowserRefusal,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):
@@ -137,6 +139,7 @@ var HubAcceptedFeatures = []string{
 	FeatureWorkloadWatch,
 	FeatureBakeOutcome,
 	FeatureBuildManifests,
+	FeatureBrowserRefusal,
 }
 
 // ClaimScopedTypeNames is CLAIM_SCOPED_TYPES (libs/runtime/protocol/envelope.ts): the message types that act on one claim, whose envelope must name it (claimId).

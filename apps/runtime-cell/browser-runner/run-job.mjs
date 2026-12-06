@@ -124,7 +124,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const listeners = [];
     const active = () => { networkGuard?.check(); if (ended || now() >= job.timeoutMs) throw new Error('runner deadline'); };
     let rejectDenied;
-    const denied = new Promise((_,reject)=>{rejectDenied=()=>reject(new NetworkPolicyError());});
+    const denied = new Promise((_,reject)=>{rejectDenied=(category)=>reject(new NetworkPolicyError(category));});
     let expire;
     const expired = new Promise((_, reject) => { expire = () => { ended = true; reject(new Error('runner deadline')); }; });
     const timer = setTimer(expire, Math.max(1, job.timeoutMs - now()));

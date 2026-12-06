@@ -9,6 +9,7 @@ Browser probes (ADR-071) in the cell's browser runner: a Kodus image, pinned by 
 - `network.go` `NetworkFor`, `PickServices`, `ServiceHost`, `ServiceLister`: the job's closed map of the claim's services, so a page reaches every service of its own environment as on a developer's machine. A service is named `<service>.svc.kody.internal` in the runner (the driver writes one `--add-host` per service `PickServices` picks; the page never sees that name). A loopback port P means, in order: the service whose compose `ports:` publishes host port P (container port it maps to), the one exposed http service listening on P, else the target service at P (the runner's fallback, so not listed). A port two exposed services share, a service that is not up and a port outside 1-65535 are not routed. At most 64 services and 64 loopback routes, lowest ports first. `Requests` (the route log) still counts only the target's host:port: a `RequestLogEntry` has no service, so other services' routes would be read as the target's; their calls stay in the network list and the HAR.
 - `pixeldiff.go` `Diff`, `PixelDiff.Ratio`, `EncodePNG`, `DefaultTolerance`.
 - The ports it is given: `Runner` (`ErrJobRefused` is the runner's exit 2) and `Redactor`.
+- Why a round could not play (`refusal.go`): `NetworkRefusedError` (the runner's exit 20 and up, one status per network denial category, in the order of the runner's `NETWORK_DENIAL_CATEGORIES`, which a test keeps equal; it is also an `ErrJobRefused`) and `RunnerError` (unavailable, crashed, deadline). The category is a closed word: never the page's URL, query, header or body.
 
 ## Does not own
 - Starting the runner container: the driver (`internal/drivers/dockergvisor/browser.go` `BrowserRunner`).
@@ -31,7 +32,7 @@ Browser probes (ADR-071) in the cell's browser runner: a Kodus image, pinned by 
 
 ## Module map
 
-Files (5, tests apart): `browser.go`, `capture.go`, `explore.go`, `network.go`, `pixeldiff.go`
+Files (6, tests apart): `browser.go`, `capture.go`, `explore.go`, `network.go`, `pixeldiff.go`, `refusal.go`
 
 Imports these Runtime modules:
 

@@ -7,7 +7,7 @@ async function fixture(overrides={},options={}){
  context.routeWebSocket=async(_,fn)=>{ws=fn;calls.push('ws.guard')};context.route=async(_,fn)=>{route=fn;calls.push('http.guard')};
  const guard=await impl.installNetworkGuard(context,{origin,remaining:()=>5000,onDenied:()=>{denials++},...options});guard.bindPage(page);
  const response={status:()=>200,headers:()=>({}),body:async()=>Buffer.from('ok'),dispose:async()=>calls.push('dispose'),...overrides};
- const handle=async({url=origin+'/',owner=page,post=null}={})=>route({request:()=>({url:()=>url,frame:()=>({page:()=>owner}),postDataBuffer:()=>post}),abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);return response},fulfill:async()=>calls.push('fulfill')});
+ const handle=async({url=origin+'/',owner=page,post=null,navigation=false}={})=>route({request:()=>({url:()=>url,frame:()=>({page:()=>owner}),postDataBuffer:()=>post,isNavigationRequest:()=>navigation}),abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);return response},fulfill:async()=>calls.push('fulfill')});
  return {guard,calls,handle,ws,context,page,denials:()=>denials};
 }
 test('allowed HTTP uses one zero-redirect fetch and disposes response',async()=>{
@@ -130,4 +130,61 @@ test('without a network a service name is as foreign as before',async()=>{
 test('a network the guard is given is checked: a reachable name outside the cell\'s suffix refuses the install',async()=>{
  const context=new EventEmitter();context.routeWebSocket=async()=>{};context.route=async()=>{};
  await assert.rejects(impl.installNetworkGuard(context,{origin,remaining:()=>5000,network:{services:{api:'api.example.com'}}}),/browser network policy refused/);
+});
+
+// A denial names its reason as a closed category and never carries the URL, query, header or body of the page.
+const categoryOf=guard=>{try{guard.check();}catch(e){return e;}return undefined;};
+for(const [name,request,category]of[
+ ['a host that is not a claim service',{url:'http://other.kody.internal:3000/x?q=PRIVATE_QUERY'},'foreign_host'],
+ ['https to the app\'s own host',{url:'https://app.kody.internal/'},'service_https'],
+ ['https to the page\'s own machine',{url:'https://127.0.0.1:3000/'},'service_https'],
+ ['a credentialed URL',{url:'http://user:PRIVATE_PW@app.kody.internal:3000/'},'credentialed_url'],
+ ['a request of a foreign page',{owner:{}},'foreign_page'],
+ ['an oversized post',{post:Buffer.alloc(1024*1024+1)},'oversized'],
+])test(`a denial for ${name} carries category ${category} and nothing of the request`,async()=>{
+ const seen=[],f=await fixture({}, {onDenied:c=>seen.push(c)});await f.handle(request);
+ const error=categoryOf(f.guard);assert.ok(error,'no denial');assert.equal(error.category,category);assert.deepEqual(seen,[category]);
+ assert.equal(error.message,'browser network policy refused');assert.ok(!JSON.stringify({m:error.message,s:error.stack?.split('\n')[0],c:error.category}).includes('PRIVATE'));
+});
+for(const [name,response,category]of[['a redirect',{status:()=>302},'redirect'],['large headers',{headers:()=>({'x-large':'x'.repeat(32769)})},'oversized'],['a large body',{body:async()=>Buffer.alloc(8*1024*1024+1)},'oversized']])test(`${name} upstream is category ${category}`,async()=>{
+ const f=await fixture(response);await f.handle();assert.equal(categoryOf(f.guard).category,category);
+});
+test('an upstream that fails or times out is upstream_failed',async()=>{
+ const f=await fixture({body:async()=>{throw new Error('PRIVATE_UPSTREAM')}});await f.handle();const error=categoryOf(f.guard);assert.equal(error.category,'upstream_failed');assert.ok(!error.message.includes('PRIVATE'));
+});
+test('the first denial names the round; later ones never change it',async()=>{
+ const seen=[],f=await fixture({},{onDenied:c=>seen.push(c)});await f.handle({url:'http://other.kody.internal:3000/'});await f.handle({owner:{}});
+ assert.equal(categoryOf(f.guard).category,'foreign_host');assert.deepEqual(seen,['foreign_host']);
+});
+test('a WebSocket to another origin is category websocket, a popup foreign_page',async()=>{
+ let f=await fixture();await f.ws(socket(f,'wss://cdn.example.com/socket'));assert.equal(categoryOf(f.guard).category,'websocket');
+ f=await fixture();f.context.emit('page',{close:async()=>{}});assert.equal(categoryOf(f.guard).category,'foreign_page');
+});
+test('a request after the fence is late_request',async()=>{
+ const f=await fixture();await f.guard.finish();await f.handle();assert.equal(categoryOf(f.guard).category,'late_request');
+});
+test('the categories are closed and each has one runner exit code, apart from the job refusal (2) and the deadline (3)',()=>{
+ assert.ok(impl.NETWORK_DENIAL_CATEGORIES.includes('network_other'));
+ const codes=impl.NETWORK_DENIAL_CATEGORIES.map(c=>impl.networkDenialExit(new impl.NetworkPolicyError(c)));
+ assert.equal(new Set(codes).size,codes.length);for(const c of codes)assert.ok(c>=20&&c<=39,String(c));
+ assert.equal(new impl.NetworkPolicyError('not-a-category').category,'network_other');
+ assert.equal(new impl.NetworkPolicyError().category,'network_other');
+ assert.equal(impl.networkDenialExit(new Error('x')),undefined);
+});
+
+// A page the app redirects to a login route says so (login_redirect), by the path of the Location alone: never the query, the host or the URL.
+for(const [name,location,navigation,category]of[
+ ['a navigation redirected to /login','/login?next=/orders%3Ftoken%3DPRIVATE_QUERY',true,'login_redirect'],
+ ['a navigation redirected to a sign-in path of an identity provider','https://idp.example.invalid/realms/x/protocol/openid-connect/auth?client_id=PRIVATE_QUERY',true,'login_redirect'],
+ ['a navigation redirected to /users/sign_in','/users/sign-in',true,'login_redirect'],
+ ['a navigation redirected to another page','/orders/42',true,'redirect'],
+ ['a navigation redirected with no Location','',true,'redirect'],
+ ['a fetch redirected to /login (the page may be signed in; its API refused it)','/login',false,'redirect'],
+ ['a navigation to /blog redirected to /catalog (no login word in the path)','/catalog',true,'redirect'],
+])test(`${name} is category ${category}`,async()=>{
+ const f=await fixture({status:()=>302,headers:()=>location?{location}:{}});
+ await f.handle({navigation});const error=categoryOf(f.guard);assert.equal(error.category,category);assert.ok(!JSON.stringify([error.message,error.category,error.stack?.split('\n')[0]]).includes('PRIVATE'));
+});
+test('the login category is one of the closed list, with an exit code of its own',()=>{
+ assert.ok(impl.NETWORK_DENIAL_CATEGORIES.includes('login_redirect'));
 });

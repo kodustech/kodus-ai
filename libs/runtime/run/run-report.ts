@@ -1,12 +1,13 @@
 import { z } from 'zod';
 
-import { BLOCKER_KINDS, BUDGET_CAUSES, TIMEOUT_CAUSES, FINDING_INTENTS, FINDING_KINDS, MAX_RECIPE_CHANGED_PATHS, PARTLY_TESTED_CHECKS, RECIPE_CHANGED_PATH, RUN_TRIGGERS, SECURITY_VIOLATION_SIGNATURE, VERDICTS } from '@libs/runtime/contracts/enums';
+import { BLOCKER_KINDS, BROWSER_REFUSALS, BUDGET_CAUSES, TIMEOUT_CAUSES, FINDING_INTENTS, FINDING_KINDS, MAX_RECIPE_CHANGED_PATHS, PARTLY_TESTED_CHECKS, RECIPE_CHANGED_PATH, RUN_TRIGGERS, SECURITY_VIOLATION_SIGNATURE, VERDICTS } from '@libs/runtime/contracts/enums';
 import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
 import { KEPT_CHECK_SOURCE, KeptCheckOutcomeSchema, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
 import { RepositoryAliasSchema } from '@libs/runtime/contracts/workspace';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
 import { BootPhasesSchema, EXERCISED_LANGUAGES, EXERCISED_LINES_LIMITS, ExercisedResultSchema } from '@libs/runtime/protocol/messages';
 
+import { BROWSER_REFUSAL_WORDS } from './browser-refusal-words';
 import { LEAF_CHANGE_KINDS, LEAF_DESCRIBED_BY } from './leaf-changes';
 import { DIAGNOSIS_CAUSES, DIAGNOSIS_NOTE_CODES } from './run-diagnosis';
 import { RUN_STATES } from './run-state';
@@ -232,10 +233,13 @@ export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
 /**
  * Why a probe stayed inconclusive (reason inconclusive), when the cause is one the developer can fix: a closed set,
  * never the gate's text. not_authenticated: base and the PR both answered 401 or 403 to every round, so the request
- * never reached the handler and needs a credential (a probe role in the setup file).
+ * never reached the handler and needs a credential (a probe role in the setup file). browser_not_played: the cell
+ * could not play a browser round and named why (`browserRefusal`, BROWSER_REFUSAL_WORDS).
  */
-export const INCONCLUSIVE_CAUSES = ['not_authenticated'] as const;
+export const INCONCLUSIVE_CAUSES = ['not_authenticated', 'browser_not_played'] as const;
 export type InconclusiveCause = (typeof INCONCLUSIVE_CAUSES)[number];
+
+export { BROWSER_REFUSAL_WORDS };
 
 /** An entry point without sufficient evidence for success, and why. */
 export const UncoveredSchema = z.strictObject({
@@ -247,6 +251,8 @@ export const UncoveredSchema = z.strictObject({
     unreachableTarget: z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/), port: z.number().int().min(1).max(65_535) }).optional(),
     /** For inconclusive: the cause the developer can act on (INCONCLUSIVE_CAUSES). */
     inconclusiveCause: z.enum(INCONCLUSIVE_CAUSES).optional(),
+    /** For inconclusive with cause browser_not_played: the category the cell named (BROWSER_REFUSALS). A closed word, never a URL. */
+    browserRefusal: z.enum(BROWSER_REFUSALS).optional(),
     /** For a blocker: its kind and, for missing_env, the variable name (never a value). */
     blocker: z
         .strictObject({

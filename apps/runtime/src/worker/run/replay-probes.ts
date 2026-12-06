@@ -25,6 +25,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 
 import { redactCanaries } from '../canary/canary';
 import type { StabilityOutcome } from './ports';
+import { browserRefusalOf } from './probe-fields';
 import { probeProofOf } from './probe-proof';
 import { exitedNoteOf } from './unreachable';
 import { replayProbe, type RoundOut } from './replay';
@@ -165,6 +166,7 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
             ...(intendedChange ? { intendedChange } : {}),
             differingFields: decision.differingFields,
             ...(decision.coldStart?.length ? { coldStart: decision.coldStart } : {}),
+            ...(browserRefusalOf(steps) ? { browserRefusal: browserRefusalOf(steps) } : {}),
             normalizerVersion: NORMALIZER_VERSION,
             stabilityPolicy: policy.snapshot,
             baseStepIds: steps.filter((x) => x.side === 'base').map((x) => x.stepId),
@@ -334,6 +336,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             ...(intendedChange ? { intendedChange } : {}),
             differingFields: decision.differingFields,
             ...(decision.coldStart?.length ? { coldStart: decision.coldStart } : {}),
+            ...(browserRefusalOf(steps) ? { browserRefusal: browserRefusalOf(steps) } : {}),
             normalizerVersion: NORMALIZER_VERSION,
             stabilityPolicy: policy.snapshot,
             baseStepIds: steps.filter((x) => x.side === 'base').map((x) => x.stepId),
