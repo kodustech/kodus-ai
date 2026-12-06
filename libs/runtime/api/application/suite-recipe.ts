@@ -4,7 +4,7 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import type { RuntimeGitPort } from '../domain/ports';
 
-/** The environment's setup, for the recipe it booted: the suite's source when the repository has none committed. */
+/** The environment's setup, for the recipe it booted: the source for an environment-declared suite. */
 export type SuiteSetup = Pick<EnvironmentSetupRecord, 'sha' | 'recipe'> | null | undefined;
 
 /** Where the suite block came from: the recipe committed in the repository, or the one the environment booted (Kody's or Kodus's). */
@@ -24,7 +24,7 @@ export function environmentRecipeAt(setup: SuiteSetup, sha: string): string | un
 /**
  * The e2e suite the environment's recipe declares at `sha`, as far as the product needs it to mint the right number of download
  * tokens: the shard ceiling (the recipe's `shards` only for a committed recipe, the limit of the suite for an environment one), and whether a baseline is asked for. Undefined when the recipe at that commit declares no suite (or
- * none can be read), so nothing is minted for a suite that cannot run. The first recipe found wins, as for a setup (§6).
+ * none can be read), so nothing is minted for a suite that cannot run. See suiteSourceAt for source precedence.
  */
 export async function suiteOfRecipeAt(
     git: Pick<RuntimeGitPort, 'readFileAtCommit'>,
@@ -50,9 +50,9 @@ export async function suiteDeclarationAt(
 }
 
 /**
- * The suite block at `sha` and where it came from. A recipe committed in the repository wins, whatever it says: the first one
- * found decides, and one without a suite (or invalid) declares none. With none committed, the recipe the environment booted at
- * that commit decides the same way (environmentRecipeAt).
+ * The suite block at `sha` and where it came from. The first committed recipe decides. If it is valid but omits the suite,
+ * an explicitly submitted recipe booted at that commit may provide it. Without a committed recipe, any
+ * environment recipe booted at that commit may declare the suite.
  */
 export async function suiteSourceAt(
     git: Pick<RuntimeGitPort, 'readFileAtCommit'>,
@@ -64,8 +64,10 @@ export async function suiteSourceAt(
         const content = await git.readFileAtCommit({ ...repo, path, sha, maxBytes: RUNTIME_RECIPE_MAX_BYTES });
         if (content === null || content === 'unsupported_platform') continue;
         const parsed = parseRecipe(content);
-        if (parsed.ok === false || !parsed.recipe.suite) return undefined;
-        return { suite: parsed.recipe.suite, source: 'repository' };
+        if (parsed.ok === false) return undefined;
+        if (parsed.recipe.suite) return { suite: parsed.recipe.suite, source: 'repository' };
+        if (setup?.recipe?.origin !== 'submitted') return undefined;
+        break;
     }
     const active = environmentRecipeAt(setup, sha);
     if (!active) return undefined;

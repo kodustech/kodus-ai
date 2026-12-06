@@ -14,7 +14,7 @@ const RECIPE =
 
 const noCommittedRecipe = { readFileAtCommit: async () => null };
 const committedRecipe = { readFileAtCommit: async () => RECIPE };
-const setupOf = (origin: 'authored' | 'inferred' | 'repository' | undefined) =>
+const setupOf = (origin: 'authored' | 'inferred' | 'repository' | 'submitted' | undefined) =>
     ({
         sha: SHA,
         recipe: {
@@ -30,6 +30,14 @@ describe('the shard ceiling of a suite (the customer commits it, an environment 
     it('is the recipe shards when the customer committed the recipe in the repository', async () => {
         const suite = await suiteOfRecipeAt(committedRecipe, REPO, SHA);
         expect(suite).toMatchObject({ source: 'repository', shards: 3 });
+    });
+
+    it('uses the submitted suite booted at the requested commit when the committed recipe has no suite', async () => {
+        const git = { readFileAtCommit: async () => RECIPE.split('suite:')[0] };
+        expect(await suiteOfRecipeAt(git, REPO, SHA, setupOf('submitted'))).toMatchObject({
+            source: 'environment', specs: 'cypress/e2e/**/*.cy.ts', shards: SUITE_LIMITS.shards,
+        });
+        expect(await suiteOfRecipeAt(git, REPO, 'b'.repeat(40), setupOf('submitted'))).toBeUndefined();
     });
 
     it.each(['authored', 'inferred'] as const)(
