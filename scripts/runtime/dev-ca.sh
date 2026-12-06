@@ -23,6 +23,11 @@ HUB_SANS="DNS:localhost,IP:127.0.0.1"
 for n in ${RUNTIME_HUB_SANS:-runtime-hub}; do
   if [[ "$n" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then HUB_SANS="$HUB_SANS,IP:$n"; else HUB_SANS="$HUB_SANS,DNS:$n"; fi
 done
+# RUNTIME_PREVIEW_TUNNEL_SANS: extra names (or IPv4) cells on other machines dial the preview edge's tunnel by.
+TUNNEL_SANS="DNS:runtime-preview-edge,DNS:localhost,IP:127.0.0.1"
+for n in ${RUNTIME_PREVIEW_TUNNEL_SANS:-}; do
+  if [[ "$n" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then TUNNEL_SANS="$TUNNEL_SANS,IP:$n"; else TUNNEL_SANS="$TUNNEL_SANS,DNS:$n"; fi
+done
 OUT="${1:-.runtime-certs}"
 PREVIEW_DOMAIN="${RUNTIME_PREVIEW_DOMAIN:-kodus-preview.localhost}"
 CELL_ID="${2:-cell-dev-1}"
@@ -71,7 +76,7 @@ leaf preview-tunnel "/O=kodus-runtime/OU=edge/CN=runtime-preview-edge" 30 \
   "basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:runtime-preview-edge,DNS:localhost,IP:127.0.0.1"
+subjectAltName=$TUNNEL_SANS"
 # The browser side: self-signed for local use only (a real deployment uses its wildcard certificate).
 key preview-browser.key
 openssl req -x509 -new -key preview-browser.key -sha256 -days 30 -subj "/O=kodus-runtime/CN=*.$PREVIEW_DOMAIN" \
