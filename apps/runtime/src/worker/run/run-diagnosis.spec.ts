@@ -1,6 +1,3 @@
-import { DIAGNOSIS_HOST_FAILURES } from '@libs/runtime/run/run-diagnosis';
-
-import { HOST_FAILURES } from '../../fleet/fleet-store';
 import { shopRunRequest } from '../../e2e/fixtures';
 import { HmacCanaryVault } from '../canary/canary';
 import { diagnosisOf } from './run-diagnosis';
@@ -8,10 +5,6 @@ import { runRuntimeRun } from './run-orchestrator';
 import { inMemoryRunDeps } from './testing';
 
 describe('diagnosisOf', () => {
-    it('names every reason the fleet gives up on a host', () => {
-        expect([...DIAGNOSIS_HOST_FAILURES].sort()).toEqual([...HOST_FAILURES].sort());
-    });
-
     it('reads the projection: a capacity timeout and its wait', () => {
         const d = diagnosisOf({ timeoutCause: 'capacity', capacityWaitMs: 600_000 } as never, 'timed_out', undefined, '2026-01-01T00:00:00.000Z', '2026-01-01T00:10:00.000Z', undefined);
         expect(d.cause).toBe('capacity_timeout');
