@@ -64,8 +64,13 @@ export const IMPORT_GRAPH_LIMITS = {
     importsPerFile: 400,
     /** Files read between two re-rankings of what to read next: one readMany call (READ_MANY_MAX). */
     batch: 50,
-    /** Time one call spends reading before it answers with what it read. */
-    millis: 15_000,
+    /**
+     * Time one call spends reading before it answers with what it read. A batched Git API read takes about 1.7 s per 50
+     * files: a monorepo where the page that renders a shared component sits in another workspace (a component of
+     * packages/ rendered by an app's file-routed page, 3 hops) needed 800 reads, about 42 s; 15 s stopped at 350 reads with
+     * no route and the planner gave up on the file. The plan round's own call allows 4 minutes.
+     */
+    millis: 60_000,
     /**
      * Reader calls one call makes (tree, listings, reads, batch reads), by
      * default; a caller may give another bound (ImportGraphBudget). With a
@@ -133,7 +138,7 @@ export class ImportGraphCache {
 
 const sharedCache = new ImportGraphCache();
 
-/** What one call may spend reading; absent fields are IMPORT_GRAPH_LIMITS'. The 15 s wall-clock cap is not a budget field. */
+/** What one call may spend reading; absent fields are IMPORT_GRAPH_LIMITS'. The 60 s wall-clock cap is not a budget field. */
 export interface ImportGraphBudget {
     /** Code files read, 1 to IMPORT_GRAPH_LIMITS.maxReads. */
     reads?: number;
@@ -477,7 +482,7 @@ interface Reached {
 }
 
 /**
- * Why the reverse walk stopped reading, and what it spent: every target reached a route (`routes`), the 15 s cap
+ * Why the reverse walk stopped reading, and what it spent: every target reached a route (`routes`), the 60 s cap
  * (`time`), the read budget (`reads`), the call bound (`calls`), the byte bound (`scan`), nothing left to read
  * (`exhausted`), or no graph at all (`no_graph`: no tree, no JS/TS target). Logged with the planner round, so an
  * empty answer says which bound cut it short.

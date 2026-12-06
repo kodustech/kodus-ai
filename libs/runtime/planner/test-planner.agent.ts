@@ -147,7 +147,7 @@ export interface TestPlannerInput {
     signal?: AbortSignal;
     /** Lowers TEST_PLANNER_LIMITS.maxTokens to what the Run's LLM budget reserved for this round. */
     maxTokens?: number;
-    /** Overrides the import graph's read budget (IMPORT_GRAPH_LIMITS.reads); its 15 s cap always holds. */
+    /** Overrides the import graph's read budget (IMPORT_GRAPH_LIMITS.reads); its 60 s cap always holds. */
     importGraph?: ImportGraphBudget;
 }
 

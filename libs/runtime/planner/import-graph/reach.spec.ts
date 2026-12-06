@@ -258,15 +258,15 @@ export default [
         expect(base.reads.length).toBeLessThanOrEqual(100 + 1);
     });
 
-    it('stops reading at the 15 s cap before the read budget runs out', async () => {
+    it('stops reading at the 60 s cap before the read budget runs out', async () => {
         let now = 1_000_000;
         const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
         try {
             const base = treeOf(farImporter());
             const read = base.read;
             // One call a file, as many as the reads: the clock, not the call bound, ends the walk.
-            // Each read takes 100 ms: the 15 s cap allows about 150 of the 1,000.
-            base.read = async (path, max) => ((now += 100), read(path, max));
+            // Each read takes 400 ms: the 60 s cap allows about 150 of the 1,000.
+            base.read = async (path, max) => ((now += 400), read(path, max));
             expect(await routesReaching({ base }, ['src/a/target.ts'])).toEqual({});
             expect(base.reads.length).toBeLessThan(200);
         } finally {
@@ -274,13 +274,13 @@ export default [
         }
     });
 
-    it('tells the caller it stopped at the 15 s cap and how many files it read', async () => {
+    it('tells the caller it stopped at the 60 s cap and how many files it read', async () => {
         let now = 1_000_000;
         const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
         try {
             const base = treeOf(farImporter());
             const read = base.read;
-            base.read = async (path, max) => ((now += 100), read(path, max));
+            base.read = async (path, max) => ((now += 400), read(path, max));
             const { graph } = await entriesReaching({ base }, ['src/a/target.ts'], ['src/a/target.ts']);
             expect(graph?.stopped).toBe('time');
             expect(graph?.reads).toBeGreaterThan(100);
