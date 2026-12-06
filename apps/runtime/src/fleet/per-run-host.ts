@@ -385,7 +385,10 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
                 if (isProviderError(e)) d.log?.('fleet.host.create_refused', { hostId, attempt, kind: e.kind, code: e.code, status: e.detail.status ?? null });
                 // A lost answer may hide a host the provider did make: adopt it now, not after a wait the registration window may not have.
                 if (isProviderError(e) && e.retryable && provider.findByHost) {
-                    const found = await provider.findByHost({ installation: d.installation, host: hostId }).catch(() => null);
+                    const found = await provider.findByHost({ installation: d.installation, host: hostId }).catch((err: unknown) => {
+                        d.log?.('fleet.host.adopt_lookup_failed', { hostId, attempt, cause: isProviderError(err) ? err.code : 'unknown' });
+                        return null;
+                    });
                     if (found) {
                         d.log?.('fleet.host.adopted', { hostId, providerId: found.providerId, attempt });
                         return { ok: true as const, host: found };
@@ -516,8 +519,9 @@ async function repairHost(cur: PerRunHostInput, providerId: string, provider: Ho
                 d.log?.('fleet.host.crashloop', { hostId: cur.hostId, providerId, boundKey: cur.boundKey, failures: crash.failures, err: crash.err });
                 return { crash };
             }
-        } catch {
+        } catch (err) {
             // the repair below still runs
+            d.log?.('fleet.host.crash_read_failed', { hostId: cur.hostId, providerId, cause: isProviderError(err) ? err.code : 'unknown' });
         }
         let units: string[] = [];
         let ok = false;

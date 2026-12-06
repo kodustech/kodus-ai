@@ -166,7 +166,10 @@ export class TemplateRebuildPass {
     /** The provider's revision of the cell base template, or null when unknown (no name, no image port, a read that failed). */
     private async baseRevisionOf(cellBase: string): Promise<string | null> {
         if (!cellBase || !this.d.images) return null;
-        if (!this.baseRevisions.has(cellBase)) this.baseRevisions.set(cellBase, (await this.d.images.get(cellBase).catch(() => null))?.revision ?? null);
+        if (!this.baseRevisions.has(cellBase)) this.baseRevisions.set(cellBase, (await this.d.images.get(cellBase).catch((e: unknown) => {
+            this.d.log?.('template.base_revision_unreadable', { cellBase, error: (e as Error).message });
+            return null;
+        }))?.revision ?? null);
         return this.baseRevisions.get(cellBase) ?? null;
     }
 }

@@ -111,7 +111,12 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     // setup: starting from it makes the new setup incremental. Another base's template holds another cell and is never
     // a source; a snapshot the provider no longer has is not either.
     // The base rebuilt under the same name (a new revision) makes the previous template hold the old cell code too: it is no source either.
-    const baseRevision = (await images.get(d.cellBase).catch(() => null))?.revision;
+    const baseRevision = (
+        await images.get(d.cellBase).catch((e: unknown) => {
+            d.log?.('template.base_revision_unreadable', { environmentId: req.environmentId, poolId: req.poolId, cellBase: d.cellBase, cause: causeOf(e) });
+            return null;
+        })
+    )?.revision;
     const previousRevision = await d.store.readyBaseRevision(req.organizationId, req.environmentId, req.poolId, d.cellBase);
     const baseRebuilt = !!baseRevision && !!previousRevision && baseRevision !== previousRevision;
     const previous = baseRebuilt ? null : await d.store.readyName(req.organizationId, req.environmentId, req.poolId, d.cellBase);

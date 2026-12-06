@@ -215,6 +215,7 @@ function readCredential(path: string): string {
         if (st.isFile() && (st.mode & 0o077) === 0 && st.size <= 4096) return readFileSync(path, 'utf8').trim();
     } catch {
         // The file system's error names the path: a fixed error instead.
+        throw new ClaimSecretTokenError('credential_file_refused');
     }
     throw new ClaimSecretTokenError('credential_file_refused');
 }
