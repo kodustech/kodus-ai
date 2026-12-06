@@ -190,7 +190,7 @@ export SYNC_FORKS=false
 
 🔐 Logging in...
 👤 Logged in as: admin@kodus.ai
-🏢 Organization: Kodus (04bd288b-595a-4ee1-87cd-8bbbdc312b3c)
+🏢 Organization: <name> (<organizationId>)
 
 📋 Found 3 teams (limit: 10)
 
