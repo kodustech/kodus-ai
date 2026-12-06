@@ -8,6 +8,11 @@ How a Kody Runtime environment comes up, as the code does it on 2026-11-11. Term
 A setup builds the environment from its default-branch head, proves it answers, and leaves a baked image (and a
 warm pool, when configured) that every pull request Run boots from.
 
+On an agent37 `perRun` pool that builds environment templates, the host a default-branch setup ran on is also the host that is sealed and
+saved as the environment's template once the setup ends active and its bake is acked: the environment boots once, not twice
+([host-providers.md section 8.2.4](host-providers.md)). The worker, the request and the setup record are unchanged; a setup that ends
+blocked saves no template and keeps its blocker.
+
 ```mermaid
 sequenceDiagram
     autonumber

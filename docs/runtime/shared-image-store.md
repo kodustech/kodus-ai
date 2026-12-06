@@ -13,7 +13,7 @@ measured or not read to the end. Terms: [glossary.md](glossary.md). Related: [e2
 |---|---|
 | A suite PR builds the PR side on every shard host: about 3 x (20 + 10) = 90 host-min, against about 40 as the target | `e2e-suites.md:634`, `:58-72` |
 | The cell's PR build measures 17 to 31 min on this monorepo family; CI preps in 7.1 min | `e2e-suites.md:632-634` |
-| The template rebuilds the environment although the setup just built it (1h17 measured by the owner; not recorded in the docs) | `build-template.ts:101-117` (a second setup on a second host) |
+| The template rebuilds the environment although the setup just built it (1h17 measured by the owner; not recorded in the docs) | `build-template.ts:101-117` (a second setup on a second host; since 2026-12-06 a default-branch setup's own host is adopted instead, host-providers.md section 8.2.4) |
 | pools without a registry (the dev stack today) do not share images, so no host can reuse another host's image | `host-providers.md` §8.2 |
 | The pieces exist but are single-purpose: build cache pushed by the default branch's setup only (`cache_remote.go:15-30`), baked images shared by digest, never a PR's (`shared-baked-environments.md` s7), one static credential from a file (`driver.go:114`) | |
 

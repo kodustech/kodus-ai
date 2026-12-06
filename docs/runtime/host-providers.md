@@ -463,7 +463,8 @@ sequenceDiagram
 - **One DBOS workflow per host** (`fleet.perRun:<hostId>`, in the fleet's own DBOS application): create, wait for
   registration, serve, destroy. Each outside call is a step; a restart resumes the workflow; the provider create
   finds the host's instance by its tag first, so a retry never makes a second one.
-- **Serve until nothing needs the host.** The host stays while its demand is live, while a claim is held on it, and
+- **Serve until nothing needs the host.** (An environment setup's host, `setup:` key, is first offered to the template build and kept while
+  it holds the host, section 8.2.4.) The host stays while its demand is live, while a claim is held on it, and
   while a released PR-side builder still pushes the PR image from it (a pending `runtime_pr_images` row whose builder
   claim on the host was released after its boot, within the hub's `PR_IMAGE_PUSH_HOLD_MS`). The cell pushes after the
   release, and the Run's suite shards wait for that image: a host destroyed when its Run stopped asking ended the push.
@@ -737,7 +738,7 @@ On agent37, the host image and the environment's warm state are one artifact: an
 | --- | --- | --- |
 | Host recipe | `cell-host.sh install` (kodus-installer): the cell release, units, sysctls, state disk, nftables base | Release pipeline; the same script on every provider |
 | agent37 cell base | The recipe on an agent37 VM (`scripts/runtime/dev-agent37/build-cell-base.sh`, `base-setup.sh`, and `entrypoint.sh` on the VM), `cell preflight` passing, saved as `kodus-cell-<...>`. agent37 VMs have no systemd, so the units run under `hostinit`. Docker's data root and the cell work dir are on the data disk; the work dir is an XFS (reflink) file system in a sparse file `/root/kodus-cell.xfs`, mounted at `/root/kodus-cell` at every boot. The snapshot keeps the whole data disk. Never enrolled | Template step, once per release |
-| **agent37 environment template** | A setup host created `from` the cell base, enrolled with a `kcf_` token bound to `template:<org>/<env>`, that ran the environment's setup on the **default branch only** (S-52: never PR code): the baked images and the seeded data. Then sealed, once its bake has recorded its images (the cell refuses `cell.seal` while it bakes, and with `bake_failed_<reason>` when a bake it accepted ended with no image; the seal's ack says how many baked images the disk keeps, and a template with none of the images its bake named is refused as `template_empty`, never promoted), with the cell stopped, identity, token file and `/tmp` removed, and saved as `kodus-env-<org-hash>-<env-hash>-<fingerprint>-<base-hash>` | Template step (`apps/runtime/src/fleet/template/`), per environment, template key (§8.2.2) and cell base |
+| **agent37 environment template** | A setup host created `from` the cell base, enrolled with a `kcf_` token bound to `template:<org>/<env>` (or the per-run host the environment's own default-branch setup ran on, section 8.2.4), that ran the environment's setup on the **default branch only** (S-52: never PR code): the baked images and the seeded data. Then sealed, once its bake has recorded its images (the cell refuses `cell.seal` while it bakes, and with `bake_failed_<reason>` when a bake it accepted ended with no image; the seal's ack says how many baked images the disk keeps, and a template with none of the images its bake named is refused as `template_empty`, never promoted), with the cell stopped, identity, token file and `/tmp` removed, and saved as `kodus-env-<org-hash>-<env-hash>-<fingerprint>-<base-hash>` | Template step (`apps/runtime/src/fleet/template/`), per environment, template key (§8.2.2) and cell base |
 | AWS AMI, bare-metal image | The recipe by Packer, Image Builder or PXE | Later, with the `pooled` loop |
 | Shared bake registry ([shared-baked-environments.md](shared-baked-environments.md)) | An environment's OCI images by digest | Stays for static and `pooled` pools; agent37 pools use no registry for now (a pool has no `imageStore`, each host builds its own images; the image-store code works with any registry endpoint) |
 
@@ -899,6 +900,75 @@ perRun:
   template is promoted.
 - **Not proven live.** The base's entrypoint must write the bootstrap from the env of a start; if it does not, a resume ends
   `not_registered` and the build creates a host next time. See `scripts/runtime/dev-agent37/entrypoint.sh`.
+
+#### 8.2.4 One boot: the setup's host becomes the template's host (built, on where templates are built)
+
+Measured on dev, 2026-12-06: the environment's setup ran 14:28 to 14:35 on its own per-run host (bound key `setup:<org>/<hash>`);
+the rebuild pass then started a template build at 14:36, whose second 32 GB VM booted the project again (to 14:52), baked (2.5 min)
+and snapshotted its 100 GB disk (to 15:05). Two boots of one default-branch head, a second host paid for, and the longest part
+of the template's time (shared-image-store.md section 1: 1 h 17 on a large monorepo).
+
+**Today (before this section).** The setup runs on a `setup:` host that ends with the setup. The template build is a separate step
+(`TemplateRebuildPass` finds the active setup, `TemplateBuildTrigger.start` boots a `template:<org>/<env>` host, asks for a second
+setup on it through `RequestingSetupHost`, reads that setup's record from `runtime_template_setups`, seals, saves).
+
+**Now.** On a pool whose fleet builds templates (`FLEET_HOST_SEALER` and `FLEET_TEMPLATE_SETUP_REQUESTER` provided, an image provider,
+`perRun`), the host a default-branch setup ran on is the one that is sealed and saved. Nothing changes for the worker, the API
+(`POST /runtime/environments/:id/setup`), the setup record or the screens: the setup is placed and run exactly as before; what
+changes is what the fleet does with its host when the setup ends.
+
+1. **The setup host is kept past its setup.** The per-run workflow of a `setup:` host (`per-run-host.ts` `serve`) used to end as soon
+   as nothing asked for it (no demand, no claim). It now first offers the host to the template build (`SetupHostAdopter.adopt`, step
+   `adopt:<n>`): `TemplateBuildTrigger.adoptSetupHost`, which answers `adopted`, `wait` or `no`.
+   - `wait`: the setup's record is still `setting_up` (the claim is released a moment before the record is saved). The workflow asks
+     again every `serveCheckMs`, for at most `ADOPT_WAIT_MS` (10 min) after the host went idle.
+   - `no`: the host ends as before. The reason is logged (`template.adopt_skipped`: `setup_blocked`, `setup_superseded`,
+     `not_default_branch`, `org_not_admitted`, `template_ready`, `held`, `environment_busy`, `no_setup`, `pool_gone`;
+     `template.skipped` `no_bake_fingerprint`).
+   - `adopted`: the build wrote its `building` row naming this host as its setup host. While that row is `building` the workflow
+     keeps the host: past `maxRunMinutes` (a seal and a 100 GB save outlast it), with its dead-man TTL extended, and with its cell
+     gone without failing it (the seal stops the cell on purpose). Once the row ends (ready, failed, or ended by the watchdog) the
+     workflow's teardown retires the cell and destroys the host, as for any per-run host. The workflow, not the build, owns the host's
+     destruction, so a build that dies leaves a host that the row's end (at the latest the watchdog's `build_timeout`, 150 min) releases.
+2. **The adopted build skips the boot, not the checks.** `buildEnvironmentTemplate` with `adopt: { hostId, providerId, source,
+   setupKey }`: the same admission check, `store.begin` (the row is the one-build-per-fingerprint arbiter; `already_building` still
+   refuses), then no boot, no kept host and no second setup. It waits for the bake with the same `waitForBake` (the record must show
+   the setup active with an accepted bake, the key `bakeFingerprintOf` computes must equal the row's key, the bake must report the
+   default branch, and the record's cell must be the host's own cell), then the same seal (which waits for the bake's export,
+   `bake_running`/`claim_live`), `template_empty` check, save (with the cancelled-save retry), promote. Identity is removed by the same
+   seal before the save. The only differences: the bake is read from the **environment's own** setup record (`EnvironmentRecordBakeProbe`,
+   `runtime_environment_setups`, and only the record whose key is the one the host ran: a newer setup yields `setup_superseded`), the
+   replaced snapshot is deleted by the stranded pass an hour later instead of at once (the host was made from it and still runs), and
+   the host is never kept (`keepBuildHost` applies to builds that boot).
+3. **Nothing else enters a template (S-52).** `adoptSetupHost` adopts only when the environment's current record is the setup the
+   host's bound key names (`boundKeyOfSetup(org, record.key) === boundKey`), is `active`, and its `refSource` is `default_branch`;
+   a dev override, a blocked or newer setup adopts nothing. The host only ever served that setup (the hub places on a bound cell only
+   its key), so no PR code ran on it. The hub's seal route accepts a cell bound to `setup:<org>/<32 hex>` as well as `template:<org>/<env>`
+   (`FleetEnrollment.seal`); a Run's or a suite shard's cell is still refused `not_template`.
+4. **The rebuild pass leaves such a setup alone while its host is up.** `TemplateBuildTrigger.onSetupFinished` (not a freshness
+   refresh) returns when `FleetStore.hostLiveForBoundKey(boundKeyOfSetup(...))` says the setup's own host is still `requested`,
+   `provisioning`, `bootstrapping` or `ready` (`template.deferred_to_setup_host`): without it, the pass, a minute after the setup, would
+   boot the second host this section removes. Once the host is gone with no adoption the pass builds as before: that is the fallback.
+5. **A setup host never starts a build of its own.** `waitForTemplate`'s sibling, `TriggeringTemplateResolver.resolve`, would start a
+   booted build when a setup host finds no template; a setup host of an adopting pool reads it with `peek` instead.
+
+**Failure.** A setup that ends blocked or failed is never adopted: no template row, the host is destroyed as before, the environment's own
+setup record keeps the blocker and its card (nothing writes it but the worker), and `template.adopt_skipped` (`setup_blocked`) says why. A
+build that fails after adoption (bake mismatch, `bake_failed`, `template_empty`, `save_failed`, a seal that times out) fails its row with the
+same codes and backoff as any build; the old template keeps serving, the host is destroyed by the workflow, and the rebuild pass builds
+again after the backoff by the old path (a booted build on a second host).
+
+**What stays the old path (still two boots).** A freshness or `base_revision` refresh of a ready template, a Run's demand with no
+template, a setup on a pool without template support (it runs as always and nothing is saved), and any setup whose host is already gone
+when the pass reads it. These have no setup running to adopt, or no way to know it ended in time. `SetupHost.waitForRoom`,
+`onWaitingForRoom` and `TemplateStore.touch` belong to the booted path and are unchanged; an adopted host's room wait is the per-run
+create's own (`runtime_pool_demand`, section 7.0). One build per environment at a time: the trigger's in-process key (`environment_busy`)
+and the row's `begin`. Watchdog: unchanged (`staleBuild` reads the row's `setup_host_id`, which is the per-run host's id and tag).
+
+**Expected saving.** The second VM's boot and compose (about 16 min in the dev measurement) and the second setup are gone; the bake is
+the setup's own. The time to a ready template becomes the setup's time plus the seal wait and the snapshot (about 13 min for 100 GB
+there), 14:28 to about 14:50 instead of 15:05; one 32 GB host less per template (about $0.023 for 16 min at $0.0877/h).
+Unmeasured until a live run: the snapshot of a host that served a setup claim directly.
 
 #### 8.2.1 A Run host uses the template's bake
 
@@ -1210,7 +1280,8 @@ Open, each built with the safe default:
    step refuses other orgs.
 3. **Memory snapshot in the template.** None: the agent37 profile runs `docker-gvisor` and the template holds the disk.
 4. **Which Runs go to agent37.** Only `runtime` Runs (consumer `runtime` with a Run id). Setups, sandboxes and the
-   template's own setup run where they run today, or on the template host.
+   template's own setup run where they run today, or on the template host. On a pool that builds templates, a default-branch
+   environment setup's own host is the template host (section 8.2.4): one boot, not two.
 5. **Order across pools.** Own pools first, then weight, then name. With no admitted fleet pool, placement is today's.
 6. **Failed host.** The demand is marked failed and the Run gets `host_unavailable` (a blocker card) at once, not a
    45-minute wait.
