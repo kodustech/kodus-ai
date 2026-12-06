@@ -108,6 +108,8 @@ export interface TemplateStore {
     releaseStopped(t: TemplateKey, cellBase: string): Promise<void>;
     /** Whether the row is still building on this setup host: false once the watchdog ended it or another build took it over. */
     stillBuilding(t: TemplateKey, setupHostId: string): Promise<boolean>;
+    /** Marks this build's `building` row touched now: a build waiting for room in the provider's account is alive. */
+    touch(t: TemplateKey, setupHostId: string): Promise<void>;
     /** Every template building now, with how long since its row was touched: what the rebuild pass's watchdog judges. */
     building(): Promise<BuildingTemplate[]>;
     /**
@@ -231,6 +233,13 @@ export class PgTemplateStore implements TemplateStore {
         return r.rows.length > 0;
     }
 
+    /** Marks a building row alive (its setup host's build still holds it): a build queued for room is not a dead one. */
+    async touch(t: TemplateKey, setupHostId: string) {
+        await this.db.query(
+            `UPDATE runtime.runtime_env_templates SET updated_at = now() WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND fingerprint = $4 AND state = 'building' AND setup_host_id = $5`,
+            [t.organizationId, t.environmentId, t.poolId, t.fingerprint, setupHostId],
+        );
+    }
     async building() {
         const r = await this.db.query(
             `SELECT org_id, environment_id, pool_id, fingerprint, cell_base, setup_host_id, (extract(epoch FROM (now() - updated_at)) * 1000)::bigint AS idle_ms FROM runtime.runtime_env_templates WHERE state = 'building'`,

@@ -368,6 +368,10 @@ export class InMemoryTemplateStore implements TemplateStore {
         const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
         return r?.state === 'building' && r.setupHostId === setupHostId;
     }
+    async touch(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint'>, setupHostId: string) {
+        const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
+        if (r?.state === 'building' && r.setupHostId === setupHostId) r.touchedAt = Date.now();
+    }
     async building() {
         return this.rows.filter((r) => r.state === 'building').map((r) => ({ organizationId: r.organizationId, environmentId: r.environmentId, poolId: r.poolId, fingerprint: r.fingerprint, cellBase: r.cellBase, setupHostId: r.setupHostId ?? null, idleMs: Date.now() - (r.touchedAt ?? Date.now()) }));
     }

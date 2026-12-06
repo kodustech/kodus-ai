@@ -35,7 +35,11 @@ export interface KeptHostRef {
 /** The setup host's life, as runtime-fleet drives it through the hub. Not built live yet. */
 export interface SetupHostPort {
     /** Starts a setup host from the cell base, enrolled with a token bound to the template. */
-    boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef }): Promise<{ providerId: string; source: TemplateSource }>;
+    /**
+     * `onWaitingForRoom`: called at each wait for room in the provider's account, before the host exists. The build touches its
+     * row with it: the watchdog (template-watchdog.ts) reads an untouched row past its boot grace as a dead build.
+     */
+    boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef; onWaitingForRoom?: () => Promise<void> }): Promise<{ providerId: string; source: TemplateSource }>;
     /** Waits for the environment's setup on that host; what it baked, and on which ref. */
     waitForBake(req: { hostId: string; organizationId: string; environmentId: string }): Promise<{ ok: true; /** The setup's bake was accepted: a template of it must hold images. */ baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; /** false: the build's cache export did not land (the setup record's timing.buildSteps.buildCache). */ cacheSaved?: false } | { ok: false; reason: string }>;
     /** Stops the cell and removes its identity, the token file and /tmp, so the saved disk holds none. */
@@ -171,7 +175,7 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     // A host is kept only after its seal: a sealed disk holds no identity, so the resume enrolls it with the new bootstrap (docs 8.2.3).
     let sealed = false;
     try {
-        const booted = await d.setupHosts.boot({ hostId, organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, base: d.cellBase, ...(from ? { from } : {}), ...(taken ? { kept: { providerId: taken.providerId, hostTag: taken.hostTag } } : {}) });
+        const booted = await d.setupHosts.boot({ hostId, organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, base: d.cellBase, ...(from ? { from } : {}), ...(taken ? { kept: { providerId: taken.providerId, hostTag: taken.hostTag } } : {}), onWaitingForRoom: () => d.store.touch(key, hostId) });
         providerId = booted.providerId;
         source = booted.source;
         result = await build(providerId);

@@ -107,6 +107,28 @@ describe('the live setup host on agent37 (docs/runtime/host-providers.md §8.2)'
         expect(w.provider.hosts.size).toBe(1);
     });
 
+    it('tells the build at each wait for room, so its row stays alive while it is only queued', async () => {
+        const w = world();
+        const answers = [false, false, true];
+        let told = 0;
+        (w.host as any).deps.poll.sleep = async () => undefined;
+        (w.host as any).deps.roomWait = { attempts: 5, intervalMs: 7 };
+        w.provider.quotas = async () => ({ canStart: answers.shift() ?? true, activeHosts: 0, maxActiveHosts: null, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b', onWaitingForRoom: async () => void told++ });
+        expect(told).toBe(2);
+    });
+
+    it('a wait whose touch fails still waits and boots: the touch is a liveness hint, not a step of the build', async () => {
+        const w = world();
+        const answers = [false, true];
+        (w.host as any).deps.poll.sleep = async () => undefined;
+        (w.host as any).deps.roomWait = { attempts: 5, intervalMs: 7 };
+        w.provider.quotas = async () => ({ canStart: answers.shift() ?? true, activeHosts: 0, maxActiveHosts: null, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        await w.host.boot({ hostId: 'tpl-1', organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', fingerprint: 'a'.repeat(64), base: 'b', onWaitingForRoom: async () => { throw new Error('db down'); } });
+        expect(w.minted).toHaveLength(1);
+        expect(w.provider.hosts.size).toBe(1);
+    });
+
     it('ends the build quota_exceeded when the account stays full past the wait, with no host and no token', async () => {
         const w = world();
         (w.host as any).deps.poll.sleep = async () => undefined;

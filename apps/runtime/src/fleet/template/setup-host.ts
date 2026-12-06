@@ -76,7 +76,7 @@ export class SetupHost implements SetupHostPort {
     constructor(private readonly deps: SetupHostDeps) {}
 
     /** Waits while the provider says the account cannot start this class; an unanswered read does not block the build. */
-    private async waitForRoom(pool: HostPool, req: { hostId: string; poolId: string; environmentId: string }): Promise<void> {
+    private async waitForRoom(pool: HostPool, req: { hostId: string; poolId: string; environmentId: string; onWaitingForRoom?: () => Promise<void> }): Promise<void> {
         const d = this.deps;
         const wait = d.roomWait ?? { attempts: 60, intervalMs: 30_000 };
         for (let i = 1; ; i++) {
@@ -90,11 +90,13 @@ export class SetupHost implements SetupHostPort {
             if (!q.classAvailable) throw new ProviderError('invalid_class', 'class_unavailable');
             if (i >= wait.attempts) throw new ProviderError('quota_exceeded', 'no_room');
             d.log?.('template.waiting_for_room', { hostId: req.hostId, poolId: req.poolId, 'kodus.runtime.environment.id': req.environmentId, attempt: i });
+            // A queued build is alive: its row is touched, or the watchdog reaps it as setup_host_gone after its boot grace.
+            await req.onWaitingForRoom?.().catch((e: Error) => d.log?.('template.room_touch_failed', { hostId: req.hostId, poolId: req.poolId, error: e.name }));
             await d.poll.sleep(wait.intervalMs);
         }
     }
 
-    async boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef }) {
+    async boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef; onWaitingForRoom?: () => Promise<void> }) {
         const d = this.deps;
         const pool = await d.poolOf(req.poolId);
         if (!pool) throw new Error('pool_gone');

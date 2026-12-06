@@ -1,3 +1,4 @@
+import { BUILD_BOOT_GRACE_MS } from './template-watchdog';
 import { FakeHostProvider } from '@libs/runtime/fleet/fake-provider';
 import { parseHostPool } from '@libs/runtime/fleet/pool';
 import { ProviderError } from '@libs/runtime/fleet/provider-error';
@@ -28,7 +29,18 @@ class FakeSetupHosts implements SetupHostPort {
     readonly from: string[] = [];
     bake: { ok: true; baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; cacheSaved?: false } | { ok: false; reason: string } = { ok: true, fingerprint: FP, ref: 'default_branch' };
     constructor(private readonly provider: FakeHostProvider) {}
-    async boot(req: { hostId: string; base: string; from?: string }) {
+    /** Room waits the provider's account makes the boot go through before it creates the host. */
+    roomWaits = 0;
+    /** The build's idle time the watchdog would read at each room wait. */
+    readonly idleAtWait: number[] = [];
+    store?: InMemoryTemplateStore;
+    async boot(req: { hostId: string; base: string; from?: string; onWaitingForRoom?: () => Promise<void> }) {
+        for (let i = 0; i < this.roomWaits; i++) {
+            const row = this.store!.rows.find((r) => r.setupHostId === req.hostId)!;
+            row.touchedAt = Date.now() - 20 * 60_000;
+            await req.onWaitingForRoom?.();
+            this.idleAtWait.push((await this.store!.building())[0].idleMs);
+        }
         this.booted.push(req.hostId);
         this.from.push(req.from ?? req.base);
         const h = await this.provider.create({ hostId: req.hostId, clientToken: req.hostId, cls: pool.hostClass, from: req.from ?? req.base, bootstrap: { hubUrl: 'h', hubCa: 'c', token: 't' }, tags: { installation: 'it', pool: 'agent37-eu-perrun', host: req.hostId } });
@@ -55,12 +67,23 @@ function world() {
     const provider = new FakeHostProvider({ installation: 'it' });
     const store = new InMemoryTemplateStore();
     const hosts = new FakeSetupHosts(provider);
+    hosts.store = store;
     const deps = { store, provider, setupHosts: hosts, cellBase: BASE, poll: { sleep: async () => undefined, attempts: 5 } };
     const req = { organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-eu-perrun', pool, fingerprint: FP };
     return { provider, store, hosts, deps, req };
 }
 
 describe('the environment template step (agent37 profile, docs/runtime/host-providers.md §8.2)', () => {
+    it("keeps its row alive while it waits for room in the provider's account: the watchdog never reaps a build that is only queued", async () => {
+        const w = world();
+        w.hosts.roomWaits = 2;
+        const r = await buildEnvironmentTemplate(w.req, w.deps);
+        expect(r.ok).toBe(true);
+        // Each wait touches the row: past the watchdog's boot grace on the clock, the row reads as just touched.
+        expect(w.hosts.idleAtWait).toHaveLength(2);
+        for (const idle of w.hosts.idleAtWait) expect(idle).toBeLessThan(BUILD_BOOT_GRACE_MS);
+    });
+
     it("bakes the default branch on a setup host, seals it, saves it under the environment's name, records it, and destroys the setup host", async () => {
         const w = world();
         const r = await buildEnvironmentTemplate(w.req, w.deps);
