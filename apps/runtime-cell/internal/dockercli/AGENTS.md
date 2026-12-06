@@ -9,6 +9,7 @@ The one adapter to the `docker` binary on the cell's host. `drivers/dockergvisor
 - Loading a built image: `image_tarball.go` `LoadImage`, `CheckImageTarball` (exactly the one image asked for, bounded size and entries).
 - Compose verbs over `composecmd` argv: `ComposeProject`, `ComposeUp`, `ComposeBuild`, `ComposeExec`, `ComposeLogs`, `ComposePs` and the rest; `Exec`, `ExecArgs` for a `kodyexec.Request` in a container.
 - Networks, volumes and labels: `NetworkCreate`, `NetworkConnect`, `Volumes`, `VolumeRemove`, `List`, `Inspect`, `LabelsOf` (every container's id, names and the labels asked for in one `docker ps`, each value printed through the template's `json`, so a label cannot forge a field; what the driver's ownership check reads); tag/label spelling `LabelFromTag`, `TagFromLabel`, `CeilingTags`.
+- Host layers for a PR image pull (`host_layers.go`): `ImageStoreKind` (classic or containerd, from `docker info`; unreadable is an error), `HostLayerImages` (diff id to the local images holding it), `ExtractHostLayers` (the plain layers wanted, from a streamed `docker save` of the fewest images, each kept only when its sha256 is its diff id; no file name comes from the stream). Only the classic store writes plain layers, so the caller checks `ImageStoreKind` first.
 - Image metadata, local only: `image_labels.go` `ImageLabels`, `image_config.go` `ImageConfig` (env, entrypoint, command; bounded).
 - Data copies under the runtime with no network: `copy_helper.go` `CopyVolumeBound`, `CopyVolumeGeneration` (generation markers never read through a link), `CopyVolumeIn`.
 - Host resources: `cgroup.go` `ValidateCgroupParent`, `CgroupInfo`, `DaemonEndpoint`; `iobound.go` `IOBound` (blkio and tc on the host veth, `ShapeNetwork`), `DataRootDisk`.
@@ -36,7 +37,7 @@ The one adapter to the `docker` binary on the cell's host. `drivers/dockergvisor
 
 ## Module map
 
-Files (18, tests apart): `builder_log.go`, `cache_manifest.go`, `cgroup.go`, `copy_helper.go`, `daemon_says.go`, `disk_usage.go`, `dockercli.go`, `image_config.go`, `image_labels.go`, `image_tarball.go`, `iobound.go`, `lowpriority.go`, `nofollow_other.go`, `nofollow_unix.go`, `output.go`, `registry.go`, `sandbox.go`, `service_image.go`
+Files (19, tests apart): `builder_log.go`, `cache_manifest.go`, `cgroup.go`, `copy_helper.go`, `daemon_says.go`, `disk_usage.go`, `dockercli.go`, `host_layers.go`, `image_config.go`, `image_labels.go`, `image_tarball.go`, `iobound.go`, `lowpriority.go`, `nofollow_other.go`, `nofollow_unix.go`, `output.go`, `registry.go`, `sandbox.go`, `service_image.go`
 
 Imports these Runtime modules:
 

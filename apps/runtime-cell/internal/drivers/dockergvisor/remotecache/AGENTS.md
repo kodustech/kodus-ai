@@ -9,6 +9,7 @@ docker-gvisor's exported BuildKit cache kept off the cell, in an OCI distributio
 - `Registry.Pull`: every blob checked against its digest and size as it streams, before the cache reaches a build; a manifest that is not a cache is refused; `ErrNotFound` when there is none.
 - `check.go` `Registry.Check`: `GET /v2/` with the store's credential, nothing read or written (`cell preflight -network`); a 401 is `ErrUnauthorized`, naming the scheme the registry asks for.
 - Baked images (`image.go`, docs/runtime/shared-baked-environments.md): `ImageKey`, `PushImage` (a `docker save` as an OCI image manifest), `PullImage` (by the hub's digest only, `ErrDigestMismatch`), `CheckImageSecrets` (every blob read for the claim's secret values before a push: `ErrSecretInImage`, a zstd layer `ErrUnscannedLayer`).
+- `PullImage` given `WithHostLayers` and `WithHostLayerSource` (docs/runtime/shared-image-store.md section 17): a layer the host holds is never fetched; the source's file is taken only when it is a regular file inside the pull's directory whose sha256 is the config's diff id (else it is fetched from the store, counted in `Stats.Rejected`), and the archive is then `manifest.json` alone. A store blob that is missing or not its digest still fails the pull. The caller decides the host's store allows it; this package knows no Docker.
 
 ## Does not own
 - Who may push: the driver pushes only a seeding setup's cache, never a pull request's (`cache_remote.go`; the rule is in [`../../../../AGENTS.md`](../../../../AGENTS.md) "Untrusted input").

@@ -440,3 +440,52 @@ host-held layer, read it from the local daemon (`docker save` of the base image)
 uncompressed tar in the archive instead of fetching the blob, checking the diff id from the config; the
 classic store accepts uncompressed layers, the containerd store needs the compressed digests to match
 the OCI index, so (b) needs a probe per store type first. Either keeps the fallback: any failure builds.
+
+### 17.1 Decision: the host supplies the layers it holds, on the classic store only (06/12)
+
+Chosen: a third design, (b) narrowed to what the Docker CLI can prove, not (a).
+
+Why not (a), `docker pull` through a dockerd that authenticates to the store: dockerd would hold the
+claim's token, or a credential helper would hand it over, which widens the grant the cell keeps to
+itself (the builder and the daemon never hold the store's credential, section 4). It also skips a layer
+only when dockerd knows its compressed digest. A layer the host got through `docker load` has no such
+record on the classic store, so the pull would still move it. It cannot be shown to skip anything.
+
+What is built (all in the cell, the grant and its scope unchanged):
+
+1. `takePR` reads which store the host uses (`docker info`: `driver-type io.containerd.snapshotter.*`
+   is the containerd store) and which local image holds each layer diff id (`HostLayerImages`).
+2. `PullImage` fetches the manifest and the config as before, matches the config's `rootfs.diff_ids`
+   with the host's set, and asks a `HostLayerSource` for the held layers.
+3. The source (`ExtractHostLayers`) runs `docker save` of the fewest images that hold them, reads the
+   stream as it goes and writes only the wanted layers, named by diff id. Nothing else in the stream
+   touches the disk and no file name comes from the stream.
+4. Every layer taken from the host is hashed again by `PullImage` and must equal its diff id. One that
+   is not (a failed save, a file outside the pull's directory, other bytes) is fetched from the store as
+   if the host did not hold it and counted in `rejectedLayers`. A blob taken from the store is still
+   checked against its descriptor as it streams, and the manifest against the hub's digest. A store
+   layer that is missing, or does not match, still fails the pull and the claim builds. Skipping never
+   hides either.
+5. The archive for `docker load` is `manifest.json` alone, with the host's plain layers named where the
+   store's blobs would be. An OCI index would name the compressed blobs that were not fetched, so none is
+   written. `docker load` on the classic store reads layers named by `manifest.json`, plain or
+   compressed, and checks their diff ids against the config. `LoadImage` still checks the tarball is
+   exactly the one image asked for.
+
+Stores. Only the classic store takes plain layers. The containerd store keeps blobs by compressed digest;
+the base layers on the host and the gzip layers the store holds are different bytes of the same diff id,
+so a plain layer cannot stand in for a blob there. A host on the containerd store, or one whose store
+cannot be read, gets the whole pull as before; the log says `skip: store_not_classic` or
+`store_unknown`. Doing the same on containerd needs the host's content store addressed by diff id
+(the `containerd.io/uncompressed` label), which the Docker CLI does not expose; it is left to a
+design that talks to containerd, not guessed.
+
+Log. `build.pr_image.pulled` keeps `blobs` and `bytes` (what crossed the network) and `layers`,
+`hostLayers`, `hostBytes` (what the host held), and adds `store`, `skippedLayers`, `skippedBytes` (the
+compressed bytes the store did not move), `rejectedLayers` and `skip` (empty when the skip ran, else why
+not: `store_not_classic`, `store_unknown`, `hostlayers_failed`). A live Run proves the change when
+`bytes` is about the config plus the PR's own layers and `skippedBytes` is close to `hostBytes`.
+
+Not proven live: the real `docker save` layout of the daemons on the dev pool (the extractor takes
+`blobs/sha256/<diff id>`, Docker 25 and later, and `<id>/layer.tar`, earlier), the real `docker load` of
+a mixed archive, and the time `docker save` of the base image takes against the 8.7 GB network pull.
