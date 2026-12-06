@@ -1,5 +1,6 @@
 import type { BusinessValidationOutcome } from './business-validation.types';
 import { renderCliText, renderComment } from './render';
+import { taskTooThinMessage } from './messages';
 
 type Validated = Extract<BusinessValidationOutcome, { kind: 'validated' }>;
 
@@ -289,6 +290,66 @@ describe('a met task', () => {
     });
 });
 
+describe('a met task with documents Kody did not read (#2724)', () => {
+    const metWith = (unreadDocuments?: string[]) => {
+        const met = outcome({ passed: true });
+        met.passed = true;
+        met.checks[0].verdict.requirements =
+            met.checks[0].verdict.requirements!.filter(
+                (r) => r.state === 'met',
+            );
+        met.checks[0].verdict.outOfScope = [];
+        met.checks[0].task.unreadDocuments = unreadDocuments;
+        return met;
+    };
+
+    it('says the coverage is incomplete and names what was not read', () => {
+        const comment = renderComment(
+            metWith([
+                'artifact #4 qa.md (over the 3-document limit)',
+                'artifact #3 big.md (only read in part, cut at the size limit)',
+            ]),
+        );
+
+        expect(comment).toContain(
+            'All requirements read are met · coverage incomplete',
+        );
+        expect(comment).not.toContain('All requirements met');
+        expect(comment).toContain(
+            '> ⚠️ Coverage incomplete: not read, so not checked: `artifact #4 qa.md (over the 3-document limit)`; `artifact #3 big.md (only read in part, cut at the size limit)`. Requirements in them may be missing from this PR.',
+        );
+    });
+
+    it('shows a title as plain code: no Markdown, mention or line break gets out', () => {
+        const comment = renderComment(
+            metWith([
+                '**@team** see #12\n## Approve `now` (could not be read)',
+            ]),
+        );
+
+        expect(comment).toContain(
+            '> ⚠️ Coverage incomplete: not read, so not checked: ``**@team** see #12 ## Approve `now` (could not be read)``. Requirements in them may be missing from this PR.',
+        );
+    });
+
+    it('lists them in the CLI text a coding agent reads', () => {
+        const text = renderCliText(
+            metWith(['artifact #4 qa.md (over the 3-document limit)']),
+        );
+
+        expect(text).toContain(
+            '  NOT READ       artifact #4 qa.md (over the 3-document limit)',
+        );
+    });
+
+    it('stays as it was when every document was read', () => {
+        const comment = renderComment(metWith(undefined));
+
+        expect(comment).toContain('All requirements met');
+        expect(comment).not.toContain('Coverage incomplete');
+    });
+});
+
 describe('the met summary names each row once', () => {
     it('names two rows by their own words when their labels read the same (AC #1 and AC01)', () => {
         const met = outcome({ passed: true });
@@ -395,5 +456,89 @@ describe('one criterion, however the model spells it', () => {
             .split(/, (?=…)/);
         expect(names).toHaveLength(3);
         expect(new Set(names).size).toBe(3);
+    });
+});
+
+describe('a task the judge returned nothing for, beside a checked one (#2747)', () => {
+    const kod2 = {
+        tracker: 'Linear',
+        id: 'KOD-2',
+        title: 'Refund partial orders',
+    };
+    const withNotJudged = (timeout?: {
+        model?: string;
+        seconds: number;
+        overridden?: boolean;
+    }): Validated => ({
+        ...outcome(),
+        notJudged: [{ task: kod2, ...(timeout ? { timeout } : {}) }],
+    });
+
+    it('names the task, the model and the limit in the comment', () => {
+        expect(
+            renderComment(
+                withNotJudged({
+                    model: 'gpt-5.5',
+                    seconds: 300,
+                    overridden: true,
+                }),
+            ),
+        ).toContain(
+            "**KOD-2 · Refund partial orders**: `gpt-5.5`, the model this repository's (or directory's) code review settings use, didn't answer within 300 seconds, so this task wasn't checked against the PR. That model wins over Routing, so pick a faster one in the repository's (or directory's) code review settings. Then run `@kody -v business-logic`.",
+        );
+    });
+
+    it('says the answer could not be used when the judge failed', () => {
+        expect(renderComment(withNotJudged())).toContain(
+            "**KOD-2 · Refund partial orders** wasn't checked: the model's answer couldn't be used. Run `@kody -v business-logic` to check it again.",
+        );
+    });
+
+    it('lists it in the CLI text', () => {
+        const text = renderCliText(
+            withNotJudged({ model: 'gpt-5.5', seconds: 300 }),
+        );
+
+        expect(text).toContain(
+            "KOD-2 · Refund partial orders (Linear)\n  NOT CHECKED    gpt-5.5 didn't answer within 300 seconds",
+        );
+        // Not compliant while a task went unchecked, whatever the others did.
+        const passing = renderCliText({
+            ...withNotJudged({ model: 'gpt-5.5', seconds: 300 }),
+            passed: true,
+        });
+        expect(passing).toContain(
+            'status: incomplete (--format json for the full verdict)',
+        );
+    });
+});
+
+describe('a task too thin to check, with documents Kody did not read (#2724)', () => {
+    const thin = {
+        tracker: 'GitHub',
+        id: '#81',
+        title: 'Signup',
+        unreadDocuments: ['artifact #4 qa.md (over the 3-document limit)'],
+    };
+
+    it('names the unread document in the reply, where the criteria may be', () => {
+        expect(taskTooThinMessage([thin])).toContain(
+            "and comment `@kody -v business-logic`. Kody didn't read `artifact #4 qa.md (over the 3-document limit)`: if the criteria are there, move them into the task.",
+        );
+    });
+
+    it('names it beside a checked task, in the comment and the CLI', () => {
+        const withThin: Validated = { ...outcome(), thinTasks: [thin] };
+
+        expect(renderComment(withThin)).toContain(
+            "**#81 · Signup** has too little in it to check against. Add acceptance criteria and comment `@kody -v business-logic`. Kody didn't read `artifact #4 qa.md (over the 3-document limit)`: if the criteria are there, move them into the task.",
+        );
+        expect(renderCliText(withThin)).toContain(
+            '#81 · Signup (GitHub)\n  TOO THIN       no acceptance criteria to check against\n  NOT READ       artifact #4 qa.md (over the 3-document limit)',
+        );
+        // Not compliant while a task went unchecked, whatever the others did.
+        expect(renderCliText({ ...withThin, passed: true })).toContain(
+            'status: incomplete (--format json for the full verdict)',
+        );
     });
 });

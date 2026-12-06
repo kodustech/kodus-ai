@@ -1215,6 +1215,12 @@ describe('BusinessValidationService · a judge that runs out of time (#2747)', (
         expect(outcome.message).toContain('glm-5.3-flash');
         expect(outcome.message).toContain('300 seconds');
         expect(outcome.message).toContain('faster model');
+        // Kept on the run, so the PR page names them too (#2747 QA).
+        expect(outcome.timeout).toEqual({
+            model: 'glm-5.3-flash',
+            seconds: 300,
+            overridden: false,
+        });
     });
 
     it("points at the repository's model setting when it overrides Routing", async () => {
@@ -1226,6 +1232,11 @@ describe('BusinessValidationService · a judge that runs out of time (#2747)', (
         expect(outcome.message).toContain('gpt-5.5');
         expect(outcome.message).toContain("repository's (or directory's)");
         expect(outcome.message).not.toContain('Routing).');
+        expect(outcome.timeout).toEqual({
+            model: 'gpt-5.5',
+            seconds: 300,
+            overridden: true,
+        });
     });
 
     it('asks for a re-check when the model is the one Kodus runs', async () => {
@@ -1234,6 +1245,108 @@ describe('BusinessValidationService · a judge that runs out of time (#2747)', (
         expect(outcome.reason).toBe('judge_timeout');
         expect(outcome.message).toContain('@kody -v business-logic');
         expect(outcome.message).not.toContain('faster model');
+    });
+
+    /** KOD-2 times out; KOD-1 gets `answer`, or the judge fails on it. */
+    async function outcomeWithAnotherTask(answer: object | undefined) {
+        const other = {
+            tracker: 'Linear',
+            id: 'KOD-1',
+            title: 'Show refund status',
+            description: 'Show the refund status on the order.',
+            acceptanceCriteria: ['Show the refund status'],
+        };
+        const service = new BusinessValidationService(
+            {} as any,
+            {} as any,
+            { findByKey: async () => undefined } as any,
+            {
+                loadInstructions: () => '',
+                listReferences: () => [],
+                loadSkillMetaFromFilesystem: () => ({
+                    executionPolicy: { analyzerTimeoutMs: 300_000 },
+                }),
+            } as any,
+        );
+        const judge = {
+            modelSlot: { provider: 'openai', model: 'gpt-5.5', apiKey: '' },
+            translate: async (m: string) => m,
+            judge: async (input: any) =>
+                input.task.id === 'KOD-2'
+                    ? {
+                          needsMoreInfo: true,
+                          reason: 'analyzer_timeout',
+                          missingInfo: 'Analyzer timed out after 300000ms',
+                      }
+                    : (answer ?? {
+                          needsMoreInfo: true,
+                          reason: 'parser_fallback',
+                          missingInfo: 'unparseable',
+                      }),
+        };
+        return (service as any).decide(
+            {
+                door: 'auto',
+                organizationAndTeamData: { organizationId: 'org-1' },
+                pullRequest: { number: 3, body: 'Closes KOD-1 and KOD-2' },
+                diff: '## src/refund.ts\n+export const refund = () => 1;',
+            },
+            resolveBusinessLogicSettings({}),
+            {
+                kind: 'found',
+                attempts: [],
+                tasks: [{ task: other }, { task }],
+            },
+            [ref('KOD-1'), ref('KOD-2')],
+            ['Linear'],
+            async () => judge,
+        );
+    }
+
+    const kod2TimedOut = {
+        task: expect.objectContaining({ id: 'KOD-2' }),
+        timeout: { model: 'gpt-5.5', seconds: 300, overridden: false },
+    };
+
+    it('keeps a timed-out task named when another task of the PR was checked', async () => {
+        const outcome = await outcomeWithAnotherTask({
+            needsMoreInfo: false,
+            status: 'meets_requirements',
+            requirements: [
+                {
+                    requirement: 'Show the refund status',
+                    state: 'met',
+                    evidence: [],
+                },
+            ],
+        });
+
+        expect(outcome.kind).toBe('validated');
+        expect(outcome.checks.map((c: any) => c.task.id)).toEqual(['KOD-1']);
+        expect(outcome.notJudged).toEqual([kod2TimedOut]);
+    });
+
+    it('keeps a timed-out task in the reply when the other task came back too thin', async () => {
+        const outcome = await outcomeWithAnotherTask({
+            needsMoreInfo: true,
+            reason: 'insufficient_task_context',
+            missingInfo: 'No criteria',
+        });
+
+        expect(outcome.kind).toBe('task_too_thin');
+        expect(outcome.notJudged).toEqual([kod2TimedOut]);
+        expect(outcome.message).toContain(
+            "**KOD-2 · Refund partial orders**: `gpt-5.5`, the model that checks business logic, didn't answer within 300 seconds, so this task wasn't checked against the PR.",
+        );
+    });
+
+    it('reports the timeout when one task timed out and the judge failed on the other', async () => {
+        const outcome = await outcomeWithAnotherTask(undefined);
+
+        expect(outcome).toMatchObject({
+            kind: 'skipped',
+            reason: 'judge_timeout',
+        });
     });
 });
 

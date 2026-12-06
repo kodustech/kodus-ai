@@ -1,6 +1,9 @@
 import { REST_OF_THE_DIFF, sliceWhole } from './pull-request-diff';
 import type {
     BusinessValidationOutcome,
+    JudgeTimeout,
+    NotJudgedTask,
+    Task,
     TaskCheck,
 } from './business-validation.types';
 import { countBlockers } from './check-policy';
@@ -17,6 +20,20 @@ import type {
 export const BUSINESS_LOGIC_COMMENT_MARKER = '<!-- kody-business-logic -->';
 
 export const RERUN_COMMAND = '@kody -v business-logic';
+
+/**
+ * Tasks of a validated run Kody didn't check: too thin to check, or no usable
+ * answer from the model. While any is left the run is not all met, whatever
+ * the checked tasks say (#2724, #2747).
+ */
+export function uncheckedTasks(outcome: BusinessValidationOutcome): Task[] {
+    return outcome.kind === 'validated'
+        ? [
+              ...outcome.thinTasks,
+              ...(outcome.notJudged ?? []).map((n) => n.task),
+          ]
+        : [];
+}
 
 const STATE_LABEL: Record<RequirementVerdict['state'], string> = {
     met: '✅ **MET**',
@@ -65,8 +82,11 @@ export function renderComment(
     );
     for (const task of outcome.thinTasks) {
         sections.push(
-            `**${taskTitle(task.id, task.title, task.url)}** has too little in it to check against. Add acceptance criteria and comment \`${RERUN_COMMAND}\`.`,
+            `**${taskTitle(task.id, task.title, task.url)}** has too little in it to check against. Add acceptance criteria and comment \`${RERUN_COMMAND}\`.${unreadNote(task)}`,
         );
+    }
+    for (const item of outcome.notJudged ?? []) {
+        sections.push(notJudgedText(item));
     }
     return [
         '## Kody · Business Logic',
@@ -77,6 +97,41 @@ export function renderComment(
         ...historyLine(context.history),
         `<sub>Disagree with a line? Reply here and mention @kody. Fixed it? Comment \`${RERUN_COMMAND}\` and this comment is updated.</sub>`,
     ].join('\n');
+}
+
+/**
+ * Why a judge that ran out of time left `what` unchecked, naming the model
+ * and the limit, and where to pick a faster one (#2747).
+ */
+export function judgeTimeoutText(
+    { model, seconds, overridden }: JudgeTimeout,
+    what: string,
+): string {
+    if (!model) {
+        return `The model that checks business logic didn't answer within ${seconds} seconds, so ${what}. This is usually temporary: run \`${RERUN_COMMAND}\` to check it again.`;
+    }
+    if (overridden) {
+        return `\`${model}\`, the model this repository's (or directory's) code review settings use, didn't answer within ${seconds} seconds, so ${what}. That model wins over Routing, so pick a faster one in the repository's (or directory's) code review settings. Then run \`${RERUN_COMMAND}\`.`;
+    }
+    return `\`${model}\`, the model that checks business logic, didn't answer within ${seconds} seconds, so ${what}. The same model will likely run out of time again: pick a faster model for Business Rules in the code review settings (Routing). Then run \`${RERUN_COMMAND}\`.`;
+}
+
+/** A task of the PR the judge returned nothing for, while others were checked. */
+export function notJudgedText({ task, timeout }: NotJudgedTask): string {
+    const title = `**${taskTitle(task.id, task.title, task.url)}**`;
+    return timeout
+        ? `${title}: ${judgeTimeoutText(timeout, "this task wasn't checked against the PR")}`
+        : `${title} wasn't checked: the model's answer couldn't be used. Run \`${RERUN_COMMAND}\` to check it again.`;
+}
+
+/**
+ * For a task too thin to check: the documents Kody didn't read, where its
+ * acceptance criteria may be (#2724).
+ */
+export function unreadNote(task: Pick<Task, 'unreadDocuments'>): string {
+    return task.unreadDocuments?.length
+        ? ` Kody didn't read ${task.unreadDocuments.map(codeSpan).join('; ')}: if the criteria are there, move them into the task.`
+        : '';
 }
 
 /** Most files the comment names as not read; the rest are counted. */
@@ -176,6 +231,12 @@ function renderTaskSection(check: TaskCheck, context: RenderContext): string {
         // A model that answered in prose: show what it said.
         lines.push(verdict.summary);
     }
+    if (task.unreadDocuments?.length) {
+        lines.push(
+            '',
+            `> ⚠️ Coverage incomplete: not read, so not checked: ${task.unreadDocuments.map(codeSpan).join('; ')}. Requirements in them may be missing from this PR.`,
+        );
+    }
     if (verdict.scopeMismatch) {
         lines.push(
             '',
@@ -223,9 +284,11 @@ function headline(check: TaskCheck): string {
     ].filter((f) => f.n);
 
     if (!blockers.missing && !blockers.partial && !blockers.notInTask) {
-        return manual
-            ? `All requirements met · ${manual} to check manually`
+        // Met only as far as Kody read: not every document of the task (#2724).
+        const met = check.task.unreadDocuments?.length
+            ? 'All requirements read are met · coverage incomplete'
             : 'All requirements met';
+        return manual ? `${met} · ${manual} to check manually` : met;
     }
     const toMerge = found.filter((f) => f.blocks).map((f) => f.text);
     const rest = found.filter((f) => !f.blocks).map((f) => f.text);
@@ -344,6 +407,21 @@ function cell(text: string): string {
         .trim();
 }
 
+/**
+ * Untrusted text (a tracker's document title) as one inline code span: no
+ * Markdown, mention or issue link inside it, and no line break to leave it.
+ */
+function codeSpan(text: string): string {
+    const flat = text.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' ');
+    const longest = Math.max(
+        0,
+        ...(flat.match(/`+/g) ?? []).map((run) => run.length),
+    );
+    const fence = '`'.repeat(longest + 1);
+    const pad = flat.startsWith('`') || flat.endsWith('`') ? ' ' : '';
+    return `${fence}${pad}${flat}${pad}${fence}`;
+}
+
 function escapeLinkText(text: string): string {
     return text.replace(/[\\[\]]/g, '\\$&');
 }
@@ -366,9 +444,7 @@ export function renderCliText(outcome: BusinessValidationOutcome): string {
     }
     const lines: string[] = [];
     for (const check of outcome.checks) {
-        lines.push(
-            `${check.task.id}${check.task.title ? ` · ${check.task.title}` : ''} (${check.task.tracker})`,
-        );
+        lines.push(cliTaskLine(check.task));
         for (const r of check.verdict.requirements ?? []) {
             const where = r.evidence.length
                 ? ` ${r.evidence.map(location).join(', ')}`
@@ -388,12 +464,40 @@ export function renderCliText(outcome: BusinessValidationOutcome): string {
                 : '';
             lines.push(`  ${'NOT IN TASK'.padEnd(14)} ${c.change}${where}`);
         }
+        // Not read, so not checked: a coding agent must not take the rest
+        // as the whole task (#2724).
+        for (const doc of check.task.unreadDocuments ?? []) {
+            lines.push(`  ${'NOT READ'.padEnd(14)} ${doc}`);
+        }
+    }
+    for (const task of outcome.thinTasks) {
+        lines.push(
+            cliTaskLine(task),
+            `  ${'TOO THIN'.padEnd(14)} no acceptance criteria to check against`,
+            ...(task.unreadDocuments ?? []).map(
+                (doc) => `  ${'NOT READ'.padEnd(14)} ${doc}`,
+            ),
+        );
+    }
+    for (const { task, timeout } of outcome.notJudged ?? []) {
+        lines.push(
+            cliTaskLine(task),
+            `  ${'NOT CHECKED'.padEnd(14)} ${
+                timeout
+                    ? `${timeout.model ?? 'the model'} didn't answer within ${timeout.seconds} seconds`
+                    : "the model's answer couldn't be used"
+            }`,
+        );
     }
     lines.push(
         '',
-        `status: ${outcome.passed ? 'compliant' : 'issues_found'} (--format json for the full verdict)`,
+        `status: ${!outcome.passed ? 'issues_found' : uncheckedTasks(outcome).length ? 'incomplete' : 'compliant'} (--format json for the full verdict)`,
     );
     return lines.join('\n');
+}
+
+function cliTaskLine(task: Task): string {
+    return `${task.id}${task.title ? ` · ${task.title}` : ''} (${task.tracker})`;
 }
 
 /** The label a requirement shows (`AC #1` and `AC01` both read AC01), if any. */
