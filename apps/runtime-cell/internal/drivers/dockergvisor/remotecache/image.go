@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -290,8 +292,9 @@ func (r *Registry) PullImage(ctx context.Context, k ImageKey, digest, tarball, t
 			return st, fmt.Errorf("remotecache: the image passes %d bytes", r.maxBytes)
 		}
 	}
+	var diffIDs []string
 	if po.host != nil {
-		r.measureHostLayers(ctx, repo, m, po.host, &st)
+		diffIDs = r.measureHostLayers(ctx, repo, m, po.host, &st)
 	}
 	dir := tarball + ".d"
 	if err := os.MkdirAll(filepath.Join(dir, "blobs", "sha256"), 0o700); err != nil {
@@ -302,13 +305,24 @@ func (r *Registry) PullImage(ctx context.Context, k ImageKey, digest, tarball, t
 	for _, l := range m.Layers {
 		saved.Layers = append(saved.Layers, blobPath(l.Digest))
 	}
-	if err := r.fetchBlobs(ctx, repo, append([]descriptor{m.Config}, m.Layers...), dir, &st); err != nil {
+	// The layers the host holds come from the host, not the store; every other blob is fetched.
+	todo := []descriptor{m.Config}
+	skipped := map[int]bool{}
+	if po.source != nil && st.HostLayers > 0 {
+		skipped = r.takeHostLayers(ctx, po, m, diffIDs, dir, &saved, &st)
+	}
+	for i, l := range m.Layers {
+		if !skipped[i] {
+			todo = append(todo, l)
+		}
+	}
+	if err := r.fetchBlobs(ctx, repo, todo, dir, &st); err != nil {
 		return st, err
 	}
 	if err := os.WriteFile(filepath.Join(dir, blobPath(digest)), body, 0o600); err != nil {
 		return st, err
 	}
-	if err := writeLoadable(dir, tarball, tag, digest, int64(len(body)), saved); err != nil {
+	if err := writeLoadable(dir, tarball, tag, digest, int64(len(body)), saved, len(skipped) > 0); err != nil {
 		_ = os.Remove(tarball)
 		return st, err
 	}
@@ -318,7 +332,11 @@ func (r *Registry) PullImage(ctx context.Context, k ImageKey, digest, tarball, t
 // writeLoadable writes dir as one archive docker load takes with either image
 // store: manifest.json (the classic store) and an OCI index naming the
 // manifest under tag (containerd's).
-func writeLoadable(dir, tarball, tag, digest string, size int64, saved savedImage) error {
+//
+// legacyOnly writes manifest.json alone: an image whose layers the host supplied plain is not the
+// OCI manifest's (that one names the compressed blobs the pull did not fetch), so no index.json
+// points at it. Only the classic store takes such an archive; the pull never skips for another.
+func writeLoadable(dir, tarball, tag, digest string, size int64, saved savedImage, legacyOnly bool) error {
 	saved.Layers = append([]string{}, saved.Layers...)
 	m, err := json.Marshal([]map[string]any{{"Config": saved.Config, "RepoTags": []string{tag}, "Layers": saved.Layers}})
 	if err != nil {
@@ -344,7 +362,11 @@ func writeLoadable(dir, tarball, tag, digest string, size int64, saved savedImag
 		_, err := tw.Write(b)
 		return err
 	}
-	err = errors.Join(add("oci-layout", []byte(`{"imageLayoutVersion":"1.0.0"}`)), add("index.json", idx), add("manifest.json", m))
+	if legacyOnly {
+		err = add("manifest.json", m)
+	} else {
+		err = errors.Join(add("oci-layout", []byte(`{"imageLayoutVersion":"1.0.0"}`)), add("index.json", idx), add("manifest.json", m))
+	}
 	if err == nil {
 		err = tw.WriteHeader(&tar.Header{Name: "blobs/", Mode: 0o755, Typeflag: tar.TypeDir})
 	}
@@ -396,7 +418,97 @@ func addFile(tw *tar.Writer, path, name string) error {
 // PullOption tunes PullImage without changing what it moves.
 type PullOption func(*pullOpts)
 
-type pullOpts struct{ host map[string]struct{} }
+type pullOpts struct {
+	host   map[string]struct{}
+	source HostLayerSource
+}
+
+// HostLayerSource writes into dir (under blobs/sha256/) the plain, uncompressed layers whose diff ids
+// it is asked for and the host holds, and returns the path of each by diff id. It may return fewer
+// than asked for. PullImage trusts none of it: each file must be a regular file inside dir whose
+// sha256 is the diff id, or that layer is fetched from the store as if the host did not hold it.
+type HostLayerSource func(ctx context.Context, diffIDs []string, dir string) (map[string]string, error)
+
+// WithHostLayerSource makes the pull take the layers WithHostLayers says the host holds from the
+// source instead of the store, which then moves none of their bytes. Only for a host whose docker
+// load takes an archive of plain layers named by manifest.json (the classic image store): the
+// caller decides that. Without WithHostLayers it does nothing.
+func WithHostLayerSource(src HostLayerSource) PullOption {
+	return func(o *pullOpts) { o.source = src }
+}
+
+// takeHostLayers asks the source for the held layers and keeps each one it proves: a regular file
+// inside dir whose sha256 is the config's diff id. It returns the indexes of the layers taken, which
+// saved now names by their plain file. A source that fails, or a file that does not prove, leaves
+// those layers to the store (a mismatch is counted in st.Rejected); nothing here fails the pull.
+func (r *Registry) takeHostLayers(ctx context.Context, po pullOpts, m manifest, diffIDs []string, dir string, saved *savedImage, st *Stats) map[int]bool {
+	var want []string
+	asked := map[string]bool{}
+	for _, id := range diffIDs {
+		if _, ok := po.host[id]; ok && !asked[id] {
+			asked[id] = true
+			want = append(want, id)
+		}
+	}
+	got, err := po.source(ctx, want, dir)
+	if err != nil {
+		return nil
+	}
+	proven := map[string]string{}
+	for _, id := range want {
+		path, ok := got[id]
+		if !ok {
+			continue
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		if !fileHashesTo(path, id) {
+			if _, serr := os.Lstat(path); serr == nil {
+				st.Rejected++
+				_ = os.Remove(path)
+			}
+			continue
+		}
+		proven[id] = rel
+	}
+	skipped := map[int]bool{}
+	counted := map[string]bool{}
+	for i, id := range diffIDs {
+		rel, ok := proven[id]
+		if !ok {
+			continue
+		}
+		skipped[i] = true
+		saved.Layers[i] = rel
+		// Layers of one digest are fetched once, so they are skipped once.
+		if d := m.Layers[i]; !counted[d.Digest] {
+			counted[d.Digest] = true
+			st.Skipped++
+			st.SkippedBytes += d.Size
+		}
+	}
+	return skipped
+}
+
+// fileHashesTo says path is a regular file (not a link) whose sha256 is digest.
+func fileHashesTo(path, digest string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(path) //nolint:gosec // G304: a path the pull checked is inside its own directory
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	return "sha256:"+hex.EncodeToString(h.Sum(nil)) == digest
+}
 
 // WithHostLayers gives the diff ids (sha256 of each uncompressed layer) the host's Docker already
 // holds. The pull still moves every blob; it only reports in Stats how many layers and compressed
@@ -407,14 +519,15 @@ func WithHostLayers(diffIDs map[string]struct{}) PullOption {
 }
 
 // measureHostLayers reads the image config (its digest is checked by fetchBytes) and counts the
-// layers whose diff id the host holds. Measurement only: any failure leaves the counts at zero.
-func (r *Registry) measureHostLayers(ctx context.Context, repo string, m manifest, host map[string]struct{}, st *Stats) {
+// layers whose diff id the host holds, and returns the config's diff ids (nil when not measured).
+// Measurement only: any failure leaves the counts at zero.
+func (r *Registry) measureHostLayers(ctx context.Context, repo string, m manifest, host map[string]struct{}, st *Stats) []string {
 	if m.Config.Size > maxManifestBytes {
-		return
+		return nil
 	}
 	b, err := r.fetchBytes(ctx, repo, m.Config)
 	if err != nil {
-		return
+		return nil
 	}
 	var c struct {
 		RootFS struct {
@@ -422,14 +535,15 @@ func (r *Registry) measureHostLayers(ctx context.Context, repo string, m manifes
 		} `json:"rootfs"`
 	}
 	if json.Unmarshal(b, &c) != nil || len(c.RootFS.DiffIDs) != len(m.Layers) {
-		return
+		return nil
 	}
 	st.Measured = true
 	st.Layers = len(m.Layers)
 	for i, id := range c.RootFS.DiffIDs {
-		if _, ok := host[id]; ok {
+		if _, ok := host[id]; ok && digestRE.MatchString(id) {
 			st.HostLayers++
 			st.HostBytes += m.Layers[i].Size
 		}
 	}
+	return c.RootFS.DiffIDs
 }

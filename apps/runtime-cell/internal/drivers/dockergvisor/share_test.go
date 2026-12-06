@@ -27,6 +27,7 @@ type shareRegistry struct {
 	manifests map[string][]byte
 	uploads   int
 	gets      int
+	blobGets  []string // the digest of every blob GET served
 	down      bool
 	tamper    bool
 }
@@ -71,6 +72,7 @@ func (f *shareRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method != http.MethodHead {
+			f.blobGets = append(f.blobGets, p[i+len("/blobs/"):])
 			_, _ = w.Write(b)
 		}
 	case strings.Contains(p, "/manifests/"):

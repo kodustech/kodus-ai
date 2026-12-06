@@ -86,11 +86,18 @@ type Stats struct {
 	Bytes        int64
 	MovedBytes   int64
 	// Of an image pull given WithHostLayers: the image's layers, and how many of them (and their
-	// compressed bytes) the host already held. Measurement; the pull moves them all.
-	// Measured says the host's layers were compared; false is "not known", not "none held".
+	// compressed bytes) the host already held. Measured says the host's layers were compared; false
+	// is "not known", not "none held". The pull moves them all unless it is also given
+	// WithHostLayerSource.
 	Measured           bool
 	Layers, HostLayers int
 	HostBytes          int64
+	// Of a pull given WithHostLayerSource: the layers it took from the host instead of the store
+	// (Skipped) and the compressed bytes the store did not move for them (SkippedBytes; Bytes is what
+	// did move), and the layers the source offered whose bytes were not their diff id (Rejected, then
+	// fetched from the store).
+	Skipped, Rejected int
+	SkippedBytes      int64
 	// Of an image push (savePush fills them): the layers' plain size before they were gzipped
 	// (RawBytes; Bytes is what moved after), and the milliseconds each phase took, so a live push
 	// shows where the time goes.

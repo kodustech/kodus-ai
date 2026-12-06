@@ -236,6 +236,9 @@ type CLI struct {
 	// ExecRun runs a docker exec argv under host's limits; nil: the docker
 	// binary through kodyexec.RunArgv. Tests record.
 	ExecRun func(ctx context.Context, args []string, host kodyexec.Request) kodyexec.Result
+	// Stream runs the binary with its stdout written to w as it is produced (a `docker save` of a
+	// base image is read as it goes, never held); nil: the docker binary. Tests write a tar.
+	Stream func(ctx context.Context, w io.Writer, name string, args ...string) error
 }
 
 func (c CLI) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {

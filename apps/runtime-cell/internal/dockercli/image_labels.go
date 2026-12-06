@@ -55,11 +55,8 @@ var imageID = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 // hostLayerBatch is how many images one `docker image inspect` is given.
 const hostLayerBatch = 50
 
-// HostLayerDiffIDs is the set of layer diff ids (sha256 of each uncompressed layer) of every image
-// the daemon lists (dangling ones included, intermediate build images not: they share their layers
-// with an image that is listed). It never pulls. An image that disappears between the list and the
-// inspect fails only its batch of hostLayerBatch; the error is returned when no batch was read.
-func (c CLI) HostLayerDiffIDs(ctx context.Context) (map[string]struct{}, error) {
+// listImageIDs is the id of every image the daemon lists, each once.
+func (c CLI) listImageIDs(ctx context.Context) ([]string, error) {
 	out, err := c.run(ctx, nil, "image", "ls", "--no-trunc", "--format", "{{.ID}}")
 	if err != nil {
 		return nil, err
@@ -71,6 +68,18 @@ func (c CLI) HostLayerDiffIDs(ctx context.Context) (map[string]struct{}, error) 
 			seen[id] = true
 			ids = append(ids, id)
 		}
+	}
+	return ids, nil
+}
+
+// HostLayerDiffIDs is the set of layer diff ids (sha256 of each uncompressed layer) of every image
+// the daemon lists (dangling ones included, intermediate build images not: they share their layers
+// with an image that is listed). It never pulls. An image that disappears between the list and the
+// inspect fails only its batch of hostLayerBatch; the error is returned when no batch was read.
+func (c CLI) HostLayerDiffIDs(ctx context.Context) (map[string]struct{}, error) {
+	ids, err := c.listImageIDs(ctx)
+	if err != nil {
+		return nil, err
 	}
 	set := map[string]struct{}{}
 	var firstErr error

@@ -36,9 +36,19 @@ type memDocker struct {
 	// (an OOM-killed registry); registryLog is what its logs print.
 	registryState *dockercli.ContainerState
 	registryLog   string
-	// hostLayersErr is what HostLayerDiffIDs fails with; hostLayersHang makes it wait for its context.
+	// hostLayersErr is what HostLayerImages fails with; hostLayersHang makes it wait for its context.
 	hostLayersErr  error
 	hostLayersHang bool
+	// hostStore is the image store the daemon reports (empty: classic); hostStoreErr is what
+	// ImageStoreKind fails with.
+	hostStore    dockercli.StoreKind
+	hostStoreErr error
+	// extractErr is what ExtractHostLayers fails with; extractLie makes it write bytes that are not
+	// the layer's diff id; extracted counts the layers it wrote and extractCalls its calls.
+	extractErr   error
+	extractLie   bool
+	extracted    int
+	extractCalls int
 	// buildErr, when set, is what every RunBuild fails with.
 	buildErr error
 	// buildOutput is what every RunBuild prints, line by line, to the
@@ -618,7 +628,7 @@ func (m *memDocker) SaveImage(_ context.Context, ref, tarball string) error {
 		add(p, b)
 		return p
 	}
-	cfg := blob([]byte(`{"architecture":"amd64","os":"linux","rootfs":{"type":"layers"}}`))
+	cfg := blob([]byte(`{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":["` + diffIDOf(layer) + `"]}}`))
 	l := blob([]byte(layer))
 	manifest, _ := json.Marshal([]map[string]any{{"Config": cfg, "RepoTags": []string{ref}, "Layers": []string{l}}})
 	add("manifest.json", manifest)
@@ -855,8 +865,25 @@ func (m *memDocker) ContainerLogs(_ context.Context, name string, _ int) ([]byte
 	return []byte(m.registryLog), nil
 }
 
-// HostLayerDiffIDs: the in-memory daemon holds no layers.
-func (m *memDocker) HostLayerDiffIDs(ctx context.Context) (map[string]struct{}, error) {
+// diffIDOf is the diff id of a layer whose plain bytes are content.
+func diffIDOf(content string) string {
+	s := sha256.Sum256([]byte(content))
+	return "sha256:" + hex.EncodeToString(s[:])
+}
+
+// ImageStoreKind: classic unless the test says otherwise.
+func (m *memDocker) ImageStoreKind(context.Context) (dockercli.StoreKind, error) {
+	if m.hostStoreErr != nil {
+		return "", m.hostStoreErr
+	}
+	if m.hostStore != "" {
+		return m.hostStore, nil
+	}
+	return dockercli.StoreClassic, nil
+}
+
+// HostLayerImages: each image the in-memory daemon holds has one layer, named by its diff id.
+func (m *memDocker) HostLayerImages(ctx context.Context) (map[string][]string, error) {
 	if m.hostLayersHang {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -864,5 +891,41 @@ func (m *memDocker) HostLayerDiffIDs(ctx context.Context) (map[string]struct{}, 
 	if m.hostLayersErr != nil {
 		return nil, m.hostLayersErr
 	}
-	return map[string]struct{}{}, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	index := map[string][]string{}
+	for ref, content := range m.layers {
+		if m.images[ref] {
+			index[diffIDOf(content)] = append(index[diffIDOf(content)], ref)
+		}
+	}
+	return index, nil
+}
+
+// ExtractHostLayers writes each wanted layer the daemon holds, plain, under dir/blobs/sha256.
+func (m *memDocker) ExtractHostLayers(_ context.Context, index map[string][]string, want []string, dir string) (map[string]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.extractCalls++
+	if m.extractErr != nil {
+		return nil, m.extractErr
+	}
+	got := map[string]string{}
+	for _, id := range want {
+		refs := index[id]
+		if len(refs) == 0 {
+			continue
+		}
+		content := m.layers[refs[0]]
+		if m.extractLie {
+			content = "bytes that are not the layer"
+		}
+		p := filepath.Join(dir, "blobs", "sha256", strings.TrimPrefix(id, "sha256:"))
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			return nil, err
+		}
+		got[id] = p
+		m.extracted++
+	}
+	return got, nil
 }

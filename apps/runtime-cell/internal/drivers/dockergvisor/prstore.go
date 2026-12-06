@@ -147,13 +147,38 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 	defer cancel()
 	began := time.Now()
 	var opts []remotecache.PullOption
-	// Measurement only, under its own short deadline: a wedged daemon listing never holds the pull.
+	// What the host holds, and which image store it keeps it in, are read under their own short
+	// deadline: a wedged daemon never holds the pull. A layer the host holds is taken from the host
+	// only on the classic store; any other answer, or none, leaves the pull whole, as it was.
 	hctx, hcancel := context.WithTimeout(pctx, hostLayersTimeout)
-	set, herr := d.d.HostLayerDiffIDs(hctx)
+	index, herr := d.d.HostLayerImages(hctx)
+	store, serr := d.d.ImageStoreKind(hctx)
 	hcancel()
+	skip := ""
 	if herr == nil {
+		set := make(map[string]struct{}, len(index))
+		for id := range index {
+			set[id] = struct{}{}
+		}
 		opts = append(opts, remotecache.WithHostLayers(set))
+		switch {
+		case serr != nil:
+			skip, store = "store_unknown", "unknown"
+			log.Warn("build.pr_image.store_failed", "err", serr)
+		case store != dockercli.StoreClassic:
+			skip = "store_not_classic"
+		default:
+			skip = ""
+			opts = append(opts, remotecache.WithHostLayerSource(func(ctx context.Context, want []string, dir string) (map[string]string, error) {
+				got, err := d.d.ExtractHostLayers(ctx, index, want, dir)
+				if err != nil {
+					log.Warn("build.pr_image.hostlayers_failed", "err", err)
+				}
+				return got, err
+			}))
+		}
 	} else {
+		skip = "hostlayers_failed"
 		log.Warn("build.pr_image.hostlayers_failed", "err", herr)
 	}
 	st, err := reg.PullImage(pctx, remotecache.ImageKey{Org: org, Env: env, Fingerprint: fp, Repo: repo.Name}, digest, tarball, tag, opts...)
@@ -170,7 +195,10 @@ func (d *Driver) takePR(ctx context.Context, ref driver.MachineRef, service, fp,
 		log.Warn("build.pr_image.failed", "digest", digest, "ms", time.Since(began).Milliseconds(), "alarm", errors.Is(err, remotecache.ErrDigestMismatch), "err", err)
 		return false, why
 	}
-	log.Info("build.pr_image.pulled", "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes, "measured", st.Measured, "layers", st.Layers, "hostLayers", st.HostLayers, "hostBytes", st.HostBytes, "ms", time.Since(began).Milliseconds())
+	// bytes is what crossed the network; skippedBytes is the compressed size of the layers the host
+	// supplied instead (zero with skip set: the reason none was).
+	log.Info("build.pr_image.pulled", "digest", digest, "blobs", st.Blobs, "bytes", st.Bytes, "measured", st.Measured, "layers", st.Layers, "hostLayers", st.HostLayers, "hostBytes", st.HostBytes,
+		"store", string(store), "skippedLayers", st.Skipped, "skippedBytes", st.SkippedBytes, "rejectedLayers", st.Rejected, "skip", skip, "ms", time.Since(began).Milliseconds())
 	return true, ""
 }
 
