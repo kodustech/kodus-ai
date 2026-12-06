@@ -105,7 +105,7 @@ describe("the settings, read while their section is closed", () => {
                 }),
             ),
         ).toBe(
-            "Large machines · forks do not run · no machine kept ready · 2 approved outbound hosts",
+            "L machines · forks do not run · no machine kept ready · 2 approved outbound hosts",
         );
     });
 
