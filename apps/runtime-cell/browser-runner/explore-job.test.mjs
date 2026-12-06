@@ -18,7 +18,7 @@ function fake({failure,deny,redirect=false,frames=1,targets=1,huge=false,content
   if(failure&&requestCount===failure){const e=new Error('PRIVATE stderr');e.status='timeout';throw e}
   if(tokens[0]==='open'&&(deny||redirect)){
    const response={status:()=>redirect?302:200,headers:()=>({}),dispose:async()=>calls.push(['response.dispose'])};
-   await route({request:()=>({url:()=>deny?'http://app.kody.internal:9999/leak':origin+'/',frame:()=>({page:()=>page})}),abort:async()=>calls.push(['abort']),fetch:async()=>{calls.push(['fetch']);return response},fulfill:async()=>calls.push(['fulfill'])});
+   await route({request:()=>({url:()=>deny?'http://other.kody.internal:3000/leak':origin+'/',frame:()=>({page:()=>page})}),abort:async()=>calls.push(['abort']),fetch:async()=>{calls.push(['fetch']);return response},fulfill:async()=>calls.push(['fulfill'])});
   }
   if(tokens[0]==='snapshot'&&tokens.includes('-i'))return {snapshot:huge?'x'.repeat(9000):'- textbox Name [ref=e1]',refs:{e1:{role:'textbox',name:'Name'}}};
   if(tokens[0]==='snapshot'){if(contentError)throw contentError;return {snapshot:content,refs:{e1:{role:'textbox',name:'Name'}}};}

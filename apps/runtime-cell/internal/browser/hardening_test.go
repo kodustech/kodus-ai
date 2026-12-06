@@ -420,3 +420,25 @@ func TestPublicThirdParty(t *testing.T) {
 		}
 	}
 }
+
+// A request the page made by loopback (the Firebase auth emulator at 127.0.0.1:9099) is fetched from the app's own
+// service (network-guard.mjs serviceURL): answered, it stays in the HAR and in the network list as the page made it.
+func TestAnAnsweredLoopbackHAREntryIsKept(t *testing.T) {
+	var doc map[string]any
+	_ = json.Unmarshal(harJSON(), &doc)
+	log := doc["log"].(map[string]any)
+	own := "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"
+	log["entries"] = append(log["entries"].([]any), map[string]any{"startedDateTime": t0.Format(time.RFC3339Nano), "time": 12, "request": map[string]any{"method": "POST", "url": own + "?key=fake"}, "response": map[string]any{"status": 200}})
+	har, _ := json.Marshal(doc)
+	out := &Outcome{Browser: &protocol.BrowserResult{}}
+	if err := newCapture(nil, nil).har(Request{Spec: RunSpec{Port: 3000}, T0: t0}, har, out, true); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, n := range out.Browser.Network {
+		found = found || (n.URL == own && n.Method == "POST" && n.Status == 200)
+	}
+	if !found || len(out.Artifacts) != 1 {
+		t.Fatalf("network %+v artifacts %d dropped %v", out.Browser.Network, len(out.Artifacts), out.Dropped)
+	}
+}

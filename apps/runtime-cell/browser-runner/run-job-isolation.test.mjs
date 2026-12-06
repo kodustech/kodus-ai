@@ -10,7 +10,7 @@ const job={evidence:'lean',steps:[{goto:'/'},{screenshot:'after-navigation'}],or
 function fixture({redirect=false,popup=false,websocket=false,foreign=false,denyDuringClose=false,delayedFetchRejection=false}={}){
  const calls=[];let route,wsHandler,time=0,rejectFetch;
  const context=new EventEmitter(),page=new EventEmitter(),other={close:async()=>calls.push('popup.close')};
- const request={url:()=>foreign?'http://app.kody.internal:9999/leak':origin+'/',frame:()=>({page:()=>popup?other:page}),postDataBuffer:()=>null};
+ const request={url:()=>foreign?'http://other.kody.internal:3000/leak':origin+'/',frame:()=>({page:()=>popup?other:page}),postDataBuffer:()=>null};
  const response={status:()=>redirect?302:200,headers:()=>({}),body:async()=>Buffer.from('owned'),dispose:async()=>calls.push('dispose')};
  const routed={request:()=>request,continue:async()=>calls.push('unsafe.continue'),abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);if(delayedFetchRejection)return new Promise((_,reject)=>{rejectFetch=reject});return response},fulfill:async()=>calls.push('fulfill')};
  page.goto=async()=>{calls.push('goto');if(websocket){if(wsHandler)wsHandler({url:()=>'ws://app.kody.internal:9999/',close:()=>calls.push('websocket.close')});else calls.push('unsafe.websocket');}else if(delayedFetchRejection){void route(routed);}else await route(routed);};

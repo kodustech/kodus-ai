@@ -16,8 +16,8 @@ test('allowed HTTP uses one zero-redirect fetch and disposes response',async()=>
 for(const [name,response]of[['redirect',{status:()=>302}],['large headers',{headers:()=>({'x-large':'x'.repeat(32769)})}],['large body',{body:async()=>Buffer.alloc(8*1024*1024+1)}]])test(`refuses ${name}, disposes response and retains a terminal denial`,async()=>{
  const f=await fixture(response);await f.handle();assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);assert.ok(f.calls.includes('abort'));assert.ok(f.calls.includes('dispose'));assert.ok(!f.calls.includes('fulfill'));await f.handle();assert.equal(f.denials(),1);assert.equal(f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch').length,1);
 });
-test('foreign port/page and oversized post are denied before any upstream',async()=>{
- for(const request of[{url:'http://app.kody.internal:9999/'},{owner:{}},{post:Buffer.alloc(1024*1024+1)}]){const f=await fixture();await f.handle(request);assert.throws(()=>f.guard.check());assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));}
+test('foreign host/page and oversized post are denied before any upstream',async()=>{
+ for(const request of[{url:'http://other.kody.internal:3000/'},{owner:{}},{post:Buffer.alloc(1024*1024+1)}]){const f=await fixture();await f.handle(request);assert.throws(()=>f.guard.check());assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));}
 });
 const socket=(f,url)=>({url:()=>url,connectToServer:()=>{f.calls.push(['ws.connect',url]);return {}},close:async()=>f.calls.push('ws.close')});
 // demo-nextjs#2: the dev server's reload channel is a WebSocket to the app itself; refusing it lost every round.
@@ -62,7 +62,22 @@ for(const url of['https://unpkg.com/leaflet@1.9.4/dist/leaflet.js','https://www.
  assert.equal(f.denials(),0);assert.ok(f.calls.includes('abort'));assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));assert.deepEqual(blocked,[new URL(url).host]);
  await f.handle();f.guard.check();assert.ok(f.calls.includes('fulfill'));
 });
-// What could be the app's own backend stays terminal: an aborted call to it would make both sides look alike.
-for(const url of['http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts','http://localhost:5001/','http://10.0.0.7/','http://cypress:8080/','http://api.kody.internal/','http://other.kody.internal:3000/','http://[::1]:9099/','http://svc.local/'])test(`a request to ${url} is still terminal`,async()=>{
- const f=await fixture();await f.handle({url});assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);
+// The Firebase emulators, a dev API on another port: the page calls its own machine by loopback, or the app's host on
+// another port. Each is the app's own service at that port, so it is fetched there and answered inside the claim.
+for(const [url,target]of[
+ ['http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake','http://app.kody.internal:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake'],
+ ['http://localhost:5001/proj/us-central1/api','http://app.kody.internal:5001/proj/us-central1/api'],
+ ['http://[::1]:9093/google.firestore.v1.Firestore/Listen/channel','http://app.kody.internal:9093/google.firestore.v1.Firestore/Listen/channel'],
+ ['http://app.kody.internal:9099/emulator/v1/projects/p/config','http://app.kody.internal:9099/emulator/v1/projects/p/config'],
+ ['http://LOCALHOST/','http://app.kody.internal/'],
+])test(`a request to ${url} is fetched from the app's service at ${new URL(target).host}`,async()=>{
+ const f=await fixture();await f.handle({url});f.guard.check();
+ assert.equal(f.denials(),0);assert.deepEqual(f.calls.filter(c=>Array.isArray(c)),[['fetch',{...(target===url?{}:{url:target}),maxRedirects:0,timeout:3000}]]);assert.ok(f.calls.includes('fulfill'));
+});
+test('a loopback request from another page, or past the fence, is still terminal',async()=>{
+ const f=await fixture();await f.handle({url:'http://127.0.0.1:9099/',owner:{}});assert.throws(()=>f.guard.check());assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));
+});
+// What could be another service's backend stays terminal: an aborted call to it would make both sides look alike.
+for(const url of['http://10.0.0.7/','http://cypress:8080/','http://api.kody.internal/','http://other.kody.internal:3000/','http://svc.local/','https://127.0.0.1:9099/','https://app.kody.internal:3000/','http://user:pw@127.0.0.1:9099/','http://user:pw@app.kody.internal:3000/','http://foo.localhost:3000/'])test(`a request to ${url} is still terminal`,async()=>{
+ const f=await fixture();await f.handle({url});assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));
 });

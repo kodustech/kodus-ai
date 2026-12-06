@@ -24,6 +24,18 @@ export function publicThirdParty(url,app){
     const tld=host.slice(host.lastIndexOf('.')+1);
     return /^[a-z]{2,63}$/.test(tld)&&!PRIVATE_SUFFIX.has(tld);
 }
+const LOOPBACK=new Set(['127.0.0.1','localhost','[::1]']);
+/**
+ * Where a request to the app's own service is fetched, or null for any other. In the claim each service is its own
+ * host, so a page calling its own machine (127.0.0.1, localhost: the Firebase emulators, a dev API) or the app's host
+ * on another port means the app's service at that port: fetched from it, answered inside the claim.
+ */
+export function serviceURL(url,app){
+    if(url.protocol!=='http:'||url.username||url.password)return null;
+    const host=url.hostname.toLowerCase();
+    if(host!==app.hostname.toLowerCase()&&!LOOPBACK.has(host))return null;
+    return `http://${app.hostname}${url.port?':'+url.port:''}${url.pathname}${url.search}`;
+}
 export async function installNetworkGuard(context,{origin,remaining,onDenied=()=>{},onBlocked=()=>{},setTimer=setTimeout,clearTimer=clearTimeout}){
     const app=new URL(origin);
     if(app.protocol!=='http:'||app.origin!==origin)throw new NetworkPolicyError();
@@ -44,9 +56,10 @@ export async function installNetworkGuard(context,{origin,remaining,onDenied=()=
         try{
             const req=route.request(),url=new URL(req.url());
             if(!denied&&!fenced&&owned&&req.frame().page()===owned&&(url.protocol==='http:'||url.protocol==='https:')&&publicThirdParty(url,app)){onBlocked(url.host);await abort(route);return;}
-            if(denied||fenced||!owned||req.frame().page()!==owned||url.protocol!=='http:'||url.origin!==app.origin){deny();await abort(route);return;}
+            const target=serviceURL(url,app);
+            if(denied||fenced||!owned||req.frame().page()!==owned||!target){deny();await abort(route);return;}
             if((req.postDataBuffer?.()?.length??0)>1024*1024){deny();await abort(route);return;}
-            response=await route.fetch({maxRedirects:0,timeout:Math.max(1,Math.min(UPSTREAM_TIMEOUT_MS,remaining()))});
+            response=await route.fetch({...(target===req.url()?{}:{url:target}),maxRedirects:0,timeout:Math.max(1,Math.min(UPSTREAM_TIMEOUT_MS,remaining()))});
             const headers=response.headers(),headerBytes=Object.entries(headers).reduce((n,[k,v])=>n+k.length+String(v).length,0);
             if((response.status()>=300&&response.status()<400)||headerBytes>32768||Number(headers['content-length']??0)>8*1024*1024){deny();await abort(route);return;}
             // APIRequestContext buffers before these checks. The container's

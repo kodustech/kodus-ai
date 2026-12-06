@@ -4,9 +4,11 @@
 // here. stdout: one tar stream with result.json, screenshot-N.png,
 // video.webm, trace.zip and har.json in full mode. stderr: the runner's own log lines.
 //
-// The page may only reach the app's origin: Chromium resolves no other name
-// (--host-resolver-rules), every request to another origin is aborted, and
-// service workers and downloads are off. The container network is the outer
+// The page may only reach the app's service: Chromium resolves no other name
+// (--host-resolver-rules); a request to its own machine (127.0.0.1, localhost)
+// or the app's host on another port is fetched from that service at that port,
+// a public third-party host is aborted, anything else ends the round; service
+// workers and downloads are off. The container network is the outer
 // lock (the cell's egress refuses this container as a source).
 
 import { chromium } from 'playwright-core';
