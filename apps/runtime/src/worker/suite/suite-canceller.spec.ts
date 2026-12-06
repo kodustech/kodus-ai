@@ -44,3 +44,37 @@ describe('cancelling the suites of a pull request', () => {
         expect(cancelled).toEqual(['b']);
     });
 });
+
+// Any suite run can be cancelled by its id (a baseline has no PR): the workflow is stopped and the row is closed, so neither
+// a hand-made state change nor a missing workflow leaves a live suite behind.
+describe('cancelling one suite run', () => {
+    function one(open: boolean, fail = false) {
+        const cancelled: string[] = [];
+        const closed: string[] = [];
+        const canceller = new SuiteCanceller(
+            { livePullRequestRuns: async () => [] },
+            { cancelSuite: async (id: string) => { if (fail) throw new Error('dbos down'); cancelled.push(id); } },
+            { endRun: async (_org: string, id: string) => { closed.push(id); return open; } },
+        );
+        return { canceller, cancelled, closed };
+    }
+
+    it('cancels the workflow and closes the row of a baseline', async () => {
+        const w = one(true);
+        expect(await w.canceller.cancelRun({ organizationId: 'org-a', suiteRunId: 'base-1' })).toBe(true);
+        expect(w.cancelled).toEqual(['base-1']);
+        expect(w.closed).toEqual(['base-1']);
+    });
+
+    it('still closes the row when the workflow cannot be cancelled', async () => {
+        const w = one(true, true);
+        await expect(w.canceller.cancelRun({ organizationId: 'org-a', suiteRunId: 'base-1' })).resolves.toBe(true);
+        expect(w.closed).toEqual(['base-1']);
+    });
+
+    it('cancels the workflow of a row somebody already ended by hand', async () => {
+        const w = one(false);
+        expect(await w.canceller.cancelRun({ organizationId: 'org-a', suiteRunId: 'base-1' })).toBe(false);
+        expect(w.cancelled).toEqual(['base-1']);
+    });
+});

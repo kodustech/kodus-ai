@@ -5,6 +5,11 @@ export interface LiveSuiteRuns {
     livePullRequestRuns(organizationId: string, repositoryId: string, prNumber: number, keepHead?: string): Promise<Array<{ suiteRunId: string; mode: SuiteMode }>>;
 }
 
+/** What cancelling one run asks of the store: close the row cancelled if it is still live; true when it was live. */
+export interface SuiteRunEnder {
+    endRun(organizationId: string, suiteRunId: string): Promise<boolean>;
+}
+
 /** What it asks of the engine: stop the suite's workflow. */
 export interface SuiteWorkflowCanceller {
     cancelSuite(suiteRunId: string): Promise<void>;
@@ -21,7 +26,19 @@ export class SuiteCanceller {
     constructor(
         private readonly runs: LiveSuiteRuns,
         private readonly workflows: SuiteWorkflowCanceller,
+        private readonly ender?: SuiteRunEnder,
     ) {}
+
+    /**
+     * Cancels one suite run by id, of any mode (a baseline has no PR, so only this reaches it): the workflow is stopped, which
+     * makes the engine release its claims and end its demand, and the row is closed cancelled. Both are tried, neither waits on
+     * the other: a row ended by hand still has its workflow stopped, and a workflow that cannot be reached still has its row closed.
+     * True when the row was live.
+     */
+    async cancelRun(input: { organizationId: string; suiteRunId: string }): Promise<boolean> {
+        await this.workflows.cancelSuite(input.suiteRunId).catch(() => undefined);
+        return (await this.ender?.endRun(input.organizationId, input.suiteRunId)) ?? false;
+    }
 
     /** How many suites were cancelled. */
     async cancelPullRequest(input: { organizationId: string; repositoryId: string; prNumber: number; keepHead?: string }): Promise<number> {

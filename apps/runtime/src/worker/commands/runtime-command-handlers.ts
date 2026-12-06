@@ -39,7 +39,7 @@ import { OrganizationPurgeRequestedHandler } from './organization-purge.handler'
 import type { RunEngine } from './run-engine.port';
 import { type PullRequestPreviews, RunCancelRequestedHandler, RunRequestedHandler, type SuiteCancelPort } from './run-requested.handler';
 import { SUITE_BASELINE_REQUESTS, SUITE_RUNS, SUITE_SELECTION_STATE } from '../suite/suite-service';
-import { type LiveSuiteRuns, SuiteCanceller } from '../suite/suite-canceller';
+import { type LiveSuiteRuns, SuiteCanceller, type SuiteRunEnder } from '../suite/suite-canceller';
 import { SuiteRequestedHandler, type SuiteStarter } from './suite-requested.handler';
 import { SuiteRetriedHandler, type SuiteRetryRuns } from './suite-retried.handler';
 import { SuiteBaselineSkippedHandler, type SuiteBaselineRequestWrites } from './suite-baseline-skipped.handler';
@@ -170,7 +170,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
         releaser: ClaimReleaser,
         evidence: EvidenceStore | null,
         cells: CellDataPurger,
-        suiteRuns: SuiteRetryRuns & LiveSuiteRuns,
+        suiteRuns: SuiteRetryRuns & LiveSuiteRuns & SuiteRunEnder,
         suiteSelection: SuiteSelectionWrites,
         suiteBaselineRequests: SuiteBaselineRequestWrites,
         catalog: PgSuiteQuarantine,
@@ -198,7 +198,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
             suiteSelection,
             suiteBaselineRequests,
             // A new head or a closed PR cancels the suites of the PR that are for another head, as it cancels its Runs.
-            suiteCancel: new SuiteCanceller(suiteRuns, { cancelSuite: async (id) => void (await engine.cancelSuite?.(id)) }),
+            suiteCancel: new SuiteCanceller(suiteRuns, { cancelSuite: async (id) => void (await engine.cancelSuite?.(id)) }, suiteRuns),
             warn: (msg, meta) => logger.warn({ msg, ...meta }),
         });
     },

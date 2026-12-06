@@ -412,6 +412,8 @@ interface RunCtx {
     environmentDown: Set<string>;
     /** Aborted when fail fast stops the first pass: every shard's command is stopped. */
     stop: AbortController;
+    /** Aborted when the run's own row is found ended (an operator marked it cancelled by hand): read as a cancel, so the run stops asking for hosts. */
+    halted: AbortController;
     /** The specs fail fast left unrun: they are `not_run` and are not given a fresh host either. */
     skipped: Set<string>;
     /** Specs stopped at the recipe's spec cap: `not_run` with the cause `spec_timeout`, and no fresh host. */
@@ -530,6 +532,7 @@ export class SuiteEngine {
             finished: [],
             environmentDown: new Set(),
             stop: new AbortController(),
+            halted: new AbortController(),
             skipped: new Set(),
             specTimedOut: new Set(),
             shardCapped: new Set(),
@@ -707,15 +710,26 @@ export class SuiteEngine {
         return turn;
     }
 
+    /** True (and the run halted) when the run's own row has ended while the run still lives: someone closed it from outside the engine. A read that fails says nothing. */
+    private async rowEnded(ctx: RunCtx): Promise<boolean> {
+        const row = await this.d.runs.get(ctx.req.organizationId, ctx.req.suiteRunId).catch((e: unknown) => { degrade('suite_demand', e); return undefined; });
+        if (!row || !row.finishedAt) return false;
+        ctx.halted.abort();
+        this.d.log?.({ msg: 'suite.row_ended_by_hand', suiteRunId: ctx.req.suiteRunId, 'kodus.organization.id': ctx.req.organizationId, state: row.state });
+        return true;
+    }
+
     private async requestDemand(ctx: RunCtx, shards: readonly number[]): Promise<void> {
         await this.d.demand.request({ organizationId: ctx.req.organizationId, environmentId: ctx.req.environmentId, suiteRunId: ctx.req.suiteRunId, shards });
         ctx.lastDemandAt = this.d.clock.now();
     }
 
     private async keepDemand(ctx: RunCtx): Promise<void> {
-        if (this.d.clock.now() - ctx.lastDemandAt < DEMAND_REFRESH_MS || ctx.demandShards.size === 0) return;
+        if (this.d.clock.now() - ctx.lastDemandAt < DEMAND_REFRESH_MS || ctx.demandShards.size === 0 || this.cancelled(ctx)) return;
         // Taken before the call: shards waiting side by side ask once per pace, not once each.
         ctx.lastDemandAt = this.d.clock.now();
+        // A row ended by hand is a cancel: the demand is not asked for again, and the run winds down as a cancelled one.
+        if (await this.rowEnded(ctx)) return;
         await this.requestDemand(ctx, [...ctx.demandShards]);
     }
 
@@ -762,7 +776,7 @@ export class SuiteEngine {
         for (;;) {
             const status = await this.d.demand.status();
             const state = (s: number) => status.find((h) => h.shard === s)?.state ?? 'starting';
-            if (ctx.inputs.signal?.aborted) {
+            if (this.cancelled(ctx)) {
                 ctx.lastHostWait = { code: 'cancelled', detail: 'the run was cancelled while it waited for a host' };
                 return [];
             }
@@ -1489,12 +1503,12 @@ export class SuiteEngine {
     }
 
     private cancelled(ctx: RunCtx): boolean {
-        return !!ctx.inputs.signal?.aborted;
+        return !!ctx.inputs.signal?.aborted || ctx.halted.signal.aborted;
     }
 
     /** What stops a command: the cancel of the whole suite, and, in the first pass of a PR run, fail fast. */
     private signalOf(ctx: RunCtx, col: Pick<Collector, 'phase' | 'shard' | 'abort'>): { signal?: AbortSignal } {
-        const signals = [ctx.inputs.signal, this.failsFast(ctx, col) ? ctx.stop.signal : undefined, col.abort?.signal].filter((x): x is AbortSignal => !!x);
+        const signals = [ctx.inputs.signal, ctx.halted.signal, this.failsFast(ctx, col) ? ctx.stop.signal : undefined, col.abort?.signal].filter((x): x is AbortSignal => !!x);
         return signals.length === 0 ? {} : { signal: signals.length === 1 ? signals[0] : AbortSignal.any(signals) };
     }
 

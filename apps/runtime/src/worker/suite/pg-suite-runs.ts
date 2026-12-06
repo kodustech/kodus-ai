@@ -182,6 +182,12 @@ export class PgSuiteRuns {
         );
     }
 
+    /** Closes a run that has not ended as `cancelled` (what a person or the API asks of any suite run); true when it was live. The engine of a live workflow sees its row ended and winds down. */
+    async endRun(organizationId: string, suiteRunId: string): Promise<boolean> {
+        const r = await this.pool.query(`UPDATE runtime.runtime_suite_runs SET state = 'cancelled', finished_at = now(), updated_at = now() WHERE organization_id = $1 AND suite_run_id = $2 AND finished_at IS NULL`, [organizationId, suiteRunId]);
+        return (r.rowCount ?? 0) > 0;
+    }
+
     /** The specs each shard runs; a shard planned again keeps its row and takes the new list. */
     async savePlan(organizationId: string, suiteRunId: string, shards: readonly SuiteShardPlan[]): Promise<void> {
         if (shards.length === 0) return;

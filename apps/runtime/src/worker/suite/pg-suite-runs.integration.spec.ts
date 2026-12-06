@@ -226,6 +226,19 @@ const run: SuiteRunRecord = {
         expect(await ids()).toEqual(['r-new', 'r-old']);
     });
 
+    it('ending a run closes a live one cancelled once, of any mode, and leaves an ended run, another organization and an unknown id alone', async () => {
+        await store.create({ ...run, suiteRunId: 'r-base', mode: 'baseline', prNumber: undefined, prSha: undefined, mergeBase: undefined });
+        await store.create({ ...run, suiteRunId: 'r-done' });
+        await store.finish('org-a', 'r-done', 'passed', new Date());
+        expect(await store.endRun('org-b', 'r-base')).toBe(false);
+        expect(await store.endRun('org-a', 'r-base')).toBe(true);
+        expect(await store.endRun('org-a', 'r-base')).toBe(false);
+        expect(await store.endRun('org-a', 'r-done')).toBe(false);
+        expect(await store.endRun('org-a', 'nope')).toBe(false);
+        expect((await store.get('org-a', 'r-base'))).toMatchObject({ state: 'cancelled' });
+        expect((await store.get('org-a', 'r-done'))!.state).toBe('passed');
+    });
+
     it('closing the shards of an ended run finishes the ones still planned or running, keeps the time of one that finished, and touches no other run or organization', async () => {
         await store.create(run);
         await store.create({ ...run, suiteRunId: 'r-other' });

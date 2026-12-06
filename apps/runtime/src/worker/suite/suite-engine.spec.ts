@@ -484,6 +484,24 @@ describe('the first pass of a suite run', () => {
             expect(w.clock.now() - started).toBeLessThan(5 * MIN);
         });
 
+        // Dev 2026-12-06: an operator marked the row cancelled by hand; the workflow kept renewing its demand and held the only host slot.
+        it('a row ended by hand while the suite runs: it stops renewing its demand, takes no claim and gives the demand back', async () => {
+            const w = world({ specs: Object.fromEntries(names.map((n) => [n, { ms: 10 * MIN }])) }, { maxShards: 1 });
+            w.demand.queuedUntil = w.clock.now() + 50 * MIN;
+            const sleep = w.clock.sleep;
+            let polls = 0;
+            w.clock.sleep = async (ms) => {
+                await sleep(ms);
+                if (++polls === 20) await w.runs.finish(ORG, 'sr-1', 'cancelled', new Date(w.clock.now()));
+            };
+            const out = await w.engine.run(request(), w.inputs(names));
+            expect(out.state).toBe('cancelled');
+            expect(w.cell.acquires).toEqual([]);
+            expect(w.demand.ended).toBe(1);
+            // 20 polls of 5 s: the demand was renewed before the row ended and not after (45 s pace).
+            expect(w.demand.requested.length).toBeLessThanOrEqual(3);
+        });
+
         it('a cancel before the hosts came takes no claim at all', async () => {
             const w = world({ specs: { 'a.cy.ts': {} } }, { maxShards: 1 });
             const stop = new AbortController();
