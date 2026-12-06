@@ -7,6 +7,7 @@ import {
     authorsByPr,
     gapFate,
     type GapFate,
+    metTask,
     standingPerPr,
     newestFirst,
     notChecked,
@@ -85,10 +86,9 @@ const notCheckedFor =
 // prototype key (`constructor`, `__proto__`) and call it.
 const RULES = new Map<string, Rule>(
     Object.entries({
-        met: (run) =>
-            run.outcome === 'validated' && run.passed ? [] : undefined,
+        met: (run) => (metTask(run) ? [] : undefined),
         not_met: (run) =>
-            run.outcome === 'validated' && !run.passed
+            run.outcome === 'validated' && !metTask(run)
                 ? requirementsWhere(
                       run,
                       (r) =>
