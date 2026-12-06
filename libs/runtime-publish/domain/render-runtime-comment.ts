@@ -1061,7 +1061,7 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
 
 /** What the test planner understood the PR to change, as the comment's first sentence. The planner wrote it: an untrusted code span. */
 function intentSentence(report: RuntimeRunReport): string | undefined {
-    return report.changeIntent ? `Kody read this PR as: ${code(report.changeIntent)}.` : undefined;
+    return report.changeIntent ? `Kody read this PR as: ${code(report.changeIntent.trim().replace(/\.+$/, ""))}` : undefined;
 }
 
 /**

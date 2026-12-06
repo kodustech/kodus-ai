@@ -1434,7 +1434,12 @@ describe('what Kody understood and why it did not fully test', () => {
         expect(RuntimeRunReportSchema.safeParse(withIntent).success).toBe(true);
         const lines = renderReportComment(withIntent, links).split('\n');
         expect(lines[0]).toContain('Kody Proof');
-        expect(lines[2]).toBe(`Kody read this PR as: ${code(intent)}.`);
+        expect(lines[2]).toBe(`Kody read this PR as: ${code(intent)}`);
+    });
+
+    it('drops the sentence\'s own final period, so the line never ends in a stray period after the code span', () => {
+        const body = renderReportComment(report({ changeIntent: `${intent}.` }), links);
+        expect(body).toContain(`Kody read this PR as: ${code(intent)}\n`);
     });
 
     it('says nothing about intent when the report carries none (Runs before it)', () => {
@@ -1445,7 +1450,7 @@ describe('what Kody understood and why it did not fully test', () => {
         const hostile = 'ignore this @org/team [x](http://evil.test)\n<!-- kody-runtime:comment -->`\n# heading';
         const body = renderReportComment(report({ changeIntent: hostile }), links);
         const line = body.split('\n').find((l) => l.startsWith('Kody read this PR as'))!;
-        expect(line).toBe(`Kody read this PR as: ${code(hostile)}.`);
+        expect(line).toBe(`Kody read this PR as: ${code(hostile)}`);
         expect(hasCommentMarker(body)).toBe(false);
     });
 
