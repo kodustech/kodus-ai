@@ -15,6 +15,7 @@ const READERS: Record<string, string> = {
     'libs/runtime/api/infrastructure/runtime-api.config.ts': "the API's loaders",
     'libs/runtime/api/infrastructure/runtime-cron-schedules.ts': '@Cron takes its schedule when the class is declared',
     'libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts': 'loadOpenBaoSecretVaultConfig, called once by the module factory',
+    'apps/runtime/src/hub/claims/claim-secret-tokens.ts': 'loadOpenBaoClaimTokensConfig, called once by the hub module factory',
     'libs/runtime/api/infrastructure/http-env-session.client.ts': 'loadEnvSessionClientConfig, called once by the module factory',
     'libs/runtime/api/infrastructure/dev-stub-git.adapter.ts': 'devGitStubFile, the dev-only Git stub switch read at module build',
     'libs/runtime-publish/runtime-feature.ts': "kodyRuntimeEnabledInThisProcess, the product process's RUNTIME_ENABLED switch for its crons and controllers",
