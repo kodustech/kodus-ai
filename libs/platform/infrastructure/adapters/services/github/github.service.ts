@@ -1016,12 +1016,22 @@ export class GithubService
 
             const user = await userOctokit.rest.users.getAuthenticated();
 
-            const orgs = await userOctokit.rest.orgs.listForAuthenticatedUser();
-
-            const accountLogin = orgs?.data[0]?.login || user.data.login;
-
-            // Detectar tipo de conta: se tem orgs é organização, senão é conta pessoal
-            const accountType = orgs?.data[0]?.login ? 'organization' : 'user';
+            const organizations = await userOctokit.paginate(
+                userOctokit.rest.orgs.listForAuthenticatedUser,
+                { per_page: 100 },
+            );
+            const requestedLogin = params.organizationLogin;
+            const organization = requestedLogin === undefined
+                ? organizations[0]
+                : organizations.find(({ login }) =>
+                      typeof requestedLogin === 'string' &&
+                      login.toLowerCase() === requestedLogin.trim().toLowerCase(),
+                  );
+            if (requestedLogin !== undefined && !organization) {
+                throw new BadRequestException('The token does not list the requested GitHub organization.');
+            }
+            const accountLogin = organization?.login ?? user.data.login;
+            const accountType = organization ? 'organization' : 'user';
 
             const encryptedPAT = encrypt(token);
 
