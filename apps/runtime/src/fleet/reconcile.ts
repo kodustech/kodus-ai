@@ -93,14 +93,24 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
         let made = 0;
         let waiting = 0;
         let left = room;
+        let reserved = 0;
         const warm = warmEnabled(p, d) ? await warmHosts(p, d) : [];
         for (const demand of byPriority(await d.store.openDemand(p.poolId))) {
             // A warm host of the Run's organization and environment, if one is ready, is the Run's host now.
             if (!demand.hostId && (await takeWarm(p, demand, warm, d))) continue;
             // A host already on its way is its workflow's; one never started (a start lost with its replica) starts now.
-            if (demand.hostId && (await d.store.host(demand.hostId))) continue;
+            if (demand.hostId) {
+                const host = await d.store.host(demand.hostId);
+                if (host) {
+                    // A Run's host that has no machine yet (it waits for the environment template, or for room) is not in the account's count:
+                    // its slot is kept for it, so a suite's shard behind it in this pass cannot take the last one (dev 2026-12-06).
+                    if (demand.boundKey.startsWith('run:') && host.state === 'requested' && !host.providerId) reserved++;
+                    continue;
+                }
+            }
             // The account holds no more hosts this pass: the demand waits, open, for a host to end.
-            if (left <= 0) {
+            // A suite's shard also leaves the slots kept for Runs' hosts that have no machine yet.
+            if (left <= 0 || (demand.boundKey.startsWith('suite:') && left - reserved <= 0)) {
                 waiting++;
                 continue;
             }
@@ -124,7 +134,8 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
 
 /**
  * Open demand in the order the account's room goes to it: a Run's side before a suite shard (a Run's verdict waits on its
- * one host; a suite runs on with the shards it has), each kind oldest first.
+ * one host, and a person waits on the Run; a suite, a main baseline or a shadow included, runs on with the shards it has),
+ * each kind oldest first. A baseline is not starved: it takes the room in any pass where no Run is waiting for it.
  */
 function byPriority<T extends { boundKey: string }>(demand: T[]): T[] {
     const rank = (k: string) => (k.startsWith('suite:') ? 1 : 0);

@@ -70,3 +70,5 @@ Imported by:
 - [`apps/runtime/src/fleet/template`](template/AGENTS.md)
 
 <!-- module-map:end -->
+
+- Room order (`reconcile.ts`): a Run's host before any suite shard (baseline and shadow included), each oldest first. A Run's host that is still waiting for its template (`requested`, no machine) is not in the account's count, so its slot is reserved: a suite shard behind it in the pass does not take it (dev 2026-12-06: a baseline took the only slot while the Run's host waited for the template). A baseline takes room in any pass where no Run keeps one. A baseline host already running is not preempted.

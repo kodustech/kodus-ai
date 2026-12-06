@@ -224,9 +224,31 @@ describe('the fleet reconcile pass', () => {
         expect(w.store.pools.get(w.poolId)!.status).toMatchObject({ scalable: true });
 
         // The Run's host ended: the oldest shard takes the room.
+        await w.store.moveHost(fleetHostId(w.poolId, 'run:org-a/r-1'), 'terminated', 'destroyed');
         account = { canStart: true, activeHosts: 0, maxActiveHosts: 1 };
         await reconcileOnce(deps);
         expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1', 'suite:org-a/sr-1/0']);
+    });
+
+    // Dev 2026-12-06: a Run's host workflow waited for the environment template (a host row, no machine, so the account looked empty);
+    // a baseline's shard took the one slot, and the Run waited in `capacity` for the baseline's hour.
+    it("a Run whose host waits for its template keeps the room: a suite's shard does not take the last slot, and takes it once no Run waits", async () => {
+        const w = world();
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 0, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        const run = { poolId: w.poolId, boundKey: 'run:org-a/r-1', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' };
+        w.store.addDemand(run);
+        const hostId = fleetHostId(w.poolId, run.boundKey);
+        await w.store.claimDemand(w.poolId, run.boundKey, hostId);
+        await w.store.insertHost({ hostId, poolId: w.poolId, provider: 'fake', boundKey: run.boundKey, organizationId: 'org-a' });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'suite:org-a/base-1/0', organizationId: 'org-a', environmentId: 'env-1', runId: 'base-1' });
+
+        await reconcileOnce(w.deps);
+        expect(w.started).toEqual([]);
+
+        // The Run gave up: the room is the suite's.
+        await w.store.failDemand(w.poolId, run.boundKey, 'template_failed');
+        await reconcileOnce(w.deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual(['suite:org-a/base-1/0']);
     });
 
     it('with room for several, starts that many in one pass and no more', async () => {
