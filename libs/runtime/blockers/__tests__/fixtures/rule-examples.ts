@@ -163,6 +163,17 @@ export const RULE_EXAMPLES: RuleExample[] = [
         input: { kind: 'capacity', signature: 'host_unavailable', message: 'the host of pool agent37-us-perrun for this Run could not be started (registration_timeout); run it again' },
     },
     {
+        rule: 'disk_capacity',
+        behavior: 'reads a host whose disk could not hold the machine as a host fault, before a host the build was denied on the way',
+        card: { kind: 'resources', signature: 'disk_capacity', fixes: ['retry_setup'] },
+        input: {
+            kind: 'resources',
+            signature: 'disk_capacity',
+            message: "disk_capacity: dockergvisor: build app: driver: the cell's disk cannot hold another machine: the cell's work disk has 9572 MiB free, under the 10240 MiB margin above the cell's floor",
+            bundle: bundleOf({ deniedEgress: [{ host: 'o1.ingest.sentry.io', port: 53, at: AT }] }),
+        },
+    },
+    {
         rule: 'authored_files_unsupported',
         behavior: "reads a cell too old for Kody's build files as an update to make",
         card: { kind: 'platform', signature: 'authored_files_unsupported', fixes: ['retry_setup'] },

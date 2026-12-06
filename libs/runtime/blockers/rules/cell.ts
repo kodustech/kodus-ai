@@ -261,6 +261,23 @@ export const hostUnavailableRule = bySignature('host_unavailable', ({ input }) =
 );
 
 /**
+ * The host's disk could not hold one more machine (the cell keeps a margin above its floor). A host fault, never the
+ * repository's: read before the egress rules, so a host the build was denied on the way is not named as the cause.
+ */
+export const diskCapacityRule = bySignature('disk_capacity', ({ input }) => ({
+    kind: 'resources',
+    signature: 'disk_capacity',
+    title: 'The host ran out of disk for this machine',
+    evidence: evidenceOf({ text: input.message }),
+    fixes: [
+        {
+            ...retry,
+            detail: "Your repository is not the cause: the host's disk was too full to hold another machine. Run it again: the host frees disk, or a new Run gets another host.",
+        },
+    ],
+}));
+
+/**
  * Kody's recipe needs the build files it wrote, and the cell's build cannot write them:
  * nothing was sent. Booted without them, it would name files the checkout lacks.
  */
