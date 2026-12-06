@@ -228,6 +228,11 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	if err := Check(req.Probe); err != nil {
 		return nil, err
 	}
+	// The test user's values are known to this round's redactor: the console, the step values, the network URLs, the HAR
+	// and the trace are read through it, whatever the runner already masked.
+	if l := req.Probe.Login; l != nil {
+		c.Redactor = withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email}, redact.Known{Label: "login", Value: l.Password}), claim: c.Redactor}
+	}
 	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Runner, req.Spec))
 	if err != nil {
 		return nil, err
@@ -276,6 +281,18 @@ func (l *limitWriter) Write(p []byte) (int, error) {
 	}
 	l.left -= int64(len(p))
 	return l.w.Write(p)
+}
+
+// withLogin masks the test user's values first, then reads the text through the claim's redactor.
+type withLogin struct {
+	login *redact.Redactor
+	claim Redactor
+}
+
+func (w withLogin) String(s string) (string, int) {
+	out, n := w.login.String(s)
+	out, m := w.claim.String(out)
+	return out, n + m
 }
 
 func (c Capture) red(s string, limit int, n *int64) string {

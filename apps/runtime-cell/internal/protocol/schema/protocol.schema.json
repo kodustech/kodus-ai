@@ -2527,6 +2527,58 @@
                       "minLength": 1,
                       "maxLength": 64
                     },
+                    "login": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "maxLength": 2048,
+                          "pattern": "^\\/([^/\\\\][^\\\\]*)?$"
+                        },
+                        "emailSelector": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        },
+                        "passwordSelector": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        },
+                        "submitSelector": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        },
+                        "signedInSelector": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        },
+                        "email": {
+                          "type": "string",
+                          "minLength": 8,
+                          "maxLength": 512,
+                          "pattern": "^[^\\r\\n]*$"
+                        },
+                        "password": {
+                          "type": "string",
+                          "minLength": 8,
+                          "maxLength": 512,
+                          "pattern": "^[^\\r\\n]*$"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "emailSelector",
+                        "passwordSelector",
+                        "submitSelector",
+                        "signedInSelector",
+                        "email",
+                        "password"
+                      ],
+                      "additionalProperties": false
+                    },
                     "clock": {
                       "type": "string",
                       "format": "date-time",

@@ -87,6 +87,21 @@ export const BrowserStepSchema = z.union([
     z.strictObject({ screenshot: z.string().min(1).max(128) }),
 ]);
 
+/**
+ * The test user's login a browser round signs in with before its steps (docs/runtime/environment-login.md). The worker
+ * fills it from the recipe's `login` block on each side; the runner signs in on a context nothing records and masks both
+ * values everywhere it returns. The planner never writes it.
+ */
+export const BrowserLoginSchema = z.strictObject({
+    path: servicePath,
+    emailSelector: selector,
+    passwordSelector: selector,
+    submitSelector: selector,
+    signedInSelector: selector,
+    email: z.string().min(8).max(512).regex(/^[^\r\n]*$/),
+    password: z.string().min(8).max(512).regex(/^[^\r\n]*$/),
+});
+
 export const BrowserProbeSchema = z.strictObject({
     kind: z.literal('browser'),
     /** The http expose the page loads from. Absent: the first http expose (unchanged behaviour). */
@@ -97,6 +112,7 @@ export const BrowserProbeSchema = z.strictObject({
         height: z.number().int().min(200).max(4_096),
     }),
     role: z.string().min(1).max(64).optional(),
+    login: BrowserLoginSchema.optional(),
     clock: z.iso.datetime().optional(),
     timeoutMs,
 });

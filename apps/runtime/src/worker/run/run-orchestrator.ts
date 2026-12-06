@@ -54,7 +54,7 @@ import { BUDGET_CAUSES, type BudgetCause, type ErrorCause, type TimeoutCause } f
 import { RunPlanRequestRefusedError } from '../agent/http-run-plan';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from '../agent/llm-gateway';
 import type { AgentPlan } from '../agent/runtime-agent';
-import { rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
+import { loginOfRecipe, rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
 import { Canary, canaryLeakSite, containsCanary, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
 import { acquireWaitingForRoom, capacityWaitReason } from '../env/capacity-wait';
 import { classifyIntents, INTENT_READS_PR_DESCRIPTION, INTENT_READS_PR_TITLE } from '../intent/intent-classifier';
@@ -953,9 +953,11 @@ async function startRun(req: RuntimeRunRequested, deps: RunDeps, opts: RunOption
     // A fork's or a bot's diff steers the planner, and what a probe answers reaches the Run's report, which the PR's author
     // reads: such a Run lends no role, so no admin answer from the base side reaches them. Its probes run anonymous.
     const declared = rolesOfRecipe(req.environment.recipe?.content);
-    const withheld = (!!declared || !!req.configuredRoles) && unreviewedPullRequest(req);
+    // The test user's login is withheld the same way: a fork's or a bot's probe never signs in.
+    const login = loginOfRecipe(req.environment.recipe?.content);
+    const withheld = (!!declared || !!req.configuredRoles || !!login) && unreviewedPullRequest(req);
     if (withheld) deps.log?.info({ msg: 'run.roles.withheld', runId: req.runId, reason: req.pullRequest.fork ? 'fork' : 'bot_author' });
-    const roles = withheld ? undefined : runRolesOf(declared, req.configuredRoles);
+    const roles = withheld ? undefined : runRolesOf(declared, req.configuredRoles, login);
     return { req, deps, opts, span, startedAt, canaries, ...(roles ? { roles } : {}), ctx: { steps: [] }, tally: newTally(), leases: new RunLeaseHolds(deps.leases) };
 }
 

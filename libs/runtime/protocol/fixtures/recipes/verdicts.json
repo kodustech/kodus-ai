@@ -387,6 +387,11 @@
             "runo": "unvalidated",
             "why": "Pins TS/Go cell parsing of the roles block only (docs/runtime/probe-roles.md): the worker resolves roles, the cell reads and ignores them; Runo execution was not rerun."
         },
+        "libs/runtime/protocol/fixtures/recipes/kody-login.yaml": {
+            "cell": "accept",
+            "runo": "unvalidated",
+            "why": "Pins TS/Go cell parsing of the login block only (docs/runtime/environment-login.md): the worker resolves it, the cell reads and ignores it; Runo execution was not rerun."
+        },
         "libs/runtime/protocol/fixtures/recipes/kody-suite-service.yaml": {
             "cell": "accept",
             "runo": "unvalidated",

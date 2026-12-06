@@ -1,7 +1,7 @@
 import type { ConfiguredRoles } from '@libs/runtime/contracts/environment-bindings';
 import { type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
-import { parseRecipe, type RecipeRole } from '@libs/runtime/protocol/recipe';
+import { parseRecipe, type RecipeLogin, type RecipeRole } from '@libs/runtime/protocol/recipe';
 
 import { isSecurityViolation } from './security-violation';
 
@@ -24,6 +24,8 @@ export const ROLE_EXEC_TIMEOUT_MS = 10_000;
  */
 export const ROLE_VALUE_MIN_CHARS = 8;
 
+const LOGIN_NOT_THE_PROBES = "a probe cannot carry a login: the login is the environment's test user, declared in the recipe, and the worker adds it";
+
 export type RolePrepared =
     /** The probe to send: no `role`, the header set (or the probe itself when it names no role). */
     | { probe: Probe }
@@ -45,7 +47,14 @@ export class RunRoles {
 
     private readonly cellRoles: Set<string>;
     readonly roles: Record<string, RecipeRole>;
-    constructor(yaml: Record<string, RecipeRole>, configured: ConfiguredRoles = {}) {
+    private readonly login: RecipeLogin | undefined;
+    constructor(yaml: Record<string, RecipeRole>, configured: ConfiguredRoles = {}, login?: RecipeLogin) {
+        this.login = login;
+        // A literal email is known from the start: it is masked like any value read from a service.
+        if (login && 'value' in login.email && login.email.value.length >= ROLE_VALUE_MIN_CHARS) {
+            this.values.add(login.email.value);
+            this.envOf.set(login.email.value, 'E2E_EMAIL');
+        }
         this.cellRoles = new Set(Object.keys(configured));
         this.roles = { ...yaml };
         for (const [name, { service, header, scheme }] of Object.entries(configured)) {
@@ -112,12 +121,70 @@ export class RunRoles {
         return { value };
     }
 
+    /** One variable of the test-user login on a claim; the failure names the field and the variable, never a value. */
+    private async readLogin(env: Pick<EnvironmentRuntime, 'exec'>, claimId: string, field: 'email' | 'password', source: { service: string; env: string }, stepId: string): Promise<{ value: string } | { failure: string } | { error: EnvError }> {
+        const key = `${claimId}\0login:${field}`;
+        const cached = this.cache.get(key);
+        if (cached !== undefined) return { value: cached };
+        const what = `login ${field} (${source.env} of ${source.service})`;
+        const out = await env.exec(claimId, { stepId, command: `printenv ${source.env}`, service: source.service, timeoutMs: ROLE_EXEC_TIMEOUT_MS });
+        if (isSecurityViolation(out)) return { error: out };
+        if (isEnvError(out)) return { failure: `${what} could not be read: ${out.code}` };
+        if (out.transport !== 'ok') return { failure: `${what} could not be read: the connection to the machine was lost` };
+        if (out.stdout.includes('[redacted:')) return { failure: `${what} could not be read: the cell masked the value, so it cannot be sent` };
+        if (out.exitCode !== 0) return { failure: `${what} is not set in that service (printenv exited ${out.exitCode})` };
+        const value = out.stdout.replace(/\r?\n$/, '');
+        if (!value.trim()) return { failure: `${what} is empty in that service` };
+        if (/[\r\n]/.test(value)) return { failure: `${what} is not one line` };
+        if (value.length < ROLE_VALUE_MIN_CHARS) return { failure: `${what} is shorter than ${ROLE_VALUE_MIN_CHARS} characters: too short to mask in an answer without damaging it` };
+        this.values.add(value);
+        this.envOf.set(value, source.env);
+        this.cache.set(key, value);
+        return { value };
+    }
+
+    /** The test user's email and password on a claim, or why they cannot be read. */
+    private async loginOn(env: Pick<EnvironmentRuntime, 'exec'>, claimId: string, stepId: string): Promise<{ email: string; password: string } | { failure: string } | { error: EnvError }> {
+        const login = this.login!;
+        let email: string;
+        if ('value' in login.email) email = login.email.value;
+        else {
+            const got = await this.readLogin(env, claimId, 'email', login.email, `${stepId}:login-email`);
+            if (!('value' in got)) return got;
+            email = got.value;
+        }
+        const pw = await this.readLogin(env, claimId, 'password', login.password, `${stepId}:login-password`);
+        if (!('value' in pw)) return pw;
+        return { email, password: pw.value };
+    }
+
     /**
      * Reads every role on a claim, whatever fails (a role that cannot be read has no value to mask), so the commands the
      * planner explores with are masked too: the machine's shell fills "$ENV" in them, and the output goes back to the model.
      */
     async prime(env: Pick<EnvironmentRuntime, 'exec'>, claimId: string, stepIdOf: (n: number) => string): Promise<void> {
+        const count = Object.keys(this.roles).length;
         for (const [n, [name, role]] of Object.entries(this.roles).entries()) if (!this.cellRoles.has(name)) await this.read(env, claimId, name, role, stepIdOf(n));
+        // The test user's values too: a command that echoes them is masked before the model reads it.
+        if (this.login) {
+            if (!('value' in this.login.email)) await this.readLogin(env, claimId, 'email', this.login.email, `${stepIdOf(count)}:login-email`);
+            await this.readLogin(env, claimId, 'password', this.login.password, `${stepIdOf(count)}:login-password`);
+        }
+    }
+
+    /**
+     * A browser probe with the test-user login of the recipe, read on this claim; a recipe with no login leaves it as it is.
+     * The login is the environment's, never the planner's: a probe that carries one is not sent.
+     */
+    private async prepareBrowser(args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }): Promise<RolePrepared> {
+        const spec = args.probe.spec;
+        if (spec.kind !== 'browser') return { probe: args.probe };
+        if (spec.login !== undefined) return { failure: LOGIN_NOT_THE_PROBES };
+        if (!this.login) return { probe: args.probe };
+        const got = await this.loginOn(args.env, args.claimId, args.stepId);
+        if ('error' in got || 'failure' in got) return got;
+        const { path, emailSelector, passwordSelector, submitSelector, signedInSelector } = this.login;
+        return { probe: { ...args.probe, spec: { ...spec, login: { path, emailSelector, passwordSelector, submitSelector, signedInSelector, email: got.email, password: got.password } } } };
     }
 
     /**
@@ -126,6 +193,7 @@ export class RunRoles {
      */
     async prepare(args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }): Promise<RolePrepared> {
         const spec = args.probe.spec;
+        if (spec.kind === 'browser') return this.prepareBrowser(args);
         if (spec.kind !== 'http' || spec.role === undefined) return { probe: args.probe };
         const name = spec.role;
         const role = this.roles[name];
@@ -146,7 +214,8 @@ export class RunRoles {
 }
 
 /** The Run's roles, or undefined when the recipe declares none. */
-export const runRolesOf = (roles: Record<string, RecipeRole> | undefined, configured?: ConfiguredRoles): RunRoles | undefined => (Object.keys(roles ?? {}).length || Object.keys(configured ?? {}).length ? new RunRoles(roles ?? {}, configured) : undefined);
+export const runRolesOf = (roles: Record<string, RecipeRole> | undefined, configured?: ConfiguredRoles, login?: RecipeLogin): RunRoles | undefined =>
+    Object.keys(roles ?? {}).length || Object.keys(configured ?? {}).length || login ? new RunRoles(roles ?? {}, configured, login) : undefined;
 
 /**
  * The probe as the claim's cell may receive it, whether the Run has roles or not: without them a probe that names one
@@ -155,7 +224,15 @@ export const runRolesOf = (roles: Record<string, RecipeRole> | undefined, config
 export async function prepareRole(roles: RunRoles | undefined, args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }): Promise<RolePrepared> {
     if (roles) return roles.prepare(args);
     const spec = args.probe.spec;
+    if (spec.kind === 'browser' && spec.login !== undefined) return { failure: LOGIN_NOT_THE_PROBES };
     return spec.kind === 'http' && spec.role !== undefined ? { failure: `role "${spec.role}" is not declared in the recipe` } : { probe: args.probe };
+}
+
+/** The test-user login of a recipe text (the base's, as the Run boots it); none when it has no login or does not parse. */
+export function loginOfRecipe(content: string | null | undefined): RecipeLogin | undefined {
+    if (!content) return undefined;
+    const parsed = parseRecipe(content);
+    return parsed.ok ? parsed.recipe.login : undefined;
 }
 
 /** The roles of a recipe text (the base's, as the Run boots it); none when it has no roles or does not parse. */

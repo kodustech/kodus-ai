@@ -686,12 +686,23 @@ type BrowserStep struct {
 	Screenshot   *string  `json:"screenshot,omitempty"`
 }
 
+type BrowserProbeLogin struct {
+	Path             string `json:"path"`
+	EmailSelector    string `json:"emailSelector"`
+	PasswordSelector string `json:"passwordSelector"`
+	SubmitSelector   string `json:"submitSelector"`
+	SignedInSelector string `json:"signedInSelector"`
+	Email            string `json:"email"`
+	Password         string `json:"password"`
+}
+
 type BrowserProbe struct {
 	Kind      string               `json:"kind"`
 	Target    *ProbeTarget         `json:"target,omitempty"`
 	Steps     []BrowserStep        `json:"steps"`
 	Viewport  BrowserProbeViewport `json:"viewport"`
 	Role      *string              `json:"role,omitempty"`
+	Login     *BrowserProbeLogin   `json:"login,omitempty"`
 	Clock     *string              `json:"clock,omitempty"`
 	TimeoutMs int64                `json:"timeoutMs"`
 }

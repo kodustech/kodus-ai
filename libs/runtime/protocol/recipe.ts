@@ -227,6 +227,47 @@ export interface RecipeRole {
     env: string;
 }
 
+/**
+ * The environment's test-user login (docs/runtime/environment-login.md): where the app's login page is, which fields to fill and
+ * what shows once signed in, and where the test user's email and password come from. The browser probe signs in with it
+ * before its steps, on both sides. Values are read by the worker from a service's environment; only the password has no
+ * literal form.
+ */
+const loginVariable = z.strictObject({
+    service: z.string().min(1).describe('The compose service whose environment holds the value.'),
+    env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, { error: 'login.env: an environment variable name' }).describe("The name of that service's environment variable. Only the name goes here, never the value."),
+});
+const loginSelector = (field: string) => z.string().min(1).max(1_024).refine((v) => !/(^|>>\s*)internal:/.test(v), { error: `${field}: internal selectors are not allowed` });
+const RecipeLoginSchema = z
+    .strictObject({
+        path: z
+            .string()
+            .max(2_048)
+            .regex(/^\/([^/\\][^\\]*)?$/, { error: 'login.path: a path on the app, starting with one "/"' })
+            .refine((v) => !/(^|\/)(\.git|\.hg|\.svn|\.env[^/;]*|\.kodus|proc|sys)(\/|;|$)/i.test(v.split(/[?#]/)[0]), { error: 'login.path: reads the code, not the behavior' })
+            .describe('The path of the login page on the app, e.g. /login.'),
+        email: z.union([loginVariable, z.strictObject({ value: z.string().min(8).max(512).regex(/^[^\r\n]*$/) })]).describe('The test user\'s email: a service variable, or a literal value that is only ever a test account (e.g. qa@example.test).'),
+        password: loginVariable.describe("The test user's password: always a service variable, never a literal."),
+        email_selector: loginSelector('login.email_selector').describe('The selector of the email field.'),
+        password_selector: loginSelector('login.password_selector').describe('The selector of the password field.'),
+        submit_selector: loginSelector('login.submit_selector').describe('The selector of the submit button.'),
+        signed_in_selector: loginSelector('login.signed_in_selector').describe('A selector that is visible only once signed in (a user menu, a sign-out button). The login failed when it never shows.'),
+    })
+    .describe(
+        'How a browser probe signs in as the environment\'s test user before it opens the changed screen, on the base and on the PR. The email and the password are read from the environment of a running service when a probe runs and are never written in the recipe, the planner prompt, a log or the evidence.',
+    );
+export type RecipeLoginVariable = z.infer<typeof loginVariable>;
+/** The login block as the worker reads it. */
+export interface RecipeLogin {
+    path: string;
+    email: RecipeLoginVariable | { value: string };
+    password: RecipeLoginVariable;
+    emailSelector: string;
+    passwordSelector: string;
+    submitSelector: string;
+    signedInSelector: string;
+}
+
 const RecipeSuiteSchema = z.strictObject({
     runner: z.enum(SUITE_RUNNERS).describe('The runner the repository uses for its e2e tests.'),
     command: z.string().describe('The shard command. {specs} expands to comma-separated paths for Cypress and space-separated paths for Playwright and custom runners.'),
@@ -336,6 +377,7 @@ export const RecipeSchema = z.strictObject({
     ui: z.unknown().optional(),
     suite: RecipeSuiteSchema.optional(),
     roles: RecipeRolesSchema.optional(),
+    login: RecipeLoginSchema.optional(),
     expose: z.unknown().optional().describe("Runo's: how its VM is reached from outside; a cell ignores it."),
 });
 export type RecipeDoc = z.infer<typeof RecipeSchema>;
@@ -370,6 +412,8 @@ export interface Recipe {
     suite?: RecipeSuite;
     /** The probe roles the worker resolves (the cell ignores them); absent when the recipe declares none. */
     roles?: Record<string, RecipeRole>;
+    /** The test-user login the worker signs browser probes in with (the cell ignores it); absent when the recipe declares none. */
+    login?: RecipeLogin;
     /** A cell capability requirement only; the public Expose shape stays unchanged. */
     seededSQL?: true;
     /** services.needs with every alias resolved; absent when the recipe needs no other repository. */
@@ -845,6 +889,19 @@ export function parseRecipe(text: string): RecipeParseResult {
         ...(suite ? { suite } : {}),
         ...(d.roles && Object.keys(d.roles).length
             ? { roles: Object.fromEntries(Object.entries(d.roles).map(([n, r]) => [n, { header: r.header, ...(r.scheme !== undefined ? { scheme: r.scheme } : {}), service: r.service, env: r.env }])) }
+            : {}),
+        ...(d.login
+            ? {
+                  login: {
+                      path: d.login.path,
+                      email: d.login.email,
+                      password: d.login.password,
+                      emailSelector: d.login.email_selector,
+                      passwordSelector: d.login.password_selector,
+                      submitSelector: d.login.submit_selector,
+                      signedInSelector: d.login.signed_in_selector,
+                  },
+              }
             : {}),
     };
     const unapplied: string[] = RECIPE_UNAPPLIED_KEYS.filter((k) => d[k] !== undefined);

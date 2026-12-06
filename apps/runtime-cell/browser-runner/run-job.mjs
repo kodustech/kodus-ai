@@ -3,7 +3,8 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { checkJob, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
+import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
+import { LoginError, maskerOf, scrubHar, signIn } from './login.mjs';
 import {installNetworkGuard,NetworkPolicyError,publicThirdParty,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
@@ -108,6 +109,8 @@ function observeNetwork(context, now, origin) {
 export async function runJob(raw, { chromium, now: clock = () => performance.now(), workRoot = '/tmp', log = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
     const job = checkJob(raw);
     const full = job.evidence === 'full';
+    // The test user's login (login.mjs): its values are masked in everything returned, and it keeps no trace.
+    const mask = maskerOf(job.login);
     const t0Epoch = Date.now();
     const t0 = clock();
     // Result times are integer milliseconds on the Go side; keep a monotonic clock.
@@ -142,9 +145,23 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         // A launch/context resolving after the outer deadline still owns a process to close.
         if (ended) { await browser.close(); browser = undefined; active(); }
         active();
+        const blockedHosts=new Set();
+        const onBlocked=host=>{if(blockedHosts.size<32&&!blockedHosts.has(host)){blockedHosts.add(host);log('network.blocked',{host:host.slice(0,253)});}};
+        const baseOptions = { viewport: job.viewport, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', colorScheme: 'light', reducedMotion: 'reduce', serviceWorkers: 'block', acceptDownloads: false };
+        // Signed in once on a context nothing records; the recorded one starts from that state, so base and PR share it.
+        let storageState; let loginFailure;
+        if (job.login) {
+            try {
+                storageState = await signIn({ browser, login: job.login, origin: job.origin, options: baseOptions, timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, job.timeoutMs - now())), guard: { network: job.network, remaining: () => job.timeoutMs - now(), onDenied: rejectDenied, onBlocked } });
+            } catch (e) {
+                if (!(e instanceof LoginError)) throw e;
+                loginFailure = e;
+            }
+            active();
+        }
         context = await browser.newContext({
-            viewport: job.viewport, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', colorScheme: 'light', reducedMotion: 'reduce',
-            serviceWorkers: 'block', acceptDownloads: false,
+            ...baseOptions,
+            ...(storageState ? { storageState } : {}),
             ...(full ? { recordVideo: { dir: join(work, 'video'), size: job.viewport }, recordHar: { path: join(work, 'har.json'), content: 'embed', mode: 'full' } } : {}),
         });
         if (ended) { await context.close(); context = undefined; active(); }
@@ -153,11 +170,9 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         finishNetwork = observed.finish;
         if (job.clock) { await context.clock.setFixedTime(new Date(job.clock)); active(); }
         // A public third-party host the page asked for (CDN, tag manager) was aborted: named once, host only.
-        const blockedHosts=new Set();
-        const onBlocked=host=>{if(blockedHosts.size<32&&!blockedHosts.has(host)){blockedHosts.add(host);log('network.blocked',{host:host.slice(0,253)});}};
         networkGuard=await installNetworkGuard(context,{origin:job.origin,network:job.network,remaining:()=>job.timeoutMs-now(),onDenied:rejectDenied,onBlocked});
         active();
-        if (full) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
+        if (full && !job.login) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
         const page = await context.newPage(); active();networkGuard.bindPage(page);
         pageOpen = true;
         if (full) videoStartMs = now();
@@ -172,6 +187,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             const png = await page.screenshot({ animations: 'disabled', caret: 'hide', scale: 'css', timeout: Math.max(1, Math.min(10_000, job.timeoutMs - now())) });
             active(); shots.push(png); return n;
         };
+        // The login did not hold: no step runs on a page that is not signed in; the round ends with the code (never the page's message).
+        if (loginFailure) throw loginFailure;
         steps = await playSteps({ steps: job.steps, origin: job.origin, page, shoot, now, deadline: job.timeoutMs, checkActive:active, out: played });
         active();
         await observed.drain(job.timeoutMs, sleep);
@@ -203,7 +220,11 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             if (webm) files.push(['video.webm', await readFile(join(work, 'video', webm))]);
             for (const name of ['trace.zip', 'har.json']) {
                 const data = await readFile(join(work, name)).catch(() => undefined);
-                if (data) files.push([name, data]);
+                if (!data) continue;
+                if (!job.login) { files.push([name, data]); continue; }
+                // After a login the HAR keeps no session cookie or credential; one this cannot read is dropped.
+                const kept = name === 'har.json' ? scrubHar(data, job.login) : null;
+                if (kept) files.push([name, kept]);
             }
         }
         if (failure) {
@@ -211,8 +232,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             const hard = /deadline/.test(String(failure?.message)) ? 'timeout' : 'error';
             consoleLines.push({ level: 'error', text: failureText(failure), at: now() });
             log('runner.partial', { err: String(failure?.message ?? failure).slice(0, 200), files: files.length });
-            output = { result: { t0Epoch, ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), failure: failureText(failure), steps: closeOutSteps(job, played, now(), hard), console: consoleLines, ...(network ?? { network: [], networkComplete: false, networkTruncated: false }) }, files };
-        } else output = { result: { t0Epoch, ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), steps, console: consoleLines, ...network }, files };
+            output = { result: mask({ t0Epoch, ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), failure: failureText(failure), steps: closeOutSteps(job, played, now(), hard), console: consoleLines, ...(network ?? { network: [], networkComplete: false, networkTruncated: false }) }), files };
+        } else output = { result: mask({ t0Epoch, ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), steps, console: consoleLines, ...network }), files };
     } finally {
         try{await rm(work, { recursive: true, force: true });}
         finally{await networkGuard?.finish();}

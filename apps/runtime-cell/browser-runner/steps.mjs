@@ -5,6 +5,8 @@
 // it starts the container (internal/browser); the runner checks it again.
 
 import { checkNetwork } from './service-routes.mjs';
+import { JobError } from './job-error.mjs';
+import { checkLogin } from './login-check.mjs';
 
 export const STEP_KINDS = ['goto', 'click', 'fill', 'select', 'press', 'waitFor', 'expectText', 'getAttribute', 'screenshot'];
 
@@ -25,7 +27,7 @@ const SIDE_DETECTING = /(^|\/)(\.git|\.hg|\.svn|\.env[^/;]*|\.kodus|proc|sys)(\/
 const INTERNAL_SELECTOR = /(^|>>\s*)internal:/;
 const KEY = /^[A-Za-z0-9+]{1,64}$/;
 
-export class JobError extends Error {}
+export { JobError };
 
 const isString = (v, max) => typeof v === 'string' && v.length >= 1 && v.length <= max;
 
@@ -72,7 +74,8 @@ function checkStep(step) {
 /** The job the cell sends on stdin, checked; throws JobError. */
 export function checkJob(job) {
     if (!job || typeof job !== 'object') throw new JobError('job is an object');
-    const { steps, viewport, origin, timeoutMs, clock, evidence = 'full' } = job;
+    const { steps, viewport, origin, timeoutMs, clock, evidence = 'full', login: rawLogin } = job;
+    const login = checkLogin(rawLogin);
     if (evidence !== 'lean' && evidence !== 'full') throw new JobError('evidence is lean or full');
     if (!Array.isArray(steps) || steps.length < 1 || steps.length > MAX_STEPS) throw new JobError('1 to 100 steps');
     steps.forEach(checkStep);
@@ -87,7 +90,7 @@ export function checkJob(job) {
     if (url.protocol !== 'http:' || url.origin !== origin) throw new JobError('origin is http://host:port');
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 60_000) throw new JobError('timeoutMs in [1000, 60000]');
     if (clock !== undefined && (typeof clock !== 'string' || Number.isNaN(Date.parse(clock)))) throw new JobError('clock is a date-time');
-    return { steps, viewport, origin, timeoutMs, clock, evidence, network: checkNetwork(job.network) };
+    return { steps, viewport, origin, timeoutMs, clock, evidence, network: checkNetwork(job.network), ...(login ? { login } : {}) };
 }
 
 const clip = (s) => (s.length > VALUE_MAX ? s.slice(0, VALUE_MAX) : s);

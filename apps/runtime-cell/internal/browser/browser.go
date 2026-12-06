@@ -141,6 +141,11 @@ func Check(p protocol.BrowserProbe) error {
 	if p.Role != nil {
 		return refuse("role_unavailable", "browser probes log in by no role yet")
 	}
+	if p.Login != nil {
+		if err := checkLogin(p.Login); err != nil {
+			return err
+		}
+	}
 	if p.Clock != nil {
 		if _, err := protocol.ParseTime(*p.Clock); err != nil {
 			return refuse("invalid_probe", "clock is not a date-time")
@@ -195,6 +200,34 @@ func Check(p protocol.BrowserProbe) error {
 	return nil
 }
 
+// loginValueMin is the shortest credential accepted: a shorter value would also be masked inside ordinary words.
+const loginValueMin = 8
+
+// checkLogin holds the login to the same rules as the runner's (browser-runner/login-check.mjs). A refusal never
+// names a value.
+func checkLogin(l *protocol.BrowserProbeLogin) error {
+	if !servicePath.MatchString(l.Path) {
+		return refuse("invalid_login", "login.path takes a path on the app")
+	}
+	if observer.IsSideDetectingPath(strings.SplitN(strings.SplitN(l.Path, "?", 2)[0], "#", 2)[0]) {
+		return refuse("side_detection", "login.path reads the code, not the behavior")
+	}
+	for name, sel := range map[string]string{"emailSelector": l.EmailSelector, "passwordSelector": l.PasswordSelector, "submitSelector": l.SubmitSelector, "signedInSelector": l.SignedInSelector} {
+		if sel == "" || len(sel) > 1024 {
+			return refuse("invalid_login", "login.%s is 1 to 1024 characters", name)
+		}
+		if internalSelector.MatchString(sel) {
+			return refuse("invalid_login", "login.%s: internal selectors are not part of the closed list", name)
+		}
+	}
+	for name, v := range map[string]string{"email": l.Email, "password": l.Password} {
+		if len(v) < loginValueMin || len(v) > 512 || strings.ContainsAny(v, "\r\n") {
+			return refuse("invalid_login", "login.%s is one line of %d to 512 characters", name, loginValueMin)
+		}
+	}
+	return nil
+}
+
 func firstOf(pairs ...[]string) []string {
 	for _, p := range pairs {
 		if p != nil {
@@ -220,6 +253,9 @@ type job struct {
 	Clock     *string                       `json:"clock,omitempty"`
 	// Network is the claim's other services, when the runner's driver knows them (network.go).
 	Network *Network `json:"network,omitempty"`
+	// Login is the environment's test user (docs/runtime/environment-login.md): the runner signs in with it on a
+	// context nothing records before it plays the steps. Its values are masked in every artifact of the round.
+	Login *protocol.BrowserProbeLogin `json:"login,omitempty"`
 }
 
 // Job is the runner's stdin for a probe whose app listens on port.
@@ -236,5 +272,6 @@ func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel, 
 		TimeoutMs: Session(p).Milliseconds(),
 		Clock:     p.Clock,
 		Network:   network,
+		Login:     p.Login,
 	})
 }

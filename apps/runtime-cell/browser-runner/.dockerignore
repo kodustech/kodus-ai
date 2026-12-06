@@ -11,4 +11,7 @@
 !explore-job.mjs
 !runner-job.mjs
 !service-routes.mjs
+!login.mjs
+!login-check.mjs
+!job-error.mjs
 !agent-browser.json

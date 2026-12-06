@@ -800,6 +800,113 @@
       },
       "description": "The credentials the routes under test need, by role name (e.g. admin). A route that answers 401 without an admin header compared with an environment variable of a service is a role: the header, the service and the variable name. The value is never written in the recipe; the worker reads it from the running service when a probe asks for the role. At most 8."
     },
+    "login": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^\\/([^/\\\\][^\\\\]*)?$",
+          "description": "The path of the login page on the app, e.g. /login."
+        },
+        "email": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "service": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The compose service whose environment holds the value."
+                },
+                "env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                  "description": "The name of that service's environment variable. Only the name goes here, never the value."
+                }
+              },
+              "required": [
+                "service",
+                "env"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 512,
+                  "pattern": "^[^\\r\\n]*$"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          ],
+          "description": "The test user's email: a service variable, or a literal value that is only ever a test account (e.g. qa@example.test)."
+        },
+        "password": {
+          "type": "object",
+          "properties": {
+            "service": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The compose service whose environment holds the value."
+            },
+            "env": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+              "description": "The name of that service's environment variable. Only the name goes here, never the value."
+            }
+          },
+          "required": [
+            "service",
+            "env"
+          ],
+          "additionalProperties": false,
+          "description": "The test user's password: always a service variable, never a literal."
+        },
+        "email_selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "The selector of the email field."
+        },
+        "password_selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "The selector of the password field."
+        },
+        "submit_selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "The selector of the submit button."
+        },
+        "signed_in_selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "A selector that is visible only once signed in (a user menu, a sign-out button). The login failed when it never shows."
+        }
+      },
+      "required": [
+        "path",
+        "email",
+        "password",
+        "email_selector",
+        "password_selector",
+        "submit_selector",
+        "signed_in_selector"
+      ],
+      "additionalProperties": false,
+      "description": "How a browser probe signs in as the environment's test user before it opens the changed screen, on the base and on the PR. The email and the password are read from the environment of a running service when a probe runs and are never written in the recipe, the planner prompt, a log or the evidence."
+    },
     "expose": {
       "description": "Runo's: how its VM is reached from outside; a cell ignores it."
     }

@@ -71,6 +71,12 @@ type Recipe struct {
 	// resolves them and sends the cell a probe with the header already set, so
 	// the cell reads them and ignores them, like Suite; it is not in Unapplied.
 	Roles yaml.Node `yaml:"roles"`
+	// Login is the environment's test-user login (docs/runtime/environment-login.md):
+	// where the app's login page is, the fields to fill and the variables the
+	// worker reads the email and password from. The worker resolves it, like
+	// Roles, and sends the cell a browser probe that carries the values; the
+	// cell reads the block and ignores it.
+	Login yaml.Node `yaml:"login"`
 	// Expose is Runo's: how a developer's VM is reached from outside
 	// (mode, domain, hostname). Nothing in a cell is reachable from
 	// outside, so the cell reads it and does nothing with it; the ports the

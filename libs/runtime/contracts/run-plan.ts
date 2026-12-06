@@ -388,6 +388,12 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
                 continue;
             }
         }
+        // The test user's login is the recipe's, added by the worker on each side. A credential the model wrote would go through
+        // the plan, the report and the prompt, so the probe is refused (and the reason never repeats it).
+        if (spec.kind === 'browser' && spec.login !== undefined) {
+            rejected.push({ reason: `probe ${parsed.data.id}: a browser probe cannot carry a login; the login is the environment's test user, declared in the recipe, and the worker signs the probe in on both sides` });
+            continue;
+        }
         const declared = scope.roles ?? [];
         const roleNamed = [spec.kind === 'http' ? spec.role : undefined, ...(given ?? []).map((g) => g.role)].find((r) => r !== undefined && !declared.includes(r));
         if (roleNamed !== undefined) {

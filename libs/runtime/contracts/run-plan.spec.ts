@@ -184,6 +184,16 @@ describe('plan check of 401 and 403 expectations', () => {
     });
 });
 
+describe('browser login in a plan (docs/runtime/environment-login.md)', () => {
+    it("refuses a browser probe the model wrote with a login: the login is the environment's, and a credential never goes through the model", () => {
+        const browser = { ...declared, spec: { kind: 'browser', steps: [{ goto: '/orders' }, { screenshot: 'orders' }], viewport: { width: 1280, height: 720 }, timeoutMs: 30_000, login: { path: '/login', emailSelector: '#e', passwordSelector: '#p', submitSelector: 'b', signedInSelector: '#m', email: 'planner@example.test', password: 'planner-wrote-this' } } };
+        const out = checkPlanSubmission({ probes: [{ entryPoint: 'POST /orders', probe: browser }] }, scope);
+        expect(out.probes).toEqual([]);
+        expect(out.rejected).toEqual([{ reason: expect.stringContaining("the login is the environment's") }]);
+        expect(JSON.stringify(out.rejected)).not.toContain('planner-wrote-this');
+    });
+});
+
 describe('probe roles in a plan (docs/runtime/probe-roles.md)', () => {
     const withRole = (role: string) => ({ ...declared, spec: { ...declared.spec, role } });
     const plan = (item: Record<string, unknown>, roles?: string[]) => checkPlanSubmission({ probes: [{ entryPoint: 'POST /orders', ...item }] }, { ...scope, ...(roles ? { roles } : {}) });
