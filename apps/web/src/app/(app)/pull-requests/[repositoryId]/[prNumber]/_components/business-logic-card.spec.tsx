@@ -199,3 +199,42 @@ describe("BusinessLogicCard · a task the model returned nothing for (#2747)", (
         ).toBeInTheDocument();
     });
 });
+
+describe("BusinessLogicCard · a check that passes with something open (#2763)", () => {
+    const task = (partOf?: boolean) => ({
+        tracker: "GitHub",
+        id: "#87",
+        ...(partOf ? { partOf } : {}),
+        requirements: [
+            { requirement: "AC1", state: "met" as const },
+            { requirement: "AC2", state: "partial" as const },
+            { requirement: "AC3", state: "missing" as const },
+        ],
+        outOfScope: [],
+    });
+
+    it("says it passes with gaps open, not that there are gaps to fix", () => {
+        renderWith({ ...base, status: "open", tasks: [task()] });
+
+        expect(screen.getByText("Passes, not all met")).toBeInTheDocument();
+        expect(screen.queryByText("Gaps to fix")).not.toBeInTheDocument();
+        // Open by default, like a gap to fix: the partial row is shown.
+        expect(screen.getByText("AC2")).toBeInTheDocument();
+    });
+
+    it("says a PR that is part of the task isn't asked to fix what's missing, as Kody's comment does", () => {
+        renderWith({ ...base, status: "open", tasks: [task(true)] });
+
+        expect(
+            screen.getByText(
+                "This PR says it is part of #87: what's missing is listed, but not as something to fix here.",
+            ),
+        ).toBeInTheDocument();
+    });
+
+    it("still says gaps to fix when the check fails", () => {
+        renderWith({ ...base, status: "gaps", tasks: [task()] });
+
+        expect(screen.getByText("Gaps to fix")).toBeInTheDocument();
+    });
+});

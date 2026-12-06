@@ -175,7 +175,8 @@ export function BusinessLogicCard({
     const unread = result.tasks.flatMap((t) => t.unreadDocuments ?? []);
     const notJudged = result.notJudged ?? [];
     const thinTasks = result.thinTasks ?? [];
-    const open = expanded ?? result.status === "gaps";
+    const open =
+        expanded ?? (result.status === "gaps" || result.status === "open");
     const notChecked =
         result.notChecked && Object.hasOwn(NOT_CHECKED, result.notChecked)
             ? NOT_CHECKED[result.notChecked]
@@ -191,19 +192,25 @@ export function BusinessLogicCard({
                             : "Met",
                   className: "bg-[var(--green)]/12 text-[var(--green)]",
               }
-            : result.status === "gaps"
+            : result.status === "open"
               ? {
-                    label: "Gaps to fix",
-                    className: "bg-[var(--red)]/12 text-[var(--red)]",
+                    // Passes, as Kody's comment says: what's open isn't to fix.
+                    label: "Passes, not all met",
+                    className: "bg-[var(--yellow)]/12 text-[var(--yellow)]",
                 }
-              : {
-                    label: result.notChecked
-                        ? NOT_CHECKED_GROUP_LABEL[result.notChecked]
-                        : "Not checked",
-                    className:
-                        notChecked?.tone ??
-                        "bg-[var(--bg-3)] text-[var(--text-muted)]",
-                };
+              : result.status === "gaps"
+                ? {
+                      label: "Gaps to fix",
+                      className: "bg-[var(--red)]/12 text-[var(--red)]",
+                  }
+                : {
+                      label: result.notChecked
+                          ? NOT_CHECKED_GROUP_LABEL[result.notChecked]
+                          : "Not checked",
+                      className:
+                          notChecked?.tone ??
+                          "bg-[var(--bg-3)] text-[var(--text-muted)]",
+                  };
 
     return (
         <section
@@ -260,6 +267,17 @@ export function BusinessLogicCard({
                     from this PR.
                 </p>
             )}
+
+            {result.status !== "not_checked" &&
+                result.tasks
+                    .filter((task) => task.partOf)
+                    .map((task) => (
+                        <p
+                            key={`part-of:${task.tracker}:${task.id}`}
+                            className="text-xs text-[var(--text-muted)]">
+                            {`This PR says it is part of ${task.id}: what's missing is listed, but not as something to fix here.`}
+                        </p>
+                    ))}
 
             {notJudged.map((task) => (
                 <p

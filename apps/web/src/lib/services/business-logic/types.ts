@@ -217,7 +217,8 @@ export type BusinessLogicTimeout = {
 
 /** Mirrors `PullRequestBusinessLogic` in libs/agents/business-validation/runs/pull-request-view.ts. */
 export type PullRequestBusinessLogic = {
-    status: "met" | "gaps" | "not_checked";
+    /** `open`: the check passes with something left that isn't to fix. */
+    status: "met" | "open" | "gaps" | "not_checked";
     checkedAt: string;
     headSha?: string;
     checks: number;
@@ -256,6 +257,8 @@ export type PullRequestBusinessLogic = {
         url?: string;
         /** Documents of the task not read in full, by name and why. */
         unreadDocuments?: string[];
+        /** The PR says it is part of the task: what's missing isn't to fix here. */
+        partOf?: boolean;
         requirements: Array<{
             requirement: string;
             source?: string;

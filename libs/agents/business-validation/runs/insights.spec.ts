@@ -787,10 +787,42 @@ describe('a pass that leaves a requirement open (QA retest of #2763)', () => {
             ...over,
         });
 
-    it('is not "Met" on the PR card', () => {
+    it('is not "Met" on the PR card, nor a gap to fix: it passes with something open, as Kody\'s comment says', () => {
         expect(
             pullRequestView({ latest: partialPass(), checks: 1 })?.status,
-        ).toBe('gaps');
+        ).toBe('open');
+    });
+
+    it('reads a "part of" PR that passes with a MISSING the same way, and says it is part of the task', () => {
+        const partOf = partialPass({
+            tasks: [
+                {
+                    ...task([
+                        requirement({ requirement: 'Retry', state: 'met' }),
+                        requirement({
+                            requirement: 'Backoff',
+                            state: 'missing',
+                        }),
+                    ]),
+                    intent: 'part_of',
+                },
+            ],
+        });
+
+        const view = pullRequestView({ latest: partOf, checks: 1 });
+        expect(view?.status).toBe('open');
+        expect(view?.tasks[0].partOf).toBe(true);
+    });
+
+    it('keeps "gaps" for a check that fails: there is something to fix', () => {
+        const failing = partialPass({
+            passed: false,
+            tasks: [task([requirement({ state: 'missing' })])],
+        });
+
+        const view = pullRequestView({ latest: failing, checks: 1 });
+        expect(view?.status).toBe('gaps');
+        expect(view?.tasks[0].partOf).toBeUndefined();
     });
 
     it('is counted once in the Cockpit: not met, with the gap still open', () => {
