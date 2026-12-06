@@ -1,7 +1,10 @@
 import { ProbeSchema } from '@libs/runtime/probe';
 import type { RecipeLogin } from '@libs/runtime/protocol/recipe';
 
+import { z } from 'zod';
+
 import { prepareRole, runRolesOf } from './probe-roles';
+import { stableStepId } from './step-id';
 
 // docs/runtime/environment-login.md: a browser probe signs in as the environment's test user. The worker reads the
 // email and password from the service's environment on the claim the probe goes to and puts them in a copy of the probe
@@ -58,6 +61,22 @@ describe('browser probe login', () => {
         expect(probe.spec).not.toHaveProperty('login');
         expect(execs.map((e) => [e.claim, e.req.service, e.req.command])).toEqual(expect.arrayContaining([['b', 'app', 'printenv E2E_EMAIL'], ['b', 'app', 'printenv E2E_PASSWORD'], ['p', 'app', 'printenv E2E_PASSWORD']]));
         expect(new Set(execs.map((e) => e.req.stepId)).size).toBe(execs.length);
+    });
+
+    it('sends every login read with a step id the hub takes: a uuid, one per field, the same when the step is re-run', async () => {
+        const stepId = stableStepId('run-1', 1, 'orders-screen:role');
+        const reads = async () => {
+            const { env, execs } = machine();
+            await prepareRole(runRolesOf(undefined, undefined, LOGIN), { env, claimId: 'b', probe: browserProbe(), stepId });
+            const primed = machine();
+            await runRolesOf(undefined, undefined, LOGIN)!.prime(primed.env, 'b', (n) => stableStepId('run-1', 1, `agent:plan:roles:${n}`));
+            return [...execs, ...primed.execs].map((e) => e.req.stepId as string);
+        };
+        const first = await reads();
+        expect(first).toHaveLength(4);
+        for (const id of first) expect(z.uuid().safeParse(id).success).toBe(true);
+        expect(new Set(first).size).toBe(first.length);
+        expect(await reads()).toEqual(first);
     });
 
     it('takes a literal email without reading it, and masks it', async () => {

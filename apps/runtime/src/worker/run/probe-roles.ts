@@ -1,9 +1,15 @@
+import { nulJoinedDigest, uuidV5From } from '@libs/runtime/contracts/derive-id';
 import type { ConfiguredRoles } from '@libs/runtime/contracts/environment-bindings';
 import { type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
 import { parseRecipe, type RecipeLogin, type RecipeRole } from '@libs/runtime/protocol/recipe';
 
 import { isSecurityViolation } from './security-violation';
+
+/** The exec step of one login field, derived from the round's step id: a uuid the hub takes (z.uuid()), one per field, and the same when the step is re-run. */
+function loginStepId(stepId: string, field: 'email' | 'password'): string {
+    return uuidV5From(nulJoinedDigest(['kody-runtime/login-step', stepId, field]));
+}
 
 // Probe roles (docs/runtime/probe-roles.md): the credential a route needs,
 // declared in the recipe by header, service and variable NAME. The worker reads
@@ -149,11 +155,11 @@ export class RunRoles {
         let email: string;
         if ('value' in login.email) email = login.email.value;
         else {
-            const got = await this.readLogin(env, claimId, 'email', login.email, `${stepId}:login-email`);
+            const got = await this.readLogin(env, claimId, 'email', login.email, loginStepId(stepId, 'email'));
             if (!('value' in got)) return got;
             email = got.value;
         }
-        const pw = await this.readLogin(env, claimId, 'password', login.password, `${stepId}:login-password`);
+        const pw = await this.readLogin(env, claimId, 'password', login.password, loginStepId(stepId, 'password'));
         if (!('value' in pw)) return pw;
         return { email, password: pw.value };
     }
@@ -167,8 +173,8 @@ export class RunRoles {
         for (const [n, [name, role]] of Object.entries(this.roles).entries()) if (!this.cellRoles.has(name)) await this.read(env, claimId, name, role, stepIdOf(n));
         // The test user's values too: a command that echoes them is masked before the model reads it.
         if (this.login) {
-            if (!('value' in this.login.email)) await this.readLogin(env, claimId, 'email', this.login.email, `${stepIdOf(count)}:login-email`);
-            await this.readLogin(env, claimId, 'password', this.login.password, `${stepIdOf(count)}:login-password`);
+            if (!('value' in this.login.email)) await this.readLogin(env, claimId, 'email', this.login.email, loginStepId(stepIdOf(count), 'email'));
+            await this.readLogin(env, claimId, 'password', this.login.password, loginStepId(stepIdOf(count), 'password'));
         }
     }
 
