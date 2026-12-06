@@ -1,6 +1,5 @@
 "use client";
 
-import { formatDistanceToNow } from "date-fns";
 import { Link } from "@components/ui/link";
 import {
     Sheet,
@@ -11,16 +10,16 @@ import {
 } from "@components/ui/sheet";
 import { Skeleton } from "@components/ui/skeleton";
 import { useIntentPullRequests } from "@services/business-logic/hooks";
-import type {
-    IntentBucket,
-    IntentCockpit,
-} from "@services/business-logic/types";
-import { cn } from "src/core/utils/components";
-
 import {
     NOT_CHECKED_REASON_LABEL,
     REQUIREMENT_STATE_LABEL,
 } from "@services/business-logic/labels";
+import type {
+    IntentBucket,
+    IntentCockpit,
+} from "@services/business-logic/types";
+import { formatDistanceToNow } from "date-fns";
+import { cn } from "src/core/utils/components";
 
 /** How each state reads in the Cockpit's lists; the words are shared. */
 const STATE_TONE: Record<string, string> = {
@@ -30,6 +29,7 @@ const STATE_TONE: Record<string, string> = {
     check_manually: "text-text-secondary bg-card-lv3",
     not_in_task: "text-warning bg-warning/15",
     accepted: "text-text-secondary bg-card-lv3",
+    not_checked: "text-alert bg-alert/15",
 };
 
 const GAP_TABS: Array<{
@@ -41,7 +41,6 @@ const GAP_TABS: Array<{
     { bucket: "gaps_fixed", label: "Fixed after the flag", count: "fixed" },
     { bucket: "gaps_waived", label: "Waived", count: "waived" },
 ];
-
 
 /** The pull requests behind one "Delivered as asked" number (UC-42). */
 export const IntentPullRequestsSheet = ({
@@ -140,7 +139,10 @@ export const IntentPullRequestsSheet = ({
                                         : ""}
                                 </Link>
                                 <span className="text-text-tertiary shrink-0 text-xs">
-                                    {formatDistanceToNow(new Date(pr.checkedAt), { addSuffix: true })}
+                                    {formatDistanceToNow(
+                                        new Date(pr.checkedAt),
+                                        { addSuffix: true },
+                                    )}
                                 </span>
                             </div>
                             {pr.tasks.length > 0 && (
@@ -180,8 +182,9 @@ export const IntentPullRequestsSheet = ({
                                         )}
                                         {state
                                             ? detail.text
-                                            : (NOT_CHECKED_REASON_LABEL[detail.text] ??
-                                              detail.text)}
+                                            : (NOT_CHECKED_REASON_LABEL[
+                                                  detail.text
+                                              ] ?? detail.text)}
                                     </span>
                                 );
                             })}

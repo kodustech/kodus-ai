@@ -88,9 +88,18 @@ export function renderComment(
     for (const item of outcome.notJudged ?? []) {
         sections.push(notJudgedText(item));
     }
+    // Said first: a checked task's "All requirements met" below is not the
+    // PR's whole answer while another wasn't checked (#2747).
+    const unchecked = uncheckedTasks(outcome);
     return [
         '## Kody · Business Logic',
         '',
+        ...(unchecked.length
+            ? [
+                  `> ⚠️ Not every task was checked: ${unchecked.map((t) => `**${t.id}**`).join(', ')} ${unchecked.length > 1 ? "weren't" : "wasn't"}, so this PR isn't confirmed against ${unchecked.length > 1 ? 'them' : 'it'}. Why is below.`,
+                  '',
+              ]
+            : []),
         sections.join('\n\n---\n\n'),
         '',
         ...unreadLine(outcome.unseenFiles),

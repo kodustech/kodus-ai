@@ -8,6 +8,7 @@ import {
     gapFate,
     type GapFate,
     metTask,
+    uncheckedOf,
     standingPerPr,
     newestFirst,
     notChecked,
@@ -89,12 +90,20 @@ const RULES = new Map<string, Rule>(
         met: (run) => (metTask(run) ? [] : undefined),
         not_met: (run) =>
             run.outcome === 'validated' && !metTask(run)
-                ? requirementsWhere(
-                      run,
-                      (r) =>
-                          (r.state === 'missing' || r.state === 'partial') &&
-                          !r.accepted,
-                  )
+                ? [
+                      ...requirementsWhere(
+                          run,
+                          (r) =>
+                              (r.state === 'missing' ||
+                                  r.state === 'partial') &&
+                              !r.accepted,
+                      ),
+                      // A task Kody didn't check is why it isn't met (#2747).
+                      ...uncheckedOf(run).map((t) => ({
+                          state: 'not_checked',
+                          text: t.title ? `${t.id} · ${t.title}` : t.id,
+                      })),
+                  ]
                 : undefined,
         not_in_task: checked((run) =>
             run.tasks.flatMap((t) =>

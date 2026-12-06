@@ -562,7 +562,8 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
             checks: 1,
         });
 
-        expect(view?.status).toBe('met');
+        // Not met while a task wasn't checked: it passes, not all checked (#2747).
+        expect(view?.status).toBe('open');
         expect(view?.notJudged).toEqual(notJudged);
     });
 
@@ -579,7 +580,8 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
             checks: 1,
         });
 
-        expect(view?.status).toBe('met');
+        // Not met while a task wasn't checked: it passes, not all checked (#2747).
+        expect(view?.status).toBe('open');
         expect(view?.thinTasks).toEqual(thinTasks);
     });
 
@@ -852,5 +854,53 @@ describe('a pass that leaves a requirement open (QA retest of #2763)', () => {
         );
         expect(pullRequestsIn([waived], 'met').total).toBe(1);
         expect(pullRequestsIn([waived], 'gaps_open').total).toBe(0);
+    });
+});
+
+describe('a pass with a task Kody did not check (QA retest of #2747)', () => {
+    const judged = (over: Partial<ValidationRunRecord> = {}) =>
+        run({
+            pullRequestNumber: 22,
+            passed: true,
+            tasks: [task([requirement({ requirement: 'AC1', state: 'met' })])],
+            notJudged: [
+                {
+                    tracker: 'GitHub',
+                    id: '#15',
+                    timeout: { model: 'deepseek-v4.1-flash', seconds: 300 },
+                },
+            ],
+            ...over,
+        });
+
+    it('is not met in the Cockpit: it is in not met, naming the task not checked', () => {
+        const runs = [judged()];
+
+        expect(summarizeIntent(runs).met).toBe(0);
+        expect(pullRequestsIn(runs, 'met').total).toBe(0);
+        expect(pullRequestsIn(runs, 'not_met').pullRequests[0].details).toEqual(
+            [{ state: 'not_checked', text: '#15' }],
+        );
+        expect(summarizeStatus(runs).stats.metRate).toBe(0);
+    });
+
+    it('is not met with a task too thin to check either', () => {
+        const runs = [
+            judged({
+                notJudged: undefined,
+                thinTasks: [{ tracker: 'GitHub', id: '#81', title: 'Signup' }],
+            }),
+        ];
+
+        expect(pullRequestsIn(runs, 'met').total).toBe(0);
+        expect(pullRequestsIn(runs, 'not_met').pullRequests[0].details).toEqual(
+            [{ state: 'not_checked', text: '#81 · Signup' }],
+        );
+    });
+
+    it('is met again once every task is checked', () => {
+        expect(pullRequestsIn([judged({ notJudged: [] })], 'met').total).toBe(
+            1,
+        );
     });
 });

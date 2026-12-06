@@ -141,7 +141,7 @@ describe("BusinessLogicCard · a task the model returned nothing for (#2747)", (
     it("says not every task was checked and names the one that timed out", () => {
         renderWith({
             ...base,
-            status: "met",
+            status: "open",
             tasks: [met],
             notJudged: [
                 {
@@ -152,7 +152,7 @@ describe("BusinessLogicCard · a task the model returned nothing for (#2747)", (
             ],
         });
 
-        expect(screen.getByText("Met, not all checked")).toBeInTheDocument();
+        expect(screen.getByText("Passes, not all checked")).toBeInTheDocument();
         expect(
             screen.getByText(
                 "gpt-5.5, the Business Rules model, didn't answer within 300 seconds, so KOD-2 wasn't checked. The same model will likely run out of time again: pick a faster Business Rules model in Routing, then check again.",
@@ -178,7 +178,7 @@ describe("BusinessLogicCard · a task the model returned nothing for (#2747)", (
     it("reads a task too thin to check as not all checked, naming what Kody didn't read (#2724)", () => {
         renderWith({
             ...base,
-            status: "met",
+            status: "open",
             tasks: [met],
             thinTasks: [
                 {
@@ -191,7 +191,7 @@ describe("BusinessLogicCard · a task the model returned nothing for (#2747)", (
             ],
         });
 
-        expect(screen.getByText("Met, not all checked")).toBeInTheDocument();
+        expect(screen.getByText("Passes, not all checked")).toBeInTheDocument();
         expect(
             screen.getByText(
                 "#81 wasn't checked: it has too little in it to check against. Add acceptance criteria, then check again. Kody didn't read artifact #4 qa.md (over the 3-document limit): if the criteria are there, move them into the task.",

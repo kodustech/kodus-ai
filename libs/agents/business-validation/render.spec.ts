@@ -488,6 +488,22 @@ describe('a task the judge returned nothing for, beside a checked one (#2747)', 
         );
     });
 
+    it('says first that not every task was checked, before any task headline', () => {
+        const comment = renderComment(
+            withNotJudged({ model: 'gpt-5.5', seconds: 300 }),
+        );
+        const warning =
+            "> ⚠️ Not every task was checked: **KOD-2** wasn't, so this PR isn't confirmed against it. Why is below.";
+
+        // First thing under the title, before any task's own headline.
+        expect(
+            comment.startsWith(`## Kody · Business Logic\n\n${warning}\n`),
+        ).toBe(true);
+        expect(renderComment(outcome())).not.toContain(
+            'Not every task was checked',
+        );
+    });
+
     it('says the answer could not be used when the judge failed', () => {
         expect(renderComment(withNotJudged())).toContain(
             "**KOD-2 · Refund partial orders** wasn't checked: the model's answer couldn't be used. Run `@kody -v business-logic` to check it again.",
