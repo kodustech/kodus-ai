@@ -30,6 +30,7 @@ const STATE_TONE: Record<string, string> = {
     not_in_task: "text-warning bg-warning/15",
     accepted: "text-text-secondary bg-card-lv3",
     not_checked: "text-alert bg-alert/15",
+    not_read: "text-alert bg-alert/15",
 };
 
 const GAP_TABS: Array<{

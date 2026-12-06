@@ -184,19 +184,22 @@ export function BusinessLogicCard({
     const status =
         result.status === "met"
             ? {
-                  label: unread.length ? "Met, partly read" : "Met",
+                  label: "Met",
                   className: "bg-[var(--green)]/12 text-[var(--green)]",
               }
             : result.status === "open"
               ? {
                     // Passes, as Kody's comment says: what's open isn't to fix.
                     // Not met because of a task Kody didn't check (#2747).
+                    // Or a document it didn't read (#2724).
                     label:
-                        (notJudged.length || thinTasks.length) &&
-                        !partial &&
-                        !missing
-                            ? "Passes, not all checked"
-                            : "Passes, not all met",
+                        partial || missing
+                            ? "Passes, not all met"
+                            : notJudged.length || thinTasks.length
+                              ? "Passes, not all checked"
+                              : unread.length
+                                ? "Passes, partly read"
+                                : "Passes, not all met",
                     className: "bg-[var(--yellow)]/12 text-[var(--yellow)]",
                 }
               : result.status === "gaps"

@@ -103,6 +103,13 @@ const RULES = new Map<string, Rule>(
                           state: 'not_checked',
                           text: t.title ? `${t.id} · ${t.title}` : t.id,
                       })),
+                      // And a document it didn't read (#2724).
+                      ...run.tasks.flatMap((t) =>
+                          (t.unreadDocuments ?? []).map((doc) => ({
+                              state: 'not_read',
+                              text: `${t.id}: ${doc}`,
+                          })),
+                      ),
                   ]
                 : undefined,
         not_in_task: checked((run) =>

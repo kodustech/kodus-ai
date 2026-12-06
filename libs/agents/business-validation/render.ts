@@ -35,6 +35,31 @@ export function uncheckedTasks(outcome: BusinessValidationOutcome): Task[] {
         : [];
 }
 
+/**
+ * The documents of checked tasks Kody didn't read, per task. A requirement in
+ * one wasn't checked, so the PR isn't fully confirmed: never "all met",
+ * "nothing left" or compliant while any is left (#2724).
+ */
+export function unreadByTask(
+    outcome: BusinessValidationOutcome,
+): Array<{ id: string; documents: string[] }> {
+    return outcome.kind === 'validated'
+        ? outcome.checks
+              .filter((c) => c.task.unreadDocuments?.length)
+              .map((c) => ({
+                  id: c.task.id,
+                  documents: c.task.unreadDocuments!,
+              }))
+        : [];
+}
+
+/** Whether a passing run left something unchecked: a task, or a document. */
+export function notFullyChecked(outcome: BusinessValidationOutcome): boolean {
+    return (
+        uncheckedTasks(outcome).length > 0 || unreadByTask(outcome).length > 0
+    );
+}
+
 const STATE_LABEL: Record<RequirementVerdict['state'], string> = {
     met: '✅ **MET**',
     partial: '🟡 **PARTIAL**',
@@ -500,7 +525,7 @@ export function renderCliText(outcome: BusinessValidationOutcome): string {
     }
     lines.push(
         '',
-        `status: ${!outcome.passed ? 'issues_found' : uncheckedTasks(outcome).length ? 'incomplete' : 'compliant'} (--format json for the full verdict)`,
+        `status: ${!outcome.passed ? 'issues_found' : notFullyChecked(outcome) ? 'incomplete' : 'compliant'} (--format json for the full verdict)`,
     );
     return lines.join('\n');
 }

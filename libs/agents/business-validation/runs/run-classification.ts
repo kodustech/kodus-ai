@@ -191,13 +191,16 @@ export function uncheckedOf(
  * `taskPasses`), or a MISSING on a "part of" PR; the PR is then not met, so
  * it is never counted as met and as having open gaps at once (#2763). A task
  * Kody didn't check (too thin, or no answer from the model) leaves it not
- * met too, whatever the checked ones say (#2747).
+ * met too, whatever the checked ones say (#2747), and so does a document of a
+ * checked task Kody didn't read (#2724).
  */
 export function metTask(run: ValidationRunRecord): boolean {
     return (
         run.outcome === 'validated' &&
         !!run.passed &&
         !uncheckedOf(run).length &&
+        // A document Kody didn't read: what's in it wasn't checked (#2724).
+        !run.tasks.some((t) => t.unreadDocuments?.length) &&
         !run.tasks.some((t) =>
             (t.requirements ?? []).some((r) => gapFate(r) === 'open'),
         )

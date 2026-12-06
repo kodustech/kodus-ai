@@ -105,14 +105,14 @@ describe("BusinessLogicCard · documents Kody did not read (#2724)", () => {
         outOfScope: [],
     });
 
-    it("says a met check is partly read and names what was not read", () => {
+    it("says a passing check is partly read, not met, and names what was not read", () => {
         renderWith({
             ...base,
-            status: "met",
+            status: "open",
             tasks: [task(["artifact #4 qa.md (over the 3-document limit)"])],
         });
 
-        expect(screen.getByText("Met, partly read")).toBeInTheDocument();
+        expect(screen.getByText("Passes, partly read")).toBeInTheDocument();
         expect(
             screen.getByText(
                 "Coverage incomplete: not read, so not checked: artifact #4 qa.md (over the 3-document limit). Requirements in them may be missing from this PR.",

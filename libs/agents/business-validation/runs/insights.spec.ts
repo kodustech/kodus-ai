@@ -545,7 +545,8 @@ describe('pullRequestView · what the PR page shows (#2763)', () => {
             checks: 1,
         });
 
-        expect(view?.status).toBe('met');
+        // Passes, not met: what's in qa.md wasn't checked (#2724 QA retest).
+        expect(view?.status).toBe('open');
         expect(view?.tasks[0].unreadDocuments).toEqual(unread);
     });
 
@@ -902,5 +903,37 @@ describe('a pass with a task Kody did not check (QA retest of #2747)', () => {
         expect(pullRequestsIn([judged({ notJudged: [] })], 'met').total).toBe(
             1,
         );
+    });
+});
+
+describe('a pass with a document Kody did not read (QA retest of #2724)', () => {
+    const partlyRead = run({
+        pullRequestNumber: 30,
+        passed: true,
+        tasks: [
+            {
+                ...task([requirement({ requirement: 'AC1', state: 'met' })]),
+                id: '#24',
+                unreadDocuments: [
+                    'artifact #4 qa.md (over the 3-document limit)',
+                ],
+            },
+        ],
+    });
+
+    it('is not met in the Cockpit: it is in not met, naming the document not read', () => {
+        const runs = [partlyRead];
+
+        expect(summarizeIntent(runs).met).toBe(0);
+        expect(pullRequestsIn(runs, 'met').total).toBe(0);
+        expect(pullRequestsIn(runs, 'not_met').pullRequests[0].details).toEqual(
+            [
+                {
+                    state: 'not_read',
+                    text: '#24: artifact #4 qa.md (over the 3-document limit)',
+                },
+            ],
+        );
+        expect(summarizeStatus(runs).stats.metRate).toBe(0);
     });
 });

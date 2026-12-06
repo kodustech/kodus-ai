@@ -608,6 +608,22 @@ describe('TriggerBusinessValidationUseCase (deterministic logic)', () => {
             expect(result.result).toContain('status: incomplete');
         });
 
+        it("reads a met check with a document Kody didn't read as incomplete, as a judge timeout is (#2724 QA retest)", async () => {
+            const outcome = metOutcome({});
+            outcome.checks[0].task = {
+                ...outcome.checks[0].task,
+                unreadDocuments: ['qa.md (over the 3-document limit)'],
+            } as any;
+
+            const result = await runCli(outcome);
+
+            expect(result.verdict).toMatchObject({
+                status: 'incomplete',
+                passed: false,
+            });
+            expect(result.result).toContain('status: incomplete');
+        });
+
         it('reads a check with a task too thin to check beside it as incomplete, naming that task (#2724)', async () => {
             const result = await runCli(
                 metOutcome({
