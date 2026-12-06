@@ -42,6 +42,30 @@ describe('capacity wait while the environment template builds', () => {
         expect(c.at()).toBeGreaterThanOrEqual(45 * 60_000);
     });
 
+    const booting: Blocked = {
+        status: 'blocked',
+        blockers: [{ kind: 'resources', signature: 'no_capacity', message: 'a host is starting for this claim' }],
+        capacity: { hostProvisioning: true },
+    };
+
+    it("keeps asking past the room deadline while the claim's own host is being made, then takes the claim", async () => {
+        // The account freed at 25 min and the provider took 11 min to boot: the deadline (30 min) fell in the boot.
+        const c = clockOf();
+        const acquire = jest.fn(async () => (c.at() < 25 * 60_000 ? refused : c.at() < 36 * 60_000 ? booting : ready));
+        const r = await acquireWaitingForRoom({ acquire }, request, { until: 30 * 60_000, now: c.now, sleep: c.sleep, jitter: () => 1 });
+        expect(r.claim).toBe(ready);
+        expect(c.at()).toBeGreaterThanOrEqual(36 * 60_000);
+    });
+
+    it("stops at the host boot cap, counted from when the host's making was first seen", async () => {
+        const c = clockOf();
+        const acquire = jest.fn(async () => (c.at() < 25 * 60_000 ? refused : booting));
+        const r = await acquireWaitingForRoom({ acquire }, request, { until: 30 * 60_000, now: c.now, sleep: c.sleep, jitter: () => 1, hostBootWaitMaxMs: 20 * 60_000 });
+        expect(r.claim).toBe(booting);
+        expect(c.at()).toBeGreaterThan(30 * 60_000);
+        expect(c.at()).toBeLessThanOrEqual(47 * 60_000);
+    });
+
     it('stops at the template wait cap even while the template still builds', async () => {
         const c = clockOf();
         const acquire = jest.fn(async () => preparing);

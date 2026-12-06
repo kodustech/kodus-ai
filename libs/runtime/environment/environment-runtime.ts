@@ -252,6 +252,11 @@ export interface CapacityWait {
      * build, so the worker's wait for room is held open for it (capacity-wait.ts templateWaitMaxMs).
      */
     awaitingTemplate?: true;
+    /**
+     * The claim's own host is being made (the fleet created it at the provider and it has not registered yet): the account
+     * had room, so the worker's wait for room is held open for the boot (capacity-wait.ts hostBootWaitMaxMs).
+     */
+    hostProvisioning?: true;
 }
 
 /**

@@ -67,7 +67,7 @@ export type CellRefusal =
      * Every eligible cell is connected and full. `hosts`: the cells that would take the claim but for a
      * slot; `nextFreeAt`: the earliest hard expiry of a live claim on them, the latest a slot frees.
      */
-    | { refused: 'no_capacity'; hosts?: number; nextFreeAt?: string; pool?: string; hostStarting?: true; awaitingTemplate?: true }
+    | { refused: 'no_capacity'; hosts?: number; nextFreeAt?: string; pool?: string; hostStarting?: true; awaitingTemplate?: true; hostProvisioning?: true }
     /** The Run's perRun host could not be made (the fleet marked its demand failed): `reason` from a closed set. */
     | { refused: 'host_unavailable'; pool: string; reason: string }
     /** Cells are connected for the org, but none grants the size asked; `largest` is the most one of them grants (null: none grants any). */
@@ -281,6 +281,9 @@ export async function recordPoolDemand(
 }
 
 /** A build of the environment's template is under way on the pool (the same cell base and bound as TemplateStore.isBuilding). */
+/** A host of the pool bound to this claim's key that the fleet is making (created at the provider, not registered yet). */
+const BOUND_HOST_BOOTING_SQL = `SELECT 1 FROM runtime.runtime_hosts WHERE pool_id = $1 AND bound_key = $2 AND state IN ('provisioning', 'bootstrapping') LIMIT 1`;
+
 const TEMPLATE_BUILDING_SQL = `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND cell_base = COALESCE((SELECT spec->'hostClass'->'agent37'->>'base' FROM runtime.runtime_host_pools WHERE pool_id = $3), '') AND state = 'building' AND updated_at > now() - interval '3 hours' LIMIT 1`;
 
 const PRUNE_RESERVATIONS_SQL = `DELETE FROM runtime.runtime_cell_reservations WHERE org_id = $1 AND expires_at <= now()`;
@@ -358,7 +361,12 @@ export async function reserveCellFor(
         // No host bound to the Run yet: it is on its way (the demand above), a wait like a full cell. Read before the
         // backend: a side on a host of its own (a pair split across hosts) has no cell in scope until its host registers.
         // The fleet holds the host back while the environment's template builds (per-run-host.ts waitForTemplate): said, so the Run shows it.
-        if (perRun && !c.eligible) return { refused: 'no_capacity', pool: first!, hostStarting: true, ...(opts.environmentId && (await pool.query(TEMPLATE_BUILDING_SQL, [orgId, opts.environmentId, first])).rowCount ? { awaitingTemplate: true as const } : {}) };
+        if (perRun && !c.eligible) {
+            if (opts.environmentId && (await pool.query(TEMPLATE_BUILDING_SQL, [orgId, opts.environmentId, first])).rowCount) return { refused: 'no_capacity', pool: first!, hostStarting: true, awaitingTemplate: true };
+            // The fleet made the bound host at the provider and it is booting: the account had room, the wait is the boot's.
+            const booting = (await pool.query(BOUND_HOST_BOOTING_SQL, [first, key])).rowCount;
+            return { refused: 'no_capacity', pool: first!, hostStarting: true, ...(booting ? { hostProvisioning: true as const } : {}) };
+        }
         // The template's host is not registered yet: the setup waits for it, as the admission path does.
         if (templateKey && !c.eligible) return { refused: 'no_capacity', hostStarting: true };
         if (sibling && !(await pool.query(BACKEND_CELLS_SQL, [orgId, sibling.driver, sibling.isolation, ...scope])).rows[0]?.n) {

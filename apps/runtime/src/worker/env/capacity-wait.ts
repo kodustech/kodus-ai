@@ -47,6 +47,8 @@ const HUB_DROPPED: Blocked = { status: 'blocked', blockers: [{ kind: 'platform',
  * than 3 h is taken over, template-store.ts). The room deadline is held open for it, from the first round.
  */
 export const TEMPLATE_WAIT_MAX_MS = 3 * 60 * 60_000;
+/** The most the wait is held open once the claim's own host is being made, counted from when that was first seen: the fleet's boot window (perRun.bootTimeoutSeconds, 900 s) and its registration. */
+export const HOST_BOOT_WAIT_MAX_MS = 25 * 60_000;
 
 export interface CapacityWaitOptions {
     /** No new round starts after this (epoch ms); the last refusal is returned. */
@@ -62,6 +64,8 @@ export interface CapacityWaitOptions {
     cellLostWaitMs?: number;
     /** The most the wait lasts while the last refusal is awaitingTemplate (default TEMPLATE_WAIT_MAX_MS), counted from the first round. */
     templateWaitMaxMs?: number;
+    /** The most the wait lasts past `until` while the last refusal is hostProvisioning (default HOST_BOOT_WAIT_MAX_MS), counted from the first such round. */
+    hostBootWaitMaxMs?: number;
     /** 0.8 to 1.2 of each pause, so claims refused together do not all ask again in the same instant. */
     jitter?: () => number;
 }
@@ -110,7 +114,14 @@ export async function acquireWaitingForRoom(env: Pick<EnvironmentRuntime, 'acqui
     // The hub's last error: a wait that ends on a round it did not answer ends with it.
     let unreachable: HubUnreachableError | undefined;
     // While the last refusal says the template is building, the deadline is held open (bounded by templateWaitMaxMs).
-    const deadline = () => (last?.capacity?.awaitingTemplate ? Math.max(opts.until, start + (opts.templateWaitMaxMs ?? TEMPLATE_WAIT_MAX_MS)) : opts.until);
+    // While the claim's own host is being made (the account had room, the provider is booting it), the deadline is held
+    // open too: a boot the provider takes long over (agent37: ~10% take 7-11 min) is not a claim with no room.
+    let bootingSince: number | undefined;
+    const deadline = () => {
+        if (last?.capacity?.awaitingTemplate) return Math.max(opts.until, start + (opts.templateWaitMaxMs ?? TEMPLATE_WAIT_MAX_MS));
+        if (last?.capacity?.hostProvisioning && bootingSince !== undefined) return Math.max(opts.until, bootingSince + (opts.hostBootWaitMaxMs ?? HOST_BOOT_WAIT_MAX_MS));
+        return opts.until;
+    };
     const ended = (claim: Blocked, waitedMs: number, rounds: number): CapacityWaitResult => {
         if (claim === HUB_DROPPED && unreachable) throw unreachable;
         return { claim, waitedMs, rounds };
@@ -146,6 +157,8 @@ export async function acquireWaitingForRoom(env: Pick<EnvironmentRuntime, 'acqui
         else if (isCapacityWait(claim)) lostUntil = undefined;
         else return { claim, waitedMs, rounds: round };
         last = claim;
+        if (claim.capacity?.hostProvisioning) bootingSince ??= askedAt;
+        else bootingSince = undefined;
         const pause = Math.round(backoff[Math.min(round - 1, backoff.length - 1)] * jitter());
         if (opts.now().getTime() + pause > (lostUntil ?? deadline())) return ended(claim, waitedMs, round);
         try {
