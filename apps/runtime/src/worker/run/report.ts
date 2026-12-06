@@ -6,6 +6,7 @@ import type { GateStep } from '@libs/runtime/gate';
 import { PIXEL_CHANGE_THRESHOLD } from '@libs/runtime/gate/probe-fields';
 import { HANDLER_NOT_REACHED } from '@libs/runtime/gate/gate';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
+import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
 import { isSuiteFinding, reportProofOf, sealProbe } from '@libs/runtime/run';
 import type { Observed, ProbeVerdict, ReportBrowserStep, ReportPath, RunState, RuntimeRunReport, RuntimeRunRequested, Uncovered, VerdictState } from '@libs/runtime/run';
 import { validationOnly } from '@libs/runtime/run/run-state';
@@ -166,6 +167,8 @@ export function buildReport(args: {
     intentChecks?: RuntimeRunProjection['intentChecks'];
     /** The Run's diagnosis (libs/runtime/run/run-diagnosis.ts), computed by the publish step. */
     diagnosis?: RuntimeRunReport['diagnosis'];
+    /** The plan block's changeIntent: what the planner understood the PR to change. */
+    changeIntent?: string;
 }): RuntimeRunReport {
     // A report built now seals every probe by its own proof: a decisive verdict no pair of observed sides backs is inconclusive here.
     // A stored report without `proof` on its paths is a legacy one and renders as stored (libs/runtime-publish).
@@ -225,6 +228,7 @@ export function buildReport(args: {
         ...prEgressDeniedOf(args.state, args.bootFailure),
         ...(args.intentChecks ? { intent: intentOf(args.intentChecks.state, args.probes) } : {}),
         ...(args.diagnosis ? { diagnosis: args.diagnosis } : {}),
+        ...(args.changeIntent ? { changeIntent: clip(args.changeIntent, CHANGE_INTENT_MAX) } : {}),
     };
 }
 

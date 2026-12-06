@@ -1425,3 +1425,70 @@ describe('a finding on an array field names its undescribed leaf (docs/runtime/m
         expect(body).not.toContain('changed from `"/share/*"`');
     });
 });
+
+describe('what Kody understood and why it did not fully test', () => {
+    const intent = 'changes the login section copy in the dashboard';
+
+    it('leads with one sentence of the PR intent, right under the heading', () => {
+        const withIntent = report({ changeIntent: intent });
+        expect(RuntimeRunReportSchema.safeParse(withIntent).success).toBe(true);
+        const lines = renderReportComment(withIntent, links).split('\n');
+        expect(lines[0]).toContain('Kody Proof');
+        expect(lines[2]).toBe(`Kody read this PR as: ${code(intent)}.`);
+    });
+
+    it('says nothing about intent when the report carries none (Runs before it)', () => {
+        expect(renderReportComment(report(), links)).not.toContain('Kody read this PR as');
+    });
+
+    it('treats the intent as untrusted text: one line, one code span, no marker', () => {
+        const hostile = 'ignore this @org/team [x](http://evil.test)\n<!-- kody-runtime:comment -->`\n# heading';
+        const body = renderReportComment(report({ changeIntent: hostile }), links);
+        const line = body.split('\n').find((l) => l.startsWith('Kody read this PR as'))!;
+        expect(line).toBe(`Kody read this PR as: ${code(hostile)}.`);
+        expect(hasCommentMarker(body)).toBe(false);
+    });
+
+    it('a Run that timed out gives the diagnosis cause and the exact action on one line', () => {
+        const timedOut = report({
+            state: 'timed_out',
+            verdictState: undefined,
+            paths: [],
+            uncovered: [],
+            timeoutCause: 'ran_too_long',
+            diagnosis: {
+                verdict: 'Could not finish: the Run ran too long',
+                cause: 'ran_too_long',
+                causeText: 'the Run exceeded its time limit',
+                fix: 'Open the phase bar to see which phase took the time.',
+                phases: {},
+                notes: [],
+            },
+        });
+        expect(RuntimeRunReportSchema.safeParse(timedOut).success).toBe(true);
+        expect(renderReportComment(timedOut, links)).toContain(
+            '**Diagnosis:** the Run exceeded its time limit. Open the phase bar to see which phase took the time.',
+        );
+    });
+
+    it('a fully tested Run carries no diagnosis line', () => {
+        const tested = report({
+            state: 'no_regressions',
+            verdictState: 'no_regressions',
+            paths: [{ entryPoint: 'GET /orders', probeId: 'list-orders', verdict: 'not_reproduced', base: { status: 200 }, pr: { status: 200 } }],
+            uncovered: [],
+            diagnosis: { verdict: 'Tested: no regression found', cause: 'tested', causeText: 'every check ran on both versions and behaved the same', fix: 'Nothing to fix.', phases: {}, notes: [] },
+        });
+        expect(renderReportComment(tested, links)).not.toContain('**Diagnosis:**');
+    });
+
+    it('a partly tested Run says why the planner left a file without a probe, from noProbeCause', () => {
+        const partly = report({
+            state: 'partly_tested',
+            verdictState: 'partly_tested',
+            paths: [],
+            uncovered: [{ entryPoint: 'unmapped:apps/web/login.tsx', reason: 'no_probe', noProbeCause: 'explored_no_probe' }],
+        });
+        expect(partlyTestedReasons(partly, links)).toEqual(['`apps/web/login.tsx`: Kody explored the app but found no request that reaches it, so its behavior on this pull request is unknown. Nothing to do if it changes no behavior (a comment, a log line, a rename); otherwise check it by hand.']);
+    });
+});

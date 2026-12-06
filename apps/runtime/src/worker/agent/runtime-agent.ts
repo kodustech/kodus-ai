@@ -44,6 +44,8 @@ export interface AgentPlan {
     cannotProve: string[];
     /** Where the code under test is served on a port no target covers: shape-checked here, checked against the booted services by the Run (run-plan.ts validUnreachableTargets). */
     unreachable?: UnreachableTarget[];
+    /** The planner's one sentence of what the PR changes (run-plan.ts changeIntentOf); the report carries it. */
+    changeIntent?: string;
     explored: number;
     /** Count-only local browser exploration telemetry; never replay evidence. */
     browserExploration?: Pick<BrowserExploreResult, 'status' | 'durationMs' | 'cliCalls' | 'actionsCompleted'>[];
@@ -264,6 +266,7 @@ export class RuntimeAgent {
                     rejected,
                     cannotProve: checked.cannotProve,
                     ...(checked.unreachable.length ? { unreachable: checked.unreachable } : {}),
+                    ...(checked.changeIntent ? { changeIntent: checked.changeIntent } : first?.changeIntent ? { changeIntent: first.changeIntent } : {}),
                     explored: observations.length,
                     ...(browserSummaries.length ? { browserExploration: browserSummaries } : {}),
                     exploration,

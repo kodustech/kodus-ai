@@ -694,6 +694,7 @@ export async function publish(
                       intentChecks: current?.intentChecks,
                       partlyTestedCheck: req.partlyTestedCheck,
                       diagnosis,
+                      changeIntent: current?.plan?.changeIntent,
                   }),
                   canaries,
               );

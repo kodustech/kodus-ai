@@ -1,3 +1,4 @@
+import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
 import type { PlanReportProbe, RunPlanReport } from '@libs/runtime/run';
 
 import type { AgentPlan } from '../agent/runtime-agent';
@@ -41,6 +42,7 @@ export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanR
         ...(plan.plannerVersion ? { plannerVersion: clean(plan.plannerVersion, 64) } : {}),
         ...(plan.reusedFrom ? { reusedFrom: clean(plan.reusedFrom, 64) } : {}),
         ...(plan.rounds !== undefined ? { rounds: plan.rounds } : {}),
+        ...(plan.changeIntent && clean(plan.changeIntent, CHANGE_INTENT_MAX) ? { changeIntent: clean(plan.changeIntent, CHANGE_INTENT_MAX) } : {}),
         explored: plan.explored,
         probes,
         cannotProve: lines(plan.cannotProve),

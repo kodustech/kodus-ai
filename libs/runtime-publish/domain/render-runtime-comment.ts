@@ -12,7 +12,7 @@ import {
 } from '@libs/runtime/run';
 import { exposeNeedSentence, VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
-import type { BootBlockerCause } from '@libs/runtime/run/run-report';
+import { type BootBlockerCause, type NoProbeCause, NO_PROBE_CAUSE_WORDS } from '@libs/runtime/run/run-report';
 import { isProvedRegression } from '@libs/runtime/run/side-outcome';
 import { exercisedFact, exercisedShortfall, exercisedThresholdPercent } from '@libs/runtime/run/exercised-lines';
 
@@ -327,22 +327,11 @@ const UNCOVERED_LABEL: Record<RuntimeRunReport['uncovered'][number]['reason'], s
     not_reached: 'the Run stopped before it',
 };
 
-/** Why the planner left an entry point with no probe, in words (NO_PROBE_CAUSES); never the planner's text. */
-const NO_PROBE_CAUSE_LABEL: Record<NonNullable<RuntimeRunReport['uncovered'][number]['noProbeCause']>, string> = {
-    plan_failed: 'Kody could not make a test plan for this Run',
-    planner_declined: 'Kody judged that no request can reach it',
-    explored_no_probe: 'Kody explored the app but found no request that reaches it',
-    no_probe_submitted: 'the test plan had no test for it',
-    validation_only: 'its requests were refused the same way on both sides before the changed code ran',
-    // Only read when the entry has no checked service and port (the schema allows it); the row with them says the exact line.
-    target_not_exposed: 'the service that serves it is not exposed in the recipe',
-};
-
 const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
     u.reason === 'no_probe' && u.noProbeCause === 'target_not_exposed' && u.unreachableTarget
         ? exposeNeedSentence(u.unreachableTarget)
         : u.reason === 'no_probe' && u.noProbeCause
-        ? NO_PROBE_CAUSE_LABEL[u.noProbeCause]
+        ? NO_PROBE_CAUSE_WORDS[u.noProbeCause]
         : u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated'
           ? 'the probe could not authenticate (main and this PR both refused it with 401 or 403); add a role for these routes in the setup file'
           : UNCOVERED_LABEL[u.reason];
@@ -887,6 +876,13 @@ function exposeReasons(report: RuntimeRunReport, links: RuntimeLinks): string[] 
     return [...byTarget.values()].map((t) => `${exposeNeedSentence(t)} to \`services.expose\` of the recipe to test ${listOf(t.entryPoints)}. ${link('Expose it in the environment settings', links.settings)}.`);
 }
 
+/** The cause of a group of entry points without a probe, when they all share one (target_not_exposed has its own sentence). */
+function sharedNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): NoProbeCause | undefined {
+    const causes = new Set(report.uncovered.filter((u) => entryPoints.includes(u.entryPoint) && u.reason === 'no_probe').map((u) => u.noProbeCause));
+    const [only] = causes;
+    return causes.size === 1 && only && only !== 'target_not_exposed' ? only : undefined;
+}
+
 /**
  * Why a partly tested Run has no verdict on everything, in plain words, with
  * what the developer can do. Built from the report's structured fields only
@@ -902,6 +898,13 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
     const reasons = GROUP_ORDER.filter((g) => groups.has(g)).flatMap((g) => {
         if (g === 'target_not_exposed') return exposeReasons(report, links);
         const entryPoints = groups.get(g)!;
+        const cause = g === 'no_probe' || g === 'unmapped_file' ? sharedNoProbeCause(report, entryPoints) : undefined;
+        // The planner's own cause (a closed set) when every entry point of the group has the same one.
+        if (cause) {
+            const many = entryPoints.length > 1;
+            const unknown = `${listOf(entryPoints)}: ${NO_PROBE_CAUSE_WORDS[cause]}, so ${many ? 'their' : 'its'} behavior on this pull request is unknown.`;
+            return [g === 'unmapped_file' ? `${unknown} Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.` : unknown];
+        }
         return [GROUP_REASON[g](listOf(entryPoints), entryPoints.length > 1, links)];
     });
     const shortfall = exercisedShortfallOf(report);
@@ -1056,6 +1059,27 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
     }
 }
 
+/** What the test planner understood the PR to change, as the comment's first sentence. The planner wrote it: an untrusted code span. */
+function intentSentence(report: RuntimeRunReport): string | undefined {
+    return report.changeIntent ? `Kody read this PR as: ${code(report.changeIntent)}.` : undefined;
+}
+
+/**
+ * Diagnosis causes the comment says again as one line: the Run did not test everything and the other lines do not name the
+ * cause and the action together (a slow Run, a wait for a machine, a host or a setup that failed, an internal error).
+ * The ones left out already have their own exact line (a boot failure, a login wall, a denied host, a cut diff, a skip).
+ */
+const DIAGNOSIS_IN_COMMENT = (cause: string) => ['capacity_timeout', 'ran_too_long', 'setup_failed', 'errored'].includes(cause) || cause.startsWith('host_');
+
+/** "**Diagnosis:** <cause>. <what to do>" from the report's diagnosis, in the Run's own words (run-diagnosis.ts), when the Run did not fully test. */
+function diagnosisLine(report: RuntimeRunReport): string | undefined {
+    const d = report.diagnosis;
+    if (!d || !DIAGNOSIS_IN_COMMENT(d.cause)) return undefined;
+    const flat = (text: string) => withoutHiddenText(text).replace(/\s+/g, ' ').trim();
+    const cause = flat(d.causeText).replace(/[.]+$/, '');
+    return `**Diagnosis:** ${cause}. ${flat(d.fix)}`;
+}
+
 function reportHeading(report: RuntimeRunReport, check: CheckOutcome): string {
     const failed = check.conclusion === 'failure' || report.paths.some(isFailing) || report.securityViolation || report.securityEvent;
     const status = failed ? '🔴' : report.state === 'no_regressions' ? '🟢' : '🟡';
@@ -1080,6 +1104,8 @@ export function renderReportComment(
     const intended = report.paths.filter(isIntended);
     const newEndpoints = report.paths.filter(isNewEndpoint);
     const lines: string[] = [reportHeading(report, check), ''];
+    const understood = intentSentence(report);
+    if (understood) lines.push(understood, '');
 
     const summary = [
         report.bootMs !== undefined
@@ -1104,6 +1130,8 @@ export function renderReportComment(
     if (workspace) lines.push('', workspace);
     const extra = stateLine(report, links);
     if (extra) lines.push('', extra);
+    const diagnosis = diagnosisLine(report);
+    if (diagnosis) lines.push('', diagnosis);
     const why = partlyTestedReasons(report, links);
     if (why.length) lines.push('', '**Why partly tested**', '', ...why.map((w) => `- ${w}`));
     const action = actionRequiredLine(report, check, links);

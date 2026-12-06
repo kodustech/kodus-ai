@@ -283,3 +283,18 @@ describe('validUnreachableTargets', () => {
         expect(validUnreachableTargets(items, { ...world, booted: [] })).toEqual([]);
     });
 });
+
+describe('the one-sentence intent of a plan (what the PR changes)', () => {
+    const submit = (intent: unknown) => checkPlanSubmission({ probes: [], intent }, { mapped: [], unmappedFiles: [] }).changeIntent;
+
+    it('keeps the sentence the planner wrote, on one line', () => {
+        expect(submit('  changes the login section copy\nin the dashboard ')).toBe('changes the login section copy in the dashboard');
+    });
+
+    it('cuts it to 200 characters and drops anything that is not text', () => {
+        expect(submit('x'.repeat(500))).toHaveLength(200);
+        expect(submit('   ')).toBeUndefined();
+        expect(submit({ text: 'no' })).toBeUndefined();
+        expect(submit(undefined)).toBeUndefined();
+    });
+});

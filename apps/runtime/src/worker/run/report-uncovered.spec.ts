@@ -289,3 +289,17 @@ describe('buildReport cold start', () => {
         expect(renderReportComment(report, {})).toContain('hit a cold app on this PR and was ignored');
     });
 });
+
+describe('the planner intent in the report', () => {
+    const args = { req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' as const }, state: 'no_regressions' as any, probes: [], steps: [], uncovered: [] };
+
+    it('is carried from the plan block into the report, valid against the schema', () => {
+        const report = buildReport({ ...args, changeIntent: 'changes the login section copy in the dashboard' });
+        expect(report.changeIntent).toBe('changes the login section copy in the dashboard');
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+    });
+
+    it('is absent when the plan had none', () => {
+        expect('changeIntent' in buildReport(args)).toBe(false);
+    });
+});

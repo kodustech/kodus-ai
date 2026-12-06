@@ -281,6 +281,18 @@ export interface CheckedPlan {
     missing: string[];
     /** Where the code under test is served on a port no target covers (shape-checked; the worker checks it against the booted services). */
     unreachable: UnreachableTarget[];
+    /** The planner's one sentence of what the PR changes: one line, cut; absent when it wrote none. */
+    changeIntent?: string;
+}
+
+/** The longest intent sentence a plan and a report carry. */
+export const CHANGE_INTENT_MAX = 200;
+
+/** The planner's intent sentence as the plan keeps it: text only, on one line, cut; nothing when it is not text or is blank. */
+export function changeIntentOf(raw: unknown): { changeIntent?: string } {
+    if (typeof raw !== 'string') return {};
+    const flat = raw.replace(/\s+/g, ' ').trim().slice(0, CHANGE_INTENT_MAX).trim();
+    return flat ? { changeIntent: flat } : {};
 }
 
 /** Whether a `cannotProve` line names this entry point or file ("<it>: why"). */
@@ -419,7 +431,7 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !cannotProve.some((c) => names(c, e))),
         ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !cannotProve.some((c) => names(c, f) || names(c, `${UNMAPPED_PREFIX}${f}`))),
     ];
-    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope) };
+    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
 }
 
 /**
@@ -523,6 +535,7 @@ const ShownPlan = z.object({
     tests: z.array(z.unknown()).max(RUN_PLAN_LIMITS.maxTests),
     claims: z.array(z.unknown()).max(50),
     cannotProve: z.array(z.string().max(500)).max(50),
+    intent: z.string().max(CHANGE_INTENT_MAX).optional(),
     unreachable: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), service: z.string().regex(UNREACHABLE_SERVICE), port: z.number().int().min(1).max(65_535) })).max(MAX_UNREACHABLE).optional(),
 });
 

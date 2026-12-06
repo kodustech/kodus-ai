@@ -108,3 +108,11 @@ describe('planReportOf', () => {
         expect(fat.probes).toHaveLength(2);
     });
 });
+
+describe('the plan block keeps the intent sentence', () => {
+    it('carries it, redacted like every planner text, and omits it when there is none', () => {
+        expect(planReportOf(plan({ changeIntent: `changes login copy ${TOKEN}` })).changeIntent).not.toContain(TOKEN);
+        expect(planReportOf(plan({ changeIntent: 'changes login copy' })).changeIntent).toBe('changes login copy');
+        expect('changeIntent' in planReportOf(plan())).toBe(false);
+    });
+});

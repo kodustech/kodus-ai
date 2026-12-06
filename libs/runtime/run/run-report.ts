@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { BLOCKER_KINDS, BUDGET_CAUSES, TIMEOUT_CAUSES, FINDING_INTENTS, FINDING_KINDS, MAX_RECIPE_CHANGED_PATHS, PARTLY_TESTED_CHECKS, RECIPE_CHANGED_PATH, RUN_TRIGGERS, SECURITY_VIOLATION_SIGNATURE, VERDICTS } from '@libs/runtime/contracts/enums';
+import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
 import { KEPT_CHECK_SOURCE, KeptCheckOutcomeSchema, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
 import { RepositoryAliasSchema } from '@libs/runtime/contracts/workspace';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
@@ -215,6 +216,20 @@ export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_
 export type NoProbeCause = (typeof NO_PROBE_CAUSES)[number];
 
 /**
+ * Why the planner left an entry point with no probe, as a phrase a developer reads after "<entry point>:" (the PR comment).
+ * Fixed text per cause, never the planner's words. The web's coverage rows say the same causes with their own prefix.
+ */
+export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
+    plan_failed: 'Kody could not make a test plan for this Run',
+    planner_declined: 'Kody judged that no request can reach it',
+    explored_no_probe: 'Kody explored the app but found no request that reaches it',
+    no_probe_submitted: 'the test plan had no test for it',
+    validation_only: 'its requests were refused the same way on both sides before the changed code ran',
+    // Read only when the entry has no checked service and port (the schema allows it); the row with them says the exact recipe line.
+    target_not_exposed: 'the service that serves it is not exposed in the recipe',
+};
+
+/**
  * Why a probe stayed inconclusive (reason inconclusive), when the cause is one the developer can fix: a closed set,
  * never the gate's text. not_authenticated: base and the PR both answered 401 or 403 to every round, so the request
  * never reached the handler and needs a credential (a probe role in the setup file).
@@ -376,6 +391,8 @@ export const RuntimeRunReportSchema = z.strictObject({
     intent: ReportIntentSchema.optional(),
     /** Why the Run ended as it did and how to fix it; absent on Runs before it. */
     diagnosis: ReportDiagnosisSchema.optional(),
+    /** What the test planner understood the PR to change, in one sentence of its own (the plan's `intent`, one line, cut); absent on Runs before it or when the planner wrote none. Untrusted text: the product shows it in a code span. */
+    changeIntent: z.string().min(1).max(CHANGE_INTENT_MAX).regex(/^[^\r\n]*$/).optional(),
 });
 export type RuntimeRunReport = z.infer<typeof RuntimeRunReportSchema>;
 

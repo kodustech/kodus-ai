@@ -288,6 +288,8 @@ export interface RunPlanReport {
     reusedFrom?: string;
     /** Planner rounds asked (model calls through the harness); absent when the planner did not count them. */
     rounds?: number;
+    /** What the planner understood the PR to change, one line (RuntimeRunReport.changeIntent). */
+    changeIntent?: string;
     explored: number;
     probes: PlanReportProbe[];
     probesOmitted?: number;

@@ -553,6 +553,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader }, r
                     // A test belongs to one of entryPoints: with none, the plan has no tests field to fill.
                     ...(scope.mapped.length ? { tests: { type: 'array', items: { type: 'object' }, description: 'Each {id, path, command, entryPoint}: entryPoint one of entryPoints.' } } : {}),
                     claims: { type: 'array', items: { type: 'object' }, description: 'Each {text, probeId?}.' },
+                    intent: { type: 'string', description: 'One short sentence, at most 200 characters, of what this pull request changes for a user of the app (for example: changes the login section copy in the dashboard). Plain words, no code, no file paths.' },
                     cannotProve: { type: 'array', items: { type: 'string' }, description: 'Each "<entry point or file>: <why>".' },
                     unreachableTargets: { type: 'array', items: { type: 'object' }, description: 'Each {file or entryPoint, service, port}: the code under test is served by a compose service on a port that is not one of targets. Only these three fields are read.' },
                 },
@@ -652,6 +653,7 @@ function shown(plan: CheckedPlan) {
         tests: plan.tests,
         claims: plan.claims,
         cannotProve: plan.cannotProve,
+        ...(plan.changeIntent ? { intent: plan.changeIntent } : {}),
         ...(plan.unreachable.length ? { unreachable: plan.unreachable } : {}),
     };
 }
