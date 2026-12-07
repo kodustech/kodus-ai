@@ -2,6 +2,7 @@ package gitsource
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -72,11 +73,31 @@ func TestRevokeNeverSendsAPersonalTokenToGitHub(t *testing.T) {
 		if err := (GitHub{APIBase: srv.URL, KeepPersonalTokens: true}).Revoke(context.Background(), tok); err != nil {
 			t.Fatalf("dev cell, %s: %v", tok, err)
 		}
-		if err := (GitHub{APIBase: srv.URL}).Revoke(context.Background(), tok); err != nil {
+		// A production cell refuses it (TestAProductionCellRefusesAPersonalToken); it never reaches GitHub either way.
+		if err := (GitHub{APIBase: srv.URL}).Revoke(context.Background(), tok); !errors.Is(err, ErrPersonalToken) {
 			t.Fatalf("cell, %s: %v", tok, err)
 		}
 	}
 	if calls != 0 {
 		t.Fatalf("a personal token reached GitHub %d times", calls)
+	}
+}
+
+// The threat: a personal access token is the user's whole GitHub, valid until they revoke it, and the cell runs PR
+// code next to the checkout it fetched with it. Revoke returned nil for one on every cell, so a production cell took
+// it and left it valid; ErrPersonalToken was never returned. Now a cell that does not keep them (-dev) refuses one
+// before the download (Accepts) and at the revocation, and an installation token is still taken.
+func TestAProductionCellRefusesAPersonalToken(t *testing.T) {
+	prod, dev := GitHub{APIBase: "https://api.github.com"}, GitHub{APIBase: "https://api.github.com", KeepPersonalTokens: true}
+	for _, tok := range []string{"ghp_x", "github_pat_x", "gho_x", "ghu_x"} {
+		if err := prod.Accepts(tok); !errors.Is(err, ErrPersonalToken) {
+			t.Fatalf("production cell accepts %s: %v", tok, err)
+		}
+		if err := dev.Accepts(tok); err != nil {
+			t.Fatalf("dev cell refuses %s: %v", tok, err)
+		}
+	}
+	if err := prod.Accepts("ghs_x"); err != nil {
+		t.Fatalf("an installation token is refused: %v", err)
 	}
 }

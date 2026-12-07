@@ -223,6 +223,7 @@ func TestExtractLimits(t *testing.T) {
 
 type countRevoker struct{ n atomic.Int32 }
 
+func (c *countRevoker) Accepts(string) error                 { return nil }
 func (c *countRevoker) Revoke(context.Context, string) error { c.n.Add(1); return nil }
 
 func TestFetchRevokesOnEveryPath(t *testing.T) {
@@ -261,6 +262,8 @@ type flakyRevoker struct {
 	fails int32
 	n     atomic.Int32
 }
+
+func (f *flakyRevoker) Accepts(string) error { return nil }
 
 func (f *flakyRevoker) Revoke(context.Context, string) error {
 	if f.n.Add(1) <= f.fails {
@@ -368,5 +371,23 @@ func TestIsolatedExtractorReportsARefusalAsARefusedError(t *testing.T) {
 	}
 	if refused.Entry != "p/.git/config" || refused.Reason == "" {
 		t.Fatalf("refused %+v", refused)
+	}
+}
+
+// refusingRevoker refuses every token before it is used, and records whether anything was revoked.
+type refusingRevoker struct{ countRevoker }
+
+func (r *refusingRevoker) Accepts(string) error { return errors.New("a personal token") }
+
+// The threat: a token the cell must not hold (a personal access token on a production cell) was used for the
+// download and refused only at the revocation, after the code was in. Now the revoker's refusal comes before the
+// download: no request carries the token.
+func TestATokenTheRevokerRefusesIsNeverSentToTheForge(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1) }))
+	defer srv.Close()
+	_, err := FetchExtractRevoke(context.Background(), FetchOptions{URL: srv.URL + "/x", Token: "ghp_tok", Dest: filepath.Join(t.TempDir(), "repo"), WorkDir: t.TempDir(), Extractor: InProcessExtractor{}, Revoker: &refusingRevoker{}})
+	if err == nil || calls.Load() != 0 {
+		t.Fatalf("err %v, %d downloads with the refused token", err, calls.Load())
 	}
 }

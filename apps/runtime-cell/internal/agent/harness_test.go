@@ -184,6 +184,7 @@ func (k *recKeys) has(id string) bool { k.mu.Lock(); defer k.mu.Unlock(); return
 
 type nopRevoker struct{}
 
+func (nopRevoker) Accepts(string) error                 { return nil }
 func (nopRevoker) Revoke(context.Context, string) error { return nil }
 
 func repoServer(t *testing.T) string {

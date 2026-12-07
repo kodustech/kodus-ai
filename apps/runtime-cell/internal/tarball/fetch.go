@@ -19,6 +19,9 @@ import (
 // Revoker invalidates the download token once the code is in the cell
 // (gitsource.GitHub is one).
 type Revoker interface {
+	// Accepts refuses, before any download, a token the cell must not hold
+	// (a personal access token on a production cell).
+	Accepts(token string) error
 	Revoke(ctx context.Context, token string) error
 }
 
@@ -152,6 +155,9 @@ func FetchExtractRevoke(ctx context.Context, o FetchOptions) (st Stats, err erro
 			err = errors.Join(err, rerr)
 		}
 	}()
+	if err := o.Revoker.Accepts(o.Token); err != nil {
+		return st, err // never sent to the forge; the deferred revocation refuses it too
+	}
 	if o.MaxBytes == 0 {
 		o.MaxBytes = 2 << 30
 	}

@@ -13,6 +13,8 @@ type blipRevoker struct {
 	fail  int
 }
 
+func (c *blipRevoker) Accepts(string) error { return nil }
+
 func (c *blipRevoker) Revoke(context.Context, string) error {
 	c.calls++
 	if c.calls <= c.fail {

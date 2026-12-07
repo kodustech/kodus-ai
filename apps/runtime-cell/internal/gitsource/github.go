@@ -85,13 +85,24 @@ func plainSegment(s string) bool {
 // that does not keep them: the token stays valid, so the claim fails (S-05).
 var ErrPersonalToken = errors.New("gitsource: the download token is a personal access token: it cannot be revoked, and only a dev cell accepts one")
 
+// Accepts refuses, before the download, a token this cell must not hold: a
+// personal access or user OAuth token on a cell that does not keep them
+// (ErrPersonalToken). It is never sent anywhere.
+func (g GitHub) Accepts(token string) error {
+	if personalToken(token) && !g.KeepPersonalTokens {
+		return ErrPersonalToken
+	}
+	return nil
+}
+
 // Revoke calls DELETE /installation/token for GitHub App installation tokens
 // (the token revokes itself; a 401 means it is already gone). Personal access
-// and user OAuth tokens cannot be revoked via /installation/token, so Revoke
-// leaves them untouched.
+// and user OAuth tokens cannot be revoked via /installation/token and are
+// never sent: a dev cell (KeepPersonalTokens) leaves them alone, any other
+// cell answers ErrPersonalToken, so the claim fails.
 func (g GitHub) Revoke(ctx context.Context, token string) error {
 	if personalToken(token) {
-		return nil
+		return g.Accepts(token)
 	}
 	base, err := g.base()
 	if err != nil {
