@@ -3,7 +3,10 @@
 import { useState } from "react";
 import { Button } from "@components/ui/button";
 import { toast } from "@components/ui/toaster/use-toast";
-import { getIssuesFixPrompt } from "@services/issues/fetch";
+import {
+    FixPromptSelectionTooLarge,
+    getIssuesFixPrompt,
+} from "@services/issues/fetch";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
 import { copySelectedText } from "src/core/utils/clipboard";
@@ -83,13 +86,16 @@ export const CopyFixPromptButton = ({
             });
             setState("copied");
             setTimeout(() => setState("idle"), 1500);
-        } catch {
+        } catch (error) {
             toast({
                 variant: "danger",
                 title: "We couldn't copy the fix prompt",
-                description: noneAvailable
-                    ? "None of these issues are available to copy."
-                    : "Try again.",
+                description:
+                    error instanceof FixPromptSelectionTooLarge
+                        ? error.message
+                        : noneAvailable
+                          ? "None of these issues are available to copy."
+                          : "Try again.",
             });
             setState("idle");
         }

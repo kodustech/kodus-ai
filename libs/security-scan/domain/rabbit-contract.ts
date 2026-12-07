@@ -25,7 +25,7 @@ export interface RabbitContractFinding {
 export interface RabbitContractReport {
     findings: RabbitContractFinding[];
     partial: boolean;
-    repositoriesReviewed: number;
+    repositoriesReviewed?: number;
 }
 
 interface Endpoint extends ContractLocation {
@@ -88,6 +88,7 @@ function amqpConnections(cls: ts.ClassDeclaration, imported: Strings) {
 function publishEndpoint(
     node: ts.CallExpression,
     connections: Map<string, boolean>,
+    rabbitImported: boolean,
 ) {
     if (
         !ts.isPropertyAccessExpression(node.expression) ||
@@ -100,7 +101,10 @@ function publishEndpoint(
         receiver.expression.kind !== ts.SyntaxKind.ThisKeyword ||
         !connections.has(receiver.name.text)
     )
-        return;
+        // A publish on a receiver whose type is not read (an untyped
+        // `this.bus`, a local, an injected wrapper) may be a RabbitMQ
+        // publisher: unknown, so the file's coverage is partial.
+        return rabbitImported ? null : undefined;
     if (!connections.get(receiver.name.text)) return null;
     const [ex, key, payload] = node.arguments;
     const exchange = literal(ex),
@@ -250,13 +254,29 @@ export function readRabbitEndpoints(
         file,
         line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
     });
-    for (const cls of source.statements.filter(ts.isClassDeclaration)) {
+    // Classes inside namespaces and modules hold endpoints too.
+    const classes: ts.ClassDeclaration[] = [];
+    const collect = (node: ts.Node) => {
+        if (ts.isClassDeclaration(node)) classes.push(node);
+        else if (
+            ts.isModuleDeclaration(node) ||
+            ts.isModuleBlock(node) ||
+            ts.isSourceFile(node)
+        )
+            ts.forEachChild(node, collect);
+    };
+    collect(source);
+    for (const cls of classes) {
         const connections = amqpConnections(cls, imported);
         for (const method of cls.members.filter(ts.isMethodDeclaration)) {
             if (!method.body) continue;
             const visit = (node: ts.Node) => {
                 if (ts.isCallExpression(node)) {
-                    const endpoint = publishEndpoint(node, connections);
+                    const endpoint = publishEndpoint(
+                        node,
+                        connections,
+                        imported.size > 0,
+                    );
                     if (endpoint === null) partial = true;
                     if (endpoint)
                         endpoints.push({ ...location(node), ...endpoint });
@@ -313,6 +333,26 @@ export function readRabbitEndpoints(
     return { endpoints, partial };
 }
 
+/**
+ * Whether a topic binding receives a routing key: `*` is exactly one word,
+ * `#` zero or more. A literal binding is the key itself.
+ */
+export function topicMatches(binding: string, key: string): boolean {
+    const pattern = binding.split('.');
+    const words = key.split('.');
+    const match = (i: number, j: number): boolean => {
+        if (i === pattern.length) return j === words.length;
+        if (pattern[i] === '#')
+            return match(i + 1, j) || (j < words.length && match(i, j + 1));
+        return (
+            j < words.length &&
+            (pattern[i] === '*' || pattern[i] === words[j]) &&
+            match(i + 1, j + 1)
+        );
+    };
+    return pattern.length <= 32 && words.length <= 32 && match(0, 0);
+}
+
 export function compareRabbitContracts(
     origin: Endpoint[],
     linked: Endpoint[],
@@ -323,15 +363,20 @@ export function compareRabbitContracts(
         [origin, linked],
         [linked, origin],
     ]) {
+        // Subscribers by exchange: each publisher reads only its exchange's.
+        const byExchange = new Map<string, Endpoint[]>();
+        for (const r of receivers) {
+            if (r.direction !== 'subscribe') continue;
+            const list = byExchange.get(r.exchange) ?? [];
+            list.push(r);
+            byExchange.set(r.exchange, list);
+        }
         for (const publisher of senders.filter(
             (p) => p.direction === 'publish',
         )) {
-            for (const subscriber of receivers) {
-                if (subscriber.direction !== 'subscribe') continue;
-                if (
-                    publisher.exchange !== subscriber.exchange ||
-                    publisher.routingKey !== subscriber.routingKey
-                )
+            for (const subscriber of byExchange.get(publisher.exchange) ??
+                []) {
+                if (!topicMatches(subscriber.routingKey, publisher.routingKey))
                     continue;
                 const missing = subscriber.fields.filter(
                     (field) => !publisher.fields.includes(field),

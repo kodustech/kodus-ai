@@ -1,6 +1,10 @@
 import { axiosAuthorized } from "src/core/utils/axios";
 
-import { getIssuesFixPrompt } from "./fetch";
+import {
+    FIX_PROMPT_MAX_SELECTION,
+    FixPromptSelectionTooLarge,
+    getIssuesFixPrompt,
+} from "./fetch";
 
 jest.mock("src/core/utils/axios", () => ({
     axiosAuthorized: { post: jest.fn() },
@@ -14,26 +18,40 @@ const ids = Array.from({ length: 40 }, (_, index) => String(index));
 
 beforeEach(() => post.mockReset());
 
-it("collects all batches once, with one introduction and accurate omissions", async () => {
-    post.mockImplementation(async (_url, { ids: batch }) => {
-        const included = batch.filter((id: string) => id !== "25");
+it("collects whole sections in batches, with the server's one header for the selection", async () => {
+    post.mockImplementation(async (_url, body) => {
+        const included = body.ids.filter((id: string) => id !== "25");
         return {
             data: {
                 prompt: included.join("\n"),
                 included,
-                skipped: batch.filter((id: string) => id === "25"),
+                skipped: body.ids.filter((id: string) => id === "25"),
+                facts: {
+                    anyTest: body.ids.includes("3"),
+                    repositories: [body.ids.includes("30") ? "b/api" : "a/web"],
+                },
+                ...(body.header && { header: "HEADER" }),
             },
         };
     });
     const result = await getIssuesFixPrompt([...ids, ids[0]]);
     expect(post.mock.calls.map(([, body]) => body)).toEqual([
         { ids: ids.slice(0, 25), remediationSections: true },
-        { ids: ids.slice(25), remediationSections: true },
+        {
+            ids: ids.slice(25),
+            remediationSections: true,
+            header: { included: 25, anyTest: true, repositories: ["a/web"] },
+        },
     ]);
-    expect(result.skipped).toEqual(["25"]);
-    expect(result.included).toEqual(ids.filter((id) => id !== "25"));
-    expect(result.prompt.split("---")).toHaveLength(3);
-    expect(result.prompt).toContain("39 findings");
+    expect(result).toEqual({
+        prompt: [
+            "HEADER",
+            ids.slice(0, 25).join("\n"),
+            ids.slice(26).join("\n"),
+        ].join("\n\n---\n\n"),
+        included: ids.filter((id) => id !== "25"),
+        skipped: ["25"],
+    });
 });
 
 it("rejects the copy if a later batch fails", async () => {
@@ -51,7 +69,7 @@ it("keeps the existing prompt for a small selection", async () => {
     expect(post).toHaveBeenCalledWith("/issues/fix-prompt", { ids: ["1"] });
 });
 
-it.each([0, 1, 24, 25, 26, 49, 50, 51, 1001])(
+it.each([1, 24, 25, 26, 49, 50, 51, 100])(
     "preserves ordering and membership for %i selected findings",
     async (count) => {
         const selection = Array.from({ length: count }, (_, i) => `issue-${i}`);
@@ -64,6 +82,17 @@ it.each([0, 1, 24, 25, 26, 49, 50, 51, 1001])(
         expect(result.prompt.match(/^issue-\d+$/gm) ?? []).toEqual(selection);
     },
 );
+
+it("refuses a selection past the cap, without a request", async () => {
+    const selection = Array.from(
+        { length: FIX_PROMPT_MAX_SELECTION + 1 },
+        (_, i) => `issue-${i}`,
+    );
+    await expect(getIssuesFixPrompt(selection)).rejects.toEqual(
+        new FixPromptSelectionTooLarge(FIX_PROMPT_MAX_SELECTION + 1),
+    );
+    expect(post).not.toHaveBeenCalled();
+});
 
 it("returns an empty prompt if every batch loses access", async () => {
     post.mockImplementation(async (_path, { ids: batch }) => ({

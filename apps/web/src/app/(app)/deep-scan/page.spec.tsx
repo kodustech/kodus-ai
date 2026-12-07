@@ -1,5 +1,11 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+    within,
+} from "@testing-library/react";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
 import DeepScanPage from "./page";
@@ -58,10 +64,21 @@ jest.mock("./_components/scan-status-banner", () => ({
 jest.mock("./_components/severity-summary", () => ({
     SeveritySummary: () => null,
 }));
-jest.mock("../issues/_components/copy-fix-prompt-button", () => ({
-    CopyFixPromptButton: ({ ids }: { ids: string[] }) => (
-        <button>Copy {ids.join(",")}</button>
-    ),
+// The real copy button: what reaches the clipboard is what is asserted.
+jest.mock("@services/issues/fetch", () => ({
+    FixPromptSelectionTooLarge: class extends Error {},
+    getIssuesFixPrompt: jest.fn(async (ids: string[]) => ({
+        prompt: `fix ${ids.join(",")}`,
+        included: ids,
+        skipped: [],
+    })),
+}));
+jest.mock("src/app/(app)/settings/_components/context", () => ({
+    useFeatureFlags: () => ({ deepScan: true }),
+}));
+jest.mock("@components/ui/toaster/use-toast", () => ({ toast: jest.fn() }));
+jest.mock("src/core/utils/clipboard", () => ({
+    copySelectedText: () => false,
 }));
 jest.mock("../issues/_components/status-badge", () => ({
     StatusBadge: () => null,
@@ -93,7 +110,15 @@ it("selects a repository beside Findings and scopes the count and copy action", 
         within(section).getByRole("combobox", { name: "All repositories" }),
     );
     fireEvent.click(await screen.findByRole("option", { name: "shop" }));
-    expect(await within(section).findByText("Copy shop")).toBeTruthy();
+    const writeText = jest.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+    });
+    fireEvent.click(
+        await within(section).findByRole("button", { name: /Copy fix prompt/ }),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("fix shop"));
     expect(within(section).queryByText("billing finding")).toBeNull();
     expect(within(section).getByRole("tab", { name: /Open\s*1/ })).toBeTruthy();
     fireEvent.click(within(section).getByRole("combobox", { name: "shop" }));

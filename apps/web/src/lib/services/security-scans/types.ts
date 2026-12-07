@@ -83,7 +83,7 @@ export type SecurityScan = {
     includeLinkedRepositories?: boolean;
     contractReport?: {
         partial: boolean;
-        repositoriesReviewed: number;
+        repositoriesReviewed?: number;
         findings: ContractFinding[];
     };
     mode?: SecurityScanMode;

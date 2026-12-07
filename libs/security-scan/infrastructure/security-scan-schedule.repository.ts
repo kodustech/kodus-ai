@@ -153,8 +153,21 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
         // refuses the second, which then lands as an update of the first.
         const doc = await write().catch((error) => {
             if (error?.code !== 11000) throw error;
-            return write().catch((retryError) => {
-                if (retryError?.code === 11000)
+            return write().catch(async (retryError) => {
+                if (retryError?.code !== 11000) throw retryError;
+                // A conflict only when the schedule is there and owned by
+                // someone else; a duplicate key on any other index is that
+                // error, not a schedule conflict.
+                const winner = await this.model
+                    .findOne({ organizationId, ...sameRepository(repository) })
+                    .lean()
+                    .exec();
+                if (
+                    winner &&
+                    settings.createdBy?.userId &&
+                    winner.createdBy?.userId &&
+                    winner.createdBy.userId !== settings.createdBy.userId
+                )
                     throw new ConflictException(
                         'The schedule changed. Reload it before saving.',
                     );

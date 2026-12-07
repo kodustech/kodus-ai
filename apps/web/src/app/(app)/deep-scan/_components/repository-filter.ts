@@ -9,13 +9,18 @@ type Repository = {
 };
 
 export const repositoryKey = (
-    repository: Pick<Repository, "platform" | "host" | "id">,
+    repository: Pick<Repository, "platform" | "host" | "id"> &
+        Partial<Pick<Repository, "name" | "fullName">>,
 ) =>
-    JSON.stringify([
-        repository.platform ?? "",
-        repository.host ?? "",
-        repository.id,
-    ]);
+    // Without a platform and host, the id alone may name repositories of
+    // two instances: keep such an identity apart by its name.
+    repository.platform && repository.host
+        ? JSON.stringify([repository.platform, repository.host, repository.id])
+        : JSON.stringify([
+              "unknown-instance",
+              repository.fullName || repository.name || "",
+              repository.id,
+          ]);
 
 /** Older links use the provider ID alone. Resolve it only when unambiguous. */
 export function repositoryFilter(

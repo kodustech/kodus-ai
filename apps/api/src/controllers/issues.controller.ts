@@ -159,6 +159,7 @@ export class IssuesController {
         return await this.buildFixPromptUseCase.execute(
             body.ids,
             body.remediationSections,
+            body.remediationSections ? body.header : undefined,
         );
     }
 

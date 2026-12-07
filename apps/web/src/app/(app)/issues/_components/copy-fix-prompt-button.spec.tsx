@@ -2,9 +2,20 @@
 import { toast } from "@components/ui/toaster/use-toast";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
+import { FixPromptSelectionTooLarge } from "@services/issues/fetch";
+
 import { CopyFixPromptButton } from "./copy-fix-prompt-button";
 
-jest.mock("@services/issues/fetch", () => ({ getIssuesFixPrompt: jest.fn() }));
+jest.mock("@services/issues/fetch", () => ({
+    getIssuesFixPrompt: jest.fn(),
+    FixPromptSelectionTooLarge: class extends Error {
+        constructor(count: number) {
+            super(
+                `Select at most 100 findings to copy (${count} selected). Narrow the filters, or copy them in parts.`,
+            );
+        }
+    },
+}));
 jest.mock("src/app/(app)/settings/_components/context", () => ({
     useFeatureFlags: () => ({ deepScan: true }),
 }));
@@ -76,11 +87,27 @@ it("handles an early clipboard denial followed by a failed batch", async () => {
     render(<CopyFixPromptButton ids={["1"]} getPrompt={getPrompt} />);
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() =>
-        expect(toast).toHaveBeenCalledWith(
-            expect.objectContaining({ variant: "danger" }),
-        ),
+        expect(toast).toHaveBeenCalledWith({
+            variant: "danger",
+            title: "We couldn't copy the fix prompt",
+            description: "Try again.",
+        }),
     );
     fail(new Error("batch unavailable"));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(toast).toHaveBeenCalledTimes(1);
+});
+
+it("says how to narrow a selection past the cap", async () => {
+    const getPrompt = () => Promise.reject(new FixPromptSelectionTooLarge(140));
+    render(<CopyFixPromptButton ids={["1"]} getPrompt={getPrompt} />);
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith({
+            variant: "danger",
+            title: "We couldn't copy the fix prompt",
+            description:
+                "Select at most 100 findings to copy (140 selected). Narrow the filters, or copy them in parts.",
+        }),
+    );
 });

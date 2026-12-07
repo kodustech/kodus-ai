@@ -248,6 +248,32 @@ describe('SecurityScanSchedulesUseCase', () => {
         ).toBeUndefined();
     });
 
+    it("writes the owner with an opt-in, so the store matches only the owner's schedule", async () => {
+        const { useCase, schedules } = setup();
+        schedules.find.mockResolvedValue(
+            schedule({ createdBy: { userId: 'owner' } }),
+        );
+
+        await useCase.save({
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            repositoryId: 'repo-1',
+            cadence: 'daily',
+            budget: { maxUsd: 5 },
+            includeLinkedRepositories: true,
+            requestedBy: { userId: 'owner' },
+        });
+
+        expect(schedules.save.mock.calls[0][2]).toEqual(
+            expect.objectContaining({
+                includeLinkedRepositories: true,
+                createdBy: { userId: 'owner' },
+            }),
+        );
+    });
+
     it('saves a schedule with its first run and incremental by default', async () => {
         const { useCase, schedules } = setup();
 

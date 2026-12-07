@@ -48,6 +48,7 @@ describe('IssuesController.buildFixPrompt', () => {
         expect(buildFixPrompt.execute).toHaveBeenCalledWith(
             ['issue-1'],
             undefined,
+            undefined,
         );
     });
 });

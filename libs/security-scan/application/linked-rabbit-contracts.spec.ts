@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { LinkedRabbitContracts } from './linked-rabbit-contracts';
+import {
+    LinkedRabbitContracts,
+    refCandidates,
+} from './linked-rabbit-contracts';
 import { SecurityScanRecord } from '../domain/security-scan.types';
 
 const key = (id: string) => ({
@@ -165,4 +168,22 @@ class Worker {
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
+});
+
+describe('refCandidates', () => {
+    it('tries a bare name as a branch, then as a tag', () => {
+        expect(refCandidates('v1.2')).toEqual([
+            { branch: 'v1.2' },
+            { branch: 'v1.2', checkoutSha: 'refs/tags/v1.2' },
+        ]);
+    });
+
+    it('takes a full ref or a commit as given', () => {
+        const sha = 'a'.repeat(40);
+        expect(refCandidates('refs/heads/main')).toEqual([{ branch: 'main' }]);
+        expect(refCandidates('refs/tags/v1.2')).toEqual([
+            { branch: 'refs/tags/v1.2', checkoutSha: 'refs/tags/v1.2' },
+        ]);
+        expect(refCandidates(sha)).toEqual([{ branch: sha, checkoutSha: sha }]);
+    });
 });

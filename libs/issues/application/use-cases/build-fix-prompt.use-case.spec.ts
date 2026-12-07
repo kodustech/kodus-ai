@@ -1,3 +1,4 @@
+import { buildFixPromptHeader } from '../../domain/fix-prompt';
 import { BuildFixPromptUseCase } from './build-fix-prompt.use-case';
 
 const issue = (uuid: string, organizationId: string, repoId: string) => ({
@@ -52,6 +53,34 @@ describe('BuildFixPromptUseCase', () => {
         expect(result.skipped).toEqual([OTHER, FOREIGN, MISSING]);
         expect(result.prompt).toContain(`Issue ${MINE}`);
         expect(result.prompt).not.toContain(`Issue ${FOREIGN}`);
+    });
+
+    it("returns a large selection's header for every request's issues on its last request", async () => {
+        const useCase = new BuildFixPromptUseCase(
+            issuesService,
+            request,
+            { getRepositoryScope: jest.fn().mockResolvedValue(null) } as any,
+            kodyIssues,
+        );
+
+        const result = await useCase.execute([MINE, OTHER], true, {
+            included: 25,
+            anyTest: true,
+            repositories: ['acme/repo-a', 'acme/web'],
+        });
+
+        expect(result.facts).toEqual({
+            anyTest: false,
+            repositories: ['acme/repo-a', 'acme/repo-b'],
+        });
+        expect(result.header).toBe(
+            buildFixPromptHeader({
+                count: 27,
+                anyTest: true,
+                repositories: ['acme/repo-a', 'acme/web', 'acme/repo-b'],
+            }),
+        );
+        expect(result.prompt).not.toContain('Fix these');
     });
 
     it('returns an empty prompt when nothing is readable', async () => {

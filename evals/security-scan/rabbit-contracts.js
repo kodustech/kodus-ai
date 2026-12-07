@@ -78,7 +78,8 @@ const rows = [
         expected,
         isolated,
         linked: joined.length,
-        passed: complete && cited && joined.length === expected,
+        passed:
+            complete && cited && isolated === 0 && joined.length === expected,
     };
 });
 console.log(JSON.stringify(rows, null, 2));

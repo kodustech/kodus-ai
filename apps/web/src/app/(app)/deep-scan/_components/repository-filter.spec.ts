@@ -39,3 +39,10 @@ it("keeps missing and ambiguous legacy selections clearable without matching oth
         );
     }
 });
+
+it("keeps repositories without a known host apart by name", () => {
+    const a = { id: "7", name: "shop" };
+    const b = { id: "7", name: "billing" };
+    expect(repositoryKey(a)).not.toBe(repositoryKey(b));
+    expect(repositoryKey(a)).toBe(repositoryKey({ ...a }));
+});

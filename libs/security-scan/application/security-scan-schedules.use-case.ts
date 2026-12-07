@@ -191,9 +191,16 @@ export class SecurityScanSchedulesUseCase {
                 // does not resume it); a new schedule starts enabled.
                 enabled: input.enabled,
                 nextRunAt: next,
-                createdBy: existing?.createdBy?.userId
-                    ? undefined
-                    : input.requestedBy,
+                // Opting in writes the owner in the same conditional write:
+                // the store matches only a schedule this user owns, or one
+                // with no owner, so a schedule deleted and recreated, or
+                // claimed by someone else, since the read is never opted in
+                // under an identity that did not authorize it.
+                createdBy:
+                    existing?.createdBy?.userId &&
+                    !(input.includeLinkedRepositories && !otherOwner)
+                        ? undefined
+                        : input.requestedBy,
             },
         );
     }

@@ -130,12 +130,14 @@ export class GetSecurityScansUseCase {
     ) {
         const report = scan.contractReport;
         if (!report) return scan;
+        // Each scope as a set of identities: one lookup per finding side.
+        const keyOf = (r: { id: string; platform: string; host: string }) =>
+            JSON.stringify([r.platform, r.host, r.id]);
+        const allowedSets = [scope, issues]
+            .filter((allowed): allowed is ScanRepositoryKey[] => !!allowed)
+            .map((allowed) => new Set(allowed.map(keyOf)));
         const visible = (repo: ScanRepositoryKey) =>
-            [scope, issues].every(
-                (allowed) =>
-                    !allowed ||
-                    allowed.some((key) => this.matchesRepository(key, repo)),
-            );
+            allowedSets.every((allowed) => allowed.has(keyOf(repo)));
         if (!visible(scan.repository)) {
             const { contractReport: _contractReport, ...rest } = scan;
             return rest;
@@ -145,13 +147,19 @@ export class GetSecurityScansUseCase {
                 visible(finding.publisher.repository) &&
                 visible(finding.subscriber.repository),
         );
+        const hidden = findings.length < report.findings.length;
         return {
             ...scan,
             contractReport: {
                 ...report,
                 findings,
-                partial:
-                    report.partial || findings.length < report.findings.length,
+                // How many repositories were reviewed says something about
+                // the ones this reader cannot see: not shown once any finding
+                // is hidden from them.
+                repositoriesReviewed: hidden
+                    ? undefined
+                    : report.repositoriesReviewed,
+                partial: report.partial || hidden,
             },
         };
     }

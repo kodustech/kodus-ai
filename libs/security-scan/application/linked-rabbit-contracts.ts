@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
+import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 import { loadCodeReviewConfigValue } from '@libs/code-review/application/use-cases/custom-agents/custom-agent-context';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
@@ -57,6 +58,27 @@ function repositoryPath(url: string) {
     return new URL(url).pathname.replace(/\/?$/, '').replace(/\.git$/i, '');
 }
 
+const MAX_FILES = 200;
+const MAX_FILE_BYTES = 192 * 1024;
+const MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The refs to try for a configured one: a commit or a full ref as given; a
+ * bare name as a branch, then as a tag (`v1.2` is fetched as a branch first
+ * and would otherwise be skipped).
+ */
+export function refCandidates(ref: string): Array<{
+    branch: string;
+    checkoutSha?: string;
+}> {
+    if (/^[a-f\d]{40}$/i.test(ref)) return [{ branch: ref, checkoutSha: ref }];
+    if (ref.startsWith('refs/heads/'))
+        return [{ branch: ref.slice('refs/heads/'.length) }];
+    if (ref.startsWith('refs/tags/'))
+        return [{ branch: ref, checkoutSha: ref }];
+    return [{ branch: ref }, { branch: ref, checkoutSha: `refs/tags/${ref}` }];
+}
+
 async function snapshot(
     sandbox: SandboxInstance,
     repo: Omit<ContractRepository, 'revision'>,
@@ -82,37 +104,48 @@ async function snapshot(
     if (match.exitCode !== 0)
         throw new Error('Could not inspect the source tree');
     const paths = match.stdout.split('\0');
-    let partial = paths.pop() !== '' || paths.length > 200;
+    let partial = paths.pop() !== '' || paths.length > MAX_FILES;
+    const entries = paths.slice(0, MAX_FILES).filter((entry) => {
+        if (entry.startsWith(revision + ':')) return true;
+        partial = true;
+        return false;
+    });
+    if (!entries.length) return { endpoints: [], partial };
+    // Every file in one round trip: its size, then its bytes in base64, NUL
+    // separated. Too large a file, or past the total, is named with '-' and
+    // no bytes. One call per repository, not two per file, so a service with
+    // many consumers does not spend the deadline of the repositories after it.
+    const dir = shSingleQuote(sandbox.repoDir);
+    const read = await sandbox.run(
+        `t=0; for e in ${entries.map(shSingleQuote).join(' ')}; do ` +
+            `s=$(git -C ${dir} cat-file -s "$e" 2>/dev/null) || { printf '%s\\000-\\000\\000' "$e"; continue; }; ` +
+            `if [ "$s" -gt ${MAX_FILE_BYTES} ] || [ $((t+s)) -gt ${MAX_TOTAL_BYTES} ]; then printf '%s\\000-\\000\\000' "$e"; continue; fi; ` +
+            `t=$((t+s)); printf '%s\\000%s\\000' "$e" "$s"; ` +
+            `git -C ${dir} cat-file blob "$e" | base64 | tr -d '\\n'; printf '\\000'; done`,
+        { timeoutMs: 60_000, signal },
+    );
+    if (read.exitCode !== 0) throw new Error('Could not read the source tree');
+    const fields = read.stdout.split('\0');
     const endpoints: Snapshot['endpoints'] = [];
-    for (const entry of paths.slice(0, 200)) {
-        signal?.throwIfAborted();
-        if (!entry.startsWith(revision + ':')) {
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+        const [entry, size, data] = fields.slice(i, i + 3);
+        const bytes = Buffer.from(data, 'base64');
+        if (size === '-' || bytes.length !== Number(size)) {
             partial = true;
             continue;
         }
-        const file = entry.slice(revision.length + 1);
-        const object = shSingleQuote(entry);
-        const size = await git('cat-file -s ' + object);
-        if (size.exitCode !== 0 || Number(size.stdout) > 192 * 1024) {
-            partial = true;
-            continue;
-        }
-        const blob = await git('cat-file blob ' + object + ' | base64');
-        const bytes = Buffer.from(blob.stdout, 'base64');
-        if (blob.exitCode !== 0 || bytes.length !== Number(size.stdout)) {
-            partial = true;
-            continue;
-        }
-        const read = readRabbitEndpoints(
+        const found = readRabbitEndpoints(
             { ...repo, revision },
-            file,
+            entry.slice(revision.length + 1),
             bytes.toString('utf8'),
         );
-        partial ||= read.partial;
-        endpoints.push(...read.endpoints);
+        partial ||= found.partial;
+        endpoints.push(...found.endpoints);
         if (endpoints.length > 2000)
             return { endpoints: endpoints.slice(0, 2000), partial: true };
     }
+    // Fewer records than files: the output was cut.
+    partial ||= fields.length < entries.length * 3;
     return { endpoints, partial };
 }
 
@@ -290,15 +323,24 @@ export class LinkedRabbitContracts {
                         ...org,
                         integrationId: repo.integrationId,
                     };
+                    // Trimmed, and blank is absent, as the linked-repository
+                    // resolver reads it.
+                    const configured =
+                        typeof link.ref === 'string' ? link.ref.trim() : '';
                     const branch =
-                        link.ref ||
-                        (await this.git.getDefaultBranch(
-                            {
-                                organizationAndTeamData,
-                                repository: repo,
-                                strict: true,
-                            },
-                            repo.platform,
+                        configured ||
+                        // Raced with the deadline: a lookup that hangs must
+                        // not hold the preparation past it.
+                        (await raceWithAbortSignal(
+                            this.git.getDefaultBranch(
+                                {
+                                    organizationAndTeamData,
+                                    repository: repo,
+                                    strict: true,
+                                },
+                                repo.platform,
+                            ),
+                            readSignal,
                         ));
                     if (
                         typeof branch !== 'string' ||
@@ -319,23 +361,34 @@ export class LinkedRabbitContracts {
                         repositoryPath(clone.url) !== repositoryPath(repo.url)
                     )
                         throw new Error('Unverified repository URL');
-                    const { sandbox } = await this.leases.acquire(
-                        `${scan.organizationId}:${repo.id}:contract-${randomUUID()}`,
-                        'security-scan-contract',
-                        180_000,
-                        {
-                            cloneUrl: clone.url,
-                            authToken: clone.auth?.token ?? '',
-                            authUsername: clone.auth?.username,
-                            platform: repo.platform as PlatformType,
-                            branch: branch.replace(/^refs\/heads\//, ''),
-                            ...(/^[a-f\d]{40}$/i.test(branch) && {
-                                checkoutSha: branch,
-                            }),
-                            ...org,
-                        },
-                        { signal: readSignal },
-                    );
+                    const candidates = configured
+                        ? refCandidates(configured)
+                        : [{ branch }];
+                    let sandbox: SandboxInstance | undefined;
+                    let lastError: unknown;
+                    for (const candidate of candidates) {
+                        try {
+                            ({ sandbox } = await this.leases.acquire(
+                                `${scan.organizationId}:${repo.id}:contract-${randomUUID()}`,
+                                'security-scan-contract',
+                                180_000,
+                                {
+                                    cloneUrl: clone.url,
+                                    authToken: clone.auth?.token ?? '',
+                                    authUsername: clone.auth?.username,
+                                    platform: repo.platform as PlatformType,
+                                    ...candidate,
+                                    ...org,
+                                },
+                                { signal: readSignal },
+                            ));
+                            break;
+                        } catch (error) {
+                            readSignal.throwIfAborted();
+                            lastError = error;
+                        }
+                    }
+                    if (!sandbox) throw lastError;
                     try {
                         result.snapshots.push(
                             await snapshot(
