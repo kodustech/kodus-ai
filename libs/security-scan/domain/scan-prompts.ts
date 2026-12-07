@@ -327,7 +327,7 @@ Return:
  * A hint for the verifier, which still reads how the file is invoked.
  */
 const TOOLING_PATH =
-    /(^|\/)(scripts?|tools?|e2e|evals?|benchmarks?|fixtures?|examples?|samples?|\.github|\.circleci|\.gitlab|ci|test|tests|__tests__|spec|specs|testing|dev|devtools)(\/|$)|(^|\/)docker-compose[^/]*\.(ya?ml)$|(^|\/)Makefile$|\.sh$/i;
+    /(^|\/)(scripts?|tools?|e2e|evals?|benchmarks?|fixtures?|examples?|samples?|mocks?|__mocks__|\.claude|\.storybook|storybook|\.github|\.circleci|\.gitlab|ci|test|tests|__tests__|spec|specs|testing|dev|devtools)(\/|$)|(^|\/)docker-compose[^/]*\.(ya?ml)$|(^|\/)Makefile$|\.sh$/i;
 
 export function isToolingPath(filePath: string): boolean {
     return TOOLING_PATH.test(filePath.replace(/\\/g, '/'));
@@ -399,6 +399,7 @@ The same problem:
 - One fix closes both: the same missing check seen at the route, at the handler and at the query it reaches; the same unvalidated value at the guard and at its caller; the same token minted, accepted and never expired.
 - One only exists because of the other: a denial of service or a data leak an endpoint allows because it has no authentication is that missing authentication.
 - The same unsafe setting or call repeated where one change pattern fixes every copy and the cause is shared: TLS verification turned off in each database config, host-key checking disabled in each deploy script.
+- The same lines reached from the same entry point, named by two lenses under different CWEs, when one change fixes both: a webhook that checks no signature, reported once as missing authentication and once as forged input.
 
 Not the same problem:
 - Two different weaknesses that need two different fixes in the same code: an SQL injection and an XSS in one handler.

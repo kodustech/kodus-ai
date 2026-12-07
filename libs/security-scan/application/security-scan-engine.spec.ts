@@ -26,7 +26,12 @@ import type { SurfaceMap } from '../domain/surface/surface.types';
 import { admitRequest, reportUsage } from '@libs/llm/usage-meter';
 import { buildPlatformEmbedder } from '@libs/common/utils/document';
 
-import { SecurityScanEngine } from './security-scan-engine';
+import {
+    PROVIDER_FAILURE_STREAK,
+    providerStopOf,
+    SecurityScanEngine,
+    UNIT_CONCURRENCY,
+} from './security-scan-engine';
 
 const RATES = {
     input: { default: 1e-6 },
@@ -3707,6 +3712,150 @@ describe('a unit an earlier scan stopped halfway at its limit', () => {
                 lensesRun: ['authz'],
                 lensesExamined: ['authz'],
             }),
+        );
+    });
+});
+
+describe('SecurityScanEngine when the model provider stops answering', () => {
+    const many = Array.from({ length: 30 }, (_, i) => `src/api/route${i}.ts`);
+    const manySurface: SurfaceMap = {
+        languages: ['typescript'],
+        hits: [],
+        files: Object.fromEntries(
+            many.map((f) => [
+                f,
+                { entryPoints: 1, authChecks: 0, sinks: 0, classes: [] },
+            ]),
+        ),
+        errors: [],
+    };
+    beforeAll(() => many.forEach((f) => (FILES[f] = 'export {}')));
+    afterAll(() => many.forEach((f) => delete FILES[f]));
+
+    const scan = (runLens: jest.Mock) =>
+        new SecurityScanEngine({
+            runLens: runLens as any,
+            llm: fakeLlm({ units: [] }),
+            collectSurface: jest.fn(async () => manySurface),
+        }).run({
+            ...baseParams({ maxUnits: many.length }),
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 1000 }, RATES),
+        } as any);
+
+    const filesRun = (runLens: jest.Mock) =>
+        new Set(
+            runLens.mock.calls.map(
+                ([input]) =>
+                    /Start from this file:\n`{3,}\n(.+)\n/.exec(
+                        input.userPrompt,
+                    )![1],
+            ),
+        );
+
+    it('stops after units in a row read nothing, instead of walking the plan', async () => {
+        // Z.AI's spent 5-hour quota, after the SDK's retries.
+        const quota = Object.assign(
+            new Error(
+                'Failed after 4 attempts. Last error: [1308][Usage limit reached for 5 hour. Your limit will reset at 2026-12-07 12:44:11]',
+            ),
+            { name: 'AI_RetryError', reason: 'maxRetriesExceeded' },
+        );
+        const runLens = jest.fn(async () => {
+            throw quota;
+        });
+
+        const result = await scan(runLens);
+
+        expect(result.stoppedByProvider).toEqual(
+            expect.objectContaining({
+                message: expect.stringContaining('Usage limit reached'),
+            }),
+        );
+        expect(result.finished).toBe(false);
+        expect(filesRun(runLens).size).toBeLessThanOrEqual(
+            PROVIDER_FAILURE_STREAK + UNIT_CONCURRENCY,
+        );
+        expect(
+            result.progress.filter((p) => p.state === 'pending').length,
+        ).toBeGreaterThan(0);
+    });
+
+    it('stops on the error result the harness returns, which is how production sees the provider', async () => {
+        // The harness catches the provider's throw and reports it in the result.
+        const runLens = jest.fn(async () => ({
+            findings: { reasoning: '', suggestions: [] },
+            finishReason: 'error',
+            errorName: 'AI_RetryError',
+            errorMessage:
+                'Failed after 4 attempts. Last error: [1308][Usage limit reached for 5 hour.]',
+            errorStatus: 429,
+        }));
+
+        const result = await scan(runLens as any);
+
+        expect(result.stoppedByProvider?.message).toContain(
+            'Usage limit reached for 5 hour',
+        );
+        expect(filesRun(runLens as any).size).toBeLessThanOrEqual(
+            PROVIDER_FAILURE_STREAK + UNIT_CONCURRENCY,
+        );
+    });
+
+    it('stops at the first refusal no retry fixes, without running the unit on', async () => {
+        const refused = Object.assign(new Error('Invalid API key'), {
+            status: 401,
+        });
+        const runLens = jest.fn(async () => {
+            throw refused;
+        });
+
+        const result = await scan(runLens);
+
+        expect(result.stoppedByProvider?.category).toBe('AUTH_INVALID');
+        // One lens per unit in flight: the unit stops at its refusal.
+        expect(runLens.mock.calls.length).toBeLessThanOrEqual(UNIT_CONCURRENCY);
+    });
+
+    it('goes on when the provider fails now and then', async () => {
+        let call = 0;
+        const runLens = jest.fn(async (input: any) => {
+            const file = /Start from this file:\n`{3,}\n(.+)\n/.exec(
+                input.userPrompt,
+            )![1];
+            call++;
+            // Every other unit's lenses fail: no run of dead units.
+            if (Number(/route(\d+)/.exec(file)![1]) % 2) {
+                throw new Error('This operation was aborted');
+            }
+            return {
+                findings: { reasoning: '', suggestions: [] },
+                finishReason: 'completed',
+            } as any;
+        });
+
+        const result = await scan(runLens);
+
+        expect(call).toBeGreaterThan(0);
+        expect(result.stoppedByProvider).toBeUndefined();
+        expect(result.finished).toBe(true);
+    });
+});
+
+describe('providerStopOf', () => {
+    it("keeps the provider's reason, classified, without the key it echoed", () => {
+        const stop = providerStopOf(
+            Object.assign(
+                new Error(
+                    'Incorrect API key provided: sk-proj-abcdefghijklmnopqrstuvwxyz0123456789',
+                ),
+                { status: 401 },
+            ),
+        );
+        expect(stop.category).toBe('AUTH_INVALID');
+        expect(stop.message).toContain('Incorrect API key');
+        expect(stop.message).not.toContain(
+            'abcdefghijklmnopqrstuvwxyz0123456789',
         );
     });
 });

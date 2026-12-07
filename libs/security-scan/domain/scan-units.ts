@@ -6,7 +6,7 @@ import type {
     VulnClass,
 } from './surface/surface.types';
 import type { ScanUnit } from './security-scan.types';
-import { VULN_CLASSES } from './scan-prompts';
+import { isToolingPath, VULN_CLASSES } from './scan-prompts';
 
 import { EXTENSION_LANGUAGE, isSkippedPath } from './surface/collect-surface';
 
@@ -32,6 +32,24 @@ export interface MapCandidate {
     sample: string[];
     score: number;
 }
+
+/**
+ * Tooling the deployed app never runs: dev and provisioning scripts, mocks,
+ * end-to-end harnesses, evals, benchmarks, examples, agent and CI config.
+ * Still read, but last: in production the pattern scan ranked them first
+ * (many entry points, no auth check), and a $50 scan spent most of its plan
+ * on `scripts/*.sh` and `src/mocks/*`, reporting MITM on dev tooling that the
+ * team dismissed.
+ */
+export function isNonProductionPath(file: string): boolean {
+    return isToolingPath(file.replace(/^\.?\//, ''));
+}
+
+/** Below every production candidate, whatever its pattern hits. */
+const NON_PRODUCTION_PENALTY = 200;
+
+/** A planner priority on tooling: after every production area. */
+const NON_PRODUCTION_MAX_PRIORITY = 5;
 
 /**
  * Files worth auditing, most promising first: a file where outside input
@@ -70,7 +88,8 @@ export function rankCandidates(
             (f.entryPoints > 0 && f.sinks > 0 ? 50 : 0) +
             Math.min(f.sinks, 10) * 4 +
             Math.min(f.entryPoints, 10) * 2 -
-            (f.authChecks > 0 && f.sinks === 0 ? 5 : 0);
+            (f.authChecks > 0 && f.sinks === 0 ? 5 : 0) -
+            (isNonProductionPath(file) ? NON_PRODUCTION_PENALTY : 0);
         const sample = (hitsByFile.get(file) ?? [])
             .filter((h) => h.role !== 'auth_check')
             .slice(0, 3)
@@ -103,7 +122,8 @@ export function rankCandidates(
             sinks: 0,
             classes: [...VULN_CLASSES],
             sample: [],
-            score: -10,
+            score:
+                -10 - (isNonProductionPath(file) ? NON_PRODUCTION_PENALTY : 0),
         });
     }
     return candidates
@@ -185,7 +205,12 @@ export function mergeMapPlan(params: {
                 .slice(0, 5),
             language: languageOf(file),
             classes: finalClasses,
-            priority: clampPriority(item.priority),
+            priority: isNonProductionPath(file)
+                ? Math.min(
+                      clampPriority(item.priority),
+                      NON_PRODUCTION_MAX_PRIORITY,
+                  )
+                : clampPriority(item.priority),
             reasons: [
                 ...(candidateByFile.has(file)
                     ? []
@@ -208,9 +233,22 @@ export function mergeMapPlan(params: {
         params.candidates.filter((c) => !seen.has(c.file)),
         params.maxUnits - units.length,
     )) {
-        units.push({ ...unit, priority: Math.min(unit.priority, 10) });
+        units.push({
+            ...unit,
+            priority: Math.min(
+                unit.priority,
+                isNonProductionPath(unit.file)
+                    ? NON_PRODUCTION_MAX_PRIORITY
+                    : 10,
+            ),
+        });
     }
-    return units;
+    // Units run in this order: tooling goes after every production area,
+    // the planner's and the heuristic's alike.
+    return [
+        ...units.filter((u) => !isNonProductionPath(u.file)),
+        ...units.filter((u) => isNonProductionPath(u.file)),
+    ];
 }
 
 function clampPriority(value: number | undefined): number {

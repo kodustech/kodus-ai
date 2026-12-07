@@ -1,6 +1,7 @@
 import type { SurfaceMap } from './surface/surface.types';
 import {
     heuristicUnits,
+    isNonProductionPath,
     languageOf,
     mergeMapPlan,
     withRevisits,
@@ -19,9 +20,24 @@ describe('rankCandidates', () => {
     it('puts outside input meeting a dangerous operation first', () => {
         const ranked = rankCandidates(
             surface({
-                'src/util.ts': { entryPoints: 0, authChecks: 0, sinks: 1, classes: ['injection'] },
-                'src/api.ts': { entryPoints: 2, authChecks: 0, sinks: 1, classes: ['injection'] },
-                'src/routes.ts': { entryPoints: 3, authChecks: 3, sinks: 0, classes: [] },
+                'src/util.ts': {
+                    entryPoints: 0,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['injection'],
+                },
+                'src/api.ts': {
+                    entryPoints: 2,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['injection'],
+                },
+                'src/routes.ts': {
+                    entryPoints: 3,
+                    authChecks: 3,
+                    sinks: 0,
+                    classes: [],
+                },
             }),
         );
         expect(ranked.map((c) => c.file)).toEqual([
@@ -34,7 +50,12 @@ describe('rankCandidates', () => {
     it('checks an entry point for authorization, injection, misconfiguration and resource exhaustion even without a sink', () => {
         const [only] = rankCandidates(
             surface({
-                'src/routes.ts': { entryPoints: 1, authChecks: 0, sinks: 0, classes: [] },
+                'src/routes.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 0,
+                    classes: [],
+                },
             }),
         );
         expect(only.classes).toEqual([
@@ -49,7 +70,12 @@ describe('rankCandidates', () => {
         expect(
             rankCandidates(
                 surface({
-                    'src/a.ts': { entryPoints: 0, authChecks: 1, sinks: 0, classes: [] },
+                    'src/a.ts': {
+                        entryPoints: 0,
+                        authChecks: 1,
+                        sinks: 0,
+                        classes: [],
+                    },
                 }),
             ),
         ).toEqual([]);
@@ -59,8 +85,18 @@ describe('rankCandidates', () => {
 describe('mergeMapPlan', () => {
     const candidates = rankCandidates(
         surface({
-            'src/api.ts': { entryPoints: 1, authChecks: 0, sinks: 1, classes: ['injection'] },
-            'src/util.ts': { entryPoints: 0, authChecks: 0, sinks: 1, classes: ['ssrf'] },
+            'src/api.ts': {
+                entryPoints: 1,
+                authChecks: 0,
+                sinks: 1,
+                classes: ['injection'],
+            },
+            'src/util.ts': {
+                entryPoints: 0,
+                authChecks: 0,
+                sinks: 1,
+                classes: ['ssrf'],
+            },
         }),
     );
     const existing = new Set([
@@ -76,7 +112,11 @@ describe('mergeMapPlan', () => {
                 { file: 'src/ghost.ts', classes: ['injection'], priority: 99 },
                 {
                     file: './src/api.ts',
-                    relatedFiles: ['src/service.ts', 'src/ghost.ts', 'src/api.ts'],
+                    relatedFiles: [
+                        'src/service.ts',
+                        'src/ghost.ts',
+                        'src/api.ts',
+                    ],
                     classes: ['injection', 'authz', 'xss'],
                     priority: 95,
                     reason: 'controller that queries by id',
@@ -111,8 +151,18 @@ describe('mergeMapPlan', () => {
     it('fills the room the plan left in risk order, not by file name', () => {
         const ranked = rankCandidates(
             surface({
-                'src/a-internal.ts': { entryPoints: 0, authChecks: 0, sinks: 1, classes: ['ssrf'] },
-                'src/z-public.ts': { entryPoints: 3, authChecks: 0, sinks: 3, classes: ['injection'] },
+                'src/a-internal.ts': {
+                    entryPoints: 0,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['ssrf'],
+                },
+                'src/z-public.ts': {
+                    entryPoints: 3,
+                    authChecks: 0,
+                    sinks: 3,
+                    classes: ['injection'],
+                },
             }),
         );
 
@@ -123,7 +173,10 @@ describe('mergeMapPlan', () => {
             maxUnits: 10,
         });
 
-        expect(units.map((u) => u.file)).toEqual(['src/z-public.ts', 'src/a-internal.ts']);
+        expect(units.map((u) => u.file)).toEqual([
+            'src/z-public.ts',
+            'src/a-internal.ts',
+        ]);
     });
 
     it('never drops a class the pattern scan saw on a file the planner kept', () => {
@@ -165,7 +218,12 @@ describe('mergeMapPlan', () => {
 
     it('never returns more units than asked', () => {
         expect(
-            mergeMapPlan({ plan: [], candidates, existingFiles: existing, maxUnits: 1 }),
+            mergeMapPlan({
+                plan: [],
+                candidates,
+                existingFiles: existing,
+                maxUnits: 1,
+            }),
         ).toHaveLength(1);
     });
 });
@@ -175,7 +233,12 @@ describe('heuristicUnits', () => {
         const [unit] = heuristicUnits(
             rankCandidates(
                 surface({
-                    'app/views.py': { entryPoints: 1, authChecks: 0, sinks: 1, classes: ['injection'] },
+                    'app/views.py': {
+                        entryPoints: 1,
+                        authChecks: 0,
+                        sinks: 1,
+                        classes: ['injection'],
+                    },
                 }),
             ),
             5,
@@ -203,7 +266,12 @@ describe('rankCandidates: the plan sees every candidate it can hold', () => {
         const files = Object.fromEntries(
             Array.from({ length: 450 }, (_, i) => [
                 `src/f${String(i).padStart(3, '0')}.ts`,
-                { entryPoints: 0, authChecks: 0, sinks: 1, classes: ['injection'] },
+                {
+                    entryPoints: 0,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['injection'],
+                },
             ]),
         );
 
@@ -214,7 +282,15 @@ describe('rankCandidates: the plan sees every candidate it can hold', () => {
 
 describe('withRevisits', () => {
     const unit = (file: string, classes: string[]) =>
-        ({ id: file, file, relatedFiles: [], language: 'typescript', classes, priority: 50, reasons: [] }) as any;
+        ({
+            id: file,
+            file,
+            relatedFiles: [],
+            language: 'typescript',
+            classes,
+            priority: 50,
+            reasons: [],
+        }) as any;
 
     it("reads again every open finding's file for its class, signal or not", () => {
         const units = withRevisits(
@@ -248,7 +324,9 @@ describe('withRevisits', () => {
         );
 
         expect(units[0]).toBe(done);
-        expect(units.slice(1).map((u) => [u.file, u.classes])).toEqual([['src/api.ts', ['authz']]]);
+        expect(units.slice(1).map((u) => [u.file, u.classes])).toEqual([
+            ['src/api.ts', ['authz']],
+        ]);
         expect(units[1].id).not.toBe(done.id);
     });
 
@@ -271,11 +349,15 @@ describe('withRevisits', () => {
             new Set(first.map((u) => u.id)),
         );
 
-        expect(second.map((u) => u.classes)).toEqual([['injection'], ['authz'], ['ssrf']]);
+        expect(second.map((u) => u.classes)).toEqual([
+            ['injection'],
+            ['authz'],
+            ['ssrf'],
+        ]);
         expect(new Set(second.map((u) => u.id)).size).toBe(3);
     });
 
-    it("never adds to an unfinished unit a class another unit of the file reads", () => {
+    it('never adds to an unfinished unit a class another unit of the file reads', () => {
         const done = unit('src/api.ts', ['authz', 'injection']);
         const pending = { ...unit('src/api.ts', ['ssrf']), id: 'revisit' };
 
@@ -306,3 +388,59 @@ describe('withRevisits', () => {
     });
 });
 
+describe('tooling goes after the production code', () => {
+    const file = (entryPoints: number, sinks = 0) => ({
+        entryPoints,
+        authChecks: 0,
+        sinks,
+        classes: sinks ? (['injection'] as const).slice() : [],
+    });
+    // As production saw it: dev scripts and mocks with many entry points and
+    // no auth check outranked the app's routes.
+    const surface: SurfaceMap = {
+        languages: ['typescript'],
+        hits: [],
+        files: {
+            'scripts/selfhosted/provision.ts': file(10, 8),
+            'src/mocks/handlers.ts': file(0, 34),
+            '.claude/skills/run-staging/drive.mjs': file(5, 5),
+            'src/orders/orders.controller.ts': file(1),
+        },
+        errors: [],
+    } as any;
+
+    it('ranks every production candidate before any tooling one', () => {
+        const ranked = rankCandidates(surface).map((c) => c.file);
+        expect(ranked[0]).toBe('src/orders/orders.controller.ts');
+        expect(ranked).toHaveLength(4);
+    });
+
+    it("runs the planner's tooling units after its production ones", () => {
+        const units = mergeMapPlan({
+            plan: [
+                { file: 'scripts/selfhosted/provision.ts', priority: 100 },
+                { file: 'src/orders/orders.controller.ts', priority: 40 },
+            ],
+            candidates: rankCandidates(surface),
+            existingFiles: new Set(Object.keys(surface.files)),
+            maxUnits: 10,
+        });
+        const files = units.map((u) => u.file);
+        const firstTooling = files.findIndex((f) => isNonProductionPath(f));
+        expect(files[0]).toBe('src/orders/orders.controller.ts');
+        expect(
+            files.slice(firstTooling).every((f) => isNonProductionPath(f)),
+        ).toBe(true);
+    });
+
+    it('reads app paths that only look like tooling as production', () => {
+        expect(isNonProductionPath('src/orders/orders.controller.ts')).toBe(
+            false,
+        );
+        expect(isNonProductionPath('apps/api/src/controllers/auth.ts')).toBe(
+            false,
+        );
+        expect(isNonProductionPath('src/mocks/handlers.ts')).toBe(true);
+        expect(isNonProductionPath('evals/pr-risk/run.js')).toBe(true);
+    });
+});

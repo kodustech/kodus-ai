@@ -10,11 +10,16 @@ import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-si
 
 import { LLM, type LlmRequest } from '@libs/llm/llm';
 import { redactSecrets } from '@libs/llm/review-error-diagnostics';
+import {
+    classifyLLMError,
+    isTerminalCategory,
+} from '@libs/llm/error-classifier';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { runWithUsageMeter, type UsageMeter } from '@libs/llm/usage-meter';
 import { cweFamily, cweId } from '@libs/issues/domain/scan-fingerprint';
 import { isPlaceholderTest } from '@libs/issues/domain/reproduction';
 import { runAgentLoopViaCore } from '@libs/code-review/infrastructure/agents/core/core-agent-loop.adapter';
+import { providerErrorFromResult } from '@libs/code-review/infrastructure/agents/collaborators/provider-error';
 import type {
     AgentLoopInput,
     AgentLoopOutput,
@@ -104,6 +109,38 @@ export const UNIT_CONCURRENCY = boundedEnvInt(
 );
 
 const MAP_LISTING_SAMPLE = 600;
+
+/**
+ * Units in a row, in plan order, whose every lens failed before the scan
+ * stops as the provider's failure. A spent quota (Z.AI's "usage limit reached
+ * for 5 hour") or a provider that times out on every call fails each unit in
+ * seconds: without the stop, the scan walks the whole plan, charges what the
+ * calls cost, and ends "completed" with almost nothing read.
+ */
+export const PROVIDER_FAILURE_STREAK = boundedEnvInt(
+    'API_SECURITY_SCAN_PROVIDER_FAILURE_STREAK',
+    8,
+    2,
+    100,
+);
+
+/** Why the model provider stopped the scan, as the customer can act on it. */
+export interface ScanProviderStop {
+    /** The classifier's category (QUOTA_EXCEEDED, RATE_LIMIT, TRANSIENT…). */
+    category: string;
+    /** The provider's last error, secrets redacted, cut short. */
+    message: string;
+}
+
+/** The provider error a lens ended in, as the scan stores and shows it. */
+export function providerStopOf(error: unknown): ScanProviderStop {
+    const { category } = classifyLLMError(error);
+    const raw = error instanceof Error ? error.message : String(error);
+    return {
+        category,
+        message: redactSecrets(raw).replace(/\s+/g, ' ').trim().slice(0, 300),
+    };
+}
 
 export interface SecurityScanModel {
     slot?: NormalizedModel;
@@ -208,6 +245,12 @@ export interface SecurityScanEngineResult {
     /** Every unit is done or failed; nothing is left for a later run. */
     finished: boolean;
     stoppedByBudget: boolean;
+    /**
+     * The model provider failed every lens of unit after unit, or refused
+     * with an error no retry fixes (quota, key, model): the scan stopped
+     * there instead of walking the rest of the plan.
+     */
+    stoppedByProvider?: ScanProviderStop;
     examinedFiles: string[];
     /** Per class, the files a lens of that class read to the end. */
     examinedByClass: ScanExaminedClass[];
@@ -561,6 +604,9 @@ export class SecurityScanEngine {
         const examinedByClass = new Map<VulnClass, Set<string>>();
         let stoppedByBudget = false;
         let stopped = false;
+        let stoppedByProvider: ScanProviderStop | undefined;
+        // Units in a row, in fold order, that read nothing: every lens failed.
+        let deadStreak = 0;
 
         const queue = units.filter((unit) => {
             const state = progress.get(unit.id)?.state;
@@ -773,6 +819,44 @@ export class SecurityScanEngine {
             );
         };
 
+        // The provider, not the code: a refusal no retry fixes stops the scan
+        // at once; a run of units that read nothing stops it too. Judged as
+        // each audit ends, before the worker takes another unit: a unit that
+        // fails in seconds would otherwise let the workers race far past it.
+        const noteProvider = (unit: ScanUnit, result: AuditResult) => {
+            if (result.aborted || stoppedByProvider) return;
+            const nothingRead =
+                !!result.error && !(result.examinedClasses ?? []).length;
+            deadStreak =
+                nothingRead && result.providerError ? deadStreak + 1 : 0;
+            if (
+                !result.providerError ||
+                (!isTerminalCategory(
+                    result.providerError.category as Parameters<
+                        typeof isTerminalCategory
+                    >[0],
+                ) &&
+                    deadStreak < PROVIDER_FAILURE_STREAK)
+            ) {
+                return;
+            }
+            stoppedByProvider = result.providerError;
+            stopped = true;
+            logger.warn({
+                message:
+                    'Security scan stopped: the model provider failed unit after unit',
+                context: SecurityScanEngine.name,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    unit: unit.id,
+                    deadStreak,
+                    ...result.providerError,
+                },
+            });
+        };
+
         const worker = async () => {
             while (queue.length && mayStart()) {
                 const unit = queue.shift()!;
@@ -817,7 +901,7 @@ export class SecurityScanEngine {
                 folded.catch(() => undefined);
                 // The worker takes its next unit once this one's audit ends,
                 // without waiting for earlier units to be folded in.
-                await audit;
+                noteProvider(unit, await audit);
             }
         };
         await Promise.all(Array.from({ length: UNIT_CONCURRENCY }, worker));
@@ -853,9 +937,10 @@ export class SecurityScanEngine {
             findings,
             refuted,
             languages,
-            finished,
+            finished: finished && !stoppedByProvider,
             surfaceErrors: surface.errors,
             stoppedByBudget,
+            ...(stoppedByProvider ? { stoppedByProvider } : {}),
             ...planGaps,
             examinedFiles: [...examined],
             examinedByClass: [...examinedByClass].map(
@@ -1260,6 +1345,7 @@ export class SecurityScanEngine {
         // Findings the independent check refuted: never reported.
         const refuted: RefutedFinding[] = [];
         let failures = 0;
+        let lastError: unknown;
         // Classes a lens did not read to the end: failed, or stopped short.
         const unfinished = new Set<VulnClass>();
         // Classes whose lens ended, in this slice or an earlier one.
@@ -1381,6 +1467,13 @@ export class SecurityScanEngine {
                 if (output.finishReason === 'error') {
                     failures++;
                     unfinished.add(vulnClass);
+                    // Rebuilt with its status and body, so the classifier
+                    // reads a spent quota or a refused key as what it is.
+                    const error =
+                        providerErrorFromResult(output) ??
+                        new Error('the lens ended in an error');
+                    lastError = error;
+                    const stop = providerStopOf(error);
                     logger.warn({
                         message: `Security lens ${vulnClass} ended in an error on ${unit.file}`,
                         context: SecurityScanEngine.name,
@@ -1390,8 +1483,16 @@ export class SecurityScanEngine {
                             repositoryId: params.repositoryId,
                             unit: unit.id,
                             errorName: output.errorName,
+                            // The name alone was all production logged: the
+                            // provider's reason was nowhere in the scan's logs.
+                            errorCategory: stop.category,
+                            errorMessage: stop.message,
                         },
                     });
+                    // A refusal no retry fixes fails every lens after it.
+                    if (isTerminalCategory(classifyLLMError(error).category)) {
+                        break;
+                    }
                 } else if (
                     (output.finishReason !== 'completed' &&
                         !(
@@ -1533,7 +1634,9 @@ export class SecurityScanEngine {
                     return { findings, aborted: true, ...progressSoFar() };
                 }
                 failures++;
+                lastError = error;
                 unfinished.add(vulnClass);
+                const stop = providerStopOf(error);
                 logger.warn({
                     message: `Security lens ${vulnClass} failed on ${unit.file}`,
                     context: SecurityScanEngine.name,
@@ -1543,8 +1646,17 @@ export class SecurityScanEngine {
                         teamId: params.teamId,
                         repositoryId: params.repositoryId,
                         unit: unit.id,
+                        // The error object alone logged only its name: the
+                        // provider's reason was nowhere in the scan's logs.
+                        errorCategory: stop.category,
+                        errorMessage: stop.message,
                     },
                 });
+                // A refusal no retry fixes fails every lens after it: the
+                // unit stops here, and the scan with it.
+                if (isTerminalCategory(classifyLLMError(error).category)) {
+                    break;
+                }
             }
             if (pass === LENS_PASSES - 1) {
                 ran.add(vulnClass);
@@ -1590,6 +1702,9 @@ export class SecurityScanEngine {
                     : runs.length > 0 && failures === runs.length
                       ? 'every lens failed'
                       : 'no lens read the area to the end',
+                ...(lastError !== undefined
+                    ? { providerError: providerStopOf(lastError) }
+                    : {}),
                 examinedClasses,
                 sighted,
                 refuted,
@@ -2507,6 +2622,8 @@ interface AuditResult {
     lensesExamined?: VulnClass[];
     lensesInherited?: VulnClass[];
     error?: string;
+    /** The provider error the unit's last failed lens ended in. */
+    providerError?: ScanProviderStop;
     /** The unit stopped halfway: the cap, or the job ended. */
     aborted?: boolean;
 }
