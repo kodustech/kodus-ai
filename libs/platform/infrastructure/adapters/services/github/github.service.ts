@@ -1016,12 +1016,66 @@ export class GithubService
 
             const user = await userOctokit.rest.users.getAuthenticated();
 
-            const orgs = await userOctokit.rest.orgs.listForAuthenticatedUser();
-
-            const accountLogin = orgs?.data[0]?.login || user.data.login;
-
-            // Detectar tipo de conta: se tem orgs é organização, senão é conta pessoal
-            const accountType = orgs?.data[0]?.login ? 'organization' : 'user';
+            const organizations = await userOctokit.paginate(
+                userOctokit.rest.orgs.listForAuthenticatedUser,
+                { per_page: 100 },
+            );
+            // The connection this call rewrites, if any: a reconnect keeps
+            // the account it holds unless the caller names another one.
+            const integration = await this.findConnectionToUpdate({
+                organizationAndTeamData: params.organizationAndTeamData,
+                newConnection: params.newConnection,
+            });
+            const held = integration?.authIntegration?.authDetails as
+                { org?: string; accountType?: string } | undefined;
+            const given =
+                typeof params.organizationLogin === 'string'
+                    ? params.organizationLogin.trim().toLowerCase()
+                    : params.organizationLogin;
+            // An empty optional field is not a request.
+            const asked = given === null || given === '' ? undefined : given;
+            const keepsUser =
+                asked === undefined && held?.accountType === 'user';
+            if (
+                keepsUser &&
+                held?.org &&
+                held.org.toLowerCase() !== user.data.login.toLowerCase()
+            ) {
+                throw new BadRequestException(
+                    `The token belongs to ${user.data.login}, not ${held.org}, the GitHub account this connection holds.`,
+                );
+            }
+            const requestedLogin =
+                asked ??
+                (held?.accountType === 'organization' && held.org
+                    ? held.org.toLowerCase()
+                    : undefined);
+            const listedLogin = keepsUser
+                ? undefined
+                : requestedLogin === undefined
+                  ? organizations[0]?.login
+                  : organizations.find(
+                        ({ login }) => login.toLowerCase() === requestedLogin,
+                    )?.login;
+            // A fine-grained token lists no organizations, so the list is
+            // not the whole answer: the repositories it reaches are.
+            const organizationLogin =
+                listedLogin ??
+                (typeof requestedLogin === 'string' && requestedLogin
+                    ? await this.organizationReachedByToken(
+                          userOctokit,
+                          requestedLogin,
+                      )
+                    : undefined);
+            if (requestedLogin !== undefined && !organizationLogin) {
+                throw new BadRequestException(
+                    asked === undefined
+                        ? `The token does not reach ${held?.org}, the GitHub organization this connection holds.`
+                        : 'The token does not reach the requested GitHub organization.',
+                );
+            }
+            const accountLogin = organizationLogin ?? user.data.login;
+            const accountType = organizationLogin ? 'organization' : 'user';
 
             const encryptedPAT = encrypt(token);
 
@@ -1041,8 +1095,6 @@ export class GithubService
 
             if (!repoPermissions.success) return repoPermissions;
 
-            const integration = await this.findConnectionToUpdate(params);
-
             const integrationId = await this.handleIntegration(
                 integration,
                 authDetails,
@@ -1057,6 +1109,31 @@ export class GithubService
         } catch (err) {
             throw toIntegrationLinkError(err, 'GitHub');
         }
+    }
+
+    /**
+     * The login of the organization, as GitHub spells it, when the token
+     * reaches one of its private repositories; undefined otherwise. A public
+     * repository is readable by any token, so it proves no access.
+     */
+    private async organizationReachedByToken(
+        octokit: any,
+        login: string,
+    ): Promise<string | undefined> {
+        const pages = octokit.paginate.iterator(
+            octokit.rest.repos.listForAuthenticatedUser,
+            { per_page: 100 },
+        );
+        for await (const { data } of pages) {
+            const owner = data.find(
+                (repository) =>
+                    repository.private === true &&
+                    repository.owner?.type === 'Organization' &&
+                    repository.owner.login.toLowerCase() === login,
+            )?.owner;
+            if (owner) return owner.login;
+        }
+        return undefined;
     }
 
     /**
