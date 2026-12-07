@@ -217,10 +217,11 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
         const live = await settled(this.accessors.claimLive(input.claimId), 'claim_token_liveness', scope, true);
         if (!live) {
             // Recorded: if the revoke fails, the next sweep revokes it.
+            const accessor: string = auth.accessor;
             await settledCleanup(
                 (async () => {
-                    await this.revokeAccessor(auth.accessor);
-                    await this.accessors.remove(input.claimId, [auth.accessor]);
+                    await this.revokeAccessor(accessor);
+                    await this.accessors.remove(input.claimId, [accessor]);
                 })(),
                 'claim_token_ended_revoke',
                 scope,
