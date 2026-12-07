@@ -68,12 +68,14 @@ func TestTheCacheRefIsTheGrantsCacheRepositoryWithATagPerService(t *testing.T) {
 	}
 }
 
-// The goal: a PR side imports main's cache and never exports, even when its grant carried a push right on the cache.
+// The goal: a PR side never exports, even when its grant carried a push right on the cache. It used to import main's
+// cache through the registry, which put the grant's token in its builder; it now imports nothing through the registry
+// (TestAPullRequestBuildsBuilderNeverHoldsTheStoreCredential).
 func TestAPRSideImportsMainsCacheAndNeverExportsIt(t *testing.T) {
 	d, docker := bakeDriver(t)
 	got := bootWithGrant(t, d, docker, "claim-pr", cacheCreds(cacheToken, true), false)
-	if got.RemoteCacheFrom == "" || got.RemoteCacheTo != "" {
-		t.Fatalf("PR side: import %q export %q, want an import and no export", got.RemoteCacheFrom, got.RemoteCacheTo)
+	if got.RemoteCacheFrom != "" || got.RemoteCacheTo != "" {
+		t.Fatalf("PR side: import %q export %q, want neither through the registry", got.RemoteCacheFrom, got.RemoteCacheTo)
 	}
 }
 
@@ -149,6 +151,7 @@ func TestTheTokenFileIsRemovedWhenTheBuildEnds(t *testing.T) {
 			docker.buildErr = fmt.Errorf("compile failed")
 		}
 		ref := machine("claim-rm", bakeEnv)
+		asSetup(d, ref, true)
 		d.bindPRStore(ref, driver.UpRequest{Ref: ref, ImageStore: cacheCreds(cacheToken, false)})
 		_, _, _ = d.build(context.Background(), ref, []sandbox.Build{{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}}, "net", "resolv", bakeSubnet, nil, nil)
 		if seen == "" {
@@ -285,5 +288,44 @@ func TestImportsRemoteCache(t *testing.T) {
 		if got := importsRemoteCache(c.input, c.setup); got != c.want {
 			t.Errorf("importsRemoteCache(%q, setup=%v) = %v, want %v", c.input, c.setup, got, c.want)
 		}
+	}
+}
+
+// The threat: a pull request's build runs its RUN steps in BuildKit with no process sandbox, so a registry token in
+// the builder's docker config is the PR's to read and use (push to the org's repositories, read other caches the
+// grant names). It used to be written for every build whose grant read the cache, a PR side's included. Only the
+// default branch's seeding setup's builder may hold it; every other build gets no docker config and no registry ref.
+func TestAPullRequestBuildsBuilderNeverHoldsTheStoreCredential(t *testing.T) {
+	d, docker := bakeDriver(t)
+	var seen []string
+	docker.duringBuild = func(b dockercli.BuildRun) {
+		if b.DockerConfig != "" {
+			raw, _ := os.ReadFile(filepath.Join(b.DockerConfig, "config.json"))
+			seen = append(seen, string(raw))
+		}
+	}
+	got := bootWithGrant(t, d, docker, "claim-pr-cred", cacheCreds(cacheToken, true), false)
+	if got.DockerConfig != "" || got.RemoteCacheFrom != "" || got.RemoteCacheTo != "" || len(seen) != 0 {
+		t.Fatalf("a PR build's builder got the store: config %q from %q to %q files %q", got.DockerConfig, got.RemoteCacheFrom, got.RemoteCacheTo, seen)
+	}
+	// A setup that does not seed (a PR side's setup, a bake's build) runs code that is not the default branch's either.
+	ref := machine("claim-setup-noseed-cred", bakeEnv)
+	asSetup(d, ref, false)
+	d.bindPRStore(ref, driver.UpRequest{Ref: ref, ImageStore: cacheCreds(cacheToken, true)})
+	boot(t, d, ref, sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"})
+	if c := docker.builds[len(docker.builds)-1]; c.DockerConfig != "" || c.RemoteCacheFrom != "" || len(seen) != 0 {
+		t.Fatalf("a setup that does not seed got the store: %+v", c)
+	}
+}
+
+// The threat, the other half: with no credential in the builder, the cell's own transfer (the flag's, which the
+// builder never sees) is what still gives a PR build main's cache.
+func TestAPullRequestBuildWithAGrantStillUsesTheCellsOwnTransfer(t *testing.T) {
+	d, docker := bakeDriver(t)
+	remote := &fakeRemote{}
+	d.remote = remote
+	bootWithGrant(t, d, docker, "claim-pr-legacy", cacheCreds(cacheToken, true), false)
+	if len(remote.pulls) == 0 {
+		t.Fatal("a PR build with a grant no longer pulls through the cell")
 	}
 }

@@ -95,9 +95,11 @@ kind comes from the bound key, `candidate-pools.ts:50-66`):
 - Token lifetime 10 min, renewed through the heartbeat while the claim lives; the claim's end stops the renewal. That
   is the revocation: a registry validates a signature, not a denylist, so expiry is short by design. The hub also
   refuses new grants for a claim that ended, and records every grant.
-- Delivered to the cell over the existing mutual-TLS channel, held in the cell's memory, never written to disk, never in
-  the builder. The builder runs PR code with no process sandbox in BuildKit (`build-cache.md` s3), so it gets no
-  credential and no route: the cell moves the files, as `cache_remote.go:23-25` does.
+- Delivered to the cell over the existing mutual-TLS channel, held in the cell's memory, never in a builder that runs
+  code other than the default branch's. The builder runs RUN steps with no process sandbox in BuildKit (`build-cache.md`
+  s3), so a PR build, a PR side's setup and a bake's build get no credential and no route to the store: the cell moves
+  the files, as `cache_remote.go:23-25` does. Only the default branch's seeding setup's builder reads the cache grant,
+  from a docker config of its own (`cache_grant.go` `builderGrantOf`, `egress_policy.go` `cacheStoreHost`).
 - Scope is computed by the hub from the claim's own bound key, never from a cell's request. A shard's token names its
   own PR repository; another org's repository is a different prefix and is refused by signature, not by convention.
 - **Digest pin.** The builder's cell reports `image.pushed {digest}`; the hub records it and gives that digest to the
@@ -307,7 +309,7 @@ failure at grant, push or pull leaves today's cold build; the token is in memory
 
 **TODO, next pass**
 
-- Step 3, built on `kr/cache-grant` (`cache_grant.go`): a claim whose grant has `cache` scope reads main's BuildKit cache and, for a seeding setup with the push right, writes it, as `--import-cache`/`--export-cache type=registry` (tag per service, `ignore-error`). The token reaches BuildKit through a docker config (`registrytoken`) beside the build's output, rewritten on `claim.renew`, removed when the build ends; a PR side never exports. The pool's `imageStore` decides; `-gvisor-build-cache-remote` stays as a local override and as the basic-auth path for other registries. `build.timing` carries `cacheImportMs`, `cacheExportMs`, `layersCached`, `layersTotal`, `layerHitRate`. Unverified live: that BuildKit's client takes `registrytoken` from the config and re-reads it after a renewal; that the builder's network reaches the registry (it did not: the resolver answered "no such host" for the store's name and the import was skipped, every build cold; the claim's policy now allows the store's host, and the builder's uninspected hosts, when the grant reads the cache, `cacheStoreHost`). Template and main-image reads (`main` scope) are not part of this step.
+- Step 3, built on `kr/cache-grant` (`cache_grant.go`): the default branch's seeding setup whose grant has `cache` scope reads main's BuildKit cache and, with the push right, writes it (a PR build gets no registry cache through its builder: the token would be the PR code's), as `--import-cache`/`--export-cache type=registry` (tag per service, `ignore-error`). The token reaches BuildKit through a docker config (`registrytoken`) beside the build's output, rewritten on `claim.renew`, removed when the build ends; a PR side never exports. The pool's `imageStore` decides; `-gvisor-build-cache-remote` stays as a local override and as the basic-auth path for other registries. `build.timing` carries `cacheImportMs`, `cacheExportMs`, `layersCached`, `layersTotal`, `layerHitRate`. Unverified live: that BuildKit's client takes `registrytoken` from the config and re-reads it after a renewal; that the builder's network reaches the registry (it did not: the resolver answered "no such host" for the store's name and the import was skipped, every build cold; the claim's policy now allows the store's host, and the builder's uninspected hosts, when the grant reads the cache, `cacheStoreHost`). Template and main-image reads (`main` scope) are not part of this step.
 - Step 6: the template reuses the setup's image (`template:` claim gets `sharedImages`).
 - Step 7: GC of `pr-*` (6 h after the run, 48 h hard; `runtime_pr_images.expires_at` is set, nothing sweeps rows or images yet),
   per-org quota, `org.purge` of the registry prefix (the two tables are already purged with the org), `usage`/`gc`/`purge` on the port.

@@ -53,10 +53,9 @@ func TestRegistryCacheDecisionMatrix(t *testing.T) {
 				var run dockercli.BuildRun
 				stop := d.attachRemoteCache(context.Background(), ref, "api", &run, importsRemoteCache(in.input, k.setup))
 				stop()
-				wantImport := in.prSide
-				if k.setup {
-					wantImport = in.setupImports
-				}
+				// Only a seeding setup's builder holds the grant (cache_grant.go builderGrantOf); in.prSide is what a
+				// PR side imported when its builder held the token too, and it now imports nothing through the registry.
+				wantImport := k.setup && k.seeds && in.setupImports
 				wantExport := k.setup && k.seeds && push
 				if (run.RemoteCacheFrom != "") != wantImport {
 					t.Errorf("%s, input %s: import = %q, want import %v", k.name, in.input, run.RemoteCacheFrom, wantImport)
@@ -97,8 +96,9 @@ func TestRegistryCacheOnTheStateOfASeedingSetupAndAnOverlayRun(t *testing.T) {
 	if got.StateDir == "" {
 		t.Fatal("the Run did not build on an overlay of the state: the test no longer proves the overlay's decision")
 	}
-	if got.RemoteCacheFrom != seedRef || got.RemoteCacheTo != "" {
-		t.Fatalf("a Run on the overlay: import %q (the setup exported to %q), export %q", got.RemoteCacheFrom, seedRef, got.RemoteCacheTo)
+	// The Run's builder holds no grant: it reads the state through the overlay and nothing from the registry.
+	if seedRef == "" || got.RemoteCacheFrom != "" || got.RemoteCacheTo != "" || got.DockerConfig != "" {
+		t.Fatalf("a Run on the overlay: import %q (the setup exported to %q), export %q, config %q", got.RemoteCacheFrom, seedRef, got.RemoteCacheTo, got.DockerConfig)
 	}
 }
 
@@ -202,28 +202,31 @@ func TestTheSeedingBuildVerifiesItsExportInTheRegistry(t *testing.T) {
 	}
 }
 
-// The goal: the report says import and input per service: a PR side whose registry has no cache says not_found and
-// exported off and never asks the registry for a manifest; the same side with a cache says hit; a build with no
-// grant says off both ways.
+// The goal: the report says import and input per service: a seeding setup with a read-only grant whose registry has
+// no cache says not_found and exported off and never asks the registry for a manifest; the same with a cache says
+// hit; a build with no grant says off both ways.
 func TestTheBuildReportSaysWhatTheImportFound(t *testing.T) {
-	d, docker := bakeDriver(t)
-	d.cacheManifest = func(context.Context, string, bool, string) (string, error) {
-		t.Error("a build that exports nothing asked the registry for a manifest")
-		return "", nil
-	}
 	cases := []struct {
 		name     string
 		creds    *driver.StoreCreds
 		output   []string
 		imported string
 	}{
-		{"miss", cacheCreds(cacheToken, true), buildCacheOutput(importMissLines, nil), cacheImportNotFound},
-		{"hit", cacheCreds(cacheToken, true), buildCacheOutput(importHitLines, nil), cacheImportHit},
+		{"miss", cacheCreds(cacheToken, false), buildCacheOutput(importMissLines, nil), cacheImportNotFound},
+		{"hit", cacheCreds(cacheToken, false), buildCacheOutput(importHitLines, nil), cacheImportHit},
 		{"no grant", nil, buildCacheOutput(nil, nil), cacheImportOff},
 	}
 	for _, c := range cases {
+		// A driver per case: a setup's build leaves the environment an exported cache the next one would start from.
+		d, docker := bakeDriver(t)
+		d.cacheManifest = func(context.Context, string, bool, string) (string, error) {
+			t.Error("a build that exports nothing asked the registry for a manifest")
+			return "", nil
+		}
 		docker.buildOutput = c.output
 		ref := machine("claim-"+strings.ReplaceAll(c.name, " ", "-"), bakeEnv)
+		// The import is a seeding setup's alone (cache_grant.go builderGrantOf); a read-only grant exports nothing.
+		asSetup(d, ref, true)
 		d.bindPRStore(ref, driver.UpRequest{Ref: ref, ImageStore: c.creds})
 		_, steps, err := d.build(context.Background(), ref, []sandbox.Build{{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}}, "net", "resolv", bakeSubnet, nil, nil)
 		if err != nil {
