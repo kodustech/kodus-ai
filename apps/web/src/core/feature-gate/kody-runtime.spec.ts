@@ -1,36 +1,31 @@
-import { getOrganizationReleaseTrack } from "@services/organizations/release-track";
+import { getRuntimeEntitlement } from "@services/runtime/entitlement";
 
 import { isKodyRuntimeReleased } from "./kody-runtime";
-import { isFeatureEnabled } from "./resolver";
 
-jest.mock("./resolver", () => ({ isFeatureEnabled: jest.fn() }));
-jest.mock("@services/organizations/release-track", () => ({
-    getOrganizationReleaseTrack: jest.fn(),
+jest.mock("@services/runtime/entitlement", () => ({
+    getRuntimeEntitlement: jest.fn(),
 }));
 
 describe("whether the web shows Kody Runtime to the org", () => {
     beforeEach(() => jest.clearAllMocks());
-    afterEach(() => expect(isFeatureEnabled).not.toHaveBeenCalled());
 
-    it("shows it to an org on the alpha track", async () => {
-        (getOrganizationReleaseTrack as jest.Mock).mockResolvedValue("alpha");
+    it("shows it when the API's gate says the org may use it", async () => {
+        (getRuntimeEntitlement as jest.Mock).mockResolvedValue({ enabled: true });
         await expect(isKodyRuntimeReleased()).resolves.toBe(true);
+        expect(getRuntimeEntitlement).toHaveBeenCalledTimes(1);
     });
 
-    it("hides it from an org on the beta or stable track", async () => {
-        (getOrganizationReleaseTrack as jest.Mock).mockResolvedValue("beta");
-        await expect(isKodyRuntimeReleased()).resolves.toBe(false);
-        (getOrganizationReleaseTrack as jest.Mock).mockResolvedValue("stable");
+    it("hides it when the gate says no (not released, or released without a license)", async () => {
+        (getRuntimeEntitlement as jest.Mock).mockResolvedValue({ enabled: false });
         await expect(isKodyRuntimeReleased()).resolves.toBe(false);
     });
 
-    it("takes the track the layout already fetched, and hides it when that fetch fails", async () => {
-        await expect(
-            isKodyRuntimeReleased(Promise.resolve("alpha")),
-        ).resolves.toBe(true);
-        await expect(
-            isKodyRuntimeReleased(Promise.reject(new Error("down"))),
-        ).resolves.toBe(false);
-        expect(getOrganizationReleaseTrack).not.toHaveBeenCalled();
+    it("hides it when the answer cannot be read", async () => {
+        (getRuntimeEntitlement as jest.Mock).mockRejectedValue(new Error("down"));
+        await expect(isKodyRuntimeReleased()).resolves.toBe(false);
+        for (const odd of [null, undefined, {}, { enabled: "true" }]) {
+            (getRuntimeEntitlement as jest.Mock).mockResolvedValue(odd);
+            await expect(isKodyRuntimeReleased()).resolves.toBe(false);
+        }
     });
 });

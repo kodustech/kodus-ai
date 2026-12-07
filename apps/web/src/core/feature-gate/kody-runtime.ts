@@ -1,21 +1,16 @@
-import { isKodyRuntimeReleasedToTrack } from "@libs/feature-gate/domain/kody-runtime-release";
-import type { ReleaseTrack } from "@libs/feature-gate/domain/release-track";
-import { getOrganizationReleaseTrack } from "@services/organizations/release-track";
+import { getRuntimeEntitlement } from "@services/runtime/entitlement";
 
 /**
- * Whether Kody Runtime is released to the signed-in org: its stored release
- * track is `alpha`, in cloud and self-hosted alike, with no flag service —
- * the same predicate the API gate asks, so the UI and the API agree. Decides
- * the nav entries, the /runtime routes, the repository's Runtime settings and
- * the PR list column. A track that cannot be read is a no.
+ * Whether Kody Runtime is open to the signed-in org, as the API decides it:
+ * `GET /runtime/entitlement` answers the bound release gate (released to the
+ * org AND licensed to it, `libs/ee/runtime/`), the same gate every Runtime
+ * route asks, so a screen never shows what the API would 404. Decides the
+ * nav entries, the /runtime routes, the repository's Runtime settings and
+ * the PR list column. An answer that cannot be read is a no.
  */
-export const isKodyRuntimeReleased = async (
-    releaseTrack?: Promise<ReleaseTrack>,
-): Promise<boolean> => {
+export const isKodyRuntimeReleased = async (): Promise<boolean> => {
     try {
-        return isKodyRuntimeReleasedToTrack(
-            await (releaseTrack ?? getOrganizationReleaseTrack()),
-        );
+        return (await getRuntimeEntitlement())?.enabled === true;
     } catch {
         return false;
     }

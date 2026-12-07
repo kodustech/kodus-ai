@@ -79,7 +79,8 @@ export const getLayoutData = cache(async (teamId: string) => {
                 }),
             )
             .catch(() => false),
-        isKodyRuntimeReleased(releaseTrackPromise),
+        // The API's licensed gate, in parallel with the rest; a failure hides it.
+        isKodyRuntimeReleased(),
         isDeepScanEnabled().catch(() => false),
         releaseTrackPromise
             .then((releaseTrack) =>
