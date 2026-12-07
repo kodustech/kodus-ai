@@ -333,7 +333,10 @@ export class AutoPauseKodyRulesUseCase {
     /** The history outlives the rule; a failed write keeps the pause. */
     private async recordPause(
         organizationId: string,
-        rule: ActiveRule,
+        rule: Pick<
+            ActiveRule,
+            'uuid' | 'title' | 'repositoryId' | 'directoryId' | 'origin'
+        >,
         autoPause: IKodyRuleAutoPause,
     ): Promise<void> {
         const { digestedAt: _digestedAt, ...numbers } = autoPause;
@@ -343,7 +346,7 @@ export class AutoPauseKodyRulesUseCase {
                 organizationId,
                 ruleId: rule.uuid,
                 ruleTitle: rule.title,
-                repositoryId: rule.repositoryId,
+                repositoryId: rule.repositoryId || 'global',
                 directoryId: rule.directoryId || null,
                 origin: rule.origin ?? null,
                 resumedAt: null,
@@ -351,7 +354,8 @@ export class AutoPauseKodyRulesUseCase {
             });
         } catch (error) {
             this.logger.error({
-                message: 'Failed to record a Kody Rule auto-pause in its history',
+                message:
+                    'Failed to record a Kody Rule auto-pause in its history',
                 context: AutoPauseKodyRulesUseCase.name,
                 error,
                 metadata: {

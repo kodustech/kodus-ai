@@ -550,9 +550,26 @@ describe('AutoPauseKodyRulesUseCase', () => {
 
             const result = await useCase.executeForOrganization(ORG, NOW);
 
+            expect(autoPauses.recordPause).toHaveBeenCalledTimes(1);
             expect(result.paused).toBe(1);
             expect(result.failed).toBe(0);
             expect(notificationService.emit).toHaveBeenCalledTimes(1);
+        });
+
+        it('records a global rule stored without a repository as global', async () => {
+            givenRules([rule('ignored-1', { repositoryId: undefined })]);
+            reviewAnalytics.getKodyRulesUsage.mockResolvedValue([
+                usageRow('ignored-1', IGNORED),
+            ]);
+
+            await useCase.executeForOrganization(ORG, NOW);
+
+            expect(autoPauses.recordPause).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    ruleId: 'ignored-1',
+                    repositoryId: 'global',
+                }),
+            );
         });
 
         it('a failed pause leaves no history record', async () => {
