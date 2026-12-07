@@ -1,4 +1,4 @@
-import type { SuiteReport } from '@libs/runtime/suite';
+import { FULL_REASONS, type SuiteReport } from '@libs/runtime/suite';
 
 import { KODY_RUNTIME_E2E_CHECK_NAME, renderSuiteCheckOutput, SUITE_INFRA_RERUN_INSTRUCTION, suiteCheckNameOf } from './render-suite-check';
 
@@ -26,6 +26,12 @@ describe('the name of the suite check', () => {
 });
 
 describe('the suite check output', () => {
+    it.each(FULL_REASONS)('a whole-suite run for %s says why in words', (reason) => {
+        const summary = renderSuiteCheckOutput(report({ selection: { mode: 'full', reason, total: 12 } }), {}).summary;
+        expect(summary).toMatch(/Ran the whole suite: [a-z]/);
+        expect(summary).not.toContain('undefined');
+    });
+
     it('a green run says what passed, how the specs were chosen and how long it took', () => {
         const out = renderSuiteCheckOutput(report(), {});
         expect(out.conclusion).toBe('success');

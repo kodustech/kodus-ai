@@ -133,6 +133,12 @@ export class PullRequestsService implements IPullRequestsService {
         });
     }
 
+    findSuggestionCommentId(
+        scope: Parameters<IPullRequestsService['findSuggestionCommentId']>[0],
+    ) {
+        return this.pullRequestsRepository.findSuggestionCommentId(scope);
+    }
+
     findCustomAgentSuggestionRows(scope: CustomAgentFindingsScope) {
         return this.pullRequestsRepository.findCustomAgentSuggestionRows(scope);
     }

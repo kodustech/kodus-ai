@@ -4,7 +4,7 @@ import { CheckConclusion, CheckStatus, type CheckRunAnnotation } from '@libs/cor
 import { createLogger } from '@libs/core/log/logger';
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
 import { RuntimeSuitePublishRequestedSchema, SUITE_PUBLISH_EVENT, suitePublishKey, type RuntimeSuitePublishRequested } from '@libs/runtime/run';
-import { pageAnnotations, type SuiteCheckConclusion } from '@libs/runtime/suite';
+import { pageAnnotations, type SuiteCheckConclusion, type SuiteReport } from '@libs/runtime/suite';
 import { randomUUID } from 'crypto';
 
 import { suiteCheckOrderOf, type PullRequestCheckRef, RUNTIME_PR_CHECK_SLOT_STORE_TOKEN, type PullRequestCheckSlotStore } from '../domain/pull-request-check-slot';
@@ -165,7 +165,8 @@ export class PublishSuiteCheckUseCase {
         const status = completed ? CheckStatus.COMPLETED : msg.check.status === 'queued' ? CheckStatus.QUEUED : CheckStatus.IN_PROGRESS;
         const checkRank = CHECK_STATUS_RANK[msg.check.status];
         const links = msg.report.mode === 'run' ? runtimeLinks(this.dashboardUrl, { runId: msg.targetId, repositoryId: scope.repositoryId }) : {};
-        const rendered = renderSuiteCheckOutput(msg.report, links);
+        // The schema and SuiteReport match under the Runtime's strict tsconfig (suite-publish.ts checks it); the api's non-strict one reads nullable as optional.
+        const rendered = renderSuiteCheckOutput(msg.report as SuiteReport, links);
         // A message keeps the conclusion it was built with (the Runtime builds it with `suiteConclusionOf`): a stored or redriven one is never reinterpreted.
         const stored = msg.check.conclusion && msg.check.conclusion in WIRE_CONCLUSION ? (msg.check.conclusion as SuiteCheckConclusion) : undefined;
         // Defence in depth: only a neutral (the time-gate case) is kept against the report; a stored success never stands when the report does not say passed.

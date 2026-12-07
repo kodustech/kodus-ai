@@ -172,6 +172,39 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         return this.pullRequestsModel.db.collection('pullRequests');
     }
 
+    async findSuggestionCommentId(scope: {
+        organizationId: string;
+        repositoryId: string;
+        prNumber: number;
+        suggestionId: string;
+    }): Promise<number | null> {
+        const pr = (await this.getNativeCollection().findOne(
+            {
+                'number': scope.prNumber,
+                'organizationId': scope.organizationId,
+                'repository.id': scope.repositoryId,
+                'files.suggestions.id': scope.suggestionId,
+            },
+            {
+                projection: {
+                    '_id': 0,
+                    'files.suggestions.id': 1,
+                    'files.suggestions.comment.id': 1,
+                },
+            },
+        )) as {
+            files?: Array<{
+                suggestions?: Array<{ id?: string; comment?: { id?: number } }>;
+            }>;
+        } | null;
+        const commentId = pr?.files
+            ?.flatMap((f) => f.suggestions ?? [])
+            .find((s) => s.id === scope.suggestionId)?.comment?.id;
+        return typeof commentId === 'number' && Number.isSafeInteger(commentId)
+            ? commentId
+            : null;
+    }
+
     async findCustomAgentSuggestionRows(
         scope: CustomAgentFindingsScope,
     ): Promise<CustomAgentSuggestionRow[]> {

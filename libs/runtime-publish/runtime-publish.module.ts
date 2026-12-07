@@ -118,7 +118,7 @@ import { TypeOrmRunTargetStore } from './infrastructure/typeorm-run-target.store
         {
             provide: RUNTIME_PUBLISH_SUGGESTION_RESOLVER_TOKEN,
             useFactory: (pullRequests: IPullRequestsRepository) =>
-                new PullRequestSuggestionResolver(pullRequests.getNativeCollection()),
+                new PullRequestSuggestionResolver(pullRequests),
             inject: [PULL_REQUESTS_REPOSITORY_TOKEN],
         },
         {

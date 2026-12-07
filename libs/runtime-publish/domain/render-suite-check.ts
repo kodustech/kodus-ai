@@ -25,6 +25,11 @@ const FULL_REASON_TEXT: Record<FullReason, string> = {
     noise_file: 'a changed file is exercised by most specs',
     ready_for_review: 'the pull request is ready for review',
     baseline: 'this is the baseline on main',
+    shadow: 'this is a shadow run, the whole suite selection is compared with',
+    selection_miss: 'a recent selection missed a failing spec, so this environment runs the whole suite for now',
+    selection_off: 'selection is off for this environment after repeated misses, until a person turns it back on',
+    huge_diff: 'the change is too wide to narrow the specs',
+    no_main_pass: 'no spec has a recorded pass on main yet, so none is proven safe to skip',
 };
 
 const UNAVAILABLE_TEXT: Record<SuiteUnavailableReason, string> = {
