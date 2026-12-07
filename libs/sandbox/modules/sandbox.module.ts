@@ -25,6 +25,11 @@ import { selectSandboxProvider } from '@libs/sandbox/modules/select-sandbox-prov
 import { GlobalParametersModule } from '@libs/organization/modules/global-parameters.module';
 import { OrganizationParametersModule } from '@libs/organization/modules/organizationParameters.module';
 import { LicenseModule } from '@libs/ee/license/license.module';
+import {
+    RUNTIME_RELEASE_GATE,
+    type RuntimeReleaseGate,
+} from '@libs/runtime/api/domain/ports';
+import { RuntimeReleaseGateModule } from '@libs/runtime/api/runtime-release-gate.module';
 
 @Module({
     imports: [
@@ -38,6 +43,9 @@ import { LicenseModule } from '@libs/ee/license/license.module';
         forwardRef(() => OrganizationParametersModule),
         // The plan decides whether a team may keep the fixed outbound IP.
         forwardRef(() => LicenseModule),
+        // SANDBOX_PROVIDER=runtime: the Runtime's sandbox only for the orgs
+        // its release gate opens it to (released AND licensed).
+        forwardRef(() => RuntimeReleaseGateModule),
     ],
     providers: [
         {
@@ -45,8 +53,18 @@ import { LicenseModule } from '@libs/ee/license/license.module';
             useFactory: (
                 configService: ConfigService,
                 egressPolicy: ISandboxEgressPolicy,
-            ) => selectSandboxProvider(configService, egressPolicy),
-            inject: [ConfigService, SANDBOX_EGRESS_POLICY_TOKEN],
+                runtimeRelease: RuntimeReleaseGate,
+            ) =>
+                selectSandboxProvider(
+                    configService,
+                    egressPolicy,
+                    runtimeRelease,
+                ),
+            inject: [
+                ConfigService,
+                SANDBOX_EGRESS_POLICY_TOKEN,
+                RUNTIME_RELEASE_GATE,
+            ],
         },
         {
             provide: SANDBOX_EGRESS_POLICY_TOKEN,

@@ -1,6 +1,6 @@
 # Licensing: who may use the Kody Runtime
 
-> Status (checked against code 2026-12-07): implemented for the API gate, the license entitlement and the scheduled requesters. Not built: billing's `entitlements` field (Cloud), the web reading the gate, the sandbox provider's per-org check.
+> Status (checked against code 2026-12-07): implemented for the API gate, the license entitlement, the scheduled requesters and the sandbox provider (`SANDBOX_PROVIDER=runtime`, per org). Not built: billing's `entitlements` field (Cloud), the web reading the gate.
 
 The Runtime is a paid add-on. An organization may use it when it is **released** to it (its stored release track is `alpha` while the Runtime is in alpha) **and licensed** to it (its license grants `kody-runtime`). At GA the release check drops out; the license stays.
 
@@ -13,7 +13,8 @@ The Runtime is a paid add-on. An organization may use it when it is **released**
 | Licensed gate (release AND license) | `libs/ee/runtime/licensed-runtime-release.gate.ts` | EE |
 | License read, per-org cache, outage rule | `libs/ee/runtime/licensed-runtime-entitlement.ts` | EE |
 | Policy: what grants it | `libs/ee/runtime/runtime-entitlement-policy.ts` | EE |
-| Binding | `libs/runtime/api/runtime-api.module.ts` (`RUNTIME_RELEASE_GATE` factory) | open |
+| Binding | `libs/runtime/api/runtime-release-gate.module.ts` (`RUNTIME_RELEASE_GATE` factory), imported by `RuntimeApiModule` and `SandboxModule` | open |
+| Sandbox routing (`SANDBOX_PROVIDER=runtime`) | `libs/sandbox/infrastructure/providers/runtime-routed-sandbox.provider.ts` | open |
 | HTTP door | `apps/api/src/controllers/runtime/runtime-release.guard.ts`, held to every route by `__tests__/runtime-release-guard-coverage.spec.ts` | open |
 
 The EE folder holds the decision, not the Runtime: the Runtime's modules stay open, the parts a licensee must not edit are EE.
@@ -29,7 +30,7 @@ The EE folder holds the decision, not the Runtime: the Runtime's modules stay op
 
 - Answers are kept per organization for 5 minutes; a grant or a revocation reaches every API replica within that time.
 - License service unreachable (Cloud billing down): the last definite answer stands for up to 6 hours, then it denies. Nothing known: deny.
-- A denial refuses new work only: routes 404, the PR trigger and the scheduled requesters skip, cell enrollment (`kcr_` minting) is refused. A Run already accepted never asks again, so it finishes; enrolled cells keep renewing.
+- A denial refuses new work only: routes 404, the PR trigger and the scheduled requesters skip, cell enrollment (`kcr_` minting) is refused, and a new code-review or custom-agent sandbox opens on the deployment's other provider (E2B with `API_E2B_KEY`, else local) instead of a Runtime cell; a sandbox already open stays where it is until it ends. A Run already accepted never asks again, so it finishes; enrolled cells keep renewing.
 - A caller built without the gate opens nothing (the scheduled requesters, the pool controller, the PR trigger).
 - Logs: `Kody Runtime is not licensed to this organization` with `metadata.reason` `not_entitled` or `license_unavailable`, once per org and reason.
 

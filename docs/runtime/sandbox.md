@@ -1,6 +1,6 @@
 # Code sandbox on the cell
 
-> Status (checked against code 2026-11-28): partial. Steps 1-3 (runtime-sandbox provider, blank-sandbox pool, OpenBao placeholder secrets) are built; step 4 (checkpoint/restore in the pool) is covered by isolation-p3-snapshots.md for microVMs only, step 5 (installer) lives in another repository.
+> Status (checked against code 2026-12-07): partial. `SANDBOX_PROVIDER=runtime` serves the Runtime's sandbox per org (released AND licensed), the rest on the fallback (Selection below). Steps 1-3 (runtime-sandbox provider, blank-sandbox pool, OpenBao placeholder secrets) are built; step 4 (checkpoint/restore in the pool) is covered by isolation-p3-snapshots.md for microVMs only, step 5 (installer) lives in another repository.
 
 > The isolation backends (gVisor and Firecracker), the contracts, the topologies and the test plan that this sandbox
 > grows into are in [isolation-architecture.md](isolation-architecture.md). The steps below are its phase P0.
@@ -221,10 +221,18 @@ sequenceDiagram
   and released on cleanup; the lease manager and its reaper end a `runtime:<org>:<uuid>` sandbox at once, as a local
   one, never through E2B. `CreateSandboxParams.organizationId` is new and set by the four callers.
 - **Selection.** `SANDBOX_PROVIDER` = `null` | `local` | `e2b` | `runtime`, else `auto`: E2B when `API_E2B_KEY` is
-  set, else `local`. `auto` never picks `runtime`: the provider is one per deployment while the Kody Runtime is
-  released per org, so picking it would put every org's code review on the Runtime's cells. Only
-  `SANDBOX_PROVIDER=runtime` (with `RUNTIME_SANDBOX_URL` or `RUNTIME_ENV_SESSION_URL`, and `RUNTIME_SECRET_SEAL_KEY`)
-  opts the deployment in.
+  set, else `local`. `auto` never picks `runtime`. `SANDBOX_PROVIDER=runtime` (with `RUNTIME_SANDBOX_URL` or
+  `RUNTIME_ENV_SESSION_URL`, and `RUNTIME_SECRET_SEAL_KEY`) gives the Runtime's sandbox only to the organizations the
+  Runtime is released AND licensed to ([licensing.md](licensing.md)); every other organization gets what `auto` would
+  pick (E2B with `API_E2B_KEY`, else local). `RuntimeRoutedSandboxProvider`
+  (`libs/sandbox/infrastructure/providers/runtime-routed-sandbox.provider.ts`) asks `RUNTIME_RELEASE_GATE` once per
+  sandbox create, for `CreateSandboxParams.organizationId`; the gate keeps its answers per org for 5 minutes, and no
+  command asks it. A sandbox stays on the provider it was created on for its whole life (its instance runs its own
+  commands). Fails closed to the fallback, never to the Runtime: no organization, a gate that says no, throws or takes
+  more than 5 s, or a Runtime that is not configured. A Runtime create that fails (cell full, cell down) stays a
+  failure for the lease manager's retries and capacity waits; it does not move to the fallback. The gate is bound once,
+  in `libs/runtime/api/runtime-release-gate.module.ts`, which `SandboxModule` imports (not the Runtime API module, whose
+  graph leads back to the sandbox).
 - **Audit.** The hub writes one row per op to `runtime.runtime_sandbox_audit` (migration 22, kept 30 days): org,
   claim, op, the command redacted or the path, outcome, exit code, bytes, duration. Never output, content or env.
 - **Size.** A sandbox that asks no size runs at the cell's sandbox size (`-sandbox-memory-mb`, `-sandbox-cpus`,

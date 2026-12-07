@@ -29,10 +29,8 @@ import { FileRunStreamStore } from '@libs/runtime/run';
 import { RuntimeRunAccessService } from './application/run-access.service';
 import { RuntimeRunCostService } from './application/run-cost.service';
 import { TelemetryRuntimeLlmSpendReader } from './infrastructure/telemetry-llm-spend.reader';
-import { LICENSE_SERVICE_TOKEN, type ILicenseService } from '@libs/ee/license/interfaces/license.interface';
+import { RuntimeReleaseGateModule } from './runtime-release-gate.module';
 import { LicenseModule } from '@libs/ee/license/license.module';
-import { LicensedRuntimeEntitlement } from '@libs/ee/runtime/licensed-runtime-entitlement';
-import { LicensedRuntimeRelease } from '@libs/ee/runtime/licensed-runtime-release.gate';
 import { GetRuntimeBillingSummaryUseCase } from './application/use-cases/runtime-billing.use-case';
 import { PgRuntimeUsageReportReader } from './infrastructure/pg-runtime-usage-report.reader';
 import { GetRuntimeUsageReportUseCase } from './application/use-cases/usage-report.use-case';
@@ -67,7 +65,6 @@ import { KeepRuntimeCheckUseCase, ListRuntimeKeptChecksUseCase, RemoveRuntimeKep
 import { GetRuntimeRunUseCase } from './application/use-cases/get-run.use-case';
 import { SimulateRuntimeRunUseCase } from './application/use-cases/simulate.use-case';
 import { OrganizationModule } from '@libs/organization/modules/organization.module';
-import { ReleaseTrackRuntimeRelease } from './infrastructure/release-track-runtime-release.gate';
 import { RuntimePullRequestTriggerUseCase } from './application/use-cases/pull-request-trigger.use-case';
 import { RuntimeRunRequestBuilder } from './application/run-request-builder.service';
 import { RuntimePullRequestDescriptions } from './application/pr-author-description.service';
@@ -126,7 +123,6 @@ import {
     RUNTIME_LLM_USAGE_STORE,
     RUNTIME_REPO_TOKEN_ISSUER,
     RUNTIME_LINKED_TASKS,
-    RUNTIME_RELEASE_GATE,
     RUNTIME_RUN_PROJECTION_STORE,
     RUNTIME_RUN_STREAM_STORE,
     RUNTIME_TEAM_REPOSITORIES,
@@ -339,6 +335,8 @@ const useCases = [
 @Module({
     imports: [
         LicenseModule,
+        // RUNTIME_RELEASE_GATE, the licensed gate every entry point asks; shared with the sandbox.
+        RuntimeReleaseGateModule,
         TypeOrmModule.forFeature([
             RuntimeEnvironmentModel,
             RuntimeEnvironmentRepositoryModel,
@@ -365,15 +363,6 @@ const useCases = [
     providers: [
         // The tasks a PR links, for the intent author: business validation's tracker reads, without its model.
         { provide: RUNTIME_LINKED_TASKS, useFactory: (mcp: MCPManagerService) => LinkedTasksAdapter.fromMcp(mcp), inject: [MCPManagerService] },
-        // Kody Runtime is a paid add-on in alpha: every entry point asks the licensed gate (libs/ee/runtime), which
-        // opens it to an org on the alpha track whose license grants `kody-runtime`.
-        ReleaseTrackRuntimeRelease,
-        {
-            provide: RUNTIME_RELEASE_GATE,
-            inject: [ReleaseTrackRuntimeRelease, LICENSE_SERVICE_TOKEN],
-            useFactory: (release: ReleaseTrackRuntimeRelease, license: ILicenseService) =>
-                new LicensedRuntimeRelease(release, new LicensedRuntimeEntitlement(license)),
-        },
         RuntimePoolController,
         RuntimePoolSchedulerCron,
         // A lost PR close: the sessions that hold its code are checked against the PR's state.
@@ -679,6 +668,6 @@ const useCases = [
         RuntimeA2ABearerGuard,
         ...useCases,
     ],
-    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RUNTIME_RELEASE_GATE, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard],
+    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RuntimeReleaseGateModule, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard],
 })
 export class RuntimeApiModule {}
