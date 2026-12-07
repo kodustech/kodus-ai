@@ -189,14 +189,11 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         expect(screen.getByText("Review every repository")).toBeInTheDocument();
         expect(
             screen.getByText(
-                /Review every repository this GitHub connection can see/i,
+                "Review every repository this GitHub connection can see, including ones created later. Archived repositories are skipped, along with forks and mirrors and repositories already assigned to another connection.",
             ),
         ).toBeInTheDocument();
-        expect(
-            screen.getByText(/already assigned to another connection/i),
-        ).toBeInTheDocument();
         const toggle = screen.getByRole("switch", {
-            name: /review every repository/i,
+            name: "Review every repository",
         });
         expect(toggle).not.toBeChecked();
         expect(screen.getByText("Add repository")).toBeInTheDocument();
@@ -221,11 +218,11 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
 
         expect(
             screen.getByText(
-                /Could not load automatic repository sync settings/i,
+                "Could not load automatic repository sync settings. Reload the page to try again.",
             ),
         ).toBeInTheDocument();
         expect(
-            screen.getByRole("switch", { name: /review every repository/i }),
+            screen.getByRole("switch", { name: "Review every repository" }),
         ).toBeDisabled();
     });
 
