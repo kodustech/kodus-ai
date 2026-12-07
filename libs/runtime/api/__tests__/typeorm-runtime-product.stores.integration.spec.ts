@@ -82,8 +82,10 @@ const ORG_B = 'org-b';
             const a = await create(ORG_A, repo);
             const b = await create(ORG_B, repo);
             expect(a.environmentId).not.toBe(b.environmentId);
-            // Idempotent per org and repository.
-            expect((await create(ORG_A, repo)).environmentId).toBe(a.environmentId);
+            // Environments are standalone and may share a repository (15c3d9fe03): a second create is a new environment of that org.
+            const again = await create(ORG_A, repo);
+            expect([a.environmentId, b.environmentId]).not.toContain(again.environmentId);
+            expect(await store().get(ORG_B, again.environmentId)).toBeNull();
         });
 
         it('writes all settings in one update, and never another org\'s environment', async () => {
