@@ -111,3 +111,29 @@ it("says how to narrow a selection past the cap", async () => {
         }),
     );
 });
+
+it("does not report a copy that left findings out as a success", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: jest.fn(async () => undefined) },
+    });
+    render(
+        <CopyFixPromptButton
+            ids={["1", "2", "3"]}
+            getPrompt={async () => ({
+                included: ["1"],
+                skipped: ["2", "3"],
+                prompt: "Fix one issue",
+            })}
+        />,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith({
+            variant: "warning",
+            title: "Fix prompt copied with 2 issues left out",
+            description:
+                "It holds 1 issue. The others are unknown, or in a repository you cannot read.",
+        }),
+    );
+});

@@ -72,18 +72,22 @@ export const CopyFixPromptButton = ({
             }
 
             const { included, skipped } = await request;
-            toast({
-                variant: "success",
-                title: `Fix prompt copied (${included.length} ${included.length === 1 ? "issue" : "issues"})`,
-                description: [
-                    "Paste it into your coding agent.",
-                    skipped.length
-                        ? `${skipped.length} left out: unknown, or in a repository you cannot read.`
-                        : "",
-                ]
-                    .filter(Boolean)
-                    .join(" "),
-            });
+            const issues = (n: number) => `${n} ${n === 1 ? "issue" : "issues"}`;
+            // A copy that left some out is not reported as a success: it says
+            // what is missing and why.
+            toast(
+                skipped.length
+                    ? {
+                          variant: "warning",
+                          title: `Fix prompt copied with ${issues(skipped.length)} left out`,
+                          description: `It holds ${issues(included.length)}. ${skipped.length === 1 ? "The other is" : "The others are"} unknown, or in a repository you cannot read.`,
+                      }
+                    : {
+                          variant: "success",
+                          title: `Fix prompt copied (${issues(included.length)})`,
+                          description: "Paste it into your coding agent.",
+                      },
+            );
             setState("copied");
             setTimeout(() => setState("idle"), 1500);
         } catch (error) {
