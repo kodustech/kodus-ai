@@ -6,7 +6,7 @@ import { Page } from "@components/ui/page";
 
 /** Header for Kody Proof screens. */
 export const ProofHeader = ({
-    title = "Proof Flows",
+    title = "Proof",
     actions,
 }: {
     title?: string;
