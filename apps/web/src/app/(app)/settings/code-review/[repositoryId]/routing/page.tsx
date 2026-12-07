@@ -68,7 +68,6 @@ import {
     resolvedRuntimePolicy,
 } from "./_components/proof-policy-control";
 import { RoutingPrPreview } from "./_components/routing-pr-preview";
-import { RepositoryFlowsRouting } from "./_components/repository-flows-routing";
 import {
     runtimePolicySummary,
     type RuntimePolicy,
@@ -575,21 +574,27 @@ function RoutingSettings() {
                         {runtimePolicySummary(currentRuntimePolicy.policy)}
                     </p>
                 </div>
-                <Link
-                    href="/runtime/environments"
-                    noHoverUnderline
-                    className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
-                    Environments
-                    <ArrowUpRight className="size-3.5" />
-                </Link>
+                <div className="flex items-center gap-2">
+                    <Link
+                        href="/runtime/flows"
+                        noHoverUnderline
+                        className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
+                        Flows
+                        <ArrowUpRight className="size-3.5" />
+                    </Link>
+                    <Link
+                        href="/runtime/environments"
+                        noHoverUnderline
+                        className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
+                        Environments
+                        <ArrowUpRight className="size-3.5" />
+                    </Link>
+                </div>
             </CardHeader>
             <CardContent className="px-5 py-4 sm:px-6">
                 <ProofPolicyControl
                     disabled={!canEdit || saving}
                     policy={currentRuntimePolicy}
-                />
-                <RepositoryFlowsRouting
-                    repositoryId={globalScope ? null : repositoryId}
                 />
             </CardContent>
         </Card>
