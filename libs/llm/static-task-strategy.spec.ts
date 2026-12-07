@@ -124,7 +124,9 @@ describe('StaticTaskStrategy — REQ-ROUTE-01', () => {
                 cfg({ taskOverrides: { codeReview: 'm-B' }, defaultModelId: 'm-A' }),
             );
             expect(v.modelId).toBe('m-A');
-            expect(v.reason).not.toMatch(/inherited:/);
+            expect(v.reason).toBe(
+                'resolved "ruleGeneration" via default to "m-A"',
+            );
         });
 
         it('resolves ruleGeneration to its OWN override when it has one', () => {
