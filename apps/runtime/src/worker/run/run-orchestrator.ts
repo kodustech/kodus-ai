@@ -1826,6 +1826,8 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
             env: deps.env,
             step: deps.step,
             canaries,
+            // A fork's or a bot's diff chose these commands: none of them runs on the base machine, which holds the org's secrets.
+            ...(unreviewedPullRequest(req) ? { unreviewed: true } : {}),
             ...(deps.evidence ? { evidence: runEvidence(deps, req, 'test') } : {}),
         });
     }

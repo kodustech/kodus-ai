@@ -958,6 +958,22 @@ describe('intent', () => {
         expect(finalOnly(published).find((p) => p.kind === 'comment')!.report!.paths.find((p) => p.probeId === 'orders-empty-cart')!.intent).toBe('uncertain');
     });
 
+    // A fork's or a bot's diff steers the planner; the base machine holds the org's secrets and approved egress.
+    it.each([
+        ['fork', { fork: true }],
+        ['bot', { authorIsBot: true }],
+    ])("an unreviewed %s PR's planned tests never run on the base claim", async (_kind, pullRequest) => {
+        const { env, ran } = envWithTests({ base: 0, pr: 0 });
+        const { deps, projection } = inMemoryRunDeps({ env, turns: turnsWith([ORDERS_SPEC], '{"intent":"intended","testId":"orders-spec"}') });
+        const base = shopRunRequest();
+        const req = { ...base, pullRequest: { ...base.pullRequest, ...pullRequest } };
+        await seed(projection, req);
+
+        await runRuntimeRun(req, deps, { forkApproved: true });
+
+        expect(ran).toEqual(['pr:npx jest test/orders.e2e-spec.ts']);
+    });
+
     it('a planned test whose command only names its file (`true <file>`) is refused and never runs', async () => {
         const { env, ran } = envWithTests({ base: 0, pr: 0 });
         const exec = env.exec.bind(env);
