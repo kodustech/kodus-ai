@@ -1,3 +1,5 @@
+import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
+
 import { KodyRuleAutoPausesRepository } from './kodyRuleAutoPauses.repository';
 
 const pausedAt = new Date('2026-12-01T06:00:00Z');
@@ -96,21 +98,23 @@ describe('KodyRuleAutoPausesRepository', () => {
         const build = (rows: unknown[], total: number, first: unknown) => {
             const page = chain(rows);
             const oldest = chain(first);
+            const count = chain(total);
             const model = {
                 find: jest.fn().mockReturnValue(page),
                 findOne: jest.fn().mockReturnValue(oldest),
-                countDocuments: jest.fn().mockReturnValue(chain(total)),
+                countDocuments: jest.fn().mockReturnValue(count),
             };
             return {
                 repo: new KodyRuleAutoPausesRepository(model as any),
                 model,
                 page,
                 oldest,
+                count,
             };
         };
 
         it('lists one organization, newest first, with the total and the first pause', async () => {
-            const { repo, model, page } = build(
+            const { repo, model, page, oldest, count } = build(
                 [{ ...record, _id: { toString: () => 'id-1' } }],
                 3,
                 { pausedAt: new Date('2026-10-23T06:00:00Z') },
@@ -121,14 +125,28 @@ describe('KodyRuleAutoPausesRepository', () => {
                 limit: 20,
             });
 
-            expect(model.find).toHaveBeenCalledWith({ organizationId: 'org-1' });
+            expect(model.find).toHaveBeenCalledWith({
+                organizationId: 'org-1',
+            });
             expect(page.sort).toHaveBeenCalledWith({ pausedAt: -1, _id: -1 });
             expect(page.limit).toHaveBeenCalledWith(20);
             expect(model.countDocuments).toHaveBeenCalledWith({
                 organizationId: 'org-1',
             });
+            expect(model.findOne).toHaveBeenCalledWith({
+                organizationId: 'org-1',
+            });
+            expect(oldest.sort).toHaveBeenCalledWith({ pausedAt: 1 });
+            expect(oldest.select).toHaveBeenCalledWith({ pausedAt: 1 });
+            for (const query of [page, count, oldest]) {
+                expect(query.maxTimeMS).toHaveBeenCalledWith(
+                    MONGO_QUERY_MAX_TIME_MS,
+                );
+            }
             expect(result).toEqual({
-                records: [expect.objectContaining({ id: 'id-1', ruleId: 'rule-1' })],
+                records: [
+                    expect.objectContaining({ id: 'id-1', ruleId: 'rule-1' }),
+                ],
                 total: 3,
                 firstPausedAt: new Date('2026-10-23T06:00:00Z'),
             });
@@ -156,6 +174,8 @@ describe('KodyRuleAutoPausesRepository', () => {
                 directoryId: 'dir-1',
             };
             expect(model.countDocuments).toHaveBeenCalledWith(scope);
+            // The first pause is of the whole scope, not of this page.
+            expect(model.findOne).toHaveBeenCalledWith(scope);
             const [filter] = model.find.mock.calls[0];
             expect(filter).toEqual({
                 ...scope,
