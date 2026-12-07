@@ -54,9 +54,11 @@ them to OpenBao; a value never returns to a screen or a log.
   customer's own backup, apart from Postgres. Kodus Cloud: the `awskms` plugin with the AWS KMS key of the deployment.
 - Bootstrap: [self-initialization](https://openbao.org/docs/configuration/self-init/) on the first start
   (`docker/openbao/config/initialize.hcl`): KV v2 at `runtime-kv`, the API's and the hub's policies and AppRoles, and
-  the token role `runtime-claim`. No root token survives it and none is ever printed. A store that was initialized
-  before the per-claim token change runs `scripts/runtime/openbao-claim-tokens-migrate.sh` once (it needs an admin
-  token for that one run).
+  the token role `runtime-claim`. No root token survives it and none is ever printed, and no recovery key is made.
+  An existing store (an upgrade that changed a policy or role, one initialized before the per-claim token, a
+  customer's own Vault) gets the same through `scripts/runtime/openbao-apply-roles.sh`, which needs an admin token
+  that a self-initialized store does not have yet (open decision). Operating it (files, health, backup, rotation,
+  open decisions): [self-hosted.md](self-hosted.md) "OpenBao: operate it".
 - Layout: `runtime-kv/data/orgs/<organizationId>/secrets/<secretId>`, the record
   `{value, hosts, organizationId, secretId}`. The injector refuses any other shape, an org or id that is not the
   path's, a value that would break a header, and a host not in `hosts`.
@@ -86,6 +88,9 @@ How a secret reaches a request, and only that request:
 1. The admin writes name, allowed hosts and value on the Runtime settings screen ("Secrets"). The API
    (`/runtime/secrets`, org owner only) writes the value to OpenBao and keeps name, hosts, who and when in the product
    Postgres (`runtime_secrets`), with every change in `runtime_secret_audit`. No answer or log carries the value.
+   When OpenBao refuses or cannot be reached, nothing is kept, the API answers 503 and logs
+   `runtime.secrets.vault_unavailable` (operation, org, fixed cause); a request OpenBao cannot have applied (no TLS
+   connection, or 503) is first sent again for about 16 s, to ride out a restart or a failover.
 2. The hub reads the org's secret references from the product Postgres (`runtime_secrets`: id, name, hosts; the
    role `kodus_runtime_secrets_reader` may read those columns and nothing else,
    `scripts/runtime/runtime-secrets-reader-grants.sql`, `RUNTIME_PRODUCT_SECRETS_READ_URL`) and sends them in
@@ -94,7 +99,9 @@ How a secret reaches a request, and only that request:
    `secretsToken`, the token minted for that claim (above), only to a cell whose hello names `secretToken` and only
    with secrets: a cell without that feature gets the secrets alone (a dedicated cell reads with its static
    AppRole), and when the hub cannot mint (OpenBao unreachable) the claim starts with no secrets and the hub logs
-   `claim.secrets.token_unminted`. The hub keeps the accessor in memory (never Postgres) and revokes it when the claim
+   `claim.secrets.token_unminted`. An environment credential's token (`bindingToken`, policy `runtime-binding-*`)
+   that cannot be minted fails the claim instead, reason `secret_token_unminted` (detail: the minter's code), log
+   `claim.bindings.token_unminted`; nothing reaches the cell. The hub keeps the accessor in memory (never Postgres) and revokes it when the claim
    leaves its live states (`claim.secrets.token_unrevoked` when that fails: the TTL is the backstop); no token is
    ever logged. Never to the PR side of a
    fork, nor of a pull request a bot account opened (Dependabot, Renovate, a GitHub App: code nobody in the org

@@ -198,6 +198,19 @@ A transient failure may reopen only after a valid poll proves continuity. Restar
 
 This fix cannot reconstruct alerts lost before producer restart, retract a result already sent before detection, or revoke an already published Run. Full vault/registry/incident integration and rollout acceptance remain open; local regression evidence is not a completed S-29/S-48 acceptance run.
 
+## OpenBao (org secrets store)
+
+Runbook (files, health, backup, rotation, open decisions): [self-hosted.md](self-hosted.md) "OpenBao: operate it".
+
+| Signal | Meaning | Triage |
+| --- | --- | --- |
+| `runtime-openbao` unhealthy (compose `bao status` exit 2) | sealed: the static key did not open the barrier | its log `failed to unseal core`: the `unseal.key` mounted is not the one the store was initialized with. Never replace the key to "fix" it; restore the right one |
+| unhealthy, exit 1 | not listening, or its certificate does not verify for `runtime-openbao` against `ca.pem` | the service log; the certificate's SAN and expiry (the dev one lasts 30 days) |
+| API `runtime.secrets.vault_unavailable` | a secret write, patch or delete answered 503 after resending for about 16 s; nothing was kept | `cause`: `unreachable` (network, OpenBao down), `login answered 400/403` (AppRole ids changed, or a secret id destroyed), `credential file refused` (file missing, not 0600, or another owner) |
+| hub `claim.secrets.token_unminted` | a claim started without the org's secrets | `code`: `unreachable`, `login_<status>`, `policy_write_<status>`, `token_create_<status>`; a 400 on create is a token role that does not allow the policy (run `openbao-apply-roles.sh`) |
+| hub `claim.bindings.token_unminted`, claim reason `secret_token_unminted` | a claim with an environment credential failed before reaching the cell | the same codes; `token_create_400` on `runtime-binding-*` is a token role from before environment credentials |
+| hub `claim.secrets.token_unrevoked` | a claim's token outlives the claim until its TTL (ceiling + 5 min) | transient unless constant; same codes |
+
 ## Owner-local secret management
 
 The optional injector Unix management socket emits `vault.management.request` with closed `operation`, `code`, `status` and `duration_ms` fields. Startup/shutdown use `vault.management.started/stopped`. Values, bodies, raw transport errors, socket paths and arbitrary caller labels are excluded. This is local source instrumentation; no live owner vault or new metric/dashboard was deployed.

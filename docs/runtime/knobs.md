@@ -238,11 +238,11 @@ Read by the injector (org secrets, cell CA). 24 flags. Key files and the vault k
 | `-dev` | `cmd/injector/main.go:68` | bool `false` | development only: start the control port with no pinned agent (any certificate of -ca is answered); never on a host that runs customer code | no |
 | `-max-inspected-response-gb` | `cmd/injector/main.go:69` | int64 `16` | largest response a read on the inspected tier (a download: an image layer, a toolchain) may have, in GiB, 1 to 1024 | tune (16) |
 | `-metrics-addr` | `cmd/injector/main.go:70` | string `off` | address of /metrics (Prometheus text format: swaps, alerts, cell_openbao_up) | no (off) |
-| `-openbao-addr` | `cmd/injector/secrets.go:17` | string `(empty)` | OpenBao origin (https://host:8200) holding the org secrets | yes if org secrets are used (empty: no store) |
-| `-openbao-mount` | `cmd/injector/secrets.go:18` | string `runtime-kv` | KV v2 mount of the org secrets | no |
-| `-openbao-ca` | `cmd/injector/secrets.go:19` | string `(empty)` | CA that signs OpenBao's certificate | no |
-| `-openbao-role-id-file` | `cmd/injector/secrets.go:20` | string `(empty)` | the injector's AppRole role id (0600) | with -openbao-addr |
-| `-openbao-secret-id-file` | `cmd/injector/secrets.go:21` | string `(empty)` | the injector's AppRole secret id (0600) | with -openbao-addr |
+| `-openbao-addr` | `cmd/injector/secrets.go:22` | string `(empty)` | OpenBao origin (https://host:8200) holding the org secrets | yes if org secrets are used (empty: no store) |
+| `-openbao-mount` | `cmd/injector/secrets.go:23` | string `runtime-kv` | KV v2 mount of the org secrets | no |
+| `-openbao-ca` | `cmd/injector/secrets.go:24` | string `(empty)` | CA that signs OpenBao's certificate | no |
+| `-openbao-role-id-file` | `cmd/injector/secrets.go:25` | string `(empty)` | a dedicated cell's static AppRole role id (0600), narrowed to its org; empty on the shared store (the hub mints a token per claim) | no (dedicated cell only; both files or none) |
+| `-openbao-secret-id-file` | `cmd/injector/secrets.go:26` | string `(empty)` | the dedicated cell's AppRole secret id (0600) | no (with -openbao-role-id-file) |
 | `-vault-dir` | `cmd/injector/vault.go:14` | string `(empty)` | private encrypted owner-cell vault directory (0700) | no |
 | `-vault-key-file` | `cmd/injector/vault.go:15` | string `(empty)` | private raw 32-byte owner-cell key file (0600), outside the vault directory | no |
 | `-vault-cell-id` | `cmd/injector/vault.go:16` | string `(empty)` | cell identity authenticated by the vault encryption | no |
@@ -339,6 +339,10 @@ Loaders: hub `loadRuntimeConfig`, worker `loadWorkerConfig` (includes the hub se
 | `RUNTIME_MACHINE_MINUTES_PER_ORG_DAY` | `apps/runtime/src/shared/config.ts:345` | hub (API shows it) | int >= 0, 10000 | machine minutes per org per UTC day the hub admits; 0 = unlimited but counted | tune |
 | `RUNTIME_SANDBOX_MEMORY_MB` | `apps/runtime/src/shared/config.ts:346` | hub | int, 2048 (bounded by machine-size limits) | memory a no-size code sandbox is admitted at on a cell whose hello names no sandboxSize | no |
 | `RUNTIME_PRODUCT_SECRETS_READ_URL` | `apps/runtime/src/shared/config.ts:347` | hub | url (secret, never log), unset | product Postgres read-only role for org secret id/name/hosts; unset: no claim gets org secrets | if org secrets |
+| `RUNTIME_OPENBAO_ADDR` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:43` | hub | https origin, unset | OpenBao the hub mints each claim's secrets token in; unset (with the read URL set): a cell without a static identity gets no token and drops the claim's secrets (warned at start) | if org secrets |
+| `RUNTIME_OPENBAO_MOUNT` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:52` | hub | string, runtime-kv | KV v2 mount named in the per-org read policy | no |
+| `RUNTIME_OPENBAO_CA_FILE` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:54` | hub | file path | CA of OpenBao's certificate (verified; there is no skip) | if private CA |
+| `RUNTIME_OPENBAO_ROLE_ID_FILE` / `RUNTIME_OPENBAO_SECRET_ID_FILE` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:49` | hub | file paths, 0600 (secret, never log) | the hub's AppRole `kodus-runtime-hub`; read at each login | with ADDR |
 | `RUNTIME_IMAGE_STORE_SIGNING_KEY` | `apps/runtime/src/shared/config.ts:348` | hub | file path (EC P-256 PEM, secret), unset | signs image-store registry tokens; unset: pools with an oci-registry store get no grant and build cold | YES (cache path) |
 | `RUNTIME_PR_IMAGE_WAIT_SECONDS` | `apps/runtime/src/shared/config.ts:349` | hub | int 0..7200, 1800 | the PR image wait of a caller that sends no suite deadline (a Run's suite shard sends its suite's deadline, `prImageDeadlineAt`, and waits until it, clamped to 90 min, while the image can still arrive); then the shard is refused with the cause | tune |
 | `RUNTIME_MAX_TOKENS_PER_RUN` | `apps/runtime/src/shared/config.ts:350` | hub, worker, API | int >= 1, 200000 | tokens one Run may spend (API also accepts RUNTIME_LLM_MAX_TOKENS_PER_RUN) | no |
@@ -499,11 +503,11 @@ Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, 
 | `RUNTIME_WEBHOOK_RECONCILER_PER_ORG_PER_TICK` | `libs/runtime/api/infrastructure/runtime-api.config.ts:24` | API cron | int 1..50, 2 | runs requested per org per tick | no |
 | `RUNTIME_WEBHOOK_RECONCILER_PER_TICK` | `libs/runtime/api/infrastructure/runtime-api.config.ts:25` | API cron | int 1..200, 10 | runs requested per tick | no |
 | `RUNTIME_WEBHOOK_RECONCILER_REPOSITORIES_PER_TICK` | `libs/runtime/api/infrastructure/runtime-api.config.ts:26` | API cron | int 1..2000, 100 | repositories scanned per tick | no |
-| `RUNTIME_OPENBAO_ADDR` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:26` | API | https origin, unset | OpenBao holding org secrets; unset: the screen says no store is configured | if org secrets |
-| `RUNTIME_OPENBAO_MOUNT` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:35` | API | string, runtime-kv | KV v2 mount | no |
-| `RUNTIME_OPENBAO_CA_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:37` | API | file path | CA of OpenBao certificate | if private CA |
-| `RUNTIME_OPENBAO_ROLE_ID_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:32` | API | file path (secret file, never log) | AppRole role id | with ADDR |
-| `RUNTIME_OPENBAO_SECRET_ID_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:33` | API | file path (secret file, never log) | AppRole secret id | with ADDR |
+| `RUNTIME_OPENBAO_ADDR` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:44` | API | https origin, unset | OpenBao holding org secrets; unset: the screen says no store is configured | if org secrets |
+| `RUNTIME_OPENBAO_MOUNT` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:53` | API | string, runtime-kv | KV v2 mount | no |
+| `RUNTIME_OPENBAO_CA_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:55` | API | file path | CA of OpenBao certificate | if private CA |
+| `RUNTIME_OPENBAO_ROLE_ID_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:50` | API | file path (secret file, never log) | AppRole role id | with ADDR |
+| `RUNTIME_OPENBAO_SECRET_ID_FILE` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:51` | API | file path (secret file, never log) | AppRole secret id | with ADDR |
 | `RUNTIME_ENV_SESSION_URL` | `libs/runtime/api/infrastructure/http-env-session.client.ts:41` | API | url, unset | worker env-session listener the API calls for /mcp/env and previews | if /mcp/env is used |
 | `RUNTIME_DEV_GIT_STUB_FILE` | `libs/runtime/api/infrastructure/dev-stub-git.adapter.ts:19` | API | file path, unset | dev stub for Git; refused in production | never in production |
 | `API_FRONTEND_URL` | `libs/runtime/api/infrastructure/runtime-api.config.ts:37` | API, product worker | url | Kodus address for links in what the API posts on a PR (not Runtime-specific) | yes (links) |
@@ -607,10 +611,11 @@ Rule: raising any ceiling needs a `CLAIM_CEILING_FEATURE_GATES` entry and a new 
 
 ## Constants on the critical path (change in code)
 
-Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 52 entries (grouped rows list several constants).
+Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 53 entries (grouped rows list several constants).
 
 | Constant | Where | Value | Effect |
 |---|---|---|---|
+| `RETRY_DELAYS_MS` | `libs/runtime/api/infrastructure/openbao-secret-vault.adapter.ts:33` | 0.25, 0.5, 1, 2, 4, 8 s | the API resends a secret store request OpenBao cannot have applied (no TLS connection, or 503); then 503 and `runtime.secrets.vault_unavailable`. Request timeout 5 s (`timeoutMs`, same file:56; the hub's `claim-secret-tokens.ts:55`, which does not resend) |
 | `QUEUE_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:109` | 30 min | default of RUNTIME_QUEUE_TIMEOUT_MS (env wins); Run queued longer ends timed_out |
 | `RUN_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:123` | 45 min | booting/testing budget of a Run |
 | `SUITE_STAGE_MARGIN_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:125` | 5 min | time a Run keeps for exercised read, verdict and publish after the suite stage |
