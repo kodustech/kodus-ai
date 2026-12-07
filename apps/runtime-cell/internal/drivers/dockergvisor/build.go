@@ -456,6 +456,21 @@ func (d *Driver) builderRuntime() string {
 	return d.cfg.Runtime
 }
 
+// builderRuntimeFor is the runtime of one machine's build sections. The builder runs with seccomp (and, under runc,
+// AppArmor) unconfined and BuildKit's process sandbox off, which only gVisor makes safe: runc (a template host's, or
+// a bound host's workload runtime) is for a setup machine alone (MachineSpec.Setup: no PR code). Any other machine's
+// build runs under the machines' runtime, and is refused when that is runc too.
+func (d *Driver) builderRuntimeFor(machine string) (string, error) {
+	rt := d.builderRuntime()
+	if rt != "runc" || d.peek(machine).setup {
+		return rt, nil
+	}
+	if d.cfg.Runtime != "runc" {
+		return d.cfg.Runtime, nil
+	}
+	return "", errors.New("dockergvisor: a build that is not a setup's never runs in a runc builder, and this cell has no gVisor runtime")
+}
+
 // workloadRuntime is the OCI runtime of the claim's compose services:
 // WorkloadRuntime when set (a bound fleet host's), else the machines' Runtime.
 func (d *Driver) workloadRuntime() string {
@@ -490,9 +505,13 @@ func (d *Driver) buildRun(ctx context.Context, ref driver.MachineRef, b sandbox.
 	if err != nil {
 		return dockercli.BuildRun{}, "", err
 	}
+	runtime, err := d.builderRuntimeFor(ref.MachineID)
+	if err != nil {
+		return dockercli.BuildRun{}, "", err
+	}
 	run := dockercli.BuildRun{
 		CgroupParent: parent, DockerfileDir: dockerfileDir,
-		Image: d.cfg.BuilderImage, Runtime: d.builderRuntime(), Network: network, Address: builderAddress(subnet, lane).String(), Resolv: resolv,
+		Image: d.cfg.BuilderImage, Runtime: runtime, Network: network, Address: builderAddress(subnet, lane).String(), Resolv: resolv,
 		Context: b.Context, Dockerfile: b.Dockerfile, Target: b.Target, Args: args, Tag: tag, Out: out,
 		PidsLimit: d.cfg.PidsLimit, MemLimit: mem, CPUs: cpus, RegistryMirror: d.cfg.MirrorRegistry, DiskSize: d.cfg.ContainerDiskSize,
 		Labels: toLabels(map[string]string{driver.TagCell: d.cfg.CellID, driver.TagClaim: ref.Tags[driver.TagClaim], driver.TagHardExpires: ref.Tags[driver.TagHardExpires]}),
