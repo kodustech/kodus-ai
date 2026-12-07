@@ -289,13 +289,21 @@ func (k *Counter) failedWrites(dir string, log *slog.Logger) int {
 	return bad
 }
 
-// endsWithBrace: the file's last non-blank byte is '}'.
+// endsWithBrace: the file's last non-blank byte is '}'. The services write
+// the directory: a link or a FIFO swapped in after the listing is not read.
 func endsWithBrace(p string, size int64) bool {
-	f, err := os.Open(p) //nolint:gosec // G304: a file of the claim's own coverage directory
-	if err != nil || size == 0 {
+	if size == 0 {
+		return false
+	}
+	f, info, err := exercised.OpenCoverageFile(p)
+	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close() }()
+	size = min(size, info.Size())
+	if size == 0 {
+		return false
+	}
 	tail := make([]byte, min(size, 16))
 	if _, err := f.ReadAt(tail, size-int64(len(tail))); err != nil {
 		return false
