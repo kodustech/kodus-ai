@@ -57,7 +57,7 @@ export interface Lesson {
     /**
      * Only a lesson a repair of Kody's recipe left (deriveRepairLesson): what the failure said and what Kody
      * wrote about the fix, in Kody's words, never the repository's content. The recipe author reads it as data
-     * for the organization's other repositories (recipe-author/repair-lessons.ts).
+     * for later setups of the same repository only, never another one (recipe-author/repair-lessons.ts).
      */
     repair?: RepairLessonText;
 }
