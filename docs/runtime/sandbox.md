@@ -171,12 +171,14 @@ Later, optionally: OpenBao's PKI engine could issue cell certificates and keep t
 Self-initialization leaves no root token and no recovery keys, so the break-glass identity is the AppRole
 `kodus-runtime-admin` (`docker/openbao/policies/kodus-runtime-admin.hcl`), created at the first start from
 `admin-role-id` and `admin-secret-id` in the secrets directory. After that first start the operator moves
-`admin-secret-id` offline, next to the unseal key; OpenBao never reads it again. The admin reads no secret (nothing on
-`runtime-kv` or `identity`, no sudo): it may rotate and destroy the secret ids of `kodus-runtime-api`,
+`admin-secret-id` offline, next to the unseal key; OpenBao never reads it again. Treat it as root-equivalent while it
+is held. Its policy names no secret path directly (nothing on `runtime-kv` or `identity`, no sudo), but it may rotate and destroy the secret ids of `kodus-runtime-api`,
 `kodus-runtime-hub` and `kodus-runtime-admin`, change those roles, rewrite the `kodus-runtime-*` policies and the
 `runtime-claim` token role, delete the legacy `runtime-org-*`/`runtime-binding-*` policies and the shared injector
-AppRole, and revoke or look up a token by accessor. Because it can rewrite the runtime policies, whoever holds it can
-widen them: keep it offline and rotate it after each use.
+AppRole, and revoke or look up a token by accessor. Because it can rewrite the `kodus-runtime-*` policies and update
+its own role, whoever holds it can grant itself any read, every org's secrets included: keep it offline and rotate it
+after each use. In dev, `scripts/runtime/dev-openbao.sh` writes it to `.runtime-openbao/`, the directory only the
+OpenBao containers mount, never to `.runtime-certs/`, which the API, hub and worker mount.
 
 `scripts/runtime/openbao-admin.sh` (env `BAO_ADDR`, `BAO_CACERT`, `BAO_ADMIN_ROLE_ID_FILE`, `BAO_ADMIN_SECRET_ID_FILE`;
 prints no token or secret id):

@@ -215,7 +215,7 @@ services:
             - pnpm_store:/usr/src/app/.pnpm-store
             - logs_data:/usr/src/app/logs
             - runtime_streams:/data/runtime-streams:ro
-            # The OpenBao AppRole and CA that openbao/api.env names (/certs/openbao/...).
+            # The OpenBao AppRole and CA that openbao/api.env names (/certs/openbao/...). Never the admin AppRole: it stays in .runtime-openbao.
             - ${RUNTIME_CERTS_DIR:-./.runtime-certs}:/certs:ro
 
     worker:
@@ -966,7 +966,10 @@ services:
     # The Runtime's secret store (docs/runtime/sandbox.md "Secrets: OpenBao"), off by default:
     #   scripts/runtime/dev-openbao.sh   (once: TLS, unseal key, AppRole ids, Postgres password)
     #   RUNTIME_OPENBAO_UID=$(id -u) docker compose -f docker-compose.dev.yml --profile runtime-secrets up -d runtime-openbao
-    # the API loads .runtime-certs/openbao/api.env by itself when it exists (kodus-api env_file). Storage is the dev Postgres, database
+    # the API loads .runtime-certs/openbao/api.env by itself when it exists (kodus-api env_file). The server's material (unseal key,
+    # TLS key, Postgres password, every AppRole id including the root-equivalent admin's) is in .runtime-openbao (RUNTIME_OPENBAO_DIR),
+    # which only the two OpenBao services mount; .runtime-certs/openbao holds only the CA and the API's and hub's AppRole ids, because
+    # the API, hub and worker mount all of .runtime-certs. Storage is the dev Postgres, database
     # kodus_openbao with its own role; static-key auto-unseal; self-initialized on the first start (KV v2
     # at runtime-kv, the API and injector policies and AppRoles). No root token survives the init.
     # Unmodified upstream image (MPL-2.0), pinned by digest.
@@ -981,7 +984,7 @@ services:
             API_PG_DB_USERNAME: ${API_PG_DB_USERNAME}
             API_PG_DB_DATABASE: ${API_PG_DB_DATABASE}
         volumes:
-            - ${RUNTIME_CERTS_DIR:-./.runtime-certs}/openbao:/openbao/secrets:ro
+            - ${RUNTIME_OPENBAO_DIR:-./.runtime-openbao}:/openbao/secrets:ro
             - ./docker/openbao/create-database.sql:/openbao/create-database.sql:ro
         command:
             - sh
@@ -1016,7 +1019,7 @@ services:
         volumes:
             - ./docker/openbao/config:/openbao/config:ro
             - ./docker/openbao/policies:/openbao/policies:ro
-            - ${RUNTIME_CERTS_DIR:-./.runtime-certs}/openbao:/openbao/secrets:ro
+            - ${RUNTIME_OPENBAO_DIR:-./.runtime-openbao}:/openbao/secrets:ro
         ports:
             # Cells on this machine reach it here (the injector's -openbao-addr).
             - '127.0.0.1:${RUNTIME_OPENBAO_PORT:-8200}:8200'

@@ -327,6 +327,7 @@ evals/benchmark-sets/
 
 # Kody Runtime dev CA output (scripts/runtime/dev-ca.sh): keys, never commit.
 .runtime-certs/
+.runtime-openbao/
 
 # Kody Runtime: local overrides the kodus-ai recipe appends to its .env
 .kodus/runtime/overrides.env
