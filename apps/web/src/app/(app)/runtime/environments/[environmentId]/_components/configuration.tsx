@@ -1341,10 +1341,9 @@ function BulkEnvDialog({
                 if (!open && !saving) close();
             }}>
             <DialogContent className="max-h-[85vh] overflow-auto sm:max-w-2xl">
-                <DialogTitle>Paste .env variables</DialogTitle>
-                <DialogDescription className="border-card-lv3/50 bg-card-lv2/55 rounded-lg border px-3 py-2 text-xs">
-                    Paste <code>KEY=VALUE</code> lines (comments and{" "}
-                    <code>export</code> prefixes are ignored). Existing keys are
+                <DialogTitle>Paste .env</DialogTitle>
+                <DialogDescription className="text-text-secondary text-xs">
+                    One <code>KEY=VALUE</code> per line. Existing keys are
                     updated in place.
                 </DialogDescription>
                 <form className="grid gap-3.5 pt-1" onSubmit={handleSubmit}>
@@ -1531,15 +1530,10 @@ function BulkAccountsDialog({
                 if (!open && !saving) close();
             }}>
             <DialogContent className="max-h-[85vh] overflow-auto sm:max-w-2xl">
-                <DialogTitle>Test Accounts & Auth (.env format)</DialogTitle>
-                <DialogDescription className="border-card-lv3/50 bg-card-lv2/55 rounded-lg border px-3 py-2 text-xs leading-relaxed">
-                    Paste credentials in <code>.env</code> style (
-                    <code>E2E_ADMIN_EMAIL</code> +{" "}
-                    <code>E2E_ADMIN_PASSWORD</code>) or one account per line:{" "}
-                    <code>admin = qa@company.com : secret @ /login</code>,{" "}
-                    <code>api = header:Authorization=Bearer tok @ api</code>, or{" "}
-                    <code>sso = cmd: npm run auth</code>. Passwords and tokens
-                    are sealed write-only.
+                <DialogTitle>Test accounts</DialogTitle>
+                <DialogDescription className="text-text-secondary text-xs">
+                    Paste <code>.env</code> keys or one role per line. Passwords
+                    and tokens are stored write-only.
                 </DialogDescription>
                 <form className="grid gap-3.5 pt-1" onSubmit={handleSubmit}>
                     <label className="grid gap-1.5 text-xs">
@@ -1553,7 +1547,7 @@ function BulkAccountsDialog({
                             value={raw}
                             onChange={(e) => setRaw(e.target.value)}
                             placeholder={
-                                "# Paste .env pairs or one line per role:\nadmin = qa@company.com : supersecret @ /login\nmember = dev@company.com : pass123\n\n# Or standard .env keys:\n# E2E_ADMIN_EMAIL=qa@company.com\n# E2E_ADMIN_PASSWORD=supersecret"
+                                "ADMIN_EMAIL=qa@company.com\nADMIN_PASSWORD=secret\nADMIN_LOGIN_URL=/login"
                             }
                             spellCheck={false}
                             className="border-card-lv3/60 bg-card-lv2 text-text-primary placeholder:text-text-tertiary focus:border-primary-light/60 w-full rounded-lg border p-3 font-mono text-xs leading-relaxed outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60"
