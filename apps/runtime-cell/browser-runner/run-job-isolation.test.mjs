@@ -7,10 +7,10 @@ import {runJob} from './run-job.mjs';
 import {JobError} from './steps.mjs';
 const origin='http://app.kody.internal:3000';
 const job={evidence:'lean',steps:[{goto:'/'},{screenshot:'after-navigation'}],origin,viewport:{width:640,height:480},timeoutMs:30000};
-function fixture({redirect=false,popup=false,websocket=false,foreign=false,denyDuringClose=false,delayedFetchRejection=false,via,network}={}){
+function fixture({redirect=false,popup=false,websocket=false,foreign=false,denyDuringClose=false,delayedFetchRejection=false,via,network,subresource=false}={}){
  const calls=[];let route,wsHandler,time=0,rejectFetch;
  const context=new EventEmitter(),page=new EventEmitter(),other={close:async()=>calls.push('popup.close')};
- const request={url:()=>via??(foreign?'http://other.kody.internal:3000/leak':origin+'/'),frame:()=>({page:()=>popup?other:page}),postDataBuffer:()=>null};
+ const request={url:()=>via??(foreign?'http://other.kody.internal:3000/leak':origin+'/'),frame:()=>({page:()=>popup?other:page,parentFrame:()=>null}),postDataBuffer:()=>null,isNavigationRequest:()=>!subresource,resourceType:()=>subresource?'fetch':'document'};
  const response={status:()=>redirect?302:200,headers:()=>({}),body:async()=>Buffer.from('owned'),dispose:async()=>calls.push('dispose')};
  const routed={request:()=>request,continue:async()=>calls.push('unsafe.continue'),abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);if(delayedFetchRejection)return new Promise((_,reject)=>{rejectFetch=reject});return response},fulfill:async()=>calls.push('fulfill')};
  page.goto=async()=>{calls.push('goto');if(websocket){if(wsHandler)wsHandler({url:()=>'ws://app.kody.internal:9999/',close:()=>calls.push('websocket.close')});else calls.push('unsafe.websocket');}else if(delayedFetchRejection){void route(routed);}else await route(routed);};
@@ -41,7 +41,13 @@ test('a guard denial arriving during context cleanup still discards the replay r
  const f=fixture({denyDuringClose:true});await assert.rejects(f.run(),error=>error instanceof JobError);
 });
 
-test('an in-flight fetch rejecting during outer cleanup cannot return selected proof',async()=>{
+test('the top-level document\'s in-flight fetch rejecting during outer cleanup cannot return selected proof',async()=>{
  const f=fixture({delayedFetchRejection:true});await assert.rejects(f.run(),error=>error instanceof JobError);
  assert.ok(f.calls.includes('abort'));
+});
+// A subresource (a long-poll listener) still in flight at cleanup is aborted and counted: never fulfilled, never a denial.
+test('a subresource\'s in-flight fetch rejecting during outer cleanup is counted, never fulfilled',async()=>{
+ const f=fixture({delayedFetchRejection:true,subresource:true});const out=await f.run();
+ assert.ok(f.calls.includes('abort'));assert.ok(!f.calls.includes('fulfill'));
+ assert.ok(['failed','pending_at_fence'].some(k=>out.result.subresources?.[k]?.fetch===1),JSON.stringify(out.result.subresources));
 });

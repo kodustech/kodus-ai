@@ -133,6 +133,9 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 	} else if out.BrowserVersion != "" {
 		c.Log.Info("browser.version", "step", b.StepID, "browser", out.BrowserVersion)
 	}
+	// One line per round: the app's subresources the runner aborted without ending the round (a long-poll listener that
+	// timed out, an asset whose upstream failed), as closed counts. total=0 when there were none.
+	c.Log.Info("browser.subresources", append([]any{"step", b.StepID}, out.Subresources.LogAttrs()...)...)
 	for _, d := range out.Dropped {
 		c.Log.Info("browser.artifact.dropped", "step", b.StepID, "why", d)
 	}

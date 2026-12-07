@@ -7,7 +7,8 @@ import {checkNetwork,loopbackRoute,routedService} from './service-routes.mjs';
  * page (the app's data). foreign_host: a host that is not a claim service; service_https: https to the app's own host or
  * machine (the claim serves http); credentialed_url; foreign_page: a request of a page or popup the round does not own;
  * websocket: to another origin; redirect; oversized: a header, body or post past its bound; upstream_failed: the service
- * failed or timed out; late_request: after the round's fence; login_redirect: the app redirected the page itself to a login
+ * failed or timed out on the page's top-level document (a subresource that fails, times out or is still pending at the
+ * fence is aborted and counted instead, SUBRESOURCE_OUTCOMES); late_request: after the round's fence; login_redirect: the app redirected the page itself to a login
  * route (read from the path of the Location alone); network_other: none of these.
  */
 export const NETWORK_DENIAL_CATEGORIES=['foreign_host','service_https','credentialed_url','foreign_page','websocket','redirect','oversized','upstream_failed','late_request','login_redirect','network_other'];
@@ -38,8 +39,22 @@ function denialOfRequest(url,app,network,{fenced,denied,owned,ownPage}){
     const host=url.hostname.toLowerCase();
     return url.protocol==='https:'&&(host===app.hostname.toLowerCase()||['127.0.0.1','localhost','[::1]'].includes(host)||routedService(network,host)!==undefined)?'service_https':'foreign_host';
 }
-/** How long one request of the page may take upstream: past it the guard denies the round. */
+/**
+ * How long one request of the page may take upstream. Past it the top-level document denies the round; a subresource is
+ * aborted and counted (timed_out). Long-lived requests (an EventSource, a streaming or long-poll fetch/xhr such as a
+ * Firestore listener) get the same bound on purpose: route.fetch buffers the whole body before it can fulfill, so waiting
+ * longer never streams anything to the page, it only holds the round. Aborted, the page's client sees a failed request
+ * and retries or falls back, as it does on a flaky network, and the probe's own steps decide.
+ */
 export const UPSTREAM_TIMEOUT_MS=3000;
+/** What happened to a subresource the guard aborted without a denial. */
+export const SUBRESOURCE_OUTCOMES=['failed','timed_out','pending_at_fence'];
+/** The resource types counted, by Playwright's resourceType(); any other is counted as other. */
+export const SUBRESOURCE_TYPES=['document','xhr','fetch','eventsource','websocket','script','stylesheet','image','font','other'];
+const typeOf=req=>{let t;try{t=req.resourceType?.();}catch{}return SUBRESOURCE_TYPES.includes(t)?t:'other';};
+/** The page's own top-level document: a navigation of the main frame. Anything else is a subresource. */
+const topDocument=(req)=>{try{return !!req.isNavigationRequest?.()&&!req.frame().parentFrame?.();}catch{return true;}};
+const timedOut=e=>e?.name==='TimeoutError'||/timeout/i.test(String(e?.message??''));
 const SOCKET_SCHEME={'http:':'ws:','https:':'wss:'};
 export function sameOriginSocket(raw,app){
     let url;try{url=new URL(raw);}catch{return false;}
@@ -80,6 +95,9 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
     if(app.protocol!=='http:'||app.origin!==origin)throw new NetworkPolicyError();
     let network;try{network=checkNetwork(given);}catch{throw new NetworkPolicyError();}
     let owned,denied=false,why,fenced=false;const pending=new Set();
+    // Subresources aborted without a denial: counts by outcome and type only, never a URL, header or body.
+    const counts={},unmeasured=new WeakSet(),inFlight=new Map();
+    const tolerate=(req,outcome)=>{const by=counts[outcome]??={};const t=typeOf(req);by[t]=(by[t]??0)+1;unmeasured.add(req);};
     const deny=category=>{if(!denied){denied=true;why=category;onDenied(category);}};
     const check=()=>{if(denied)throw new NetworkPolicyError(why);};
     const abort=async route=>{try{await route.abort('blockedbyclient');}catch{}};
@@ -92,14 +110,15 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
         deny(fenced?'late_request':'websocket');try{await socket.close();}catch{}
     });
     const handle=async route=>{
-        let response;
+        let response,req,admitted=false;
         try{
-            const req=route.request(),url=new URL(req.url());
+            req=route.request();const url=new URL(req.url());
             const target=serviceURL(url,app,network);
             // A name the claim has a service for is the claim's, never a third party.
             if(!target&&!denied&&!fenced&&owned&&req.frame().page()===owned&&(url.protocol==='http:'||url.protocol==='https:')&&publicThirdParty(url,app)){onBlocked(url.host);await abort(route);return;}
             if(denied||fenced||!owned||req.frame().page()!==owned||!target){deny(denialOfRequest(url,app,network,{fenced,denied,owned,ownPage:req.frame().page()===owned}));await abort(route);return;}
             if((req.postDataBuffer?.()?.length??0)>1024*1024){deny('oversized');await abort(route);return;}
+            admitted=!topDocument(req);if(admitted)inFlight.set(req,route);
             response=await route.fetch({...(target===req.url()?{}:{url:target}),maxRedirects:0,timeout:Math.max(1,Math.min(UPSTREAM_TIMEOUT_MS,remaining()))});
             const headers=response.headers(),headerBytes=Object.entries(headers).reduce((n,[k,v])=>n+k.length+String(v).length,0);
             if(response.status()>=300&&response.status()<400){deny(redirectsToLogin(req,headers,req.url())?'login_redirect':'redirect');await abort(route);return;}
@@ -107,20 +126,38 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
             // APIRequestContext buffers before these checks. The container's
             // memory ceiling and outer deadline remain the hard body bounds.
             if(response.body&&(await response.body()).length>8*1024*1024){deny('oversized');await abort(route);return;}
-            if(denied){await abort(route);return;}
+            if(denied||(admitted&&!inFlight.has(req))){await abort(route);return;}
             await route.fulfill({response});
-        }catch{deny('upstream_failed');await abort(route);}
-        finally{if(response)await response.dispose().catch(()=>{});}
+        }catch(e){
+            // A subresource the fence already aborted was counted there; any other failure of one is counted here.
+            if(admitted&&!denied){if(inFlight.has(req))tolerate(req,timedOut(e)?'timed_out':'failed');}
+            else deny('upstream_failed');
+            await abort(route);
+        }
+        finally{if(req)inFlight.delete(req);if(response)await response.dispose().catch(()=>{});}
     };
     await context.route('**/*',route=>{const task=handle(route);pending.add(task);task.then(()=>pending.delete(task),()=>{pending.delete(task);deny('upstream_failed');});return task;});
     return {check,async finish(){
         // Fence before waiting: queued callbacks can never start new upstreams.
         // A result is returned only after all admitted callbacks settled.
         fenced=true;check();if(!pending.size)return;
-        let timer;const timeout=new Promise(resolve=>{timer=setTimer(()=>{deny('upstream_failed');resolve();},1000);});
-        try{while(pending.size&&!denied)await Promise.race([Promise.allSettled([...pending]),timeout]);check();}
+        // Past a second, a subresource still in flight (a long-poll, a stream) is aborted and counted; anything else
+        // pending (the top-level document) ends the round as before.
+        let timer,expired=false;const timeout=new Promise(resolve=>{timer=setTimer(()=>{expired=true;resolve();},1000);});
+        try{
+            while(pending.size&&!denied&&!expired)await Promise.race([Promise.allSettled([...pending]),timeout]);
+            if(expired&&pending.size&&!denied){
+                const held=[...inFlight];inFlight.clear();
+                for(const [req,route] of held){tolerate(req,'pending_at_fence');await abort(route);}
+                if(pending.size>held.length)deny('upstream_failed');
+            }
+            check();
+        }
         finally{clearTimer(timer);}
-    },bindPage(page){
+    },subresources(){return JSON.parse(JSON.stringify(counts));},
+    /** A request the guard aborted without a denial, or a subresource still in flight: not part of the round's network measurement. */
+    unmeasured(req){return unmeasured.has(req)||inFlight.has(req);},
+    bindPage(page){
         if(owned||!page){deny('foreign_page');check();}
         check();owned=page;
         context.on('page',other=>{if(other!==owned){deny('foreign_page');Promise.resolve().then(()=>other.close()).catch(()=>{});}});

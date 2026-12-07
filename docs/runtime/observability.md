@@ -814,6 +814,7 @@ Every event the cell binaries log (`log().Info(`, `Warn(`, `Error(`), by compone
 | `bake.failed` | `internal/agent/image_policy.go:163` |
 | `bake.refused` | `internal/agent/image_policy.go:88`, `internal/agent/image_policy.go:122` |
 | `browser.artifact.dropped` | `internal/agent/browser.go:125` |
+| `browser.subresources` | `internal/agent/browser.go:138` |
 | `browser.unavailable` | `internal/agent/browser.go:113` |
 | `bundle.denied_egress` | `cmd/cell/main.go:502` |
 | `bundle.diagnose` | `internal/agent/bundle.go:45` |

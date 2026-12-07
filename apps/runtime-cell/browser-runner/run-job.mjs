@@ -33,7 +33,7 @@ function closeOutSteps(job, played, nowMs, hardError) {
 const failureText = (e) => `runner failed: ${String(e?.message ?? e).slice(0, MAX_TEXT - 16)}`;
 
 /** Both modes measure requests directly; a response is complete only after its body finishes. */
-function observeNetwork(context, now, origin) {
+function observeNetwork(context, now, origin, unmeasured = () => false) {
     const app = new URL(origin);
     const records = [];
     const requests = new WeakMap();
@@ -51,7 +51,7 @@ function observeNetwork(context, now, origin) {
         const record = { method, url, at: now(), complete: false };
         activityAt = record.at; pending++;
         records.push(record);
-        requests.set(request, { record, settled: false });
+        requests.set(request, { record, settled: false, request });
     };
     const onResponse = (response) => {
         if (stopped) return;
@@ -79,11 +79,19 @@ function observeNetwork(context, now, origin) {
     context.on('response', onResponse);
     context.on('requestfinished', onFinished);
     context.on('requestfailed', onFailed);
+    const order = [];
+    const track = context.listeners('request').at(-1);
+    context.off('request', track);
+    const onTracked = (request) => { const before = records.length; track(request); if (records.length > before) order.push(request); };
+    context.on('request', onTracked);
     const finish = () => {
         stopped = true;
-        context.off('request', onRequest); context.off('response', onResponse);
+        context.off('request', onTracked); context.off('response', onResponse);
         context.off('requestfinished', onFinished); context.off('requestfailed', onFailed);
-        return { network: records, networkComplete: !truncated && records.every((r) => r.complete), networkTruncated: truncated };
+        // A subresource the guard aborted without a denial (failed, timed out, still in flight) is counted by the guard,
+        // not measured here: the page never got it, and it must not make the round's network incomplete.
+        const kept = records.filter((_, i) => { try { return !unmeasured(order[i]); } catch { return true; } });
+        return { network: kept, networkComplete: !truncated && kept.every((r) => r.complete), networkTruncated: truncated };
     };
     return { finish, async drain(deadline, sleep) {
         // A short quiet window lets already queued body-completion events arrive.
@@ -166,7 +174,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         });
         if (ended) { await context.close(); context = undefined; active(); }
         active();
-        const observed = observeNetwork(context, now, job.origin);
+        const observed = observeNetwork(context, now, job.origin, (request) => networkGuard?.unmeasured(request) ?? false);
         finishNetwork = observed.finish;
         if (job.clock) { await context.clock.setFixedTime(new Date(job.clock)); active(); }
         // A public third-party host the page asked for (CDN, tag manager) was aborted: named once, host only.
@@ -245,6 +253,9 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         finally{await networkGuard?.finish();}
     }
     networkGuard?.check();
+    // Subresources the guard aborted without a denial: counts by outcome and resource type, never a URL. One log line per round.
+    const subresources = networkGuard?.subresources() ?? {};
+    if (Object.keys(subresources).length) { log('network.subresources', subresources); if (output) output.result.subresources = subresources; }
     return output;
 }
 

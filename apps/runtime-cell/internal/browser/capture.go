@@ -46,6 +46,8 @@ type Outcome struct {
 	BrowserVersion string
 	// RunnerFailed: the runner stopped mid-round; the result is the partial one.
 	RunnerFailed bool
+	// Subresources: the app's subresources the runner aborted without ending the round (nil: none, or an older runner).
+	Subresources Subresources
 }
 
 // Capture plays one browser probe round.
@@ -198,6 +200,9 @@ type runnerResult struct {
 	// crash): the steps, console and files are what was captured until then.
 	Failure        *string `json:"failure"`
 	BrowserVersion *string `json:"browserVersion"`
+	// Subresources: the app's subresources the runner aborted without ending the round, as closed counts (subresources.go).
+	// A value of another shape is ignored, never a refusal: the counts are for the log, not the result.
+	Subresources json.RawMessage `json:"subresources"`
 }
 
 var stepErrors = map[string]protocol.BrowserStepError{}
@@ -324,6 +329,12 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 	// The runner's clock against the round's: one clock for both sides' lanes.
 	offset := max(*rr.T0Epoch-req.T0.UnixMilli(), 0)
 	out := &Outcome{Browser: &protocol.BrowserResult{Network: []protocol.BrowserNetworkEntry{}, Console: []protocol.BrowserConsoleEntry{}}, Requests: []protocol.RequestLogEntry{}, Dropped: f.dropped, RunnerFailed: rr.Failure != nil}
+	if len(rr.Subresources) > 0 {
+		var raw map[string]map[string]int64
+		if json.Unmarshal(rr.Subresources, &raw) == nil {
+			out.Subresources = checkSubresources(raw)
+		}
+	}
 	if rr.BrowserVersion != nil {
 		out.BrowserVersion, _ = redact.Clip(*rr.BrowserVersion, 64)
 	}

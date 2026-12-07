@@ -44,7 +44,8 @@ func (s *stubRunner) Run(_ context.Context, spec browser.RunSpec, job []byte, ou
 	result, _ := json.Marshal(map[string]any{"t0Epoch": s.t0.UnixMilli(), "videoStartMs": 5, "steps": []map[string]any{
 		{"index": 0, "kind": "goto", "ok": true, "startMs": 10, "endMs": 20},
 		{"index": 1, "kind": "screenshot", "ok": true, "startMs": 20, "endMs": 30, "screenshot": 0},
-	}, "console": []any{}, "network": []map[string]any{{"method": "GET", "url": "http://app.kody.internal:3000/orders?t=ghs_download", "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false})
+	}, "console": []any{}, "network": []map[string]any{{"method": "GET", "url": "http://app.kody.internal:3000/orders?t=ghs_download", "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false,
+		"subresources": map[string]any{"timed_out": map[string]any{"fetch": 2}, "pending_at_fence": map[string]any{"eventsource": 1}}})
 	har, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []map[string]any{{
 		"startedDateTime": s.t0.Add(12 * time.Millisecond).Format(time.RFC3339Nano), "time": 3,
 		"request": map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/orders?t=ghs_download"}, "response": map[string]any{"status": 200},
@@ -153,6 +154,10 @@ func TestBrowserProbePlayedInTheRunnerAndUploaded(t *testing.T) {
 	}
 	if len(p.Requests) != 1 || p.Requests[0].Route != "/orders" {
 		t.Fatalf("requests %+v", p.Requests)
+	}
+	// One line per round with the subresources the runner aborted without ending the round (closed counts, no URL).
+	if logs := h.logs.String(); !strings.Contains(logs, "msg=browser.subresources") || !strings.Contains(logs, "step="+step1+" timed_out.fetch=2 pending_at_fence.eventsource=1 total=3") {
+		t.Fatalf("no subresource summary line in %s", logs)
 	}
 	runner.mu.Lock()
 	spec, job := runner.spec, string(runner.job)

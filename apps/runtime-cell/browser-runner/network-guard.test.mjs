@@ -7,8 +7,9 @@ async function fixture(overrides={},options={}){
  context.routeWebSocket=async(_,fn)=>{ws=fn;calls.push('ws.guard')};context.route=async(_,fn)=>{route=fn;calls.push('http.guard')};
  const guard=await impl.installNetworkGuard(context,{origin,remaining:()=>5000,onDenied:()=>{denials++},...options});guard.bindPage(page);
  const response={status:()=>200,headers:()=>({}),body:async()=>Buffer.from('ok'),dispose:async()=>calls.push('dispose'),...overrides};
- const handle=async({url=origin+'/',owner=page,post=null,navigation=false}={})=>route({request:()=>({url:()=>url,frame:()=>({page:()=>owner}),postDataBuffer:()=>post,isNavigationRequest:()=>navigation}),abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);return response},fulfill:async()=>calls.push('fulfill')});
- return {guard,calls,handle,ws,context,page,denials:()=>denials};
+ const handle=async({url=origin+'/',owner=page,post=null,navigation=false,type=navigation?'document':'fetch',parent=null,fetch}={})=>{const request={url:()=>url,frame:()=>({page:()=>owner,parentFrame:()=>parent}),postDataBuffer:()=>post,isNavigationRequest:()=>navigation,resourceType:()=>type};requests.push(request);return route({request:()=>request,abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);return fetch?fetch(opts):response},fulfill:async()=>calls.push('fulfill')});};
+ const requests=[];
+ return {guard,calls,handle,ws,context,page,requests,denials:()=>denials};
 }
 test('allowed HTTP uses one zero-redirect fetch and disposes response',async()=>{
  const f=await fixture();await f.handle();f.guard.check();assert.deepEqual(f.calls,['ws.guard','http.guard',['fetch',{maxRedirects:0,timeout:3000}],'fulfill','dispose']);
@@ -43,7 +44,7 @@ test('WebSocket and popup are terminal and cannot disclose URL in an error',asyn
 
 test('finish fences future callbacks and waits for an in-flight refusal before allowing proof',async()=>{
  let rejectBody;const f=await fixture({body:()=>new Promise((_,reject)=>{rejectBody=reject})});
- const pending=f.handle();while(!rejectBody)await Promise.resolve();
+ const pending=f.handle({navigation:true});while(!rejectBody)await Promise.resolve();
  assert.equal(typeof f.guard.finish,'function');const finished=f.guard.finish();rejectBody(new Error('fixture body failure'));
  await assert.rejects(finished,/browser network policy refused/);await pending;
  const before=f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch').length;await f.handle();assert.equal(f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch').length,before);
@@ -51,7 +52,7 @@ test('finish fences future callbacks and waits for an in-flight refusal before a
 
 test('finish has a bounded deadline for an unresolved route and never allows proof',async()=>{
  let expire,resolveBody,cleared=false;const f=await fixture({body:()=>new Promise(resolve=>{resolveBody=resolve})},{setTimer:fn=>{expire=fn;return 1},clearTimer:()=>{cleared=true}});
- const route=f.handle();while(!resolveBody)await Promise.resolve();const finished=f.guard.finish();expire();await assert.rejects(finished,/browser network policy refused/);assert.equal(cleared,true);
+ const route=f.handle({navigation:true});while(!resolveBody)await Promise.resolve();const finished=f.guard.finish();expire();await assert.rejects(finished,/browser network policy refused/);assert.equal(cleared,true);
  resolveBody(Buffer.from('late'));await route;assert.ok(!f.calls.includes('fulfill'));
 });
 
@@ -149,8 +150,8 @@ for(const [name,request,category]of[
 for(const [name,response,category]of[['a redirect',{status:()=>302},'redirect'],['large headers',{headers:()=>({'x-large':'x'.repeat(32769)})},'oversized'],['a large body',{body:async()=>Buffer.alloc(8*1024*1024+1)},'oversized']])test(`${name} upstream is category ${category}`,async()=>{
  const f=await fixture(response);await f.handle();assert.equal(categoryOf(f.guard).category,category);
 });
-test('an upstream that fails or times out is upstream_failed',async()=>{
- const f=await fixture({body:async()=>{throw new Error('PRIVATE_UPSTREAM')}});await f.handle();const error=categoryOf(f.guard);assert.equal(error.category,'upstream_failed');assert.ok(!error.message.includes('PRIVATE'));
+test('the page\'s top-level document whose upstream fails or times out is upstream_failed',async()=>{
+ const f=await fixture({body:async()=>{throw new Error('PRIVATE_UPSTREAM')}});await f.handle({navigation:true});const error=categoryOf(f.guard);assert.equal(error.category,'upstream_failed');assert.ok(!error.message.includes('PRIVATE'));
 });
 test('the first denial names the round; later ones never change it',async()=>{
  const seen=[],f=await fixture({},{onDenied:c=>seen.push(c)});await f.handle({url:'http://other.kody.internal:3000/'});await f.handle({owner:{}});
@@ -187,4 +188,49 @@ for(const [name,location,navigation,category]of[
 });
 test('the login category is one of the closed list, with an exit code of its own',()=>{
  assert.ok(impl.NETWORK_DENIAL_CATEGORIES.includes('login_redirect'));
+});
+
+// A Firebase app (Firestore listeners, auth listeners) holds long-poll requests to its own emulators: they cannot finish
+// within the guard's bound by design. A subresource that fails, times out or is still pending at the fence is aborted and
+// counted; the round goes on and the probe's own steps decide. Only the page's top-level document ends the round.
+const timeoutError=()=>Object.assign(new Error('apiRequestContext.fetch: Timeout 3000ms exceeded PRIVATE_URL'),{name:'TimeoutError'});
+for(const [name,type,fetch,outcome]of[
+ ['an xhr whose upstream fails','xhr',async()=>{throw new Error('ECONNRESET PRIVATE_URL')},'failed'],
+ ['a fetch that times out (a Firestore long-poll)','fetch',async()=>{throw timeoutError()},'timed_out'],
+ ['an eventsource that times out','eventsource',async()=>{throw timeoutError()},'timed_out'],
+ ['a script whose upstream fails','script',async()=>{throw new Error('x')},'failed'],
+ ['a media request whose upstream fails (counted as other)','media',async()=>{throw new Error('x')},'failed'],
+])test(`${name} is aborted and counted, never a denial`,async()=>{
+ const f=await fixture();await f.handle({url:'http://127.0.0.1:8080/google.firestore.v1.Firestore/Listen/channel?PRIVATE_QUERY',type,fetch});f.guard.check();
+ assert.equal(f.denials(),0);assert.ok(f.calls.includes('abort'));assert.ok(!f.calls.includes('fulfill'));
+ const bucket=type==='media'?'other':type;assert.deepEqual(f.guard.subresources(),{[outcome]:{[bucket]:1}});
+ assert.equal(f.guard.unmeasured(f.requests[0]),true);assert.ok(!JSON.stringify(f.guard.subresources()).includes('PRIVATE'));
+ await f.handle();f.guard.check();assert.ok(f.calls.includes('fulfill'));assert.equal(f.guard.unmeasured(f.requests[1]),false);
+ await f.guard.finish();f.guard.check();
+});
+test('a document in a child frame is a subresource: its failure is counted, not a denial',async()=>{
+ const f=await fixture();await f.handle({navigation:true,parent:{},fetch:async()=>{throw new Error('x')}});f.guard.check();
+ assert.deepEqual(f.guard.subresources(),{failed:{document:1}});
+});
+test('a subresource still pending at the fence is aborted and counted; finish allows the result and no late fulfill',async()=>{
+ let expire,resolveFetch;const f=await fixture({},{setTimer:fn=>{expire=fn;return 1},clearTimer:()=>{}});
+ const route=f.handle({type:'xhr',fetch:()=>new Promise(resolve=>{resolveFetch=resolve})});while(!resolveFetch)await Promise.resolve();
+ assert.equal(f.guard.unmeasured(f.requests[0]),true,'an in-flight subresource is not measured');
+ const finished=f.guard.finish();expire();await finished;f.guard.check();assert.equal(f.denials(),0);assert.ok(f.calls.includes('abort'));
+ assert.deepEqual(f.guard.subresources(),{pending_at_fence:{xhr:1}});
+ resolveFetch({status:()=>200,headers:()=>({}),body:async()=>Buffer.from('late'),dispose:async()=>{}});await route;assert.ok(!f.calls.includes('fulfill'));
+ assert.deepEqual(f.guard.subresources(),{pending_at_fence:{xhr:1}},'counted once');
+});
+test('the top-level document still pending at the fence ends the round, a pending subresource beside it does not change that',async()=>{
+ let expire;const f=await fixture({},{setTimer:fn=>{expire=fn;return 1},clearTimer:()=>{}});
+ f.handle({type:'fetch',fetch:()=>new Promise(()=>{})});f.handle({navigation:true,fetch:()=>new Promise(()=>{})});await Promise.resolve();
+ const finished=f.guard.finish();expire();await assert.rejects(finished,/browser network policy refused/);assert.equal(categoryOf(f.guard).category,'upstream_failed');
+});
+test('security categories of a subresource stay terminal: a redirect and an oversized body of an xhr deny the round',async()=>{
+ for(const [response,category]of[[{status:()=>302},'redirect'],[{body:async()=>Buffer.alloc(8*1024*1024+1)},'oversized']]){
+  const f=await fixture(response);await f.handle({type:'xhr'});assert.equal(categoryOf(f.guard).category,category);assert.deepEqual(f.guard.subresources(),{});
+ }
+});
+test('with no tolerated failure the summary is empty',async()=>{
+ const f=await fixture();await f.handle();await f.guard.finish();assert.deepEqual(f.guard.subresources(),{});
 });

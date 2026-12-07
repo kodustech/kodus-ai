@@ -42,9 +42,9 @@ export const BROWSER_REFUSAL_WORDS: Record<BrowserRefusal, { what: string; fix: 
         count: 'a request or answer was too large',
     },
     upstream_failed: {
-        what: 'A service the page called failed or took too long to answer',
+        what: 'The page itself failed to load or took too long to answer',
         fix: 'Check that the service is healthy in the environment, then run again.',
-        count: 'a service failed or timed out',
+        count: 'the page failed to load or timed out',
     },
     late_request: {
         what: 'The page kept calling services after the probe had finished',

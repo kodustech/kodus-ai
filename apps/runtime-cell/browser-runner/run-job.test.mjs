@@ -16,13 +16,19 @@ function fakePlaywright({ failAt, requests = [], screenshotFails = false, closeF
     const context = new EventEmitter();
     let options;
     let time = 0;
-    const network = (spec) => {
+    const network = async (spec) => {
         const req = { method: () => spec.method ?? 'GET', url: () => spec.url ?? 'http://app.kody.internal:3000/asset.js', response: async () => ({ status: () => spec.status ?? 200 }) };
         observed.push(req); context.emit('request', req); time += 5;
+        if (spec.routed) {
+            // The guard's route for a subresource whose upstream fails: aborted, then the browser reports it failed.
+            Object.assign(req, { frame: () => ({ page: () => page, parentFrame: () => null }), isNavigationRequest: () => false, resourceType: () => spec.routed, postDataBuffer: () => null });
+            await context.routeHandler({ request: () => req, fetch: async () => { throw new Error('ECONNRESET'); }, abort: async () => {}, fulfill: async () => {} });
+            context.emit('requestfailed', req); return;
+        }
         if (spec.failed) context.emit('requestfailed', req);
         else if (!spec.pending) { context.emit('response', { request: () => req, status: () => spec.status ?? 200 }); context.emit('requestfinished', req); }
     };
-    page.goto = async (url) => { calls.push(['goto', url]); for (const req of requests) network(req); if (failAt === 'goto') throw new Error('net::ERR_FAILED'); };
+    page.goto = async (url) => { calls.push(['goto', url]); for (const req of requests) await network(req); if (failAt === 'goto') throw new Error('net::ERR_FAILED'); };
     page.screenshot = async () => { calls.push(['screenshot']); if (screenshotFails) throw new Error('screenshot failed'); return Buffer.from('png'); };
     page.keyboard = { press: async () => {} };
     page.locator = () => ({ first: () => ({ click: async () => { throw new Error('click failed'); } }) });
@@ -262,4 +268,21 @@ test('a denied round rejects with the denial category and never the URL', async 
         assert.ok(!`${error.message}${error.stack?.split('\n')[0]}`.includes('PRIVATE'));
         return true;
     });
+});
+
+// A Firebase app's listener (a long-poll to its own emulator) whose upstream fails: aborted by the guard and counted, the
+// round goes on. It is left out of the round's network measurement, which stays complete, and only counts leave the runner.
+test('a subresource the guard aborted is counted in the result and the log, and the network stays complete', async () => {
+    const f = fakePlaywright({ requests: [{ url: 'http://app.kody.internal:3000/api' }, { url: 'http://127.0.0.1:8080/Listen/channel?PRIVATE', routed: 'xhr' }] });
+    const lines = [];
+    const out = await execute(f, input('lean'), { log: (event, extra) => lines.push([event, extra]) });
+    assert.equal(out.result.networkComplete, true);
+    assert.deepEqual(out.result.network.map((n) => n.url), ['http://app.kody.internal:3000/api']);
+    assert.deepEqual(out.result.subresources, { failed: { xhr: 1 } });
+    assert.deepEqual(lines.filter(([e]) => e === 'network.subresources'), [['network.subresources', { failed: { xhr: 1 } }]]);
+    assert.ok(!JSON.stringify(lines).includes('PRIVATE'));
+});
+test('a round with no aborted subresource carries no summary', async () => {
+    const out = await execute(fakePlaywright({ requests: [{ url: 'http://app.kody.internal:3000/api' }] }));
+    assert.equal(out.result.subresources, undefined);
 });
