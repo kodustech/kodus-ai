@@ -61,7 +61,7 @@ export class GetAutoPauseHistoryUseCase {
         @Inject(KODY_RULES_SERVICE_TOKEN)
         private readonly kodyRulesService: Pick<
             IKodyRulesService,
-            'findByOrganizationId'
+            'findRulesIndex'
         >,
     ) {}
 
@@ -82,7 +82,7 @@ export class GetAutoPauseHistoryUseCase {
         const repositoryPage =
             !!input.repositoryId && input.repositoryId !== 'global';
 
-        const [history, rulesDoc] = await Promise.all([
+        const [history, ruleIndex] = await Promise.all([
             this.autoPauses.findHistory({
                 organizationId: input.organizationId,
                 repositoryIds: repositoryPage
@@ -95,11 +95,11 @@ export class GetAutoPauseHistoryUseCase {
                 // One more than shown tells whether another page exists.
                 limit: limit + 1,
             }),
-            this.kodyRulesService.findByOrganizationId(input.organizationId),
+            this.kodyRulesService.findRulesIndex(input.organizationId),
         ]);
 
         const rules = new Map(
-            (rulesDoc?.rules ?? []).map((rule) => [rule.uuid, rule]),
+            (ruleIndex ?? []).map((rule) => [rule.uuid, rule]),
         );
         const shown = history.records.slice(0, limit);
         const last = shown[shown.length - 1];
@@ -113,7 +113,9 @@ export class GetAutoPauseHistoryUseCase {
                     id: record.id,
                     ruleId: record.ruleId,
                     ruleTitle:
-                        ruleExists && rule?.title ? rule.title : record.ruleTitle,
+                        ruleExists && rule?.title
+                            ? rule.title
+                            : record.ruleTitle,
                     repositoryId: record.repositoryId,
                     directoryId: record.directoryId ?? null,
                     state: record.state,

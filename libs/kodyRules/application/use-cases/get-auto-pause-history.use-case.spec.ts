@@ -32,7 +32,7 @@ const OBJECT_ID = '64b7f0c2a1b2c3d4e5f60718';
 
 describe('GetAutoPauseHistoryUseCase', () => {
     let autoPauses: { findHistory: jest.Mock };
-    let kodyRulesService: { findByOrganizationId: jest.Mock };
+    let kodyRulesService: { findRulesIndex: jest.Mock };
     let useCase: GetAutoPauseHistoryUseCase;
 
     const page = (records: unknown[], total = records.length) =>
@@ -45,20 +45,19 @@ describe('GetAutoPauseHistoryUseCase', () => {
     beforeEach(() => {
         autoPauses = { findHistory: jest.fn() };
         kodyRulesService = {
-            findByOrganizationId: jest.fn().mockResolvedValue({
-                rules: [
-                    {
-                        uuid: 'rule-1',
-                        title: 'Renamed since',
-                        status: KodyRulesStatus.PAUSED,
-                    },
-                    {
-                        uuid: 'rule-2',
-                        title: 'Deleted one',
-                        status: KodyRulesStatus.DELETED,
-                    },
-                ],
-            }),
+            // The rules index: titles and statuses, never the rule bodies.
+            findRulesIndex: jest.fn().mockResolvedValue([
+                {
+                    uuid: 'rule-1',
+                    title: 'Renamed since',
+                    status: KodyRulesStatus.PAUSED,
+                },
+                {
+                    uuid: 'rule-2',
+                    title: 'Deleted one',
+                    status: KodyRulesStatus.DELETED,
+                },
+            ]),
         };
         useCase = new GetAutoPauseHistoryUseCase(
             autoPauses as any,
@@ -88,6 +87,7 @@ describe('GetAutoPauseHistoryUseCase', () => {
             after: undefined,
             limit: 21,
         });
+        expect(kodyRulesService.findRulesIndex).toHaveBeenCalledWith(ORG);
         expect(result.total).toBe(3);
         expect(result.firstPausedAt).toEqual(new Date('2026-10-23T06:00:00Z'));
         expect(result.nextCursor).toBeNull();
@@ -202,17 +202,17 @@ describe('GetAutoPauseHistoryUseCase', () => {
         );
     });
 
-    it.each(['not-a-cursor', Buffer.from('{"p":"x","i":"y"}').toString('base64url')])(
-        'refuses a cursor it did not issue (%s)',
-        async (cursor) => {
-            await expect(
-                useCase.execute({
-                    organizationId: ORG,
-                    cursor,
-                    readableRepositories: null,
-                }),
-            ).rejects.toBeInstanceOf(BadRequestException);
-            expect(autoPauses.findHistory).not.toHaveBeenCalled();
-        },
-    );
+    it.each([
+        'not-a-cursor',
+        Buffer.from('{"p":"x","i":"y"}').toString('base64url'),
+    ])('refuses a cursor it did not issue (%s)', async (cursor) => {
+        await expect(
+            useCase.execute({
+                organizationId: ORG,
+                cursor,
+                readableRepositories: null,
+            }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(autoPauses.findHistory).not.toHaveBeenCalled();
+    });
 });
