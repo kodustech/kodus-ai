@@ -43,7 +43,8 @@ export const resourceRoutes: Partial<Record<ResourceType, string[]>> = {
     ],
     // Kody Runtime screens. `/runtime` itself only redirects to the Runs.
     [ResourceType.RuntimeRun]: ["/runtime", "/runtime/runs/*"],
-    [ResourceType.RuntimeEnvironment]: ["/runtime/environments/*"],
+    // Proof Flows reads each environment's suite catalog (RuntimeEnvironment read).
+    [ResourceType.RuntimeEnvironment]: ["/runtime/environments/*", "/runtime/flows/*"],
     [ResourceType.OrganizationSettings]: [
         "/organization/*",
         "/byok/*",

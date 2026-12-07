@@ -208,6 +208,14 @@
     }
   },
   {
+    "route": "/runtime/environments/new",
+    "expected": {
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "route": "/runtime/environments/x",
     "expected": {
       "billing_manager": "deny",
@@ -225,6 +233,14 @@
   },
   {
     "route": "/runtime/environments/x/preview",
+    "expected": {
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "route": "/runtime/flows",
     "expected": {
       "billing_manager": "deny",
       "repo_admin": "allow",
