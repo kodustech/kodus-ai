@@ -238,15 +238,7 @@ func start(ctx context.Context, g *lifecycle.Group, log *slog.Logger, d *dataPla
 	if err != nil {
 		return fmt.Errorf("control tls: %w", err)
 	}
-	mux := http.NewServeMux()
-	mux.Handle("/", d.control.Handler())
-	mux.Handle("GET /metrics/mirror", mirrorMetrics.Handler())
-	// Every name a claim resolved: the pinned agent's alone, never any
-	// certificate of the CA (no pin: nobody's).
-	mux.Handle("GET /v1/queries", tlsutil.RequirePeer(peer, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(d.queries.ForClaim(r.URL.Query().Get("claim")))
-	})))
+	mux := controlMux(d, mirrorMetrics, peer)
 	cl, err := listenControl(ctx, f.control, d.claimPool, log)
 	if err != nil {
 		return fmt.Errorf("control: %w", err)
@@ -254,6 +246,20 @@ func start(ctx context.Context, g *lifecycle.Group, log *slog.Logger, d *dataPla
 	hs := &http.Server{Handler: mux, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second}
 	g.Go("control", lifecycle.ServeHTTP(hs, cl, shutdownGrace))
 	return nil
+}
+
+// controlMux is the control port's routes: the policy control handler, the
+// mirror's metrics, and every name a claim resolved, which only the pinned
+// agent reads, never any certificate of the CA (no pin: nobody).
+func controlMux(d *dataPlane, mirrorMetrics *cellmetrics.Registry, peer tlsutil.Peer) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/", d.control.Handler())
+	mux.Handle("GET /metrics/mirror", mirrorMetrics.Handler())
+	mux.Handle("GET /v1/queries", tlsutil.RequirePeer(peer, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(d.queries.ForClaim(r.URL.Query().Get("claim")))
+	})))
+	return mux
 }
 
 // sweep evicts expired policies (cutting their connections, dropping their
