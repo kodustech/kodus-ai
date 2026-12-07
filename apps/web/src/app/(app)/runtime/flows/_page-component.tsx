@@ -7,7 +7,6 @@ import {
     RuntimeErrorState,
 } from "@components/runtime/empty-state";
 import { ProofHeader } from "@components/runtime/proof-header";
-import { RunPolicy } from "@components/runtime/run-policy";
 import { RuntimeSection } from "@components/runtime/section";
 import { StatusChip } from "@components/runtime/status-chip";
 import {
@@ -26,6 +25,13 @@ import {
     PopoverContent,
     PopoverTrigger,
 } from "@components/ui/popover";
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from "@components/ui/select";
 import { Skeleton } from "@components/ui/skeleton";
 import { Switch } from "@components/ui/switch";
 import {
@@ -42,20 +48,25 @@ import type {
     CatalogPage,
     SuiteRunHistoryItem,
 } from "@libs/runtime/contracts/views/proof-flows";
+import {
+    createOrUpdateCodeReviewParameter,
+    getFormattedCodeReviewParameterNoCache,
+} from "@services/parameters/fetch";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { suiteCatalogRequest } from "@services/runtime/api";
 import type {
     RuntimeEnvironment,
     RuntimeRepositorySettings,
+    RuntimeWhoCanAsk,
 } from "@services/runtime/contracts";
 import { formatDurationMs, shortSha } from "@services/runtime/format";
+import { WHO_CAN_ASK_OPTIONS } from "@services/runtime/labels";
 import {
     ENVIRONMENT_SECTION,
     environmentHref,
 } from "@services/runtime/model/environment";
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
-import { draftOf, sameDraft, toPayload } from "@services/runtime/model/rules";
 import {
     useEnvironmentSuite,
     useRuntimeEnvironments,
@@ -63,13 +74,14 @@ import {
     useUpdateEnvironmentSettings,
     useUpdateRuntimeRepositorySettings,
 } from "@services/runtime/queries";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     ArrowUpRightIcon,
     CheckIcon,
     ChevronsUpDownIcon,
 } from "lucide-react";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
+import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { cn } from "src/core/utils/components";
 
 import {
@@ -166,6 +178,35 @@ const EnvironmentSelect = ({
     );
 };
 
+type ProofAgentMode = "off" | "manual" | "risk" | "automatic";
+
+const PROOF_AGENT_MODES: ReadonlyArray<{
+    value: ProofAgentMode;
+    label: string;
+    hint: string;
+}> = [
+    {
+        value: "off",
+        label: "Off",
+        hint: "Proof Agent never runs automatically or on request.",
+    },
+    {
+        value: "manual",
+        label: "On request",
+        hint: "Runs only when someone comments @kody proof on a PR.",
+    },
+    {
+        value: "risk",
+        label: "When risk is found",
+        hint: "Runs automatically when Code Review flags risk; otherwise on @kody proof.",
+    },
+    {
+        value: "automatic",
+        label: "Every PR",
+        hint: "Runs automatically on every eligible pull request.",
+    },
+];
+
 const ProofAgentPolicyForm = ({
     repositoryId,
     repository,
@@ -173,21 +214,114 @@ const ProofAgentPolicyForm = ({
     repositoryId: string;
     repository?: RuntimeRepositorySettings;
 }) => {
-    const initial = draftOf(repository);
-    const [draft, setDraft] = useState(initial);
-    const update = useUpdateRuntimeRepositorySettings();
+    const { selectedTeamId } = useSelectedTeamId();
+    const queryClient = useQueryClient();
+    const updateRepoSettings = useUpdateRuntimeRepositorySettings();
     const canEdit = usePermission(
         Action.Update,
         ResourceType.CodeReviewSettings,
         repositoryId,
     );
-    const payload = toPayload(draft);
-    const dirty = !sameDraft(draft, initial);
 
-    const save = () => {
-        if (!payload.ok) return;
-        update.mutate(
-            { repositoryId, ...payload.body },
+    const paramQuery = useQuery({
+        queryKey: ["proof-agent-policy", selectedTeamId, repositoryId],
+        enabled: !!selectedTeamId,
+        queryFn: () =>
+            getFormattedCodeReviewParameterNoCache(selectedTeamId!, {
+                includeFileOverlay: false,
+            }),
+    });
+
+    const resolvedMode: ProofAgentMode = useMemo(() => {
+        const cfg = paramQuery.data?.configValue;
+        const repoCfg = cfg?.repositories?.[repositoryId];
+        const mode = (repoCfg?.runtimePolicy?.mode?.value ??
+            cfg?.runtimePolicy?.mode?.value) as ProofAgentMode | undefined;
+        if (mode) return mode;
+        const enabled =
+            repoCfg?.runtimeEnabled?.value ?? cfg?.runtimeEnabled?.value;
+        if (enabled === true) return "manual";
+        if (repository?.mode && repository.mode !== "off") return "manual";
+        return "off";
+    }, [paramQuery.data, repositoryId, repository?.mode]);
+
+    const [optimisticMode, setOptimisticMode] = useState<ProofAgentMode | null>(
+        null,
+    );
+    const activeMode = optimisticMode ?? resolvedMode;
+
+    const savePolicyMode = useMutation({
+        mutationFn: async (next: ProofAgentMode) => {
+            if (!selectedTeamId) throw new Error("No team selected");
+            await createOrUpdateCodeReviewParameter(
+                {
+                    runtimeEnabled: next !== "off",
+                    runtimePolicy: { mode: next },
+                },
+                selectedTeamId,
+                repositoryId,
+            );
+        },
+        onSuccess: (_data, next) => {
+            setOptimisticMode(null);
+            void queryClient.invalidateQueries({
+                queryKey: ["proof-agent-policy", selectedTeamId, repositoryId],
+            });
+            toast({
+                variant: "success",
+                title: "Proof Agent updated",
+                description:
+                    PROOF_AGENT_MODES.find((m) => m.value === next)?.label ??
+                    next,
+            });
+        },
+        onError: () => {
+            setOptimisticMode(null);
+            toast({
+                variant: "danger",
+                title: "Couldn't save Proof Agent setting",
+                description: "Try again in a moment.",
+            });
+        },
+    });
+
+    const agentPrs =
+        updateRepoSettings.isPending &&
+        updateRepoSettings.variables?.runOnAgentPullRequests !== undefined
+            ? updateRepoSettings.variables.runOnAgentPullRequests
+            : (repository?.runOnAgentPullRequests ?? false);
+    const newPushes =
+        updateRepoSettings.isPending &&
+        updateRepoSettings.variables?.runOnNewPushes !== undefined
+            ? updateRepoSettings.variables.runOnNewPushes
+            : (repository?.runOnNewPushes ?? false);
+    const whoCanAsk: RuntimeWhoCanAsk =
+        updateRepoSettings.isPending &&
+        updateRepoSettings.variables?.whoCanAsk !== undefined
+            ? updateRepoSettings.variables.whoCanAsk
+            : (repository?.whoCanAsk ?? "writers");
+
+    const patchRepoSetting = (
+        patch: Partial<
+            Pick<
+                RuntimeRepositorySettings,
+                "runOnAgentPullRequests" | "runOnNewPushes" | "whoCanAsk"
+            >
+        >,
+    ) => {
+        updateRepoSettings.mutate(
+            {
+                repositoryId,
+                mode:
+                    repository?.mode && repository.mode !== "off"
+                        ? repository.mode
+                        : "on_request",
+                whoCanAsk,
+                runOnAgentPullRequests: agentPrs,
+                runOnNewPushes: newPushes,
+                rules: repository?.rules ?? [],
+                ...patch,
+            },
             {
                 onSuccess: () =>
                     toast({
@@ -206,28 +340,148 @@ const ProofAgentPolicyForm = ({
         );
     };
 
+    const currentHint =
+        PROOF_AGENT_MODES.find((m) => m.value === activeMode)?.hint ?? "";
+
     return (
-        <div className="flex flex-col gap-3">
-            <RunPolicy
-                draft={draft}
-                onChange={setDraft}
-                disabled={!canEdit || update.isPending}
-            />
-            <div className="flex flex-wrap items-center justify-end gap-3">
-                {dirty && !payload.ok && (
-                    <p className="text-warning mr-auto text-sm" role="status">
-                        {payload.error}
-                    </p>
-                )}
-                <Page.SaveActions
-                    isDirty={dirty}
-                    isSaving={update.isPending}
-                    canSave={canEdit && payload.ok}
-                    onReset={() => setDraft(initial)}
-                    onSave={save}
-                    saveLabel="Save Proof Agent settings"
-                />
+        <div className="divide-card-lv3/40 flex flex-col divide-y">
+            <div className="flex flex-wrap items-center justify-between gap-4 pb-3.5">
+                <div className="flex flex-col gap-0.5">
+                    <span className="text-text-primary text-sm font-medium">
+                        When it runs
+                    </span>
+                    <span className="text-text-tertiary text-xs">
+                        {currentHint}
+                    </span>
+                </div>
+                <div
+                    role="radiogroup"
+                    aria-label="When Proof Agent runs"
+                    className="bg-card-lv2 inline-flex flex-wrap rounded-lg p-0.5 text-xs">
+                    {PROOF_AGENT_MODES.map((option) => {
+                        const selected = activeMode === option.value;
+                        return (
+                            <button
+                                key={option.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected}
+                                disabled={
+                                    !canEdit ||
+                                    savePolicyMode.isPending ||
+                                    paramQuery.isPending
+                                }
+                                onClick={() => {
+                                    if (
+                                        !canEdit ||
+                                        savePolicyMode.isPending ||
+                                        option.value === activeMode
+                                    )
+                                        return;
+                                    setOptimisticMode(option.value);
+                                    savePolicyMode.mutate(option.value);
+                                }}
+                                className={cn(
+                                    "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                                    selected
+                                        ? "bg-card-lv1 text-text-primary shadow-xs"
+                                        : "text-text-secondary hover:text-text-primary",
+                                )}>
+                                {option.label}
+                            </button>
+                        );
+                    })}
+                </div>
             </div>
+
+            {activeMode !== "off" && (
+                <>
+                    <div className="flex items-center justify-between gap-4 py-3.5">
+                        <div className="flex flex-col gap-0.5">
+                            <Label
+                                htmlFor="proof-agent-coding-agents"
+                                className="cursor-pointer text-sm font-medium">
+                                Also run on PRs opened by coding agents
+                            </Label>
+                            <span className="text-text-tertiary text-xs">
+                                Claude Code, Codex, Devin and other bot authors.
+                            </span>
+                        </div>
+                        <Switch
+                            id="proof-agent-coding-agents"
+                            size="sm"
+                            checked={agentPrs}
+                            disabled={!canEdit || updateRepoSettings.isPending}
+                            onCheckedChange={(checked) =>
+                                patchRepoSetting({
+                                    runOnAgentPullRequests: checked,
+                                })
+                            }
+                        />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 py-3.5">
+                        <div className="flex flex-col gap-0.5">
+                            <Label
+                                htmlFor="proof-agent-new-pushes"
+                                className="cursor-pointer text-sm font-medium">
+                                Run again on new pushes
+                            </Label>
+                            <span className="text-text-tertiary text-xs">
+                                Off: runs once when the PR opens or is
+                                requested.
+                            </span>
+                        </div>
+                        <Switch
+                            id="proof-agent-new-pushes"
+                            size="sm"
+                            checked={newPushes}
+                            disabled={!canEdit || updateRepoSettings.isPending}
+                            onCheckedChange={(checked) =>
+                                patchRepoSetting({ runOnNewPushes: checked })
+                            }
+                        />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-4 pt-3.5">
+                        <div className="flex flex-col gap-0.5">
+                            <Label
+                                htmlFor="proof-agent-who-can-ask"
+                                className="text-sm font-medium">
+                                Who may ask{" "}
+                                <code className="text-xs">@kody proof</code>
+                            </Label>
+                            <span className="text-text-tertiary text-xs">
+                                Controls who can manually trigger Proof via PR
+                                comment.
+                            </span>
+                        </div>
+                        <Select
+                            value={whoCanAsk}
+                            disabled={!canEdit || updateRepoSettings.isPending}
+                            onValueChange={(value) =>
+                                patchRepoSetting({
+                                    whoCanAsk: value as RuntimeWhoCanAsk,
+                                })
+                            }>
+                            <SelectTrigger
+                                id="proof-agent-who-can-ask"
+                                className="w-56">
+                                <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {WHO_CAN_ASK_OPTIONS.map((option) => (
+                                    <SelectItem
+                                        key={option.value}
+                                        value={option.value}>
+                                        {option.label}
+                                    </SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
+                    </div>
+                </>
+            )}
         </div>
     );
 };
