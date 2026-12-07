@@ -8,9 +8,15 @@ import (
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/injector"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/tlsutil"
 )
 
-func environmentBindingReader() (agent.BindingReader, error) {
+// environmentBindingReader reads an environment credential with the token the
+// hub granted the claim. To an OpenBao that requires a client certificate it
+// presents the cell's identity (certFile, keyFile: -cert and -key, re-read
+// after each renewal), or RUNTIME_OPENBAO_CLIENT_CERT_FILE and
+// RUNTIME_OPENBAO_CLIENT_KEY_FILE when both are set.
+func environmentBindingReader(certFile, keyFile string) (agent.BindingReader, error) {
 	address := os.Getenv("RUNTIME_OPENBAO_ADDR")
 	if address == "" {
 		return nil, nil
@@ -30,9 +36,20 @@ func environmentBindingReader() (agent.BindingReader, error) {
 			return nil, errors.New("invalid OpenBao CA")
 		}
 	}
+	envCert, envKey := os.Getenv("RUNTIME_OPENBAO_CLIENT_CERT_FILE"), os.Getenv("RUNTIME_OPENBAO_CLIENT_KEY_FILE")
+	if (envCert == "") != (envKey == "") {
+		return nil, errors.New("RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE go together")
+	}
+	if envCert != "" {
+		certFile, keyFile = envCert, envKey
+	}
+	clientCert, err := tlsutil.ReloadingCertificate(certFile, keyFile)
+	if err != nil {
+		return nil, errors.New("the OpenBao client certificate does not load")
+	}
 	return func(ctx context.Context, org, env, id, token string) (string, error) {
 		scope := injector.SecretScope{OrganizationID: org, EnvironmentID: env}
-		reader, err := injector.NewOpenBaoReader(injector.OpenBaoReaderConfig{Address: address, Mount: mount, Roots: roots, Scope: scope, Token: func(context.Context) (string, error) { return token, nil }})
+		reader, err := injector.NewOpenBaoReader(injector.OpenBaoReaderConfig{Address: address, Mount: mount, Roots: roots, ClientCertificate: clientCert, Scope: scope, Token: func(context.Context) (string, error) { return token, nil }})
 		if err != nil {
 			return "", err
 		}

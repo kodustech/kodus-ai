@@ -6,7 +6,8 @@
 # a 15-minute token of the break-glass AppRole kodus-runtime-ops-admin from
 # BAO_OPS_ADMIN_DIR/ops-admin-role-id and ops-admin-secret-id, revoked when the
 # script exits.
-# Needs: ADDR and CA set by the caller; curl and python3.
+# Needs: ADDR and CA set by the caller; curl and python3. BAO_CLIENT_CERT and
+# BAO_CLIENT_KEY: the client certificate an OpenBao with listener/mtls.hcl requires.
 
 BAO_TMP="$(mktemp -d)"
 chmod 700 "$BAO_TMP"
@@ -23,6 +24,8 @@ bao_curl() {
   local out="$1" method="$2" path="$3" body="${4:-}" token="${5-${BAO_TOKEN:-}}"
   local args=(-sS -o "$out" -w '%{http_code}' -X "$method")
   [[ "$ADDR" == https://* ]] && args+=(--cacert "$CA")
+  # An OpenBao that requires a client certificate (listener/mtls.hcl).
+  [[ -n "${BAO_CLIENT_CERT:-}" ]] && args+=(--cert "$BAO_CLIENT_CERT" --key "${BAO_CLIENT_KEY:?BAO_CLIENT_KEY goes with BAO_CLIENT_CERT}")
   (
     umask 077
     : >"$BAO_TMP/headers"

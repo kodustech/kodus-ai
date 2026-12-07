@@ -165,7 +165,7 @@ func run(log *slog.Logger, args []string) error {
 	}
 
 	git := gitsource.GitHub{APIBase: st.GitAPI, KeepPersonalTokens: st.Dev}
-	bindingReader, err := environmentBindingReader()
+	bindingReader, err := environmentBindingReader(st.Cert, st.Key)
 	if err != nil {
 		return err
 	}

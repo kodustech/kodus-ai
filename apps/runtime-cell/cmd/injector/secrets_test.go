@@ -3,9 +3,12 @@ package main
 import (
 	"errors"
 	"flag"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/injector"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/testpki"
 )
 
 func openSecretStore(t *testing.T, args ...string) (injector.SecretStore, error) {
@@ -42,6 +45,42 @@ func TestSecretStoreRefusesHalfAStaticIdentity(t *testing.T) {
 	store, err := openSecretStore(t, "-openbao-addr", "https://runtime-openbao:8200", "-openbao-role-id-file", "/nonexistent/role-id", "-openbao-secret-id-file", "/nonexistent/secret-id")
 	if err != nil || store == nil {
 		t.Fatalf("a dedicated cell's static identity: %v", err)
+	}
+}
+
+// An OpenBao behind a public load balancer requires a client certificate:
+// the injector presents the cell's identity (cell register's cert.pem and
+// key.pem). Named explicitly, a pair that does not load stops the injector;
+// left at the default, a host with no identity there presents none.
+func TestSecretStoreClientCertificate(t *testing.T) {
+	ca, err := testpki.NewCA("hub cell CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := ca.Issue("cell-1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := ca.WriteFiles(dir, "", leaf); err != nil {
+		t.Fatal(err)
+	}
+	cert, key := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	if store, err := openSecretStore(t, "-openbao-addr", "https://runtime-openbao:8200", "-openbao-client-cert", cert, "-openbao-client-key", key); err != nil || store == nil {
+		t.Fatalf("with the cell's pair: %v", err)
+	}
+	for _, args := range [][]string{
+		{"-openbao-client-cert", filepath.Join(dir, "missing.pem"), "-openbao-client-key", key},
+		{"-openbao-client-cert", cert, "-openbao-client-key", filepath.Join(dir, "missing.pem")},
+		{"-openbao-client-cert", cert},
+	} {
+		if _, err := openSecretStore(t, append([]string{"-openbao-addr", "https://runtime-openbao:8200"}, args...)...); !errors.Is(err, injector.ErrVaultConfig) {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	o := registerSecretStoreOptions(flag.NewFlagSet("injector", flag.ContinueOnError))
+	if o.clientCert != "/etc/kodus/cell/identity/cert.pem" || o.clientKey != "/etc/kodus/cell/identity/key.pem" {
+		t.Fatalf("defaults %q %q, want the identity cell register writes", o.clientCert, o.clientKey)
 	}
 }
 

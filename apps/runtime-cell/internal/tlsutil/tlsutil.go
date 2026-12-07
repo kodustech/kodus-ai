@@ -48,19 +48,27 @@ func Client(certFile, keyFile, caFile string) (*tls.Config, error) {
 // now. A pair that does not load (caught between the two renames of a
 // renewal) keeps the last one that did, and the next handshake tries again.
 func ReloadingClient(certFile, keyFile, caFile string) (*tls.Config, error) {
-	kp := &reloadingPair{certFile: certFile, keyFile: keyFile}
-	if _, err := kp.current(); err != nil {
+	cert, err := ReloadingCertificate(certFile, keyFile)
+	if err != nil {
 		return nil, err
 	}
 	pool, err := Pool(caFile)
 	if err != nil {
 		return nil, err
 	}
-	return &tls.Config{
-		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return kp.current() },
-		RootCAs:              pool,
-		MinVersion:           tls.VersionTLS13,
-	}, nil
+	return &tls.Config{GetClientCertificate: cert, RootCAs: pool, MinVersion: tls.VersionTLS13}, nil
+}
+
+// ReloadingCertificate is a tls.Config GetClientCertificate that presents what
+// certFile and keyFile hold at each handshake, as ReloadingClient does, for a
+// client that keeps its own roots (OpenBao's CA, or the system's). It fails
+// when the pair does not load now.
+func ReloadingCertificate(certFile, keyFile string) (func(*tls.CertificateRequestInfo) (*tls.Certificate, error), error) {
+	kp := &reloadingPair{certFile: certFile, keyFile: keyFile}
+	if _, err := kp.current(); err != nil {
+		return nil, err
+	}
+	return func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return kp.current() }, nil
 }
 
 // reloadingPair reads the key pair again only when either file changed.

@@ -75,10 +75,10 @@ func RandomHex(t testing.TB, n int) string {
 	return hex.EncodeToString(b)
 }
 
-func newBao(roots *x509.CertPool, dir, name string) *Bao {
+func newBao(roots *x509.CertPool, dir, name string, client ...tls.Certificate) *Bao {
 	return &Bao{
 		Roots: roots, Dir: dir, Name: name,
-		client: &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}},
+		client: &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, Certificates: client}}},
 	}
 }
 
@@ -111,8 +111,23 @@ func Start(t testing.TB) *Bao { return StartWith(t) }
 
 // StartWith is Start with extra environment for OpenBao (KEY=value), such as
 // BAO_OPS_ADMIN_CIDRS.
-func StartWith(t testing.TB, env ...string) *Bao {
+func StartWith(t testing.TB, env ...string) *Bao { return StartWithOptions(t, Options{Env: env}) }
+
+// Options of StartWithOptions.
+type Options struct {
+	Env []string
+	// ClientCA (PEM) starts OpenBao with listener/mtls.hcl: 8200 answers only a
+	// client certificate that chains to it. ClientCert is the one this Bao's
+	// own calls (Call, Login, WriteSecret) present.
+	ClientCA   []byte
+	ClientCert tls.Certificate
+}
+
+// StartWithOptions is Start with Options.
+func StartWithOptions(t testing.TB, o Options) *Bao {
 	t.Helper()
+	env := o.Env
+	listener := "/openbao/listener/tls.hcl"
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker is required")
 	}
@@ -137,6 +152,10 @@ func StartWith(t testing.TB, env ...string) *Bao {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	files := map[string][]byte{"unseal.key": key}
+	if o.ClientCA != nil {
+		files["client-ca.pem"] = o.ClientCA
+		listener = "/openbao/listener/mtls.hcl"
+	}
 	for _, f := range RoleFileNames {
 		files[f] = []byte(RandomHex(t, 24))
 	}
@@ -177,14 +196,19 @@ func StartWith(t testing.TB, env ...string) *Bao {
 		}
 		args = append(args,
 			"-v", filepath.Join(root, "docker", "openbao", "config")+":/openbao/config:ro",
+			"-v", filepath.Join(root, "docker", "openbao", "listener")+":/openbao/listener:ro",
 			"-v", filepath.Join(root, "docker", "openbao", "seal")+":/openbao/seal:ro",
 			"-v", filepath.Join(root, "docker", "openbao", "policies")+":/openbao/policies:ro",
 			"-v", dir+":/openbao/secrets:ro",
-			"--entrypoint", "bao", Image, "server", "-config=/openbao/config", "-config=/openbao/seal/static.hcl")
+			"--entrypoint", "bao", Image, "server", "-config=/openbao/config", "-config="+listener, "-config=/openbao/seal/static.hcl")
 		docker(t, args...)
 	}
 	node(t, bao, "runtime-openbao")
-	b := newBao(ca.Pool(), dir, bao)
+	var client []tls.Certificate
+	if o.ClientCA != nil {
+		client = []tls.Certificate{o.ClientCert}
+	}
+	b := newBao(ca.Pool(), dir, bao, client...)
 	b.node = node
 	b.WaitReady(t)
 	return b
@@ -200,8 +224,15 @@ func (b *Bao) Standby(t testing.TB) *Bao {
 	name := b.Name + "-standby"
 	b.node(t, name, "openbao-standby")
 	s := newBao(b.Roots, b.Dir, name)
+	s.client = b.client
 	s.published(t)
 	return s
+}
+
+// Exec runs a command in b's container and returns its combined output.
+func Exec(t testing.TB, b *Bao, args ...string) ([]byte, error) {
+	t.Helper()
+	return exec.CommandContext(context.Background(), "docker", append([]string{"exec", b.Name}, args...)...).CombinedOutput()
 }
 
 // Restart restarts the container and waits for it to unseal itself.

@@ -6,6 +6,7 @@
 #                      openbao-plugin-kms-aws_linux_<amd64|arm64>
 #   /openbao/config/   openbao.hcl and initialize.hcl
 #   /openbao/policies/ the policies initialize.hcl reads
+#   /openbao/listener/ tls.hcl and mtls.hcl
 #   /openbao/seal/     static.hcl and awskms.hcl
 #   /openbao/rds/global-bundle.pem  the AWS RDS CA bundle, for sslmode=verify-full
 # Everything is fetched here, at build time, and checked against a SHA-256
@@ -49,4 +50,5 @@ COPY --from=fetch --chown=root:root /out/plugins/ /openbao/plugins/
 COPY --from=fetch --chown=root:root /out/rds/ /openbao/rds/
 COPY --chown=root:root config/ /openbao/config/
 COPY --chown=root:root policies/ /openbao/policies/
+COPY --chown=root:root listener/ /openbao/listener/
 COPY --chown=root:root seal/ /openbao/seal/

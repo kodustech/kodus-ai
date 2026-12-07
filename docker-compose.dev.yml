@@ -1001,8 +1001,10 @@ services:
         # The host user, so it reads the 0600 files dev-openbao.sh wrote.
         user: '${RUNTIME_OPENBAO_UID:-1000}:${RUNTIME_OPENBAO_GID:-0}'
         entrypoint: ['bao']
-        # The shared config and one seal file: static here and in self-hosted, awskms in Cloud (docker/openbao/Dockerfile).
-        command: ['server', '-config=/openbao/config', '-config=/openbao/seal/static.hcl']
+        # The shared config, one listener file (tls: OpenBao on the private network; mtls: client certificates required,
+        # RUNTIME_OPENBAO_LISTENER=mtls and client-ca.pem in the secrets) and one seal file (static here and in self-hosted,
+        # awskms in Cloud: docker/openbao/Dockerfile).
+        command: ['server', '-config=/openbao/config', '-config=/openbao/listener/${RUNTIME_OPENBAO_LISTENER:-tls}.hcl', '-config=/openbao/seal/static.hcl']
         # The entrypoint override skips the image's own init (docker-entrypoint.sh): without init, bao is PID 1 and never
         # reaps an orphan (the old wget healthcheck left one ssl_client zombie per probe until the container could not fork).
         init: true
@@ -1024,6 +1026,7 @@ services:
             BAO_OPS_ADMIN_CIDRS: ${RUNTIME_OPENBAO_OPS_ADMIN_CIDRS:-}
         volumes:
             - ./docker/openbao/config:/openbao/config:ro
+            - ./docker/openbao/listener:/openbao/listener:ro
             - ./docker/openbao/seal:/openbao/seal:ro
             - ./docker/openbao/policies:/openbao/policies:ro
             - ${RUNTIME_CERTS_DIR:-./.runtime-certs}/openbao:/openbao/secrets:ro
@@ -1032,9 +1035,10 @@ services:
             - '127.0.0.1:${RUNTIME_OPENBAO_PORT:-8200}:8200'
         restart: unless-stopped
         healthcheck:
-            # One Go process, no helper to reap; TLS verified against ca.pem for the service name. Exit 0 unsealed, 2 sealed
-            # (unhealthy), 1 unreachable. A standby (HA) is unsealed, so healthy. Tested: TestComposeHealthcheckOfOpenBaoAsShipped.
-            test: ['CMD', 'bao', 'status', '-address=https://127.0.0.1:8200', '-ca-cert=/openbao/secrets/ca.pem', '-tls-server-name=runtime-openbao']
+            # One Go process, no helper to reap; TLS verified against ca.pem for the service name, on the loopback listener
+            # (no client certificate with either listener file). Exit 0 unsealed, 2 sealed (unhealthy), 1 unreachable. A
+            # standby (HA) is unsealed, so healthy. Tested: TestComposeHealthcheckOfOpenBaoAsShipped.
+            test: ['CMD', 'bao', 'status', '-address=https://127.0.0.1:8210', '-ca-cert=/openbao/secrets/ca.pem', '-tls-server-name=runtime-openbao']
             interval: 5s
             timeout: 3s
             retries: 24
