@@ -6,7 +6,9 @@ import { RuntimeSecretVaultUnavailableError, type RuntimeSecretVaultPort } from 
 /**
  * The API's side of OpenBao (docker/openbao): an AppRole whose policy can
  * create, update, patch and delete org secrets under
- * <mount>/data/orgs/<org>/secrets/<id>, and read none. Requests carry no
+ * <mount>/data/orgs/<org>/secrets/<id>, create and destroy environment
+ * credentials under <mount>/data/runtime/<org>/<env>/<ref>-v<N> (and list
+ * their names, to purge an org), and read none. Requests carry no
  * value in a URL, and no backend text crosses back: a failure is a fixed
  * RuntimeSecretVaultUnavailableError.
  */
@@ -74,12 +76,52 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
     }
 
     async writeEnvironment(organizationId: string, environmentId: string, ref: string, version: number, value: string) {
-        const secretId = this.segment(ref + '-v' + version);
-        const path = `/v1/${this.config.mount}/data/runtime/${this.segment(organizationId)}/${this.segment(environmentId)}/${secretId}`;
-        const res = await this.authed('POST', path, 'application/json', {
+        const secretId = ref + '-v' + version;
+        const res = await this.authed('POST', this.environmentPath('data', organizationId, environmentId, secretId), 'application/json', {
             options: { cas: 0 }, data: { organizationId, environmentId, secretId, value, expiresAt: '9999-12-31T23:59:59Z' },
         });
         if (res.status !== 200) throw new RuntimeSecretVaultUnavailableError('Environment credential write failed');
+    }
+
+    async deleteEnvironment(organizationId: string, environmentId: string, ref: string, version: number) {
+        const res = await this.authed('DELETE', this.environmentPath('metadata', organizationId, environmentId, ref + '-v' + version));
+        // 404: already gone, which is what a delete wants.
+        if (res.status !== 204 && res.status !== 200 && res.status !== 404) throw new RuntimeSecretVaultUnavailableError(`delete answered ${res.status}`);
+    }
+
+    async purgeEnvironments(organizationId: string): Promise<number> {
+        const base = `/v1/${this.config.mount}/metadata/runtime/${this.segment(organizationId)}`;
+        let destroyed = 0;
+        for (const environment of await this.list(base)) {
+            if (!environment.endsWith('/')) continue;
+            const environmentId = environment.slice(0, -1);
+            for (const key of await this.list(`${base}/${this.segment(environmentId)}`)) {
+                if (key.endsWith('/')) continue;
+                const res = await this.authed('DELETE', `${base}/${this.segment(environmentId)}/${this.segment(key)}`);
+                if (res.status !== 204 && res.status !== 200 && res.status !== 404) throw new RuntimeSecretVaultUnavailableError(`delete answered ${res.status}`);
+                destroyed++;
+            }
+        }
+        return destroyed;
+    }
+
+    /** The key names under a KV v2 metadata folder (names only: the API's policy lists, never reads a value). */
+    private async list(path: string): Promise<string[]> {
+        const res = await this.authed('GET', `${path}?list=true`);
+        if (res.status === 404) return [];
+        if (res.status !== 200) throw new RuntimeSecretVaultUnavailableError(`list answered ${res.status}`);
+        let keys: unknown;
+        try {
+            keys = JSON.parse(res.body)?.data?.keys;
+        } catch {
+            keys = undefined;
+        }
+        if (!Array.isArray(keys) || keys.some((k) => typeof k !== 'string')) throw new RuntimeSecretVaultUnavailableError('list malformed');
+        return keys as string[];
+    }
+
+    private environmentPath(kind: 'data' | 'metadata', organizationId: string, environmentId: string, secretId: string) {
+        return `/v1/${this.config.mount}/${kind}/runtime/${this.segment(organizationId)}/${this.segment(environmentId)}/${this.segment(secretId)}`;
     }
 
     async setHosts(organizationId: string, secretId: string, hosts: string[]) {

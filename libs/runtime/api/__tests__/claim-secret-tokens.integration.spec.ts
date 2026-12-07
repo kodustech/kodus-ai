@@ -126,4 +126,27 @@ async function hubLogin(): Promise<string> {
         await hub.revoke('old');
     });
 
+    it('a rotated or removed environment credential is destroyed, and an org purge leaves none', async () => {
+        const store = vault();
+        const hub = tokens();
+        const org = `org-purge-${process.pid}`;
+        const ref = 'b0b0b0b0-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
+        const path = (env: string, v: number) => `/v1/runtime-kv/data/runtime/${org}/${env}/${ref}-v${v}`;
+        await store.writeEnvironment(org, 'env-a', ref, 1, VALUE_A);
+        await store.writeEnvironment(org, 'env-a', ref, 2, VALUE_B);
+        await store.writeEnvironment(org, 'env-b', ref, 1, VALUE_A);
+        const pinned = await hub.mint({ organizationId: org, claimId: 'claim-purge', ttlSeconds: 120, environment: { id: 'env-a', refs: [ref + '-v1'] } });
+        expect((await get(path('env-a', 1), pinned)).status).toBe(200);
+        // The rotation retires v1: the claim pinned to it reads nothing any more.
+        await store.deleteEnvironment(org, 'env-a', ref, 1);
+        expect((await get(path('env-a', 1), pinned)).status).toBe(404);
+        await store.deleteEnvironment(org, 'env-a', ref, 1);
+        expect(await store.purgeEnvironments(org)).toBe(2);
+        const both = await hub.mint({ organizationId: org, claimId: 'claim-purge-2', ttlSeconds: 120, environment: { id: 'env-a', refs: [ref + '-v2'] } });
+        expect((await get(path('env-a', 2), both)).status).toBe(404);
+        expect(await store.purgeEnvironments(org)).toBe(0);
+        await hub.revoke('claim-purge');
+        await hub.revoke('claim-purge-2');
+    });
+
 });

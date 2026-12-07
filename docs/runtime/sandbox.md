@@ -62,6 +62,11 @@ them to OpenBao; a value never returns to a screen or a log.
   path's, a value that would break a header, and a host not in `hosts`.
 - Who reads (`docker/openbao/policies/`): no standing identity of a cell. The API (`kodus-runtime-api`) has create,
   update, patch on the data path and delete on the metadata path, and no read anywhere: it cannot read a value back.
+  Environment credentials (`runtime-kv/data/runtime/<org>/<environment>/<ref>-v<N>`) it creates, destroys (metadata
+  delete) and lists by name only (the org's environments and their keys, for the purge). A rotation or a removed
+  binding destroys the superseded credential once the change is committed, so a claim pinned to it reads nothing
+  after; the org's purge destroys every one OpenBao holds, named by a binding row or not (`purgeEnvironments`; a
+  failure answers 503 and a second run finishes).
   The hub (`kodus-runtime-hub` AppRole) reads no secret and writes no policy: it may create or tag an identity entity
   named `runtime-claim-*` with metadata only (`allowed_parameters` refuses `policies`, `disabled`, `id` and anything
   else), alias such an entity on the token mount only (`mount_accessor` `auth_token_*`), read a claim entity back, list

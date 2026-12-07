@@ -78,6 +78,10 @@ export interface RuntimeSecretVaultPort {
     readonly configured: boolean;
     /** Creates an immutable, environment-scoped credential; only claim-bound consumers may read it. */
     writeEnvironment?(organizationId: string, environmentId: string, ref: string, version: number, value: string): Promise<void>;
+    /** Destroys one environment credential (a superseded or removed binding): no claim can read it after. */
+    deleteEnvironment?(organizationId: string, environmentId: string, ref: string, version: number): Promise<void>;
+    /** Destroys every environment credential of the organization (its purge); how many it destroyed. */
+    purgeEnvironments?(organizationId: string): Promise<number>;
     /** Writes a new version: the value and the hosts it may go to. */
     write(organizationId: string, secretId: string, secret: { value: string; hosts: string[] }): Promise<void>;
     /** Changes the hosts of the current version, without the value. */

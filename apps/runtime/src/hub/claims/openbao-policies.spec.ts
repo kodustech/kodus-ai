@@ -110,3 +110,21 @@ describe('OpenBao as shipped: a break-glass admin AppRole that reads no secret',
         expect(admin.find((p) => p.path === 'sys/policies/acl')!.capabilities).toEqual(['list']);
     });
 });
+
+describe("OpenBao as shipped: the API destroys environment credentials, and still reads none", () => {
+    const api = policy('kodus-runtime-api');
+
+    it('may delete a superseded or removed environment credential, and list (names only) to purge an org', () => {
+        expect(api.find((p) => p.path === 'runtime-kv/metadata/runtime/+/+/+')?.capabilities).toEqual(['delete']);
+        expect(api.filter((p) => p.capabilities.includes('list')).map((p) => p.path).sort()).toEqual(['runtime-kv/metadata/runtime/+/', 'runtime-kv/metadata/runtime/+/+/']);
+        for (const p of api.filter((x) => x.capabilities.includes('list'))) expect(p.capabilities).toEqual(['list']);
+    });
+
+    it('never reads a value or metadata back, and has no sudo', () => {
+        for (const p of api) {
+            expect(p.capabilities).not.toContain('read');
+            expect(p.capabilities).not.toContain('sudo');
+            expect(p.path.startsWith('runtime-kv/')).toBe(true);
+        }
+    });
+});

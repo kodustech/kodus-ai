@@ -17,7 +17,8 @@ export type RuntimePurgeReason = 'organization_deleted' | 'owner_requested';
  * Every Runtime datum of one organization leaves (docs/runtime/architecture.md "Data lifecycle"): a customer who
  * leaves, or an org deleted in the product, keeps nothing behind. In this order:
  *
- *  1. every OpenBao secret of the org is deleted, by the ids `runtime_secrets` names;
+ *  1. every OpenBao secret of the org is deleted, by the ids `runtime_secrets` names, and every environment
+ *     credential under runtime/<org>/ (current and superseded versions alike);
  *  2. the product Postgres rows of the org that the Runtime keeps are deleted, through the purge store;
  *  3. `runtime.organization.purge_requested` goes on the outbox: the runtime-worker cancels the live Runs, releases
  *     the claims and deletes the Runtime Postgres rows and the evidence (the API never writes that database).
@@ -64,6 +65,17 @@ export class PurgeRuntimeOrganizationUseCase {
             }
         }
 
+        // Environment credentials: every version OpenBao still holds, whether or not a binding row names it.
+        let environmentCredentials = 0;
+        let environmentsStuck = false;
+        if (this.vault.purgeEnvironments) {
+            try {
+                environmentCredentials = await this.vault.purgeEnvironments(organizationId);
+            } catch {
+                environmentsStuck = true;
+            }
+        }
+
         const removed = await this.store.purgeOrganization(organizationId, { keepSecretIds: stuck });
         const requestedAt = this.now().toISOString();
         const messageId = randomUUID();
@@ -79,10 +91,12 @@ export class PurgeRuntimeOrganizationUseCase {
         this.logger.log({
             message: 'Runtime organization purge requested',
             context: PurgeRuntimeOrganizationUseCase.name,
-            metadata: { organizationId, reason: input.reason, secretsDeleted: secretIds.length - stuck.length, secretsStuck: stuck.length, productRows: rows },
+            metadata: { organizationId, reason: input.reason, secretsDeleted: secretIds.length - stuck.length, secretsStuck: stuck.length, environmentCredentialsDeleted: environmentCredentials, environmentCredentialsStuck: environmentsStuck, productRows: rows },
         });
-        if (stuck.length) {
-            throw new ServiceUnavailableException(`${stuck.length} secret(s) could not be deleted from the secret store; the rest of the purge was requested. Run it again to finish.`);
+        if (stuck.length || environmentsStuck) {
+            throw new ServiceUnavailableException(
+                `${stuck.length} secret(s)${environmentsStuck ? ' and the environment credentials' : ''} could not be deleted from the secret store; the rest of the purge was requested. Run it again to finish.`,
+            );
         }
         return { organizationId, requestedAt, secretsDeleted: secretIds.length, productRows: rows };
     }
