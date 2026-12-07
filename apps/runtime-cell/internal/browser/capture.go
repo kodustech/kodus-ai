@@ -52,7 +52,9 @@ type Outcome struct {
 
 // Capture plays one browser probe round.
 type Capture struct {
-	Runner   Runner
+	Runner Runner
+	// Services lists the claim's services for the job's network; nil: the page has the target service alone.
+	Services ServiceLister
 	Redactor Redactor
 	// Baseline reads the baseline screenshots (signed GETs to the evidence
 	// store); nil: a client with a 15 s timeout. Redirects are never followed.
@@ -238,7 +240,7 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	if l := req.Probe.Login; l != nil {
 		c.Redactor = withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email}, redact.Known{Label: "login", Value: l.Password}), claim: c.Redactor}
 	}
-	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Runner, req.Spec))
+	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Services, req.Spec))
 	if err != nil {
 		return nil, err
 	}

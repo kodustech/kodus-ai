@@ -26,7 +26,9 @@ const (
 // Explorer reuses the isolated one-job Runner but returns no ProbeResult,
 // coverage or artifacts. Its observations never enter the replay gate.
 type Explorer struct {
-	Runner     Runner
+	Runner Runner
+	// Services lists the claim's services for the job's network; nil: the page has the target service alone.
+	Services   ServiceLister
 	Redactor   *redact.Redactor
 	Redactions *int64
 }
@@ -61,7 +63,7 @@ func (e Explorer) Run(ctx context.Context, spec RunSpec, req protocol.BrowserExp
 		Origin  string                         `json:"origin"`
 		Network *Network                       `json:"network,omitempty"`
 		Request protocol.BrowserExploreRequest `json:"request"`
-	}{"explore", origin, claimNetwork(e.Runner, spec), req})
+	}{"explore", origin, claimNetwork(e.Services, spec), req})
 	if err != nil {
 		return empty, err
 	}

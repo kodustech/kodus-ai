@@ -133,6 +133,7 @@ func wireDockerGVisor(ctx context.Context, w wiring, cfg *agent.Config) (opened,
 		}
 		br := dockergvisor.BrowserRunner{Driver: d, Image: st.GVisorBrowserImage}
 		cfg.Browser = br
+		cfg.BrowserServices = br
 		if st.BrowserExplore {
 			if err := d.CheckBrowserExploreImage(ctx, st.GVisorBrowserImage); err != nil {
 				_ = closeAll(ctx)

@@ -102,7 +102,8 @@ func TestNetworkForBoundsTheLoopbackMapLowestPortsFirst(t *testing.T) {
 	}
 }
 
-// servicesRunner is a Runner that also knows the claim's services, as the docker-gvisor browser runner does.
+// servicesRunner is a Runner that also knows the claim's services, as the docker-gvisor browser runner does; it is
+// given as Capture.Services, as the cell wires it.
 type servicesRunner struct {
 	fakeRunner
 	known ClaimServices
@@ -123,7 +124,9 @@ func networkOf(t *testing.T, job []byte) map[string]any {
 func TestReplayJobCarriesTheClaimsServices(t *testing.T) {
 	r := &servicesRunner{known: claim([]string{"app", "api"}, map[int]ServicePort{8080: {"api", 3000}})}
 	r.stream = tarOf(t, entry{"result.json", resultJSON(t, "x")}, entry{"screenshot-0.png", pngOf(t, 10, 10, white)})
-	_, _ = newCapture(r, nil).Run(context.Background(), Request{Probe: ordersProbe(), Spec: RunSpec{Port: 3000, Service: "app"}, T0: t0})
+	c := newCapture(r, nil)
+	c.Services = r
+	_, _ = c.Run(context.Background(), Request{Probe: ordersProbe(), Spec: RunSpec{Port: 3000, Service: "app"}, T0: t0})
 	n := networkOf(t, r.job)
 	services, _ := n["services"].(map[string]any)
 	if services["api"] != "api.svc.kody.internal" || services["app"] != "app.svc.kody.internal" {
@@ -152,7 +155,7 @@ func TestReplayJobWithoutKnownServicesHasNoNetwork(t *testing.T) {
 func TestExploreJobCarriesTheClaimsServices(t *testing.T) {
 	r := &servicesRunner{known: claim([]string{"app", "api"}, map[int]ServicePort{8080: {"api", 3000}})}
 	r.stream = tarOf(t, entry{"exploration.json", explorationJSON(t)})
-	if _, err := (Explorer{Runner: r}).Run(context.Background(), RunSpec{Port: 3000, Service: "app"}, exploreRequest()); err != nil {
+	if _, err := (Explorer{Runner: r, Services: r}).Run(context.Background(), RunSpec{Port: 3000, Service: "app"}, exploreRequest()); err != nil {
 		t.Fatal(err)
 	}
 	n := networkOf(t, r.job)

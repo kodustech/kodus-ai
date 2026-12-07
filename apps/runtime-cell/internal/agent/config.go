@@ -234,6 +234,10 @@ type Config struct {
 	// BrowserExplore is explicit and opt-in: only a preflight-verified native
 	// explorer image may advertise this distinct, non-verdict capability.
 	BrowserExplore browser.Runner
+	// BrowserServices lists a claim's services for the browser jobs' network
+	// (internal/browser network.go); nil: a page reaches the target service
+	// alone.
+	BrowserServices browser.ServiceLister
 	// SandboxPool is how many blank sandboxes the cell keeps ready (zero:
 	// none), on a driver with code sandboxes (Parts.Sandboxes; nil: the
 	// cell names no sandbox feature and refuses them).

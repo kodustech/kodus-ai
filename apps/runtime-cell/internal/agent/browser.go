@@ -97,7 +97,7 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 		a.sendStepResult(ctx, c, "probe.run", res)
 		return
 	}
-	capture := browser.Capture{Runner: a.cfg.Browser, Redactor: redactorOf(c), Baseline: a.cfg.EvidenceHTTP}
+	capture := browser.Capture{Runner: a.cfg.Browser, Services: a.cfg.BrowserServices, Redactor: redactorOf(c), Baseline: a.cfg.EvidenceHTTP}
 	t0 := a.clock.Now()
 	out, err := capture.Run(ctx, browser.Request{
 		Evidence: b.Probe.Evidence,

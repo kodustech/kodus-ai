@@ -40,8 +40,8 @@ type ClaimServices struct {
 	Published map[int]ServicePort
 }
 
-// ServiceLister is a Runner that knows the claim's services. A Runner that does not leaves the page with the target
-// service alone, as before.
+// ServiceLister knows the claim's services. It is given to Capture and Explorer as their Services field, never found
+// by asserting the Runner (internal/archrules); nil leaves the page with the target service alone, as before.
 type ServiceLister interface {
 	Services(spec RunSpec) (ClaimServices, bool)
 }
@@ -136,10 +136,9 @@ func NetworkFor(spec RunSpec, known ClaimServices) *Network {
 	return n
 }
 
-// claimNetwork asks the runner for the claim's services, when it knows them.
-func claimNetwork(r Runner, spec RunSpec) *Network {
-	l, ok := r.(ServiceLister)
-	if !ok {
+// claimNetwork asks the lister for the claim's services, when there is one and it knows them.
+func claimNetwork(l ServiceLister, spec RunSpec) *Network {
+	if l == nil {
 		return nil
 	}
 	known, ok := l.Services(spec)
