@@ -8,7 +8,9 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
      * assert the more interesting per-event behaviour (CTA url, count
      * pluralization, etc.).
      */
-    const PAYLOADS: Partial<Record<NotificationEvent, Record<string, unknown>>> = {
+    const PAYLOADS: Partial<
+        Record<NotificationEvent, Record<string, unknown>>
+    > = {
         [NotificationEvent.AUTH_EMAIL_CONFIRMATION]: {
             organizationName: 'Acme',
         },
@@ -69,6 +71,11 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             windowStart: '2026-03-05T14:00:00Z',
             windowEnd: '2026-03-05T15:00:00Z',
             sampleError: 'Rate limit exceeded',
+        },
+        [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: {
+            platform: 'Bitbucket',
+            httpStatus: 401,
+            repoName: 'acme/api',
         },
         [NotificationEvent.RULE_FILE_REFERENCES_INVALID]: {
             source: 'manual',
@@ -140,6 +147,44 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
         },
     );
 
+    describe('integration.code_host_credential_rejected', () => {
+        const build = (m: Record<string, unknown>) =>
+            IN_APP_TEMPLATE_REGISTRY[
+                NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
+            ]!(m);
+
+        it('says reviews stopped, names the host and the status, and links to the Git settings', () => {
+            const result = build({
+                platform: 'GitLab',
+                httpStatus: 401,
+                repoName: 'acme/api',
+            });
+
+            expect(result.title).toBe(
+                'Reviews stopped: GitLab rejected the credential',
+            );
+            expect(result.body).toContain('HTTP 401');
+            expect(result.body).toContain('acme/api');
+            expect(result.body).toContain('reconnect');
+            expect(result.ctaUrl).toBe('/settings/git');
+        });
+
+        it('words a 403 as refused access', () => {
+            const result = build({ platform: 'GitHub', httpStatus: 403 });
+
+            expect(result.title).toBe(
+                'Reviews stopped: GitHub refused access to Kodus',
+            );
+            expect(result.body).toContain('HTTP 403');
+        });
+
+        it('tells Bitbucket owners that API tokens expire', () => {
+            const result = build({ platform: 'Bitbucket', httpStatus: 401 });
+
+            expect(result.body).toContain('expire');
+        });
+    });
+
     describe('review.auto_approved', () => {
         it('exposes prUrl as the CTA', () => {
             const result = IN_APP_TEMPLATE_REGISTRY[
@@ -148,9 +193,7 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
                 repoName: 'acme/api',
                 prUrl: 'https://github.com/acme/api/pull/42',
             });
-            expect(result.ctaUrl).toBe(
-                'https://github.com/acme/api/pull/42',
-            );
+            expect(result.ctaUrl).toBe('https://github.com/acme/api/pull/42');
         });
     });
 
@@ -196,9 +239,11 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             ...over,
         });
         const build = (rules: unknown[]) =>
-            IN_APP_TEMPLATE_REGISTRY[NotificationEvent.KODY_RULES_AUTO_PAUSED]!({
-                rules,
-            });
+            IN_APP_TEMPLATE_REGISTRY[NotificationEvent.KODY_RULES_AUTO_PAUSED]!(
+                {
+                    rules,
+                },
+            );
 
         it('one rule: names it, says why, and opens it', () => {
             const result = build([entry()]);
@@ -213,7 +258,12 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
 
         it('a noisy rule is explained by its downvotes', () => {
             const result = build([
-                entry({ state: 'noisy', thumbsDown: 5, thumbsUp: 1, triggers: 20 }),
+                entry({
+                    state: 'noisy',
+                    thumbsDown: 5,
+                    thumbsUp: 1,
+                    triggers: 20,
+                }),
             ]);
             expect(result.body).toContain(
                 '5 👎 and 1 👍 on 20 suggestions in the last 30 days',
@@ -233,12 +283,18 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
         it('several rules: counts and lists them, and lands on the global rules page', () => {
             const result = build([
                 entry(),
-                entry({ ruleId: 'r-2', title: 'Use logger', repositoryId: 'repo-2' }),
+                entry({
+                    ruleId: 'r-2',
+                    title: 'Use logger',
+                    repositoryId: 'repo-2',
+                }),
             ]);
             expect(result.title).toBe('2 Kody rules paused');
             expect(result.body).toContain('No console.log');
             expect(result.body).toContain('Use logger');
-            expect(result.ctaUrl).toBe('/settings/code-review/global/kody-rules');
+            expect(result.ctaUrl).toBe(
+                '/settings/code-review/global/kody-rules',
+            );
         });
     });
 });

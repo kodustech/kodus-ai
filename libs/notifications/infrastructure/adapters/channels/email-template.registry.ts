@@ -4,7 +4,9 @@ import { EmailFrom } from '@libs/common/email/from';
 import ByokErrorsThresholdEmail, {
     byokErrorsThresholdEmailMeta,
 } from '@libs/common/email/templates/byok-errors-threshold';
-import CreditsEmail, { creditsEmailMeta } from '@libs/common/email/templates/credits';
+import CreditsEmail, {
+    creditsEmailMeta,
+} from '@libs/common/email/templates/credits';
 import SpendLimitThresholdEmail, {
     spendLimitThresholdEmailMeta,
 } from '@libs/common/email/templates/spend-limit-threshold';
@@ -38,6 +40,9 @@ import MemberRemovedEmail, {
 import PaymentFailedEmail, {
     paymentFailedEmailMeta,
 } from '@libs/common/email/templates/payment-failed';
+import CodeHostCredentialRejectedEmail, {
+    codeHostCredentialRejectedEmailMeta,
+} from '@libs/common/email/templates/code-host-credential-rejected';
 import ReviewFailedEmail, {
     reviewFailedEmailMeta,
 } from '@libs/common/email/templates/review-failed';
@@ -66,7 +71,8 @@ import ReviewSkippedNoLicenseEmail, {
     reviewSkippedNoLicenseEmailMeta,
 } from '@libs/common/email/templates/review-skipped-no-license';
 
-import { rulesPageLink } from '../../../domain/catalog/app-links';
+import { APP_LINKS, rulesPageLink } from '../../../domain/catalog/app-links';
+import { describeCodeHostRefusal } from '../../../domain/catalog/code-host-credential';
 import { NotificationEvent } from '../../../domain/catalog/events';
 import {
     autoPausedRuleLink,
@@ -231,7 +237,8 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
 
     [NotificationEvent.REPO_REPORT]: (metadata) => {
         const props = metadata.props as Record<string, unknown>;
-        const sections = (props.sections as Array<{ repository?: string }>) ?? [];
+        const sections =
+            (props.sections as Array<{ repository?: string }>) ?? [];
         return {
             ...repoReportEmailMeta({
                 repoCount: sections.length,
@@ -257,8 +264,7 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
     [NotificationEvent.ORG_MEMBER_REMOVED]: (metadata) => {
         const removed =
             (metadata.removedUser as
-                | { name?: string; email?: string }
-                | undefined) ?? {};
+                { name?: string; email?: string } | undefined) ?? {};
         const removedUserName = removed.name ?? removed.email ?? 'there';
         const organizationName = metadata.organizationName as string;
         const removedBy = metadata.removedBy as string;
@@ -294,6 +300,24 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
         return {
             ...reviewAutoApprovedEmailMeta({ repoName }),
             react: ReviewAutoApprovedEmail({ prUrl, repoName }),
+        };
+    },
+
+    [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: (
+        metadata,
+        { webUrl },
+    ) => {
+        const { title, body } = describeCodeHostRefusal(metadata);
+        return {
+            ...codeHostCredentialRejectedEmailMeta({
+                platform: (metadata.platform as string) || 'Git provider',
+            }),
+            react: CodeHostCredentialRejectedEmail({
+                title,
+                body,
+                settingsUrl: `${webUrl}${APP_LINKS.gitSettings}`,
+                prUrl: (metadata.prUrl as string) || undefined,
+            }),
         };
     },
 
@@ -366,8 +390,7 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
             (metadata.failureReason as string) ?? 'Unknown error';
         const nextRetryAt = metadata.nextRetryAt as string | undefined;
         const updatePaymentUrl = metadata.updatePaymentUrl as
-            | string
-            | undefined;
+            string | undefined;
         const formattedAmount = currency
             ? `${currency} ${(amount / 100).toFixed(2)}`
             : `${(amount / 100).toFixed(2)}`;
@@ -419,7 +442,8 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
                 ? `HTTP ${metadata.httpStatus} — `
                 : '';
         const sampleError =
-            status + ((metadata.sampleError as string) ?? 'see logs for details');
+            status +
+            ((metadata.sampleError as string) ?? 'see logs for details');
         const labelFormat = (iso?: string) =>
             iso
                 ? new Date(iso).toLocaleString('en-US', {
@@ -524,7 +548,10 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
         };
     },
 
-    [NotificationEvent.KODY_RULES_AUTO_PAUSE_DIGEST]: (metadata, { webUrl }) => {
+    [NotificationEvent.KODY_RULES_AUTO_PAUSE_DIGEST]: (
+        metadata,
+        { webUrl },
+    ) => {
         const rules = normaliseAutoPauseEntries(metadata.rules);
         return {
             ...kodyRulesAutoPauseDigestEmailMeta({ count: rules.length }),
