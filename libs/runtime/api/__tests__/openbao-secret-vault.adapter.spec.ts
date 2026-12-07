@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { RuntimeSecretVaultUnavailableError } from '../domain/secrets';
-import { OpenBaoSecretVault } from '../infrastructure/openbao-secret-vault.adapter';
+import { OpenBaoNotReachedError, OpenBaoSecretVault } from '../infrastructure/openbao-secret-vault.adapter';
 
 // OpenBao down or refusing (docs/runtime/sandbox.md "Secrets: OpenBao"): the API answers 503, and the operator
 // sees why in one JSON log line on stdout, with the operation and a fixed cause, never the value or a credential.
@@ -34,7 +34,7 @@ describe('OpenBaoSecretVault when OpenBao is unavailable', () => {
 
     const vault = () => {
         const logger = { error: jest.fn(), warn: jest.fn(), log: jest.fn() };
-        const v = new OpenBaoSecretVault({ address, mount: 'runtime-kv', roleIdFile: join(dir, 'role-id'), secretIdFile: join(dir, 'secret-id'), timeoutMs: 2_000 }, Date.now, logger);
+        const v = new OpenBaoSecretVault({ address, mount: 'runtime-kv', roleIdFile: join(dir, 'role-id'), secretIdFile: join(dir, 'secret-id'), timeoutMs: 2_000, retryDelaysMs: [0] }, Date.now, logger);
         return { v, logger };
     };
 
@@ -58,9 +58,70 @@ describe('OpenBaoSecretVault when OpenBao is unavailable', () => {
     it('a credential file another user can read is refused, and the log says so without the path', async () => {
         writeFileSync(join(dir, 'open-secret-id'), SECRET_ID, { mode: 0o644 });
         const logger = { error: jest.fn(), warn: jest.fn(), log: jest.fn() };
-        const v = new OpenBaoSecretVault({ address, mount: 'runtime-kv', roleIdFile: join(dir, 'role-id'), secretIdFile: join(dir, 'open-secret-id'), timeoutMs: 2_000 }, Date.now, logger);
+        const v = new OpenBaoSecretVault({ address, mount: 'runtime-kv', roleIdFile: join(dir, 'role-id'), secretIdFile: join(dir, 'open-secret-id'), timeoutMs: 2_000, retryDelaysMs: [0] }, Date.now, logger);
         await expect(v.write('org-a', 'npm_token', { value: VALUE, hosts: ['npm.corp.example'] })).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
         expect(logger.error.mock.calls[0][0]).toMatchObject({ metadata: { operation: 'write', cause: 'credential file refused' } });
         expect(JSON.stringify(logger.error.mock.calls)).not.toContain(dir);
+    });
+});
+
+// An HA failover: until the standby takes the lock (up to its 15 s TTL) the address refuses connections or answers
+// 503. A request OpenBao never received, or refused with 503, is sent again after a short wait, within a bound;
+// anything that may have been applied is not.
+describe('OpenBaoSecretVault retries only what OpenBao never applied', () => {
+    let dir: string;
+    beforeAll(() => {
+        dir = mkdtempSync(join(tmpdir(), 'bao-vault-retry-'));
+        writeFileSync(join(dir, 'role-id'), ROLE_ID, { mode: 0o600 });
+        writeFileSync(join(dir, 'secret-id'), SECRET_ID, { mode: 0o600 });
+    });
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+    type Answer = { status: number; body?: string } | 'not_connected' | 'lost_after_send';
+    const LOGIN = { status: 200, body: JSON.stringify({ auth: { client_token: 'synthetic-client-token', lease_duration: 3600 } }) };
+    const scripted = (answers: Answer[]) => {
+        const paths: string[] = [];
+        const send = async (_method: string, path: string) => {
+            paths.push(path);
+            const next = answers.shift();
+            if (!next) throw new Error('no scripted answer left');
+            if (next === 'not_connected') throw new OpenBaoNotReachedError();
+            if (next === 'lost_after_send') throw new RuntimeSecretVaultUnavailableError('unreachable');
+            return { status: next.status, body: next.body ?? '' };
+        };
+        const logger = { error: jest.fn(), warn: jest.fn(), log: jest.fn() };
+        const v = new OpenBaoSecretVault(
+            { address: 'https://bao.example:8200', mount: 'runtime-kv', roleIdFile: join(dir, 'role-id'), secretIdFile: join(dir, 'secret-id'), timeoutMs: 1_000, retryDelaysMs: [0, 0, 0] },
+            Date.now,
+            logger,
+            send,
+        );
+        return { v, paths, logger };
+    };
+    const write = (v: OpenBaoSecretVault) => v.write('org-a', 'npm_token', { value: VALUE, hosts: ['npm.corp.example'] });
+
+    it('a connection that never opened and a 503 (sealed, standby) are sent again, and the write lands', async () => {
+        const { v, paths, logger } = scripted(['not_connected', { status: 503 }, LOGIN, 'not_connected', { status: 204 }]);
+        await expect(write(v)).resolves.toBeUndefined();
+        expect(paths.filter((p) => p.endsWith('/approle/login'))).toHaveLength(3);
+        expect(paths.filter((p) => p.includes('/secrets/'))).toHaveLength(2);
+        expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('gives up after the bound, with the store unavailable, logged once', async () => {
+        const { v, paths, logger } = scripted(['not_connected', 'not_connected', 'not_connected', 'not_connected', 'not_connected']);
+        await expect(write(v)).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
+        expect(paths).toHaveLength(4);
+        expect(logger.error).toHaveBeenCalledTimes(1);
+        expect(logger.error.mock.calls[0][0]).toMatchObject({ metadata: { operation: 'write', cause: 'unreachable' } });
+    });
+
+    it('a request that may have reached OpenBao (lost after sending, a 500) is not sent again', async () => {
+        const lost = scripted([LOGIN, 'lost_after_send']);
+        await expect(write(lost.v)).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
+        expect(lost.paths).toHaveLength(2);
+        const failed = scripted([LOGIN, { status: 500 }]);
+        await expect(write(failed.v)).rejects.toBeInstanceOf(RuntimeSecretVaultUnavailableError);
+        expect(failed.paths).toHaveLength(2);
     });
 });

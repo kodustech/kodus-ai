@@ -22,6 +22,21 @@ export interface OpenBaoSecretVaultConfig {
     roleIdFile: string;
     secretIdFile: string;
     timeoutMs: number;
+    /**
+     * Waits before sending again a request OpenBao never applied: no connection opened, or 503 (sealed, standby,
+     * no active node). Their sum covers an HA failover (the Postgres HA lock's 15 s TTL). Default RETRY_DELAYS_MS.
+     */
+    retryDelaysMs?: readonly number[];
+}
+
+/** 0.25 + 0.5 + 1 + 2 + 4 + 8 s: about 16 s, past the HA lock TTL, then the store is unavailable. */
+export const RETRY_DELAYS_MS: readonly number[] = [250, 500, 1_000, 2_000, 4_000, 8_000];
+
+/** The request never left: no TLS connection opened (refused, reset or timed out while connecting). Safe to send again. */
+export class OpenBaoNotReachedError extends RuntimeSecretVaultUnavailableError {
+    constructor() {
+        super('unreachable');
+    }
 }
 
 /** RUNTIME_OPENBAO_*; undefined when the address is not set (the screen says no store is configured). */
@@ -62,6 +77,8 @@ interface BaoResponse {
 /** The part of the API logger this adapter uses (createLogger). */
 type VaultLogger = { error(args: { message: string; context: string; metadata?: Record<string, unknown> }): void };
 
+type Send = (method: string, path: string, token: string | undefined, contentType?: string, body?: unknown) => Promise<BaoResponse>;
+
 export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
     readonly configured = true;
     private token?: { value: string; renewAt: number };
@@ -70,6 +87,7 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
         private readonly config: OpenBaoSecretVaultConfig,
         private readonly now: () => number = Date.now,
         private readonly logger: VaultLogger = createLogger(OpenBaoSecretVault.name),
+        private readonly send: Send = (m, p, t, c, b) => this.https(m, p, t, c, b),
     ) {}
 
     write(organizationId: string, secretId: string, secret: { value: string; hosts: string[] }) {
@@ -158,7 +176,22 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
         return this.token.value;
     }
 
-    private call(method: string, path: string, token: string | undefined, contentType?: string, body?: unknown): Promise<BaoResponse> {
+    /** One request, sent again only when OpenBao cannot have applied it (OpenBaoNotReachedError, 503), within retryDelaysMs. */
+    private async call(method: string, path: string, token: string | undefined, contentType?: string, body?: unknown): Promise<BaoResponse> {
+        const delays = this.config.retryDelaysMs ?? RETRY_DELAYS_MS;
+        for (let attempt = 0; ; attempt++) {
+            let res: BaoResponse | undefined;
+            try {
+                res = await this.send(method, path, token, contentType, body);
+            } catch (e) {
+                if (!(e instanceof OpenBaoNotReachedError) || attempt >= delays.length) throw e;
+            }
+            if (res && (res.status !== 503 || attempt >= delays.length)) return res;
+            await new Promise((r) => setTimeout(r, delays[attempt]));
+        }
+    }
+
+    private https(method: string, path: string, token: string | undefined, contentType?: string, body?: unknown): Promise<BaoResponse> {
         const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
         const url = new URL(path, this.config.address);
         return new Promise((resolve, reject) => {
@@ -188,9 +221,12 @@ export class OpenBaoSecretVault implements RuntimeSecretVaultPort {
                     res.on('error', () => reject(new RuntimeSecretVaultUnavailableError('response failed')));
                 },
             );
+            // Until TLS is up, nothing of the request reached OpenBao: such a failure may be sent again.
+            let connected = false;
+            req.on('socket', (socket) => socket.once('secureConnect', () => (connected = true)));
             req.on('timeout', () => req.destroy(new Error('timeout')));
             // The transport's own error text may carry request bytes: never pass it on.
-            req.on('error', () => reject(new RuntimeSecretVaultUnavailableError('unreachable')));
+            req.on('error', () => reject(connected ? new RuntimeSecretVaultUnavailableError('unreachable') : new OpenBaoNotReachedError()));
             if (payload) req.write(payload);
             req.end();
         });
