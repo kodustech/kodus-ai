@@ -6,7 +6,7 @@ import type {
     VulnClass,
 } from './surface/surface.types';
 import type { ScanUnit } from './security-scan.types';
-import { isToolingPath, VULN_CLASSES } from './scan-prompts';
+import { VULN_CLASSES } from './scan-prompts';
 
 import { EXTENSION_LANGUAGE, isSkippedPath } from './surface/collect-surface';
 
@@ -34,15 +34,27 @@ export interface MapCandidate {
 }
 
 /**
- * Tooling the deployed app never runs: dev and provisioning scripts, mocks,
- * end-to-end harnesses, evals, benchmarks, examples, agent and CI config.
- * Still read, but last: in production the pattern scan ranked them first
- * (many entry points, no auth check), and a $50 scan spent most of its plan
- * on `scripts/*.sh` and `src/mocks/*`, reporting MITM on dev tooling that the
- * team dismissed.
+ * Tooling the deployed app never runs, ranked after production code: in
+ * production the pattern scan put dev scripts and mocks first (many entry
+ * points, no auth check), and a $50 scan spent most of its plan on
+ * `scripts/*.sh` and `src/mocks/*`. Narrower than the verifier's
+ * `isToolingPath` on purpose: a `tools/`, `dev/`, `ci/` or `examples/`
+ * segment inside the app is often a route or an agent tool
+ * (`app/api/tools/[id]/route.ts`, `libs/mcp-server/tools/…`), so those
+ * count only at the repository root.
  */
+const NON_PRODUCTION_ANYWHERE =
+    /(?:^|\/)(?:mocks?|__mocks__|e2e|evals?|benchmarks?|\.claude|\.storybook|\.github|\.circleci|\.gitlab)\//i;
+const NON_PRODUCTION_AT_ROOT =
+    /^(?:scripts?|tools?|dev|devtools|ci|examples?|samples?|docs?)\//i;
+
 export function isNonProductionPath(file: string): boolean {
-    return isToolingPath(file.replace(/^\.?\//, ''));
+    const p = file.replace(/\\/g, '/').replace(/^\.?\//, '');
+    return (
+        NON_PRODUCTION_ANYWHERE.test(p) ||
+        NON_PRODUCTION_AT_ROOT.test(p) ||
+        /\.sh$/i.test(p)
+    );
 }
 
 /** Below every production candidate, whatever its pattern hits. */

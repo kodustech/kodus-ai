@@ -1416,7 +1416,7 @@ describe('SecurityScanJobProcessor', () => {
                 stoppedByProvider: {
                     category: 'RATE_LIMIT',
                     status: 429,
-                    resetsAt: '2026-12-07 12:44:11',
+                    resetsAt: '2026-12-07T04:44:11Z',
                 },
             },
         });
@@ -1437,7 +1437,7 @@ describe('SecurityScanJobProcessor', () => {
         expect(lastUpdate(scans)).toEqual(
             expect.objectContaining({
                 status: SecurityScanStatus.FAILED,
-                error: 'The model provider is refusing requests for this key (rate or usage limit). (HTTP 429, limit resets at 2026-12-07 12:44:11) The scan stopped instead of spending the budget on areas it could not read. Findings so far are kept; run it again once the provider answers.',
+                error: 'The model provider is refusing requests for this key (rate or usage limit). (HTTP 429, limit resets at 2026-12-07T04:44:11Z) The scan stopped instead of spending the budget on areas it could not read. Findings so far are kept; run it again once the provider answers.',
             }),
         );
     });

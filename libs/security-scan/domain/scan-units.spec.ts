@@ -450,6 +450,32 @@ describe('tooling goes after the production code', () => {
         ]);
     });
 
+    it('keeps routes and agent tools under tools/ or dev/ ahead of root scripts', () => {
+        const ranked = rankCandidates({
+            languages: ['typescript'],
+            hits: [],
+            files: {
+                'scripts/deploy.sh': file(10, 8),
+                'app/api/tools/route.ts': file(1),
+                'src/app/api/dev/login/route.ts': file(1),
+                'libs/mcp-server/tools/kodyRules.tools.ts': file(1),
+            },
+            errors: [],
+        } as any).map((c) => c.file);
+        expect(ranked.at(-1)).toBe('scripts/deploy.sh');
+        expect(ranked).toHaveLength(4);
+    });
+
+    it('treats tools/, dev/ and examples/ as tooling only at the root', () => {
+        expect(isNonProductionPath('tools/release.ts')).toBe(true);
+        expect(isNonProductionPath('examples/basic/server.ts')).toBe(true);
+        expect(isNonProductionPath('src/agent/tools/run-shell.ts')).toBe(false);
+        expect(isNonProductionPath('apps/web/src/app/api/dev/route.ts')).toBe(
+            false,
+        );
+        expect(isNonProductionPath('apps/api/deploy.sh')).toBe(true);
+    });
+
     it('reads app paths that only look like tooling as production', () => {
         expect(isNonProductionPath('src/orders/orders.controller.ts')).toBe(
             false,

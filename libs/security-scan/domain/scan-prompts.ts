@@ -327,7 +327,7 @@ Return:
  * A hint for the verifier, which still reads how the file is invoked.
  */
 const TOOLING_PATH =
-    /(^|\/)(scripts?|tools?|e2e|evals?|benchmarks?|fixtures?|examples?|samples?|mocks?|__mocks__|\.claude|\.storybook|storybook|\.github|\.circleci|\.gitlab|ci|test|tests|__tests__|spec|specs|testing|dev|devtools)(\/|$)|(^|\/)docker-compose[^/]*\.(ya?ml)$|(^|\/)Makefile$|\.sh$/i;
+    /(^|\/)(scripts?|tools?|e2e|evals?|benchmarks?|fixtures?|examples?|samples?|\.github|\.circleci|\.gitlab|ci|test|tests|__tests__|spec|specs|testing|dev|devtools)(\/|$)|(^|\/)docker-compose[^/]*\.(ya?ml)$|(^|\/)Makefile$|\.sh$/i;
 
 export function isToolingPath(filePath: string): boolean {
     return TOOLING_PATH.test(filePath.replace(/\\/g, '/'));

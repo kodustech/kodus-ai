@@ -3767,12 +3767,9 @@ describe('SecurityScanEngine when the model provider stops answering', () => {
 
         const result = await scan(runLens);
 
-        // No status on the error: the classifier cannot name it, the reset
-        // time is still read.
-        expect(result.stoppedByProvider).toEqual({
-            category: 'UNKNOWN',
-            resetsAt: '2026-12-07 12:44:11',
-        });
+        // No status on the error, and Z.AI names no zone for its reset
+        // time: neither is kept.
+        expect(result.stoppedByProvider).toEqual({ category: 'UNKNOWN' });
         expect(result.finished).toBe(false);
         expect(filesRun(runLens).size).toBeLessThanOrEqual(
             PROVIDER_FAILURE_STREAK + UNIT_CONCURRENCY,
@@ -3899,7 +3896,7 @@ describe('providerStopOf', () => {
         const stop = providerStopOf(
             Object.assign(
                 new Error(
-                    'Rejected request echoing const secret = repo(); Usage limit reached. Your limit will reset at 2026-12-07 12:44:11',
+                    'Rejected request echoing const secret = repo(); Usage limit reached. Your limit will reset at 2026-12-07 12:44:11 +08:00',
                 ),
                 { statusCode: 429 },
             ),
@@ -3907,8 +3904,31 @@ describe('providerStopOf', () => {
         expect(stop).toEqual({
             category: 'RATE_LIMIT',
             status: 429,
-            resetsAt: '2026-12-07 12:44:11',
+            resetsAt: '2026-12-07T04:44:11Z',
         });
+    });
+
+    it("drops a reset time without a zone: it is the provider's clock", () => {
+        const stop = providerStopOf(
+            Object.assign(
+                new Error(
+                    'Usage limit reached for 5 hour. Your limit will reset at 2026-12-07 12:44:11',
+                ),
+                { statusCode: 429 },
+            ),
+        );
+        expect(stop).toEqual({ category: 'RATE_LIMIT', status: 429 });
+    });
+
+    it('reads a UTC reset time as UTC', () => {
+        expect(
+            providerStopOf(
+                Object.assign(
+                    new Error('Quota exhausted; resets at 2026-12-07T12:44Z'),
+                    { statusCode: 429 },
+                ),
+            ).resetsAt,
+        ).toBe('2026-12-07T12:44:00Z');
     });
 
     it('reads the status from the attempt that ended the retries', () => {

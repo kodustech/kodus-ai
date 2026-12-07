@@ -40,7 +40,9 @@ export function scanProviderStoppedMessage(stop: {
               : stop.category === 'MODEL_NOT_FOUND' ||
                   stop.category === 'MODEL_ACCESS_DENIED'
                 ? 'The model provider cannot serve this model for this key.'
-                : 'The model provider failed every request for several areas in a row.';
+                : stop.category === 'CONFIG_INVALID'
+                  ? 'The model configuration for this key is invalid; check it in your BYOK settings.'
+                  : 'The model provider failed every request for several areas in a row.';
     const detail = [
         stop.status !== undefined ? `HTTP ${stop.status}` : '',
         stop.resetsAt ? `limit resets at ${stop.resetsAt}` : '',

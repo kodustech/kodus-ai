@@ -135,12 +135,30 @@ export interface ScanProviderStop {
     category: string;
     /** The HTTP status the provider answered, when there was one. */
     status?: number;
-    /** When the provider said the limit resets, as a bare date and time. */
+    /**
+     * When the provider said the limit resets, in UTC (ISO, to the second).
+     * Kept only when the provider named its zone: a bare time is the
+     * provider's clock, which the customer would read as their own.
+     */
     resetsAt?: string;
 }
 
 const RESET_AT =
-    /\breset[^0-9]{0,40}(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)/i;
+    /\breset[^0-9]{0,40}(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2})?/i;
+
+/** The reset time in UTC, or nothing when the provider named no zone. */
+function resetAtOf(raw: string): string | undefined {
+    const m = RESET_AT.exec(raw);
+    if (!m?.[3]) return undefined;
+    const zone = /^(?:Z|UTC|GMT)$/i.test(m[3])
+        ? 'Z'
+        : m[3].replace(/^([+-]\d{2})(\d{2})$/, '$1:$2');
+    const time = m[2].length === 5 ? `${m[2]}:00` : m[2];
+    const at = new Date(`${m[1]}T${time}${zone}`);
+    return Number.isNaN(at.getTime())
+        ? undefined
+        : at.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
 
 function statusOf(error: unknown, depth = 0): number | undefined {
     if (!error || typeof error !== 'object' || depth > 3) return undefined;
@@ -155,7 +173,7 @@ export function providerStopOf(error: unknown): ScanProviderStop {
     const { category } = classifyLLMError(error);
     const raw = error instanceof Error ? error.message : String(error);
     const status = statusOf(error);
-    const resetsAt = RESET_AT.exec(raw)?.[1];
+    const resetsAt = resetAtOf(raw);
     return {
         category,
         ...(status !== undefined ? { status } : {}),
