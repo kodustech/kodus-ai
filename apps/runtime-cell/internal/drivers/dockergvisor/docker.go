@@ -21,6 +21,7 @@ type daemonPort interface {
 	DaemonEndpoint(ctx context.Context) (string, error)
 	CgroupInfo(ctx context.Context) (dockercli.CgroupDaemonInfo, error)
 	APIVersion(ctx context.Context) (string, error)
+	ServerVersion(ctx context.Context) (string, error)
 	SecurityOptions(ctx context.Context) ([]string, error)
 }
 

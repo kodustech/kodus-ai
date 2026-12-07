@@ -510,16 +510,10 @@ func microVMFix(line string) (name, fix string) {
 }
 
 // apiAtLeast compares a "major.minor" API version (as dockergvisor does).
-// MinDockerMajor is the oldest Docker Engine the cell runs on: 26.0 fixed CVE-2024-29018.
-const MinDockerMajor = 26
+// MinDockerMajor is the oldest Docker Engine the cell runs on (dockercli.MinDockerMajor, which the driver enforces).
+const MinDockerMajor = dockercli.MinDockerMajor
 
-// engineAtLeast: the engine's version ("27.3.1", "28.1.1+dfsg") has a major of at least major. One the cell cannot
-// read is not.
-func engineAtLeast(v string, major int) bool {
-	a, _, _ := strings.Cut(strings.TrimSpace(v), ".")
-	n, err := strconv.Atoi(a)
-	return err == nil && n >= major
-}
+func engineAtLeast(v string, major int) bool { return dockercli.EngineAtLeast(v, major) }
 
 func apiAtLeast(v string, major, minor int) bool {
 	a, b, found := strings.Cut(v, ".")

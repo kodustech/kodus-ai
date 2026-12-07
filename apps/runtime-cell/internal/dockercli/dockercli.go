@@ -364,6 +364,28 @@ func (c CLI) APIVersion(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// ServerVersion is the engine's version ("27.3.1").
+func (c CLI) ServerVersion(ctx context.Context) (string, error) {
+	out, err := c.run(ctx, nil, "version", "--format", "{{.Server.Version}}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// MinDockerMajor is the oldest Docker Engine the cell runs on: 26.0 fixed CVE-2024-29018 (an internal network's
+// embedded DNS forwarded names to the host's resolvers, a path around the cell's egress). preflight reports it and
+// the docker-gvisor driver refuses to start below it.
+const MinDockerMajor = 26
+
+// EngineAtLeast: the engine's version ("27.3.1", "28.1.1+dfsg") has a major of at least major. One that cannot be
+// read is not.
+func EngineAtLeast(v string, major int) bool {
+	a, _, _ := strings.Cut(strings.TrimSpace(v), ".")
+	n, err := strconv.Atoi(a)
+	return err == nil && n >= major
+}
+
 // SecurityOptions are the daemon's security options as docker info lists
 // them ("name=seccomp,profile=builtin", "name=userns", "name=rootless").
 func (c CLI) SecurityOptions(ctx context.Context) ([]string, error) {

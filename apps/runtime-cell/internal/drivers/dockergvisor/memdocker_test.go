@@ -32,6 +32,8 @@ import (
 // compose down removes the project's containers. Enough for the
 // conformance suite to create, list, renew and destroy.
 type memDocker struct {
+	// engineVersion is what ServerVersion reports ("27.3.1" when empty).
+	engineVersion string
 	// imageLabels are the labels an image's config carries, by reference (none when absent).
 	imageLabels map[string]map[string]string
 	// registryState, when set, is the state every registry container reports
@@ -204,6 +206,14 @@ func (m *memDocker) plant(c dockercli.Container) {
 }
 
 func (m *memDocker) APIVersion(context.Context) (string, error) { return "1.52", nil }
+
+// ServerVersion is engineVersion, "27.3.1" when unset.
+func (m *memDocker) ServerVersion(context.Context) (string, error) {
+	if m.engineVersion != "" {
+		return m.engineVersion, nil
+	}
+	return "27.3.1", nil
+}
 
 func (m *memDocker) Runtimes(context.Context) ([]string, error) {
 	return []string{"runc", "runsc"}, nil

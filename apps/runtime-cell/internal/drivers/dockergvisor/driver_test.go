@@ -34,6 +34,14 @@ func (r *recorder) run(_ context.Context, stdin []byte, _ string, args ...string
 	if args[0] == "ps" && slices.Contains(args, "--format") {
 		return r.labelsOf(args)
 	}
+	if slices.Equal(args, []string{"version", "--format", "{{.Server.Version}}"}) {
+		// New refuses an engine older than 26 (CVE-2024-29018): a supported one unless a test sets "engine"
+		// ("version" answers the API version).
+		if v, set := r.answers["engine"]; set {
+			return []byte(v), nil
+		}
+		return []byte("27.3.1\n"), nil
+	}
 	key := args[0]
 	if args[0] == "compose" || args[0] == "network" {
 		for _, a := range args[1:] {
