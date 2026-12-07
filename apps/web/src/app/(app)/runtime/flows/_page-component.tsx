@@ -208,6 +208,13 @@ const FlowsRunBar = ({
         savePatch({ suiteSelection: next }, () => setSelectionOn(prev));
     };
 
+    const runnerLabel =
+        suite.recipe.runner === "cypress"
+            ? "Cypress"
+            : suite.recipe.runner === "playwright"
+              ? "Playwright"
+              : "Custom";
+
     return (
         <div
             aria-label="Flows run settings"
@@ -221,11 +228,16 @@ const FlowsRunBar = ({
                         onCheckedChange={toggleCi}
                         disabled={!canManage || update.isPending}
                     />
-                    <Label
-                        htmlFor="flows-bar-ci"
-                        className="cursor-pointer text-xs font-medium">
-                        Run on every PR
-                    </Label>
+                    <div className="flex flex-col">
+                        <Label
+                            htmlFor="flows-bar-ci"
+                            className="cursor-pointer text-xs font-medium">
+                            Run Flows on every PR
+                        </Label>
+                        <span className="text-text-tertiary text-[11px]">
+                            Auto-run specs as a GitHub check
+                        </span>
+                    </div>
                 </div>
                 <div className="flex items-center gap-2.5">
                     <Switch
@@ -235,16 +247,21 @@ const FlowsRunBar = ({
                         onCheckedChange={toggleSelection}
                         disabled={!canManage || update.isPending}
                     />
-                    <Label
-                        htmlFor="flows-bar-selection"
-                        className="cursor-pointer text-xs font-medium">
-                        Only affected specs
-                    </Label>
+                    <div className="flex flex-col">
+                        <Label
+                            htmlFor="flows-bar-selection"
+                            className="cursor-pointer text-xs font-medium">
+                            Only affected specs
+                        </Label>
+                        <span className="text-text-tertiary text-[11px]">
+                            Skip specs untouched by the PR
+                        </span>
+                    </div>
                 </div>
             </div>
             <div className="flex items-center gap-3">
                 <span className="text-text-tertiary text-xs">
-                    {suite.recipe.runner}
+                    Runner: {runnerLabel}
                     {suite.recipe.maxShards
                         ? ` · up to ${suite.recipe.maxShards} hosts`
                         : ""}
@@ -255,7 +272,7 @@ const FlowsRunBar = ({
                         ENVIRONMENT_SECTION.recipe,
                     )}
                     className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors">
-                    Recipe
+                    Edit command
                     <ArrowUpRightIcon className="size-3.5" />
                 </NextLink>
             </div>
