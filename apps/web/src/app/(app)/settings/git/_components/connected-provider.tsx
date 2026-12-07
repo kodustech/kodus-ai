@@ -212,6 +212,26 @@ export const GitConnectedProvider = ({
                                     teamId={teamId}
                                     connectionId={connection.connectionId}
                                     ownSubscription={connection.ownSubscription}
+                                    holdsWorkspacePlan={
+                                        connection.holdsWorkspacePlan
+                                    }
+                                    otherConnections={(connections ?? [])
+                                        .filter(
+                                            (other) =>
+                                                other.connectionId &&
+                                                other.connectionId !==
+                                                    connection.connectionId,
+                                        )
+                                        .map((other) => ({
+                                            connectionId:
+                                                other.connectionId as string,
+                                            label: connectionLabel(
+                                                other,
+                                                connections,
+                                            ),
+                                            ownSubscription:
+                                                other.ownSubscription,
+                                        }))}
                                 />
                             ));
                         }}>

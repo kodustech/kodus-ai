@@ -47,6 +47,10 @@ export function getConnectionsOnClient(teamId: string) {
             workspaceConnectionCount?: number;
             /** Billed on a subscription of its own; null when billing could not be read. */
             ownSubscription?: boolean | null;
+            /** Holds the workspace plan and seats; null when billing could not be read. */
+            holdsWorkspacePlan?: boolean | null;
+            /** Until when the workspace plan is held for the next connection added. */
+            workspacePlanReservedUntil?: string | null;
         }>
     >;
 }
@@ -70,6 +74,10 @@ export function getConnections(teamId: string) {
             workspaceConnectionCount?: number;
             /** Billed on a subscription of its own; null when billing could not be read. */
             ownSubscription?: boolean | null;
+            /** Holds the workspace plan and seats; null when billing could not be read. */
+            holdsWorkspacePlan?: boolean | null;
+            /** Until when the workspace plan is held for the next connection added. */
+            workspacePlanReservedUntil?: string | null;
         }>
     >;
 }

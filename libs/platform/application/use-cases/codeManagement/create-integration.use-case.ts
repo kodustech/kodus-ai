@@ -181,6 +181,17 @@ export class CreateIntegrationUseCase implements IUseCase {
                   )
                 : separateConnection;
 
+        // A plan held since a connection holding it was reset goes to the
+        // one just added.
+        if (
+            result?.success &&
+            integrationId &&
+            connectionsBefore &&
+            !connectionsBefore.has(integrationId)
+        ) {
+            await this.connectionBilling.handOverReservedPlan(workspace);
+        }
+
         if (result?.success) {
             this.logger.log({
                 message: newConnection

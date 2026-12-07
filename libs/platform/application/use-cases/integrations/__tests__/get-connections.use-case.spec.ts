@@ -9,6 +9,7 @@ const build = (
         primaryConnectionId: string | null;
         ownLicenceConnectionIds: string[];
     } | null = { primaryConnectionId: null, ownLicenceConnectionIds: [] },
+    reservation: { connectionId: string; expiresAt: string } | null = null,
 ) => {
     const codeManagementService = {
         verifyConnection: jest.fn(async (params: any) => ({
@@ -25,17 +26,22 @@ const build = (
     const licenseService = {
         getConnectionLicenses: jest.fn().mockResolvedValue(licences),
     };
+    const connectionBilling = {
+        planReservation: jest.fn().mockResolvedValue(reservation),
+    };
     const useCase = new GetConnectionsUseCase(
         codeManagementService as any,
         { user: { organization: { uuid: ORG } } } as any,
         integrationService as any,
         licenseService as any,
+        connectionBilling as any,
     );
     return {
         useCase,
         codeManagementService,
         integrationService,
         licenseService,
+        connectionBilling,
     };
 };
 
@@ -166,5 +172,85 @@ describe('GetConnectionsUseCase', () => {
         const [only] = await useCase.execute(TEAM);
 
         expect(only.ownSubscription).toBeNull();
+        expect(only.holdsWorkspacePlan).toBeNull();
+        expect(only.workspacePlanReservedUntil).toBeNull();
+    });
+
+    it('says which connection holds the workspace plan, so its reset can ask where the plan goes', async () => {
+        const { useCase } = build(
+            [
+                { uuid: 'gh-a', platform: 'GITHUB' },
+                { uuid: 'gl-b', platform: 'GITLAB' },
+            ],
+            { primaryConnectionId: 'gh-a', ownLicenceConnectionIds: [] },
+        );
+
+        const result = await useCase.execute(TEAM);
+
+        expect(
+            result.map(({ connectionId, holdsWorkspacePlan }) => ({
+                connectionId,
+                holdsWorkspacePlan,
+            })),
+        ).toEqual([
+            { connectionId: 'gh-a', holdsWorkspacePlan: true },
+            { connectionId: 'gl-b', holdsWorkspacePlan: false },
+        ]);
+        expect(result.every((c) => c.workspacePlanReservedUntil === null)).toBe(
+            true,
+        );
+    });
+
+    it('says until when the workspace plan is held for the next connection added', async () => {
+        const { useCase } = build(
+            [{ uuid: 'gl-b', platform: 'GITLAB' }],
+            { primaryConnectionId: 'gh-reset', ownLicenceConnectionIds: [] },
+            { connectionId: 'gh-reset', expiresAt: '2027-01-06T00:00:00.000Z' },
+        );
+
+        const [only] = await useCase.execute(TEAM);
+
+        expect(only.holdsWorkspacePlan).toBe(false);
+        expect(only.workspacePlanReservedUntil).toBe(
+            '2027-01-06T00:00:00.000Z',
+        );
+    });
+
+    it('reports a stored reservation as held while billing cannot be read, so billing changes stay off the held plan', async () => {
+        const { useCase } = build(
+            [{ uuid: 'gl-b', platform: 'GITLAB' }],
+            null,
+            { connectionId: 'gh-reset', expiresAt: '2027-01-06T00:00:00.000Z' },
+        );
+
+        const [only] = await useCase.execute(TEAM);
+
+        expect(only.workspacePlanReservedUntil).toBe(
+            '2027-01-06T00:00:00.000Z',
+        );
+    });
+
+    it('reports no reservation that billing does not back', async () => {
+        const { useCase } = build(
+            [{ uuid: 'gh-a', platform: 'GITHUB' }],
+            { primaryConnectionId: 'gh-a', ownLicenceConnectionIds: [] },
+            { connectionId: 'gh-reset', expiresAt: '2027-01-06T00:00:00.000Z' },
+        );
+
+        const [only] = await useCase.execute(TEAM);
+
+        expect(only.workspacePlanReservedUntil).toBeNull();
+    });
+
+    it('still lists the connections when the reservation cannot be read', async () => {
+        const { useCase, connectionBilling } = build([
+            { uuid: 'gh-a', platform: 'GITHUB' },
+        ]);
+        connectionBilling.planReservation.mockRejectedValue(new Error('db'));
+
+        const [only] = await useCase.execute(TEAM);
+
+        expect(only.connectionId).toBe('gh-a');
+        expect(only.workspacePlanReservedUntil).toBeNull();
     });
 });
