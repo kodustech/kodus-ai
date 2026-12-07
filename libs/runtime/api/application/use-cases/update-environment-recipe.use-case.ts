@@ -6,7 +6,8 @@ import { AuthorizationService } from '@libs/identity/infrastructure/adapters/ser
 import { AuthoredFilesSchema, type AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import { MACHINE_SIZES, machineSizeOf } from '@libs/runtime/contracts/machine-size';
 import { resolveRecipeResources } from '@libs/runtime/run/recipe-resources';
-import { MAX_RECIPE_BYTES, parseRecipe, RECIPE_PATH } from '@libs/runtime/protocol/recipe';
+import { RUNTIME_RECIPE_MAX_BYTES } from '@libs/runtime/contracts/runtime-commands';
+import { parseRecipe, RECIPE_PATH } from '@libs/runtime/protocol/recipe';
 
 import {
     RUNTIME_API_CONFIG,
@@ -74,8 +75,8 @@ export class UpdateEnvironmentRecipeUseCase {
         if (typeof input.content !== 'string' || !input.content.trim()) {
             throw new BadRequestException('Recipe content is required.');
         }
-        if (Buffer.byteLength(input.content, 'utf8') > MAX_RECIPE_BYTES) {
-            throw new BadRequestException(`Recipe exceeds the ${MAX_RECIPE_BYTES} byte limit.`);
+        if (Buffer.byteLength(input.content, 'utf8') > RUNTIME_RECIPE_MAX_BYTES) {
+            throw new BadRequestException(`Recipe exceeds the ${RUNTIME_RECIPE_MAX_BYTES} byte limit.`);
         }
 
         const parsed = parseRecipe(input.content);

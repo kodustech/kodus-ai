@@ -5,7 +5,8 @@ import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 import { AuthoredFilesSchema, type AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import { MAX_WORKSPACE_REPOSITORIES, REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
-import { MAX_RECIPE_BYTES, parseRecipe, RECIPE_PATH } from '@libs/runtime/protocol/recipe';
+import { RUNTIME_RECIPE_MAX_BYTES } from '@libs/runtime/contracts/runtime-commands';
+import { parseRecipe, RECIPE_PATH } from '@libs/runtime/protocol/recipe';
 
 import {
     EnvironmentRepositoryConflictError,
@@ -158,8 +159,8 @@ export class CreateRuntimeEnvironmentUseCase {
 
         let submittedRecipe: SubmittedRecipe | undefined;
         if (input.recipe?.content !== undefined && input.recipe.content.trim() !== '') {
-            if (Buffer.byteLength(input.recipe.content, 'utf8') > MAX_RECIPE_BYTES) {
-                throw new BadRequestException(`Recipe exceeds the ${MAX_RECIPE_BYTES} byte limit.`);
+            if (Buffer.byteLength(input.recipe.content, 'utf8') > RUNTIME_RECIPE_MAX_BYTES) {
+                throw new BadRequestException(`Recipe exceeds the ${RUNTIME_RECIPE_MAX_BYTES} byte limit.`);
             }
             const parsed = parseRecipe(input.recipe.content);
             if (parsed.ok === false) {

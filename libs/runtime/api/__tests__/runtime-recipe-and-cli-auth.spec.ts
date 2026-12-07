@@ -1,6 +1,8 @@
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
 
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { RUNTIME_RECIPE_MAX_BYTES } from '@libs/runtime/contracts/runtime-commands';
+import { CreateRuntimeEnvironmentUseCase } from '../application/use-cases/create-environment.use-case';
 import { UpdateEnvironmentRecipeUseCase } from '../application/use-cases/update-environment-recipe.use-case';
 import { RuntimeCliOrJwtGuard } from '../infrastructure/runtime-cli-auth.guard';
 import { RUNTIME_PRINCIPAL } from '../infrastructure/runtime-reader.guard';
@@ -43,6 +45,39 @@ describe('UpdateEnvironmentRecipeUseCase + RuntimeCliOrJwtGuard regressions', ()
         expect(res.setupRequested).toBe(false);
         expect(setSubmittedRecipe).toHaveBeenCalledTimes(1);
         expect(requestSetup).not.toHaveBeenCalled();
+    });
+
+    it('refuses a recipe over the size limit before storing it', async () => {
+        const setSubmittedRecipe = jest.fn(async () => undefined);
+        const useCase = new UpdateEnvironmentRecipeUseCase(
+            { get: async () => ({ environmentId: ENV_ID, organizationId: ORG, repositoryId: 'repo-1', repositoryName: 'acme/app' }), setSubmittedRecipe } as any,
+            { ensure: async () => undefined } as any,
+            { request: jest.fn() } as any,
+            undefined,
+            { machineSize: { maxPreset: 'xlarge' } },
+        );
+        const content = `version: 1\n# ${'x'.repeat(RUNTIME_RECIPE_MAX_BYTES)}\n`;
+        await expect(useCase.execute({ user: { uuid: KEY_ID, organization: { uuid: ORG } } as any, environmentId: ENV_ID, content, rebuild: false })).rejects.toThrow(
+            `Recipe exceeds the ${RUNTIME_RECIPE_MAX_BYTES} byte limit.`,
+        );
+        expect(setSubmittedRecipe).not.toHaveBeenCalled();
+    });
+
+    it('refuses a new environment whose recipe is over the size limit', async () => {
+        const create = jest.fn();
+        const request = jest.fn();
+        const useCase = new CreateRuntimeEnvironmentUseCase(
+            { create } as any,
+            { list: async () => ({ teamId: TEAM, repositories: [{ repositoryId: 'repo-1', repositoryName: 'acme/app' }] }) } as any,
+            { ensure: async () => undefined } as any,
+            { request } as any,
+        );
+        const content = `version: 1\n# ${'x'.repeat(RUNTIME_RECIPE_MAX_BYTES)}\n`;
+        await expect(useCase.execute({ user: { uuid: KEY_ID, organization: { uuid: ORG } } as any, repositories: [{ repositoryId: 'repo-1' }], recipe: { content } } as any)).rejects.toThrow(
+            `Recipe exceeds the ${RUNTIME_RECIPE_MAX_BYTES} byte limit.`,
+        );
+        expect(create).not.toHaveBeenCalled();
+        expect(request).not.toHaveBeenCalled();
     });
 
     const guardFor = (config: Record<string, unknown>) =>

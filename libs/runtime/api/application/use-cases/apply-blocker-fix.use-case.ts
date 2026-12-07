@@ -11,16 +11,17 @@ import { environmentRepositoryIds, RuntimeEnvironmentMembers } from '../environm
 import type { RuntimeAuthorization } from '../run-access.service';
 import { RuntimeSetupRequester } from '../runtime-setup-requester.service';
 import type { EgressApprovalMode } from '@libs/runtime/contracts/egress';
+import { RUNTIME_RECIPE_MAX_BYTES } from '@libs/runtime/contracts/runtime-commands';
 
 import { ApproveEgressUseCase } from './approve-egress.use-case';
 import { blockerGroups, GetRuntimeEnvironmentUseCase } from './environments.use-cases';
 
 const RECIPE_PATH = '.kodus/workspace.yaml';
-const MAX_RECIPE_BYTES = 64 * 1024;
 
 export type AppliedFix =
     | { action: 'approve_host'; host: string; setupRequested: true }
     | { action: 'retry_setup'; setupRequested: true }
+    | { action: RecipePrAction; setupRequested: true }
     | {
           action: RecipePrAction;
           pullRequest: { number: number; url: string };
@@ -63,7 +64,7 @@ export class ApplyBlockerFixUseCase {
     constructor(
         private readonly environment: GetRuntimeEnvironmentUseCase,
         @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE)
-        private readonly products: Pick<ProductEnvironmentStore, 'get'>,
+        private readonly products: Pick<ProductEnvironmentStore, 'get' | 'setSubmittedRecipe'>,
         @Inject(AuthorizationService)
         private readonly authorization: RuntimeAuthorization,
         private readonly setups: RuntimeSetupRequester,
@@ -179,7 +180,7 @@ export class ApplyBlockerFixUseCase {
                 ...repo,
                 path,
                 sha: head.sha,
-                maxBytes: MAX_RECIPE_BYTES,
+                maxBytes: RUNTIME_RECIPE_MAX_BYTES,
             }),
         );
         if (text === 'unsupported_platform') throw new ServiceUnavailableException('Kodus cannot read files on this platform yet.');
