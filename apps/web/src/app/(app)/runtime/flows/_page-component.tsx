@@ -234,13 +234,21 @@ const ProofAgentPolicyForm = ({
 
     const resolvedMode: ProofAgentMode = useMemo(() => {
         const cfg = paramQuery.data?.configValue;
-        const repoCfg = cfg?.repositories?.[repositoryId];
-        const mode = (repoCfg?.runtimePolicy?.mode?.value ??
-            cfg?.runtimePolicy?.mode?.value) as ProofAgentMode | undefined;
+        const repoEntry = cfg?.repositories?.find(
+            (r) => String(r.id) === String(repositoryId),
+        );
+        const repoConfigs = repoEntry?.configs;
+        const globalConfigs = cfg?.configs;
+        const mode = (repoConfigs?.runtimePolicy?.mode?.value ??
+            globalConfigs?.runtimePolicy?.mode?.value) as
+            | ProofAgentMode
+            | undefined;
         if (mode) return mode;
         const enabled =
-            repoCfg?.runtimeEnabled?.value ?? cfg?.runtimeEnabled?.value;
+            repoConfigs?.runtimeEnabled?.value ??
+            globalConfigs?.runtimeEnabled?.value;
         if (enabled === true) return "manual";
+        if (enabled === false) return "off";
         if (repository?.mode && repository.mode !== "off") return "manual";
         return "off";
     }, [paramQuery.data, repositoryId, repository?.mode]);
@@ -262,11 +270,11 @@ const ProofAgentPolicyForm = ({
                 repositoryId,
             );
         },
-        onSuccess: (_data, next) => {
-            setOptimisticMode(null);
-            void queryClient.invalidateQueries({
+        onSuccess: async (_data, next) => {
+            await queryClient.invalidateQueries({
                 queryKey: ["proof-agent-policy", teamId, repositoryId],
             });
+            setOptimisticMode(null);
             toast({
                 variant: "success",
                 title: "Proof Agent updated",
