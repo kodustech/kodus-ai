@@ -21,6 +21,10 @@ import {
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
 import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
 import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
+import {
+    CheckRunRecord,
+    UnconcludedCheckFilter,
+} from '@libs/automation/domain/automationExecution/interfaces/check-run-record.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import {
     mapSimpleModelsToEntities,
@@ -174,6 +178,78 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
             { uuid, status: AutomationStatus.IN_PROGRESS },
             { updatedAt: new Date() },
         );
+    }
+
+    async findUnconcludedChecks(
+        filter: UnconcludedCheckFilter,
+    ): Promise<AutomationExecutionEntity[]> {
+        // A newer run on the same commit reuses the open GitHub check, and
+        // every Forgejo run on a commit posts under the same id: that run owns
+        // the check now. A newer run still in progress may be about to.
+        const rows = await this.automationExecutionRepository
+            .createQueryBuilder('automation_execution')
+            .where('automation_execution.createdAt >= :createdAfter', {
+                createdAfter: filter.createdAfter,
+            })
+            .andWhere('automation_execution.updatedAt < :settledBefore', {
+                settledBefore: filter.settledBefore,
+            })
+            .andWhere('automation_execution.status IN (:...finished)', {
+                finished: [
+                    AutomationStatus.SUCCESS,
+                    AutomationStatus.PARTIAL_ERROR,
+                    AutomationStatus.ERROR,
+                    AutomationStatus.SKIPPED,
+                ],
+            })
+            .andWhere(
+                `"automation_execution"."dataExecution"->'checkRun'->>'id' IS NOT NULL`,
+            )
+            .andWhere(
+                `"automation_execution"."dataExecution"->'checkRun'->>'concludedAt' IS NULL`,
+            )
+            .andWhere(
+                `COALESCE(("automation_execution"."dataExecution"->'checkRun'->>'sweepAttempts')::int, 0) < :maxAttempts`,
+                { maxAttempts: filter.maxAttempts },
+            )
+            .andWhere(
+                `NOT EXISTS (
+                    SELECT 1 FROM automation_execution newer
+                    WHERE newer.team_automation_id = automation_execution.team_automation_id
+                      AND newer."repositoryId" = automation_execution."repositoryId"
+                      AND newer."pullRequestNumber" = automation_execution."pullRequestNumber"
+                      AND newer."createdAt" > automation_execution."createdAt"
+                      AND (newer.status = :inProgress
+                           OR newer."dataExecution"->'checkRun'->>'id' = automation_execution."dataExecution"->'checkRun'->>'id')
+                )`,
+                { inProgress: AutomationStatus.IN_PROGRESS },
+            )
+            .orderBy('automation_execution.createdAt', 'ASC')
+            .limit(filter.limit)
+            .getMany();
+
+        return mapSimpleModelsToEntities(rows, AutomationExecutionEntity);
+    }
+
+    async mergeCheckRun(
+        uuid: string,
+        patch: Partial<CheckRunRecord>,
+    ): Promise<boolean> {
+        // Raw SQL so `updatedAt` stays put: the heartbeat gate and the
+        // watchdog's grace window both read it.
+        const [updated] = await this.automationExecutionRepository.query(
+            `UPDATE automation_execution
+                SET "dataExecution" = jsonb_set(
+                    COALESCE("dataExecution", '{}'::jsonb),
+                    '{checkRun}',
+                    COALESCE("dataExecution"->'checkRun', '{}'::jsonb) || $2::jsonb
+                )
+              WHERE uuid = $1
+              RETURNING uuid`,
+            [uuid, JSON.stringify(patch)],
+        );
+
+        return Array.isArray(updated) && updated.length > 0;
     }
 
     async delete(uuid: string): Promise<void> {

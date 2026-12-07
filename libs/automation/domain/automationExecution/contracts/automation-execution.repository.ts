@@ -2,6 +2,10 @@ import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/
 
 import { AutomationExecutionEntity } from '../entities/automation-execution.entity';
 import { IAutomationExecution } from '../interfaces/automation-execution.interface';
+import {
+    CheckRunRecord,
+    UnconcludedCheckFilter,
+} from '../interfaces/check-run-record.interface';
 import type { AutomationType } from '../../automation/enum/automation-type';
 
 export const AUTOMATION_EXECUTION_REPOSITORY_TOKEN = Symbol(
@@ -117,6 +121,17 @@ export interface IAutomationExecutionRepository {
     // the "review already running" gate can tell a live run from one whose
     // process died without a terminal update.
     touchInProgress(uuid: string): Promise<void>;
+    // Finished PR reviews whose platform check never got its conclusion,
+    // leaving out any check a newer run on the same PR may still own.
+    findUnconcludedChecks(
+        filter: UnconcludedCheckFilter,
+    ): Promise<AutomationExecutionEntity[]>;
+    // Merges into `dataExecution.checkRun` in one statement, so no other key
+    // is rewritten. Leaves `updatedAt` alone. False when the row is missing.
+    mergeCheckRun(
+        uuid: string,
+        patch: Partial<CheckRunRecord>,
+    ): Promise<boolean>;
     findByPeriodAndTeamAutomationId(
         startDate: Date,
         endDate: Date,
