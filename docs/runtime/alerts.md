@@ -200,7 +200,7 @@ This fix cannot reconstruct alerts lost before producer restart, retract a resul
 
 ## OpenBao (org secrets store)
 
-Runbook (files, health, backup, rotation, open decisions): [self-hosted.md](self-hosted.md) "OpenBao: operate it".
+Runbook (files, health, backup, rotation, break-glass admin, what is still open): [self-hosted.md](self-hosted.md) "OpenBao: operate it".
 
 | Signal | Meaning | Triage |
 | --- | --- | --- |

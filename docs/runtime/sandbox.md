@@ -51,14 +51,19 @@ them to OpenBao; a value never returns to a screen or a log.
   [deprecations](https://openbao.org/community/deprecation/)). Self-hosted default: `static`, a 32-byte key the
   installer generates and keeps outside the database
   ([static seal](https://openbao.org/docs/configuration/seal/static/)); losing it loses the vault, so it goes in the
-  customer's own backup, apart from Postgres. Kodus Cloud: the `awskms` plugin with the AWS KMS key of the deployment.
+  customer's own backup, apart from Postgres. Kodus Cloud: the `awskms` seal through the kms-aws v0.1.1 plugin, baked
+  into the image `docker/openbao/Dockerfile` (checksum pinned, nothing downloaded at start), with the AWS KMS key of the
+  deployment. The seal is its own config file: `docker/openbao/seal/static.hcl` or `awskms.hcl`.
+- HA: `postgresql` storage with `ha_enabled`; a standby node on the same database takes over when the active one
+  stops. One node works as is.
 - Bootstrap: [self-initialization](https://openbao.org/docs/configuration/self-init/) on the first start
-  (`docker/openbao/config/initialize.hcl`): KV v2 at `runtime-kv`, the API's and the hub's policies and AppRoles, and
-  the token role `runtime-claim`. No root token survives it and none is ever printed, and no recovery key is made.
-  An existing store (an upgrade that changed a policy or role, one initialized before the per-claim token, a
-  customer's own Vault) gets the same through `scripts/runtime/openbao-apply-roles.sh`, which needs an admin token
-  that a self-initialized store does not have yet (open decision). Operating it (files, health, backup, rotation,
-  open decisions): [self-hosted.md](self-hosted.md) "OpenBao: operate it".
+  (`docker/openbao/config/initialize.hcl`): KV v2 at `runtime-kv`, the API's and the hub's policies and AppRoles, the
+  break-glass `ops-admin` AppRole, and the token role `runtime-claim`. No root token survives it and none is ever
+  printed, and no recovery key is made. `ops-admin` (15-minute tokens, optionally bound to `BAO_OPS_ADMIN_CIDRS`, no
+  secret path) is how an operator changes an existing store: `scripts/runtime/openbao-apply-roles.sh` (an upgrade
+  that changed a policy or role, a store from before the per-claim token, a customer's own Vault) and
+  `scripts/runtime/openbao-rotate-secret-id.sh`. Operating it (files, health, backup, rotation, what is still open):
+  [self-hosted.md](self-hosted.md) "OpenBao: operate it".
 - Layout: `runtime-kv/data/orgs/<organizationId>/secrets/<secretId>`, the record
   `{value, hosts, organizationId, secretId}`. The injector refuses any other shape, an org or id that is not the
   path's, a value that would break a header, and a host not in `hosts`.
@@ -89,8 +94,9 @@ How a secret reaches a request, and only that request:
    (`/runtime/secrets`, org owner only) writes the value to OpenBao and keeps name, hosts, who and when in the product
    Postgres (`runtime_secrets`), with every change in `runtime_secret_audit`. No answer or log carries the value.
    When OpenBao refuses or cannot be reached, nothing is kept, the API answers 503 and logs
-   `runtime.secrets.vault_unavailable` (operation, org, fixed cause); a request OpenBao cannot have applied (no TLS
-   connection, or 503) is first sent again for about 16 s, to ride out a restart or a failover.
+   `runtime.secrets.vault_unavailable` (operation, org, fixed cause); a request that hit a connection error, 5xx or
+   429 is first sent again for about 16 s, to ride out a restart or a failover (the environment credential write,
+   check-and-set 0, only when OpenBao never got it).
 2. The hub reads the org's secret references from the product Postgres (`runtime_secrets`: id, name, hosts; the
    role `kodus_runtime_secrets_reader` may read those columns and nothing else,
    `scripts/runtime/runtime-secrets-reader-grants.sql`, `RUNTIME_PRODUCT_SECRETS_READ_URL`) and sends them in
