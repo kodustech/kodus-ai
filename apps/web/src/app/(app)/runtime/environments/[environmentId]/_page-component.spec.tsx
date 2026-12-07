@@ -48,6 +48,10 @@ jest.mock("@services/runtime/queries", () => ({
     useProposeInferredRecipe: () => ({ mutate: jest.fn(), isPending: false }),
     useRuntimeEnvironments: () => ({ data: mockEnvironments.data }),
     useRuntimeSettings: () => ({ data: { repositories: [] } }),
+    useUpdateEnvironmentRepository: () => ({
+        mutate: jest.fn(),
+        isPending: false,
+    }),
 }));
 jest.mock("./_components/e2e-suite", () => ({
     EnvironmentSuiteSection: ({ environmentId }: { environmentId: string }) => (

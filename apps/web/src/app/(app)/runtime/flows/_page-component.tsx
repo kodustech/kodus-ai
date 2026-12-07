@@ -7,6 +7,8 @@ import {
     RuntimeErrorState,
 } from "@components/runtime/empty-state";
 import { ProofHeader } from "@components/runtime/proof-header";
+import { RunPolicy } from "@components/runtime/run-policy";
+import { RuntimeSection } from "@components/runtime/section";
 import { StatusChip } from "@components/runtime/status-chip";
 import {
     Command,
@@ -43,17 +45,23 @@ import type {
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { suiteCatalogRequest } from "@services/runtime/api";
-import type { RuntimeEnvironment } from "@services/runtime/contracts";
+import type {
+    RuntimeEnvironment,
+    RuntimeRepositorySettings,
+} from "@services/runtime/contracts";
 import { formatDurationMs, shortSha } from "@services/runtime/format";
 import {
     ENVIRONMENT_SECTION,
     environmentHref,
 } from "@services/runtime/model/environment";
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
+import { draftOf, sameDraft, toPayload } from "@services/runtime/model/rules";
 import {
     useEnvironmentSuite,
     useRuntimeEnvironments,
+    useRuntimeSettings,
     useUpdateEnvironmentSettings,
+    useUpdateRuntimeRepositorySettings,
 } from "@services/runtime/queries";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -158,16 +166,85 @@ const EnvironmentSelect = ({
     );
 };
 
-const FlowsRunBar = ({
+const ProofAgentPolicyForm = ({
+    repositoryId,
+    repository,
+}: {
+    repositoryId: string;
+    repository?: RuntimeRepositorySettings;
+}) => {
+    const initial = draftOf(repository);
+    const [draft, setDraft] = useState(initial);
+    const update = useUpdateRuntimeRepositorySettings();
+    const canEdit = usePermission(
+        Action.Update,
+        ResourceType.CodeReviewSettings,
+        repositoryId,
+    );
+    const payload = toPayload(draft);
+    const dirty = !sameDraft(draft, initial);
+
+    const save = () => {
+        if (!payload.ok) return;
+        update.mutate(
+            { repositoryId, ...payload.body },
+            {
+                onSuccess: () =>
+                    toast({
+                        variant: "success",
+                        title: "Proof Agent settings saved",
+                    }),
+                onError: (error) =>
+                    toast({
+                        variant: "danger",
+                        title: "Couldn't save Proof Agent settings",
+                        description: runtimeErrorMessage(error, {
+                            fallback: "Try again in a moment.",
+                        }),
+                    }),
+            },
+        );
+    };
+
+    return (
+        <div className="flex flex-col gap-3">
+            <RunPolicy
+                draft={draft}
+                onChange={setDraft}
+                disabled={!canEdit || update.isPending}
+            />
+            <div className="flex flex-wrap items-center justify-end gap-3">
+                {dirty && !payload.ok && (
+                    <p className="text-warning mr-auto text-sm" role="status">
+                        {payload.error}
+                    </p>
+                )}
+                <Page.SaveActions
+                    isDirty={dirty}
+                    isSaving={update.isPending}
+                    canSave={canEdit && payload.ok}
+                    onReset={() => setDraft(initial)}
+                    onSave={save}
+                    saveLabel="Save Proof Agent settings"
+                />
+            </div>
+        </div>
+    );
+};
+
+const ProofSettingsTab = ({
     environmentId,
+    repositoryId,
     canManage,
 }: {
     environmentId: string;
+    repositoryId?: string;
     canManage: boolean;
 }) => {
     const suiteQuery = useEnvironmentSuite(environmentId);
     const suite = suiteQuery.data;
     const update = useUpdateEnvironmentSettings();
+    const runtimeSettings = useRuntimeSettings();
 
     const [ciOn, setCiOn] = useState(suite?.ci.enabled ?? false);
     const [selectionOn, setSelectionOn] = useState(
@@ -179,8 +256,6 @@ const FlowsRunBar = ({
         setCiOn(suite.ci.enabled);
         setSelectionOn(suite.selection.enabled);
     }, [suite]);
-
-    if (!suite?.recipe) return null;
 
     const savePatch = (
         patch: { suiteSelection?: boolean; suiteCi?: boolean },
@@ -225,73 +300,123 @@ const FlowsRunBar = ({
     };
 
     const runnerLabel =
-        suite.recipe.runner === "cypress"
+        suite?.recipe?.runner === "cypress"
             ? "Cypress"
-            : suite.recipe.runner === "playwright"
+            : suite?.recipe?.runner === "playwright"
               ? "Playwright"
               : "Custom";
 
+    const repoSettings = repositoryId
+        ? runtimeSettings.data?.repositories.find(
+              (r) => r.repositoryId === repositoryId,
+          )
+        : undefined;
+
     return (
-        <div
-            aria-label="Flows run settings"
-            className="border-card-lv3/60 bg-card-lv1 flex flex-wrap items-center justify-between gap-4 rounded-xl border px-4 py-3">
-            <div className="flex flex-wrap items-center gap-6">
-                <div className="flex items-center gap-2.5">
-                    <Switch
-                        id="flows-bar-ci"
-                        size="sm"
-                        checked={ciOn}
-                        onCheckedChange={toggleCi}
-                        disabled={!canManage || update.isPending}
-                    />
-                    <div className="flex flex-col">
-                        <Label
-                            htmlFor="flows-bar-ci"
-                            className="cursor-pointer text-xs font-medium">
-                            Run Flows on every PR
-                        </Label>
-                        <span className="text-text-tertiary text-[11px]">
-                            Auto-run specs as a GitHub check
-                        </span>
+        <div className="flex flex-col gap-5">
+            <RuntimeSection
+                id="proof-flows-routing"
+                title="Proof Flows (E2E suite)"
+                description="Decide when this environment's test suite runs on pull requests."
+                aside={
+                    <NextLink
+                        href={environmentHref(
+                            environmentId,
+                            ENVIRONMENT_SECTION.recipe,
+                        )}
+                        className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors">
+                        Environment &amp; recipe
+                        <ArrowUpRightIcon className="size-3.5" />
+                    </NextLink>
+                }>
+                {suiteQuery.isPending ? (
+                    <Skeleton className="h-20 w-full rounded-xl" />
+                ) : !suite?.recipe ? (
+                    <p className="text-text-secondary text-sm">
+                        No suite command configured in this environment&apos;s
+                        recipe yet.
+                    </p>
+                ) : (
+                    <div className="divide-card-lv3/40 flex flex-col divide-y">
+                        <div className="flex items-center justify-between gap-4 py-3 first:pt-0">
+                            <div className="flex flex-col gap-0.5">
+                                <Label
+                                    htmlFor="flows-settings-ci"
+                                    className="cursor-pointer text-sm font-medium">
+                                    Run Flows on every PR
+                                </Label>
+                                <span className="text-text-tertiary text-xs">
+                                    Automatically run specs as a GitHub check on
+                                    pull requests.
+                                </span>
+                            </div>
+                            <Switch
+                                id="flows-settings-ci"
+                                size="sm"
+                                checked={ciOn}
+                                onCheckedChange={toggleCi}
+                                disabled={!canManage || update.isPending}
+                            />
+                        </div>
+                        <div className="flex items-center justify-between gap-4 py-3">
+                            <div className="flex flex-col gap-0.5">
+                                <Label
+                                    htmlFor="flows-settings-selection"
+                                    className="cursor-pointer text-sm font-medium">
+                                    Only affected specs
+                                </Label>
+                                <span className="text-text-tertiary text-xs">
+                                    Skip specs untouched by the PR diff using
+                                    the 24h main baseline.
+                                </span>
+                            </div>
+                            <Switch
+                                id="flows-settings-selection"
+                                size="sm"
+                                checked={selectionOn}
+                                onCheckedChange={toggleSelection}
+                                disabled={!canManage || update.isPending}
+                            />
+                        </div>
+                        <div className="text-text-tertiary flex flex-wrap items-center justify-between gap-2 pt-3 text-xs">
+                            <span>
+                                Runner: {runnerLabel}
+                                {suite.recipe.maxShards
+                                    ? ` · up to ${suite.recipe.maxShards} shards`
+                                    : ""}
+                            </span>
+                            <span>
+                                Manual trigger: <code>@kody proof</code>
+                            </span>
+                        </div>
                     </div>
-                </div>
-                <div className="flex items-center gap-2.5">
-                    <Switch
-                        id="flows-bar-selection"
-                        size="sm"
-                        checked={selectionOn}
-                        onCheckedChange={toggleSelection}
-                        disabled={!canManage || update.isPending}
+                )}
+            </RuntimeSection>
+
+            <RuntimeSection
+                id="proof-agent-routing"
+                title="Proof Agent"
+                description="Choose when Kody's AI agent boots this environment to verify PR changes beyond your existing test suite.">
+                {!repositoryId ? (
+                    <p className="text-text-secondary text-sm">
+                        Select an environment linked to a repository to
+                        configure Proof Agent rules.
+                    </p>
+                ) : runtimeSettings.isPending ? (
+                    <Skeleton className="h-28 w-full rounded-xl" />
+                ) : runtimeSettings.isError || !runtimeSettings.data ? (
+                    <RuntimeErrorState
+                        title="Could not load Proof Agent settings"
+                        onRetry={() => void runtimeSettings.refetch()}
                     />
-                    <div className="flex flex-col">
-                        <Label
-                            htmlFor="flows-bar-selection"
-                            className="cursor-pointer text-xs font-medium">
-                            Only affected specs
-                        </Label>
-                        <span className="text-text-tertiary text-[11px]">
-                            Skip specs untouched by the PR
-                        </span>
-                    </div>
-                </div>
-            </div>
-            <div className="flex items-center gap-3">
-                <span className="text-text-tertiary text-xs">
-                    Runner: {runnerLabel}
-                    {suite.recipe.maxShards
-                        ? ` · up to ${suite.recipe.maxShards} hosts`
-                        : ""}
-                </span>
-                <NextLink
-                    href={environmentHref(
-                        environmentId,
-                        ENVIRONMENT_SECTION.recipe,
-                    )}
-                    className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors">
-                    Edit command
-                    <ArrowUpRightIcon className="size-3.5" />
-                </NextLink>
-            </div>
+                ) : (
+                    <ProofAgentPolicyForm
+                        key={JSON.stringify([repositoryId, repoSettings])}
+                        repositoryId={repositoryId}
+                        repository={repoSettings}
+                    />
+                )}
+            </RuntimeSection>
         </div>
     );
 };
@@ -489,7 +614,9 @@ export const ProofFlowsPage = () => {
     const [selectedEnv, setSelectedEnv] = useQueryState("env");
     const [tab, setTab] = useQueryState(
         "tab",
-        parseAsStringLiteral(["flows", "runs"] as const).withDefault("flows"),
+        parseAsStringLiteral(["flows", "runs", "settings"] as const).withDefault(
+            "flows",
+        ),
     );
 
     const envList = environments.data ?? [];
@@ -574,13 +701,6 @@ export const ProofFlowsPage = () => {
                             )}
                         </div>
 
-                        {activeEnvId && (
-                            <FlowsRunBar
-                                environmentId={activeEnvId}
-                                canManage={canManage}
-                            />
-                        )}
-
                         <LinkTabs
                             aria-label="Proof Flows views"
                             className="shadow-none">
@@ -602,6 +722,15 @@ export const ProofFlowsPage = () => {
                                 }}>
                                 Runs
                             </LinkTab>
+                            <LinkTab
+                                href="?tab=settings"
+                                active={tab === "settings"}
+                                onClick={(event) => {
+                                    event.preventDefault();
+                                    void setTab("settings");
+                                }}>
+                                Settings
+                            </LinkTab>
                         </LinkTabs>
 
                         {activeEnvId && tab === "flows" && (
@@ -614,6 +743,13 @@ export const ProofFlowsPage = () => {
                         )}
                         {activeEnvId && tab === "runs" && (
                             <SuiteRunsHistory environmentId={activeEnvId} />
+                        )}
+                        {activeEnvId && tab === "settings" && (
+                            <ProofSettingsTab
+                                environmentId={activeEnvId}
+                                repositoryId={activeEnv?.repositoryId}
+                                canManage={canManage}
+                            />
                         )}
                     </>
                 )}

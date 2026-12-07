@@ -26,6 +26,8 @@ import { Link } from "@components/ui/link";
 import { LinkTab, LinkTabs } from "@components/ui/link-tabs";
 import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
+import { Switch } from "@components/ui/switch";
+import { toast } from "@components/ui/toaster/use-toast";
 import {
     Table,
     TableBody,
@@ -62,12 +64,14 @@ import {
     useRuntimeEnvironment,
     useRuntimeEnvironments,
     useRuntimeSettings,
+    useUpdateEnvironmentRepository,
 } from "@services/runtime/queries";
 import { isSelfHosted } from "src/core/utils/self-hosted";
 import { decodeRouteParam } from "@services/runtime/route-params";
 import {
     ActivityIcon,
     ArrowLeftIcon,
+    ArrowUpRightIcon,
     CloudIcon,
     ExternalLinkIcon,
     ServerIcon,
@@ -84,6 +88,81 @@ import { EnvironmentConfigurationPanels } from "./_components/configuration";
 import { EnvironmentRecipeEditor } from "./_components/recipe-editor";
 import { EnvironmentRepositories } from "./_components/repositories";
 import { WarmPool } from "./_components/warm-pool";
+
+const EnvironmentPowerSection = ({
+    environmentId,
+    primaryRepositoryId,
+    triggers,
+    canManage,
+}: {
+    environmentId: string;
+    primaryRepositoryId: string;
+    triggers: boolean;
+    canManage: boolean;
+}) => {
+    const update = useUpdateEnvironmentRepository();
+    const enabled = update.isPending
+        ? (update.variables?.triggers ?? triggers)
+        : triggers;
+
+    return (
+        <RuntimeSection
+            id="environment-status"
+            title="Environment status"
+            description="Control whether pull requests can boot this environment."
+            aside={
+                <NextLink
+                    href={`/runtime/flows?env=${encodeURIComponent(environmentId)}&tab=settings`}
+                    className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors">
+                    Proof settings
+                    <ArrowUpRightIcon className="size-3.5" />
+                </NextLink>
+            }>
+            <div className="flex items-center justify-between gap-4">
+                <div className="flex flex-col gap-0.5">
+                    <span className="text-text-primary text-sm font-medium">
+                        {enabled ? "On (boot on demand)" : "Off (paused)"}
+                    </span>
+                    <span className="text-text-tertiary text-xs">
+                        {enabled
+                            ? "Boots automatically when Proof Flows, Proof Agent, or Preview requests it."
+                            : "Pull requests will not boot this environment until turned back on."}
+                    </span>
+                </div>
+                <Switch
+                    size="sm"
+                    checked={enabled}
+                    loading={update.isPending}
+                    disabled={!canManage || update.isPending}
+                    aria-label="Enable environment for pull requests"
+                    onCheckedChange={(next) =>
+                        update.mutate(
+                            {
+                                environmentId,
+                                repositoryId: primaryRepositoryId,
+                                triggers: next,
+                            },
+                            {
+                                onSuccess: () =>
+                                    toast({
+                                        variant: "success",
+                                        title: next
+                                            ? "Environment enabled"
+                                            : "Environment paused",
+                                    }),
+                                onError: () =>
+                                    toast({
+                                        variant: "danger",
+                                        title: "Couldn't update environment status",
+                                    }),
+                            },
+                        )
+                    }
+                />
+            </div>
+        </RuntimeSection>
+    );
+};
 
 /** Screen 4's summary on the environment page: the blockers Kody hit, the frequent ones first. */
 const BlockersSummary = ({
@@ -449,6 +528,25 @@ export const EnvironmentDetailPage = ({
                             }>
                             <div className="grid items-start gap-4 @min-[62rem]:grid-cols-[minmax(0,1fr)_21rem]">
                                 <div className="flex min-w-0 flex-col gap-4">
+                                    {(() => {
+                                        const primaryRepo =
+                                            repositories.find(
+                                                (r) => r.role === "primary",
+                                            ) ?? repositories[0];
+                                        if (!primaryRepo) return null;
+                                        return (
+                                            <EnvironmentPowerSection
+                                                environmentId={
+                                                    env.environmentId
+                                                }
+                                                primaryRepositoryId={
+                                                    primaryRepo.repositoryId
+                                                }
+                                                triggers={primaryRepo.triggers}
+                                                canManage={canManageRuntime}
+                                            />
+                                        );
+                                    })()}
                                     {env.repositories && (
                                         <EnvironmentRepositories
                                             env={env}

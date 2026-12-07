@@ -558,47 +558,6 @@ function RoutingSettings() {
     };
     const submit = () =>
         reviewDirty ? form.handleSubmit(save)() : save(form.getValues());
-    const runtimeRouting = showRuntime && (
-        <Card
-            id="runtime-routing"
-            color="lv1"
-            role="region"
-            aria-labelledby="runtime-routing-heading"
-            className="border-card-lv3/60 scroll-mt-32 border">
-            <CardHeader className="border-card-lv3/45 flex-row flex-wrap items-start justify-between gap-4 border-b px-5 py-4 sm:px-6">
-                <div className="flex flex-col gap-0.5">
-                    <Heading variant="h3" id="runtime-routing-heading">
-                        Proof
-                    </Heading>
-                    <p className="text-text-secondary text-sm">
-                        {runtimePolicySummary(currentRuntimePolicy.policy)}
-                    </p>
-                </div>
-                <div className="flex items-center gap-2">
-                    <Link
-                        href="/runtime/flows"
-                        noHoverUnderline
-                        className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
-                        Flows
-                        <ArrowUpRight className="size-3.5" />
-                    </Link>
-                    <Link
-                        href="/runtime/environments"
-                        noHoverUnderline
-                        className="border-card-lv3/50 bg-card-lv2/70 text-text-secondary hover:bg-card-lv2 hover:text-text-primary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors">
-                        Environments
-                        <ArrowUpRight className="size-3.5" />
-                    </Link>
-                </div>
-            </CardHeader>
-            <CardContent className="px-5 py-4 sm:px-6">
-                <ProofPolicyControl
-                    disabled={!canEdit || saving}
-                    policy={currentRuntimePolicy}
-                />
-            </CardContent>
-        </Card>
-    );
 
     if (
         (!llmConfigStatus && isCheckingProvider) ||
@@ -611,7 +570,6 @@ function RoutingSettings() {
                 </Page.Header>
                 <Page.Content>
                     <Spinner />
-                    {runtimeRouting}
                 </Page.Content>
             </Page.Root>
         );
@@ -703,7 +661,6 @@ function RoutingSettings() {
                             )}
                         </CardContent>
                     </Card>
-                    {runtimeRouting}
                 </Page.Content>
             </Page.Root>
         );
@@ -714,9 +671,7 @@ function RoutingSettings() {
                 <Page.TitleContainer>
                     <Page.Title>Routing</Page.Title>
                     <Page.Description>
-                        {showRuntime
-                            ? "Choose how Kody reviews and tests each PR."
-                            : "Choose how Kody reviews each PR."}
+                        Choose how Kody reviews each PR.
                     </Page.Description>
                 </Page.TitleContainer>
                 <Page.SaveActions
@@ -731,21 +686,8 @@ function RoutingSettings() {
                                 !organization.validationError))
                     }
                     onSave={submit}
-                    onReset={reset}>
-                    {showRuntime && (
-                        <RoutingPrPreview
-                            routing={routing}
-                            riskModel={
-                                globalScope && organization.ready
-                                    ? organization.effectiveModel(
-                                          "riskAssessment",
-                                      ).label
-                                    : routing.riskModel
-                            }
-                            runtime={currentRuntimePolicy}
-                        />
-                    )}
-                </Page.SaveActions>
+                    onReset={reset}
+                />
             </Page.Header>
             <Page.Content className="gap-7">
                 <CentralizedConfigReadOnlyAlert />
@@ -755,9 +697,7 @@ function RoutingSettings() {
                             Pull request behavior
                         </h2>
                         <p className="text-text-secondary text-xs">
-                            {showRuntime
-                                ? "Decides which review depth and Proof checks run when a PR opens."
-                                : "Decides which review depth runs when a PR opens."}
+                            Decides which review depth runs when a PR opens.
                         </p>
                     </div>
                     <Card
@@ -950,7 +890,6 @@ function RoutingSettings() {
                             </details>
                         </CardContent>
                     </Card>
-                    {runtimeRouting}
                 </section>
                 <section className="flex flex-col gap-4">
                     <div className="flex flex-col gap-0.5">
@@ -959,9 +898,7 @@ function RoutingSettings() {
                         </h2>
                         <p className="text-text-secondary text-xs">
                             {globalScope
-                                ? showRuntime
-                                    ? "Organization-wide models that power the review modes and Proof above."
-                                    : "Organization-wide models that power the review modes above."
+                                ? "Organization-wide models that power the review modes above."
                                 : "Inherited from Global. Override a single review model for this scope below."}
                         </p>
                     </div>
