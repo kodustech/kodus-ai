@@ -108,9 +108,10 @@ How a secret reaches a request, and only that request:
    `claim.secrets.token_unminted`. The hub records the token's accessor (never the token) with the claim
    (`runtime.runtime_claim_token_accessors`, migration 76; a mint whose accessor cannot be recorded revokes the token
    and the claim starts without it), and any replica revokes it when the claim leaves its live states
-   (`claim.secrets.token_unrevoked` when that fails: the row stays). At start the hub revokes the tokens of claims
-   that ended, or vanished, while no replica could (`claim.secrets.tokens_swept`) and drops the rows of expired
-   tokens; the TTL stays the backstop. No token is ever logged. Never to the PR side of a
+   (`claim.secrets.token_unrevoked` when that fails: the row stays). At start, then every
+   `RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS` (default 300), the hub revokes the tokens of claims that ended, or
+   vanished, while no replica could (`claim.secrets.tokens_swept`) and drops the rows of expired tokens; a mint whose
+   claim ended while the token was created revokes it at once (`claim_ended`). The TTL stays the backstop. No token is ever logged. Never to the PR side of a
    fork, nor of a pull request a bot account opened (Dependabot, Renovate, a GitHub App: code nobody in the org
    reviewed; the product reads the author from the Git API and the worker marks the claim `forkPullRequest`, Run and
    suite shards alike, with no maintainer approval asked); to a sandbox only when its caller opens it with `secrets: true` (a review sandbox holds any PR's code).
@@ -171,12 +172,14 @@ Later, optionally: OpenBao's PKI engine could issue cell certificates and keep t
 Self-initialization leaves no root token and no recovery keys, so the break-glass identity is the AppRole
 `kodus-runtime-admin` (`docker/openbao/policies/kodus-runtime-admin.hcl`), created at the first start from
 `admin-role-id` and `admin-secret-id` in the secrets directory. After that first start the operator moves
-`admin-secret-id` offline, next to the unseal key; OpenBao never reads it again. The admin reads no secret (nothing on
-`runtime-kv` or `identity`, no sudo): it may rotate and destroy the secret ids of `kodus-runtime-api`,
+`admin-secret-id` offline, next to the unseal key; OpenBao never reads it again. Treat it as root-equivalent while it
+is held. Its policy names no secret path directly (nothing on `runtime-kv` or `identity`, no sudo), but it may rotate and destroy the secret ids of `kodus-runtime-api`,
 `kodus-runtime-hub` and `kodus-runtime-admin`, change those roles, rewrite the `kodus-runtime-*` policies and the
 `runtime-claim` token role, delete the legacy `runtime-org-*`/`runtime-binding-*` policies and the shared injector
-AppRole, and revoke or look up a token by accessor. Because it can rewrite the runtime policies, whoever holds it can
-widen them: keep it offline and rotate it after each use.
+AppRole, and revoke or look up a token by accessor. Because it can rewrite the `kodus-runtime-*` policies and update
+its own role, whoever holds it can grant itself any read, every org's secrets included: keep it offline and rotate it
+after each use. In dev, `scripts/runtime/dev-openbao.sh` writes it to `.runtime-openbao/`, the directory only the
+OpenBao containers mount, never to `.runtime-certs/`, which the API, hub and worker mount.
 
 `scripts/runtime/openbao-admin.sh` (env `BAO_ADDR`, `BAO_CACERT`, `BAO_ADMIN_ROLE_ID_FILE`, `BAO_ADMIN_SECRET_ID_FILE`;
 prints no token or secret id):
@@ -194,6 +197,13 @@ has no identity that may change a policy and no root or recovery key to make one
 Re-create it: stop OpenBao, drop and re-create the `kodus_openbao` database (`docker/openbao/create-database.sql`),
 write the six AppRole files, start it, and have each org owner enter the Runtime secrets again (the product keeps only
 names and hosts). Proven on a real OpenBao: `libs/runtime/api/__tests__/openbao-admin.integration.spec.ts`.
+
+The hub refuses to start on a store still on that old per-org model: at start it reads a claim entity
+(`identity/entity/name/runtime-claim-preflight`, 404 expected) and the auth mounts (`sys/auth`), and a 403 on either
+stops it with an error naming this section and `scripts/runtime/openbao-claim-tokens-migrate.sh`, instead of starting
+every claim with no secrets. An OpenBao it cannot reach at start is only logged (`claim.secrets.model_unchecked`), and
+the first mint checks again; a mint on an old store fails with `openbao_old_claim_model`. With `RUNTIME_OPENBAO_ADDR`
+unset the hub contacts no OpenBao and claims carry no secrets token, as before.
 
 ## Steps
 

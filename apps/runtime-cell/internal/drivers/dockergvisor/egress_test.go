@@ -195,3 +195,24 @@ func TestBoundHostRefusesAnotherOrgsClaim(t *testing.T) {
 		t.Fatalf("the bound org's claim: %v", err)
 	}
 }
+
+// CVE-2024-29018: on Docker before 26 an internal network's embedded DNS forwards names to the host's resolvers, a
+// path around the cell's egress. preflight reported it, but the driver started anyway; it refuses to now, and an
+// engine whose version cannot be read is refused too.
+func TestDriverRefusesDockerOlderThan26AtStart(t *testing.T) {
+	for _, v := range []string{"25.0.5", "24.0.9", "garbage"} {
+		docker := newMemDocker()
+		docker.engineVersion = v
+		_, err := New(context.Background(), docker, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir()})
+		if err == nil || !strings.Contains(err.Error(), "CVE-2024-29018") {
+			t.Fatalf("engine %s: err = %v, want a refusal naming CVE-2024-29018", v, err)
+		}
+	}
+	for _, v := range []string{"26.0.0", "28.1.1+dfsg"} {
+		docker := newMemDocker()
+		docker.engineVersion = v
+		if _, err := New(context.Background(), docker, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir()}); err != nil {
+			t.Fatalf("engine %s refused: %v", v, err)
+		}
+	}
+}

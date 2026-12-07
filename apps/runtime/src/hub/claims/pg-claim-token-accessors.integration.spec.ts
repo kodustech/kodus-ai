@@ -60,4 +60,13 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         expect(await store.ofClaim('live')).toEqual([]);
         expect(await store.ofClaim('ended')).toEqual([]);
     });
+
+    it('a mint re-reads whether its claim is still live: pending is, released or gone is not', async () => {
+        const live = `it-live-${randomUUID()}`;
+        await claim(live);
+        expect(await store.claimLive(live)).toBe(true);
+        expect(await hub.transitionClaim(live, ['pending'], 'released', { reason: 'released' } as never)).toBe(true);
+        expect(await store.claimLive(live)).toBe(false);
+        expect(await store.claimLive(`it-missing-${randomUUID()}`)).toBe(false);
+    });
 });

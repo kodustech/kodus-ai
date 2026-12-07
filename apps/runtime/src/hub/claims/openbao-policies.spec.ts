@@ -77,7 +77,7 @@ describe('OpenBao as shipped: a stolen hub credential reads org secrets through 
     });
 });
 
-describe('OpenBao as shipped: a break-glass admin AppRole that reads no secret', () => {
+describe('OpenBao as shipped: a break-glass admin AppRole, root-equivalent while held (keep it offline, rotate it after use)', () => {
     const RUNTIME_ROLES = ['kodus-runtime-admin', 'kodus-runtime-api', 'kodus-runtime-hub'];
 
     it('the self-initialization creates the admin AppRole from files the installer writes, and loads its policy', () => {
@@ -89,7 +89,7 @@ describe('OpenBao as shipped: a break-glass admin AppRole that reads no secret',
         expect(requests[requests.length - 1].body.attributes.path).toBe('auth/approle/role/kodus-runtime-hub/custom-secret-id');
     });
 
-    it('touches only the runtime AppRoles, the runtime policies, the claim token role and tokens by accessor; never a secret, never sudo', () => {
+    it('touches only the runtime AppRoles, the runtime policies, the claim token role and tokens by accessor; no direct secret path, no sudo (rewriting a runtime policy is how it could reach one)', () => {
         const admin = policy('kodus-runtime-admin');
         for (const p of admin) {
             expect(p.capabilities).not.toEqual(expect.arrayContaining(['sudo']));

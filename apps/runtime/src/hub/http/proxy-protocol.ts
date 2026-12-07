@@ -9,10 +9,15 @@ import { BlockList, isIP, type Socket } from 'net';
  * before and is known by its socket address. Off by default.
  */
 
-/** v1 is at most 107 bytes; v2 a 16-byte head and up to 216 bytes of addresses for TCP over IPv6. */
+/**
+ * v1 is at most 107 bytes. v2 is a 16-byte head, the addresses (12 bytes for TCP over IPv4, 36 over IPv6) and then TLVs
+ * a proxy may append (a load balancer's endpoint id, a unique connection id, TLS details): the hub reads none of them
+ * and skips each, but a header that stated only addresses would drop every connection from such a proxy. 1 KiB is
+ * room for what proxies send while still bounding what the hub buffers before the header ends.
+ */
 const V1_MAX = 107;
 const V2_SIGNATURE = Buffer.from([0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a]);
-const V2_MAX_ADDRESSES = 216;
+const V2_MAX_PAYLOAD = 1024;
 /** How long a proxy has to send its header once connected. */
 export const PROXY_HEADER_TIMEOUT_MS = 5_000;
 
@@ -31,12 +36,13 @@ export function parseProxyHeader(buf: Buffer): ProxyHeader | 'more' | 'invalid' 
         const command = buf[12] & 0x0f;
         const family = buf[13] >> 4;
         const length = buf.readUInt16BE(14);
-        if (version !== 2 || command > 1 || length > V2_MAX_ADDRESSES) return 'invalid';
+        if (version !== 2 || command > 1 || length > V2_MAX_PAYLOAD) return 'invalid';
         if (buf.length < 16 + length) return 'more';
         const consumed = 16 + length;
         if (command === 0) return { consumed };
-        if (family === 1 && length >= 12) return { consumed, address: [...buf.subarray(16, 20)].join('.') };
+        if (family === 1 && length >= 12) return tlvsFit(buf, 16 + 12, consumed) ? { consumed, address: [...buf.subarray(16, 20)].join('.') } : 'invalid';
         if (family === 2 && length >= 36) {
+            if (!tlvsFit(buf, 16 + 36, consumed)) return 'invalid';
             const groups: string[] = [];
             for (let i = 0; i < 8; i++) groups.push(buf.readUInt16BE(16 + i * 2).toString(16));
             return { consumed, address: groups.join(':') };
@@ -56,6 +62,16 @@ export function parseProxyHeader(buf: Buffer): ProxyHeader | 'more' | 'invalid' 
     const address = parts[2];
     if (isIP(address) !== (parts[1] === 'TCP4' ? 4 : 6)) return 'invalid';
     return { consumed: end + 2, address };
+}
+
+/** Whether buf[from, end) is whole TLVs (a type byte, a 2-byte length, that many bytes), each skipped unread. */
+function tlvsFit(buf: Buffer, from: number, end: number): boolean {
+    let at = from;
+    while (at < end) {
+        if (at + 3 > end) return false;
+        at += 3 + buf.readUInt16BE(at + 1);
+    }
+    return at === end;
 }
 
 /** The proxies RUNTIME_HUB_PROXY_PROTOCOL_FROM names (addresses or CIDRs); throws on anything else. */

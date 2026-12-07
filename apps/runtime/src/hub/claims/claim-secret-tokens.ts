@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { readFileSync, statSync } from 'fs';
 import { request as httpsRequest } from 'https';
 
+import { requireEnvInt } from '@libs/runtime/contracts/env-int';
 import { parsedJson } from '@libs/runtime/contracts/json-text';
 
 /**
@@ -9,8 +10,8 @@ import { parsedJson } from '@libs/runtime/contracts/json-text';
  * whose acquire carries secrets, its policy reading that claim's org alone, and revokes it when the claim ends. The
  * cell holds no standing identity on the shared store, so a compromised cell reads what its own claims' orgs hold, for
  * the claim's lifetime, and nothing else. A token lives in memory only: never in Postgres, never in a log. Its accessor
- * (which cannot be used as a token) is recorded with the claim (ClaimTokenAccessorStore), so any replica revokes it and a
- * restart revokes those of claims that ended meanwhile (`sweep`).
+ * (which cannot be used as a token) is recorded with the claim (ClaimTokenAccessorStore), so any replica revokes it, and
+ * the sweep (at start, then every RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS) revokes those of claims that ended meanwhile.
  */
 export interface ClaimSecretTokens {
     /** A token whose policy reads `organizationId`'s secrets and that ends after `ttlSeconds` (revoked earlier by `revoke`). */
@@ -26,6 +27,8 @@ export interface ClaimTokenAccessorStore {
     remove(claimId: string, accessors: readonly string[]): Promise<void>;
     /** Accessors whose claim left its live states (or is gone), and those whose token already expired (`expired`). */
     ended(now: Date, limit: number): Promise<Array<{ claimId: string; accessor: string; expired: boolean }>>;
+    /** The claim is still in a live state (re-read after `add`: a release may have revoked before the row existed). */
+    claimLive(claimId: string): Promise<boolean>;
 }
 
 /** A store for one process alone (a hub without Postgres in tests): a restart forgets it, and the TTL is the backstop. */
@@ -41,6 +44,8 @@ export function processAccessorStore(): ClaimTokenAccessorStore {
         },
         ended: async (now, limit) =>
             [...rows.entries()].flatMap(([claimId, m]) => [...m.entries()].filter(([, at]) => at <= now).map(([accessor]) => ({ claimId, accessor, expired: true }))).slice(0, limit),
+        // It knows no claim state: the claim's own revoke and the TTL end the token.
+        claimLive: async () => true,
     };
 }
 
@@ -62,9 +67,13 @@ export function claimTokenTtlSeconds(hardExpiresAt: Date, now: Date): number {
     return Math.min(CLAIM_TOKEN_MAX_SECONDS, Math.max(60, untilCeiling) + CLAIM_TOKEN_SLACK_SECONDS);
 }
 
+/** The KV v2 mount the static claim policies read (docker/openbao/policies/kodus-runtime-claim-*.hcl). */
+export const CLAIM_SECRETS_MOUNT = 'runtime-kv';
+
 export interface OpenBaoClaimTokensConfig {
     /** https origin, e.g. https://runtime-openbao:8200. */
     address: string;
+    /** Always CLAIM_SECRETS_MOUNT: RUNTIME_OPENBAO_MOUNT may only repeat it. */
     mount: string;
     /** PEM of the CA that signs OpenBao's certificate; undefined: the system roots. */
     ca?: string;
@@ -72,7 +81,12 @@ export interface OpenBaoClaimTokensConfig {
     roleIdFile: string;
     secretIdFile: string;
     timeoutMs: number;
+    /** How often the hub revokes the tokens of claims that ended without their revoke (RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS). */
+    sweepEveryMs: number;
 }
+
+/** The claim token sweep's default interval: a token outlives its ended claim by at most this (plus a sweep's duration). */
+export const CLAIM_TOKEN_SWEEP_DEFAULT_SECONDS = 5 * 60;
 
 /** RUNTIME_OPENBAO_* of the hub; undefined when the address is not set (claims then carry no secret token). */
 export function loadOpenBaoClaimTokensConfig(env: NodeJS.ProcessEnv = process.env): OpenBaoClaimTokensConfig | undefined {
@@ -85,10 +99,12 @@ export function loadOpenBaoClaimTokensConfig(env: NodeJS.ProcessEnv = process.en
     const roleIdFile = env.RUNTIME_OPENBAO_ROLE_ID_FILE?.trim();
     const secretIdFile = env.RUNTIME_OPENBAO_SECRET_ID_FILE?.trim();
     if (!roleIdFile || !secretIdFile) throw new Error('RUNTIME_OPENBAO_ROLE_ID_FILE and RUNTIME_OPENBAO_SECRET_ID_FILE are required with RUNTIME_OPENBAO_ADDR');
-    const mount = env.RUNTIME_OPENBAO_MOUNT?.trim() || 'runtime-kv';
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(mount)) throw new Error('RUNTIME_OPENBAO_MOUNT is not a mount name');
+    // The claim policies (docker/openbao/policies) hard-code the mount: a token minted for another would read nothing.
+    const mount = env.RUNTIME_OPENBAO_MOUNT?.trim() || CLAIM_SECRETS_MOUNT;
+    if (mount !== CLAIM_SECRETS_MOUNT) throw new Error(`RUNTIME_OPENBAO_MOUNT must be ${CLAIM_SECRETS_MOUNT} (or unset): the shipped claim policies read that mount only`);
     const caFile = env.RUNTIME_OPENBAO_CA_FILE?.trim();
-    return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), roleIdFile, secretIdFile, timeoutMs: 5_000 };
+    return { address: url.origin, mount, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}), roleIdFile, secretIdFile, timeoutMs: 5_000,
+        sweepEveryMs: requireEnvInt('RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS', env.RUNTIME_OPENBAO_CLAIM_TOKEN_SWEEP_SECONDS, CLAIM_TOKEN_SWEEP_DEFAULT_SECONDS, 30, 3600) * 1000 };
 }
 
 /** The org segment of a store path and an entity's metadata: what the API writes and the injector reads. */
@@ -102,6 +118,20 @@ export class ClaimSecretTokenError extends Error {
     constructor(readonly code: string) {
         super(`claim secret token: ${code}`);
         this.name = 'ClaimSecretTokenError';
+    }
+}
+
+/** Where the operator reads why, and the script that brings an old store to the current claim-token model. */
+export const OPENBAO_OLD_MODEL_HELP =
+    'OpenBao is still on the old per-org claim policy model (the hub policy writes sys/policies/acl/runtime-org-* and may not touch claim identity entities nor read sys/auth), ' +
+    'so no claim could get its secrets. Run scripts/runtime/openbao-claim-tokens-migrate.sh with the admin AppRole, or re-create a store that has none; see docs/runtime/sandbox.md "Operating OpenBao".';
+
+/** The store answers the current model's calls with 403: the hub refuses to start rather than hand out claims without secrets. */
+export class OpenBaoClaimModelOutdatedError extends ClaimSecretTokenError {
+    constructor() {
+        super('openbao_old_claim_model');
+        this.name = 'OpenBaoClaimModelOutdatedError';
+        this.message = OPENBAO_OLD_MODEL_HELP;
     }
 }
 
@@ -136,6 +166,7 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     private session?: { value: string; renewAt: number };
     private tokenAccessor?: string;
     private readonly entityEnsuredAt = new Map<string, number>();
+    private modelChecked = false;
 
     constructor(
         private readonly config: OpenBaoClaimTokensConfig,
@@ -151,6 +182,7 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
         if (grant && (!ORG_ID.test(grant.id) || !ORG_ID.test(input.claimId) || !grant.refs.length || grant.refs.some(ref => !/^[a-f0-9-]{36}-v[1-9][0-9]*$/.test(ref)))) throw new ClaimSecretTokenError('binding_ref_refused');
         // The environment policy has CLAIM_TOKEN_MAX_REFS slots: past them a credential would be silently unreadable.
         if (grant && new Set(grant.refs).size > CLAIM_TOKEN_MAX_REFS) throw new ClaimSecretTokenError('binding_refs_too_many');
+        await this.checkModel();
         const entity = claimTokenEntity(input.organizationId, grant);
         await this.ensureEntity(entity.name, entity.metadata);
         const res = await this.authed('POST', '/v1/auth/token/create/runtime-claim', {
@@ -177,7 +209,33 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
             }
             throw new ClaimSecretTokenError(code);
         }
+        // The claim may have ended while the token was created: its revoke found no row then, so this one ends it now.
+        // Unreadable, the row stays and the sweep ends the token if the claim did end.
+        const live = await this.accessors.claimLive(input.claimId).catch(() => true);
+        if (!live) {
+            try {
+                await this.revokeAccessor(auth.accessor);
+                await this.accessors.remove(input.claimId, [auth.accessor]);
+            } catch {
+                // Recorded: the next sweep revokes it.
+            }
+            throw new ClaimSecretTokenError('claim_ended');
+        }
         return auth.client_token;
+    }
+
+    /**
+     * The store runs the current claim-token model: the hub may read a claim entity (404 for one that does not exist)
+     * and the auth mounts. A store initialized before the admin AppRole answers both with 403
+     * (OpenBaoClaimModelOutdatedError); any other failure is a ClaimSecretTokenError and the next mint checks again.
+     */
+    async checkModel(): Promise<void> {
+        if (this.modelChecked) return;
+        const probe = await this.authed('GET', `/v1/identity/entity/name/${CLAIM_TOKEN_ENTITY_PREFIX}preflight`);
+        if (probe.status === 403) throw new OpenBaoClaimModelOutdatedError();
+        if (probe.status !== 200 && probe.status !== 404) throw new ClaimSecretTokenError(`model_check_${probe.status}`);
+        await this.tokenMountAccessor();
+        this.modelChecked = true;
     }
 
     /** The entity exists with this metadata and an alias of the same name on the token mount (once per ten minutes). */
@@ -212,6 +270,7 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     private async tokenMountAccessor(): Promise<string> {
         if (this.tokenAccessor) return this.tokenAccessor;
         const res = await this.authed('GET', '/v1/sys/auth');
+        if (res.status === 403) throw new OpenBaoClaimModelOutdatedError();
         if (res.status !== 200) throw new ClaimSecretTokenError(`auth_mounts_${res.status}`);
         const accessor = (parseData(res.body) as Record<string, { accessor?: unknown }> | undefined)?.['token/']?.accessor;
         if (typeof accessor !== 'string' || !TOKEN_MOUNT_ACCESSOR.test(accessor)) throw new ClaimSecretTokenError('auth_mounts_malformed');
@@ -239,7 +298,8 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
 
     /**
      * The tokens of claims that ended without their revoke (a hub that restarted, a replica that died, a revoke that
-     * failed) end now; the rows of tokens that expired on their own are dropped. Run at hub start. Returns how many it
+     * failed) end now; the rows of tokens that expired on their own are dropped. Run at hub start and on an interval
+     * (startClaimSecretTokens). Returns how many it
      * revoked and how many it could not.
      */
     async sweep(limit = 1_000): Promise<{ revoked: number; failed: number }> {
@@ -330,6 +390,44 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
             req.end();
         });
     }
+}
+
+type HubLog = (level: 'info' | 'warn', msg: string, fields?: Record<string, unknown>) => void;
+
+const errorCode = (e: unknown) => (e instanceof Error && 'code' in e ? String((e as { code: unknown }).code) : 'error');
+
+/**
+ * At hub start: a store still on the old per-org policy model stops the hub (OpenBaoClaimModelOutdatedError, with what
+ * to run); a store that cannot be reached is only logged, and the first mint checks again. Then the tokens of claims
+ * that ended while no replica could revoke them end, now and every `sweepEveryMs` (one sweep at a time; the timer does
+ * not hold the process open). `stop` ends the timer (module destroy).
+ */
+export async function startClaimSecretTokens(
+    tokens: Pick<OpenBaoClaimSecretTokens, 'checkModel' | 'sweep'>,
+    opts: { log: HubLog; sweepEveryMs?: number },
+): Promise<{ stop(): void }> {
+    try {
+        await tokens.checkModel();
+    } catch (e) {
+        if (e instanceof OpenBaoClaimModelOutdatedError) throw e;
+        opts.log('warn', 'claim.secrets.model_unchecked', { code: errorCode(e) });
+    }
+    let running = false;
+    const sweepOnce = () => {
+        if (running) return;
+        running = true;
+        void tokens
+            .sweep()
+            .then(
+                (r) => void ((r.revoked || r.failed) && opts.log(r.failed ? 'warn' : 'info', 'claim.secrets.tokens_swept', r)),
+                (e: unknown) => opts.log('warn', 'claim.secrets.tokens_unswept', { code: errorCode(e) }),
+            )
+            .finally(() => (running = false));
+    };
+    sweepOnce();
+    const timer = setInterval(sweepOnce, opts.sweepEveryMs ?? CLAIM_TOKEN_SWEEP_DEFAULT_SECONDS * 1000);
+    timer.unref();
+    return { stop: () => clearInterval(timer) };
 }
 
 /** A field of a JSON object body; undefined when the body is not JSON or not an object. */

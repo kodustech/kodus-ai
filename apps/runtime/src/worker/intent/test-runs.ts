@@ -48,6 +48,11 @@ export async function runPlannedTests(args: {
      * grant per step. Absent: nothing is recorded.
      */
     evidence?: RunEvidence;
+    /**
+     * A fork's or a bot's PR (run-orchestrator.ts unreviewedPullRequest): the plan, and so each test's command, is
+     * steered by its diff, and the base machine holds the org's secrets and approved egress. The base side is not_run.
+     */
+    unreviewed?: boolean;
 }): Promise<TestRun[]> {
     const { run, env, step } = args;
     const out: TestRun[] = [];
@@ -58,6 +63,8 @@ export async function runPlannedTests(args: {
         const stepIds = { base: stableStepId(run.runId, run.attempt, `test:${i}:${t.id}:base`), pr: stableStepId(run.runId, run.attempt, `test:${i}:${t.id}:pr`) };
         const casts: Partial<Record<'base' | 'pr', EvidenceRef>> = {};
         const side = async (s: 'base' | 'pr'): Promise<TestOutcome> => {
+            // Before any step: no reset and no exec reaches the base claim, as the planner runs no command there either.
+            if (s === 'base' && args.unreviewed) return 'not_run';
             const name = `test:${i}:${t.id}:${s}`;
             const stepId = stepIds[s];
             // Only the outcome (and the cast's ref) is checkpointed; the output never leaves the step.

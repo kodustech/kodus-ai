@@ -27,6 +27,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/evidence"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/cellupdate"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/enrollment"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/gitsource"
@@ -287,7 +288,7 @@ func buildAgent(log *slog.Logger, st settings, cfg *agent.Config, drv opened, ho
 		cfg.Outbound = outboundCalls{control.OutboundReader{Endpoints: eps, HTTP: &http.Client{Transport: cellTLS, Timeout: 10 * time.Second}}}
 	}
 
-	if err := observeDriver(cfg, st, reg, log, readHostMemory); err != nil {
+	if err := observeDriver(cfg, st, reg, log, hostMemoryLessClaims(readHostMemory, dockercli.CLI{}, cfg.CellID)); err != nil {
 		return fail(fmt.Errorf("memory admission: %w", err))
 	}
 	a, err := agent.New(*cfg)

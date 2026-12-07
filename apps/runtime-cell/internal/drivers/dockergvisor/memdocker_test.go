@@ -25,6 +25,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/kodyexec"
+	"go.yaml.in/yaml/v3"
 )
 
 // memDocker is a Docker daemon in memory: it keeps the containers and
@@ -32,8 +33,19 @@ import (
 // compose down removes the project's containers. Enough for the
 // conformance suite to create, list, renew and destroy.
 type memDocker struct {
+	// engineVersion is what ServerVersion reports ("27.3.1" when empty).
+	engineVersion string
 	// imageLabels are the labels an image's config carries, by reference (none when absent).
 	imageLabels map[string]map[string]string
+	// afterLabels runs once the labels were read, as another pull on the host
+	// would between the cell's check and its compose up (a tag moved).
+	afterLabels func(m *memDocker)
+	// ran is, for each compose up, the image id each service of the file runs:
+	// an id as written, a tag as the daemon resolves it then (imageIDs).
+	ran []map[string]string
+	// idRefs is, for each id ImagesLabels answered, the reference it read it by:
+	// what a fake compose up treats an image pinned by id as (refOfLocked).
+	idRefs map[string]string
 	// registryState, when set, is the state every registry container reports
 	// (an OOM-killed registry); registryLog is what its logs print.
 	registryState *dockercli.ContainerState
@@ -205,6 +217,14 @@ func (m *memDocker) plant(c dockercli.Container) {
 
 func (m *memDocker) APIVersion(context.Context) (string, error) { return "1.52", nil }
 
+// ServerVersion is engineVersion, "27.3.1" when unset.
+func (m *memDocker) ServerVersion(context.Context) (string, error) {
+	if m.engineVersion != "" {
+		return m.engineVersion, nil
+	}
+	return "27.3.1", nil
+}
+
 func (m *memDocker) Runtimes(context.Context) ([]string, error) {
 	return []string{"runc", "runsc"}, nil
 }
@@ -327,7 +347,41 @@ func (m *memDocker) ComposeUp(_ context.Context, p dockercli.ComposeProject) err
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ups = append(m.ups, p.Name)
+	m.noteRunLocked(p.File)
 	return nil
+}
+
+// refOfLocked is the reference an image the cell pinned by id was read by, image itself otherwise (m.mu held).
+func (m *memDocker) refOfLocked(image string) string {
+	if ref, ok := m.idRefs[image]; ok {
+		return ref
+	}
+	return image
+}
+
+// noteRunLocked records in ran what each service of a compose file runs (m.mu held).
+func (m *memDocker) noteRunLocked(file string) {
+	if raw, err := os.ReadFile(file); err == nil {
+		var doc struct {
+			Services map[string]struct {
+				Image string `yaml:"image"`
+			} `yaml:"services"`
+		}
+		if yaml.Unmarshal(raw, &doc) == nil {
+			run := map[string]string{}
+			for name, svc := range doc.Services {
+				switch id, ok := m.imageIDs[svc.Image]; {
+				case strings.HasPrefix(svc.Image, "sha256:"):
+					run[name] = svc.Image
+				case ok:
+					run[name] = id
+				default:
+					run[name] = "tag:" + svc.Image
+				}
+			}
+			m.ran = append(m.ran, run)
+		}
+	}
 }
 func (m *memDocker) ComposeStop(context.Context, string) error { return nil }
 
@@ -856,12 +910,26 @@ func (m *memDocker) ImageLabels(_ context.Context, ref string) (map[string]strin
 	return maps.Clone(m.imageLabels[ref]), nil
 }
 
-func (m *memDocker) ImagesLabels(_ context.Context, refs ...string) ([]map[string]string, error) {
+// ImagesLabels answers each ref's planted id (imageIDs), or one derived from the ref, and its labels.
+func (m *memDocker) ImagesLabels(_ context.Context, refs ...string) ([]dockercli.ImageMeta, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]map[string]string, len(refs))
+	out := make([]dockercli.ImageMeta, len(refs))
 	for i, ref := range refs {
-		out[i] = maps.Clone(m.imageLabels[ref])
+		id, ok := m.imageIDs[ref]
+		if !ok {
+			sum := sha256.Sum256([]byte(ref))
+			id = "sha256:" + hex.EncodeToString(sum[:])
+		}
+		out[i] = dockercli.ImageMeta{ID: id, Labels: maps.Clone(m.imageLabels[ref])}
+		if m.idRefs == nil {
+			m.idRefs = map[string]string{}
+		}
+		m.idRefs[id] = ref
+	}
+	after := m.afterLabels
+	m.mu.Unlock()
+	if after != nil {
+		after(m)
 	}
 	return out, nil
 }

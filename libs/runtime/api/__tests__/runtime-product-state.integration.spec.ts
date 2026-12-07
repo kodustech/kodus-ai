@@ -10,11 +10,11 @@ import { IndexRuntimePullRequestChecksUpdatedAt2026111800000030 } from '@libs/co
 import type { ModelTurnResponse } from '@libs/runtime/contracts/model-turn';
 
 import { isolatedDatabase } from '../../../../apps/runtime/src/testing/isolated-database';
-import { planLlmCall } from '../domain/budget';
+import { decideBudget, planLlmCall } from '../domain/budget';
 import { LlmBudgetBusyError } from '../domain/ports';
 import { sweepRuntimeProductRetention } from '../infrastructure/runtime-product-retention.cron';
 import { TypeOrmRuntimeEnvAuditStore } from '../infrastructure/typeorm-env-audit.store';
-import { orgDayCounterKey, pullRequestCounterKey, runCounterKey, TypeOrmRuntimeLlmBudgetStore } from '../infrastructure/typeorm-llm-budget.store';
+import { forkDayCounterKey, orgDayCounterKey, pullRequestCounterKey, runCounterKey, TypeOrmRuntimeLlmBudgetStore } from '../infrastructure/typeorm-llm-budget.store';
 import { TypeOrmModelTurnReceipts } from '../infrastructure/typeorm-model-turn-receipts.store';
 import { TypeOrmRecipeAuthorReceipts, TypeOrmSetupCallCounter } from '../infrastructure/typeorm-setup-calls.store';
 import { TypeOrmSql } from '../infrastructure/typeorm-sql';
@@ -145,6 +145,49 @@ const schema = `runtime_state_it_${process.pid}`;
             expect((await sql.query('SELECT count(*)::int AS n FROM runtime_llm_reservations WHERE run_id = $1', [runId])).rows[0].n).toBe(0);
             expect(await counter(orgDayCounterKey(org, DAY))).toBeNaN();
             expect(await counter(runCounterKey(runId))).toBeNaN();
+        });
+
+        it("counts a fork Run's calls on the org's fork day counter too, settles and cancels it, and refuses a fork call at the fork share while the org's own Runs go on", async () => {
+            // perOrgPerDay 100_000 with perForkPerDay 300: every fork Run of the org together gets 300 a day.
+            const forkLimits = { ...limits, perForkPerDay: 300 };
+            const decide = (spend: Parameters<typeof decideBudget>[0]) => {
+                const d = decideBudget(spend, forkLimits);
+                return d.allowed ? Math.min(200, d.remaining) : null;
+            };
+            const fork = (runId: string) => ({ ...usage(runId), fork: true });
+            const forkKey = forkDayCounterKey(org, DAY);
+
+            const first = await store().reserve({ usage: fork(randomUUID()), orgDayStart: DAY, decide });
+            expect(first?.tokens).toBe(200);
+            expect(await counter(forkKey)).toBe(200);
+            expect(await counter(orgDayCounterKey(org, DAY))).toBe(200);
+            await store().settle(first!.reservationId, { inputTokens: 100, outputTokens: 50 });
+            expect(await counter(forkKey)).toBe(150);
+            expect(await counter(orgDayCounterKey(org, DAY))).toBe(150);
+
+            // Another fork Run of the org gets only what is left of the share; cancelling gives it back.
+            const seen: unknown[] = [];
+            const second = await store().reserve({ usage: fork(randomUUID()), orgDayStart: DAY, decide: (spend) => (seen.push(spend), decide(spend)) });
+            expect(seen).toEqual([expect.objectContaining({ orgToday: 150, forkToday: 150 })]);
+            expect(second?.tokens).toBe(150);
+            expect(await counter(forkKey)).toBe(300);
+            await store().cancel(second!.reservationId);
+            expect(await counter(forkKey)).toBe(150);
+            const third = await store().reserve({ usage: fork(randomUUID()), orgDayStart: DAY, decide });
+            expect(await counter(forkKey)).toBe(300);
+
+            // The share is spent: a fork call is refused with nothing taken; the org's own Run is not bounded by it, and
+            // its call never moves the fork counter.
+            const refused = randomUUID();
+            expect(await store().reserve({ usage: fork(refused), orgDayStart: DAY, decide })).toBeNull();
+            expect(await store().totalForRun(refused)).toBe(0);
+            const memberSeen: unknown[] = [];
+            const member = await store().reserve({ usage: usage(randomUUID()), orgDayStart: DAY, decide: (spend) => (memberSeen.push(spend), decide(spend)) });
+            expect(member?.tokens).toBe(200);
+            expect(memberSeen[0]).not.toHaveProperty('forkToday');
+            expect(await counter(forkKey)).toBe(300);
+            expect(await counter(orgDayCounterKey(org, DAY))).toBe(500);
+            expect(third?.tokens).toBe(150);
         });
     });
 

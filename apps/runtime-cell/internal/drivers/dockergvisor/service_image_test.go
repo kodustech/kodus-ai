@@ -101,3 +101,36 @@ func TestAServiceImageCarryingTheCellsLabelsIsRefusedBeforeUp(t *testing.T) {
 		}
 	}
 }
+
+// The threat: the label check read a service image by tag, and compose then ran the same tag from the rendered file.
+// Between the two, another pull on the host could move the tag to an image carrying the cell's labels, which
+// started unchecked. Now the rendered file names the image the check read (its id), so a tag moved after the check is
+// not what runs.
+func TestARetaggedImageAfterTheLabelCheckIsNotWhatRuns(t *testing.T) {
+	const checked, moved = "sha256:" + "11111111111111111111111111111111" + "11111111111111111111111111111111",
+		"sha256:" + "22222222222222222222222222222222" + "22222222222222222222222222222222"
+	r := newGoldenRig(t, goldenCompose, goldenRecipe)
+	r.docker.mu.Lock()
+	if r.docker.imageIDs == nil {
+		r.docker.imageIDs = map[string]string{}
+	}
+	r.docker.imageIDs["pgvector/pgvector:pg16"] = checked
+	r.docker.mu.Unlock()
+	r.docker.afterLabels = func(m *memDocker) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.imageIDs["pgvector/pgvector:pg16"] = moved
+		m.imageLabels = map[string]map[string]string{"pgvector/pgvector:pg16": {"kodus.machine": "kodus-victim-workload"}}
+	}
+	if _, err := r.d.Up(context.Background(), driver.UpRequest{Ref: r.ref, Compose: r.file, ProjectDir: r.dir}); err != nil {
+		t.Fatalf("Up: %v", err)
+	}
+	if len(r.docker.ran) == 0 {
+		t.Fatal("compose up never ran")
+	}
+	for i, run := range r.docker.ran {
+		if run["db"] != checked {
+			t.Fatalf("compose up %d ran db on %s, not the image the label check read (%s)", i, run["db"], checked)
+		}
+	}
+}

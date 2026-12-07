@@ -91,6 +91,7 @@ func (c *composeDocker) ComposeUp(_ context.Context, p dockercli.ComposeProject)
 		return err
 	}
 	c.ups = append(c.ups, strings.Join(p.Services, ","))
+	c.noteRunLocked(p.File)
 	names := make([]string, 0, len(services))
 	for n := range services {
 		names = append(names, n)
@@ -116,7 +117,7 @@ func (c *composeDocker) ComposeUp(_ context.Context, p dockercli.ComposeProject)
 			ip = a
 		}
 		ctr := dockercli.Container{ID: fmt.Sprintf("x%04d", c.seq), PID: 2000 + c.seq, Name: cname, Image: s.Image, Labels: labels, Networks: map[string]string{"kodus-claim-1": ip}}
-		pg := postgresImages[imageName(s.Image)]
+		pg := postgresImages[imageName(c.refOfLocked(s.Image))]
 		mounted := false
 		for _, v := range s.Volumes {
 			if v["type"] != "volume" {

@@ -3,8 +3,10 @@ package dockergvisor
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,6 +36,14 @@ func (r *recorder) run(_ context.Context, stdin []byte, _ string, args ...string
 	if args[0] == "ps" && slices.Contains(args, "--format") {
 		return r.labelsOf(args)
 	}
+	if slices.Equal(args, []string{"version", "--format", "{{.Server.Version}}"}) {
+		// New refuses an engine older than 26 (CVE-2024-29018): a supported one unless a test sets "engine"
+		// ("version" answers the API version).
+		if v, set := r.answers["engine"]; set {
+			return []byte(v), nil
+		}
+		return []byte("27.3.1\n"), nil
+	}
 	key := args[0]
 	if args[0] == "compose" || args[0] == "network" {
 		for _, a := range args[1:] {
@@ -43,14 +53,19 @@ func (r *recorder) run(_ context.Context, stdin []byte, _ string, args ...string
 		}
 	}
 	if _, set := r.answers["image"]; !set && strings.Contains(strings.Join(args, " "), "{{json .Config.Labels}}") {
-		// Every image is here with no label: one null per image asked.
+		// Every image is here with no label: one answer per image asked, its id derived from the ref.
 		var i int
 		for i = range args {
-			if args[i] == "{{json .Config.Labels}}" {
+			if strings.Contains(args[i], "{{json .Config.Labels}}") {
 				break
 			}
 		}
-		return []byte(strings.Repeat("null\n", len(args)-i-1)), nil
+		var out strings.Builder
+		for _, ref := range args[i+1:] {
+			sum := sha256.Sum256([]byte(ref))
+			fmt.Fprintf(&out, `{"id":"sha256:%x","labels":null}`+"\n", sum)
+		}
+		return []byte(out.String()), nil
 	}
 	if strings.Contains(strings.Join(args, " "), ".IPAM.Config") {
 		key = "network subnet"

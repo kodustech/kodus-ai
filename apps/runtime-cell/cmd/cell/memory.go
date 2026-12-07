@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,8 +10,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/metrics"
 )
@@ -54,6 +57,10 @@ const memoryHeadroomMB = 1024
 // hostMemory is what /proc/meminfo says of the host, in MB.
 type hostMemory struct {
 	TotalMB, AvailableMB int
+	// ClaimsMB is what the cell's own claim containers use of it (claims a
+	// restarted cell readopts): admission counts them at their size, so the
+	// reserve never counts them again.
+	ClaimsMB int
 }
 
 // memoryBudget is what the cell may commit to claims and how it got there.
@@ -72,8 +79,9 @@ type memoryBudget struct {
 // reserve is the operator's when set, else what the host's other processes
 // already use at start plus memoryHeadroomMB: a host the cell shares with
 // the customer's own services is never committed under them. It is read once,
-// at start: a cell restarted while its claims still run reserves their memory
-// too, until its next start, which errs on the host's side.
+// at start, less what the cell's own claim containers use (mem.ClaimsMB): a
+// cell restarted while its claims still run readopts them, and admission
+// counts them at their size, so the reserve does not take their memory too.
 func allocatableMemoryMB(set, reserve int, host func() (hostMemory, error)) (memoryBudget, error) {
 	if set < 0 || reserve < memoryReserveAuto {
 		return memoryBudget{}, errors.New("memory: -memory-allocatable-mb and -memory-reserve-mb may not be negative")
@@ -85,7 +93,7 @@ func allocatableMemoryMB(set, reserve int, host func() (hostMemory, error)) (mem
 	if err != nil {
 		return memoryBudget{}, err
 	}
-	b := memoryBudget{ReserveMB: reserve, From: "-memory-reserve-mb", TotalMB: mem.TotalMB, InUseMB: max(mem.TotalMB-mem.AvailableMB, 0)}
+	b := memoryBudget{ReserveMB: reserve, From: "-memory-reserve-mb", TotalMB: mem.TotalMB, InUseMB: max(mem.TotalMB-mem.AvailableMB-mem.ClaimsMB, 0)}
 	if reserve == memoryReserveAuto {
 		b.ReserveMB, b.From = b.InUseMB+memoryHeadroomMB, "in use at start"
 	}
@@ -93,6 +101,34 @@ func allocatableMemoryMB(set, reserve int, host func() (hostMemory, error)) (mem
 		return memoryBudget{}, fmt.Errorf("memory: the host's %d MB leave nothing past the %d MB reserve", mem.TotalMB, b.ReserveMB)
 	}
 	return b, nil
+}
+
+// claimMemory is what hostMemoryLessClaims reads of the host's Docker.
+type claimMemory interface {
+	IDs(ctx context.Context, f dockercli.Filters) ([]string, error)
+	MemoryUsageBytes(ctx context.Context, ids ...string) (int64, error)
+}
+
+// hostMemoryLessClaims is read with ClaimsMB set: what the cell's own claim
+// containers (kodus.cell is this cell, with an org, as the sweep reads them)
+// use now. A reading that fails leaves it at 0, which errs on the host's side.
+func hostMemoryLessClaims(read func() (hostMemory, error), docker claimMemory, cellID string) func() (hostMemory, error) {
+	return func() (hostMemory, error) {
+		m, err := read()
+		if err != nil || cellID == "" {
+			return m, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		ids, err := docker.IDs(ctx, dockercli.Filters{"label": {"kodus.cell=" + cellID, "kodus.org"}})
+		if err != nil || len(ids) == 0 {
+			return m, nil
+		}
+		if b, err := docker.MemoryUsageBytes(ctx, ids...); err == nil && b > 0 {
+			m.ClaimsMB = int(b >> 20)
+		}
+		return m, nil
+	}
 }
 
 // readHostMemory reads MemTotal and MemAvailable from /proc/meminfo (Linux).

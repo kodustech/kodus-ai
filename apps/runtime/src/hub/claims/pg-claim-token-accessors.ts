@@ -30,6 +30,11 @@ export class PgClaimTokenAccessors implements ClaimTokenAccessorStore {
         await this.db.query(`DELETE FROM runtime.runtime_claim_token_accessors WHERE claim_id = $1 AND accessor = ANY($2::text[])`, [claimId, [...accessors]]);
     }
 
+    async claimLive(claimId: string): Promise<boolean> {
+        const { rowCount } = await this.db.query(`SELECT 1 FROM runtime.runtime_claims WHERE claim_id = $1 AND state = ANY($2::text[])`, [claimId, [...LIVE_CLAIM_STATES]]);
+        return (rowCount ?? 0) > 0;
+    }
+
     async ended(now: Date, limit: number): Promise<Array<{ claimId: string; accessor: string; expired: boolean }>> {
         const { rows } = await this.db.query<{ claim_id: string; accessor: string; expired: boolean }>(
             `SELECT a.claim_id, a.accessor, a.expires_at <= $1 AS expired

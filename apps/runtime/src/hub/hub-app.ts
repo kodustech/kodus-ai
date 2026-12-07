@@ -18,7 +18,28 @@ import { RuntimeHubModule } from './runtime-hub.module';
  * the same controller as `/internal/...`, so a case-sensitive test here would let it past the listener split (the guards
  * still answer 404 on the public port; this keeps the split itself the first line, not the only one).
  */
-export const isInternalRoute = (url: string | undefined): boolean => /^\/internal(?:[/?#]|$)/i.test(url ?? '/');
+export const isInternalRoute = (url: string | undefined): boolean => /^\/internal(?:\/|$)/i.test(requestPath(url));
+
+/**
+ * The path a request addresses, as the router will see it: the path of an absolute-form target (`GET http://host/internal/x
+ * HTTP/1.1`, which Express routes by its path), dot segments resolved, and percent-escapes decoded. A target that is not
+ * a URL at all (`*`) has no path.
+ */
+function requestPath(url: string | undefined): string {
+    const raw = url ?? '/';
+    let path: string;
+    try {
+        // A leading '/' is origin-form: parsed against a fixed origin so '//internal' stays a path, not a host.
+        path = raw.startsWith('/') ? new URL(`http://hub${raw}`).pathname : new URL(raw).pathname;
+    } catch {
+        return '';
+    }
+    try {
+        return decodeURIComponent(path);
+    } catch {
+        return path;
+    }
+}
 
 type Step = (req: IncomingMessage, res: ServerResponse, next: (e?: unknown) => void) => void;
 
@@ -69,7 +90,7 @@ export async function createRuntimeHubApp(config: RuntimeConfig, logger: LoggerS
 }
 
 /** Opens both listeners; close() closes the internal one (app.close() closes the public one). */
-export async function listenRuntimeHub(app: INestApplication, config: RuntimeConfig, host = '0.0.0.0'): Promise<{ internal: Server; close: () => Promise<void> }> {
+export async function listenRuntimeHub(app: INestApplication, config: RuntimeConfig, host = '0.0.0.0'): Promise<{ internal: Server; front?: TcpServer; close: () => Promise<void> }> {
     let front: TcpServer | undefined;
     if (config.proxyProtocolFrom.length) {
         // Behind TCP proxies (RUNTIME_HUB_PROXY_PROTOCOL_FROM): the public port is a TCP front that reads the PROXY header
@@ -81,8 +102,12 @@ export async function listenRuntimeHub(app: INestApplication, config: RuntimeCon
         front = createTcpServer((socket) => acceptProxied(socket, trusted, (s) => server.emit('connection', s)));
         await new Promise<void>((resolve, reject) => {
             front!.once('error', reject);
-            front!.listen(config.hubPort, host, () => resolve());
+            front!.listen(config.hubPort, host, () => {
+                front!.off('error', reject);
+                resolve();
+            });
         });
+        keepServingOnError(front, 'public front');
     } else {
         await app.listen(config.hubPort, host);
     }
@@ -94,8 +119,21 @@ export async function listenRuntimeHub(app: INestApplication, config: RuntimeCon
             : createHttpServer(handler);
     await new Promise<void>((resolve, reject) => {
         internal.once('error', reject);
-        internal.listen(config.internalPort, host, () => resolve());
+        internal.listen(config.internalPort, host, () => {
+            internal.off('error', reject);
+            resolve();
+        });
     });
+    keepServingOnError(internal, 'internal listener');
     const closeServer = (server: Server | TcpServer | undefined) => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
-    return { internal, close: async () => void (await Promise.all([closeServer(internal), closeServer(front)])) };
+    return { internal, front, close: async () => void (await Promise.all([closeServer(internal), closeServer(front)])) };
+}
+
+/**
+ * An error a listening server emits later (an accept that fails on EMFILE, say) is logged: with no listener Node throws
+ * it, and the hub would exit over one refused connection.
+ */
+function keepServingOnError(server: Server | TcpServer, name: string): void {
+    const logger = new RuntimeLogger('runtime-hub');
+    server.on('error', (e: Error) => logger.write('error', `runtime-hub: ${name} error: ${e.message}`));
 }

@@ -364,6 +364,72 @@ func (c CLI) APIVersion(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// ServerVersion is the engine's version ("27.3.1").
+func (c CLI) ServerVersion(ctx context.Context) (string, error) {
+	out, err := c.run(ctx, nil, "version", "--format", "{{.Server.Version}}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// MemoryUsageBytes is the memory the containers ids use now, summed (docker
+// stats' MemUsage, the cgroup's usage less its inactive file cache). A
+// container that is not running counts 0.
+func (c CLI) MemoryUsageBytes(ctx context.Context, ids ...string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	out, err := c.run(ctx, nil, append([]string{"stats", "--no-stream", "--format", "{{.MemUsage}}"}, ids...)...)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		used, _, _ := strings.Cut(line, "/")
+		n, err := parseByteSize(strings.TrimSpace(used))
+		if err != nil {
+			return 0, fmt.Errorf("docker stats: %q: %w", line, err)
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// parseByteSize reads docker's human sizes ("0B", "512KiB", "1.5GiB", "12.3MB").
+func parseByteSize(s string) (int64, error) {
+	if s == "" || s == "--" {
+		return 0, nil
+	}
+	units := []struct {
+		suffix string
+		mult   float64
+	}{{"TiB", 1 << 40}, {"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10}, {"TB", 1e12}, {"GB", 1e9}, {"MB", 1e6}, {"kB", 1e3}, {"B", 1}}
+	for _, u := range units {
+		if num, ok := strings.CutSuffix(s, u.suffix); ok {
+			f, err := strconv.ParseFloat(num, 64)
+			if err != nil || f < 0 {
+				return 0, fmt.Errorf("not a size: %q", s)
+			}
+			return int64(f * u.mult), nil
+		}
+	}
+	return 0, fmt.Errorf("not a size: %q", s)
+}
+
+// MinDockerMajor is the oldest Docker Engine the cell runs on: 26.0 fixed CVE-2024-29018 (an internal network's
+// embedded DNS forwarded names to the host's resolvers, a path around the cell's egress). preflight reports it and
+// the docker-gvisor driver refuses to start below it.
+const MinDockerMajor = 26
+
+// EngineAtLeast: the engine's version ("27.3.1", "28.1.1+dfsg") has a major of at least major. One that cannot be
+// read is not.
+func EngineAtLeast(v string, major int) bool {
+	a, _, _ := strings.Cut(strings.TrimSpace(v), ".")
+	n, err := strconv.Atoi(a)
+	return err == nil && n >= major
+}
+
 // SecurityOptions are the daemon's security options as docker info lists
 // them ("name=seccomp,profile=builtin", "name=userns", "name=rootless").
 func (c CLI) SecurityOptions(ctx context.Context) ([]string, error) {

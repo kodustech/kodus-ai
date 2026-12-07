@@ -1,7 +1,10 @@
 import { createServer, request } from 'http';
-import type { AddressInfo } from 'net';
+import { connect, type AddressInfo } from 'net';
 
-import { hubRequestPipeline, isInternalRoute } from './hub-app';
+import type { INestApplication } from '@nestjs/common';
+
+import type { RuntimeConfig } from '../shared/config';
+import { hubRequestPipeline, isInternalRoute, listenRuntimeHub } from './hub-app';
 
 describe('isInternalRoute', () => {
     it.each(['/internal', '/internal/', '/internal/health', '/internal?x=1', '/INTERNAL/claims/x/exec', '/Internal/fleet/hosts'])('%s is internal', (url) => {
@@ -9,6 +12,18 @@ describe('isInternalRoute', () => {
     });
 
     it.each(['/', '/cells/register', '/health', '/internals', '/x/internal', '//internal/health', undefined])('%s is not', (url) => {
+        expect(isInternalRoute(url)).toBe(false);
+    });
+
+    // Express routes an absolute-form target (RFC 9112 3.2.2) by its path, so the split must too.
+    it.each(['http://hub.example/internal/health', 'HTTP://hub.example/INTERNAL/claims/x/exec', 'https://hub.example:3410/internal?x=1', '/%69nternal/health'])(
+        'an absolute-form or encoded target to the internal routes (%s) is internal',
+        (url) => {
+            expect(isInternalRoute(url)).toBe(true);
+        },
+    );
+
+    it.each(['http://hub.example/cells/register', 'http://internal/health', '*'])('%s is not', (url) => {
         expect(isInternalRoute(url)).toBe(false);
     });
 });
@@ -60,6 +75,35 @@ describe('the public listener refuses an internal route before reading its body'
             expect(s.seen[2]).toEqual({ parsed: true });
         } finally {
             await s.close();
+        }
+    });
+});
+
+describe('the public front behind TCP proxies', () => {
+    it('an error on the front after it listens is logged, not an uncaught exception that ends the hub', async () => {
+        const app = createServer((_req, res) => res.end('ok'));
+        const fake = {
+            listen: (port: number, host: string) => new Promise<void>((r) => app.listen(port, host, () => r())),
+            getHttpServer: () => app,
+            getHttpAdapter: () => ({ getInstance: () => (_req: unknown, res: { end: (s: string) => void }) => res.end('internal') }),
+            close: () => new Promise<void>((r) => app.close(() => r())),
+        } as unknown as INestApplication;
+        const config = { proxyProtocolFrom: ['192.0.2.1'], hubPort: 0, internalPort: 0, testOnlyPlaintext: true } as unknown as RuntimeConfig;
+        const written: string[] = [];
+        const spy = jest.spyOn(process.stdout, 'write').mockImplementation(((line: string) => (written.push(String(line)), true)) as never);
+        const hub = await listenRuntimeHub(fake, config, '127.0.0.1');
+        try {
+            expect(hub.front).toBeDefined();
+            expect(() => hub.front!.emit('error', new Error('accept EMFILE'))).not.toThrow();
+            expect(() => hub.internal.emit('error', new Error('accept EMFILE'))).not.toThrow();
+            expect(written.join('')).toContain('accept EMFILE');
+            // Still serving: a peer that is not a proxy connects as before.
+            const port = (hub.front!.address() as AddressInfo).port;
+            await new Promise<void>((resolve, reject) => connect(port, '127.0.0.1', function (this: ReturnType<typeof connect>) { this.end(); resolve(); }).on('error', reject));
+        } finally {
+            spy.mockRestore();
+            await hub.close();
+            await (fake as unknown as { close: () => Promise<void> }).close();
         }
     });
 });

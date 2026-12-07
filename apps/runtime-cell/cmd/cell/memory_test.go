@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver/fake"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/metrics"
@@ -123,4 +126,58 @@ func TestRequiredAdmissionWithoutABudgetRefusesToStart(t *testing.T) {
 	if err := observeDriver(&cfg, settings{MemoryAdmission: true}, metrics.NewRegistry(), slog.New(slog.DiscardHandler), noFigure); err != nil || cfg.MemoryAllocatableMB != 0 {
 		t.Fatalf("an optional admission without a budget: %v, %d MB", err, cfg.MemoryAllocatableMB)
 	}
+}
+
+// A cell restarted while its claims still run read their memory as the host's
+// other processes': the reserve took it for good (until the next restart) and
+// admission counted the readopted claims a second time, at their size. The
+// reserve now leaves the cell's own claims out.
+func TestARestartWithLiveClaimsNeitherShrinksCapacityNorDoubleCounts(t *testing.T) {
+	idle := func() (hostMemory, error) { return hostMemory{TotalMB: 16000, AvailableMB: 14000}, nil }
+	busy := func() (hostMemory, error) { return hostMemory{TotalMB: 16000, AvailableMB: 6000, ClaimsMB: 8000}, nil }
+	fresh, err := allocatableMemoryMB(0, memoryReserveAuto, idle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := allocatableMemoryMB(0, memoryReserveAuto, busy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.AllocatableMB != fresh.AllocatableMB || restarted.ReserveMB != 2000+memoryHeadroomMB {
+		t.Fatalf("restarted with 8000 MB of live claims: %+v, a fresh start: %+v", restarted, fresh)
+	}
+}
+
+// The claims' memory is read from the cell's own containers only (kodus.cell
+// is this cell, with an org), and a reading that fails leaves it at 0: the
+// reserve then errs on the host's side, as before.
+func TestClaimsMemoryIsTheCellsOwnClaimContainers(t *testing.T) {
+	var asked dockercli.Filters
+	fake := fakeClaimMemory{ids: func(f dockercli.Filters) []string { asked = f; return []string{"a", "b"} }, bytes: 3 << 30}
+	read := hostMemoryLessClaims(func() (hostMemory, error) { return hostMemory{TotalMB: 16000, AvailableMB: 6000}, nil }, fake, "cell-1")
+	m, err := read()
+	if err != nil || m.ClaimsMB != 3072 {
+		t.Fatalf("got %+v, %v; want 3072 MB of claims", m, err)
+	}
+	if !slices.Equal(asked["label"], []string{"kodus.cell=cell-1", "kodus.org"}) {
+		t.Fatalf("filters %v", asked)
+	}
+	fake.err = errors.New("daemon down")
+	if m, err = hostMemoryLessClaims(func() (hostMemory, error) { return hostMemory{TotalMB: 16000, AvailableMB: 6000}, nil }, fake, "cell-1")(); err != nil || m.ClaimsMB != 0 {
+		t.Fatalf("on a failed reading: %+v, %v", m, err)
+	}
+}
+
+type fakeClaimMemory struct {
+	ids   func(dockercli.Filters) []string
+	bytes int64
+	err   error
+}
+
+func (f fakeClaimMemory) IDs(_ context.Context, filters dockercli.Filters) ([]string, error) {
+	return f.ids(filters), nil
+}
+
+func (f fakeClaimMemory) MemoryUsageBytes(context.Context, ...string) (int64, error) {
+	return f.bytes, f.err
 }

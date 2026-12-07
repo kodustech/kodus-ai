@@ -72,7 +72,7 @@ func wireDockerGVisor(ctx context.Context, w wiring, cfg *agent.Config) (opened,
 	}
 	// Without ceiling flags a claim may ask what the host has (never less than the default).
 	hostMB := 0
-	if b, err := allocatableMemoryMB(st.MemoryAllocatableMB, st.MemoryReserveMB, readHostMemory); err == nil {
+	if b, err := allocatableMemoryMB(st.MemoryAllocatableMB, st.MemoryReserveMB, hostMemoryLessClaims(readHostMemory, dockercli.CLI{}, w.cellID)); err == nil {
 		hostMB = b.AllocatableMB
 	}
 	remoteAuth, err := readAuthFile(st.GVisorBuildCacheRemoteAuthFile)

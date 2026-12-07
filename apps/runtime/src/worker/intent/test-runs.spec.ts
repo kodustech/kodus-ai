@@ -124,3 +124,28 @@ describe('runPlannedTests refuses a command outside the planned-test shape', () 
         expect(out[0].stepIds).toEqual({ base: stableStepId(RUN.runId, RUN.attempt, 'test:2:real:base'), pr: stableStepId(RUN.runId, RUN.attempt, 'test:2:real:pr') });
     });
 });
+
+describe('runPlannedTests on a PR nobody in the org wrote or reviewed', () => {
+    // A fork's or a bot's diff steers the planner, and the base machine holds the org's secrets and approved egress:
+    // no PR-planned command runs there (runtime-agent.ts AgentPlanInput.unreviewed).
+    it("an unreviewed fork PR's planned tests never run on the base claim", async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS);
+        const claims = await shopClaims(env);
+        const touched: string[] = [];
+        const exec = env.exec.bind(env);
+        const reset = env.reset.bind(env);
+        env.exec = async (claimId, req) => (touched.push(`exec:${claimId}`), exec(claimId, req));
+        env.reset = (async (claimId: string, ...rest: unknown[]) => (touched.push(`reset:${claimId}`), (reset as any)(claimId, ...rest))) as typeof env.reset;
+        const [run] = await runPlannedTests({ run: RUN, tests, claims, env, step, unreviewed: true });
+        expect(touched.filter((t) => t.endsWith(claims.base))).toEqual([]);
+        expect(touched).toEqual([`reset:${claims.pr}`, `exec:${claims.pr}`]);
+        expect(run).toMatchObject({ base: 'not_run', pr: 'pass' });
+    });
+
+    it("a reviewed PR's planned tests still run on both claims", async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS);
+        const claims = await shopClaims(env);
+        const [run] = await runPlannedTests({ run: RUN, tests, claims, env, step, unreviewed: false });
+        expect(run).toMatchObject({ base: 'pass', pr: 'pass' });
+    });
+});

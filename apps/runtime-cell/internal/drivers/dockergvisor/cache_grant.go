@@ -28,8 +28,9 @@ import (
 //
 // Only the default branch's seeding setup's builder gets it (builderGrantOf). The builder runs RUN steps with no
 // process sandbox, so a token in its config is the code's: a pull request's build, a PR side's setup or a bake's
-// build gets no docker config and no route to the store, and reads the cache only through the cell's own transfer
-// (cache_remote.go, -gvisor-build-cache-remote), which the builder never sees.
+// build gets no docker config and no route to the store, and reads the cache only through the cell's own transfer,
+// which the builder never sees: the cell pulls main's export with the claim's grant (cache_grant_pull.go), or from
+// -gvisor-build-cache-remote when it is set (cache_remote.go), and hands the builder a local, read-only import.
 
 // Phase names BuildKit prints for the remote cache (buildprogress/phases.go).
 const (
@@ -59,14 +60,17 @@ func (d *Driver) builderGrantOf(machine string) (*driver.StoreCreds, driver.Stor
 	return d.cacheGrantOf(machine)
 }
 
-// legacyRemote is whether the cell's own transfer of the cache (the static credential of the flag) applies to the
-// machine: a grant its builder uses replaces it.
+// legacyRemote is whether the cell's own transfer of the cache applies to the machine: the static credential of the
+// flag, or the claim's grant used by the cell (cellGrantOf). A grant its builder uses replaces both.
 func (d *Driver) legacyRemote(machine string) bool {
-	if d.remote == nil {
+	if _, _, granted := d.builderGrantOf(machine); granted {
 		return false
 	}
-	_, _, granted := d.builderGrantOf(machine)
-	return !granted
+	if d.remote != nil {
+		return true
+	}
+	_, _, cell := d.cellGrantOf(machine)
+	return cell
 }
 
 // cacheRefOf is the registry reference of one service's cache: host/<the grant's cache repository>:<tag per service>.

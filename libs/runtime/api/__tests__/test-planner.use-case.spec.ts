@@ -153,6 +153,27 @@ describe('POST /internal/runtime/plan', () => {
         expect(err.getResponse()).toMatchObject({ code: 'llm_budget_exceeded' });
     });
 
+    it("a fork Run's planning rounds count on the org's fork share and stop there, while the org's own Runs keep the rest of the day", async () => {
+        // BUDGET: 5_000_000 a day for the org, so a quarter (1_250_000) for every fork Run of the org together.
+        scripted([{ tool: SUBMIT_PLAN_TOOL, input: { probes: [probe] } }]);
+        const counted = await make();
+        await expect(counted.uc.execute({ authorization: tokenFor(counted.r, { fork: true }), body: body(counted.r.runId) })).resolves.toMatchObject({ status: 'planned' });
+        expect(counted.usage.rows).toEqual([expect.objectContaining({ runId: counted.r.runId, task: TEST_PLANNER_TASK, fork: true, pending: false })]);
+
+        const usage = new InMemoryLlmUsage();
+        await usage.record({ runId: 'fork-1', organizationId: ORG, repositoryId: REPO, prNumber: 1, task: 'runtime.plan', inputTokens: 1_250_000, outputTokens: 0, at: NOW, fork: true });
+        const fork = await make(run({ state: 'testing' }), usage);
+        const err = await fork.uc.execute({ authorization: tokenFor(fork.r, { fork: true }), body: body(fork.r.runId) }).catch((e) => e);
+        expect(err).toBeInstanceOf(HttpException);
+        expect(err.getStatus()).toBe(429);
+        expect(err.getResponse()).toMatchObject({ code: 'llm_budget_exceeded', scope: 'org_day', limit: 1_250_000 });
+        expect(usage.rows.filter((row) => row.runId === fork.r.runId)).toEqual([]);
+
+        const member = await make(run({ state: 'testing' }), usage);
+        await expect(member.uc.execute({ authorization: tokenFor(member.r), body: body(member.r.runId) })).resolves.toMatchObject({ status: 'planned' });
+        expect(usage.rows.find((row) => row.runId === member.r.runId)).not.toHaveProperty('fork');
+    });
+
     it('answers 502 when the model fails before any submission, and keeps the reservation counted', async () => {
         scripted(['throw']);
         const t = await make();
