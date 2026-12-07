@@ -400,5 +400,7 @@ export const DEGRADE_FEATURES = [
     'suite_run_finish',
     'suite_pr_image',
     'suite_forward_diagnostics',
+    'claim_token_liveness',
+    'claim_token_ended_revoke',
 ] as const;
 export type DegradeFeature = (typeof DEGRADE_FEATURES)[number];

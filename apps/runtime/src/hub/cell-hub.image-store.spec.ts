@@ -215,7 +215,7 @@ describe('the shared image store at the hub', () => {
     it('ends a suite shard acquire as cell-unavailable, holding nothing, when its cell drops while it waits for the PR image', async () => {
         const reserved: unknown[] = [];
         let drop: () => Promise<void> = async () => undefined;
-        let ready: () => Promise<void> = async () => undefined;
+        let ready: () => Promise<unknown> = async () => undefined;
         let polls = 0;
         const ctx = setup({
             waitMs: 60_000,

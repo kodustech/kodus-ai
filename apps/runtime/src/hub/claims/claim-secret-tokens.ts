@@ -5,6 +5,8 @@ import { request as httpsRequest } from 'https';
 import { requireEnvInt } from '@libs/runtime/contracts/env-int';
 import { parsedJson } from '@libs/runtime/contracts/json-text';
 
+import { settled, settledCleanup } from '../../shared/observability/degrade';
+
 /**
  * The token a claim's secrets are read with (docs/runtime/sandbox.md "Secrets: OpenBao"). The hub mints one per claim
  * whose acquire carries secrets, its policy reading that claim's org alone, and revokes it when the claim ends. The
@@ -211,14 +213,18 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
         }
         // The claim may have ended while the token was created: its revoke found no row then, so this one ends it now.
         // Unreadable, the row stays and the sweep ends the token if the claim did end.
-        const live = await this.accessors.claimLive(input.claimId).catch(() => true);
+        const scope = { claimId: input.claimId };
+        const live = await settled(this.accessors.claimLive(input.claimId), 'claim_token_liveness', scope, true);
         if (!live) {
-            try {
-                await this.revokeAccessor(auth.accessor);
-                await this.accessors.remove(input.claimId, [auth.accessor]);
-            } catch {
-                // Recorded: the next sweep revokes it.
-            }
+            // Recorded: if the revoke fails, the next sweep revokes it.
+            await settledCleanup(
+                (async () => {
+                    await this.revokeAccessor(auth.accessor);
+                    await this.accessors.remove(input.claimId, [auth.accessor]);
+                })(),
+                'claim_token_ended_revoke',
+                scope,
+            );
             throw new ClaimSecretTokenError('claim_ended');
         }
         return auth.client_token;
