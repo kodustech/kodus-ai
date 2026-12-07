@@ -138,7 +138,11 @@ export const GIVEN_FAILED_ON_MAIN = 'the given requests failed on main, so the p
 
 /** The start of the reason of a probe both sides refused before its handler ran (report.ts reads it for the uncovered reason). */
 export const HANDLER_NOT_REACHED = 'the request was refused before the handler on both sides';
+/** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
+export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
+/** A browser round's `steps` field (`ok` or `fail:<why>` per step, probe-fields.ts) whose first step failed. */
+const firstBrowserStepFailed = (steps: string | undefined) => typeof steps === 'string' && steps.startsWith('fail:');
 
 export const isMeasureField = (field: string) => field.startsWith('pixels.');
 
@@ -348,6 +352,11 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         if (refused !== undefined && REFUSED_BEFORE_HANDLER.has(refused) && !expectedAbsence && rounds.every((s) => s.fields.status === refused)) {
             const needs = refused === '401' || refused === '403' ? 'the probe needs a credential' : 'the probe needs the served path';
             return verdict('inconclusive', `${HANDLER_NOT_REACHED} (status ${refused}): ${needs}`, { maskedFields: masked });
+        }
+        // A browser round closes every step out as failed when the runner stopped before the first one played (a test-user
+        // login that did not hold, a page that never loaded): an equal failure on both sides exercised nothing of the app.
+        if (rounds.every((s) => firstBrowserStepFailed(s.fields.steps))) {
+            return verdict('inconclusive', BROWSER_NOT_REACHED, { maskedFields: masked });
         }
         if (rounds.some((s) => typeof s.expectedHolds !== 'boolean')) {
             return verdict('inconclusive', 'the expected behavior could not be evaluated on every round', { maskedFields: masked });
