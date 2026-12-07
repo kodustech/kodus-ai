@@ -3,7 +3,9 @@ export function parsedJson(text: string | undefined): { ok: true; value: unknown
     if (text === undefined) return { ok: false };
     try {
         return { ok: true, value: JSON.parse(text) };
-    } catch {
-        return { ok: false };
+    } catch (error) {
+        // Not JSON is the only failure JSON.parse of a string has; anything else is a bug and is not hidden.
+        if (error instanceof SyntaxError) return { ok: false };
+        throw error;
     }
 }

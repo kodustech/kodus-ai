@@ -6,6 +6,7 @@ import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
+import { degrade } from '../../shared/observability/degrade';
 import type { AdoptionAnswer, SetupHostAdoption, TemplateResolver } from '../per-run-host';
 import { bakeFingerprintOf, templateSetupCommandKey } from './bake-probe';
 import type { BuildTemplateRequest, BuildTemplateResult, SetupHostPort } from './build-template';
@@ -187,7 +188,8 @@ export class TemplateBuildTrigger {
     private async setupHostLive(rec: EnvironmentSetupRecord): Promise<boolean> {
         try {
             return (await this.d.setupHostLive?.(rec)) ?? false;
-        } catch {
+        } catch (error) {
+            degrade('template_setup_host_live', error);
             return false;
         }
     }

@@ -32,6 +32,11 @@
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },
     {
+      "fingerprint": "apps/runtime/src/fleet/per-run-host.ts | crashLoopOf | R1 | const j = JSON.parse(line.slice(at)) as { msg?: unknown; err?: unknown }; | #0",
+      "status": "justified",
+      "reason": "JSON.parse of one line of the cell unit's journal; creation site: repairHost, from the stdout of CRASH_READ_COMMAND it just ran on the host. Most lines are systemd's own text, not the cell's JSON: a line that does not parse is not a cell.failed line, which is exactly what the loop counts, so nothing is lost."
+    },
+    {
       "fingerprint": "apps/runtime/src/fleet/per-run-host.ts | teardown | R2 | d.step('host.teardown_failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: 'teardown_failed' }), FLE | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
@@ -212,22 +217,17 @@
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },
     {
-      "fingerprint": "apps/runtime/src/worker/suite/suite-canceller.ts | SuiteCanceller.cancelPullRequest | R1 | await this.workflows.cancelSuite(run.suiteRunId); | #0",
-      "status": "baseline",
-      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
-    },
-    {
       "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.run | R2 | publisher.finished(cmd, out, suite) | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },
     {
-      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.run | R2 | publisher.finished(cmd, { status: 'ran', suiteRunId: cmd.suiteRunId, state: 'errored', replayed: false }, suite) | #0",
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.run | R2 | publisher.cancelled(cmd) | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },
     {
-      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.run | R2 | publisher.cancelled(cmd) | #0",
+      "fingerprint": "apps/runtime/src/worker/suite/suite-service.ts | SuiteService.run | R2 | publisher.finished(cmd, { status: 'ran', suiteRunId: cmd.suiteRunId, state: 'errored', replayed: false }, suite) | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },
@@ -500,11 +500,6 @@
       "fingerprint": "libs/runtime/telemetry/instruments.ts | CatalogMeter.gauge | R1 | for (const p of read()) if (Number.isFinite(p.value)) result.observe(p.value, metricAttributes(name, p.labels)); | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
-    },
-    {
-      "fingerprint": "apps/runtime/src/fleet/per-run-host.ts | crashLoopOf | R1 | const j = JSON.parse(line.slice(at)) as { msg?: unknown; err?: unknown }; | #0",
-      "status": "justified",
-      "reason": "JSON.parse of one line of the cell unit's journal; creation site: repairHost, from the stdout of CRASH_READ_COMMAND it just ran on the host. Most lines are systemd's own text, not the cell's JSON: a line that does not parse is not a cell.failed line, which is exactly what the loop counts, so nothing is lost."
     }
   ]
 }

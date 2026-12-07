@@ -1,6 +1,6 @@
 import type { SuiteMode } from '@libs/runtime/contracts/runtime-commands';
 
-import { settledCleanup } from '../../shared/observability/degrade';
+import { degrade, settledCleanup } from '../../shared/observability/degrade';
 
 /** What the canceller asks of the suite runs' store: the PR's runs that have not ended. */
 export interface LiveSuiteRuns {
@@ -63,8 +63,9 @@ export class SuiteCanceller {
                 }
                 await this.workflows.cancelSuite(run.suiteRunId);
                 cancelled++;
-            } catch {
-                // The next cancel of this PR asks again; the suite's own lease and demand lapse on their own.
+            } catch (error) {
+                // The next cancel of this PR asks again; the suite's own lease and demand lapse on their own. Counted, not lost.
+                degrade('suite_pr_cancel', error);
             }
         }
         return cancelled;

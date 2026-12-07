@@ -1,3 +1,4 @@
+import { createLogger } from '@libs/core/log/logger';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { recipeOutsideRepository } from '@libs/runtime/contracts/runtime-commands';
 import { stuckSetups } from '@libs/runtime/health/stuck';
@@ -170,6 +171,8 @@ export interface EnvironmentSource {
  */
 @Injectable()
 export class EnvironmentViewBuilder {
+    private readonly logger = createLogger(EnvironmentViewBuilder.name);
+
     constructor(
         @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE)
         private readonly environments: ProductEnvironmentStore,
@@ -210,7 +213,14 @@ export class EnvironmentViewBuilder {
         try {
             const stopped = await this.templates.stoppedFor(env.organizationId, env.environmentId);
             return stopped ? { state: 'stopped', ...stopped } : undefined;
-        } catch {
+        } catch (e) {
+            // The screen loses the hint, never the environment; the failed read is logged, not lost.
+            this.logger.warn({
+                message: 'Runtime environment view: the template retry state could not be read; the hint is left out',
+                context: EnvironmentViewBuilder.name,
+                error: e instanceof Error ? e : undefined,
+                metadata: { organizationId: env.organizationId, environmentId: env.environmentId },
+            });
             return undefined;
         }
     }

@@ -3,6 +3,8 @@ import { isProviderError, ProviderError } from '@libs/runtime/fleet/provider-err
 import { hasProviderNetwork, type HostPool } from '@libs/runtime/fleet/pool';
 import { boundKeyOfTemplate } from '@libs/runtime/placement/candidate-pools';
 
+import { settledCleanup } from '../../shared/observability/degrade';
+
 import type { EgressHostsReader } from '../egress-hosts';
 import type { HubFleetPort } from '../per-run-host';
 import type { KeptHostRef, SetupHostPort } from './build-template';
@@ -128,7 +130,8 @@ export class SetupHost implements SetupHostPort {
                 });
             } catch (error) {
                 if (isProviderError(error) && error.retryable && d.provider.findByHost) {
-                    const existing = await d.provider.findByHost(tags).catch(() => null);
+                    // A lookup that fails is counted (template_host_adopt) and the create's own error is what the caller sees.
+                    const existing = await settledCleanup(d.provider.findByHost(tags), 'template_host_adopt', undefined, null);
                     if (existing) {
                         d.log?.('template.host_adopted', { hostId: req.hostId, providerId: existing.providerId });
                         return existing;

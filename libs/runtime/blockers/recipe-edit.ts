@@ -141,8 +141,9 @@ function applyExposeChange(text: string, before: unknown, entry: ExposeEntry, pa
     let after: unknown;
     try {
         after = yaml.load(edited, { ...UNTRUSTED_YAML, schema: yaml.CORE_SCHEMA });
-    } catch {
-        return { ok: false, error: 'the edit would break the recipe' };
+    } catch (error) {
+        if (error instanceof yaml.YAMLException) return { ok: false, error: 'the edit would break the recipe' };
+        throw error;
     }
     const expected = structuredClone(before) as Record<string, any>;
     expected.services.expose = [...items, { ...entry }];
@@ -170,8 +171,9 @@ export function applyRecipeChange(text: string, change: RecipeChange, path?: str
     let after: unknown;
     try {
         after = yaml.load(edited, { ...UNTRUSTED_YAML, schema: yaml.CORE_SCHEMA });
-    } catch {
-        return { ok: false, error: 'the edit would break the recipe' };
+    } catch (error) {
+        if (error instanceof yaml.YAMLException) return { ok: false, error: 'the edit would break the recipe' };
+        throw error;
     }
     if (get(after, fieldPath) !== change.value) return { ok: false, error: 'the edit did not set the field' };
     const expected = structuredClone(before) as Record<string, any>;

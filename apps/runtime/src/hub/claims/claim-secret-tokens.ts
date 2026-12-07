@@ -2,6 +2,8 @@ import { createHash } from 'crypto';
 import { readFileSync, statSync } from 'fs';
 import { request as httpsRequest } from 'https';
 
+import { parsedJson } from '@libs/runtime/contracts/json-text';
+
 /**
  * The token a claim's secrets are read with (docs/runtime/sandbox.md "Secrets: OpenBao"). The hub mints one per claim
  * whose acquire carries secrets, its policy reading that claim's org alone, and revokes it when the claim ends. The
@@ -330,20 +332,18 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     }
 }
 
+/** A field of a JSON object body; undefined when the body is not JSON or not an object. */
+function bodyField(body: string, key: 'data' | 'auth'): unknown {
+    const parsed = parsedJson(body);
+    return parsed.ok && parsed.value !== null && typeof parsed.value === 'object' ? (parsed.value as Record<string, unknown>)[key] : undefined;
+}
+
 function parseData(body: string): unknown {
-    try {
-        return JSON.parse(body)?.data;
-    } catch {
-        return undefined;
-    }
+    return bodyField(body, 'data');
 }
 
 function parseAuth(body: string): { client_token?: unknown; accessor?: unknown; lease_duration?: unknown } | undefined {
-    try {
-        return JSON.parse(body)?.auth;
-    } catch {
-        return undefined;
-    }
+    return bodyField(body, 'auth') as { client_token?: unknown; accessor?: unknown; lease_duration?: unknown } | undefined;
 }
 
 /** A file the installer wrote for this process only: regular, not readable by group or others. */

@@ -1011,8 +1011,10 @@ function openInKodusBadge(runUrl: string | undefined): string | undefined {
         }
         const badgeUrl = new URL(OPEN_IN_KODUS_BADGE_PATH, u.origin).toString();
         return `[![Open in Kodus](${badgeUrl})](${runUrl})`;
-    } catch {
-        return undefined;
+    } catch (error) {
+        // An unparsable run URL gets no badge; anything else is a bug and is not hidden.
+        if (error instanceof TypeError) return undefined;
+        throw error;
     }
 }
 

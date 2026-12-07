@@ -6,6 +6,7 @@ import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 import { cellBaseOf } from '@libs/runtime/fleet/pool';
 
 import { type FleetConfig, RUNTIME_CONFIG, RUNTIME_PG_POOL } from '../shared/config';
+import { degrade } from '../shared/observability/degrade';
 import { RuntimeLogger } from '../shared/observability/logger';
 import { PgDistributedLocks } from '../shared/persistence/locks';
 import { ensureDatabase, ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
@@ -148,7 +149,9 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                         const resumed = new Map<string, string>();
                         for (const k of await keptHosts.all()) if (k.buildHostId) resumed.set(k.hostTag, k.buildHostId);
                         return new Set(live.flatMap((h): string[] => (h.tags.host ? [h.tags.host, ...(resumed.has(h.tags.host) ? [resumed.get(h.tags.host)!] : [])] : [])));
-                    } catch {
+                    } catch (error) {
+                        // Unknown, not empty: the pass skips this tick. Counted, not lost.
+                        degrade('template_setup_host_live', error);
                         return null;
                     }
                 },
