@@ -495,6 +495,7 @@ export const ProofFlowsPage = () => {
     const envList = environments.data ?? [];
     const activeEnv =
         envList.find((e) => e.environmentId === selectedEnv) ?? envList[0];
+    const activeEnvId = activeEnv?.environmentId ?? selectedEnv ?? undefined;
 
     useEffect(() => {
         if (!selectedEnv && activeEnv) {
@@ -520,17 +521,20 @@ export const ProofFlowsPage = () => {
             : [];
     }, [activeEnv]);
 
+    const showInitialSkeleton = environments.isPending && !activeEnvId;
+    const showEmptyState = !environments.isPending && envList.length === 0;
+
     return (
         <Page.Root>
             <ProofHeader
                 actions={
-                    canManage && activeEnv ? (
-                        <SyncFromRepo id={activeEnv.environmentId} />
+                    canManage && activeEnvId ? (
+                        <SyncFromRepo id={activeEnvId} />
                     ) : undefined
                 }
             />
             <Page.Content>
-                {environments.isPending ? (
+                {showInitialSkeleton ? (
                     <div className="flex flex-col gap-4">
                         <Skeleton className="h-10 w-64 rounded-xl" />
                         <Skeleton className="h-56 w-full rounded-xl" />
@@ -540,7 +544,7 @@ export const ProofFlowsPage = () => {
                         title="Could not load Proof Flows"
                         onRetry={() => void environments.refetch()}
                     />
-                ) : envList.length === 0 ? (
+                ) : showEmptyState ? (
                     <RuntimeEmptyState title="No environment yet">
                         Proof Flows run inside a shared execution environment.
                         Set one up in{" "}
@@ -554,11 +558,15 @@ export const ProofFlowsPage = () => {
                 ) : (
                     <>
                         <div className="flex flex-wrap items-center gap-3">
-                            <EnvironmentSelect
-                                environments={envList}
-                                value={activeEnv?.environmentId}
-                                onChange={(id) => void setSelectedEnv(id)}
-                            />
+                            {environments.isPending ? (
+                                <Skeleton className="h-10 w-80 rounded-xl" />
+                            ) : (
+                                <EnvironmentSelect
+                                    environments={envList}
+                                    value={activeEnvId}
+                                    onChange={(id) => void setSelectedEnv(id)}
+                                />
+                            )}
                             {activeEnv?.repositoryName && (
                                 <span className="bg-card-lv2 text-text-secondary rounded-lg px-2.5 py-1 font-mono text-xs">
                                     {activeEnv.repositoryName}
@@ -566,9 +574,9 @@ export const ProofFlowsPage = () => {
                             )}
                         </div>
 
-                        {activeEnv && (
+                        {activeEnvId && (
                             <FlowsRunBar
-                                environmentId={activeEnv.environmentId}
+                                environmentId={activeEnvId}
                                 canManage={canManage}
                             />
                         )}
@@ -596,18 +604,16 @@ export const ProofFlowsPage = () => {
                             </LinkTab>
                         </LinkTabs>
 
-                        {activeEnv && tab === "flows" && (
+                        {activeEnvId && tab === "flows" && (
                             <ProofFlows
-                                id={activeEnv.environmentId}
+                                id={activeEnvId}
                                 manage={canManage}
                                 repos={repoOptions}
                                 hideSync
                             />
                         )}
-                        {activeEnv && tab === "runs" && (
-                            <SuiteRunsHistory
-                                environmentId={activeEnv.environmentId}
-                            />
+                        {activeEnvId && tab === "runs" && (
+                            <SuiteRunsHistory environmentId={activeEnvId} />
                         )}
                     </>
                 )}

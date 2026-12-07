@@ -46,6 +46,7 @@ type SpecFilter = "all" | "quarantined" | "active" | "unmapped";
 function useCatalogPage<T>(id: string, path: string, page: number) {
     return useQuery({
         queryKey: ["proof-flows", id, path, page],
+        placeholderData: (previousData) => previousData,
         queryFn: () =>
             suiteCatalogRequest<CatalogPage<T>>(
                 id,
@@ -464,16 +465,27 @@ export function ProofFlows({
         queryKey: ["proof-flows", id, "specs", "all"],
         enabled: needsFullScan,
         queryFn: async () => {
-            const items: ProofSpec[] = [];
-            for (;;) {
-                const page = await suiteCatalogRequest<CatalogPage<ProofSpec>>(
-                    id,
-                    `specs?limit=100&offset=${items.length}`,
-                );
-                items.push(...page.items);
-                if (!page.items.length || items.length >= page.total)
-                    return items;
+            const batchSize = 100;
+            const first = await suiteCatalogRequest<CatalogPage<ProofSpec>>(
+                id,
+                `specs?limit=${batchSize}&offset=0`,
+            );
+            if (first.items.length >= first.total || !first.items.length) {
+                return first.items;
             }
+            const offsets: number[] = [];
+            for (let offset = batchSize; offset < first.total; offset += batchSize) {
+                offsets.push(offset);
+            }
+            const rest = await Promise.all(
+                offsets.map((offset) =>
+                    suiteCatalogRequest<CatalogPage<ProofSpec>>(
+                        id,
+                        `specs?limit=${batchSize}&offset=${offset}`,
+                    ),
+                ),
+            );
+            return [...first.items, ...rest.flatMap((page) => page.items)];
         },
     });
 
