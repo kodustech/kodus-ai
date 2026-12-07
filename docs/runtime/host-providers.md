@@ -505,16 +505,19 @@ sequenceDiagram
   fails `registration_timeout` as before. At most one replacement per slot; a warm host is repaired but never replaced. The demand row keeps the
   first host id; the Run and suite shards find the cell by bound key, so a replacement is invisible to them except for the longer wait. On agent37 `systemctl` and `journalctl` are `hostinit`'s (`apps/runtime-cell/internal/hostinit`: the VM has no systemd), which keeps a unit whose dependency failed under its own `Restart=`, so the repair is a backstop there.
 - **Cell logs of a host that had trouble (built).** The cell logs to the `kodus-cell` journal on the host, and a destroyed host
-  takes it along. In the teardown, before the retire and the destroy, the workflow reads `runtime_claims`, `runtime_claim_blockers`
-  and `runtime_pr_images` (DBOS step `hostlogs.read`). When a claim on the host's cell ended `blocked` or `failed`, a
-  `workload_state` blocker row exists, a PR image whose builder claim ran there ended `failed`, or the host itself failed
-  (`host_lost`, `registration_timeout`, ...), step `hostlogs.capture` runs `systemctl --failed` then `journalctl -u kodus-cell -u kodus-cell-enroll -u kodus-cell-injector -u kodus-cell-egress -u docker -u kodus-cell-start-retry -u kodus-cell-reaper -o short-iso -n 2000` (the failed units, the cell, every unit it requires, the boot retry of the cell and its reaper, with timestamps) and `dmesg -T | tail -200` on
+  takes it along. In the teardown, before the retire and the destroy, the workflow reads `runtime_claims`, `runtime_claim_blockers`,
+  `runtime_pr_images` and `runtime_runs` (DBOS step `hostlogs.read`). When a claim on the host's cell ended `blocked` or `failed`, a
+  `workload_state` blocker row exists, a PR image whose builder claim ran there ended `failed`, a Run one of its claims served
+  has an `inconclusive` probe in its report (`run_probe_inconclusive`: where a round the cell answered with no probe result lands,
+  `transport_lost` or a browser round it could not play, while every claim is released cleanly; dev 2026-12-07 lost such a
+  host's journal), or the host itself failed (`host_lost`, `registration_timeout`, ...), step `hostlogs.capture` runs `systemctl --failed` then `journalctl -u kodus-cell -u kodus-cell-enroll -u kodus-cell-injector -u kodus-cell-egress -u docker -u kodus-cell-start-retry -u kodus-cell-reaper -o short-iso -n 2000` (the failed units, the cell, every unit it requires, the boot retry of the cell and its reaper, with timestamps) and `dmesg -T | tail -200` on
   the machine through the provider's `exec` (agent37 `POST /v1/instances/{id}/exec`, which does not go through the cell, so it works while the cell is down; `journalctl` is `hostinit`'s) and writes them to
   the fleet's stdout: `fleet.host_logs.begin` (host, provider id, org, bound key, the newest 20 claim ids, reasons, line count, `unread`
   naming a section that could not be read), then one `fleet.host_log` per host line (`section`, `n`, `part` for a line longer than 480
   characters, `line`), then `fleet.host_logs.end`. Nothing is stored: the lines live where the fleet's other logs live. A clean host
   costs the read and nothing else. Best effort: the whole capture is bounded to 30 s, each section to its last 256 KiB, secret shapes
-  are redacted the way logs and evidence are (`scrubLogs`), a failure is only logged (`fleet.host_logs.failed`) and never keeps a host
+  are redacted the way logs and evidence are (`scrubLogs`), the journal is read by line count and never with `--since` (agent37's
+  `journalctl` answers `--since` with "not implemented here"), a failure is only logged (`fleet.host_logs.failed`) and never keeps a host
   alive, and the step is recorded once, so a resumed teardown does not read the machine again. A provider with no `exec` writes nothing.
   `scripts/runtime/run-trace.sh` prints them for a Run's hosts.
 - **Dead-man switch.** agent37 never deletes a running VM, so the dead-man is its auto-sleep: the class's `ttlSeconds` (2 h by

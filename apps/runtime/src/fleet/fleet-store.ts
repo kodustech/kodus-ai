@@ -65,8 +65,12 @@ export interface HostRow {
 export interface HostTrouble {
     /** Every claim on the host's cell (newest last, at most 200). */
     claimIds: string[];
-    /** Empty on a clean host. */
-    reasons: Array<'claim_blocked' | 'claim_failed' | 'workload_state_blocker' | 'pr_image_failed'>;
+    /**
+     * Empty on a clean host. `run_probe_inconclusive`: a Run one of its claims served has an inconclusive probe in its report,
+     * which is where a round the cell answered with no probe result (transport_lost, a browser round it could not play) lands
+     * (gate rule 5), with every claim released cleanly.
+     */
+    reasons: Array<'claim_blocked' | 'claim_failed' | 'workload_state_blocker' | 'pr_image_failed' | 'run_probe_inconclusive'>;
 }
 
 export interface FleetStore {
@@ -363,13 +367,15 @@ export class PgFleetStore implements FleetStore {
     async hostTrouble(hostId: string): Promise<HostTrouble> {
         const r = await this.db.query(
             `WITH k AS (
-                SELECT k.claim_id, k.state FROM runtime.runtime_claims k JOIN runtime.runtime_cells c ON c.cell_id = k.cell_id
+                SELECT k.claim_id, k.state, k.run_id FROM runtime.runtime_claims k JOIN runtime.runtime_cells c ON c.cell_id = k.cell_id
                  WHERE c.host_id = $1 ORDER BY k.created_at, k.claim_id LIMIT 200)
              SELECT COALESCE((SELECT array_agg(claim_id) FROM k), '{}') AS claim_ids,
                     EXISTS (SELECT 1 FROM k WHERE state = 'blocked') AS blocked,
                     EXISTS (SELECT 1 FROM k WHERE state = 'failed') AS failed,
                     EXISTS (SELECT 1 FROM runtime.runtime_claim_blockers b WHERE b.claim_id IN (SELECT claim_id FROM k) AND b.kind = 'workload_state') AS workload,
-                    EXISTS (SELECT 1 FROM runtime.runtime_pr_images p WHERE p.state = 'failed' AND p.builder_claim IN (SELECT claim_id FROM k)) AS pr_failed`,
+                    EXISTS (SELECT 1 FROM runtime.runtime_pr_images p WHERE p.state = 'failed' AND p.builder_claim IN (SELECT claim_id FROM k)) AS pr_failed,
+                    EXISTS (SELECT 1 FROM runtime.runtime_runs r WHERE r.run_id IN (SELECT run_id FROM k WHERE run_id IS NOT NULL)
+                             AND jsonb_path_exists(r.report, '$.probes[*] ? (@.verdict == "inconclusive")')) AS inconclusive`,
             [hostId],
         );
         const x = r.rows[0] ?? {};
@@ -378,6 +384,7 @@ export class PgFleetStore implements FleetStore {
         if (x.failed === true) reasons.push('claim_failed');
         if (x.workload === true) reasons.push('workload_state_blocker');
         if (x.pr_failed === true) reasons.push('pr_image_failed');
+        if (x.inconclusive === true) reasons.push('run_probe_inconclusive');
         return { claimIds: (x.claim_ids as string[] | undefined) ?? [], reasons };
     }
 

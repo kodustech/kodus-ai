@@ -14,6 +14,8 @@ export const HOST_LOGS_TIMEOUT_MS = 30_000;
 export const HOST_LOGS_SECTION_BYTES = 256 * 1024;
 // The failed units first, then the cell and every unit it requires (enroll, injector, egress, docker) with timestamps: a cell
 // that never started says only "Dependency failed" in its own journal (dev 2026-12-03, a shard host lost to registration_timeout).
+// The tail is by line count (`-n`), never by time: agent37 hosts answer `journalctl --since` with "not implemented here" (dev
+// 2026-12-07), so a `--since` read would come back empty on every host. host-logs.spec.ts pins it.
 export const JOURNAL_COMMAND =
     "sudo sh -c 'systemctl --failed --no-legend --no-pager; journalctl -u kodus-cell -u kodus-cell-enroll -u kodus-cell-injector -u kodus-cell-egress -u docker -u kodus-cell-start-retry -u kodus-cell-reaper --no-pager -o short-iso -n 2000'";
 export const DMESG_COMMAND = 'sudo dmesg -T | tail -200';

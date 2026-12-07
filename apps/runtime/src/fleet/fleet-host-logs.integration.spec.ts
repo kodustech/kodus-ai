@@ -58,4 +58,29 @@ const skip = !runtimeDb.url || process.env.SKIP_INTEGRATION === 'true';
         expect((await store.hostTrouble('h-img-ready')).reasons).toEqual([]);
         expect(await store.hostTrouble('h-unknown')).toEqual({ claimIds: [], reasons: [] });
     });
+
+    // dev 2026-12-07: browser rounds whose step came back with no probe result (transport_lost) left the Run partly tested, and its
+    // host was destroyed with no log, its claims all released cleanly. A lost round always lands the probe inconclusive (gate rule 5).
+    it('names a host whose Run ended with an inconclusive probe; a Run whose probes all concluded, or that has none, does not', async () => {
+        const run = (runId: string, state: string, probes: unknown) =>
+            pool.query(`INSERT INTO runtime.runtime_runs (run_id, organization_id, state, updated_at, report) VALUES ($1, 'org-a', $2, now(), $3::jsonb)`, [runId, state, JSON.stringify({ probes })]);
+        const onRun = (claimId: string, runId: string) => pool.query(`UPDATE runtime.runtime_claims SET run_id = $2 WHERE claim_id = $1`, [claimId, runId]);
+        const probe = (verdict: string) => ({ probeId: `p-${verdict}`, entryPoint: 'GET /', verdict, reason: 'r' });
+
+        await claim('h-lost', 'k-lost-base', 'released');
+        await claim('h-lost', 'k-lost-pr', 'released');
+        await run('run-lost', 'partly_tested', [probe('not_reproduced'), probe('inconclusive')]);
+        await onRun('k-lost-base', 'run-lost');
+        await onRun('k-lost-pr', 'run-lost');
+        await claim('h-concluded', 'k-concluded', 'released');
+        await run('run-concluded', 'no_regressions', [probe('not_reproduced'), probe('finding')]);
+        await onRun('k-concluded', 'run-concluded');
+        await claim('h-no-probes', 'k-no-probes', 'released');
+        await run('run-no-probes', 'partly_tested', {});
+        await onRun('k-no-probes', 'run-no-probes');
+
+        expect(await store.hostTrouble('h-lost')).toEqual({ claimIds: ['k-lost-base', 'k-lost-pr'], reasons: ['run_probe_inconclusive'] });
+        expect((await store.hostTrouble('h-concluded')).reasons).toEqual([]);
+        expect((await store.hostTrouble('h-no-probes')).reasons).toEqual([]);
+    });
 });

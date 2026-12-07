@@ -2,7 +2,7 @@ import { FakeHostProvider } from '@libs/runtime/fleet/testing';
 import type { HostProvider } from '@libs/runtime/fleet/host-provider';
 
 import { RuntimeLogger } from '../shared/observability/logger';
-import { collectHostLogs, HOST_LOG_PIECE_CHARS, HOST_LOGS_SECTION_BYTES, hostLogLines, scrubLogs, tailBytes } from './host-logs';
+import { collectHostLogs, DMESG_COMMAND, HOST_LOG_PIECE_CHARS, HOST_LOGS_SECTION_BYTES, hostLogLines, JOURNAL_COMMAND, scrubLogs, tailBytes } from './host-logs';
 
 describe('host logs bound and redaction', () => {
     it('keeps the last bytes from a line start, and says it cut', () => {
@@ -39,6 +39,13 @@ describe('host logs bound and redaction', () => {
         const t0 = Date.now();
         expect(await collectHostLogs(hang, 'x', 50)).toEqual({ journal: '', dmesg: '', truncated: false, error: 'capture_timed_out' });
         expect(Date.now() - t0).toBeLessThan(2_000);
+    });
+
+    it('reads the journal by line count, never by time: agent37 hosts refuse journalctl --since', () => {
+        // dev 2026-12-07: "journalctl --since is not implemented here" on an agent37 host; `-n` works there.
+        expect(JOURNAL_COMMAND).toContain('-n 2000');
+        expect(JOURNAL_COMMAND).not.toMatch(/--since|--until|\s-S\s|\s-U\s/);
+        expect(DMESG_COMMAND).not.toMatch(/--since|--until/);
     });
 
     it('names a command that failed or timed out on the machine', async () => {
