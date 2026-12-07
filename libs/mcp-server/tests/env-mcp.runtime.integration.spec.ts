@@ -304,13 +304,15 @@ describe('MCP SDK → scoped tools → signed session listener → cell protocol
         expect(h.audit.rows.map((row) => row.kind)).toEqual(['env_recipe_submit']);
     });
 
-    it('a recipe committed on the default branch wins over the one a developer sent', async () => {
+    it('the recipe a developer sent is the one the setup builds, even when the repository commits one', async () => {
+        // Recipes live in Kodus DB: the setup never reads `.kodus/workspace.yaml` from the repository.
         h = await runtimeEnvFixture();
         const client = await h.connect();
-        await call(client, 'env_recipe_submit', { environmentId: 'blocked', recipe: 'version: 1\nservices:\n  compose:\n    files: [x.yaml]\n    public: web\n' });
+        const sent = 'version: 1\nservices:\n  compose:\n    files: [x.yaml]\n    public: web\n';
+        await call(client, 'env_recipe_submit', { environmentId: 'blocked', recipe: sent });
         const payload = (h.outbox[0] as { payload: { payload: { recipe: { origin?: string; content: string } } } }).payload.payload;
-        expect(payload.recipe.origin).toBeUndefined();
-        expect(payload.recipe.content).toContain('compose.yaml');
+        expect(payload.recipe.origin).toBe('submitted');
+        expect(payload.recipe.content).toBe(sent);
     });
 
     it('sending a recipe needs env:fix', async () => {
