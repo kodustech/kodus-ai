@@ -105,9 +105,12 @@ How a secret reaches a request, and only that request:
    `secretsToken`, the token minted for that claim (above), only to a cell whose hello names `secretToken` and only
    with secrets: a cell without that feature gets the secrets alone (a dedicated cell reads with its static
    AppRole), and when the hub cannot mint (OpenBao unreachable) the claim starts with no secrets and the hub logs
-   `claim.secrets.token_unminted`. The hub keeps the accessor in memory (never Postgres) and revokes it when the claim
-   leaves its live states (`claim.secrets.token_unrevoked` when that fails: the TTL is the backstop); no token is
-   ever logged. Never to the PR side of a
+   `claim.secrets.token_unminted`. The hub records the token's accessor (never the token) with the claim
+   (`runtime.runtime_claim_token_accessors`, migration 76; a mint whose accessor cannot be recorded revokes the token
+   and the claim starts without it), and any replica revokes it when the claim leaves its live states
+   (`claim.secrets.token_unrevoked` when that fails: the row stays). At start the hub revokes the tokens of claims
+   that ended, or vanished, while no replica could (`claim.secrets.tokens_swept`) and drops the rows of expired
+   tokens; the TTL stays the backstop. No token is ever logged. Never to the PR side of a
    fork, nor of a pull request a bot account opened (Dependabot, Renovate, a GitHub App: code nobody in the org
    reviewed; the product reads the author from the Git API and the worker marks the claim `forkPullRequest`, Run and
    suite shards alike, with no maintainer approval asked); to a sandbox only when its caller opens it with `secrets: true` (a review sandbox holds any PR's code).

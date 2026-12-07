@@ -29,6 +29,7 @@ import { PublicCellController } from './http/public-cell.controller';
 import { TraceContextInterceptor } from './http/trace-context.interceptor';
 import { PgMachineMinuteStore } from './claims/pg-machine-minutes.store';
 import { loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens } from './claims/claim-secret-tokens';
+import { PgClaimTokenAccessors } from './claims/pg-claim-token-accessors';
 import { PgOrgSecretRefs } from './claims/org-secret-refs';
 import { imageStoreProviders } from './claims/image-store-providers';
 import { PgImageStoreBook } from './claims/pg-image-store.book';
@@ -74,6 +75,7 @@ export const HUB_LOGGER = Symbol('HUB_LOGGER');
                 if (secretsPool && !openBao) logger.write('warn', 'RUNTIME_OPENBAO_ADDR is not set: a cell that holds no OpenBao identity gets claims without the secrets token, and its injector refuses their secrets.');
                 const streams = c.streamStore === 'postgres' ? new PgRunStreamStore(pool) : new FileRunStreamStore(c.streamDir);
                 const metrics = new RuntimeMetrics();
+                const secretTokens = openBao ? new OpenBaoClaimSecretTokens(openBao, Date.now, undefined, new PgClaimTokenAccessors(pool)) : undefined;
                 // Survived failures are counted and logged (degrade.ts); production refuses to start without this.
                 configureDegrade({ log: logger.child('Degrade'), metrics });
                 const hub = new CellHub(new PgHubStore(pool), streams, metrics, {
@@ -88,7 +90,7 @@ export const HUB_LOGGER = Symbol('HUB_LOGGER');
                     ...(c.previewTunnelUrl ? { preview: { tunnelUrl: c.previewTunnelUrl, tickets: new PgPreviewStore(pool) } } : {}),
                     ...(secretsPool ? { secrets: new PgOrgSecretRefs(secretsPool) } : {}),
                     // The hub's own OpenBao AppRole (RUNTIME_OPENBAO_*): it mints the per-claim token a cell reads that claim's secrets with.
-                    ...(openBao ? { secretTokens: new OpenBaoClaimSecretTokens(openBao) } : {}),
+                    ...(secretTokens ? { secretTokens } : {}),
                     ...(c.durableAdmission ? { admission: {
                         ownership: new PgAdmissionStore(pool),
                         directory: new PgPhysicalAdmissionDirectory(pool, { sharedClaimCap: c.orgSharedClaimCap, inTransaction: pgTransaction(pool), pools: new PgHostPoolReader(pool) }),
@@ -99,6 +101,12 @@ export const HUB_LOGGER = Symbol('HUB_LOGGER');
                 await hub.ensureManagedCells(c.managedCells, new Date(Date.now() + CELL_CERT_HOURS * 3_600_000).toISOString());
                 // Pins and revoked serials are in memory before the port opens: until then handshakeAllowed refuses every certificate.
                 await hub.refreshPins();
+                // Tokens of claims that ended while no replica could revoke them (this hub restarted, another died): end now.
+                if (secretTokens)
+                    void secretTokens.sweep().then(
+                        (r) => (r.revoked || r.failed) && logger.write(r.failed ? 'warn' : 'info', 'claim.secrets.tokens_swept', r),
+                        (e: unknown) => logger.write('warn', 'claim.secrets.tokens_unswept', { code: e instanceof Error && 'code' in e ? String((e as { code: unknown }).code) : 'error' }),
+                    );
                 return hub;
             },
         },

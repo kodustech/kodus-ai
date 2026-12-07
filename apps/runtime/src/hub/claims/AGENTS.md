@@ -19,7 +19,7 @@ Everything the runtime-hub does with a claim: acquire, the cell's outcome, relea
 - Boot progress for the setup view: `claim-progress.ts` `ClaimProgressBook`.
 - The org's daily machine minutes: `machine-minutes.ts` (port), `pg-machine-minutes.store.ts` `PgMachineMinuteStore`. `reserve` reads the org's own limit (`runtime_org_machine_budget`, written by the runtime-worker from `runtime.org.machine_minutes_changed`) under the org day's lock and holds the org to the lower of it and `RUNTIME_MACHINE_MINUTES_PER_ORG_DAY`.
 - The org's secrets by reference: `org-secret-refs.ts` `PgOrgSecretRefs` (names and hosts, never a value).
-- The token a claim's secrets are read with: `claim-secret-tokens.ts` `ClaimSecretTokens` (`mint`, `revoke`), `OpenBaoClaimSecretTokens` (the hub's AppRole writes no policy: it ensures the `runtime-claim-*` identity entity whose metadata the static policies `kodus-runtime-claim-org` / `kodus-runtime-claim-environment` read, and creates the token through `runtime-claim` bound to it, `claimTokenEntity`; keeps accessors in memory; `claimTokenTtlSeconds`: ceiling plus five minutes, within the role's six hours). `ClaimService.secretsFor` mints only for a claim that gets secrets and a cell that names `secretToken`; `move` revokes when a claim leaves its live states. A mint that fails starts the claim with no secrets.
+- The token a claim's secrets are read with: `claim-secret-tokens.ts` `ClaimSecretTokens` (`mint`, `revoke`), `OpenBaoClaimSecretTokens` (the hub's AppRole writes no policy: it ensures the `runtime-claim-*` identity entity whose metadata the static policies `kodus-runtime-claim-org` / `kodus-runtime-claim-environment` read, and creates the token through `runtime-claim` bound to it, `claimTokenEntity`; records accessors with the claim through `ClaimTokenAccessorStore` (`pg-claim-token-accessors.ts`, so any replica revokes; `sweep` at hub start revokes those of ended claims); `claimTokenTtlSeconds`: ceiling plus five minutes, within the role's six hours). `ClaimService.secretsFor` mints only for a claim that gets secrets and a cell that names `secretToken`; `move` revokes when a claim leaves its live states. A mint that fails starts the claim with no secrets.
 
 ## Does not own
 - The `runtime_claims` writes themselves and `ClaimReason`: `hub/hub-store.ts`.
@@ -52,7 +52,7 @@ Everything the runtime-hub does with a claim: acquire, the cell's outcome, relea
 
 ## Module map
 
-Files (18, tests apart): `cell-memory.ts`, `claim-deadlines.ts`, `claim-egress.service.ts`, `claim-image.service.ts`, `claim-lease.ts`, `claim-preview.service.ts`, `claim-progress.ts`, `claim-secret-tokens.ts`, `claim.service.ts`, `image-store-providers.ts`, `image-store.service.ts`, `machine-minutes.ts`, `org-secret-refs.ts`, `pg-image-store.book.ts`, `pg-machine-minutes.store.ts`, `step-dispatcher.ts`, `ticket.service.ts`, `tool-layers.ts`
+Files (19, tests apart): `cell-memory.ts`, `claim-deadlines.ts`, `claim-egress.service.ts`, `claim-image.service.ts`, `claim-lease.ts`, `claim-preview.service.ts`, `claim-progress.ts`, `claim-secret-tokens.ts`, `claim.service.ts`, `image-store-providers.ts`, `image-store.service.ts`, `machine-minutes.ts`, `org-secret-refs.ts`, `pg-claim-token-accessors.ts`, `pg-image-store.book.ts`, `pg-machine-minutes.store.ts`, `step-dispatcher.ts`, `ticket.service.ts`, `tool-layers.ts`
 
 Imports these Runtime modules:
 

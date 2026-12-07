@@ -6,13 +6,40 @@ import { request as httpsRequest } from 'https';
  * The token a claim's secrets are read with (docs/runtime/sandbox.md "Secrets: OpenBao"). The hub mints one per claim
  * whose acquire carries secrets, its policy reading that claim's org alone, and revokes it when the claim ends. The
  * cell holds no standing identity on the shared store, so a compromised cell reads what its own claims' orgs hold, for
- * the claim's lifetime, and nothing else. Tokens live in memory only: never in Postgres, never in a log.
+ * the claim's lifetime, and nothing else. A token lives in memory only: never in Postgres, never in a log. Its accessor
+ * (which cannot be used as a token) is recorded with the claim (ClaimTokenAccessorStore), so any replica revokes it and a
+ * restart revokes those of claims that ended meanwhile (`sweep`).
  */
 export interface ClaimSecretTokens {
     /** A token whose policy reads `organizationId`'s secrets and that ends after `ttlSeconds` (revoked earlier by `revoke`). */
     mint(input: { organizationId: string; claimId: string; ttlSeconds: number; environment?: { id: string; refs: string[] } }): Promise<string>;
-    /** Best effort: ends every token minted for the claim. The TTL is the backstop. */
+    /** Best effort: ends every token minted for the claim, whichever replica minted it. The TTL is the backstop. */
     revoke(claimId: string): Promise<void>;
+}
+
+/** The accessors of the tokens minted for claims (runtime.runtime_claim_token_accessors): never a token. */
+export interface ClaimTokenAccessorStore {
+    add(row: { claimId: string; organizationId: string; accessor: string; expiresAt: Date }): Promise<void>;
+    ofClaim(claimId: string): Promise<string[]>;
+    remove(claimId: string, accessors: readonly string[]): Promise<void>;
+    /** Accessors whose claim left its live states (or is gone), and those whose token already expired (`expired`). */
+    ended(now: Date, limit: number): Promise<Array<{ claimId: string; accessor: string; expired: boolean }>>;
+}
+
+/** A store for one process alone (a hub without Postgres in tests): a restart forgets it, and the TTL is the backstop. */
+export function processAccessorStore(): ClaimTokenAccessorStore {
+    const rows = new Map<string, Map<string, Date>>();
+    return {
+        add: async (r) => void rows.set(r.claimId, (rows.get(r.claimId) ?? new Map()).set(r.accessor, r.expiresAt)),
+        ofClaim: async (claimId) => [...(rows.get(claimId)?.keys() ?? [])],
+        remove: async (claimId, accessors) => {
+            const m = rows.get(claimId);
+            for (const a of accessors) m?.delete(a);
+            if (m && !m.size) rows.delete(claimId);
+        },
+        ended: async (now, limit) =>
+            [...rows.entries()].flatMap(([claimId, m]) => [...m.entries()].filter(([, at]) => at <= now).map(([accessor]) => ({ claimId, accessor, expired: true }))).slice(0, limit),
+    };
 }
 
 /** What a token outlives its claim's ceiling by (clock skew between the hub and OpenBao, a step that ends at the ceiling). */
@@ -107,12 +134,12 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     private session?: { value: string; renewAt: number };
     private tokenAccessor?: string;
     private readonly entityEnsuredAt = new Map<string, number>();
-    private readonly accessors = new Map<string, string[]>();
 
     constructor(
         private readonly config: OpenBaoClaimTokensConfig,
         private readonly now: () => number = Date.now,
         private readonly send: (method: string, path: string, token: string | undefined, body?: unknown) => Promise<BaoResponse> = (m, p, t, b) => this.https(m, p, t, b),
+        private readonly accessors: ClaimTokenAccessorStore = processAccessorStore(),
     ) {}
 
     async mint(input: { organizationId: string; claimId: string; ttlSeconds: number; environment?: { id: string; refs: string[] } }): Promise<string> {
@@ -136,7 +163,18 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
         if (res.status !== 200) throw new ClaimSecretTokenError(`token_create_${res.status}`);
         const auth = parseAuth(res.body);
         if (typeof auth?.client_token !== 'string' || !auth.client_token || typeof auth.accessor !== 'string' || !auth.accessor) throw new ClaimSecretTokenError('token_create_malformed');
-        this.accessors.set(input.claimId, [...(this.accessors.get(input.claimId) ?? []), auth.accessor]);
+        try {
+            await this.accessors.add({ claimId: input.claimId, organizationId: input.organizationId, accessor: auth.accessor, expiresAt: new Date(this.now() + ttl * 1000) });
+        } catch {
+            // A token no replica could revoke is not handed out: it ends now, and the claim starts without it.
+            let code = 'accessor_unrecorded';
+            try {
+                await this.revokeAccessor(auth.accessor);
+            } catch {
+                code = 'accessor_unrecorded_unrevoked';
+            }
+            throw new ClaimSecretTokenError(code);
+        }
         return auth.client_token;
     }
 
@@ -180,20 +218,53 @@ export class OpenBaoClaimSecretTokens implements ClaimSecretTokens {
     }
 
     async revoke(claimId: string): Promise<void> {
-        const accessors = this.accessors.get(claimId);
-        if (!accessors?.length) return;
-        this.accessors.delete(claimId);
+        const accessors = await this.accessors.ofClaim(claimId);
+        if (!accessors.length) return;
+        const done: string[] = [];
         let failed = 0;
         for (const accessor of accessors) {
             try {
-                const res = await this.authed('POST', '/v1/auth/token/revoke-accessor', { accessor });
-                // 400 (or 403): the token is already gone, which is what a revoke wants.
-                if (res.status !== 200 && res.status !== 204 && res.status !== 400 && res.status !== 403) failed++;
+                await this.revokeAccessor(accessor);
+                done.push(accessor);
             } catch {
                 failed++;
             }
         }
+        // What could not be revoked stays recorded: the next sweep tries again.
+        await this.accessors.remove(claimId, done);
         if (failed > 0) throw new ClaimSecretTokenError(`revoke_failed_${failed}`);
+    }
+
+    /**
+     * The tokens of claims that ended without their revoke (a hub that restarted, a replica that died, a revoke that
+     * failed) end now; the rows of tokens that expired on their own are dropped. Run at hub start. Returns how many it
+     * revoked and how many it could not.
+     */
+    async sweep(limit = 1_000): Promise<{ revoked: number; failed: number }> {
+        const rows = await this.accessors.ended(new Date(this.now()), limit);
+        let revoked = 0;
+        let failed = 0;
+        const done = new Map<string, string[]>();
+        for (const row of rows) {
+            if (!row.expired) {
+                try {
+                    await this.revokeAccessor(row.accessor);
+                    revoked++;
+                } catch {
+                    failed++;
+                    continue;
+                }
+            }
+            done.set(row.claimId, [...(done.get(row.claimId) ?? []), row.accessor]);
+        }
+        for (const [claimId, accessors] of done) await this.accessors.remove(claimId, accessors);
+        return { revoked, failed };
+    }
+
+    private async revokeAccessor(accessor: string): Promise<void> {
+        const res = await this.authed('POST', '/v1/auth/token/revoke-accessor', { accessor });
+        // 400 (or 403): the token is already gone, which is what a revoke wants.
+        if (res.status !== 200 && res.status !== 204 && res.status !== 400 && res.status !== 403) throw new ClaimSecretTokenError(`revoke_${res.status}`);
     }
 
     private async authed(method: string, path: string, body?: unknown): Promise<BaoResponse> {

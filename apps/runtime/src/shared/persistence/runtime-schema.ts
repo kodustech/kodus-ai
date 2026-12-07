@@ -1534,6 +1534,18 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
                 SELECT organization_id, environment_id, setup_key, to_jsonb(s)
                 FROM runtime.runtime_environment_setups s WHERE state='active';`,
     },
+    {
+        version: 76,
+        name: 'claim token accessors kept with the claim',
+        // docs/runtime/sandbox.md "Secrets: OpenBao": the accessor of each OpenBao token the hub minted for a claim (never the
+        // token), so any replica revokes it when the claim ends and a restarted hub revokes those of claims that ended while
+        // it was down (PgClaimTokenAccessors). A row goes when its token is revoked or expired.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_claim_token_accessors (
+            claim_id text NOT NULL, org_id text NOT NULL, accessor text NOT NULL,
+            expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (claim_id, accessor));
+        CREATE INDEX IF NOT EXISTS runtime_claim_token_accessors_expires_idx ON runtime.runtime_claim_token_accessors (expires_at);`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

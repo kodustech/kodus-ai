@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_MAX_REFS, CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens } from './claim-secret-tokens';
+import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_MAX_REFS, CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens, processAccessorStore, type ClaimTokenAccessorStore } from './claim-secret-tokens';
 
 const dir = mkdtempSync(join(tmpdir(), 'claim-tokens-'));
 const file = (name: string, value: string, mode = 0o600) => {
@@ -162,7 +162,7 @@ describe('claim secret tokens', () => {
         expect(JSON.stringify(revokes)).not.toContain('s.claimToken');
     });
 
-    it('a revoke that fails is reported without the token and the claim keeps nothing to retry with', async () => {
+    it('a revoke that fails is reported without the token', async () => {
         const bao = fakeBao((c) => (c.path === '/v1/auth/token/revoke-accessor' ? { status: 500 } : undefined));
         const tokens = new OpenBaoClaimSecretTokens(config, () => 0, bao.send);
         await tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 });
@@ -196,6 +196,72 @@ describe('claim secret tokens', () => {
         const loose = file('loose-secret-id', 'synthetic-secret-id', 0o644);
         const tokens = new OpenBaoClaimSecretTokens({ ...config, secretIdFile: loose }, () => 0, fakeBao().send);
         await expect(tokens.mint({ organizationId: 'org-a', claimId: 'c', ttlSeconds: 600 })).rejects.toMatchObject({ code: 'credential_file_refused' });
+    });
+});
+
+describe('a claim token outlives neither its claim nor the replica that minted it', () => {
+    /** The accessor rows as Postgres keeps them, shared by every replica, with the claims' states. */
+    function sharedStore(liveClaims: Set<string>): ClaimTokenAccessorStore & { rows: Array<{ claimId: string; accessor: string; expiresAt: Date }> } {
+        const rows: Array<{ claimId: string; accessor: string; expiresAt: Date }> = [];
+        return {
+            rows,
+            add: async (r) => void rows.push({ claimId: r.claimId, accessor: r.accessor, expiresAt: r.expiresAt }),
+            ofClaim: async (claimId) => rows.filter((r) => r.claimId === claimId).map((r) => r.accessor),
+            remove: async (claimId, accessors) => {
+                for (let i = rows.length - 1; i >= 0; i--) if (rows[i].claimId === claimId && accessors.includes(rows[i].accessor)) rows.splice(i, 1);
+            },
+            ended: async (now, limit) =>
+                rows.filter((r) => r.expiresAt <= now || !liveClaims.has(r.claimId)).slice(0, limit).map((r) => ({ claimId: r.claimId, accessor: r.accessor, expired: r.expiresAt <= now })),
+        };
+    }
+
+    it('a token minted by one hub replica is revoked when the claim ends on another', async () => {
+        const bao = fakeBao();
+        const store = sharedStore(new Set(['claim-1']));
+        const minter = new OpenBaoClaimSecretTokens(config, () => 0, bao.send, store);
+        await minter.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 });
+        expect(store.rows).toEqual([{ claimId: 'claim-1', accessor: 'accessor-1', expiresAt: new Date(600_000) }]);
+        await new OpenBaoClaimSecretTokens(config, () => 0, bao.send, store).revoke('claim-1');
+        expect(bao.calls.filter((c) => c.path === '/v1/auth/token/revoke-accessor').map((c) => c.body.accessor)).toEqual(['accessor-1']);
+        expect(store.rows).toEqual([]);
+    });
+
+    it('a hub that restarts revokes the tokens of claims that ended meanwhile, keeps live ones, and drops expired rows', async () => {
+        const bao = fakeBao();
+        const live = new Set(['claim-live', 'claim-ended', 'claim-old']);
+        const store = sharedStore(live);
+        let t = 0;
+        const before = new OpenBaoClaimSecretTokens(config, () => t, bao.send, store);
+        await before.mint({ organizationId: 'org-a', claimId: 'claim-live', ttlSeconds: 3600 });
+        await before.mint({ organizationId: 'org-a', claimId: 'claim-ended', ttlSeconds: 3600 });
+        await before.mint({ organizationId: 'org-a', claimId: 'claim-old', ttlSeconds: 60 });
+        // The process dies; meanwhile claim-ended ends (on no replica able to revoke) and claim-old's token expires.
+        live.delete('claim-ended');
+        t = 120_000;
+        const after = new OpenBaoClaimSecretTokens(config, () => t, bao.send, store);
+        expect(await after.sweep()).toEqual({ revoked: 1, failed: 0 });
+        expect(bao.calls.filter((c) => c.path === '/v1/auth/token/revoke-accessor').map((c) => c.body.accessor)).toEqual(['accessor-2']);
+        expect(store.rows.map((r) => r.claimId)).toEqual(['claim-live']);
+    });
+
+    it('a revoke that failed stays recorded and the next sweep ends it', async () => {
+        let down = true;
+        const bao = fakeBao((c) => (c.path === '/v1/auth/token/revoke-accessor' && down ? { status: 500 } : undefined));
+        const store = sharedStore(new Set());
+        const tokens = new OpenBaoClaimSecretTokens(config, () => 0, bao.send, store);
+        await tokens.mint({ organizationId: 'org-a', claimId: 'claim-1', ttlSeconds: 600 });
+        await expect(tokens.revoke('claim-1')).rejects.toMatchObject({ code: 'revoke_failed_1' });
+        expect(store.rows).toHaveLength(1);
+        down = false;
+        expect(await tokens.sweep()).toEqual({ revoked: 1, failed: 0 });
+        expect(store.rows).toHaveLength(0);
+    });
+
+    it('a token whose accessor cannot be recorded is revoked at once and never handed out', async () => {
+        const bao = fakeBao();
+        const store = { ...processAccessorStore(), add: async () => Promise.reject(new Error('database down')) };
+        await expect(new OpenBaoClaimSecretTokens(config, () => 0, bao.send, store).mint({ organizationId: 'org-a', claimId: 'c', ttlSeconds: 600 })).rejects.toMatchObject({ code: 'accessor_unrecorded' });
+        expect(bao.calls.filter((c) => c.path === '/v1/auth/token/revoke-accessor').map((c) => c.body.accessor)).toEqual(['accessor-1']);
     });
 });
 
