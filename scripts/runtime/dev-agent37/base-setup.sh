@@ -107,11 +107,13 @@ BUILD_STATE_MIN_FREE_GB=${BUILD_STATE_MIN_FREE_GB:-8}
 # -preview: the cell dials the preview edge when the hub asks; without it a preview URL never reaches the claim.
 # -gvisor-prune-host-build-cache: a fleet host is the cell's alone, so the disk watchdog may prune the host daemon's
 # build cache too (off by default: on a customer's shared host that cache is theirs).
+# -memory-reserve-mb 1024: the hub's placement (candidatePools) assumes this fixed reserve on a fleet host; the cell's
+# default reserves what the host already uses at start plus 1024 MB, for hosts shared with other services.
 for f in "$CELL_ENV" /opt/kodus-cell/releases/*/cell.env; do
   [ -f "$f" ] || continue
   for flag in "-gvisor-build-state" "-gvisor-build-state-views-dir $VIEWS" "-gvisor-workload-runtime runc" \
     "-gvisor-template-build-runtime runc" "-docker-data-root $DATA_ROOT" "-gvisor-cpus-max $CPUS_MAX" \
-    "-gvisor-build-state-min-free-gb $BUILD_STATE_MIN_FREE_GB" "-browser-explore" "-preview" "-gvisor-prune-host-build-cache"; do
+    "-gvisor-build-state-min-free-gb $BUILD_STATE_MIN_FREE_GB" "-browser-explore" "-preview" "-gvisor-prune-host-build-cache" "-memory-reserve-mb 1024"; do
     grep -q -- " ${flag%% *}\( \|\"\)" "$f" || sed -i "/^CELL_ARGS=\"/s|\"\$| $flag\"|" "$f"
   done
 done

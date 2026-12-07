@@ -287,7 +287,7 @@ func buildAgent(log *slog.Logger, st settings, cfg *agent.Config, drv opened, ho
 		cfg.Outbound = outboundCalls{control.OutboundReader{Endpoints: eps, HTTP: &http.Client{Transport: cellTLS, Timeout: 10 * time.Second}}}
 	}
 
-	if err := observeDriver(cfg, st, reg, log, readMemTotalMB); err != nil {
+	if err := observeDriver(cfg, st, reg, log, readHostMemory); err != nil {
 		return fail(fmt.Errorf("memory admission: %w", err))
 	}
 	a, err := agent.New(*cfg)
