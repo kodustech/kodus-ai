@@ -8,6 +8,13 @@
 #   ca.pem                     the CA the API, the hub, the injector and the
 #                              compose healthcheck trust for it
 #   unseal.key                 the 32-byte static auto-unseal key
+#   clients-ca.pem/.key        the CA of the API's and the hub's OpenBao client
+#                              certificates (never the hub's cell CA)
+#   api-client.pem/.key,       their client certificates, 30 days
+#   hub-client.pem/.key
+#   client-ca.pem              what listener/mtls.hcl accepts: clients-ca.pem and
+#                              the dev hub CA (../ca.pem, the cells' identities)
+#                              when scripts/runtime/dev-ca.sh made it
 #   api-role-id/-secret-id     the API's AppRole (writes, never reads)
 #   hub-role-id/-secret-id     the hub's AppRole (mints the per-claim token the
 #                              injector reads one org's secrets with; reads none)
@@ -59,6 +66,27 @@ subjectAltName=DNS:runtime-openbao,DNS:localhost,IP:127.0.0.1" >tls.ext
 openssl x509 -req -in tls.csr -CA "$CA_CERT" -CAkey "$CA_KEY" -CAcreateserial -sha256 -days 30 -extfile tls.ext -out tls.pem 2>/dev/null
 rm -f tls.csr tls.ext ./*.srl ../*.srl
 
+# The OpenBao client CA (kept) and the API's and the hub's client certificates
+# (renewed), for RUNTIME_OPENBAO_LISTENER=mtls.
+if [[ ! -f clients-ca.pem ]]; then
+  openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out clients-ca.key
+  openssl req -x509 -new -key clients-ca.key -sha256 -days 365 -subj "/O=kodus-runtime/CN=openbao clients dev CA" \
+    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" -out clients-ca.pem
+fi
+for who in api hub; do
+  openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out "$who-client.key"
+  openssl req -new -key "$who-client.key" -subj "/O=kodus-runtime/OU=openbao-client/CN=kodus-runtime-$who" -out "$who-client.csr"
+  printf '%s\n' "basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=clientAuth" >"$who-client.ext"
+  openssl x509 -req -in "$who-client.csr" -CA clients-ca.pem -CAkey clients-ca.key -CAcreateserial -sha256 -days 30 \
+    -extfile "$who-client.ext" -out "$who-client.pem" 2>/dev/null
+  rm -f "$who-client.csr" "$who-client.ext"
+done
+rm -f ./*.srl
+cp clients-ca.pem client-ca.pem
+[[ -f ../ca.pem ]] && cat ../ca.pem >>client-ca.pem
+
 # Generated once: storage encrypted under the key, and AppRole ids set at the
 # first start, must survive a rerun of this script.
 [[ -f unseal.key ]] || openssl rand -out unseal.key 32
@@ -76,6 +104,8 @@ RUNTIME_OPENBAO_MOUNT=runtime-kv
 RUNTIME_OPENBAO_CA_FILE=/certs/openbao/ca.pem
 RUNTIME_OPENBAO_ROLE_ID_FILE=/certs/openbao/api-role-id
 RUNTIME_OPENBAO_SECRET_ID_FILE=/certs/openbao/api-secret-id
+RUNTIME_OPENBAO_CLIENT_CERT_FILE=/certs/openbao/api-client.pem
+RUNTIME_OPENBAO_CLIENT_KEY_FILE=/certs/openbao/api-client.key
 ENV
 # The hub's side (RUNTIME_OPENBAO_* for apps/runtime, paths as its container sees them).
 cat >hub.env <<ENV
@@ -84,5 +114,7 @@ RUNTIME_OPENBAO_MOUNT=runtime-kv
 RUNTIME_OPENBAO_CA_FILE=/certs/openbao/ca.pem
 RUNTIME_OPENBAO_ROLE_ID_FILE=/certs/openbao/hub-role-id
 RUNTIME_OPENBAO_SECRET_ID_FILE=/certs/openbao/hub-secret-id
+RUNTIME_OPENBAO_CLIENT_CERT_FILE=/certs/openbao/hub-client.pem
+RUNTIME_OPENBAO_CLIENT_KEY_FILE=/certs/openbao/hub-client.key
 ENV
 echo "OpenBao dev material written to $(pwd); values were not printed"

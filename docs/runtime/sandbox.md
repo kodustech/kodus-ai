@@ -57,9 +57,15 @@ them to OpenBao; a value never returns to a screen or a log.
 - HA: `postgresql` storage with `ha_enabled`; a standby node on the same database takes over when the active one
   stops. One node works as is.
 - Transport: TLS always; with `docker/openbao/listener/mtls.hcl` (Cloud) a client certificate is required too: the
-  cell's identity (injector, agent), and a separate client CA for the API and the hub. Cells are to reach the Cloud
-  store through a relay in the hub, never a public address (decided, not built: [self-hosted.md](self-hosted.md)
-  "OpenBao: operate it").
+  cell's identity (injector, agent), and a separate client CA for the API and the hub. Cells reach the Cloud store
+  through the hub's vault relay (`apps/runtime/src/hub/gateway/vault-relay.ts`): with `RUNTIME_OPENBAO_RELAY=on` the hub
+  accepts `/cells/vault` on its mTLS gateway from an authenticated cell, only while that cell holds a live claim the hub
+  minted an OpenBao token for (`runtime_claims.secrets_at`, migration 76, readable by any replica), and pipes binary
+  frames to `RUNTIME_OPENBAO_ADDR`'s host and port and nowhere else (a destination in the request is ignored). The cell
+  (injector `-openbao-via-hub`, agent `RUNTIME_OPENBAO_VIA_HUB`) opens one WebSocket per TCP connection and runs its own
+  TLS to OpenBao inside, client certificate included, so the hub handles ciphertext only. Per stream: 1 MiB both ways,
+  60 s, 64 KiB frames; logs `vault.relay.refused` / `vault.relay.closed` with the cell, bytes, duration and reason, never
+  a payload. Hello feature `vaultRelay`. OpenBao is never given a public address.
 - Bootstrap: [self-initialization](https://openbao.org/docs/configuration/self-init/) on the first start
   (`docker/openbao/config/initialize.hcl`): KV v2 at `runtime-kv`, the API's and the hub's policies and AppRoles, the
   break-glass `ops-admin` AppRole, and the token role `runtime-claim`. No root token survives it and none is ever

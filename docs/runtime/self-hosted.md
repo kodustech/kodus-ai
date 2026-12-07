@@ -495,12 +495,9 @@ procedure above). Claim tokens: orphan, not renewable, the claim's ceiling plus 
    (own or ACM Private CA); the KMS key's region (single or multi-Region) and who may schedule its deletion.
 3. The injector has no resend through a failover.
 4. Recovery keys (`sys/rotate/recovery`) for recovery mode: not created; the `ops-admin` policy has no `sys/rotate` path.
-5. How cells reach the Cloud OpenBao. Decided: never exposed publicly; the injector's TLS (with its client
-   certificate) runs inside an outbound stream over the cell's mTLS connection to the hub, which relays opaque bytes to
-   the one configured OpenBao address. Not built: the preview tunnel cannot carry it as is (it ends at the preview
-   edge, and its HTTP/2 streams are opened by the edge, never by the cell), and the control WebSocket carries 1 MiB
-   strict-JSON frames under a 5 s ack rule ([preview-urls.md](preview-urls.md) §4.1). Until it is, the client
-   certificates above are the gate wherever the cells reach OpenBao.
+5. Turning the vault relay on in Cloud: `RUNTIME_OPENBAO_RELAY=on` on the hub, `-openbao-via-hub` on the injector and
+   `RUNTIME_OPENBAO_VIA_HUB` on the agent of every Kodus host (built: [sandbox.md](sandbox.md) "Secrets: OpenBao").
+   Not yet exercised against a real Cloud hub and OpenBao; self-hosted keeps dialing OpenBao directly.
 
 ## Tests that would fail on the old behaviour
 
