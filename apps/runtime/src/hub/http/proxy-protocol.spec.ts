@@ -24,6 +24,28 @@ describe('PROXY protocol header', () => {
         expect(parseProxyHeader(v2([198, 51, 100, 9]).subarray(0, 20))).toBe('more');
     });
 
+    it('a proxy that appends TLVs past 216 bytes keeps its connection: the header is read and the TLVs skipped', () => {
+        const head = Buffer.from([0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a, 0x21, 0x11]);
+        const addresses = Buffer.from([198, 51, 100, 9, 10, 0, 0, 1, 0x30, 0x39, 0x0d, 0x22]);
+        // PP2_TYPE_AWS (0xEA) with a VPC endpoint id, PP2_TYPE_UNIQUE_ID (0x05), and an unknown type: 221 bytes of TLVs.
+        const tlv = (type: number, value: Buffer) => Buffer.concat([Buffer.from([type, value.length >> 8, value.length & 0xff]), value]);
+        const tlvs = Buffer.concat([tlv(0xea, Buffer.from('\x01vpce-0123456789abcdef0', 'latin1')), tlv(0x05, Buffer.alloc(128, 7)), tlv(0xe0, Buffer.alloc(60, 1))]);
+        const length = Buffer.alloc(2);
+        length.writeUInt16BE(addresses.length + tlvs.length);
+        const header = Buffer.concat([head, length, addresses, tlvs]);
+        expect(header.length).toBeGreaterThan(225);
+        expect(parseProxyHeader(Buffer.concat([header, Buffer.from('TLS')]))).toEqual({ consumed: header.length, address: '198.51.100.9' });
+        expect(parseProxyHeader(header.subarray(0, 220))).toBe('more');
+        // A TLV whose length runs past the header is not one.
+        const broken = Buffer.from(header);
+        broken.writeUInt16BE(0xffff, 16 + addresses.length + 1);
+        expect(parseProxyHeader(broken)).toBe('invalid');
+        // The cap still holds: a header announcing more than it is a refusal, not an unbounded read.
+        const huge = Buffer.from(header);
+        huge.writeUInt16BE(0xffff, 14);
+        expect(parseProxyHeader(huge)).toBe('invalid');
+    });
+
     it('refuses what is not a header', () => {
         for (const bad of ['\x16\x03\x01\x02\x00', 'GET / HTTP/1.1\r\n', 'PROXY TCP4 not-an-ip 10.0.0.1 1 2\r\n', 'PROXY TCP4 2001:db8::7 10.0.0.1 1 2\r\n', `PROXY TCP4 ${'1'.repeat(120)}`]) {
             expect(parseProxyHeader(Buffer.from(bad, 'latin1'))).toBe('invalid');
