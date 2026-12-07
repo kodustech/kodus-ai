@@ -29,7 +29,7 @@ import type {
     VariableFields,
 } from "@libs/runtime/contracts/views/environment-configuration";
 import { useEnvironmentConfiguration } from "@services/runtime/configuration.query";
-import { KeyRoundIcon, PlusIcon, UserCheckIcon } from "lucide-react";
+import { FileTextIcon, KeyRoundIcon, PlusIcon, UserCheckIcon } from "lucide-react";
 
 type Variable = VariableFields & Partial<BindingMetadata>;
 type Account = AccountFields & Partial<BindingMetadata>;
@@ -49,6 +49,50 @@ const methods = {
 
 const SELECT_CLASS =
     "border-card-lv3/60 bg-card-lv2 text-text-primary focus:border-primary-light/60 h-9 w-full rounded-lg border px-3 text-xs outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60";
+
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export interface ParsedDotEnv {
+    entries: Array<{ name: string; value: string }>;
+    invalidLines: number[];
+}
+
+export function parseDotEnv(raw: string): ParsedDotEnv {
+    const byName = new Map<string, string>();
+    const invalidLines: number[] = [];
+    const lines = raw.split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const body = trimmed.startsWith("export ")
+            ? trimmed.slice(7).trim()
+            : trimmed;
+        const eq = body.indexOf("=");
+        if (eq <= 0) {
+            invalidLines.push(i + 1);
+            continue;
+        }
+        const name = body.slice(0, eq).trim();
+        if (!ENV_NAME_RE.test(name)) {
+            invalidLines.push(i + 1);
+            continue;
+        }
+        let value = body.slice(eq + 1).trim();
+        if (
+            (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+            (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+        ) {
+            value = value.slice(1, -1);
+        }
+        byName.set(name, value);
+    }
+
+    return {
+        entries: Array.from(byName, ([name, value]) => ({ name, value })),
+        invalidLines,
+    };
+}
 
 function applies(scope: string, kind: string) {
     if (scope === "e2e" || kind === "secret") return "Next Run";
@@ -95,6 +139,7 @@ export function EnvironmentConfigurationPanels({
 }) {
     const { query, save, isPending } = useEnvironmentConfiguration(id);
     const [editor, setEditor] = useState<Editor>();
+    const [bulkEnvOpen, setBulkEnvOpen] = useState(false);
     const data = query.data;
 
     if (!data) {
@@ -206,7 +251,20 @@ export function EnvironmentConfigurationPanels({
         <>
             <RuntimeSection
                 title="Variables & Secrets"
-                aside={canEdit && addButton("variables", "Add variable")}>
+                aside={
+                    canEdit && (
+                        <div className="flex items-center gap-2">
+                            <Button
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => setBulkEnvOpen(true)}>
+                                <FileTextIcon aria-hidden className="size-3.5" />
+                                Paste .env
+                            </Button>
+                            {addButton("variables", "Add variable")}
+                        </div>
+                    )
+                }>
                 {hasVariables ? (
                     <Grid
                         headings={[
@@ -519,6 +577,45 @@ export function EnvironmentConfigurationPanels({
                                     "Check the fields and reload if the binding has changed.",
                             });
                         }
+                    }}
+                />
+            )}
+            {bulkEnvOpen && (
+                <BulkEnvDialog
+                    existing={data.variables}
+                    owner={owner}
+                    close={() => setBulkEnvOpen(false)}
+                    saveEntry={async ({ name, value, kind, scope, existingRow }) => {
+                        if (existingRow?.id) {
+                            if (existingRow.kind === "secret") {
+                                await save({
+                                    path: `/variables/${existingRow.id}/rotate`,
+                                    method: "POST",
+                                    body: { value, version: existingRow.version },
+                                });
+                            } else {
+                                await save({
+                                    path: `/variables/${existingRow.id}`,
+                                    method: "PATCH",
+                                    body: {
+                                        name,
+                                        kind: "plain",
+                                        scope,
+                                        plainValue: value,
+                                        version: existingRow.version,
+                                    },
+                                });
+                            }
+                            return;
+                        }
+                        await save({
+                            path: "/variables",
+                            method: "POST",
+                            body:
+                                kind === "secret"
+                                    ? { name, kind: "secret", scope, value }
+                                    : { name, kind: "plain", scope, plainValue: value },
+                        });
                     }}
                 />
             )}
@@ -857,6 +954,213 @@ function BindingDialog({
                             variant="primary"
                             disabled={busy}>
                             {operation === "delete" ? "Delete" : "Save"}
+                        </Button>
+                    </DialogFooter>
+                </form>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+function BulkEnvDialog({
+    existing,
+    owner,
+    close,
+    saveEntry,
+}: {
+    existing: Variable[];
+    owner: boolean;
+    close(): void;
+    saveEntry(entry: {
+        name: string;
+        value: string;
+        kind: "plain" | "secret";
+        scope: keyof typeof scopeNames;
+        existingRow?: Variable;
+    }): Promise<void>;
+}) {
+    const [raw, setRaw] = useState("");
+    const [kind, setKind] = useState<"plain" | "secret">("plain");
+    const [scope, setScope] = useState<keyof typeof scopeNames>("both");
+    const [saving, setSaving] = useState<{ done: number; total: number }>();
+
+    const parsed = parseDotEnv(raw);
+    const byName = new Map(existing.map((v) => [v.name, v]));
+    const updates = parsed.entries.filter((e) => byName.has(e.name));
+    const additions = parsed.entries.length - updates.length;
+    const blockedSecrets = updates.filter(
+        (e) => byName.get(e.name)?.kind === "secret" && !owner,
+    );
+    const canSubmit =
+        !saving &&
+        parsed.entries.length > 0 &&
+        parsed.invalidLines.length === 0 &&
+        blockedSecrets.length === 0;
+
+    const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (!canSubmit) return;
+        const total = parsed.entries.length;
+        const failed: string[] = [];
+        setSaving({ done: 0, total });
+        for (let i = 0; i < total; i++) {
+            const entry = parsed.entries[i];
+            try {
+                await saveEntry({
+                    name: entry.name,
+                    value: entry.value,
+                    kind,
+                    scope,
+                    existingRow: byName.get(entry.name),
+                });
+            } catch {
+                failed.push(entry.name);
+            }
+            setSaving({ done: i + 1, total });
+        }
+        setSaving(undefined);
+        if (failed.length === 0) {
+            close();
+            toast({
+                variant: "success",
+                title: `Saved ${total} ${total === 1 ? "variable" : "variables"}`,
+            });
+            return;
+        }
+        toast({
+            variant: "danger",
+            title: `Saved ${total - failed.length} of ${total} variables`,
+            description: `Failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? "…" : ""}`,
+        });
+    };
+
+    return (
+        <Dialog
+            open
+            onOpenChange={(open) => {
+                if (!open && !saving) close();
+            }}>
+            <DialogContent className="max-h-[85vh] overflow-auto sm:max-w-2xl">
+                <DialogTitle>Paste .env variables</DialogTitle>
+                <DialogDescription className="border-card-lv3/50 bg-card-lv2/55 rounded-lg border px-3 py-2 text-xs">
+                    Paste <code>KEY=VALUE</code> lines (comments and{" "}
+                    <code>export</code> prefixes are ignored). Existing keys are
+                    updated in place.
+                </DialogDescription>
+                <form className="grid gap-3.5 pt-1" onSubmit={handleSubmit}>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className="grid gap-1.5 text-xs">
+                            <span className="text-text-secondary font-medium">
+                                Default kind (new keys)
+                            </span>
+                            <select
+                                aria-label="Default kind"
+                                value={kind}
+                                disabled={!!saving}
+                                onChange={(e) =>
+                                    setKind(e.target.value as "plain" | "secret")
+                                }
+                                className={SELECT_CLASS}>
+                                <option value="plain">Plain</option>
+                                {owner && (
+                                    <option value="secret">
+                                        Secret (write-only)
+                                    </option>
+                                )}
+                            </select>
+                        </label>
+                        <label className="grid gap-1.5 text-xs">
+                            <span className="text-text-secondary font-medium">
+                                Scope
+                            </span>
+                            <select
+                                aria-label="Bulk scope"
+                                value={scope}
+                                disabled={!!saving}
+                                onChange={(e) =>
+                                    setScope(
+                                        e.target.value as keyof typeof scopeNames,
+                                    )
+                                }
+                                className={SELECT_CLASS}>
+                                {Object.entries(scopeNames).map(
+                                    ([k, label]) => (
+                                        <option key={k} value={k}>
+                                            {label}
+                                        </option>
+                                    ),
+                                )}
+                            </select>
+                        </label>
+                    </div>
+
+                    <label className="grid gap-1.5 text-xs">
+                        <span className="text-text-secondary font-medium">
+                            .env content
+                        </span>
+                        <textarea
+                            aria-label=".env content"
+                            rows={10}
+                            disabled={!!saving}
+                            value={raw}
+                            onChange={(e) => setRaw(e.target.value)}
+                            placeholder={
+                                "# Paste your .env here\nDATABASE_URL=postgresql://...\nE2E_ADMIN_EMAIL=qa@company.com\nE2E_ADMIN_PASSWORD=..."
+                            }
+                            spellCheck={false}
+                            className="border-card-lv3/60 bg-card-lv2 text-text-primary placeholder:text-text-tertiary focus:border-primary-light/60 w-full rounded-lg border p-3 font-mono text-xs leading-relaxed outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+                        />
+                    </label>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        {parsed.entries.length > 0 ? (
+                            <span className="text-text-secondary">
+                                {parsed.entries.length}{" "}
+                                {parsed.entries.length === 1
+                                    ? "variable"
+                                    : "variables"}{" "}
+                                parsed · {additions} new · {updates.length}{" "}
+                                {updates.length === 1 ? "update" : "updates"}
+                            </span>
+                        ) : (
+                            <span className="text-text-tertiary">
+                                Paste one KEY=VALUE pair per line
+                            </span>
+                        )}
+                        {parsed.invalidLines.length > 0 && (
+                            <span className="text-danger font-medium">
+                                Invalid syntax on{" "}
+                                {parsed.invalidLines.length === 1
+                                    ? `line ${parsed.invalidLines[0]}`
+                                    : `lines ${parsed.invalidLines.slice(0, 5).join(", ")}`}
+                            </span>
+                        )}
+                        {blockedSecrets.length > 0 && (
+                            <span className="text-danger font-medium">
+                                Cannot rotate secret{" "}
+                                {blockedSecrets.map((b) => b.name).join(", ")}{" "}
+                                without credential access
+                            </span>
+                        )}
+                    </div>
+
+                    <DialogFooter className="pt-2">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={close}
+                            disabled={!!saving}>
+                            Cancel
+                        </Button>
+                        <Button
+                            type="submit"
+                            size="sm"
+                            variant="primary"
+                            disabled={!canSubmit}>
+                            {saving
+                                ? `Saving ${saving.done} / ${saving.total}…`
+                                : `Save ${parsed.entries.length || ""} ${parsed.entries.length === 1 ? "variable" : "variables"}`.trim()}
                         </Button>
                     </DialogFooter>
                 </form>
