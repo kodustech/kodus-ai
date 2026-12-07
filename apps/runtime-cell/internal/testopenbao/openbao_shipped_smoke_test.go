@@ -126,3 +126,52 @@ func TestComposeHealthcheckOfOpenBaoAsShipped(t *testing.T) {
 		}
 	})
 }
+
+// scripts/runtime/openbao-apply-roles.sh on a store that was not
+// self-initialized (OpenBao in dev mode, root token): run twice, it leaves the
+// API and the hub able to log in, and the hub able to mint a claim token for
+// an environment credential (a runtime-binding-* policy).
+func TestApplyRolesOnAnExistingStore(t *testing.T) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker is required")
+	}
+	for _, tool := range []string{"curl", "python3"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " is required")
+		}
+	}
+	name := "bao-apply-" + RandomHex(t, 4)
+	root := RandomHex(t, 16)
+	docker(t, "run", "-d", "--name", name, "-p", "127.0.0.1::8200", Image, "server", "-dev", "-dev-root-token-id="+root, "-dev-listen-address=0.0.0.0:8200")
+	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", name).Run() })
+	port := docker(t, "port", name, "8200/tcp")
+	b := newBao(nil, t.TempDir(), "")
+	b.Address = "http://127.0.0.1:" + port[strings.LastIndex(port, ":")+1:]
+	WaitFor(t, 30*time.Second, func() bool { s, _ := b.Call(t, "", "GET", "/v1/sys/health", nil); return s == 200 })
+	for _, f := range []string{"api-role-id", "api-secret-id", "hub-role-id", "hub-secret-id"} {
+		if err := os.WriteFile(filepath.Join(b.Dir, f), []byte(RandomHex(t, 24)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := filepath.Join(RepoRoot(), "scripts", "runtime", "openbao-apply-roles.sh")
+	for run := 1; run <= 2; run++ {
+		cmd := exec.CommandContext(context.Background(), "bash", script, b.Address, "/dev/null", b.Dir)
+		cmd.Env = append(os.Environ(), "BAO_TOKEN="+root)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("run %d: %v: %s", run, err, out)
+		}
+		if strings.Contains(string(out), root) {
+			t.Fatal("the script printed the token")
+		}
+	}
+	b.Login(t, "api")
+	hub := b.Login(t, "hub")
+	policy := "runtime-binding-" + RandomHex(t, 8)
+	if s, _ := b.Call(t, hub, "PUT", "/v1/sys/policies/acl/"+policy, map[string]any{"policy": `path "runtime-kv/data/runtime/org-a/env-1/ref-v1" { capabilities = ["read"] }`}); s != 204 && s != 200 {
+		t.Fatalf("hub binding policy write: %d", s)
+	}
+	if s, _ := b.Call(t, hub, "POST", "/v1/auth/token/create/runtime-claim", map[string]any{"policies": []string{policy}, "ttl": "5m", "no_default_policy": true, "renewable": false}); s != 200 {
+		t.Fatalf("hub binding token create: %d", s)
+	}
+}

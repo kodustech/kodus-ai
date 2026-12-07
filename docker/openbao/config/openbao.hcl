@@ -1,6 +1,19 @@
 # OpenBao for the Kody Runtime's org secrets (docs/runtime/sandbox.md
 # "Secrets: OpenBao"). Unmodified upstream image, MPL-2.0, run as its own
 # service; Kodus never links or vendors it.
+#
+# Production config, used as is by the installer and by Cloud (nothing here is
+# dev-only). It expects, mounted read-only at /openbao/secrets:
+#   tls.pem, tls.key   the server certificate; SAN: runtime-openbao and the
+#                      address the cells and the API dial
+#   ca.pem             the CA of tls.pem (the healthcheck verifies with it)
+#   unseal.key         the 32-byte static seal key (self-hosted)
+#   api-role-id, api-secret-id, hub-role-id, hub-secret-id
+#                      read once, by initialize.hcl, on the first start
+# and the storage connection from the environment (PG*, PGPASSFILE, or
+# BAO_PG_CONNECTION_URL; production: sslmode=verify-full). What each
+# deployment chooses on its own (Cloud's seal, HA): docs/runtime/self-hosted.md
+# "OpenBao: operate it", open decisions.
 ui            = false
 api_addr      = "https://runtime-openbao:8200"
 cluster_addr  = "https://runtime-openbao:8201"

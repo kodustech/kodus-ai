@@ -3,10 +3,12 @@
 -- org secrets' id, name and hosts in runtime_secrets, so a claim gets them by
 -- reference (docs/runtime/sandbox.md "Secrets: OpenBao"). No other column of
 -- that table (who and when), no other table, no write. The value is never in
--- this database: it lives in OpenBao. Idempotent; run against the product
--- database after the migration CreateRuntimeSecrets2026111200000010. Applied
--- by dev-runtime-users.sh and, in the integration suite, by
--- org-secret-refs.integration.spec.ts.
+-- this database: it lives in OpenBao.
+-- When: after the migration CreateRuntimeSecrets2026111200000010, and again
+-- after any migration that recreates runtime_secrets. Who: the product
+-- database's admin (production: the installer or Cloud's deployment; dev:
+-- dev-runtime-users.sh; tests: org-secret-to-cell.integration.spec.ts).
+-- Idempotent: yes (a no-op before the table exists).
 DO $$
 BEGIN
   IF to_regclass('public.runtime_secrets') IS NOT NULL THEN

@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
-# Dev material for the Runtime's OpenBao (docker-compose.dev.yml, profile
-# runtime-secrets). Writes into a gitignored directory, never prints a value:
+# What: the material the dev Runtime's OpenBao (docker-compose.dev.yml, profile
+#   runtime-secrets) reads, written into a gitignored directory; no value is
+#   printed:
 #   tls.pem / tls.key          OpenBao's server certificate (runtime-openbao,
-#                              localhost, 127.0.0.1), signed by the dev CA of
-#                              scripts/runtime/dev-ca.sh when it exists
-#   ca.pem                     the CA the API and the injector trust for it
+#                              localhost, 127.0.0.1), 30 days, signed by the dev
+#                              CA of scripts/runtime/dev-ca.sh when it exists
+#   ca.pem                     the CA the API, the hub, the injector and the
+#                              compose healthcheck trust for it
 #   unseal.key                 the 32-byte static auto-unseal key
 #   api-role-id/-secret-id     the API's AppRole (writes, never reads)
 #   hub-role-id/-secret-id     the hub's AppRole (mints the per-claim token the
 #                              injector reads one org's secrets with; reads none)
 #   pg-password / pgpass       the openbao Postgres role's password, and the
 #                              PGPASSFILE OpenBao reads it from
-#   api.env                    what the API needs (paths as the container sees them)
-# The files stay 0600 on the host; the container reads them as the host user
-# (RUNTIME_OPENBAO_UID, the compose service's user).
+#   api.env / hub.env          the RUNTIME_OPENBAO_* of the API and of the hub
+#                              (paths as their containers see them)
+# When: once per dev machine, before the runtime-secrets profile's first start;
+#   again to renew the certificate (the rest is kept). scripts/runtime/dev-up.sh
+#   runs it when api.env is missing.
+# Who: a developer. DEV ONLY: production material comes from the installer (or
+#   Cloud's deployment) with the same file names: docs/runtime/self-hosted.md
+#   "OpenBao: operate it".
+# Idempotent: yes. The key, the AppRole ids and the password are generated
+#   once and kept (the store was sealed and initialized with them); only the
+#   certificate is renewed. The files stay 0600 on the host; the container
+#   reads them as the host user (RUNTIME_OPENBAO_UID, the compose service's user).
 # Usage: scripts/runtime/dev-openbao.sh [out-dir]
 set -euo pipefail
 OUT="${1:-${RUNTIME_CERTS_DIR:-.runtime-certs}}/openbao"
