@@ -618,8 +618,19 @@ export class CodeManagementController {
         description:
             'The Git connection to reset; required when the workspace has several.',
     })
+    @ApiQuery({
+        name: 'workspacePlanTo',
+        required: false,
+        description:
+            "Where the workspace plan goes when the reset connection holds it and others remain: another connection's id, or `next` (default), the next connection added, held for 30 days.",
+    })
     public async deleteIntegration(
-        @Query() query: { teamId: string; connectionId?: string },
+        @Query()
+        query: {
+            teamId: string;
+            connectionId?: string;
+            workspacePlanTo?: string;
+        },
     ) {
         const organizationId = this.request?.user?.organization?.uuid;
 
@@ -633,6 +644,7 @@ export class CodeManagementController {
             organizationId,
             teamId: query.teamId,
             connectionId: query.connectionId,
+            workspacePlanTo: query.workspacePlanTo,
         });
     }
 
@@ -658,8 +670,19 @@ export class CodeManagementController {
         description:
             'The Git connection to reset; required when the workspace has several.',
     })
+    @ApiQuery({
+        name: 'workspacePlanTo',
+        required: false,
+        description:
+            "Where the workspace plan goes when the reset connection holds it and others remain: another connection's id, or `next` (default), the next connection added, held for 30 days.",
+    })
     public async deleteIntegrationAndRepositories(
-        @Query() query: { teamId: string; connectionId?: string },
+        @Query()
+        query: {
+            teamId: string;
+            connectionId?: string;
+            workspacePlanTo?: string;
+        },
     ) {
         const organizationId = this.request?.user?.organization?.uuid;
 
@@ -673,6 +696,7 @@ export class CodeManagementController {
             organizationId,
             teamId: query.teamId,
             connectionId: query.connectionId,
+            workspacePlanTo: query.workspacePlanTo,
         });
     }
 

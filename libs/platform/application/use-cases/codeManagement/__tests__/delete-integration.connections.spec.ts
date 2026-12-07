@@ -80,7 +80,7 @@ const build = (opts: {
 
     const connectionBilling = {
         detachSeatsBeforeRemoving: jest.fn(async () => undefined),
-        ensurePrimary: jest.fn(async (): Promise<PrimaryHandover> => ({
+        settleAfterRemoving: jest.fn(async (): Promise<PrimaryHandover> => ({
             status: 'bound',
             primaryConnectionId: 'gl-b',
         })),
@@ -241,7 +241,7 @@ describe('DeleteIntegrationUseCase — one connection of several', () => {
 });
 
 describe('DeleteIntegrationUseCase — billing', () => {
-    it("detaches the connection's seats before removing anything, and settles which connection keeps the plan once it is gone", async () => {
+    it("detaches the connection's seats before removing anything, and settles where the plan goes once it is gone", async () => {
         const {
             useCase,
             connectionBilling,
@@ -270,22 +270,75 @@ describe('DeleteIntegrationUseCase — billing', () => {
         ).toBeLessThan(
             codeManagementService.deleteWebhook.mock.invocationCallOrder[0],
         );
-        // Billing frees a primary that left the workspace in this pass.
-        expect(connectionBilling.ensurePrimary.mock.calls).toEqual([
-            [workspace],
+        // No choice sent: the plan is held for the next connection added.
+        expect(connectionBilling.settleAfterRemoving.mock.calls).toEqual([
+            [workspace, 'gh-a', undefined],
         ]);
         expect(
-            connectionBilling.ensurePrimary.mock.invocationCallOrder[0],
+            connectionBilling.settleAfterRemoving.mock.invocationCallOrder[0],
         ).toBeGreaterThan(
             integrationService.delete.mock.invocationCallOrder[0],
         );
+    });
+
+    it('passes on where the plan goes: a remaining connection, or the next one added', async () => {
+        const workspace = { organizationId: ORG, teamId: TEAM };
+        for (const workspacePlanTo of ['gl-b', 'next']) {
+            const { useCase, connectionBilling } = build({
+                connections: [{ uuid: 'gh-a' }, { uuid: 'gl-b' }],
+            });
+
+            await useCase.execute({
+                organizationId: ORG,
+                teamId: TEAM,
+                connectionId: 'gh-a',
+                workspacePlanTo,
+            });
+
+            expect(connectionBilling.settleAfterRemoving.mock.calls).toEqual([
+                [workspace, 'gh-a', workspacePlanTo],
+            ]);
+        }
+    });
+
+    it('refuses a plan destination that is not another connection of the workspace, before removing anything', async () => {
+        for (const workspacePlanTo of ['gh-a', 'gh-elsewhere']) {
+            const {
+                useCase,
+                connectionBilling,
+                integrationService,
+                codeManagementService,
+            } = build({
+                connections: [
+                    { uuid: 'gh-a' },
+                    { uuid: 'gl-b' },
+                    { uuid: 'gh-elsewhere', team: 'team-2' },
+                ],
+            });
+
+            await expect(
+                useCase.execute({
+                    organizationId: ORG,
+                    teamId: TEAM,
+                    connectionId: 'gh-a',
+                    workspacePlanTo,
+                }),
+            ).rejects.toBeInstanceOf(BadRequestException);
+            expect(
+                connectionBilling.detachSeatsBeforeRemoving,
+            ).not.toHaveBeenCalled();
+            expect(codeManagementService.deleteWebhook).not.toHaveBeenCalled();
+            expect(integrationService.delete).not.toHaveBeenCalled();
+        }
     });
 
     it('resets even while billing cannot be reached, which the daily sweep completes', async () => {
         const { useCase, connectionBilling, integrationService } = build({
             connections: [{ uuid: 'gh-a' }],
         });
-        connectionBilling.ensurePrimary.mockResolvedValue({ status: 'failed' });
+        connectionBilling.settleAfterRemoving.mockResolvedValue({
+            status: 'failed',
+        });
 
         await useCase.execute({
             organizationId: ORG,
@@ -300,7 +353,9 @@ describe('DeleteIntegrationUseCase — billing', () => {
         const { useCase, connectionBilling, integrationService } = build({
             connections: [{ uuid: 'gh-a' }, { uuid: 'gl-b' }],
         });
-        connectionBilling.ensurePrimary.mockResolvedValue({ status: 'failed' });
+        connectionBilling.settleAfterRemoving.mockResolvedValue({
+            status: 'failed',
+        });
 
         await useCase.execute({
             organizationId: ORG,

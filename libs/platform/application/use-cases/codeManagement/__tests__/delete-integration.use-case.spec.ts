@@ -91,7 +91,7 @@ describe('DeleteIntegrationUseCase', () => {
                 detachSeatsBeforeRemoving: jest
                     .fn()
                     .mockResolvedValue(undefined),
-                ensurePrimary: jest
+                settleAfterRemoving: jest
                     .fn()
                     .mockResolvedValue({ status: 'unbound' }),
             },

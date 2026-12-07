@@ -249,20 +249,36 @@ export const finishOnboarding = (params: {
 export const deleteIntegration = async (
     teamId: string,
     connectionId?: string,
+    /** Where the workspace plan goes: another connection's id, or "next". */
+    workspacePlanTo?: string,
 ) => {
     return axiosAuthorized.deleted<any>(
         CODE_MANAGEMENT_API_PATHS.DELETE_INTEGRATION,
-        { params: { teamId, ...(connectionId ? { connectionId } : {}) } },
+        {
+            params: {
+                teamId,
+                ...(connectionId ? { connectionId } : {}),
+                ...(workspacePlanTo ? { workspacePlanTo } : {}),
+            },
+        },
     );
 };
 
 export const deleteIntegrationAndRepositories = async (
     teamId: string,
     connectionId?: string,
+    /** Where the workspace plan goes: another connection's id, or "next". */
+    workspacePlanTo?: string,
 ) => {
     return axiosAuthorized.deleted<any>(
         CODE_MANAGEMENT_API_PATHS.DELETE_INTEGRATION_AND_REPOSITORIES,
-        { params: { teamId, ...(connectionId ? { connectionId } : {}) } },
+        {
+            params: {
+                teamId,
+                ...(connectionId ? { connectionId } : {}),
+                ...(workspacePlanTo ? { workspacePlanTo } : {}),
+            },
+        },
     );
 };
 

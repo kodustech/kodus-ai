@@ -1,4 +1,5 @@
 import {
+    BadRequestException,
     Body,
     Controller,
     ForbiddenException,
@@ -171,6 +172,14 @@ export class ParametersController {
 
         if (!organizationId) {
             throw new Error('Organization ID is missing from request');
+        }
+
+        // Written by the Git connection reset only: it decides which
+        // connection takes the workspace plan.
+        if (body.key === ParametersKey.GIT_CONNECTION_PLAN_RESERVATION) {
+            throw new BadRequestException(
+                'This parameter is set by resetting a Git connection.',
+            );
         }
 
         if (body.key === ParametersKey.CODE_REVIEW_CONFIG) {

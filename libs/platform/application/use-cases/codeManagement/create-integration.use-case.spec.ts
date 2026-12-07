@@ -68,6 +68,7 @@ const build = (
         attributeLegacySeatsBeforeAdding: jest
             .fn()
             .mockResolvedValue(undefined),
+        handOverReservedPlan: jest.fn().mockResolvedValue(undefined),
         ensurePrimary: jest
             .fn()
             .mockResolvedValue(
@@ -279,6 +280,47 @@ describe('CreateIntegrationUseCase — connections', () => {
             ).not.toHaveBeenCalled();
             expect(
                 reconnect.connectionBilling.ensurePrimary,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('hands a reserved plan to the connection once it is added, beside others or alone', async () => {
+            for (const workspaceConnections of [[{ uuid: 'gh-other' }], []]) {
+                const { useCase, connectionBilling, codeManagementService } =
+                    build({ workspaceConnections });
+
+                await useCase.execute({
+                    integrationType: 'github',
+                    newConnection: true,
+                    organizationAndTeamData: { teamId: TEAM },
+                });
+
+                expect(
+                    connectionBilling.handOverReservedPlan.mock.calls,
+                ).toEqual([[{ organizationId: ORG, teamId: TEAM }]]);
+                expect(
+                    connectionBilling.handOverReservedPlan.mock
+                        .invocationCallOrder[0],
+                ).toBeGreaterThan(
+                    codeManagementService.createAuthIntegration.mock
+                        .invocationCallOrder[0],
+                );
+            }
+        });
+
+        it('hands nothing over on a reconnect', async () => {
+            const { useCase, connectionBilling } = build({
+                existingConnection: { uuid: 'gh-a' },
+                workspaceConnections: [{ uuid: 'gh-a' }],
+            });
+
+            await useCase.execute({
+                integrationType: 'github',
+                connectionId: 'gh-a',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+
+            expect(
+                connectionBilling.handOverReservedPlan,
             ).not.toHaveBeenCalled();
         });
     });

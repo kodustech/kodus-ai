@@ -4,6 +4,7 @@ import { REQUEST } from '@nestjs/core';
 import { Request } from 'express';
 
 import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
+import { createLogger } from '@libs/core/log/logger';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import {
     IIntegrationService,
@@ -14,6 +15,7 @@ import {
     LICENSE_SERVICE_TOKEN,
 } from '@libs/ee/license/interfaces/license.interface';
 import { CodeManagementService } from '../../../infrastructure/adapters/services/codeManagement.service';
+import { ConnectionBillingService } from '../../services/billing/connection-billing.service';
 
 const VERIFICATIONS_AT_ONCE = 4;
 /** The page renders on this read; past it the subscription reads as unknown. */
@@ -21,6 +23,8 @@ const OWN_SUBSCRIPTION_READ_TIMEOUT_MS = 2000;
 
 @Injectable()
 export class GetConnectionsUseCase implements IUseCase {
+    private readonly logger = createLogger(GetConnectionsUseCase.name);
+
     constructor(
         private readonly codeManagementService: CodeManagementService,
 
@@ -34,6 +38,8 @@ export class GetConnectionsUseCase implements IUseCase {
 
         @Inject(LICENSE_SERVICE_TOKEN)
         private readonly licenseService: ILicenseService,
+
+        private readonly connectionBilling: ConnectionBillingService,
     ) {}
 
     /** Every Git connection of the workspace, each with its own status. */
@@ -52,7 +58,7 @@ export class GetConnectionsUseCase implements IUseCase {
             if (!connections.length) return [];
             const verifyAtOnce = pLimit(VERIFICATIONS_AT_ONCE);
 
-            const [statuses, licences] = await Promise.all([
+            const [statuses, licences, reservation] = await Promise.all([
                 // Each check calls its provider: a few at a time.
                 Promise.allSettled(
                     connections.map((connection) =>
@@ -74,10 +80,30 @@ export class GetConnectionsUseCase implements IUseCase {
                     { organizationId, teamId },
                     { timeoutMs: OWN_SUBSCRIPTION_READ_TIMEOUT_MS },
                 ),
+                this.connectionBilling
+                    .planReservation({ organizationId, teamId })
+                    .catch((error) => {
+                        this.logger.warn({
+                            message:
+                                'license_workspace_plan_reservation_unreadable',
+                            context: GetConnectionsUseCase.name,
+                            error,
+                            metadata: { organizationId, teamId },
+                        });
+                        return null;
+                    }),
             ]);
             const ownSubscriptions = licences
                 ? new Set(licences.ownLicenceConnectionIds)
                 : null;
+            // Held for the next connection added while billing still names
+            // the reset connection the plan was reserved from.
+            const workspacePlanReservedUntil =
+                reservation &&
+                licences?.primaryConnectionId === reservation.connectionId &&
+                !connections.some((c) => c.uuid === reservation.connectionId)
+                    ? reservation.expiresAt
+                    : null;
 
             return connections
                 .map((connection, index) => {
@@ -93,6 +119,10 @@ export class GetConnectionsUseCase implements IUseCase {
                         ownSubscription: ownSubscriptions
                             ? ownSubscriptions.has(connection.uuid)
                             : null,
+                        holdsWorkspacePlan: licences
+                            ? licences.primaryConnectionId === connection.uuid
+                            : null,
+                        workspacePlanReservedUntil,
                     };
                 })
                 .filter((connection) => connection);

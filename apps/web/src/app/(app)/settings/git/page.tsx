@@ -1,5 +1,6 @@
 // eslint-disable-next-line camelcase -- Next.js's own export name
 import { redirect, unstable_rethrow } from "next/navigation";
+import { Alert, AlertDescription } from "@components/ui/alert";
 import { Badge } from "@components/ui/badge";
 import { Page } from "@components/ui/page";
 import {
@@ -128,6 +129,8 @@ export default async function GitSettings() {
         (c) => c.category === "CODE_MANAGEMENT",
     );
     const gitConnection = gitConnections[0];
+    const workspacePlanReservedUntil =
+        gitConnection?.workspacePlanReservedUntil ?? null;
     // Laid out by the workspace's connections, which a member granted only
     // some of them does not all see.
     const severalConnections =
@@ -223,6 +226,21 @@ export default async function GitSettings() {
             </Page.Header>
 
             <Page.Content>
+                {workspacePlanReservedUntil && (
+                    <Alert variant="info" className="mt-5">
+                        <AlertDescription>
+                            The workspace plan and its seats are held for the
+                            next Git connection you add, until{" "}
+                            {new Date(
+                                workspacePlanReservedUntil,
+                            ).toLocaleDateString("en-US", {
+                                dateStyle: "medium",
+                            })}
+                            . Then they go to the oldest connection.
+                        </AlertDescription>
+                    </Alert>
+                )}
+
                 <Tabs defaultValue="repositories" className="flex flex-col">
                     <TabsList className="mt-5">
                         <TabsTrigger value="repositories">

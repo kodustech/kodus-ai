@@ -1,4 +1,7 @@
-import { ConnectionBillingService } from '@libs/platform/application/services/billing/connection-billing.service';
+import {
+    ConnectionBillingService,
+    NEXT_CONNECTION,
+} from '@libs/platform/application/services/billing/connection-billing.service';
 import { createLogger } from '@libs/core/log/logger';
 import {
     BadRequestException,
@@ -59,10 +62,16 @@ export class DeleteIntegrationUseCase {
         private readonly parametersService?: IParametersService,
     ) {}
 
+    /**
+     * `workspacePlanTo`: where the workspace plan goes when this connection
+     * holds it and others remain: another connection of the workspace, or
+     * `next` (the default), the next connection added.
+     */
     async execute(params: {
         organizationId: string;
         teamId: string;
         connectionId?: string;
+        workspacePlanTo?: string;
     }): Promise<void> {
         const workspaceScope = {
             organization: { uuid: params.organizationId },
@@ -90,6 +99,24 @@ export class DeleteIntegrationUseCase {
 
         if (!integration) {
             return;
+        }
+
+        if (
+            params.workspacePlanTo != null &&
+            params.workspacePlanTo !== NEXT_CONNECTION
+        ) {
+            const others =
+                (await this.integrationService.find(workspaceScope)) ?? [];
+            const target = others.find(
+                (connection) =>
+                    connection.uuid === params.workspacePlanTo &&
+                    connection.uuid !== integration.uuid,
+            );
+            if (!target) {
+                throw new BadRequestException(
+                    'The workspace plan can only go to another Git connection of this workspace.',
+                );
+            }
         }
 
         const organizationAndTeamData = {
@@ -222,11 +249,14 @@ export class DeleteIntegrationUseCase {
             integration.authIntegration.uuid,
         );
 
-        // Frees a primary that just left and names the connection that keeps
-        // the plan when two or more remain. Billing never holds up a reset:
-        // a blip here is completed by the next pass (another connection
-        // added, the daily seat sweep).
-        await this.connectionBilling.ensurePrimary(workspace);
+        // Settles where the plan goes now that the connection is gone.
+        // Billing never holds up a reset: a blip here is completed by the
+        // next pass (another connection added, the daily seat sweep).
+        const handover = await this.connectionBilling.settleAfterRemoving(
+            workspace,
+            integration.uuid,
+            params.workspacePlanTo,
+        );
 
         this.logger.log({
             message: 'connection_reset',
@@ -235,6 +265,7 @@ export class DeleteIntegrationUseCase {
                 ...organizationAndTeamData,
                 platform: integration.platform,
                 remainingConnectionsInOrganization: otherConnections.length,
+                workspacePlan: handover.status,
                 actorUserId: this.request?.user?.uuid,
             },
         });
