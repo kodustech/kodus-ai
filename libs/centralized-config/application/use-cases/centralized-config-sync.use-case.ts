@@ -58,11 +58,19 @@ export class CentralizedConfigSyncUseCase implements IUseCase {
                     organizationAndTeamData,
                 );
 
+            // One read for both discoveries: its file count is what tells the
+            // stale rule cleanup that the read worked.
+            const tree = await this.centralizedConfigService.readRepositoryTree(
+                organizationAndTeamData,
+                repository,
+            );
+
             // Discover config files in the repository
             const configFilesMeta =
                 await this.centralizedConfigService.discoverConfigFiles({
                     organizationAndTeamData,
                     repository,
+                    tree,
                 });
 
             // Discover Kody rule files in the repository
@@ -70,6 +78,7 @@ export class CentralizedConfigSyncUseCase implements IUseCase {
                 await this.centralizedConfigService.discoverKodyRulesFiles({
                     organizationAndTeamData,
                     repository,
+                    tree,
                 });
 
             // A Git connection's own centralized config covers only its
@@ -174,6 +183,7 @@ export class CentralizedConfigSyncUseCase implements IUseCase {
                     // reachable, so an empty rule set means the user deleted
                     // them rather than the read having failed.
                     configFiles: configFilesMeta,
+                    repositoryFileCount: tree.files.length,
                     actor,
                     source,
                 });

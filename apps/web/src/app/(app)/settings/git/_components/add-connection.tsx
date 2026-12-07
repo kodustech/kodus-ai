@@ -37,7 +37,7 @@ const AddConnectionModal = () => {
                         reviewed with this workspace&apos;s settings.{" "}
                         {isSelfHosted
                             ? "Its seats count toward the instance license."
-                            : "It is billed separately: it starts on the free plan with its own seats, and you subscribe to it from Subscription. The trial and prepaid credits stay shared by the workspace."}
+                            : "It is billed separately: while the workspace trial runs it shares that trial, and after it the connection is on the free plan with its own seats until you subscribe to it from Subscription. Prepaid credits stay shared by the workspace."}
                     </DialogDescription>
                 </DialogHeader>
 

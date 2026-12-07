@@ -2144,10 +2144,14 @@ function repositoryHint(params: unknown): ConnectionRepositoryHint | undefined {
     };
     if (p.repository && typeof p.repository === 'object') {
         const { id, name } = p.repository;
-        const fullName = p.repository.fullName ?? p.repository.full_name ??
-            (typeof p.repository.owner === 'string' && name ? p.repository.owner + '/' + name : undefined);
+        const sent = p.repository.fullName ?? p.repository.full_name;
+        const fromOwner =
+            !sent && typeof p.repository.owner === 'string' && !!name;
+        const fullName = fromOwner ? p.repository.owner + '/' + name : sent;
         if (id == null && !name && !fullName) return undefined;
-        return { id, name, fullName };
+        return fromOwner
+            ? { id, name, fullName, fullNameFromOwner: true }
+            : { id, name, fullName };
     }
     if (p.repositoryId != null) return { id: p.repositoryId };
     return undefined;
