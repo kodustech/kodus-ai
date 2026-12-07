@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AST_GRAPH_BUILD_TIMEOUT_MS } from '@libs/code-review/domain/graph-job-attempt';
+import { createLogger } from '@libs/core/log/logger';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -15,6 +16,8 @@ const DEFER_STATEMENT_TIMEOUT_MS = 10_000;
 
 @Injectable()
 export class RepositoryRepository implements IRepositoryRepository {
+    private readonly logger = createLogger(RepositoryRepository.name);
+
     constructor(
         @InjectRepository(RepositoryModel)
         private readonly repo: Repository<RepositoryModel>,
@@ -23,6 +26,7 @@ export class RepositoryRepository implements IRepositoryRepository {
     /**
      * Find or create a repository record.
      * Looks up by (platform, externalId). If not found, creates with status PENDING.
+     * A found record whose config no longer exists is relinked to the given one.
      */
     async findOrCreate(params: {
         integrationConfigId: string;
@@ -40,7 +44,7 @@ export class RepositoryRepository implements IRepositoryRepository {
         });
 
         if (existing) {
-            return existing;
+            return this.relinkIfDangling(existing, params.integrationConfigId);
         }
 
         try {
@@ -67,10 +71,68 @@ export class RepositoryRepository implements IRepositoryRepository {
                         externalId: params.externalId,
                     },
                 });
-                if (retry) return retry;
+                if (retry)
+                    return this.relinkIfDangling(
+                        retry,
+                        params.integrationConfigId,
+                    );
             }
             throw error;
         }
+    }
+
+    /**
+     * Records are unique per (platform, external id) across teams, so a link
+     * to another team's live config stays. Only a link to a config that no
+     * longer exists (a deleted or reset connection, or a team id written by
+     * older versions) moves, and only to a config that does exist.
+     */
+    private async relinkIfDangling(
+        record: RepositoryModel,
+        integrationConfigId: string,
+    ): Promise<RepositoryModel> {
+        if (
+            !integrationConfigId ||
+            record.integrationConfigId === integrationConfigId
+        ) {
+            return record;
+        }
+
+        const relinked: Array<{ uuid: string }> = await this.repo.query(
+            `WITH relinked AS (
+                UPDATE repositories r
+                   SET integration_config_id = $1, "updatedAt" = NOW()
+                 WHERE r.uuid = $2
+                   AND NOT EXISTS (
+                       SELECT 1 FROM integration_configs ic
+                        WHERE ic.uuid = r.integration_config_id
+                   )
+                   AND EXISTS (
+                       SELECT 1 FROM integration_configs ic WHERE ic.uuid = $1
+                   )
+             RETURNING r.uuid
+             ) SELECT uuid FROM relinked`,
+            [integrationConfigId, record.uuid],
+        );
+
+        if (!relinked.length) {
+            return record;
+        }
+
+        this.logger.log({
+            message: 'Relinked a repository record to its Git connection',
+            context: RepositoryRepository.name,
+            metadata: {
+                repositoryId: record.uuid,
+                platform: record.platform,
+                externalId: record.externalId,
+                previousIntegrationConfigId: record.integrationConfigId,
+                integrationConfigId,
+            },
+        });
+
+        record.integrationConfigId = integrationConfigId;
+        return record;
     }
 
     /**
