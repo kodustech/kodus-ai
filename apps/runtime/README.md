@@ -241,6 +241,7 @@ All config is read in one place, `shared/config.ts`:
 | `RUNTIME_DATABASE_URL` | `postgres://runtime:runtime@localhost:5442/kodus_runtime` | Runtime database and DBOS system database. |
 | `RUNTIME_RABBITMQ_URL` | localhost | `workflow.exchange` is checked, never declared. |
 | `RUNTIME_HUB_PORT` / `RUNTIME_HUB_INTERNAL_PORT` | 3410 / 3411 | Must differ. |
+| `RUNTIME_HUB_PROXY_PROTOCOL_FROM` | (empty) | TCP proxies (addresses/CIDRs) whose PROXY header names the client on the public port; off by default (docs/runtime/knobs.md). |
 | `RUNTIME_REPLICA_URL`, `RUNTIME_HUB_URL` | internal listener | What the worker dials. |
 | `RUNTIME_TLS_CA`, `_CA_KEY`, `_CERT`, `_KEY`, `RUNTIME_TLS_WORKER_CA`, `RUNTIME_WORKER_TLS_CERT`, `_KEY` | none | PEM file paths. The hub refuses to start without them, except in plaintext test mode. |
 | `RUNTIME_WORKER_ALLOWED_CNS` | empty (any worker cert) | Comma list. |

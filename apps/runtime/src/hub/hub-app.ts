@@ -1,5 +1,6 @@
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'http';
 import { createServer as createHttpsServer } from 'https';
+import { createServer as createTcpServer, type Server as TcpServer } from 'net';
 
 import type { INestApplication, LoggerService } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -9,6 +10,7 @@ import { NEST_APP_OPTIONS } from '@libs/core/infrastructure/nest/nest-app-option
 
 import type { RuntimeConfig } from '../shared/config';
 import { RuntimeLogger } from '../shared/observability/logger';
+import { acceptProxied, trustedProxies } from './http/proxy-protocol';
 import { RuntimeHubModule } from './runtime-hub.module';
 
 /**
@@ -68,7 +70,22 @@ export async function createRuntimeHubApp(config: RuntimeConfig, logger: LoggerS
 
 /** Opens both listeners; close() closes the internal one (app.close() closes the public one). */
 export async function listenRuntimeHub(app: INestApplication, config: RuntimeConfig, host = '0.0.0.0'): Promise<{ internal: Server; close: () => Promise<void> }> {
-    await app.listen(config.hubPort, host);
+    let front: TcpServer | undefined;
+    if (config.proxyProtocolFrom.length) {
+        // Behind TCP proxies (RUNTIME_HUB_PROXY_PROTOCOL_FROM): the public port is a TCP front that reads the PROXY header
+        // of a connection from one of them and hands every connection to the app's own server, which listens on loopback
+        // only (so app.close() still closes it).
+        await app.listen(0, '127.0.0.1');
+        const server = app.getHttpServer() as Server;
+        const trusted = trustedProxies(config.proxyProtocolFrom);
+        front = createTcpServer((socket) => acceptProxied(socket, trusted, (s) => server.emit('connection', s)));
+        await new Promise<void>((resolve, reject) => {
+            front!.once('error', reject);
+            front!.listen(config.hubPort, host, () => resolve());
+        });
+    } else {
+        await app.listen(config.hubPort, host);
+    }
     const handler = app.getHttpAdapter().getInstance();
     const tls = config.tls;
     const internal: Server =
@@ -79,5 +96,6 @@ export async function listenRuntimeHub(app: INestApplication, config: RuntimeCon
         internal.once('error', reject);
         internal.listen(config.internalPort, host, () => resolve());
     });
-    return { internal, close: () => new Promise<void>((resolve) => internal.close(() => resolve())) };
+    const closeServer = (server: Server | TcpServer | undefined) => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+    return { internal, close: async () => void (await Promise.all([closeServer(internal), closeServer(front)])) };
 }
