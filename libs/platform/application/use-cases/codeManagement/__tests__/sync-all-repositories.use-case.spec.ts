@@ -723,7 +723,7 @@ describe('SyncAllRepositoriesUseCase', () => {
                 { ...TEAMS.a, integrationId: 'int-team-a' },
                 { includeForksAndMirrors: false, platform: 'GITLAB' as any },
             ),
-        ).rejects.toThrow('db timeout');
+        ).rejects.toThrow(new Error('db timeout'));
         expect(
             (t as any).useCase['integrationConfigService']
                 .repositoryIdsListedByOtherConnections,
