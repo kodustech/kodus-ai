@@ -29,7 +29,7 @@ import (
 )
 
 // Image is the one docker-compose.dev.yml pins (runtime-openbao).
-const Image = "openbao/openbao:2.7.2@sha256:5046911075e137e154ce49ab051502f4ec7cf367d484ae4a4dce665d9b90561f"
+const Image = "openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9"
 
 const postgresImage = "docker.io/pgvector/pgvector:pg16"
 
@@ -46,6 +46,8 @@ type Bao struct {
 	Dir    string
 	Name   string // the container's name; empty for one started elsewhere
 	client *http.Client
+	// node runs one more OpenBao on the same database (Start only): HA.
+	node func(t testing.TB, name, alias string)
 }
 
 // RepoRoot is the repository's root, from this file's place in it.
@@ -105,7 +107,11 @@ func Env(t testing.TB) (*Bao, bool) {
 
 // Start runs OpenBao and its Postgres in throwaway containers, removed when
 // the test ends; it skips the test without docker.
-func Start(t testing.TB) *Bao {
+func Start(t testing.TB) *Bao { return StartWith(t) }
+
+// StartWith is Start with extra environment for OpenBao (KEY=value), such as
+// BAO_OPS_ADMIN_CIDRS.
+func StartWith(t testing.TB, env ...string) *Bao {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker is required")
@@ -131,7 +137,7 @@ func Start(t testing.TB) *Bao {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	files := map[string][]byte{"unseal.key": key}
-	for _, f := range []string{"api-role-id", "api-secret-id", "hub-role-id", "hub-secret-id"} {
+	for _, f := range RoleFileNames {
 		files[f] = []byte(RandomHex(t, 24))
 	}
 	for f, b := range files {
@@ -147,22 +153,55 @@ func Start(t testing.TB) *Bao {
 		_ = exec.CommandContext(context.Background(), "docker", "rm", "-f", bao, pg).Run()
 		_ = exec.CommandContext(context.Background(), "docker", "network", "rm", network).Run()
 	})
-	docker(t, "run", "-d", "--name", pg, "--network", network, "-e", "POSTGRES_USER=openbao", "-e", "POSTGRES_PASSWORD="+pgPassword, "-e", "POSTGRES_DB=kodus_openbao", postgresImage)
+	// As the product Postgres: an admin runs create-database.sql, and OpenBao connects as the role it makes (not a superuser).
+	docker(t, "run", "-d", "--name", pg, "--network", network, "-e", "POSTGRES_USER=kodus", "-e", "POSTGRES_PASSWORD="+RandomHex(t, 16), "-e", "POSTGRES_DB=kodus",
+		"-v", filepath.Join(root, "docker", "openbao", "create-database.sql")+":/create-database.sql:ro", postgresImage)
 	WaitFor(t, 60*time.Second, func() bool {
-		return exec.CommandContext(context.Background(), "docker", "exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "openbao", "-d", "kodus_openbao").Run() == nil
+		return exec.CommandContext(context.Background(), "docker", "exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "kodus", "-d", "kodus").Run() == nil
 	})
-	docker(t, "run", "-d", "--name", bao, "--network", network, "--network-alias", "runtime-openbao", "--ulimit", "core=0",
-		// The host user, so the 0600 key files stay unreadable to anyone else.
-		"--user", strconv.Itoa(os.Getuid())+":"+strconv.Itoa(os.Getgid()),
-		"-p", "127.0.0.1::8200",
-		"-e", "BAO_PG_CONNECTION_URL=postgres://openbao:"+pgPassword+"@"+pg+":5432/kodus_openbao?sslmode=disable",
-		"-v", filepath.Join(root, "docker", "openbao", "config")+":/openbao/config:ro",
-		"-v", filepath.Join(root, "docker", "openbao", "policies")+":/openbao/policies:ro",
-		"-v", dir+":/openbao/secrets:ro",
-		"--entrypoint", "bao", Image, "server", "-config=/openbao/config")
+	WaitFor(t, 30*time.Second, func() bool {
+		return exec.CommandContext(context.Background(), "docker", "exec", pg, "psql", "-h", "127.0.0.1", "-U", "kodus", "-d", "kodus", "-v", "ON_ERROR_STOP=1", "-v", "pw="+pgPassword, "-f", "/create-database.sql").Run() == nil
+	})
+	node := func(t testing.TB, name, alias string) {
+		t.Helper()
+		t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", name).Run() })
+		args := []string{"run", "-d", "--name", name, "--network", network, "--network-alias", alias, "--ulimit", "core=0",
+			// The host user, so the 0600 key files stay unreadable to anyone else.
+			"--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
+			"-p", "127.0.0.1::8200",
+			"-e", "BAO_PG_CONNECTION_URL=postgres://openbao:" + pgPassword + "@" + pg + ":5432/kodus_openbao?sslmode=disable",
+			"-e", "BAO_API_ADDR=https://" + alias + ":8200", "-e", "BAO_CLUSTER_ADDR=https://" + alias + ":8201",
+		}
+		for _, e := range env {
+			args = append(args, "-e", e)
+		}
+		args = append(args,
+			"-v", filepath.Join(root, "docker", "openbao", "config")+":/openbao/config:ro",
+			"-v", filepath.Join(root, "docker", "openbao", "seal")+":/openbao/seal:ro",
+			"-v", filepath.Join(root, "docker", "openbao", "policies")+":/openbao/policies:ro",
+			"-v", dir+":/openbao/secrets:ro",
+			"--entrypoint", "bao", Image, "server", "-config=/openbao/config", "-config=/openbao/seal/static.hcl")
+		docker(t, args...)
+	}
+	node(t, bao, "runtime-openbao")
 	b := newBao(ca.Pool(), dir, bao)
+	b.node = node
 	b.WaitReady(t)
 	return b
+}
+
+// Standby runs a second OpenBao on the same database and network: with HA on,
+// it is a standby of this one. Its Address is its own published port.
+func (b *Bao) Standby(t testing.TB) *Bao {
+	t.Helper()
+	if b.node == nil {
+		t.Fatal("Standby needs an OpenBao from Start")
+	}
+	name := b.Name + "-standby"
+	b.node(t, name, "openbao-standby")
+	s := newBao(b.Roots, b.Dir, name)
+	s.published(t)
+	return s
 }
 
 // Restart restarts the container and waits for it to unseal itself.
@@ -204,7 +243,11 @@ func (b *Bao) WaitReady(t testing.TB) {
 	})
 }
 
-// RoleFiles are the role id and secret id files of an AppRole (api or hub).
+// RoleFileNames are the AppRoles' id files initialize.hcl reads, as the
+// installer (or scripts/runtime/dev-openbao.sh) writes them.
+var RoleFileNames = []string{"api-role-id", "api-secret-id", "hub-role-id", "hub-secret-id", "ops-admin-role-id", "ops-admin-secret-id"}
+
+// RoleFiles are the role id and secret id files of an AppRole (api, hub or ops-admin).
 func (b *Bao) RoleFiles(role string) (roleID, secretID string) {
 	return filepath.Join(b.Dir, role+"-role-id"), filepath.Join(b.Dir, role+"-secret-id")
 }

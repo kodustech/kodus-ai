@@ -5,6 +5,7 @@ package testopenbao
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -127,6 +128,42 @@ func TestComposeHealthcheckOfOpenBaoAsShipped(t *testing.T) {
 	})
 }
 
+// haStatus is what bao status says about HA in the container.
+func haStatus(t *testing.T, b *Bao, test []string) (enabled, active bool) {
+	t.Helper()
+	args := append(append([]string{"exec", b.Name}, test[1:]...), "-format=json")
+	out, _ := exec.CommandContext(context.Background(), "docker", args...).Output()
+	var st struct {
+		HAEnabled bool `json:"ha_enabled"`
+		IsSelf    bool `json:"is_self"`
+	}
+	_ = json.Unmarshal(out, &st)
+	return st.HAEnabled, st.IsSelf
+}
+
+// HA on the shipped config (postgresql, ha_enabled): a second node on the same
+// database is a standby that is healthy and forwards requests, and takes over
+// when the active node stops, within the lock's TTL.
+func TestOpenBaoHAAsShipped(t *testing.T) {
+	test := shippedService(t).Healthcheck.Test
+	active := Start(t)
+	if enabled, self := haStatus(t, active, test); !enabled || !self {
+		t.Fatalf("first node: ha_enabled=%v active=%v", enabled, self)
+	}
+	standby := active.Standby(t)
+	WaitFor(t, 60*time.Second, func() bool { enabled, self := haStatus(t, standby, test); return enabled && !self })
+	if code := probe(t, standby, test); code != 0 {
+		t.Fatalf("a standby is unsealed, so healthy; the probe exited %d", code)
+	}
+	standby.Login(t, "hub") // forwarded to the active node
+
+	start := time.Now()
+	docker(t, "stop", "-t", "5", active.Name)
+	WaitFor(t, 45*time.Second, func() bool { _, self := haStatus(t, standby, test); return self })
+	t.Logf("the standby became active %s after the active node stopped", time.Since(start).Round(time.Second))
+	standby.Login(t, "api")
+}
+
 // scripts/runtime/openbao-apply-roles.sh on a store that was not
 // self-initialized (OpenBao in dev mode, root token): run twice, it leaves the
 // API and the hub able to log in, and the hub able to mint a claim token for
@@ -174,4 +211,111 @@ func TestApplyRolesOnAnExistingStore(t *testing.T) {
 	if s, _ := b.Call(t, hub, "POST", "/v1/auth/token/create/runtime-claim", map[string]any{"policies": []string{policy}, "ttl": "5m", "no_default_policy": true, "renewable": false}); s != 200 {
 		t.Fatalf("hub binding token create: %d", s)
 	}
+}
+
+// opsScript runs one of the operator scripts as the break-glass AppRole of b.
+func opsScript(t *testing.T, b *Bao, script string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(context.Background(), "bash", append([]string{filepath.Join(RepoRoot(), "scripts", "runtime", script), b.Address, filepath.Join(b.Dir, "ca.pem")}, args...)...)
+	cmd.Env = append(os.Environ(), "BAO_OPS_ADMIN_DIR="+b.Dir, "BAO_TOKEN=")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %v: %v: %s", script, args, err, out)
+	}
+	for _, f := range RoleFileNames {
+		if raw, _ := os.ReadFile(filepath.Join(b.Dir, f)); len(raw) > 0 && strings.Contains(string(out), string(raw)) {
+			t.Fatalf("%s printed %s", script, f)
+		}
+	}
+	return string(out)
+}
+
+func loginStatus(t *testing.T, b *Bao, role, secretFile string) int {
+	t.Helper()
+	roleID, _ := os.ReadFile(filepath.Join(b.Dir, role+"-role-id"))
+	secretID, _ := os.ReadFile(secretFile)
+	status, _ := b.Call(t, "", "POST", "/v1/auth/approle/login", map[string]any{"role_id": string(roleID), "secret_id": string(secretID)})
+	return status
+}
+
+// The break-glass path on a self-initialized store (no root token, no
+// recovery key): the ops-admin AppRole initialize.hcl creates runs
+// apply-roles and rotates secret ids, and reads no org secret.
+func TestOpsAdminOnASelfInitializedStore(t *testing.T) {
+	b := Start(t)
+	api := b.Login(t, "api")
+	if status := b.WriteSecret(t, api, "org-a", "npm", "synthetic-ops-value", []string{"npm.corp.example"}); status != 200 {
+		t.Fatalf("api write: %d", status)
+	}
+
+	t.Run("it reads no secret and cannot widen what it holds", func(t *testing.T) {
+		ops := b.Login(t, "ops-admin")
+		for _, c := range []struct{ method, path string }{
+			{"GET", "/v1/runtime-kv/data/orgs/org-a/secrets/npm"},
+			{"LIST", "/v1/runtime-kv/metadata/orgs"},
+			{"PUT", "/v1/sys/policies/acl/kodus-runtime-ops-admin"},
+			{"PUT", "/v1/sys/policies/acl/runtime-org-org-a"},
+			{"POST", "/v1/auth/token/create"},
+			{"POST", "/v1/auth/approle/role/kodus-runtime-ops-admin"},
+			{"PUT", "/v1/sys/generate-root/attempt"},
+		} {
+			if status, out := b.Call(t, ops, c.method, c.path, map[string]any{"policy": `path "*" { capabilities = ["read"] }`}); status != 403 && status != 405 || strings.Contains(stringify(out), "synthetic-ops-value") {
+				t.Errorf("%s %s: %d", c.method, c.path, status)
+			}
+		}
+		_, out := b.Call(t, "", "POST", "/v1/auth/approle/login", b.loginBody(t, "ops-admin"))
+		auth, _ := out["auth"].(map[string]any)
+		if lease, _ := auth["lease_duration"].(float64); lease <= 0 || lease > 15*60 {
+			t.Errorf("ops-admin token lease %vs, want at most 15 minutes", lease)
+		}
+	})
+
+	t.Run("apply-roles runs as ops-admin, twice", func(t *testing.T) {
+		opsScript(t, b, "openbao-apply-roles.sh", b.Dir)
+		opsScript(t, b, "openbao-apply-roles.sh", b.Dir)
+		b.Login(t, "hub")
+	})
+
+	for _, who := range []string{"hub", "ops-admin"} {
+		t.Run("rotates the "+who+" secret id without a gap", func(t *testing.T) {
+			current := filepath.Join(b.Dir, who+"-secret-id")
+			next := current + ".new"
+			opsScript(t, b, "openbao-rotate-secret-id.sh", who, b.Dir, "start")
+			if loginStatus(t, b, who, current) != 200 || loginStatus(t, b, who, next) != 200 {
+				t.Fatal("both secret ids must log in between start and finish")
+			}
+			if err := os.Rename(next, current+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(current, next); err != nil { // swap: the new one is now the client's file
+				t.Fatal(err)
+			}
+			if err := os.Rename(current+".old", current); err != nil {
+				t.Fatal(err)
+			}
+			old := next // holds the old value after the swap
+			opsScript(t, b, "openbao-rotate-secret-id.sh", who, b.Dir, "finish")
+			if loginStatus(t, b, who, current) != 200 {
+				t.Error("the new secret id stopped logging in")
+			}
+			if s := loginStatus(t, b, who, old); s == 200 {
+				t.Error("the old secret id still logs in after finish")
+			}
+		})
+	}
+}
+
+// BAO_OPS_ADMIN_CIDRS binds the break-glass AppRole's secret id and tokens to
+// those addresses: from anywhere else, its login is refused.
+func TestOpsAdminBoundToCIDRs(t *testing.T) {
+	b := StartWith(t, "BAO_OPS_ADMIN_CIDRS=192.0.2.0/24")
+	if status := loginStatus(t, b, "ops-admin", filepath.Join(b.Dir, "ops-admin-secret-id")); status == 200 {
+		t.Fatal("ops-admin logged in from outside BAO_OPS_ADMIN_CIDRS")
+	}
+	b.Login(t, "hub")
+}
+
+func stringify(v any) string {
+	raw, _ := json.Marshal(v)
+	return string(raw)
 }

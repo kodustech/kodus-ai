@@ -994,14 +994,15 @@ services:
             - kodus-backend-services
 
     runtime-openbao:
-        image: openbao/openbao:2.7.2@sha256:5046911075e137e154ce49ab051502f4ec7cf367d484ae4a4dce665d9b90561f
+        image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
         container_name: kodus_runtime_openbao
         profiles:
             - runtime-secrets
         # The host user, so it reads the 0600 files dev-openbao.sh wrote.
         user: '${RUNTIME_OPENBAO_UID:-1000}:${RUNTIME_OPENBAO_GID:-0}'
         entrypoint: ['bao']
-        command: ['server', '-config=/openbao/config']
+        # The shared config and one seal file: static here and in self-hosted, awskms in Cloud (docker/openbao/Dockerfile).
+        command: ['server', '-config=/openbao/config', '-config=/openbao/seal/static.hcl']
         # The entrypoint override skips the image's own init (docker-entrypoint.sh): without init, bao is PID 1 and never
         # reaps an orphan (the old wget healthcheck left one ssl_client zombie per probe until the container could not fork).
         init: true
@@ -1016,8 +1017,14 @@ services:
             PGUSER: openbao
             PGSSLMODE: disable
             PGPASSFILE: /openbao/secrets/pgpass
+            # This node's own addresses (HA: each node names itself, never a load balancer).
+            BAO_API_ADDR: https://runtime-openbao:8200
+            BAO_CLUSTER_ADDR: https://runtime-openbao:8201
+            # Where the break-glass AppRole may log in from (comma-separated CIDRs); empty: anywhere. Read at the first start only.
+            BAO_OPS_ADMIN_CIDRS: ${RUNTIME_OPENBAO_OPS_ADMIN_CIDRS:-}
         volumes:
             - ./docker/openbao/config:/openbao/config:ro
+            - ./docker/openbao/seal:/openbao/seal:ro
             - ./docker/openbao/policies:/openbao/policies:ro
             - ${RUNTIME_CERTS_DIR:-./.runtime-certs}/openbao:/openbao/secrets:ro
         ports:

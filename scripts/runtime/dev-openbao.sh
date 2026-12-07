@@ -11,6 +11,9 @@
 #   api-role-id/-secret-id     the API's AppRole (writes, never reads)
 #   hub-role-id/-secret-id     the hub's AppRole (mints the per-claim token the
 #                              injector reads one org's secrets with; reads none)
+#   ops-admin-role-id/-secret-id  the operator's break-glass AppRole
+#                              (scripts/runtime/openbao-apply-roles.sh,
+#                              openbao-rotate-secret-id.sh); never in api.env/hub.env
 #   pg-password / pgpass       the openbao Postgres role's password, and the
 #                              PGPASSFILE OpenBao reads it from
 #   api.env / hub.env          the RUNTIME_OPENBAO_* of the API and of the hub
@@ -59,7 +62,7 @@ rm -f tls.csr tls.ext ./*.srl ../*.srl
 # Generated once: storage encrypted under the key, and AppRole ids set at the
 # first start, must survive a rerun of this script.
 [[ -f unseal.key ]] || openssl rand -out unseal.key 32
-for f in api-role-id api-secret-id hub-role-id hub-secret-id pg-password; do
+for f in api-role-id api-secret-id hub-role-id hub-secret-id ops-admin-role-id ops-admin-secret-id pg-password; do
   # No trailing newline: OpenBao's self-init reads the file as is.
   [[ -f $f ]] || openssl rand -hex 24 | tr -d '\n' >"$f"
 done

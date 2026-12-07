@@ -10,6 +10,17 @@
 # cell's injector uses it for that claim only. A dedicated cell (self-hosted,
 # or one org's own cell) may still hold a static AppRole narrowed to its org:
 # docker/openbao/policies/kodus-runtime-injector-dedicated.hcl.example.
+#
+# Break-glass: self-initialization leaves no root token and no recovery key, so
+# the operator's admin path is the AppRole kodus-runtime-ops-admin (policy
+# kodus-runtime-ops-admin: roles, policies and secret id rotation; no secret
+# path). Its secret id comes from a 0600 file the installer generates and
+# never prints; after this first start OpenBao never reads it again, and it is
+# kept offline as the unseal key is. Its tokens last 15 minutes, from the
+# addresses in BAO_OPS_ADMIN_CIDRS when set (comma-separated CIDRs).
+#
+# Keep ONE initialize block: blocks from several files run in reverse order
+# (openbao/openbao#3906).
 initialize "runtime" {
   request "mount-kv" {
     operation = "update"
@@ -75,6 +86,65 @@ initialize "runtime" {
         eval_source = "file"
         eval_type   = "string"
         path        = "/openbao/secrets/api-secret-id"
+      }
+    }
+  }
+
+  request "policy-ops-admin" {
+    operation = "update"
+    path      = "sys/policies/acl/kodus-runtime-ops-admin"
+    data = {
+      policy = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/policies/kodus-runtime-ops-admin.hcl"
+      }
+    }
+  }
+
+  request "role-ops-admin" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-runtime-ops-admin"
+    data = {
+      token_policies          = ["kodus-runtime-ops-admin"]
+      token_no_default_policy = true
+      token_ttl               = "15m"
+      token_max_ttl           = "15m"
+      token_type              = "service"
+      secret_id_ttl           = "0"
+      secret_id_bound_cidrs = {
+        eval_source = "env"
+        eval_type   = "string"
+        env_var     = "BAO_OPS_ADMIN_CIDRS"
+      }
+      token_bound_cidrs = {
+        eval_source = "env"
+        eval_type   = "string"
+        env_var     = "BAO_OPS_ADMIN_CIDRS"
+      }
+    }
+  }
+
+  request "role-ops-admin-id" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-runtime-ops-admin/role-id"
+    data = {
+      role_id = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/secrets/ops-admin-role-id"
+      }
+    }
+  }
+
+  request "role-ops-admin-secret" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-runtime-ops-admin/custom-secret-id"
+    data = {
+      secret_id = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/secrets/ops-admin-secret-id"
       }
     }
   }
