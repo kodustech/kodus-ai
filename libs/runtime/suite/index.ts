@@ -26,7 +26,7 @@ export { suiteDigestOf } from './digest';
 export type { DigestedSuite } from './digest';
 export { MAIN_SPECS_MAX, mainSpecsOfTree, specListOf } from './spec-list';
 export type { SpecListInput } from './spec-list';
-export { ANNOTATION_MESSAGE_MAX, ANNOTATION_PAGE, ANNOTATION_TITLE_MAX, ANNOTATIONS_MAX, buildSuiteReport, INFRA_SPECS_SHOWN, failingLineOf, pageAnnotations, SUITE_REPORT_STATES, SUITE_UNAVAILABLE_REASONS, suiteConclusionOf } from './report';
+export { ANNOTATION_MESSAGE_MAX, ANNOTATION_PAGE, ANNOTATION_TITLE_MAX, ANNOTATIONS_MAX, buildSuiteReport, DIAGNOSIS_CODE_MAX, DIAGNOSIS_DETAIL_MAX, INFRA_SPECS_SHOWN, failingLineOf, pageAnnotations, SUITE_REPORT_STATES, SUITE_UNAVAILABLE_REASONS, suiteConclusionOf } from './report';
 export type { SuiteAnnotation, SuiteCheckConclusion, SuiteReport, SuiteReportInput, SuiteReportState, SuiteSelectionReport, SuiteUnavailableReason } from './report';
 export { diffReach, planSuiteRun } from './plan';
 export type { DiffReach, ReachUnknownReason, SuitePlan, SuitePlanInput } from './plan';

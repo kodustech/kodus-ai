@@ -27,6 +27,9 @@ export const ANNOTATION_MESSAGE_MAX = 400;
 export const ANNOTATION_TITLE_MAX = 255;
 /** The infra failure's spec list the check names. */
 export const INFRA_SPECS_SHOWN = 5;
+/** The bounds of a diagnosis's no-host code and words: the builder clips to them, the publish schema holds them. */
+export const DIAGNOSIS_CODE_MAX = 128;
+export const DIAGNOSIS_DETAIL_MAX = 400;
 
 /**
  * D4, with `neutral` never meaning pass (GitHub counts it as passing): a regression and an infra red fail, flaky and
@@ -192,7 +195,7 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
         ...(neutralReason ? { neutralReason } : {}),
         ...(notRunTests.length > 0 ? { notRun: { count: notRunTests.length, ...(notRunCause ? { cause: notRunCause } : {}) } } : {}),
         ...(infraTests.length > 0 ? { infraFailures: { count: infraTests.length, specs: infraSpecs.slice(0, INFRA_SPECS_SHOWN), ...(infraSignature ? { errorSignature: infraSignature } : {}) } } : {}),
-        ...(i.classification?.diagnosis ? { diagnosis: i.classification.diagnosis } : {}),
+        ...(i.classification?.diagnosis ? { diagnosis: clipDiagnosis(i.classification.diagnosis) } : {}),
         requestedAt: i.run.requestedAt,
     };
 }
@@ -203,4 +206,8 @@ export function pageAnnotations<T>(items: readonly T[], size = ANNOTATION_PAGE):
     const pages: T[][] = [];
     for (let i = 0; i < items.length; i += size) pages.push(items.slice(i, i + size));
     return pages;
+}
+
+function clipDiagnosis(d: SuiteDiagnosis): SuiteDiagnosis {
+    return d.noHost ? { ...d, noHost: { code: d.noHost.code.slice(0, DIAGNOSIS_CODE_MAX), detail: d.noHost.detail.slice(0, DIAGNOSIS_DETAIL_MAX) } } : d;
 }

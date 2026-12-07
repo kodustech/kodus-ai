@@ -59,6 +59,28 @@ describe('the suite publication the Runtime asks of the product', () => {
         expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ check: { status: 'completed', conclusion: 'neutral' }, report: built })).success).toBe(true);
     });
 
+    it('accepts the report of a run whose specs did not all run, with the diagnosis that says why', () => {
+        const diagnosis = { specsTotal: 2, specsRan: 1, hostWaitMs: 1200, shardCapMs: 600000, noHost: { code: 'host_wait_timeout', detail: 'no host in 10 minutes' } };
+        const built = buildSuiteReport({
+            run: { state: 'neutral', mode: 'run', mainSha: 'a'.repeat(40), prSha: 'b'.repeat(40), requestedAt: '2026-11-30T21:53:38.000Z', finishedAt: '2026-11-30T22:33:48.000Z' },
+            results: [],
+            classification: { tests: [{ spec: 'cypress/e2e/a.cy.ts', title: '', class: 'unclassified', blocks: false, finding: false, reason: 'not_run', baseDrift: 0 }], massFailure: false, requestTemplateBuild: false, diagnosis },
+            selection: { mode: 'full', reason: 'map_missing', total: 2 },
+        });
+        expect(built.diagnosis).toEqual(diagnosis);
+        expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ check: { status: 'completed', conclusion: 'neutral' }, report: built })).success).toBe(true);
+        expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ report: { ...report, diagnosis: { ...diagnosis, extra: 1 } } })).success).toBe(false);
+
+        // A refused claim's signature names a service and can be long: the builder clips it, so the publish still parses.
+        const long = buildSuiteReport({
+            run: { state: 'neutral', mode: 'run', mainSha: 'a'.repeat(40), prSha: 'b'.repeat(40), requestedAt: '2026-11-30T21:53:38.000Z' },
+            results: [],
+            classification: { tests: [], massFailure: false, requestTemplateBuild: false, diagnosis: { specsTotal: 1, specsRan: 0, hostWaitMs: 3_600_000, noHost: { code: `claim_refused:${'x'.repeat(2000)}`, detail: 'y'.repeat(2000) } } },
+            selection: { mode: 'full', reason: 'map_missing', total: 1 },
+        });
+        expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ report: long })).success).toBe(true);
+    });
+
     it('an open check carries no conclusion, and a completed one carries one', () => {
         expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ check: { status: 'in_progress' } })).success).toBe(true);
         expect(RuntimeSuitePublishRequestedSchema.safeParse(msg({ check: { status: 'in_progress', conclusion: 'success' } })).success).toBe(false);

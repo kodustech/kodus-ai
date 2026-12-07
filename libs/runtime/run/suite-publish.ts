@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
-import { ANNOTATION_MESSAGE_MAX, ANNOTATION_TITLE_MAX, ANNOTATIONS_MAX, FULL_REASONS, NOT_RUN_CAUSES, SUITE_NEUTRAL_REASONS, SUITE_REPORT_STATES, SUITE_UNAVAILABLE_REASONS, type SuiteReport } from '@libs/runtime/suite';
+import { ANNOTATION_MESSAGE_MAX, ANNOTATION_TITLE_MAX, ANNOTATIONS_MAX, DIAGNOSIS_CODE_MAX, DIAGNOSIS_DETAIL_MAX, FULL_REASONS, NOT_RUN_CAUSES, SUITE_NEUTRAL_REASONS, SUITE_REPORT_STATES, SUITE_UNAVAILABLE_REASONS, type SuiteReport } from '@libs/runtime/suite';
 
 import { CHECK_CONCLUSIONS } from '@libs/runtime/contracts/enums';
 
@@ -45,6 +45,16 @@ export const SuiteReportSchema = z.strictObject({
     neutralReason: z.enum(SUITE_NEUTRAL_REASONS).optional(),
     infraFailures: z.strictObject({ count: count, specs: z.array(z.string().min(1).max(512)).max(5), errorSignature: z.string().max(400).optional() }).optional(),
     notRun: z.strictObject({ count, cause: z.enum(NOT_RUN_CAUSES).optional() }).optional(),
+    /** Why specs did not run, when some did not (SuiteDiagnosis, set by the suite engine). */
+    diagnosis: z
+        .strictObject({
+            specsTotal: count,
+            specsRan: count,
+            shardCapMs: z.number().int().min(0).optional(),
+            noHost: z.strictObject({ code: z.string().min(1).max(DIAGNOSIS_CODE_MAX), detail: z.string().max(DIAGNOSIS_DETAIL_MAX) }).optional(),
+            hostWaitMs: z.number().int().min(0),
+        })
+        .optional(),
     /** The suite block came from the recipe the environment booted, not one committed in the repository (RuntimeSuiteRequested.suiteSource). */
     source: z.literal('environment').optional(),
     requestedAt: z.iso.datetime(),
