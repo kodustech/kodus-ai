@@ -351,6 +351,20 @@ export class RuntimeEnvironmentsController {
     ) {
         return this.catalog.list(req.user, id, 'events', query);
     }
+    @Get(':id/suite/runs')
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    listSuiteRuns(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Query() query: Record<string, unknown>,
+    ) {
+        return this.catalog.list(req.user, id, 'runs', query);
+    }
     @Post(':id/suite/flows/sync')
     @HttpCode(202)
     @CheckPolicies(

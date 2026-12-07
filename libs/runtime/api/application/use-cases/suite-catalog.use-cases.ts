@@ -92,7 +92,7 @@ export class SuiteCatalogUseCases {
     async list(
         user: Partial<IUser>,
         id: string,
-        kind: 'flows' | 'specs' | 'events',
+        kind: 'flows' | 'specs' | 'events' | 'runs',
         query: Record<string, unknown>,
     ) {
         const env = await environmentFor(
@@ -134,6 +134,14 @@ export class SuiteCatalogUseCases {
                 this.reader.summary(env.organizationId, id),
             ]);
             return { ...flows, summary };
+        }
+        if (kind === 'runs') {
+            const mode =
+                typeof query.mode === 'string' &&
+                ['baseline', 'ci', 'shadow'].includes(query.mode)
+                    ? query.mode
+                    : undefined;
+            return this.reader.runs(env.organizationId, id, limit, offset, mode);
         }
         return this.reader[kind](env.organizationId, id, limit, offset);
     }

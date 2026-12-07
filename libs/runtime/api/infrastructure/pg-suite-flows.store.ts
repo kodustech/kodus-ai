@@ -4,6 +4,7 @@ import type {
     ProofFlow,
     ProofSpec,
     SpecEvent,
+    SuiteRunHistoryItem,
 } from '@libs/runtime/contracts/views/proof-flows';
 
 const catalog = `WITH observations AS (
@@ -115,6 +116,38 @@ export class PgSuiteFlowsStore {
             limit,
             offset,
             '"createdAt" DESC,"eventKey"',
+        );
+    }
+    runs(
+        org: string,
+        env: string,
+        limit: number,
+        offset: number,
+        mode?: string,
+    ) {
+        return this.page<SuiteRunHistoryItem>(
+            `WITH entries AS (
+  SELECT r.suite_run_id AS "suiteRunId", r.mode, r.state, r.main_sha AS "mainSha",
+    r.pr_number AS "prNumber", r.pr_sha AS "prSha", r.requested_at AS "requestedAt", r.finished_at AS "finishedAt",
+    coalesce(res.passed, 0)::int AS passed, coalesce(res.failed, 0)::int AS failed,
+    coalesce(res.not_run, 0)::int AS "notRun", coalesce(sh.shards, 0)::int AS shards
+  FROM runtime.runtime_suite_runs r
+  LEFT JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE status = 'passed') AS passed,
+      count(*) FILTER (WHERE status = 'failed') AS failed,
+      count(*) FILTER (WHERE status IN ('not_run', 'infra')) AS not_run
+    FROM runtime.runtime_suite_results
+    WHERE suite_run_id = r.suite_run_id AND phase = 'shard'
+  ) res ON true
+  LEFT JOIN LATERAL (
+    SELECT count(*) AS shards FROM runtime.runtime_suite_shards WHERE suite_run_id = r.suite_run_id
+  ) sh ON true
+  WHERE r.organization_id = $1 AND r.environment_id = $2 AND ($3::text IS NULL OR r.mode = $3)
+)`,
+            [org, env, mode ?? null],
+            limit,
+            offset,
+            '"requestedAt" DESC,"suiteRunId"',
         );
     }
 }

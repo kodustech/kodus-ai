@@ -45,6 +45,20 @@ export interface SpecEvent {
     evidence: unknown;
     createdAt: string;
 }
+export interface SuiteRunHistoryItem {
+    suiteRunId: string;
+    mode: string;
+    state: string;
+    mainSha: string;
+    prNumber: number | null;
+    prSha: string | null;
+    requestedAt: string;
+    finishedAt: string | null;
+    passed: number;
+    failed: number;
+    notRun: number;
+    shards: number;
+}
 export interface CatalogPage<T> {
     items: T[];
     total: number;

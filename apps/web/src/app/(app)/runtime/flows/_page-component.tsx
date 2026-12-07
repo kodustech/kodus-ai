@@ -7,6 +7,7 @@ import {
     RuntimeErrorState,
 } from "@components/runtime/empty-state";
 import { ProofHeader } from "@components/runtime/proof-header";
+import { StatusChip } from "@components/runtime/status-chip";
 import { Button } from "@components/ui/button";
 import {
     Command,
@@ -17,6 +18,7 @@ import {
     CommandList,
 } from "@components/ui/command";
 import { Label } from "@components/ui/label";
+import { LinkTab, LinkTabs } from "@components/ui/link-tabs";
 import { Page } from "@components/ui/page";
 import {
     Popover,
@@ -25,10 +27,25 @@ import {
 } from "@components/ui/popover";
 import { Skeleton } from "@components/ui/skeleton";
 import { Switch } from "@components/ui/switch";
+import {
+    Table,
+    TableBody,
+    TableCell,
+    TableContainer,
+    TableHead,
+    TableHeader,
+    TableRow,
+} from "@components/ui/table";
 import { toast } from "@components/ui/toaster/use-toast";
+import type {
+    CatalogPage,
+    SuiteRunHistoryItem,
+} from "@libs/runtime/contracts/views/proof-flows";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
+import { suiteCatalogRequest } from "@services/runtime/api";
 import type { RuntimeEnvironment } from "@services/runtime/contracts";
+import { formatDurationMs, shortSha } from "@services/runtime/format";
 import {
     ENVIRONMENT_SECTION,
     environmentHref,
@@ -39,13 +56,14 @@ import {
     useRuntimeEnvironments,
     useUpdateEnvironmentSettings,
 } from "@services/runtime/queries";
+import { useQuery } from "@tanstack/react-query";
 import {
     ArrowUpRightIcon,
     CheckIcon,
     ChevronsUpDownIcon,
     PlusIcon,
 } from "lucide-react";
-import { useQueryState } from "nuqs";
+import { parseAsStringLiteral, useQueryState } from "nuqs";
 import { cn } from "src/core/utils/components";
 
 import {
@@ -280,6 +298,190 @@ const FlowsRunBar = ({
     );
 };
 
+type RunModeFilter = "all" | "baseline" | "ci";
+
+const RUN_MODE_LABELS: Record<string, string> = {
+    baseline: "Main baseline",
+    ci: "PR check",
+    shadow: "Audit",
+};
+
+const runTone = (
+    state: string,
+): "success" | "danger" | "warning" | "neutral" => {
+    if (state === "passed") return "success";
+    if (state === "failed") return "danger";
+    if (state === "running" || state === "requested") return "warning";
+    return "neutral";
+};
+
+const SuiteRunsHistory = ({ environmentId }: { environmentId: string }) => {
+    const [modeFilter, setModeFilter] = useState<RunModeFilter>("all");
+    const runsQuery = useQuery({
+        queryKey: ["runtime", "suite-runs", environmentId, modeFilter],
+        queryFn: () =>
+            suiteCatalogRequest<CatalogPage<SuiteRunHistoryItem>>(
+                environmentId,
+                modeFilter === "all"
+                    ? "runs?limit=30&offset=0"
+                    : `runs?limit=30&offset=0&mode=${modeFilter}`,
+            ),
+    });
+
+    const items = runsQuery.data?.items ?? [];
+
+    return (
+        <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="bg-card-lv2 inline-flex rounded-lg p-0.5 text-xs">
+                    {(
+                        [
+                            ["all", "All runs"],
+                            ["baseline", "Main baselines (24h)"],
+                            ["ci", "PR checks"],
+                        ] as const
+                    ).map(([value, label]) => (
+                        <button
+                            key={value}
+                            type="button"
+                            onClick={() => setModeFilter(value)}
+                            className={cn(
+                                "cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors",
+                                modeFilter === value
+                                    ? "bg-card-lv1 text-text-primary shadow-xs"
+                                    : "text-text-secondary hover:text-text-primary",
+                            )}>
+                            {label}
+                        </button>
+                    ))}
+                </div>
+                {runsQuery.data && (
+                    <span className="text-text-tertiary text-xs">
+                        {runsQuery.data.total}{" "}
+                        {runsQuery.data.total === 1 ? "run" : "runs"}
+                    </span>
+                )}
+            </div>
+
+            {runsQuery.isPending ? (
+                <div className="flex flex-col gap-2">
+                    <Skeleton className="h-11 w-full rounded-lg" />
+                    <Skeleton className="h-11 w-full rounded-lg" />
+                    <Skeleton className="h-11 w-full rounded-lg" />
+                </div>
+            ) : runsQuery.isError ? (
+                <RuntimeErrorState
+                    title="Could not load suite runs"
+                    onRetry={() => void runsQuery.refetch()}
+                />
+            ) : items.length === 0 ? (
+                <RuntimeEmptyState title="No runs yet">
+                    Main baselines run automatically every 24h when new commits
+                    land on the default branch.
+                </RuntimeEmptyState>
+            ) : (
+                <TableContainer>
+                    <Table>
+                        <TableHeader>
+                            <TableRow>
+                                <TableHead>Trigger</TableHead>
+                                <TableHead>Commit</TableHead>
+                                <TableHead>Status</TableHead>
+                                <TableHead>Specs</TableHead>
+                                <TableHead>Shards</TableHead>
+                                <TableHead>Duration</TableHead>
+                                <TableHead className="text-right">
+                                    Started
+                                </TableHead>
+                            </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                            {items.map((run) => {
+                                const durationMs =
+                                    run.finishedAt && run.requestedAt
+                                        ? Date.parse(run.finishedAt) -
+                                          Date.parse(run.requestedAt)
+                                        : null;
+                                return (
+                                    <TableRow key={run.suiteRunId}>
+                                        <TableCell>
+                                            <span className="text-text-primary text-xs font-medium">
+                                                {run.prNumber
+                                                    ? `PR #${run.prNumber}`
+                                                    : (RUN_MODE_LABELS[
+                                                          run.mode
+                                                      ] ?? run.mode)}
+                                            </span>
+                                        </TableCell>
+                                        <TableCell>
+                                            <code className="text-text-secondary font-mono text-xs">
+                                                {shortSha(
+                                                    run.prSha || run.mainSha,
+                                                )}
+                                            </code>
+                                        </TableCell>
+                                        <TableCell>
+                                            <StatusChip
+                                                tone={runTone(run.state)}>
+                                                {run.state}
+                                            </StatusChip>
+                                        </TableCell>
+                                        <TableCell>
+                                            <span className="text-text-secondary text-xs">
+                                                <span className="text-success font-medium">
+                                                    {run.passed} passed
+                                                </span>
+                                                {run.failed > 0 && (
+                                                    <>
+                                                        {" · "}
+                                                        <span className="text-danger font-medium">
+                                                            {run.failed} failed
+                                                        </span>
+                                                    </>
+                                                )}
+                                                {run.notRun > 0 && (
+                                                    <>
+                                                        {" · "}
+                                                        <span>
+                                                            {run.notRun} not run
+                                                        </span>
+                                                    </>
+                                                )}
+                                            </span>
+                                        </TableCell>
+                                        <TableCell>
+                                            <span className="text-text-secondary text-xs">
+                                                {run.shards || "—"}
+                                            </span>
+                                        </TableCell>
+                                        <TableCell>
+                                            <span className="text-text-secondary font-mono text-xs">
+                                                {durationMs !== null &&
+                                                durationMs >= 0
+                                                    ? formatDurationMs(
+                                                          durationMs,
+                                                      )
+                                                    : "In progress"}
+                                            </span>
+                                        </TableCell>
+                                        <TableCell className="text-right">
+                                            <span className="text-text-tertiary text-xs">
+                                                {new Date(
+                                                    run.requestedAt,
+                                                ).toLocaleString()}
+                                            </span>
+                                        </TableCell>
+                                    </TableRow>
+                                );
+                            })}
+                        </TableBody>
+                    </Table>
+                </TableContainer>
+            )}
+        </div>
+    );
+};
+
 export const ProofFlowsPage = () => {
     const environments = useRuntimeEnvironments();
     const canManage = usePermission(
@@ -287,6 +489,10 @@ export const ProofFlowsPage = () => {
         ResourceType.RuntimeEnvironment,
     );
     const [selectedEnv, setSelectedEnv] = useQueryState("env");
+    const [tab, setTab] = useQueryState(
+        "tab",
+        parseAsStringLiteral(["flows", "runs"] as const).withDefault("flows"),
+    );
     const [createOpen, setCreateOpen] = useState(false);
 
     const envList = environments.data ?? [];
@@ -384,13 +590,41 @@ export const ProofFlowsPage = () => {
                             />
                         )}
 
-                        {activeEnv && (
+                        <LinkTabs
+                            aria-label="Proof Flows views"
+                            className="shadow-none">
+                            <LinkTab
+                                href="?tab=flows"
+                                active={tab === "flows"}
+                                onClick={(event) => {
+                                    event.preventDefault();
+                                    void setTab("flows");
+                                }}>
+                                Flows &amp; Specs
+                            </LinkTab>
+                            <LinkTab
+                                href="?tab=runs"
+                                active={tab === "runs"}
+                                onClick={(event) => {
+                                    event.preventDefault();
+                                    void setTab("runs");
+                                }}>
+                                Runs
+                            </LinkTab>
+                        </LinkTabs>
+
+                        {activeEnv && tab === "flows" && (
                             <ProofFlows
                                 id={activeEnv.environmentId}
                                 manage={canManage}
                                 repos={repoOptions}
                                 createOpen={createOpen}
                                 onCreateOpenChange={setCreateOpen}
+                            />
+                        )}
+                        {activeEnv && tab === "runs" && (
+                            <SuiteRunsHistory
+                                environmentId={activeEnv.environmentId}
                             />
                         )}
                     </>
