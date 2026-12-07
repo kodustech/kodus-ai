@@ -57,10 +57,10 @@ type DecisionRule = Pick<IKodyRule, 'status'> &
 /**
  * Whether the auto-pause cron pauses a rule. Cockpit labels a rule `noisy`
  * over `ignored` when both apply, and either one pauses. Otherwise a rule Kody
- * wrote is `unused` when reviews kept sending it to the model for 30 days and
- * it flagged nothing. Its 30 days run from the latest of creation, last
- * resume and the first activity stamp, so silence from before the stamps
- * existed never counts.
+ * wrote is `unused` when it flagged nothing for 30 days though a review sent
+ * it to the model in that time (how often is not counted). Its 30 days run
+ * from the latest of creation, last resume and the first activity stamp, so
+ * silence from before the stamps existed never counts.
  */
 export function decideAutoPause(input: {
     rule: DecisionRule;

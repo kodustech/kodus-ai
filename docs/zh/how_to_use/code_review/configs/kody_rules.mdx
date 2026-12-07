@@ -168,7 +168,7 @@ Kody 只会报告拉取请求新增或修改的行上的违规。指令中指明
 
 ### Pause ignored, noisy and unused rules
 
-在 Teams 和 Enterprise 套餐上，**Configuration → Pause ignored, noisy and unused rules** 会每天一次暂停该作用域中最近 30 天结果为 **Ignored** 或 **Noisy** 的有效规则，包括手工编写的规则。它还会暂停由 Kody 编写的规则（从过往审查或 onboarding 分析中学到的规则），前提是这些规则在 30 天内一直被审查发送给模型却没有标记任何内容；这 30 天不会早于规则的创建或最近一次恢复开始计算。它们会显示 **Paused by Kody** 以及背后的数据。管理员会收到通知，并且可以随时 **Resume** 规则；恢复之后，只统计它之后标记的内容。通过[集中式配置](/zh/how_to_use/code_review/configs/centralized_config)管理的规则不会被暂停。默认关闭。
+在 Teams 和 Enterprise 套餐上，**Configuration → Pause ignored, noisy and unused rules** 会每天一次暂停该作用域中最近 30 天结果为 **Ignored** 或 **Noisy** 的有效规则，包括手工编写的规则。它还会暂停由 Kody 编写的规则（从过往审查或 onboarding 分析中学到的规则），前提是这些规则 30 天内没有标记任何内容，且在此期间至少有一次审查将其发送给模型；这 30 天不会早于规则的创建或最近一次恢复开始计算。它们会显示 **Paused by Kody** 以及背后的数据。管理员会收到通知，并且可以随时 **Resume** 规则；恢复之后，只统计它之后标记的内容。通过[集中式配置](/zh/how_to_use/code_review/configs/centralized_config)管理的规则不会被暂停。默认关闭。
 
 ## 规则限制
 

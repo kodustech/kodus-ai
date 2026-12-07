@@ -13,4 +13,4 @@ description: "了解反馈目前记录什么,以及哪些机制会影响后续�
 - [记忆](/zh/knowledge_base/how-to-teach-ai-your-team-conventions): 通过 `@kody remember` 和对话保存明确的团队约定。
 - [Kody Rules](/zh/how_to_use/code_review/configs/kody_rules): 定义代码审查时应用的标准。
 - [自动规则生成](/zh/how_to_use/code_review/learning/kody_rules_generation): 根据审查历史生成规则。规则默认直接生效;开启 **Kody knowledge approval** 时,则保留在 **Pending review** 中等待批准。
-- [Pause ignored, noisy and unused rules](/zh/how_to_use/code_review/configs/kody_rules#pause-ignored-noisy-and-unused-rules): 适用于 Teams 和 Enterprise 套餐,默认关闭。开启后,Kody 每天会暂停一次过去 30 天内被标记为 **Ignored**(很少有建议被采纳)或 **Noisy**(大多是 👎)的活跃规则,以及在审查中一直被发送却 30 天内没有标记任何内容的 Kody 编写的规则。
+- [Pause ignored, noisy and unused rules](/zh/how_to_use/code_review/configs/kody_rules#pause-ignored-noisy-and-unused-rules): 适用于 Teams 和 Enterprise 套餐,默认关闭。开启后,Kody 每天会暂停一次过去 30 天内被标记为 **Ignored**(很少有建议被采纳)或 **Noisy**(大多是 👎)的活跃规则,以及 30 天内没有标记任何内容、但在此期间仍被审查发送给模型的 Kody 编写的规则。

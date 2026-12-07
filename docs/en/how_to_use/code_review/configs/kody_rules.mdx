@@ -168,7 +168,7 @@ The side panel shows an **Impact** block for the last 30 days: how many times th
 
 ### Pause ignored, noisy and unused rules
 
-On Teams and Enterprise plans, **Configuration → Pause ignored, noisy and unused rules** pauses, once a day, active rules in the scope that came out **Ignored** or **Noisy** over the last 30 days, including rules written by hand. It also pauses rules Kody wrote (learned from past reviews or from the onboarding analysis) that reviews kept sending to the model for 30 days and that flagged nothing; the 30 days never start before the rule was created or last resumed. They show **Paused by Kody** with the numbers behind it. Admins are notified and can **Resume** a rule at any time; after a resume, only what it flags later counts. Rules managed through a [centralized config](/en/how_to_use/code_review/configs/centralized_config) are not paused. It is off by default.
+On Teams and Enterprise plans, **Configuration → Pause ignored, noisy and unused rules** pauses, once a day, active rules in the scope that came out **Ignored** or **Noisy** over the last 30 days, including rules written by hand. It also pauses rules Kody wrote (learned from past reviews or from the onboarding analysis) that flagged nothing for 30 days, as long as a review sent them to the model in that time; the 30 days never start before the rule was created or last resumed. They show **Paused by Kody** with the numbers behind it. Admins are notified and can **Resume** a rule at any time; after a resume, only what it flags later counts. Rules managed through a [centralized config](/en/how_to_use/code_review/configs/centralized_config) are not paused. It is off by default.
 
 ## Rule limits
 

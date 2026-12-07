@@ -87,7 +87,7 @@ export interface AutoPauseRunResult {
 
 /**
  * Pauses the active Kody Rules Cockpit labels ignored or noisy, and the ones
- * Kody wrote that reviews keep sending but that flag nothing (`unused`), for
+ * Kody wrote that reviews still send but that flag nothing (`unused`), for
  * organizations that turned `kodyRulesAutoPauseEnabled` on, and tells their
  * admins in-app. The weekly email is `SendKodyRulesAutoPauseDigestUseCase`.
  *

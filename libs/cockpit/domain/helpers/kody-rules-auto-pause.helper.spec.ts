@@ -149,7 +149,7 @@ describe('decideAutoPause — unused', () => {
             now,
         });
 
-    it('pauses a learned rule that reviews kept sending and that flagged nothing for 30 days', () => {
+    it('pauses a learned rule that reviews still sent and that flagged nothing for 30 days', () => {
         expect(decide(unused())).toEqual({
             action: 'pause',
             state: 'unused',

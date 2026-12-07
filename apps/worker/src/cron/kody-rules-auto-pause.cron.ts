@@ -9,7 +9,7 @@ const LOCK_TTL_MS = 30 * 60 * 1000;
 
 /**
  * Daily pass that pauses the Kody Rules Cockpit labels ignored or noisy, and
- * the Kody-written ones reviews keep sending that flag nothing, for
+ * the Kody-written ones reviews still send that flag nothing, for
  * organizations with `kodyRulesAutoPauseEnabled` on.
  *
  * Schedule: `0 6 * * *` (06:00 UTC) by default. Override via

@@ -274,7 +274,7 @@ export interface IKodyRule {
     /**
      * Set when the rule-health cron paused this rule
      * (`kodyRulesAutoPauseEnabled`): Cockpit labelled it ignored or noisy, or
-     * it flagged nothing for 30 days while reviews kept sending it (`unused`).
+     * it flagged nothing for 30 days though reviews still sent it (`unused`).
      * Carries the numbers shown to admins as the reason. Cleared (`null`) on
      * resume, when it moves to `lastAutoPause` so the weekly digest can still
      * list it.

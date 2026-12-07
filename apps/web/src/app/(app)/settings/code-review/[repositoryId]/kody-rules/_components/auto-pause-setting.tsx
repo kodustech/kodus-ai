@@ -139,10 +139,10 @@ export const KodyRulesAutoPauseSetting = ({
                                     less of its suggestions implemented) or
                                     downvote, over the last 30 days. This
                                     includes rules written by hand. It also
-                                    pauses rules Kody wrote that reviews kept
-                                    sending but that flagged nothing for 30
-                                    days. Admins get notified and can resume a
-                                    rule at any time.
+                                    pauses rules Kody wrote that flagged nothing
+                                    for 30 days, though reviews still sent them
+                                    to the model. Admins get notified and can
+                                    resume a rule at any time.
                                 </Section.Content>
                             </Section.Root>
 
