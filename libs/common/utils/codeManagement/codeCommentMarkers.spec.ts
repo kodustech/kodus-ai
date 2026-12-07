@@ -78,6 +78,8 @@ describe('isReviewCommand', () => {
 
 describe('Runtime commands alongside review flags', () => {
     it.each([
+        '@kody proof',
+        '@kody proof --force',
         '@kody runtime',
         '@kody runtime --force',
         '@kody runtime --balanced',

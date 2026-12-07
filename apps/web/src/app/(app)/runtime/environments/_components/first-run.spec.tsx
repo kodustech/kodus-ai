@@ -92,7 +92,7 @@ describe("FirstRun", () => {
     it("step 3 gives the command to test a pull request, and the way to turn Runtime on when it is Off", () => {
         renderFor([env("active", { state: "active" })], false);
         expect([stepState(1), stepState(2), stepState(3)]).toEqual(["done", "done", "current"]);
-        expect(screen.getByText("@kody runtime")).toBeInTheDocument();
+        expect(screen.getByText("@kody proof")).toBeInTheDocument();
         expect(screen.getByRole("link", { name: "Open Runtime settings" })).toHaveAttribute(
             "href",
             "/runtime/settings",

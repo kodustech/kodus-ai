@@ -146,13 +146,13 @@ export const RuntimeHowItWorks = ({
                     note={
                         mode === "off"
                             ? undefined
-                            : "With focus: @kody runtime check refunds"
+                            : "With focus: @kody proof check refunds"
                     }>
                     {mode === "off"
                         ? "Never runs on this repository"
                         : mode === "rules"
-                          ? `Runs when a PR matches ${rulesCount === 1 ? "the rule" : `one of ${rulesCount} rules`}, or someone comments @kody runtime`
-                          : "Runs when someone comments @kody runtime"}
+                          ? `Runs when a PR matches ${rulesCount === 1 ? "the rule" : `one of ${rulesCount} rules`}, or someone comments @kody proof`
+                          : "Runs when someone comments @kody proof"}
                 </Line>
                 <Line
                     icon={<BoxesIcon />}

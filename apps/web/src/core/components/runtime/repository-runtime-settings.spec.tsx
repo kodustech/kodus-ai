@@ -157,7 +157,7 @@ describe("the Kody Runtime section of Code Review routing", () => {
             screen.getByRole("combobox", { name: "When it runs" }),
         ).toHaveTextContent("On request");
         expect(
-            screen.getByRole("combobox", { name: "Who may ask @kody runtime" }),
+            screen.getByRole("combobox", { name: "Who may ask @kody proof" }),
         ).toHaveTextContent("Maintainers and admins");
         expect(
             screen.getByRole("button", { name: "Save Runtime settings" }),

@@ -273,7 +273,7 @@ export const RunPolicy = ({
 
         <div className="grid items-start gap-3 py-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
             <Label htmlFor="runtime-who-can-ask" className="sm:pt-2.5">
-                Who may ask <code>@kody runtime</code>
+                Who may ask <code>@kody proof</code>
             </Label>
             <Select
                 value={draft.whoCanAsk}

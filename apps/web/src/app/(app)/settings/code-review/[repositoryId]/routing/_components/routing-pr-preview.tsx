@@ -40,7 +40,7 @@ const samplePrs = {
 };
 const runtimeLabels = {
     off: "Off",
-    manual: "On request · @kody runtime",
+    manual: "On request · @kody proof",
     automatic: "Runs automatically",
 };
 

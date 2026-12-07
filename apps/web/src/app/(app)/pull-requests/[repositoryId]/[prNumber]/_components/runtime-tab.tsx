@@ -131,7 +131,7 @@ export function PrRuntimeTab({
                 <p className="text-text-secondary">
                     Comment{" "}
                     <code className="border-card-lv3/50 bg-card-lv2 rounded-md border px-1.5 py-0.5 font-mono text-xs">
-                        @kody runtime
+                        @kody proof
                     </code>{" "}
                     on the PR, or configure automatic triggers in{" "}
                     <NextLink

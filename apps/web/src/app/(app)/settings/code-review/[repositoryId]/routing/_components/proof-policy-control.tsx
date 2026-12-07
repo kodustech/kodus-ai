@@ -131,7 +131,7 @@ export function ProofPolicyControl({
                         <span className="text-text-secondary">
                             On request{" "}
                             <code className="border-card-lv3/50 bg-card-lv2 text-text-secondary ml-1 rounded-md border px-1.5 py-0.5 font-mono text-xs">
-                                @kody runtime
+                                @kody proof
                             </code>
                         </span>
                     </div>

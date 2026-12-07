@@ -925,7 +925,7 @@ describe("the Proof section", () => {
             screen.getByRole("option", { name: "Assessment unavailable" }),
         );
         expect(preview).toHaveTextContent("Automatic approval stays blocked.");
-        expect(preview).toHaveTextContent("@kody runtime");
+        expect(preview).toHaveTextContent("@kody proof");
 
         fireEvent.click(
             within(preview).getByRole("button", { name: "Close preview" }),

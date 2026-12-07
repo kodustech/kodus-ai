@@ -107,7 +107,7 @@ const RepositoryProofSections = ({
                         Choose which environments run this repository&apos;s
                         pull requests, who can trigger{" "}
                         <code className="border-card-lv3/50 bg-card-lv2 rounded-md border px-1.5 py-0.5 font-mono text-xs">
-                            @kody runtime
+                            @kody proof
                         </code>
                         , and path or label rules.
                     </p>

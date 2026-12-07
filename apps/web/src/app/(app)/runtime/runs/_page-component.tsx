@@ -106,7 +106,7 @@ export const RunsPage = () => {
                     <RuntimeEmptyState title="No runs for this repository">
                         A Run starts when a PR matches the repository&apos;s
                         rules, or when someone comments{" "}
-                        <code className="font-mono">@kody runtime</code> on it.
+                        <code className="font-mono">@kody proof</code> on it.
                     </RuntimeEmptyState>
                 ) : (
                     <>
