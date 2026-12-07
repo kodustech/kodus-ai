@@ -1002,6 +1002,8 @@ services:
         user: '${RUNTIME_OPENBAO_UID:-1000}:${RUNTIME_OPENBAO_GID:-0}'
         entrypoint: ['bao']
         command: ['server', '-config=/openbao/config']
+        # bao runs as PID 1 and never reaps: each healthcheck's wget leaves an ssl_client zombie until the container cannot fork.
+        init: true
         cap_add:
             - IPC_LOCK
         environment:
