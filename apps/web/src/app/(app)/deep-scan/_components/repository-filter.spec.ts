@@ -52,7 +52,7 @@ it("restores a link saved with the earlier host-less composite key", () => {
         [{ id: "9", name: "legacy" }],
         JSON.stringify(["", "", "9"]),
     );
-    const key = repositoryKey({ id: "9", name: "legacy" });
+    const key = '["unknown-instance","legacy","9"]';
     expect(filter).toEqual({
         value: key,
         options: [{ id: key, fullName: "legacy" }],
