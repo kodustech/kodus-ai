@@ -147,7 +147,7 @@ export const useMainNavItems = () => {
             },
             {
                 id: "proof",
-                label: "Proof",
+                label: "Proof Flows",
                 icon: ShieldCheckIcon,
                 href: "/runtime/flows",
                 visible: canReadRuntimeEnvironments && kodyRuntime === true,
