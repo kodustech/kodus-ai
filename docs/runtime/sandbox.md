@@ -56,6 +56,10 @@ them to OpenBao; a value never returns to a screen or a log.
   deployment. The seal is its own config file: `docker/openbao/seal/static.hcl` or `awskms.hcl`.
 - HA: `postgresql` storage with `ha_enabled`; a standby node on the same database takes over when the active one
   stops. One node works as is.
+- Transport: TLS always; with `docker/openbao/listener/mtls.hcl` (Cloud) a client certificate is required too: the
+  cell's identity (injector, agent), and a separate client CA for the API and the hub. Cells are to reach the Cloud
+  store through a relay in the hub, never a public address (decided, not built: [self-hosted.md](self-hosted.md)
+  "OpenBao: operate it").
 - Bootstrap: [self-initialization](https://openbao.org/docs/configuration/self-init/) on the first start
   (`docker/openbao/config/initialize.hcl`): KV v2 at `runtime-kv`, the API's and the hub's policies and AppRoles, the
   break-glass `ops-admin` AppRole, and the token role `runtime-claim`. No root token survives it and none is ever

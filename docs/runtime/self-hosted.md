@@ -356,6 +356,7 @@ runs in dev, self-hosted and Cloud; only the seal file and the image differ.
 | Artifact | Production | Dev only |
 | --- | --- | --- |
 | `docker/openbao/config/openbao.hcl` (listener, `postgresql` storage with `ha_enabled`, stdout audit, JSON logs) and `initialize.hcl` (self-initialization, one `initialize` block) | yes, as is | |
+| `docker/openbao/listener/tls.hcl` (server TLS) and `mtls.hcl` (client certificates required on 8200); both add the loopback health listener 127.0.0.1:8210 | `tls` self-hosted, `mtls` Cloud | `tls` |
 | `docker/openbao/seal/static.hcl` (static key) | self-hosted | and dev |
 | `docker/openbao/seal/awskms.hcl` (AWS KMS through the kms-aws plugin) with the image of `docker/openbao/Dockerfile` | Cloud | |
 | `docker/openbao/policies/*.hcl` (API, hub, `ops-admin`; the dedicated-injector example) | yes, as is | |
@@ -377,11 +378,13 @@ docker/openbao`; both were built and checked (plugin checksums inside the image;
 `api_addr`/`cluster_addr` may come from `BAO_API_ADDR`/`BAO_CLUSTER_ADDR` or from a Cloud config file (a go-sockaddr
 template such as `{{ GetPrivateIP }}`).
 
-**Starting it.** `bao server -config=/openbao/config -config=/openbao/seal/<static|awskms>.hcl`, with:
+**Starting it.** `bao server -config=/openbao/config -config=/openbao/listener/<tls|mtls>.hcl
+-config=/openbao/seal/<static|awskms>.hcl` (compose: `RUNTIME_OPENBAO_LISTENER`, default `tls`), with:
 
 - read-only at `/openbao/secrets`: `tls.pem`/`tls.key` (SAN `runtime-openbao` and the address cells and the API
   dial), `ca.pem`, `unseal.key` (32 bytes, static seal only), and the AppRole files `api-role-id`, `api-secret-id`,
-  `hub-role-id`, `hub-secret-id`, `ops-admin-role-id`, `ops-admin-secret-id` (no trailing newline);
+  `hub-role-id`, `hub-secret-id`, `ops-admin-role-id`, `ops-admin-secret-id` (no trailing newline), and with
+  `mtls.hcl` `client-ca.pem`;
 - the storage connection in `PG*` + `PGPASSFILE` or `BAO_PG_CONNECTION_URL`, in production `sslmode=verify-full`;
 - `BAO_API_ADDR` and `BAO_CLUSTER_ADDR`: this node's own addresses (with HA each node names itself, never a load
   balancer);
@@ -390,6 +393,23 @@ template such as `{{ GetPrivateIP }}`).
   `kms:Decrypt`, `kms:DescribeKey` (no keys in files or env). Checked: the image runs the plugin from
   `plugin_directory`, and the plugin reads the key id, the region and the credentials from the environment (with
   invalid credentials it reached KMS `DescribeKey` and was refused).
+
+**Client certificates (`listener/mtls.hcl`).** On 8200 a TLS handshake without a certificate that chains to
+`client-ca.pem` fails before any request is read (`TestOpenBaoWithClientCertificatesRequired`: no certificate and
+another CA's are refused). `client-ca.pem` bundles two CAs: the hub's cell CA (`RUNTIME_TLS_CA`), whose certificates
+are the cells' identities, and a separate CA for the API's and the hub's OpenBao client certificates. Never sign
+those with the hub's cell CA: such a certificate would also be a cell identity to the hub. Who presents what:
+
+- the injector: the cell's identity, `-openbao-client-cert`/`-openbao-client-key` (default
+  `/etc/kodus/cell/identity/cert.pem` and `key.pem`), re-read after each renewal (proved on the real container);
+- the cell agent (environment credentials): its `-cert`/`-key`, or `RUNTIME_OPENBAO_CLIENT_CERT_FILE`/`_KEY_FILE`;
+- the API and the hub: `RUNTIME_OPENBAO_CLIENT_CERT_FILE`/`_KEY_FILE`, read on each request;
+- the operator scripts: `BAO_CLIENT_CERT`/`BAO_CLIENT_KEY`.
+
+The injector's process must be able to read the cell's key: it then holds the cell identity the agent dials the hub
+with, a wider trust than its own control certificate. A load balancer in front of `mtls.hcl` passes TLS through (TCP);
+one that terminates TLS cannot present the client's certificate. Self-hosted keeps `tls.hcl` while OpenBao is reachable
+only on the private network.
 
 Keep `init: true` (the `bao` entrypoint override skips the image's own init, and bao as PID 1 reaps nothing). No
 `IPC_LOCK`: OpenBao 2.x does not mlock.
@@ -423,10 +443,11 @@ as Postgres. Cloud: the KMS key instead; never schedule its deletion (data under
 
 **Health signals.**
 
-- Compose healthcheck: `bao status -address=https://127.0.0.1:8200 -ca-cert=/openbao/secrets/ca.pem
-  -tls-server-name=runtime-openbao`, one process, TLS verified; exit 0 unsealed (a standby too), 2 sealed, 1
-  unreachable or a certificate that does not verify (`TestComposeHealthcheckOfOpenBaoAsShipped`). Behind a load
-  balancer: `/v1/sys/health?standbyok=true`.
+- Compose healthcheck: `bao status -address=https://127.0.0.1:8210 -ca-cert=/openbao/secrets/ca.pem
+  -tls-server-name=runtime-openbao` on the loopback health listener (no client certificate with either listener
+  file), one process, TLS verified; exit 0 unsealed (a standby too), 2 sealed, 1 unreachable or a certificate that
+  does not verify (`TestComposeHealthcheckOfOpenBaoAsShipped`). A load balancer's own health check:
+  `/v1/sys/health?standbyok=true` on 8210, or a TCP check on 8200 with `mtls.hcl`.
 - OpenBao's own logs: JSON on stdout (`log_format = "json"`), and the audit device `to-stdout` (every request,
   values HMAC'd). A wrong unseal key logs `failed to unseal core` and the service stays sealed.
 - The API: a write the store refused answers 503 and logs `runtime.secrets.vault_unavailable` with `operation`,
@@ -474,6 +495,12 @@ procedure above). Claim tokens: orphan, not renewable, the claim's ceiling plus 
    (own or ACM Private CA); the KMS key's region (single or multi-Region) and who may schedule its deletion.
 3. The injector has no resend through a failover.
 4. Recovery keys (`sys/rotate/recovery`) for recovery mode: not created; the `ops-admin` policy has no `sys/rotate` path.
+5. How cells reach the Cloud OpenBao. Decided: never exposed publicly; the injector's TLS (with its client
+   certificate) runs inside an outbound stream over the cell's mTLS connection to the hub, which relays opaque bytes to
+   the one configured OpenBao address. Not built: the preview tunnel cannot carry it as is (it ends at the preview
+   edge, and its HTTP/2 streams are opened by the edge, never by the cell), and the control WebSocket carries 1 MiB
+   strict-JSON frames under a 5 s ack rule ([preview-urls.md](preview-urls.md) §4.1). Until it is, the client
+   certificates above are the gate wherever the cells reach OpenBao.
 
 ## Tests that would fail on the old behaviour
 
