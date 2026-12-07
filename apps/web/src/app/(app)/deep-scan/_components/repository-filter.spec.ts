@@ -52,5 +52,9 @@ it("restores a link saved with the earlier host-less composite key", () => {
         [{ id: "9", name: "legacy" }],
         JSON.stringify(["", "", "9"]),
     );
-    expect(filter.value).toBe(repositoryKey({ id: "9", name: "legacy" }));
+    const key = repositoryKey({ id: "9", name: "legacy" });
+    expect(filter).toEqual({
+        value: key,
+        options: [{ id: key, fullName: "legacy" }],
+    });
 });

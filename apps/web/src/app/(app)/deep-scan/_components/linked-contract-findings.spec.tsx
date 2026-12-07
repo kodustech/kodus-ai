@@ -79,6 +79,10 @@ it("filters from either endpoint and rechecks both repositories when copying", a
     const first = await mockResults.mock.calls[0][0];
     expect(first.prompt).toContain("api-sha");
     expect(first.prompt).toContain("worker-sha");
+    // Repository values only inside the fence: none in the instructions.
+    const instructions = first.prompt.split("```")[0];
+    expect(instructions).not.toContain("org/api");
+    expect(instructions).not.toContain("tenantId");
     fireEvent.click(copy);
     expect(await mockResults.mock.calls[1][0]).toMatchObject({
         prompt: "",

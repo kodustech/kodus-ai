@@ -308,11 +308,21 @@ const TEST_DB = 'security_scan_schedules_it';
         });
 
         it('opts in a schedule deleted and recreated since the read only under the user who saves it', async () => {
+            // The old owner's schedule, read by the old owner.
+            await schedules.save('org-1', repository, {
+                ...settings,
+                createdBy: { userId: 'old-owner' },
+            });
+            const read = await schedules.find('org-1', repository);
+            expect(read?.createdBy?.userId).toBe('old-owner');
+            // Deleted and recreated under a new owner after that read.
+            await schedules.remove('org-1', repository);
             await schedules.save('org-1', repository, {
                 ...settings,
                 createdBy: { userId: 'new-owner' },
             });
 
+            // The stale save opts in under the identity it read.
             await expect(
                 schedules.save('org-1', repository, {
                     ...settings,
@@ -320,12 +330,10 @@ const TEST_DB = 'security_scan_schedules_it';
                     createdBy: { userId: 'old-owner' },
                 }),
             ).rejects.toBeInstanceOf(ConflictException);
-            expect(await stored('org-1', 'repo-1')).toMatchObject({
-                createdBy: { userId: 'new-owner' },
-            });
-            expect(
-                (await stored('org-1', 'repo-1')).includeLinkedRepositories,
-            ).toBeUndefined();
+            const after = await stored('org-1', 'repo-1');
+            expect(after.createdBy).toEqual({ userId: 'new-owner' });
+            expect(after.includeLinkedRepositories).toBeUndefined();
+            expect(await model.countDocuments({})).toBe(1);
         });
     },
 );

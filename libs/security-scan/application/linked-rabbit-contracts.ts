@@ -361,9 +361,12 @@ export class LinkedRabbitContracts {
                         repositoryPath(clone.url) !== repositoryPath(repo.url)
                     )
                         throw new Error('Unverified repository URL');
-                    // The provider's default may come as `refs/heads/main`:
-                    // normalized the same way as a configured ref.
-                    const candidates = refCandidates(branch);
+                    // A configured ref may be a tag; the provider's default is
+                    // a branch only (a failed branch fetch must not fall back
+                    // to a same-named tag), normalized off `refs/heads/`.
+                    const candidates = configured
+                        ? refCandidates(configured)
+                        : [{ branch: branch.replace(/^refs\/heads\//, '') }];
                     let sandbox: SandboxInstance | undefined;
                     let lastError: unknown;
                     for (const candidate of candidates) {
