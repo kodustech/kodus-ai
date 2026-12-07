@@ -5,7 +5,10 @@
 # work directory, so it runs when the agent is dead. Install with the timer:
 #   systemctl enable --now kodus-cell-reaper.timer
 # Set CELL_ID, WORKDIR and EGRESS to the cell's -cell-id, -workdir and
-# -gvisor-egress-container in /etc/kodus/cell-reaper.env.
+# -gvisor-egress-container in /etc/kodus/cell-reaper.env. The binary is the
+# current release's (/opt/kodus-cell/<release>/bin/reaper, the layout
+# kodus-installer cell-host.sh writes), so a rollback swaps it with the cell.
+# The installer vendors this file as is (sync-from-kodus-ai.sh).
 [Unit]
 Description=Kody Runtime docker-gvisor reaper (one pass)
 After=docker.service
@@ -14,7 +17,7 @@ Requires=docker.service
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/kodus/cell-reaper.env
-ExecStart=/usr/local/bin/kodus-reaper -once -driver docker-gvisor -cell-id ${CELL_ID} -workdir ${WORKDIR} -gvisor-egress-container ${EGRESS}
+ExecStart=/opt/kodus-cell/current/bin/reaper -once -driver docker-gvisor -cell-id ${CELL_ID} -workdir ${WORKDIR} -gvisor-egress-container ${EGRESS}
 # A pass is a docker ps and inspect of the cell's containers; it never
 # should take long, and a stuck one must not hold the next.
 TimeoutStartSec=5min
