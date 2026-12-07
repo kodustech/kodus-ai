@@ -93,7 +93,7 @@ UPSTREAM_DNS="${UPSTREAM_DNS:-1.1.1.1:53}"
 STATE="${STATE:-/var/lib/kodus-cell-dev}"
 # alpine:3.20 (the multi-arch index) by digest: the holder runs in every claim and the injector, which holds credentials, runs from it.
 HOLDER_IMAGE="${HOLDER_IMAGE:-alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc}"
-BUILDER_IMAGE="${BUILDER_IMAGE:-ghcr.io/kodustech/kodus-runtime-builder@sha256:07f926354bfd21b8af9526f63924a0ca4e8cf89dfe56527e6dd7ed68ca5d16c1}"
+BUILDER_IMAGE="${BUILDER_IMAGE:-ghcr.io/kodustech/kodus-runtime-builder@sha256:4e24f4feed66eb0cd6e51c6d7dfea08950d790fc1ec034369d2d52a7c2072ac9}"
 OBSERVER_IMAGE=kodus-dev-observer:local
 EGRESS=kodus-dev-egress
 INJECTOR=kodus-dev-injector
