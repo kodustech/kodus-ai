@@ -115,10 +115,8 @@ export class ResolveRiskRoutingStage extends BasePipelineStage<CodeReviewPipelin
             this.logger.warn({
                 context: ResolveRiskRoutingStage.name,
                 message: 'Could not enqueue risk-triggered Proof run',
-                error: error instanceof Error ? error.message : String(error),
-                organizationId,
-                repositoryId,
-                prNumber,
+                error,
+                metadata: { organizationId, repositoryId, prNumber },
             });
         }
     }
