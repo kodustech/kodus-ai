@@ -446,12 +446,23 @@ export class IntegrationService implements IIntegrationService {
         organizationAndTeamData: OrganizationAndTeamData,
         repository: ConnectionRepositoryHint,
     ): Promise<IntegrationEntity[]> {
-        const listings =
+        const find = async (hint: ConnectionRepositoryHint) =>
             (await this.integrationConfigService.findRepositoryListings({
                 teamId: organizationAndTeamData.teamId,
                 integrationIds: candidates.map((candidate) => candidate.uuid),
-                repository,
+                repository: hint,
             })) ?? [];
+        let listings = await find(repository);
+        // A full name that no listing carries (an owner renamed on the
+        // platform) does not hide the repository its name alone finds.
+        if (
+            !listings.length &&
+            repository.id == null &&
+            repository.fullName &&
+            repository.name
+        ) {
+            listings = await find({ name: repository.name });
+        }
 
         let matched = new Set(listings.map((listing) => listing.integrationId));
         const fullName = repository.fullName;

@@ -311,7 +311,6 @@ describe('GitHub connections in one workspace', () => {
         ['second', [], [privateOf({ login: 'second', type: 'User' })]],
         // a public repository is readable by any token
         ['second', [], [{ private: false, owner: second }]],
-        ['', ['first'], []],
         [42, ['first'], []],
     ] as const)(
         'rejects organization %p the token does not reach before writing a connection',
@@ -327,6 +326,101 @@ describe('GitHub connections in one workspace', () => {
             expect(svc.addAccessToken).not.toHaveBeenCalled();
         },
     );
+    it.each([null, '', '  '])(
+        'treats organizationLogin %p as not given',
+        async (organizationLogin) => {
+            const svc = tokenService(['first']);
+            await svc.authenticateWithToken({
+                token: 'ghp_x',
+                organizationLogin,
+                newConnection: true,
+                organizationAndTeamData: team,
+            });
+
+            expect(svc.addAccessToken).toHaveBeenCalledWith(team, {
+                authToken: expect.any(String),
+                org: 'first',
+                authMode: AuthMode.TOKEN,
+                host: undefined,
+                accountType: 'organization',
+            });
+        },
+    );
+
+    const reconnecting = (
+        logins: string[],
+        held: { org: string; accountType: string },
+        reachable: Parameters<typeof tokenService>[1] = [],
+    ) => {
+        const svc = tokenService(logins, reachable);
+        svc.integrationService.findOne = jest.fn().mockResolvedValue({
+            uuid: 'existing-gh',
+            authIntegration: { uuid: 'auth-1', authDetails: held },
+        });
+        return svc;
+    };
+    const reconnect = (svc: any) =>
+        svc.authenticateWithToken({
+            token: 'ghp_x',
+            organizationAndTeamData: { ...team, integrationId: 'existing-gh' },
+        });
+
+    it.each([
+        // what the token lists, what it reaches, what the connection holds → what is stored
+        [
+            ['first', 'Second'],
+            [],
+            { org: 'Second', accountType: 'organization' },
+            'Second',
+            'organization',
+        ],
+        [
+            [],
+            [privateOf(second)],
+            { org: 'second', accountType: 'organization' },
+            'Second',
+            'organization',
+        ],
+        [
+            ['first'],
+            [],
+            { org: 'someone', accountType: 'user' },
+            'someone',
+            'user',
+        ],
+    ] as const)(
+        'keeps the account a reconnected connection holds',
+        async (logins, reachable, held, org, accountType) => {
+            const svc = reconnecting([...logins], held, [...reachable]);
+            await reconnect(svc);
+
+            expect(svc.addAccessToken).not.toHaveBeenCalled();
+            expect(svc.updateAuthIntegration).toHaveBeenCalledWith({
+                organizationAndTeamData: {
+                    ...team,
+                    integrationId: 'existing-gh',
+                },
+                authIntegrationId: 'auth-1',
+                integrationId: 'existing-gh',
+                authDetails: {
+                    authToken: expect.any(String),
+                    org,
+                    authMode: AuthMode.TOKEN,
+                    host: undefined,
+                    accountType,
+                },
+            });
+        },
+    );
+
+    it('refuses a reconnect whose token no longer reaches the held organization', async () => {
+        const svc = reconnecting(['first'], {
+            org: 'Second',
+            accountType: 'organization',
+        });
+        await expect(reconnect(svc)).rejects.toThrow(BadRequestException);
+        expect(svc.updateAuthIntegration).not.toHaveBeenCalled();
+    });
 });
 
 describe('GitHub Reset of one connection', () => {

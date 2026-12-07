@@ -173,6 +173,26 @@ describe('IntegrationService.resolveCodeManagementConnection', () => {
         expect(result.integration?.uuid).toBe('gh-b');
     });
 
+    it('falls back to the name when no listing carries the full name (owner renamed)', async () => {
+        const { service } = makeService(
+            [
+                connection('gh-a', PlatformType.GITHUB),
+                connection('gh-b', PlatformType.GITHUB),
+            ],
+            {
+                'gh-a': [{ id: '1', name: 'api', full_name: 'acme/api' }],
+                'gh-b': [{ id: '2', name: 'shop', full_name: 'old-name/shop' }],
+            },
+        );
+
+        const result = await service.resolveCodeManagementConnection(ORG_TEAM, {
+            repository: { name: 'shop', fullName: 'new-name/shop' },
+        });
+
+        expect(result.integration?.uuid).toBe('gh-b');
+        expect(result.ambiguous).toBe(false);
+    });
+
     it('narrows candidates by platform before matching the repository', async () => {
         const { service } = makeService(
             [

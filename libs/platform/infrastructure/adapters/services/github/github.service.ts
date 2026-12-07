@@ -1020,16 +1020,31 @@ export class GithubService
                 userOctokit.rest.orgs.listForAuthenticatedUser,
                 { per_page: 100 },
             );
-            const requestedLogin =
+            // The connection this call rewrites, if any: a reconnect keeps
+            // the account it holds unless the caller names another one.
+            const integration = await this.findConnectionToUpdate(params);
+            const held = integration?.authIntegration?.authDetails as
+                { org?: string; accountType?: string } | undefined;
+            const given =
                 typeof params.organizationLogin === 'string'
                     ? params.organizationLogin.trim().toLowerCase()
                     : params.organizationLogin;
-            const listedLogin =
-                requestedLogin === undefined
-                    ? organizations[0]?.login
-                    : organizations.find(
-                          ({ login }) => login.toLowerCase() === requestedLogin,
-                      )?.login;
+            // An empty optional field is not a request.
+            const asked = given === null || given === '' ? undefined : given;
+            const keepsUser =
+                asked === undefined && held?.accountType === 'user';
+            const requestedLogin =
+                asked ??
+                (held?.accountType === 'organization' && held.org
+                    ? held.org.toLowerCase()
+                    : undefined);
+            const listedLogin = keepsUser
+                ? undefined
+                : requestedLogin === undefined
+                  ? organizations[0]?.login
+                  : organizations.find(
+                        ({ login }) => login.toLowerCase() === requestedLogin,
+                    )?.login;
             // A fine-grained token lists no organizations, so the list is
             // not the whole answer: the repositories it reaches are.
             const organizationLogin =
@@ -1042,7 +1057,9 @@ export class GithubService
                     : undefined);
             if (requestedLogin !== undefined && !organizationLogin) {
                 throw new BadRequestException(
-                    'The token does not reach the requested GitHub organization.',
+                    asked === undefined
+                        ? `The token does not reach ${held?.org}, the GitHub organization this connection holds.`
+                        : 'The token does not reach the requested GitHub organization.',
                 );
             }
             const accountLogin = organizationLogin ?? user.data.login;
@@ -1065,8 +1082,6 @@ export class GithubService
             });
 
             if (!repoPermissions.success) return repoPermissions;
-
-            const integration = await this.findConnectionToUpdate(params);
 
             const integrationId = await this.handleIntegration(
                 integration,
